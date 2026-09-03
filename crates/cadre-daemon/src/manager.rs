@@ -763,6 +763,14 @@ impl SessionManager {
         }
     }
 
+    /// Publish a daemon-owned event to every subscriber.
+    ///
+    /// Machine-scoped settings live in `cadred`, outside the session state machine, but still need
+    /// its ordered, re-entrant-safe delivery path so every connected window observes each write.
+    pub fn broadcast(&self, event: DaemonEvent) {
+        self.inner.with_state(|state| state.emit(event));
+    }
+
     /// # Divergence: this is `async` where the TypeScript is synchronous.
     ///
     /// `SessionManager.handle` in TypeScript dispatches a mix of synchronous handlers and

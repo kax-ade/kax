@@ -1,0 +1,954 @@
+/**
+ * The generic host-side half of a plugin editor's message bridge.
+ */
+
+export interface PluginBridgeIdentity {
+  pluginId: string;
+  contributionId: string;
+  instanceId: string;
+  machineId: string;
+  sessionId: string;
+}
+
+/**
+ * What a handler is given besides its params: the things the bridge knows and it should not have to
+ * re-derive, and the staged bytes it may consume.
+ */
+export interface PluginBridgeCallContext {
+  /**
+   * Whether this viewer may mutate, as of the instant this call was dispatched -- the same read
+   * `requiresWrite` was gated on. Passed through so a handler that is *partly* mutating (one method
+   * whose params decide) asks the same question the gate did rather than a second one that could
+   * answer differently a tick later.
+   */
+  readonly canWrite: boolean;
+  /**
+   * Take the bytes staged under `blobId`, or `undefined` if there are none, they are incomplete, or
+   * they have already been taken.
+   *
+   * **Single use, and it empties the buffer.** A staged blob is the one piece of unbounded-ish state
+   * a frame can make the host hold, so consuming it is what frees it; a handler that takes it and
+   * throws has still freed it, because the alternative is a retry loop that stages 20 MiB per
+   * attempt. See {@link PLUGIN_BRIDGE_MAX_STAGED_BLOBS}.
+   */
+  takeBlob(blobId: string): Uint8Array | undefined;
+  /**
+   * Run `cleanup` when this session is disposed -- a pane closing, a frame reloading, a plugin
+   * being turned off -- and return a disposer that unregisters it early.
+   */
+  registerCleanup(cleanup: () => void): () => void;
+}
+
+/** What a registered method receives. Never trust `identity` beyond what the bridge validated. */
+export type PluginBridgeMethodHandler = (
+  params: unknown,
+  identity: PluginBridgeIdentity,
+  context: PluginBridgeCallContext,
+) => Promise<unknown> | unknown;
+
+export interface PluginBridgeMethodRegistration {
+  handler: PluginBridgeMethodHandler;
+  /** Refused for a viewer who can only read the machine. Absent means every viewer may call it. */
+  requiresWrite?: boolean;
+}
+
+/** One call the iframe side sends down the transferred port. */
+export interface PluginBridgeCallRequest {
+  type: "cadre-plugin-bridge.call";
+  /** Single-use: a repeat is refused rather than re-dispatched. See {@link PluginBridgeSession}. */
+  nonce: string;
+  /** `Date.now()` at the moment the iframe sent this, checked against {@link PLUGIN_BRIDGE_REQUEST_TTL_MS}. */
+  ts: number;
+  pluginId: string;
+  contributionId: string;
+  instanceId: string;
+  machineId: string;
+  sessionId: string;
+  method: string;
+  params?: unknown;
+}
+
+interface PluginBridgeCallOutcomeBase {
+  nonce: string;
+  pluginId: string;
+  contributionId: string;
+  instanceId: string;
+  machineId: string;
+  sessionId: string;
+}
+
+export interface PluginBridgeCallResult extends PluginBridgeCallOutcomeBase {
+  type: "cadre-plugin-bridge.result";
+  result: unknown;
+  /**
+   * Buffers to **move** rather than copy when this outcome is posted, and never part of the message
+   * itself -- {@link postPluginBridgeOutcome} strips the key before it posts.
+   *
+   * Present only for a {@link PluginBridgeBinaryResult}. A structured clone of a 20 MiB image is
+   * 20 MiB of this page's heap spent for nothing: the host has no further use for the buffer the
+   * instant it hands it over, which is exactly what a transfer says.
+   */
+  transfer?: readonly ArrayBuffer[];
+}
+
+export interface PluginBridgeCallError extends PluginBridgeCallOutcomeBase {
+  type: "cadre-plugin-bridge.error";
+  message: string;
+}
+
+/** The handshake the host sends after each of the iframe's `load` events, carrying `port2`. */
+export interface PluginBridgeInit {
+  type: "cadre-plugin-bridge.init";
+  pluginId: string;
+  contributionId: string;
+  instanceId: string;
+  machineId: string;
+  sessionId: string;
+}
+
+/**
+ * One chunk of bulk bytes on its way *in* from the frame, with its `ArrayBuffer` **transferred**
+ * rather than copied.
+ */
+export interface PluginBridgeBlobFrame {
+  type: "cadre-plugin-bridge.blob";
+  nonce: string;
+  ts: number;
+  pluginId: string;
+  contributionId: string;
+  instanceId: string;
+  machineId: string;
+  sessionId: string;
+  /** Correlates this frame with the others of its blob, and with the call that consumes them. */
+  blobId: string;
+  seq: number;
+  final: boolean;
+  /** Transferred, so a 20 MiB import costs one move rather than a structured-clone copy. */
+  chunk: ArrayBuffer;
+}
+
+/**
+ * What the host says back per accepted blob frame: how much it now holds, and whether the blob is
+ * complete.
+ *
+ * Acknowledged **per frame** rather than only at `final`, because the frame side has to know when
+ * to stop: an unacknowledged sender either pushes its whole file into a buffer that may already
+ * have refused it (spending the memory twice), or waits on a single ack at the end and cannot tell
+ * a slow host from a refusal. The `received` total is also the only way the frame side can detect
+ * that host and frame disagree about what arrived.
+ */
+export interface PluginBridgeBlobAck extends PluginBridgeCallOutcomeBase {
+  type: "cadre-plugin-bridge.blob.ack";
+  blobId: string;
+  seq: number;
+  received: number;
+  complete: boolean;
+}
+
+/**
+ * Caps one message's serialised size -- the **whole envelope**, not just `params`, so a megabyte
+ * cannot be smuggled past the bound by putting it in `method` or `nonce` instead; and a handler's
+ * result is measured against the same number before it is posted back. A generic transport bound,
+ * not a domain one -- Phase C's own methods may draw it tighter; this is the floor every call is
+ * measured against regardless of which method it names.
+ */
+export const PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES = 64 * 1024;
+
+/** How long a request may sit between being timestamped and being handled before it is stale. */
+export const PLUGIN_BRIDGE_REQUEST_TTL_MS = 30_000;
+
+/**
+ * How far *ahead* of this host's clock a timestamp may sit and still be honoured. Without this a
+ * request stamped in the year 3000 would never age out: `now - ts` stays negative, so the TTL
+ * check alone can never expire it and the nonce guarding it would have to be remembered forever.
+ */
+export const PLUGIN_BRIDGE_MAX_CLOCK_SKEW_MS = 5_000;
+
+/**
+ * The hard ceiling on nonces held for the live window. It is a **fail-closed** bound: at the cap
+ * the bridge refuses further calls until entries age out, rather than evicting a nonce that is
+ * still inside its validity window -- evicting one is precisely the outcome a replay attacker
+ * would churn calls to force. Reaching it takes >4096 *accepted* calls inside
+ * {@link PLUGIN_BRIDGE_REQUEST_TTL_MS}, orders of magnitude past any real editor's rate.
+ */
+export const PLUGIN_BRIDGE_MAX_LIVE_NONCES = 4096;
+
+/**
+ * The one string every handler-derived failure reports. A handler's own message may carry a
+ * provider token, a filesystem path or a stack frame, and this crosses into a sandboxed iframe --
+ * so nothing about *why* the call failed is forwarded, not even whether it threw at all rather
+ * than returning something the bridge could not post.
+ */
+export const PLUGIN_BRIDGE_GENERIC_FAILURE = "the plugin bridge could not complete this request";
+
+/**
+ * The most one blob frame may carry.
+ *
+ * The same 256 KiB `ASSET_TRANSFER_CHUNK_BYTES` uses on the network side, deliberately: the host
+ * re-emits these bytes as binary frames of exactly that size, so a frame-side chunk of any other
+ * size would only be re-split here. It is also the bound that keeps the staging buffer's growth
+ * observable -- one refusable step per 256 KiB, rather than one 20 MiB decision.
+ */
+export const PLUGIN_BRIDGE_MAX_BLOB_CHUNK_BYTES = 256 * 1024;
+
+/**
+ * The most one staged blob may total.
+ *
+ * A **generic transport floor**, the same kind of number {@link PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES}
+ * is: a domain method may draw it tighter and Asset Studio's `upload` does (`ASSET_MAX_IMAGE_BYTES`
+ * is 20 MiB, checked again by `AssetStudioTransfers.upload` before a byte reaches the wire). This
+ * is what the bridge itself refuses to hold regardless of which method the bytes were staged for,
+ * and it is stated in this file rather than imported from the plugin's own schema because a generic
+ * bound that moves when one plugin's ceiling moves is not a generic bound.
+ */
+export const PLUGIN_BRIDGE_MAX_BLOB_BYTES = 32 * 1024 * 1024;
+
+/**
+ * How many blobs one frame may have staged at once.
+ *
+ * Two rather than one, because a user who picks a second file while the first is still uploading
+ * has done nothing wrong; and two rather than many, because each is worth up to
+ * {@link PLUGIN_BRIDGE_MAX_BLOB_BYTES} of this page's heap. Fail-closed at the cap: the frame that
+ * would open a third blob is refused, and nothing already staged is evicted to make room -- the
+ * same reasoning {@link PLUGIN_BRIDGE_MAX_LIVE_NONCES} states about nonces.
+ */
+export const PLUGIN_BRIDGE_MAX_STAGED_BLOBS = 2;
+
+/**
+ * How long a staged blob is held with no frame and no call consuming it.
+ *
+ * Longer than {@link PLUGIN_BRIDGE_REQUEST_TTL_MS} on purpose, and matching the daemon's own
+ * `ASSET_STUDIO_TRANSFER_TTL_MS`: a request's TTL bounds one message's flight, while this bounds a
+ * *user's* pause between picking a file and confirming the import. Pruned lazily, on the next frame
+ * or call that looks at the map -- there is no timer, because a session with nothing staged should
+ * cost nothing and a session that is gone must not be woken up to tidy itself.
+ */
+export const PLUGIN_BRIDGE_BLOB_TTL_MS = 60_000;
+
+/**
+ * The tag on a handler result that carries bytes. A string nothing else in this file uses, so a
+ * plain JSON result whose shape happens to resemble one cannot be mistaken for it.
+ */
+export const PLUGIN_BRIDGE_BINARY_RESULT = "cadre-plugin-bridge.binary-result";
+
+/**
+ * What a handler returns when its answer is a file rather than a value: the bytes, and the small
+ * JSON that describes them.
+ */
+export interface PluginBridgeBinaryResult {
+  readonly type: typeof PLUGIN_BRIDGE_BINARY_RESULT;
+  readonly bytes: Uint8Array;
+  readonly metadata: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * What the **frame** receives for one: the metadata's fields, and `bytes` as a transferred
+ * `ArrayBuffer` it owns outright.
+ */
+export interface PluginBridgeBinaryPayload {
+  readonly bytes: ArrayBuffer;
+  readonly [key: string]: unknown;
+}
+
+/** Build a {@link PluginBridgeBinaryResult}. Neither bound is checked here -- see `handle`. */
+export function pluginBridgeBinaryResult(
+  bytes: Uint8Array,
+  metadata: Readonly<Record<string, unknown>> = {},
+): PluginBridgeBinaryResult {
+  return { type: PLUGIN_BRIDGE_BINARY_RESULT, bytes, metadata };
+}
+
+/**
+ * Is this handler result a binary one?
+ *
+ * `bytes` must be a real `Uint8Array` and `metadata` a plain, non-array object: a duck-typed value
+ * with a `byteLength` could report a length it does not have, and the bound below is only worth
+ * anything if what is measured is what is copied.
+ */
+export function isPluginBridgeBinaryResult(value: unknown): value is PluginBridgeBinaryResult {
+  if (typeof value !== "object" || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    v.type === PLUGIN_BRIDGE_BINARY_RESULT
+    && v.bytes instanceof Uint8Array
+    && typeof v.metadata === "object" && v.metadata !== null && !Array.isArray(v.metadata)
+  );
+}
+
+/**
+ * Validate one {@link PluginBridgeBinaryResult} and turn it into what is posted, or `undefined` if
+ * it fails any bound -- in which case the caller refuses the whole call.
+ */
+function binaryResultPayload(result: PluginBridgeBinaryResult): PluginBridgeBinaryPayload | undefined {
+  if (Object.prototype.hasOwnProperty.call(result.metadata, "bytes")) return undefined;
+  const metadataBytes = jsonByteLength(result.metadata);
+  if (metadataBytes === undefined || metadataBytes > PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES) return undefined;
+  const length = result.bytes.byteLength;
+  if (length === 0 || length > PLUGIN_BRIDGE_MAX_BLOB_BYTES) return undefined;
+  const copy = new Uint8Array(length);
+  copy.set(result.bytes);
+  return { ...result.metadata, bytes: copy.buffer };
+}
+
+/**
+ * Post one outcome down the port, moving whatever it asked to have moved.
+ *
+ * The one place `transfer` is honoured, and the one place it is stripped: it is a host-side
+ * instruction about *how* to post, not a field of the message, and a frame that received it would
+ * see a detached buffer listed twice.
+ */
+export function postPluginBridgeOutcome(
+  port: Pick<MessagePort, "postMessage">,
+  outcome: PluginBridgeCallResult | PluginBridgeCallError | PluginBridgeBlobAck,
+): void {
+  if (outcome.type === "cadre-plugin-bridge.result" && outcome.transfer !== undefined) {
+    const { transfer, ...message } = outcome;
+    port.postMessage(message, [...transfer]);
+    return;
+  }
+  port.postMessage(outcome);
+}
+
+/** Refusals a blob frame can get that a call cannot. Fixed strings, like every other refusal here. */
+export const PLUGIN_BRIDGE_BLOB_CHUNK_TOO_LARGE = "blob chunk too large";
+export const PLUGIN_BRIDGE_BLOB_TOO_LARGE = "blob too large";
+export const PLUGIN_BRIDGE_BLOB_MALFORMED = "blob frame out of order";
+export const PLUGIN_BRIDGE_BLOB_TOO_MANY = "too many blobs staged";
+
+const textEncoder = new TextEncoder();
+
+/**
+ * The fields both message kinds carry, and the only ones {@link PluginBridgeSession.guard} reads.
+ *
+ * A structural type rather than a base interface the two extend, because it exists to *narrow* what
+ * the shared checks can see: a guard handed a whole `PluginBridgeCallRequest` could branch on
+ * `method`, and one handed a whole blob frame could branch on `seq` -- and a shared check that
+ * behaves differently per kind is not a shared check.
+ */
+interface PluginBridgeEnvelope {
+  nonce: string;
+  ts: number;
+  pluginId: string;
+  contributionId: string;
+  instanceId: string;
+  machineId: string;
+  sessionId: string;
+}
+
+/** One blob mid-arrival. See `PluginBridgeSession`'s `blobs`. */
+interface StagedBlob {
+  chunks: Uint8Array[];
+  received: number;
+  nextSeq: number;
+  /** The frame marked `final` has arrived, so this may be consumed and may take no more. */
+  complete: boolean;
+  expiresAt: number;
+}
+
+/**
+ * One allocation, one pass -- the same shape `assetStudioTransfers.ts`'s `joinExactly` uses and for
+ * the same reason: a 20 MiB import reassembled by per-chunk concatenation copies its way through
+ * hundreds of megabytes and holds two of itself at the last step.
+ */
+function joinBlob(blob: StagedBlob): Uint8Array {
+  const bytes = new Uint8Array(blob.received);
+  let offset = 0;
+  for (const chunk of blob.chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+/**
+ * Serialised byte length, or `undefined` for anything JSON cannot represent -- a cycle, a `BigInt`,
+ * a bare function. JSON length is a proxy for the structured clone that actually crosses the port,
+ * not an exact count of it; it is the same proxy on both directions of the bridge, and an
+ * unmeasurable value is refused rather than waved through.
+ */
+function jsonByteLength(value: unknown): number | undefined {
+  try {
+    const json = JSON.stringify(value ?? null);
+    if (typeof json !== "string") return undefined;
+    return textEncoder.encode(json).length;
+  } catch {
+    return undefined;
+  }
+}
+
+function isCallRequest(raw: unknown): raw is PluginBridgeCallRequest {
+  if (typeof raw !== "object" || raw === null) return false;
+  const r = raw as Record<string, unknown>;
+  return (
+    r.type === "cadre-plugin-bridge.call"
+    && typeof r.nonce === "string" && r.nonce.length > 0
+    && typeof r.ts === "number"
+    && typeof r.pluginId === "string" && r.pluginId.length > 0
+    && typeof r.contributionId === "string" && r.contributionId.length > 0
+    && typeof r.instanceId === "string" && r.instanceId.length > 0
+    && typeof r.machineId === "string" && r.machineId.length > 0
+    && typeof r.sessionId === "string" && r.sessionId.length > 0
+    && typeof r.method === "string" && r.method.length > 0
+  );
+}
+
+/**
+ * The blob frame's shape check. Every identity field, `nonce` and `ts` exactly as a call's, plus
+ * the three that are its own -- and `chunk` must be a real `ArrayBuffer`, not a typed-array view or
+ * a duck-typed object with a `byteLength`: a view could alias a buffer far larger than the length
+ * it reports, and the whole point of the bound below is that what is measured is what is held.
+ */
+function isBlobFrame(raw: unknown): raw is PluginBridgeBlobFrame {
+  if (typeof raw !== "object" || raw === null) return false;
+  const r = raw as Record<string, unknown>;
+  return (
+    r.type === "cadre-plugin-bridge.blob"
+    && typeof r.nonce === "string" && r.nonce.length > 0
+    && typeof r.ts === "number"
+    && typeof r.pluginId === "string" && r.pluginId.length > 0
+    && typeof r.contributionId === "string" && r.contributionId.length > 0
+    && typeof r.instanceId === "string" && r.instanceId.length > 0
+    && typeof r.machineId === "string" && r.machineId.length > 0
+    && typeof r.sessionId === "string" && r.sessionId.length > 0
+    && typeof r.blobId === "string" && r.blobId.length > 0
+    && typeof r.seq === "number" && Number.isInteger(r.seq) && r.seq >= 0
+    && typeof r.final === "boolean"
+    && r.chunk instanceof ArrayBuffer
+  );
+}
+
+// Keyed by pluginId, contributionId and method together, so two plugins (or two contributions of
+// one plugin) may each register a "generate" method with no collision. A NUL (`\u0000`) cannot
+// appear in any of the three fields -- they are all bounded, printable protocol strings -- so this
+// is a total, injective encoding rather than a delimiter that could be spoofed by a crafted id.
+const methodRegistry = new Map<string, PluginBridgeMethodRegistration>();
+
+function methodKey(pluginId: string, contributionId: string, method: string): string {
+  return `${pluginId}\u0000${contributionId}\u0000${method}`;
+}
+
+/**
+ * Phase C's plug-in point: register a handler for one (plugin, contribution, method) triple.
+ *
+ * Nothing calls this yet -- Asset Studio's domain methods are out of scope here -- which is the
+ * point: every call this bridge receives today finds no registration and is refused with "no
+ * handler registered", the generic disabled/refused semantics the task asks for, rather than a
+ * placeholder that pretends to succeed.
+ */
+export function registerPluginBridgeMethod(
+  pluginId: string,
+  contributionId: string,
+  method: string,
+  registration: PluginBridgeMethodRegistration,
+): () => void {
+  const key = methodKey(pluginId, contributionId, method);
+  methodRegistry.set(key, registration);
+  return () => {
+    if (methodRegistry.get(key) === registration) methodRegistry.delete(key);
+  };
+}
+
+function getPluginBridgeMethod(
+  pluginId: string,
+  contributionId: string,
+  method: string,
+): PluginBridgeMethodRegistration | undefined {
+  return methodRegistry.get(methodKey(pluginId, contributionId, method));
+}
+
+/** Test hook: drop every registered handler, so one case cannot leak into the next. */
+export function resetPluginBridgeMethods(): void {
+  methodRegistry.clear();
+}
+
+/**
+ * One pane's validation and dispatch, independent of how a message actually arrived -- the part
+ * that is pure and therefore testable without a real iframe or `MessageChannel`. {@link attachPluginBridge}
+ * is the thin DOM glue that feeds it.
+ */
+export class PluginBridgeSession {
+  private disposed = false;
+  /**
+   * Every accepted nonce, mapped to the instant after which a replay of it could no longer pass
+   * the freshness checks anyway. Pruning is by that expiry rather than by insertion count, so a
+   * nonce is remembered for its *complete* validity window and no live entry is ever dropped to
+   * make room for a newer one.
+   */
+  private readonly seenNonces = new Map<string, number>();
+  /**
+   * Bulk bytes this frame has staged and not yet consumed, by `blobId`.
+   *
+   * Owned by the **session**, which is what makes revocation free: a reload, a disable and a pane
+   * close each dispose the session ({@link attachPluginBridge}), and disposing it drops every
+   * buffer here -- so a document that is gone leaves no bytes behind, and the document that
+   * replaced it starts with nothing staged and cannot consume what its predecessor staged.
+   */
+  private readonly blobs = new Map<string, StagedBlob>();
+  /**
+   * What handlers have asked to have undone when this session ends. See
+   * {@link PluginBridgeCallContext.registerCleanup}.
+   *
+   * A `Set` rather than an array so an early unregister is `O(1)` and a double-register of the same
+   * function is one entry, which is the honest reading of "undo this one thing".
+   */
+  private readonly cleanups = new Set<() => void>();
+
+  /**
+   * @param canWrite Read **live**, on every mutating dispatch. See the module header for why this
+   *   is a predicate rather than the boolean it used to be.
+   */
+  constructor(
+    private readonly identity: PluginBridgeIdentity,
+    private readonly canWrite: () => boolean,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  /**
+   * Invalidates this instance: every later call is silently ignored rather than answered, and
+   * everything registered against it is undone.
+   *
+   * The cleanups are **taken before any of them runs**, so a cleanup that registers another (or
+   * that re-enters this method) cannot make the loop run one twice; and each is wrapped, so one
+   * that throws does not strand the rest. `disposed` is set first, which is what makes a
+   * registration racing this one run inline rather than joining a set nothing will drain.
+   */
+  dispose(): void {
+    this.disposed = true;
+    this.seenNonces.clear();
+    this.blobs.clear();
+    const pending = [...this.cleanups];
+    this.cleanups.clear();
+    for (const cleanup of pending) {
+      try {
+        cleanup();
+      } catch {
+        // A cleanup is somebody else's `revokeObjectURL`; there is nothing to report and nowhere to
+        // report it. Swallowed so the next one still runs.
+      }
+    }
+  }
+
+  /** How many cleanups this session is holding. For tests and teardown assertions, not the UI. */
+  get cleanupCount(): number {
+    return this.cleanups.size;
+  }
+
+  /** How many bytes this session is holding on the frame's behalf. Zero on every clean exit. */
+  get stagedBytes(): number {
+    let total = 0;
+    for (const blob of this.blobs.values()) total += blob.received;
+    return total;
+  }
+
+  /**
+   * Validate and dispatch one call. `undefined` means "say nothing back" -- reserved for a shape
+   * so malformed it cannot be attributed to any (plugin, contribution, instance) at all, so there
+   * is no identity to address a reply to. Every refusal that *can* be attributed still gets a
+   * `PluginBridgeCallError`, so the iframe side is never left awaiting a promise that will not
+   * settle.
+   */
+  async handle(raw: unknown): Promise<PluginBridgeCallResult | PluginBridgeCallError | undefined> {
+    if (this.disposed) return undefined;
+    if (!isCallRequest(raw)) return undefined;
+    const request = raw;
+
+    // The whole envelope, not `params` alone: every field on the wire is attacker-chosen, so a
+    // bound that only covered `params` would be walked around by a 10 MB `method` name.
+    const requestBytes = jsonByteLength(request);
+    if (requestBytes === undefined || requestBytes > PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES) {
+      return this.boundedReject(request, requestBytes === undefined ? "request could not be measured" : "request too large");
+    }
+    const refusal = this.guard(request);
+    if (refusal) return refusal;
+
+    const registration = getPluginBridgeMethod(request.pluginId, request.contributionId, request.method);
+    if (!registration) return this.reject(request, `no handler registered for "${request.method}"`);
+    /*
+      Read here, at dispatch, and read once -- so the gate and the handler cannot disagree. This is
+      the live authorization: `canWrite` reaches through `plugins/hostRuntime.ts` into the current
+      presence roster, so an `observer` is refused even if this tab was opened as a collaborator,
+      and a collaborator is served even if this tab was restored from a layout written before any
+      role was known.
+    */
+    const canWrite = this.canWrite();
+    if (registration.requiresWrite && !canWrite) return this.reject(request, "this machine is read-only for you");
+
+    let result: unknown;
+    try {
+      result = await registration.handler(request.params, this.identity, {
+        canWrite,
+        takeBlob: (blobId) => this.takeBlob(blobId),
+        registerCleanup: (cleanup) => this.registerCleanup(cleanup),
+      });
+    } catch {
+      // Never the error's own text, and never `String(err)`: a rejection may carry a provider
+      // token, a filesystem path or a stack frame, and this crosses into a sandboxed iframe's
+      // postMessage payload -- exactly the boundary provider secrets must not cross. The thrown
+      // value is not even bound to a name here, so there is nothing to leak by accident later.
+      return this.reject(request, PLUGIN_BRIDGE_GENERIC_FAILURE);
+    }
+
+    // Disposed mid-flight (the pane closed, or the frame reloaded onto a fresh session): the
+    // authority this call was answered under is gone, so the answer goes nowhere.
+    if (this.disposed) return undefined;
+
+    const outcome: PluginBridgeCallResult = {
+      type: "cadre-plugin-bridge.result",
+      nonce: request.nonce,
+      pluginId: request.pluginId,
+      contributionId: request.contributionId,
+      instanceId: request.instanceId,
+      machineId: request.machineId,
+      sessionId: request.sessionId,
+      result: undefined,
+    };
+
+    // The binary answer, held to its own two bounds -- see `binaryResultPayload`. A failure here is
+    // the same generic refusal an over-size JSON result gets, for the same reason: the frame learns
+    // that its call did not produce an answer, and nothing about why.
+    if (isPluginBridgeBinaryResult(result)) {
+      const payload = binaryResultPayload(result);
+      if (payload === undefined) return this.reject(request, PLUGIN_BRIDGE_GENERIC_FAILURE);
+      return { ...outcome, result: payload, transfer: [payload.bytes] };
+    }
+
+    // A result is measured before it is posted for the same reason a request is: a handler that
+    // returns a whole asset library, or a cyclic object the port cannot carry, must fail as a
+    // refusal rather than as an unbounded frame or a thrown `postMessage`. The failure is the same
+    // generic string as a thrown handler, so the iframe cannot tell the two apart and learns
+    // nothing about the host's state from which one it got.
+    const resultBytes = jsonByteLength(result);
+    if (resultBytes === undefined || resultBytes > PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES) {
+      return this.reject(request, PLUGIN_BRIDGE_GENERIC_FAILURE);
+    }
+
+    return { ...outcome, result };
+  }
+
+  /**
+   * Validate and stage one blob frame.
+   */
+  handleBlob(raw: unknown): PluginBridgeBlobAck | PluginBridgeCallError | undefined {
+    if (this.disposed) return undefined;
+    if (!isBlobFrame(raw)) return undefined;
+    const frame = raw;
+
+    // The metadata only. `chunk` is an `ArrayBuffer`, which `JSON.stringify` renders as `{}` -- so
+    // measuring the envelope would report ~200 bytes for a 256 KiB frame and prove nothing. The
+    // bytes have their own bound, applied below; this one still has to hold, because `blobId` and
+    // `nonce` are attacker-chosen strings of unbounded length.
+    const metadataBytes = jsonByteLength({ ...frame, chunk: undefined });
+    if (metadataBytes === undefined || metadataBytes > PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES) {
+      return this.boundedReject(frame, metadataBytes === undefined ? "request could not be measured" : "request too large");
+    }
+    const refusal = this.guard(frame);
+    if (refusal) return refusal;
+
+    if (frame.chunk.byteLength === 0 || frame.chunk.byteLength > PLUGIN_BRIDGE_MAX_BLOB_CHUNK_BYTES) {
+      return this.reject(frame, PLUGIN_BRIDGE_BLOB_CHUNK_TOO_LARGE);
+    }
+
+    this.pruneBlobs();
+    let blob = this.blobs.get(frame.blobId);
+    if (!blob) {
+      // A new blob, so the two bounds that are about *holding* rather than about this frame: how
+      // many at once, and the first frame having to be `seq` 0. Fail-closed at the count cap --
+      // nothing staged is evicted to make room. See PLUGIN_BRIDGE_MAX_STAGED_BLOBS.
+      if (frame.seq !== 0) return this.reject(frame, PLUGIN_BRIDGE_BLOB_MALFORMED);
+      if (this.blobs.size >= PLUGIN_BRIDGE_MAX_STAGED_BLOBS) return this.reject(frame, PLUGIN_BRIDGE_BLOB_TOO_MANY);
+      blob = { chunks: [], received: 0, nextSeq: 0, complete: false, expiresAt: 0 };
+      this.blobs.set(frame.blobId, blob);
+    }
+    /*
+      Contiguous from zero, nothing after `final`, and the running total inside the bound -- the same
+      three rules `assetStudioTransfers.ts` holds the network stream to, and for the same reason: a
+      torn stream must fail rather than be assembled into a file that is short by one chunk. Any of
+      them discards the whole blob, because a buffer that has already accepted a frame it should not
+      have is not a buffer whose earlier frames can be trusted either.
+    */
+    if (blob.complete || frame.seq !== blob.nextSeq) {
+      this.blobs.delete(frame.blobId);
+      return this.reject(frame, PLUGIN_BRIDGE_BLOB_MALFORMED);
+    }
+    if (blob.received + frame.chunk.byteLength > PLUGIN_BRIDGE_MAX_BLOB_BYTES) {
+      this.blobs.delete(frame.blobId);
+      return this.reject(frame, PLUGIN_BRIDGE_BLOB_TOO_LARGE);
+    }
+
+    blob.chunks.push(new Uint8Array(frame.chunk));
+    blob.received += frame.chunk.byteLength;
+    blob.nextSeq += 1;
+    blob.complete = frame.final;
+    blob.expiresAt = this.now() + PLUGIN_BRIDGE_BLOB_TTL_MS;
+
+    return {
+      type: "cadre-plugin-bridge.blob.ack",
+      nonce: frame.nonce,
+      pluginId: frame.pluginId,
+      contributionId: frame.contributionId,
+      instanceId: frame.instanceId,
+      machineId: frame.machineId,
+      sessionId: frame.sessionId,
+      blobId: frame.blobId,
+      seq: frame.seq,
+      received: blob.received,
+      complete: blob.complete,
+    };
+  }
+
+  /**
+   * Every check both message kinds share, in the order a cheap one should precede an expensive one.
+   *
+   * One function rather than two copies, because these are the checks that keep a forged, stale or
+   * replayed frame out -- and two copies of them is two chances for the blob path to drift into
+   * being the lax one. The two entry points measure their different envelopes before reaching
+   * this function; see {@link handleBlob} for why a blob's bytes are measured separately.
+   */
+  private guard(envelope: PluginBridgeEnvelope): PluginBridgeCallError | undefined {
+    /*
+      Exact identity match. A dedicated `MessageChannel` already means no *other* iframe can reach
+      this port, but the script running inside *this* iframe still writes these fields itself --
+      and dispatch below trusts them to pick a handler and a permission, so a forged value (this
+      pane's own script claiming a different session, say) is refused rather than routed.
+    */
+    if (
+      envelope.pluginId !== this.identity.pluginId
+      || envelope.contributionId !== this.identity.contributionId
+      || envelope.instanceId !== this.identity.instanceId
+      || envelope.machineId !== this.identity.machineId
+      || envelope.sessionId !== this.identity.sessionId
+    ) {
+      return this.reject(envelope, "identity mismatch");
+    }
+
+    /*
+      A timestamp must be a *finite* number before either comparison against it means anything:
+      `NaN` makes every `>` false, so an unchecked `NaN` sails through both the expiry and the skew
+      test, and `Infinity` is a permanent free pass in one direction or the other. Both bounds are
+      then two-sided -- too old is stale, too far ahead can never become stale.
+    */
+    const now = this.now();
+    if (!Number.isFinite(envelope.ts)) return this.reject(envelope, "request timestamp is not a finite number");
+    if (envelope.ts - now > PLUGIN_BRIDGE_MAX_CLOCK_SKEW_MS) {
+      return this.reject(envelope, "request timestamp is in the future");
+    }
+    if (now - envelope.ts > PLUGIN_BRIDGE_REQUEST_TTL_MS) return this.reject(envelope, "request expired");
+
+    if (this.seenNonces.has(envelope.nonce)) return this.reject(envelope, "replayed request");
+
+    // Recorded only once every check above has passed, so a request refused on shape, identity,
+    // size or expiry costs nothing against the bound -- only one that reaches dispatch consumes a
+    // slot, and a flood of malformed frames cannot push a legitimate nonce out of the window.
+    if (!this.recordNonce(envelope.nonce, now, envelope.ts)) {
+      return this.reject(envelope, "too many requests in flight");
+    }
+    return undefined;
+  }
+
+  /** A refusal addressed to whatever the envelope claimed. Never carries a reason it was given. */
+  private reject(envelope: PluginBridgeEnvelope, message: string): PluginBridgeCallError {
+    return {
+      type: "cadre-plugin-bridge.error",
+      nonce: envelope.nonce,
+      pluginId: envelope.pluginId,
+      contributionId: envelope.contributionId,
+      instanceId: envelope.instanceId,
+      machineId: envelope.machineId,
+      sessionId: envelope.sessionId,
+      message,
+    };
+  }
+
+  /**
+   * Answer an oversized request only when the answer itself fits the bridge ceiling.
+   *
+   * Bulk in `params`, `method` or `blobId` is not echoed, so those requests still receive a useful
+   * refusal. An identity field or nonce must be echoed for correlation; if that makes the refusal
+   * oversized too, dropping it avoids turning one hostile request into an oversized response.
+   */
+  private boundedReject(envelope: PluginBridgeEnvelope, message: string): PluginBridgeCallError | undefined {
+    const refusal = this.reject(envelope, message);
+    const bytes = jsonByteLength(refusal);
+    return bytes !== undefined && bytes <= PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES ? refusal : undefined;
+  }
+
+  /**
+   * See {@link PluginBridgeCallContext.registerCleanup} for the contract this implements.
+   */
+  private registerCleanup(cleanup: () => void): () => void {
+    if (this.disposed) {
+      try {
+        cleanup();
+      } catch {
+        // As in `dispose`: nothing to report, and the caller is about to be discarded anyway.
+      }
+      return () => {};
+    }
+    this.cleanups.add(cleanup);
+    return () => {
+      this.cleanups.delete(cleanup);
+    };
+  }
+
+  /** See {@link PluginBridgeCallContext.takeBlob}: complete blobs only, once each. */
+  private takeBlob(blobId: string): Uint8Array | undefined {
+    this.pruneBlobs();
+    const blob = this.blobs.get(blobId);
+    if (!blob?.complete) return undefined;
+    this.blobs.delete(blobId);
+    return joinBlob(blob);
+  }
+
+  /** Drop whatever has sat unfinished past its TTL. Lazy on purpose -- see PLUGIN_BRIDGE_BLOB_TTL_MS. */
+  private pruneBlobs(): void {
+    const now = this.now();
+    for (const [blobId, blob] of [...this.blobs]) {
+      if (blob.expiresAt <= now) this.blobs.delete(blobId);
+    }
+  }
+
+  /** `false` when the live window is full -- the caller must refuse rather than evict. */
+  private recordNonce(nonce: string, now: number, ts: number): boolean {
+    if (this.seenNonces.size >= PLUGIN_BRIDGE_MAX_LIVE_NONCES) {
+      for (const [seen, expiresAt] of this.seenNonces) {
+        if (expiresAt <= now) this.seenNonces.delete(seen);
+      }
+      if (this.seenNonces.size >= PLUGIN_BRIDGE_MAX_LIVE_NONCES) return false;
+    }
+    // `max(now, ts)` so a timestamp inside the tolerated skew still buys a full window: the last
+    // instant a replay of this exact request could pass the checks above is `ts + TTL`.
+    this.seenNonces.set(nonce, Math.max(now, ts) + PLUGIN_BRIDGE_REQUEST_TTL_MS);
+    return true;
+  }
+}
+
+export interface PluginBridgeHost {
+  dispose(): void;
+}
+
+export interface PluginBridgeHostOptions {
+  /**
+   * Told once, after a second `load` has revoked the channel and the frame's dataset reads
+   * `"revoked"`. The bridge itself never grants the new document anything -- it cannot tell a
+   * hostile self-navigation from the reload a `srcdoc` iframe performs whenever the DOM re-parents
+   * it, which VS Code's gridview does on every group collapse and layout toggle. The *owner* of the
+   * iframe can tell them apart well enough to act: it may discard this element and build a fresh
+   * one, which is guaranteed to load the trusted document. See `PluginFrameController`.
+   */
+  onRevoked?: () => void;
+}
+
+/**
+ * Wire one {@link PluginBridgeSession} to one iframe: build the `MessageChannel` after its first
+ * controlled document loads, transfer `port2` in exactly one `postMessage`, and route every
+ * message that arrives on the `port1` this host kept through validation and dispatch.
+ */
+export function attachPluginBridge(
+  iframe: HTMLIFrameElement,
+  identity: PluginBridgeIdentity,
+  canWrite: () => boolean,
+  options: PluginBridgeHostOptions = {},
+): PluginBridgeHost {
+  let session: PluginBridgeSession | undefined;
+  let port: MessagePort | undefined;
+  let disposed = false;
+  let admittedDocument = false;
+  let revoked = false;
+
+  const closeChannel = (): void => {
+    session?.dispose();
+    session = undefined;
+    if (port) {
+      port.onmessage = null;
+      port.close();
+      port = undefined;
+    }
+  };
+
+  iframe.dataset.cadrePluginDocument = "loading";
+  const onLoad = (): void => {
+    if (disposed) return;
+    closeChannel();
+    if (admittedDocument) {
+      iframe.dataset.cadrePluginDocument = "revoked";
+      // Every grant is gone before the owner hears of it, so whatever it does next -- including
+      // nothing -- the replaced document holds no port. Told once per host: a document that keeps
+      // reloading after the owner declined to rebuild is not news.
+      if (!revoked) {
+        revoked = true;
+        options.onRevoked?.();
+      }
+      return;
+    }
+    admittedDocument = true;
+    const channel = new MessageChannel();
+    // Captured in locals as well as in the mutable slots: a handler still awaiting when a later
+    // `load` swaps both must answer on -- and be checked against -- the pair it began under, and
+    // must not post at all once that pair is no longer the live one.
+    const boundSession = new PluginBridgeSession(identity, canWrite);
+    const boundPort = channel.port1;
+    session = boundSession;
+    port = boundPort;
+    boundPort.onmessage = (event: MessageEvent) => {
+      /*
+        Blob frames are answered **synchronously**, calls asynchronously, and the two are told apart
+        by `type` alone. A blob frame carries a transferred `ArrayBuffer` and stages it; answering it
+        on a later microtask would mean the frame side either pipelines into a buffer that may have
+        already refused it, or stalls for a round trip per 256 KiB.
+      */
+      const raw: unknown = event.data;
+      if (typeof raw === "object" && raw !== null && (raw as { type?: unknown }).type === "cadre-plugin-bridge.blob") {
+        const ack = boundSession.handleBlob(raw);
+        if (ack !== undefined && port === boundPort) postPluginBridgeOutcome(boundPort, ack);
+        return;
+      }
+      void boundSession.handle(raw).then((response) => {
+        // Posted through the helper rather than directly, so a binary result's buffer is *moved*
+        // and its `transfer` key never reaches the frame. See `postPluginBridgeOutcome`.
+        if (response !== undefined && port === boundPort) postPluginBridgeOutcome(boundPort, response);
+      });
+    };
+    boundPort.start();
+    const contentWindow = iframe.contentWindow;
+    if (!contentWindow) return;
+    const init: PluginBridgeInit = {
+      type: "cadre-plugin-bridge.init",
+      pluginId: identity.pluginId,
+      contributionId: identity.contributionId,
+      instanceId: identity.instanceId,
+      machineId: identity.machineId,
+      sessionId: identity.sessionId,
+    };
+    // `"*"` is the only legal target origin for a sandboxed frame with no `allow-same-origin`: it
+    // has no origin of its own to name. That is not a weakened check -- the payload here carries
+    // no secret, and the port transferred alongside it is the actual capability; anyone who could
+    // intercept this postMessage already shares this page's process.
+    contentWindow.postMessage(init, "*", [channel.port2]);
+    // Host-observable readiness for layout/screenshot settling. This says only that the document
+    // loaded and received its private port; it grants no authority and reads no opaque-frame DOM.
+    iframe.dataset.cadrePluginDocument = "loaded";
+  };
+  iframe.addEventListener("load", onLoad);
+
+  return {
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      iframe.removeEventListener("load", onLoad);
+      closeChannel();
+    },
+  };
+}
+
+/** A per-pane cryptographically random instance id -- never `Math.random()`, which is not a CSPRNG. */
+/** A random hex token for a host that may lack `crypto.randomUUID` (a non-secure WKWebView page). */
+export function randomPluginToken(): string {
+  return randomPluginInstanceId();
+}
+
+export function randomPluginInstanceId(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}

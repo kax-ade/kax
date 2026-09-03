@@ -21,6 +21,14 @@ pub struct Paths {
     pub native_cli: Option<String>,
     pub state_dir: String,
     pub is_dev: bool,
+    /// The packaged Asset Studio bundle (`service.mjs` and its `node_modules`), handed to the daemon
+    /// as `CADRE_PLUGIN_ROOT`. `null` in dev, where the daemon finds the checkout's copy itself.
+    ///
+    /// No Node runtime rides with it: the daemon finds one on the machine, or the person chooses or
+    /// downloads one from Settings (`crates/cadred/src/node_runtime.rs`). The 30 MB sidecar this
+    /// used to pair with was the wrong shape as well as too large -- Node has to exist where the
+    /// *daemon* runs, which is not always where the app is installed.
+    pub plugin_root: Option<String>,
 }
 
 /// §7.1: one state root, `CADRE_CONFIG_DIR ?? ~/.cadre` — the *same* directory a contributor's
@@ -135,6 +143,26 @@ pub fn resolve_native_cli(
     exists(&resource).then_some(resource)
 }
 
+/// Where the plugin bundle was installed, relative to the resource directory.
+pub const PLUGIN_BUNDLE_DIR: [&str; 2] = ["plugin-bundles", "asset-studio"];
+
+/// The packaged Asset Studio bundle: `<resources>/plugin-bundles/asset-studio/service.mjs`. `None`
+/// in dev (the daemon resolves the checkout itself) and when the bundle is missing — the daemon then
+/// reports the plugin unavailable rather than running a checkout's copy from an installed app.
+pub fn resolve_plugin_bundle(
+    is_dev: bool,
+    resource_dir: Option<&Path>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    if is_dev {
+        return None;
+    }
+    let root = PLUGIN_BUNDLE_DIR
+        .iter()
+        .fold(without_verbatim_prefix(resource_dir?), |path, part| path.join(part));
+    exists(&root.join("service.mjs")).then_some(root)
+}
+
 /// Strip Windows' **verbatim** prefix (`\\?\`) from a path, leaving one that can be spawned.
 ///
 /// This is not tidying. `AppHandle::path().resource_dir()` canonicalises, and on Windows a
@@ -228,7 +256,8 @@ fn unrepresentable_in_win32(component: &std::path::Component<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        resolve_native_cli, state_dir_from, without_verbatim_prefix, DEV_NATIVE_CLI_DIRS,
+        resolve_native_cli, resolve_plugin_bundle, state_dir_from, without_verbatim_prefix,
+        DEV_NATIVE_CLI_DIRS,
         NATIVE_CLI_STEM,
     };
     use std::fs;
@@ -945,5 +974,20 @@ mod tests {
                 "`{version}` has a leading zero in `{field}`, which is not a valid semver field",
             );
         }
+    }
+
+    #[test]
+    fn the_plugin_bundle_needs_its_service_and_never_resolves_in_dev() {
+        let resource = if cfg!(windows) {
+            Path::new(r"C:\Program Files\Gear Cadre\resources")
+        } else {
+            Path::new("/Applications/Gear Cadre.app/Contents/Resources")
+        };
+        let root = resource.join("plugin-bundles/asset-studio");
+        let service = root.join("service.mjs").to_string_lossy().into_owned();
+        assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[&service])), Some(root));
+        assert_eq!(resolve_plugin_bundle(true, Some(resource), &only(&[&service])), None);
+        assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[])), None);
+        assert_eq!(resolve_plugin_bundle(false, None, &only(&[&service])), None);
     }
 }

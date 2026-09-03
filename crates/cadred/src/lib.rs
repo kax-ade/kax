@@ -183,6 +183,7 @@
 #![forbid(unsafe_code)]
 
 pub mod adapters;
+pub mod asset_studio;
 pub mod bindings;
 pub mod daemon;
 pub mod discovery;
@@ -196,7 +197,9 @@ pub mod mirror;
 #[cfg(test)]
 mod mirror_measure;
 pub mod models;
+pub mod node_runtime;
 pub mod paths;
+pub mod plugins;
 pub mod projects;
 pub mod providers;
 pub mod search;

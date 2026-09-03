@@ -71,4 +71,13 @@ describe("applyTheme", () => {
       expect(meta?.content).toBe("#ffffff");
     });
   });
+
+  it("mirrors --surface-style to data-surface, and reads flat when a theme does not say", () => {
+    const root = document.createElement("div");
+    applyTheme({ "--surface-style": "pop" }, "light", root);
+    expect(root.dataset.surface).toBe("pop");
+    // Back to a theme with no surface block: the attribute must not stick, or the pop shadow would.
+    applyTheme({ "--background": "#fff" }, "light", root);
+    expect(root.dataset.surface).toBe("flat");
+  });
 });

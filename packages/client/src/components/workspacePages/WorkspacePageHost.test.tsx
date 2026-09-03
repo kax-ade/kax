@@ -22,6 +22,7 @@ vi.mock("./MembersPage.js", () => ({ MembersPage: () => <div>members body</div> 
 vi.mock("./MachineSettingsPage.js", () => ({
   MachineSettingsPage: () => <div>machine body</div>,
 }));
+vi.mock("./PluginStorePage.js", () => ({ PluginStorePage: () => <div>plugin store body</div> }));
 
 beforeEach(() => {
   resetWorkspacePage();
@@ -71,6 +72,7 @@ describe("WorkspacePageHost", () => {
 
   it.each([
     ["search", "Search all chats", "search body"],
+    ["plugins", "Plugin Store", "plugin store body"],
     ["settings", "Workspace settings", "settings body"],
     ["members", "Members", "members body"],
   ] as const)("frames the %s page with its own title", (id, title, body) => {
@@ -229,6 +231,7 @@ describe("WorkspacePageHost", () => {
   it.each([
     ["settings", true],
     ["members", true],
+    ["plugins", true],
     ["search", false],
   ] as const)("moves focus into the %s page: %s", (id, focused) => {
     mount();

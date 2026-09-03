@@ -4,7 +4,6 @@ import userEvent from "@testing-library/user-event";
 import { AppearanceSettings } from "./AppearanceSettings.js";
 import { AppProvider } from "../../react/context.js";
 import { createSessionStore } from "../../store/store.js";
-import { BUILTIN_THEMES } from "../../theme/builtins/index.js";
 import type { Controller } from "../../store/controller.js";
 
 const noop = () => ({}) as unknown as Controller;
@@ -16,7 +15,6 @@ describe("AppearanceSettings", () => {
   it("switches theme, mode, and font through the store", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
-    store.getState().setAvailableThemes(BUILTIN_THEMES);
     render(
       <AppProvider value={{ store, controller: noop() }}>
         <AppearanceSettings />

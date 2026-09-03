@@ -244,6 +244,48 @@ describe("MultiMachineTransport", () => {
     expect(clients.get("a")!.sent.some((c) => c.type === "session.search")).toBe(false);
   });
 
+  it("keeps plugin commands local instead of forwarding them through fan-out", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("a");
+    clients.get("a")!.sent.length = 0;
+
+    expect(transport.send({ type: "machine.plugins.read", machineId: "a", requestId: "r-1" })).toBe(false);
+    expect(transport.send({
+      type: "machine.plugins.setEnabled",
+      machineId: "a",
+      pluginId: "asset-studio",
+      enabled: true,
+      requestId: "r-2",
+    })).toBe(false);
+    expect(transport.send({
+      type: "machine.plugins.config.read",
+      machineId: "a",
+      pluginId: "asset-studio",
+      requestId: "r-config-read",
+    })).toBe(false);
+    expect(transport.send({
+      type: "machine.plugins.config.write",
+      machineId: "a",
+      pluginId: "asset-studio",
+      values: { model: "gpt-image-1" },
+      requestId: "r-config-write",
+    })).toBe(false);
+    expect(transport.send({
+      type: "plugin.call",
+      context: { machineId: "a", sessionId: "s-a" },
+      pluginId: "asset-studio",
+      contributionId: "asset-studio.editor",
+      method: "listProjects",
+      requestId: "r-3",
+    })).toBe(false);
+    // The Node runtime the daemon runs a service with is a fact about *its* box, read and written
+    // over the local socket only, exactly as the roster is.
+    expect(transport.send({ type: "machine.node.read", machineId: "a", requestId: "r-node-read" })).toBe(false);
+    expect(transport.send({ type: "machine.node.write", machineId: "a", path: "/usr/bin/node", requestId: "r-node-write" })).toBe(false);
+    expect(transport.send({ type: "machine.node.install", machineId: "a", requestId: "r-node-install" })).toBe(false);
+    expect(clients.get("a")!.sent).toEqual([]);
+  });
+
   it("tags events by source machine and uses that route for session commands", async () => {
     const { transport, clients } = makeTransport();
     const events: DaemonEventMsg[] = [];
