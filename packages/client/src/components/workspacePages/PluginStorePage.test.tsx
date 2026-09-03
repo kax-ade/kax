@@ -146,16 +146,18 @@ beforeEach(() => {
 });
 
 describe("PluginStorePage", () => {
-  it("loads the local roster but presents only the v1 Asset Studio catalog", async () => {
+  it("loads the local roster and lists every plugin the daemon reports -- the roster is the catalog", async () => {
     const activeController = mount(seed({ plugins: [PLUGIN, FUTURE_PLUGIN] }));
 
     expect(await screen.findByText("Asset Studio")).toBeDefined();
-    expect(screen.getByText("Official")).toBeDefined();
+    expect(screen.getAllByText("Official")).toHaveLength(2);
     expect(screen.getByText("Version 0.2.0")).toBeDefined();
     expect(screen.getByText(PLUGIN.manifest.description!)).toBeDefined();
     expect(screen.getByText("Editor")).toBeDefined();
     expect(screen.getByText("Service")).toBeDefined();
-    expect(screen.queryByText("Desktop Pet")).toBeNull();
+    // A bundled widget plugin is offered too: this page is the only place a plugin can be turned on.
+    expect(screen.getByText("Desktop Pet")).toBeDefined();
+    expect(screen.getByText("Widget")).toBeDefined();
     expect(activeController.readMachinePlugins).toHaveBeenCalledWith("m-1");
   });
 
