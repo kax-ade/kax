@@ -963,10 +963,12 @@ export const session = {
      * failed" and had not. These three come off the wire (`state_update { state: "idle", stopReason
      * }`) and describe the round itself.
      *
-     * The header still falls back to `someFailed` for a transcript carrying **no** lifecycle edge at
-     * all — an archive from before those were recorded. There the old inference is the only signal
-     * there is, the row is drawn red on it, and a red row with no word on it is the exact defect
-     * `someFailed` exists to prevent.
+     * The header no longer falls back to `someFailed` for a transcript carrying **no** lifecycle
+     * edge (a mirror, an older archive). It did, and on a live mirrored session — where *every* round
+     * is edgeless — that put "something failed" in red on the round line for any step that errored,
+     * directly above the tool-run row saying the same words about the step that actually did. The
+     * round line now says how long, and how it ended when the session said; the step's verdict is
+     * the step's row's to give.
      *
      * Three words out of nine wire reasons, because a header row is not where a reader learns the
      * difference between `max_tokens` and `end_turn` — see `roundOutcomeOf`. Lower case, because

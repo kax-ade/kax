@@ -153,6 +153,31 @@ test.describe("transcript rounds", () => {
     await expect(headerOf(live)).not.toContainText("done");
   });
 
+  /**
+   * **A mirrored session's newest round is live, not "not cancelled".** A terminal-driven
+   * conversation carries no `state_update`, so with `running` read off that stream the round folded
+   * to its last tool call under a frozen "cooked for" while the occupant's `claude` worked on — one
+   * step visible at a time, a stopwatch that never moved. The round is now treated as in flight until
+   * the process is known gone: every step shown, present tense, and the clock **counting**, which is
+   * what the two readings a second apart prove.
+   */
+  test("treats a mirrored session's newest round as live: every step shown, clock counting", async ({ page }) => {
+    await gotoScenario(page, "occupied-session-live-round");
+    const live = rounds(page).last();
+    await expect(live).toHaveAttribute("data-round-running", "");
+    await expect(headerOf(live).locator("button")).toHaveAttribute("aria-expanded", "true");
+    // All three steps, across two tool runs — not only the closing one.
+    await expect(live.locator("[data-tool-call]")).toHaveCount(3);
+    await expect(live.locator("[data-tool-run]")).toHaveCount(2);
+    const header = headerOf(live);
+    await expect(header).toContainText("cooking for");
+    await expect(header).not.toContainText("cancelled");
+    await expect(header).not.toContainText("something failed");
+    // The clock moves: the same header, read again after the interval has had a chance to fire.
+    const before = (await header.textContent()) ?? "";
+    await expect.poll(async () => header.textContent(), { timeout: 4_000 }).not.toBe(before);
+  });
+
   test("draws one tool call as one line until it is opened", async ({ page }) => {
     await gotoScenario(page, "session-rounds-running");
     const call = rounds(page).last().locator("[data-tool-call]").first();

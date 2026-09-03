@@ -660,27 +660,37 @@ export function SessionPanel({
   const activity = useMemo(() => sessionActivity(events), [events]);
   const turnRunning = activity.kind === "running";
   /**
-   * Is the newest round still open — which is a wider question than `turnRunning`, and the one the
-   * round header asks. A turn blocked on a permission request has not ended: the agent is waiting on
-   * a person, and a header that read "cancelled" over the very prompt asking them was the same
-   * defect as the mirror case below, from a different edge.
-   *
-   * `dead` closes it whatever the last edge said: a process that is gone is waiting on nobody, and a
-   * turn whose last word was `requires_action` before it died would otherwise hold the header open
-   * for good.
-   */
-  const roundOpen = !dead && activity.kind !== "idle";
-  /**
-   * Whether `roundOpen === false` is a fact or an absence.
+   * Whether `activity.kind === "idle"` is a fact or an absence.
    *
    * A mirrored conversation publishes no `state_update` at all — a re-read transcript is not a
    * running session, and the daemon's lifecycle is deliberately never fed one — so its newest round
-   * reads "not running" here whatever the occupant's process is doing. The header must not infer
+   * reads "idle" there whatever the occupant's process is doing. The header must not infer
    * `cancelled` from that silence, which is what it did: a human's live Claude session, nine tool
    * uses into a round, read "cooked for 8m 6s, 9 tool uses, cancelled" with its work folded away.
    * `dead` counts as known, because a process that is gone has stopped whatever it was doing.
    */
   const roundSettled = useMemo(() => dead || lifecycleKnown(events), [dead, events]);
+  /**
+   * Is the newest round still open — which is a wider question than `turnRunning`, and the one the
+   * round header asks. A turn blocked on a permission request has not ended: the agent is waiting on
+   * a person, and a header that read "cancelled" over the very prompt asking them was the same
+   * defect as the mirror case above, from a different edge.
+   *
+   * **An unsettled round on a live session is open.** Fixing the *word* for the mirror case above
+   * left the *fold* and the *clock* wrong: with `running` false the round still collapsed to its
+   * last block and the header still read "cooked for 8m 6s", frozen, while the occupant's `claude`
+   * worked on — so a person watching a terminal session in CADRE saw one tool call at a time and a
+   * stopwatch that never moved. The transcript's silence is not evidence the round ended; the one
+   * thing that is evidence is the process going away, which `dead` says (a mirror flips to `ended`
+   * after `DEFAULT_IDLE` without a write). Until then the honest rendering is the live one: every
+   * step shown, the clock ticking. A round that in fact finished on a still-live mirror reads as
+   * running for at most that idle horizon, which is the price of never folding live work away.
+   *
+   * `dead` closes it whatever the last edge said: a process that is gone is waiting on nobody, and a
+   * turn whose last word was `requires_action` before it died would otherwise hold the header open
+   * for good.
+   */
+  const roundOpen = !dead && (activity.kind !== "idle" || !roundSettled);
   /**
    * What is waiting to be sent to this session's agent.
    *

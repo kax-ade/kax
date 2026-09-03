@@ -570,14 +570,24 @@ describe("SessionPanel", () => {
     const show = (store: ReturnType<typeof createSessionStore>) =>
       render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
 
-    it("does not call a mirrored session's round cancelled", () => {
+    /**
+     * **A live mirror's newest round is treated as running, not merely as not-cancelled.** Fixing
+     * only the word left a person watching their terminal session in CADRE with the round folded to
+     * its last tool call and a stopwatch reading "cooked for 8m 6s" that never moved. The transcript's
+     * silence is not evidence the round ended; the process going away is (the next test).
+     */
+    it("shows a mirrored session's newest round as live: ticking, expanded, and not cancelled", () => {
       const store = createSessionStore();
       seed(store, "occupied", { occupant: { kind: "process", pid: 4821, cwd: "/x" } });
       work(store, 1);
       show(store);
       expect(headers().length).toBeGreaterThan(0);
-      expect(headers().some((row) => row.includes("cooked for"))).toBe(true);
+      expect(headers().some((row) => row.includes("cooking for"))).toBe(true);
+      expect(headers().some((row) => row.includes("cooked for"))).toBe(false);
       expect(headers().some((row) => row.includes("cancelled"))).toBe(false);
+      // Expanded: the work is on screen without being asked for.
+      expect(document.querySelector('[data-round-header] button[aria-expanded="true"]')).not.toBeNull();
+      expect(document.querySelector("[data-round-running]")).not.toBeNull();
     });
 
     it("does not let edges from before a terminal resume speak for the round in flight", () => {
