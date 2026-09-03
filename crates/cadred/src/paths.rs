@@ -1912,6 +1912,220 @@ pub fn resolve_account(config_dir: &Path, relay_url_override: Option<&str>) -> R
     }
 }
 
+/// `~/.cadre/plugins.json` — which bundled plugins are enabled on this machine.
+///
+/// Its own file rather than a section of `config.json`, for the reason [`providers_path`] gives for
+/// its own file: a plugin roster is unrelated to model/provider configuration, and one writer per
+/// file is what keeps `patch_config`'s "two unrelated sections, one lock" argument from having to
+/// stretch to a third concern. Unlike `providers.json` it holds no secret, so it is written with the
+/// ordinary mode.
+#[must_use]
+pub fn plugins_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("plugins.json")
+}
+
+/// The document `plugins.json` holds: the id of every plugin a person has turned on.
+///
+/// **A set of enabled ids, not a map of every known plugin to a bool.** The bundled registry
+/// ([`crate::plugins::bundled_manifests`]) is what enumerates every plugin this build ships, and it
+/// changes with the build; this file only has to say which of *whatever a given daemon ships* a
+/// person opted into. That is also why a plugin id no longer bundled is harmless to leave here: it
+/// is simply absent from `machine.plugins.result` the next time it is joined against the registry,
+/// rather than a stale key the registry has to explain.
+///
+/// Every plugin starts **disabled**: an id absent from `enabled` — including every id, on a machine
+/// that has never written this file — is off. That is why the type has no separate "unset" state.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct StoredPlugins {
+    #[serde(default)]
+    pub enabled: std::collections::BTreeSet<String>,
+}
+
+/// Read which plugins are enabled. A missing, unreadable or invalid file yields none enabled —
+/// obeying this module's one rule: a broken optional file must not stop the daemon, and the safe
+/// direction for "the roster could not be read" is the same default a fresh install has.
+#[must_use]
+pub fn read_enabled_plugins(state_dir: &Path) -> std::collections::BTreeSet<String> {
+    let Ok(raw) = std::fs::read_to_string(plugins_path(state_dir)) else {
+        return std::collections::BTreeSet::new();
+    };
+    match serde_json::from_str::<StoredPlugins>(&raw) {
+        Ok(stored) => stored.enabled,
+        Err(err) => {
+            eprintln!(
+                "[cadre] plugins.json is invalid ({err}) -- ignoring it and treating every plugin as disabled"
+            );
+            std::collections::BTreeSet::new()
+        }
+    }
+}
+
+/// Turn one plugin on or off, leaving every other id in the roster alone.
+///
+/// **Read-modify-write under a lock scoped to this file**, the same shape [`write_stored_provider`]
+/// and [`patch_config`] use and for the same reason: two writers racing must not lose the earlier
+/// one's whole document, only its own toggle. Written to a scratch file and renamed over the target
+/// — [`scratch_path`] — so a write interrupted by a crash or a full disk cannot leave a half-written
+/// `plugins.json` that the next boot would read as "every plugin disabled", silently undoing
+/// whatever else was on already.
+///
+/// **Disabling never discards anything**, because there is nothing here to discard: this file holds
+/// only the on/off bit, never a plugin's own data, so removing an id from `enabled` is the complete
+/// and only effect of a disable.
+///
+/// Refuses an unparseable existing file rather than overwriting it — the same rule every other
+/// writer in this module holds, and the reason is the same: a write must not silently delete a
+/// roster a hand edit was in the middle of describing.
+///
+/// # Errors
+///
+/// `InvalidData` when the file exists and is not a JSON object of the expected shape; otherwise the
+/// underlying `io::Error` from creating the directory or writing the file.
+pub fn set_plugin_enabled(
+    state_dir: &Path,
+    plugin_id: &str,
+    enabled: bool,
+) -> std::io::Result<PathBuf> {
+    let _guard = lock_plugin_writes(state_dir)?;
+    let path = plugins_path(state_dir);
+    let mut stored = match std::fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str::<StoredPlugins>(&raw).map_err(|err| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "{} is not valid JSON ({err}); fix it by hand and try again",
+                    path.display()
+                ),
+            )
+        })?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => StoredPlugins::default(),
+        Err(err) => return Err(err),
+    };
+    #[cfg(test)]
+    if let Ok(marker) = std::env::var("CADRE_TEST_PLUGIN_WRITE_MARKER") {
+        std::fs::write(marker, b"read")?;
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    if enabled {
+        stored.enabled.insert(plugin_id.to_string());
+    } else {
+        stored.enabled.remove(plugin_id);
+    }
+    std::fs::create_dir_all(state_dir)?;
+    let json = serde_json::to_string_pretty(&stored)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+    let scratch = scratch_path(&path);
+    std::fs::write(&scratch, format!("{json}\n"))?;
+    if let Err(err) = std::fs::rename(&scratch, &path) {
+        let _ = std::fs::remove_file(&scratch);
+        return Err(err);
+    }
+    Ok(path)
+}
+
+/// Hold off every writer of `plugins.json`, including another process using the same state dir.
+/// `<state_dir>/<plugin_id>.json` -- one plugin's non-secret settings, the file its service is
+/// configured from (`asset_studio::router::StudioConfig::read` reads `asset-studio.json`).
+#[must_use]
+pub fn plugin_config_path(state_dir: &Path, plugin_id: &str) -> PathBuf {
+    state_dir.join(format!("{plugin_id}.json"))
+}
+
+/// `<state_dir>/<plugin_id>.secrets.json` -- the plugin's secret settings, written `0o600` like
+/// `providers.json`, kept apart so the values file can stay world-readable and never carries one.
+#[must_use]
+pub fn plugin_secrets_path(state_dir: &Path, plugin_id: &str) -> PathBuf {
+    state_dir.join(format!("{plugin_id}.secrets.json"))
+}
+
+/// The plugin's settings object, empty when the file is missing or is not a JSON object.
+#[must_use]
+pub fn read_plugin_config(state_dir: &Path, plugin_id: &str) -> serde_json::Map<String, serde_json::Value> {
+    std::fs::read_to_string(plugin_config_path(state_dir, plugin_id))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|value| match value {
+            serde_json::Value::Object(map) => Some(map),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// Merge `values` into the plugin's settings object: an empty string removes the key, anything
+/// else replaces it, and keys the caller did not name (a service's own extra fields) are kept.
+pub fn write_plugin_config(
+    state_dir: &Path,
+    plugin_id: &str,
+    values: &std::collections::BTreeMap<String, String>,
+) -> std::io::Result<()> {
+    let _guard = lock_plugin_writes(state_dir)?;
+    let mut stored = read_plugin_config(state_dir, plugin_id);
+    for (key, value) in values {
+        if value.is_empty() {
+            stored.remove(key);
+        } else {
+            stored.insert(key.clone(), serde_json::Value::String(value.clone()));
+        }
+    }
+    let json = serde_json::to_string_pretty(&serde_json::Value::Object(stored))
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+    std::fs::write(plugin_config_path(state_dir, plugin_id), json)
+}
+
+#[must_use]
+pub fn read_plugin_secrets(state_dir: &Path, plugin_id: &str) -> std::collections::BTreeMap<String, String> {
+    std::fs::read_to_string(plugin_secrets_path(state_dir, plugin_id))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// One secret setting's value, when it is set and non-empty.
+#[must_use]
+pub fn plugin_secret(state_dir: &Path, plugin_id: &str, key: &str) -> Option<String> {
+    read_plugin_secrets(state_dir, plugin_id)
+        .remove(key)
+        .filter(|value| !value.is_empty())
+}
+
+/// Merge `updates` into the plugin's secrets: `None` or an empty string clears a key. `0o600`.
+pub fn write_plugin_secrets(
+    state_dir: &Path,
+    plugin_id: &str,
+    updates: &std::collections::BTreeMap<String, Option<String>>,
+) -> std::io::Result<()> {
+    let _guard = lock_plugin_writes(state_dir)?;
+    let mut stored = read_plugin_secrets(state_dir, plugin_id);
+    for (key, value) in updates {
+        match value {
+            Some(value) if !value.is_empty() => {
+                stored.insert(key.clone(), value.clone());
+            }
+            _ => {
+                stored.remove(key);
+            }
+        }
+    }
+    write_private_json(&plugin_secrets_path(state_dir, plugin_id), &stored)
+}
+
+fn lock_plugin_writes(
+    state_dir: &Path,
+) -> std::io::Result<(std::sync::MutexGuard<'static, ()>, std::fs::File)> {
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let process = WRITE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::fs::create_dir_all(state_dir)?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(state_dir.join(".plugins.lock"))?;
+    file.lock()?;
+    Ok((process, file))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1921,6 +2135,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
+    }
+
+    #[test]
+    fn plugin_write_child() {
+        let Ok(state_dir) = std::env::var("CADRE_TEST_PLUGIN_WRITE_STATE") else {
+            return;
+        };
+        set_plugin_enabled(Path::new(&state_dir), "child-plugin", true).expect("child write");
+    }
+
+    #[test]
+    fn two_processes_do_not_lose_each_others_plugin_toggle() {
+        let dir = temp_dir("plugin-cross-process");
+        let marker = dir.join("child-read");
+        let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
+        command
+            .args(["--exact", "paths::tests::plugin_write_child", "--test-threads=1"])
+            .env("CADRE_TEST_PLUGIN_WRITE_STATE", &dir)
+            .env("CADRE_TEST_PLUGIN_WRITE_MARKER", &marker)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            command.creation_flags(0x0800_0000);
+        }
+        let mut child = command.spawn().expect("spawn child writer");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !marker.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(marker.exists(), "child never reached its read-modify-write section");
+
+        set_plugin_enabled(&dir, "parent-plugin", true).expect("parent write");
+        assert!(child.wait().expect("wait child").success());
+        assert_eq!(
+            read_enabled_plugins(&dir),
+            ["child-plugin".to_string(), "parent-plugin".to_string()].into_iter().collect()
+        );
     }
 
     #[test]
@@ -2739,5 +2992,76 @@ mod tests {
     fn clearing_an_absent_active_pointer_is_success() {
         let dir = temp_dir("clear-absent-pointer");
         clear_active_account_id(&dir).expect("an absent pointer already satisfies the post-condition");
+    }
+
+    #[test]
+    fn a_plugin_this_machine_has_never_seen_is_disabled_by_default() {
+        let dir = temp_dir("plugins-default-disabled");
+        assert!(read_enabled_plugins(&dir).is_empty());
+    }
+
+    #[test]
+    fn enabling_then_disabling_a_plugin_round_trips_through_the_file() {
+        let dir = temp_dir("plugins-round-trip");
+        set_plugin_enabled(&dir, "asset-studio", true).expect("enable");
+        assert_eq!(
+            read_enabled_plugins(&dir),
+            ["asset-studio".to_string()].into_iter().collect()
+        );
+
+        set_plugin_enabled(&dir, "asset-studio", false).expect("disable");
+        assert!(
+            read_enabled_plugins(&dir).is_empty(),
+            "disabling removes the id from the roster"
+        );
+    }
+
+    #[test]
+    fn enabling_one_plugin_leaves_another_alone() {
+        let dir = temp_dir("plugins-independent");
+        set_plugin_enabled(&dir, "asset-studio", true).expect("enable a");
+        set_plugin_enabled(&dir, "test-pet", true).expect("enable b");
+        set_plugin_enabled(&dir, "asset-studio", false).expect("disable a");
+
+        let enabled = read_enabled_plugins(&dir);
+        assert!(!enabled.contains("asset-studio"));
+        assert!(
+            enabled.contains("test-pet"),
+            "disabling one id must not touch the other's entry"
+        );
+    }
+
+    #[test]
+    fn a_write_survives_across_the_scratch_and_rename_and_is_never_left_half_written() {
+        let dir = temp_dir("plugins-atomic");
+        let path = set_plugin_enabled(&dir, "asset-studio", true).expect("enable");
+        // The published file is valid JSON immediately after the call returns -- no scratch file
+        // left beside it, and nothing to reconcile on the next boot.
+        let raw = std::fs::read_to_string(&path).expect("read back");
+        let stored: StoredPlugins = serde_json::from_str(&raw).expect("valid json");
+        assert!(stored.enabled.contains("asset-studio"));
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "no scratch file should survive a successful write"
+        );
+    }
+
+    #[test]
+    fn an_unparseable_plugins_file_is_refused_rather_than_overwritten() {
+        let dir = temp_dir("plugins-invalid");
+        std::fs::write(plugins_path(&dir), "{ not json").expect("write garbage");
+        let err = set_plugin_enabled(&dir, "asset-studio", true).expect_err("must refuse");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        // The garbage is untouched -- a refusal must not overwrite what a hand edit was mid-way
+        // through writing.
+        assert_eq!(
+            std::fs::read_to_string(plugins_path(&dir)).expect("still there"),
+            "{ not json"
+        );
     }
 }
