@@ -846,6 +846,13 @@ jobs:
           # different host triple and with different profile settings.
           prefix-key: crates-linux
 
+      # The Asset Studio supervisor tests exercise the real child-process and framed-IPC seam.
+      # Pin the same Node floor as the application instead of depending on a self-hosted runner's
+      # ambient PATH (or weakening those tests into a skip when the runtime is absent).
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+
       # `cache: false` for the reason the `node` job spells out (#341) - and note the contrast
       # with the step directly above, which keeps its cache because it restores successfully.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
