@@ -997,6 +997,7 @@ mod tests {
             title_pending: None,
             done: None,
             parent_session_id: None,
+            parent_tool_call_id: None,
             endpoint: None,
             last_seq: 0,
             machine_id: "m-1".to_string(),

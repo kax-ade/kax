@@ -1004,6 +1004,7 @@ mod tests {
                 cwd: cwd.to_string(),
                 done: None,
                 parent_session_id: None,
+                parent_tool_call_id: None,
                 // A session this wrapper just spawned has said nothing yet, so there is nothing to
                 // derive a title from.
                 title: None,

@@ -878,6 +878,26 @@ impl State {
             .unwrap_or_else(|| session_id.to_string())
     }
 
+    /// The session id behind a **parent's native id**, for a subagent transcript naming its parent.
+    ///
+    /// Three cases, and only the first needs a lookup: a CADRE-spawned Codex session has a session
+    /// id of its own and its thread id on the live agent (`vendor_session_id`), so a child naming
+    /// the thread is filed under the session. A mirror's session id *is* its native id, and a Claude
+    /// child names its parent's Claude session id, which is the CADRE id in both the mirror and the
+    /// SDK case - so those resolve to the id as given. Unknown ids resolve to themselves too: the
+    /// parent may simply not have been registered yet, and a link to an id the roster fills in later
+    /// beats a dropped one.
+    pub fn resolve_native_parent(&self, native_id: &str) -> String {
+        self.sessions
+            .keys()
+            .into_iter()
+            .find(|id| {
+                self.sessions.get(id).and_then(|session| session.vendor_session_id()).as_deref()
+                    == Some(native_id)
+            })
+            .unwrap_or_else(|| native_id.to_string())
+    }
+
     pub fn occupant_of(&self, session_id: &str) -> Option<SessionOccupant> {
         let summary = self.summaries.get(session_id)?;
         if self.executes(session_id) {
@@ -2455,6 +2475,7 @@ pub(crate) fn discovered_summary(
         // `Some(false)` because the protocol omits the field when a session is not done.
         done: None,
         parent_session_id: None,
+        parent_tool_call_id: None,
     }
 }
 
@@ -2505,5 +2526,6 @@ pub(crate) fn spawned_summary(
         // See [`discovered_summary`]: stamped by [`State::apply_session_meta`], not knowable here.
         done: None,
         parent_session_id: None,
+        parent_tool_call_id: None,
     }
 }

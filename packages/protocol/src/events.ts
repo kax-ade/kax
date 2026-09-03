@@ -386,6 +386,14 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    * ordinary session it is; one that has keeps it out of the top-level roster and under its parent.
    */
   parentSessionId: SessionId.optional(),
+  /**
+   * The parent's tool call that started this subagent, when the vendor records it — Claude Code
+   * writes it beside the child as `agent-<id>.meta.json`'s `toolUseId`. The other half of a client's
+   * join between the parent's board row and the child's session: a mirrored parent's `tool_result`
+   * names the child (`agentId`), but a live SDK stream's does not, so the child names the call.
+   * Codex has no such record; its `spawn_agent` output names the child and that suffices.
+   */
+  parentToolCallId: z.string().min(1).optional(),
 }));
 export type SessionSummary = z.infer<typeof SessionSummary>;
 

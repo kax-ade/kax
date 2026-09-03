@@ -103,16 +103,9 @@ impl MirrorManager<Tail> for ManagerMirrors {
         // hand a transcript's identity to the wrong normalizer. `MirrorEntrySet::fresh` refuses the
         // mismatch, so the answer is a miss and the file is read again.
         self.0
-            .mirror_entry_cached(
-                &path.display().to_string(),
-                cadre_daemon_support::mirror_entry::vendor_key(vendor),
-                size,
-                modified_ms,
-            )
+            .mirror_entry_cached(&path.display().to_string(), vendor, size, modified_ms)
             .map(|located| match located {
-                Some((session_id, resume_id, cwd)) => {
-                    CachedLocate::Located(MirrorLocation { vendor, session_id, resume_id, cwd })
-                }
+                Some(location) => CachedLocate::Located(location),
                 None => CachedLocate::Refused,
             })
     }
@@ -125,17 +118,7 @@ impl MirrorManager<Tail> for ManagerMirrors {
         modified_ms: i64,
         located: Option<&MirrorLocation>,
     ) {
-        self.0
-            .remember_mirror_entry(
-                &path.display().to_string(),
-                vendor,
-                size,
-                modified_ms,
-                located.map(|loc| {
-                    (loc.session_id.as_str(), loc.resume_id.as_str(), loc.cwd.as_str())
-                }),
-            )
-            .await;
+        self.0.remember_mirror_entry(&path.display().to_string(), vendor, size, modified_ms, located).await;
     }
 
     fn cached_paths(&self) -> Vec<String> {
@@ -166,6 +149,10 @@ impl MirrorManager<Tail> for ManagerMirrors {
             mirror.binding_id,
             Some(mirror.modified_at),
             mirror.started_at,
+            mirror.parent_session_id.map(|native| cadre_daemon::MirrorParent {
+                native_id: native,
+                tool_call_id: mirror.parent_tool_call_id,
+            }),
         );
     }
 
@@ -208,6 +195,8 @@ impl MirrorLocator for VendorLocator {
             session_id: found.session_id,
             resume_id: found.resume_id,
             cwd: found.cwd,
+            parent_session_id: found.parent_session_id,
+            parent_tool_call_id: found.parent_tool_call_id,
         })
     }
 
@@ -816,11 +805,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The roster, through the real `locate_claude` and the whole registration chain — the assertion
+    /// the unit tests cannot make. A subagent transcript beside a real one used to be refused (it
+    /// carries a cwd, so before the sidechain rule it was adopted as a conversation under an id
+    /// `claude --resume` does not accept); it is now adopted **as the child of the session whose
+    /// directory it sits in**, with the parent's tool call read from the sidecar, and the roster
+    /// shows both rows.
     #[tokio::test]
-    async fn a_subagent_transcript_beside_a_real_one_does_not_reach_the_roster() {
-        // The roster, through the real `locate_claude` — the assertion the unit tests cannot make.
-        // A subagent transcript carries a cwd, so before the sidechain rule it was adopted under an
-        // id (`agent-…`) that `claude --resume` does not accept.
+    async fn a_subagent_transcript_beside_a_real_one_reaches_the_roster_as_its_child() {
         let dir = std::env::temp_dir().join(format!("cadred-mirror-sub-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let projects = dir.join("projects").join("C--work");
@@ -833,9 +825,17 @@ mod tests {
         .expect("transcript");
         std::fs::write(
             projects.join(session_id).join("subagents").join("agent-a1d1f8561a527f516.jsonl"),
-            "{\"isSidechain\":true,\"cwd\":\"C:/work\",\"type\":\"user\"}\n",
+            format!(
+                "{{\"parentUuid\":null,\"isSidechain\":true,\"agentId\":\"a1d1f8561a527f516\",\
+                 \"sessionId\":\"{session_id}\",\"cwd\":\"C:/work\",\"type\":\"user\"}}\n"
+            ),
         )
         .expect("subagent transcript");
+        std::fs::write(
+            projects.join(session_id).join("subagents").join("agent-a1d1f8561a527f516.meta.json"),
+            "{\"agentType\":\"Explore\",\"description\":\"Map the UI\",\"toolUseId\":\"toolu_01\"}",
+        )
+        .expect("sidecar");
 
         let manager = SessionManager::new(cadre_daemon::Deps::new(Arc::new(
             crate::adapters::create_adapter_registry(),
@@ -851,12 +851,15 @@ mod tests {
         }));
         discovery.scan_once().await;
 
-        let ids: Vec<String> = manager
-            .list_session_summaries()
-            .into_iter()
-            .map(|s| s.session_id)
-            .collect();
-        assert_eq!(ids, vec![session_id.to_string()]);
+        let summaries = manager.list_session_summaries();
+        let mut ids: Vec<&str> = summaries.iter().map(|s| s.session_id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![session_id, "agent-a1d1f8561a527f516"]);
+        let child = summaries.iter().find(|s| s.session_id == "agent-a1d1f8561a527f516").unwrap();
+        assert_eq!(child.parent_session_id.as_deref(), Some(session_id));
+        assert_eq!(child.parent_tool_call_id.as_deref(), Some("toolu_01"));
+        let parent = summaries.iter().find(|s| s.session_id == session_id).unwrap();
+        assert_eq!(parent.parent_session_id, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

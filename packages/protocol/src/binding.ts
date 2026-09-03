@@ -878,6 +878,14 @@ export const MODE_REFUSAL_REASONS = [
    * A fresh session with this vendor is unaffected and is what the message points at.
    */
   "takeover-not-supported",
+  /**
+   * The conversation is a **subagent's** — a child the agent itself started (Claude's `Agent` tool,
+   * Codex's `spawn_agent`), adopted by discovery as a session linked to its parent. Nothing outside
+   * the agent can drive it: no vendor offers a channel into a running subagent, and neither offers
+   * to resume one by its own id. So it cannot be awakened, taken over or written to; it is read here
+   * and steered from the parent chat. See `docs/superpowers/specs/2026-09-03-native-subagents-design.md`.
+   */
+  "subagent-read-only",
 ] as const;
 export const ModeRefusalReason = openEnum(MODE_REFUSAL_REASONS);
 export type ModeRefusalReason = OpenEnum<(typeof MODE_REFUSAL_REASONS)[number]>;
@@ -925,6 +933,24 @@ export function takeoverRefusal(vendor: Vendor): ModeRefusal | undefined {
       + "An ACP agent need not write one, so there is nothing to adopt and nothing another machine "
       + `will do better. Start a new ${vendor} session instead; it will be CADRE's from the first `
       + "turn.",
+  };
+}
+
+/**
+ * Why a **subagent's** conversation cannot be awakened, taken over or written to.
+ *
+ * Not vendor-conditional, unlike {@link takeoverRefusal}: the cause is the same for every vendor
+ * that has subagents at all. A child is the agent's own — Claude Code's `/tasks` panel is the one
+ * place a person can type into one, and only from inside the TUI that runs it; Codex drives its
+ * children through its own tools alone. CADRE mirrors the transcript and says where to steer.
+ */
+export function subagentRefusal(vendor: Vendor): ModeRefusal {
+  const name = VENDOR_LABELS[vendor];
+  return {
+    reason: "subagent-read-only",
+    message: `This is a subagent ${name} started for itself, so it is read-only here: nothing outside `
+      + `${name} can send to a running subagent or resume one by its own id. Steer it from the parent `
+      + "chat instead - the agent that started it is the one that can talk to it.",
   };
 }
 

@@ -250,6 +250,7 @@ async fn occupied_with_probe(deferred: bool) -> (Harness, Arc<FixedProbe>) {
             None,
             None,
             None,
+            None,
         );
     } else {
         use cadre_daemon::AgentAdapter;

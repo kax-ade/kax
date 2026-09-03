@@ -70,6 +70,7 @@ fn discovered(h: &Harness, session_id: &str) {
         None,
         None,
         None,
+        None,
     );
 }
 
@@ -329,6 +330,7 @@ fn discovered_in(h: &Harness, session_id: &str, cwd: &str) {
         Vendor::Claude,
         cwd,
         mirror_factory(h.adapter.clone()),
+        None,
         None,
         None,
         None,

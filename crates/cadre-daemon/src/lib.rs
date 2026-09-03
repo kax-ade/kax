@@ -175,6 +175,7 @@ mod session;
 mod state;
 
 pub use state::MirrorFactory;
+pub use ops::MirrorParent;
 
 pub use adapter::{
     AdapterAvailability, AdapterCapabilities, AgentAdapter, AgentError, AgentSession, ApprovalScope,

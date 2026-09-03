@@ -7,7 +7,7 @@ import {
   SpawnArgs, TERMINAL_CAPABLE_VENDORS, advertisesMode, endpointEnv, maxTier, mcpNames, modeRefusal,
   vendorCanSetModel,
   rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, reservedSpawnArg,
-  reservedSpawnArgRefusal, takeoverRefusal, tierExceeds, vendorCanRunMode,
+  reservedSpawnArgRefusal, subagentRefusal, takeoverRefusal, tierExceeds, vendorCanRunMode,
   type BindingSpec,
 } from "./binding.js";
 import { ClientCommand } from "./commands.js";
@@ -502,6 +502,23 @@ describe("takeoverRefusal", () => {
     expect(MODE_REFUSAL_REASONS).toContain("takeover-not-supported");
     expect(ModeRefusalReason.parse("takeover-not-supported")).toBe("takeover-not-supported");
     expect(ModeRefusalReason.parse("invented-later")).toBe("invented-later");
+  });
+});
+
+/**
+ * A subagent's conversation is the agent's own. Refused for **every** vendor, unlike a take-over,
+ * because the cause is not the driver but the thing itself: nothing outside the agent can send to a
+ * running subagent or resume one by its own id.
+ */
+describe("subagentRefusal", () => {
+  it("refuses by name, for a native vendor too, and says where to steer instead", () => {
+    for (const vendor of ["claude", "codex"] as const) {
+      const refusal = subagentRefusal(vendor);
+      expect(refusal.reason).toBe("subagent-read-only");
+      expect(refusal.message).toMatch(/subagent/);
+      expect(refusal.message).toMatch(/parent chat/);
+    }
+    expect(MODE_REFUSAL_REASONS).toContain("subagent-read-only");
   });
 });
 

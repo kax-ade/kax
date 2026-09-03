@@ -4229,7 +4229,8 @@
       "x-open-enum": [
         "vendor-has-no-adapter",
         "not-registered-here",
-        "takeover-not-supported"
+        "takeover-not-supported",
+        "subagent-read-only"
       ]
     },
     "ModelHarvestOutcome": {
@@ -7198,6 +7199,10 @@
         },
         "parentSessionId": {
           "$ref": "#/$defs/SessionId"
+        },
+        "parentToolCallId": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [

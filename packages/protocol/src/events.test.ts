@@ -127,8 +127,11 @@ describe("SessionSummary.state", () => {
       sessionId: "s-child", machineId: "m-1", vendor: "codex", cwd: "/x",
       status: "running", startedAt: "2026-09-02T10:00:00Z", lastSeq: -1,
     };
-    expect(SessionSummary.parse({ ...base, parentSessionId: "s-parent" }).parentSessionId).toBe("s-parent");
+    const child = SessionSummary.parse({ ...base, parentSessionId: "s-parent", parentToolCallId: "toolu_01" });
+    expect(child.parentSessionId).toBe("s-parent");
+    expect(child.parentToolCallId).toBe("toolu_01");
     expect(SessionSummary.parse(base).parentSessionId).toBeUndefined();
+    expect(SessionSummary.parse(base).parentToolCallId).toBeUndefined();
   });
 
   /**

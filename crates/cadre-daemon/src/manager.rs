@@ -956,21 +956,31 @@ impl SessionManager {
     pub fn mirror_entry_cached(
         &self,
         path: &str,
-        vendor: &str,
+        vendor: cadre_protocol::generated::Vendor,
         size: u64,
         modified_ms: i64,
-    ) -> Option<Option<(String, String, String)>> {
+    ) -> Option<Option<cadre_daemon_support::mirror::MirrorLocation>> {
         self.inner.with_state(|state| {
-            state.mirror_entries.fresh(path, vendor, size, modified_ms).and_then(|record| {
+            let key = cadre_daemon_support::mirror_entry::vendor_key(vendor);
+            state.mirror_entries.fresh(path, key, size, modified_ms).and_then(|record| {
                 // All three or none. A located row is written with every field and a refusal with
                 // none, so a row carrying *some* of them was written by something this code does not
                 // understand — a hand-edited database, or a future column set. Reported as a cache
                 // **miss**, so the file is read again: the alternative readings are to register a
                 // session under a half-known identity, or to refuse a transcript for ever on the
-                // strength of a row nobody can vouch for. A miss costs one head read.
+                // strength of a row nobody can vouch for. A miss costs one head read. The parent
+                // fields are genuinely optional - a conversation of its own has none - so they are
+                // carried as they are.
                 match (&record.session_id, &record.resume_id, &record.cwd) {
                     (Some(session_id), Some(resume_id), Some(cwd)) => {
-                        Some(Some((session_id.clone(), resume_id.clone(), cwd.clone())))
+                        Some(Some(cadre_daemon_support::mirror::MirrorLocation {
+                            vendor,
+                            session_id: session_id.clone(),
+                            resume_id: resume_id.clone(),
+                            cwd: cwd.clone(),
+                            parent_session_id: record.parent_session_id.clone(),
+                            parent_tool_call_id: record.parent_tool_call_id.clone(),
+                        }))
                     }
                     (None, None, None) => Some(None),
                     _ => None,

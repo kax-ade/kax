@@ -49,6 +49,16 @@ pub(crate) struct StartParams {
     pub parent_session_id: Option<String>,
 }
 
+/// The session a discovered mirror is a **subagent** of, as the transcript names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirrorParent {
+    /// The parent's native id - a Claude session id, a Codex thread id. Resolved to a session id by
+    /// [`SessionManager::register_deferred_mirror`].
+    pub native_id: String,
+    /// The parent's tool call that started this child, when the vendor records one.
+    pub tool_call_id: Option<String>,
+}
+
 /// `SpawnArgs` split into the binding (§2) and the adapter passthrough.
 pub(crate) struct BindingSplit {
     pub binding: BindingSpec,
@@ -489,6 +499,14 @@ impl SessionManager {
 
     /// Register a discovered mirror by summary alone: everything the roster, take-over and status
     /// paths need, with no agent and no tailer. The factory runs on the first `session.attach`.
+    ///
+    /// `parent` makes the mirror a **subagent** of another session - Claude's `subagents/agent-*.jsonl`,
+    /// Codex's `thread_source: "subagent"` rollout - which the daemon keeps read-only
+    /// (`docs/superpowers/specs/2026-09-03-native-subagents-design.md` §2.1). It names the parent by
+    /// *native* id, and that is resolved here: a CADRE-spawned Codex parent has a session id of its own
+    /// and its thread id in `claimed_native_ids`, so a child that names the thread is filed under the
+    /// session. A mirror parent's session id *is* its native id, and a Claude child's parent is its
+    /// Claude session id either way, so those resolve to themselves.
     #[allow(clippy::too_many_arguments)]
     pub fn register_deferred_mirror(
         &self,
@@ -501,6 +519,7 @@ impl SessionManager {
         binding_id: Option<String>,
         modified_at: Option<String>,
         started_at: Option<String>,
+        parent: Option<MirrorParent>,
     ) {
         let now = (self.inner.deps.now)();
         self.inner.with_state(|state| {
@@ -514,6 +533,10 @@ impl SessionManager {
             state.origins.insert(session_id.to_string(), Origin::Discovered);
             let mut summary =
                 discovered_summary(session_id, machine_id, vendor, cwd, modified_at, started_at, now);
+            if let Some(parent) = &parent {
+                summary.parent_session_id = Some(state.resolve_native_parent(&parent.native_id));
+                summary.parent_tool_call_id = parent.tool_call_id.clone();
+            }
             // **The rehydration that matters.** A mirrored session's id is derived from its
             // transcript and is therefore stable across restarts, so this is the path on which a name
             // or a flag set before a restart comes back — and it is synchronous under the state lock,
@@ -1804,6 +1827,17 @@ impl SessionManager {
             // D12 scopes out is **adopting a conversation CADRE did not start**, and that is
             // exactly what an origin of `Discovered` means.
             if state.origins.get(session_id) == Some(&Origin::Discovered) {
+                // A **subagent's** transcript, for any vendor: the child is the agent's own, and no
+                // vendor lets anything outside the agent send to a running one or resume one by its
+                // own id. Every route into a dead or occupied conversation ends here - `takeover`'s
+                // `Awaken` and `StopAndAwaken`, and a `session.input` on a dead session - so this is
+                // the one line that keeps a child read-only (spec 2026-09-03 §2.1). Before the
+                // vendor gate, because a Claude child would otherwise pass it and reach a resume that
+                // `claude --resume` cannot honour, failing with the wrong sentence.
+                if summary.parent_session_id.is_some() {
+                    state.reply_refusal(ctx, session_id, &cadre_protocol::binding::subagent_refusal(summary.vendor));
+                    return Plan::Refused;
+                }
                 if let Some(refusal) = cadre_protocol::binding::takeover_refusal(summary.vendor) {
                     state.reply_refusal(ctx, session_id, &refusal);
                     return Plan::Refused;
@@ -2297,17 +2331,22 @@ impl SessionManager {
         vendor: cadre_protocol::generated::Vendor,
         size: u64,
         modified_ms: i64,
-        located: Option<(&str, &str, &str)>,
+        located: Option<&cadre_daemon_support::mirror::MirrorLocation>,
     ) {
         let record = cadre_daemon_support::mirror_entry::MirrorEntryRecord {
             path: path.to_string(),
             vendor: cadre_daemon_support::mirror_entry::vendor_key(vendor).to_string(),
-            session_id: located.map(|(session_id, _, _)| session_id.to_string()),
-            resume_id: located.map(|(_, resume_id, _)| resume_id.to_string()),
-            cwd: located.map(|(_, _, cwd)| cwd.to_string()),
+            session_id: located.map(|loc| loc.session_id.clone()),
+            resume_id: located.map(|loc| loc.resume_id.clone()),
+            cwd: located.map(|loc| loc.cwd.clone()),
             size,
             modified_ms,
             updated_at: self.inner.with_state(|state| state.now()),
+            parent_session_id: located.and_then(|loc| loc.parent_session_id.clone()),
+            parent_tool_call_id: located.and_then(|loc| loc.parent_tool_call_id.clone()),
+            // Stamped with the rules that produced it, so a later build with different rules can
+            // tell this verdict is not its own. See `LOCATE_RULES`.
+            rules: Some(cadre_daemon_support::mirror_entry::LOCATE_RULES),
         };
         self.inner.with_state(|state| state.mirror_entries.insert(record.clone()));
         let Some(store) = self.inner.deps.mirror_entry_store.clone() else { return };
