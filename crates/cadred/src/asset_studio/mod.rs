@@ -8,14 +8,12 @@ use serde::Serialize;
 
 pub mod authz;
 pub mod credentials;
-pub mod host;
 pub mod router;
 pub mod supervisor;
 pub mod tokens;
 
 pub use authz::{ManagerSessions, SessionWorkspaces, StudioAuthorizer, Workspace};
 pub use credentials::{EnvSource, ProcessEnv, StudioCredentials};
-pub use host::RelayAssetStudioHost;
 pub use router::Router;
 pub use supervisor::{filtered_service_env, Launcher, NodeLauncher, Supervisor};
 

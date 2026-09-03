@@ -15,13 +15,15 @@
 //!
 //! [`answer`] has the same shape as [`crate::models::answer`] on purpose — a pure function of a
 //! store, a write permit and a command, returning the event to send rather than sending it — so it
-//! is used by the local [`crate::host::DaemonHost`]. v1 does not route plugin settings remotely.
+//! is used by the local `SessionHost` and, through [`PluginsShared`] and [`RelayPluginsHost`], by
+//! every relay binding -- one revision counter and one studio settlement for both surfaces.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, EventKind, MachinePluginState, MachinePluginsConfigResult, MachinePluginsResult, PluginManifest, PluginSettingField, PluginSettingFieldKind, SessionEvent, SessionEventEvent,
+    ClientCommand, DaemonEvent, EventKind, MachinePluginState, MachinePluginsConfigResult, MachinePluginsResult, PluginCall, PluginContribution, PluginManifest, PluginSettingField, PluginSettingFieldKind, SessionEvent, SessionEventEvent,
 };
 
 use crate::host::VCS_SESSION_ID;
@@ -364,6 +366,533 @@ fn error(message: &str, request_id: Option<String>, now: &dyn Fn() -> String) ->
             data: Some(serde_json::json!({ "message": message })),
         },
     })
+}
+
+/// A plugin whose `plugin.call`s the daemon routes to a **supervised service child** -- Asset
+/// Studio and UI Studio today.
+///
+/// Both routers already have exactly this shape; naming it is what lets one dispatch serve them on
+/// the local socket *and* over a relay binding. Without it each surface carries one twenty-line
+/// block per service plugin -- which is how the local host came to hold two identical ones -- and
+/// the two surfaces drift the first time a third plugin is added to one of them.
+pub trait ServicePlugin: Send + Sync {
+    /// See `asset_studio::Router::generation`: read beside the enabled check, then carried into the
+    /// call, so a disable landing in between is caught rather than borrowed from.
+    fn generation(&self) -> u64;
+
+    /// Bring the admission gate into line with the persisted roster. A disable revokes every live
+    /// capability and stops the child now, not on the next call.
+    fn set_enabled(&self, enabled: bool);
+
+    /// Answer one call under the generation its caller read.
+    ///
+    /// An **owned** future, because every caller spawns it: the routers are `Clone` and hold their
+    /// own state behind an `Arc`, so the work must not borrow the registry it was looked up in.
+    fn handle_authorized(
+        &self,
+        call: PluginCall,
+        ctx: Arc<dyn cadre_fs::ReplyContext>,
+        generation: u64,
+    ) -> futures::future::BoxFuture<'static, ()>;
+
+    /// The `plugin.error` a call gets when it is not routed at all -- the plugin is off, or the call
+    /// named another machine. Per plugin because each router builds its own envelope.
+    fn refuse(&self, ctx: &dyn cadre_fs::ReplyContext, call: &PluginCall, message: &str);
+}
+
+impl ServicePlugin for crate::asset_studio::Router {
+    fn generation(&self) -> u64 {
+        crate::asset_studio::Router::generation(self)
+    }
+
+    fn set_enabled(&self, enabled: bool) {
+        crate::asset_studio::Router::set_enabled(self, enabled);
+    }
+
+    fn handle_authorized(
+        &self,
+        call: PluginCall,
+        ctx: Arc<dyn cadre_fs::ReplyContext>,
+        generation: u64,
+    ) -> futures::future::BoxFuture<'static, ()> {
+        let router = self.clone();
+        Box::pin(async move { router.handle_authorized(call, ctx, generation).await })
+    }
+
+    fn refuse(&self, ctx: &dyn cadre_fs::ReplyContext, call: &PluginCall, message: &str) {
+        crate::asset_studio::router::reply_unroutable(ctx, call, message);
+    }
+}
+
+impl ServicePlugin for crate::godot_ui_design::Router {
+    fn generation(&self) -> u64 {
+        crate::godot_ui_design::Router::generation(self)
+    }
+
+    fn set_enabled(&self, enabled: bool) {
+        crate::godot_ui_design::Router::set_enabled(self, enabled);
+    }
+
+    fn handle_authorized(
+        &self,
+        call: PluginCall,
+        ctx: Arc<dyn cadre_fs::ReplyContext>,
+        generation: u64,
+    ) -> futures::future::BoxFuture<'static, ()> {
+        let router = self.clone();
+        Box::pin(async move { router.handle_authorized(call, ctx, generation).await })
+    }
+
+    fn refuse(&self, ctx: &dyn cadre_fs::ReplyContext, call: &PluginCall, message: &str) {
+        crate::godot_ui_design::reply_unroutable(ctx, call, message);
+    }
+}
+
+/// A bundled plugin's display name, for a sentence a person reads. Falls back to the id, which is
+/// what a plugin this build does not ship would have to be called anyway.
+#[must_use]
+pub fn plugin_name(plugin_id: &str) -> String {
+    bundled_manifests()
+        .into_iter()
+        .find(|manifest| manifest.id == plugin_id)
+        .map_or_else(|| plugin_id.to_string(), |manifest| manifest.name)
+}
+
+/// Whether `plugin_id` is a bundled plugin that declares a **service** contribution.
+///
+/// Asked on the one path where it matters: a `plugin.call` naming a service plugin this daemon has
+/// attached no router for. That is a misconfigured composition rather than a routine state, and the
+/// answer decides between refusing it -- which is what the relay path did for both ids before any
+/// router was consulted -- and letting it fall through to a catch-all that answers nothing. A caller
+/// left to its own deadline cannot tell "this machine cannot" from "this machine did not hear".
+#[must_use]
+pub fn is_bundled_service(plugin_id: &str) -> bool {
+    bundled_manifests().into_iter().any(|manifest| {
+        manifest.id == plugin_id
+            && manifest.contributions.iter().any(|contribution| {
+                matches!(contribution, PluginContribution::PluginContributionService(_))
+            })
+    })
+}
+
+/// What the local socket and every relay binding share about this machine's plugins, so a roster
+/// write on one surface is the same write on the other: one revision counter, one studio to
+/// settle, one Node runtime store, one state directory.
+///
+/// The local `SessionHost` used to own the counter and the settlement inline; that was fine while
+/// nothing else answered the roster, and it stopped being fine the moment a relay collaborator
+/// could. Two counters would number two windows' snapshots in the reverse order of their writes,
+/// and a disable over a relay that did not settle the studio would leave the service running and
+/// every download token live for a plugin the roster says is off.
+pub struct PluginsShared {
+    state_dir: PathBuf,
+    /// Monotonic per daemon lifetime, stamped on every roster answer and bumped by every write.
+    revision: std::sync::Mutex<i64>,
+    /// The service plugins this daemon can route to, by id. Attached by whichever host is built
+    /// first -- a registry rather than builder fields, so the local host can attach a router to a
+    /// `PluginsShared` the relay chain already holds, and so adding a third service plugin is one
+    /// line in the composition rather than a field, a match arm and a settle call in two files.
+    services: std::sync::Mutex<BTreeMap<String, Arc<dyn ServicePlugin>>>,
+    node: std::sync::OnceLock<Arc<crate::node_runtime::NodeRuntimeStore>>,
+    /// Where a write's uncorrelated copy goes, so every *local* window updates; relay viewers hear
+    /// through the same broadcast, which the forwarders subscribe to.
+    manager: cadre_daemon::SessionManager,
+}
+
+impl std::fmt::Debug for PluginsShared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PluginsShared").field("state_dir", &self.state_dir).finish_non_exhaustive()
+    }
+}
+
+/// What a roster or Node answer asks its caller to do with it.
+pub struct Answered {
+    pub event: DaemonEvent,
+    /// A write: the uncorrelated copy has already been broadcast to every local window.
+    pub changed: bool,
+}
+
+impl PluginsShared {
+    #[must_use]
+    pub fn new(state_dir: impl Into<PathBuf>, manager: cadre_daemon::SessionManager) -> Self {
+        Self {
+            state_dir: state_dir.into(),
+            revision: std::sync::Mutex::new(0),
+            services: std::sync::Mutex::new(BTreeMap::new()),
+            node: std::sync::OnceLock::new(),
+            manager,
+        }
+    }
+
+    /// Attach one service plugin's router under its id.
+    ///
+    /// **First wins.** Nothing in the daemon attaches twice -- `daemon.rs` builds one router per
+    /// plugin and hands each to this once -- and a composition that did would be answering calls
+    /// from one router while settling another, which is the disagreement this whole type exists to
+    /// prevent rather than one it could resolve by taking the later value.
+    pub fn set_service(&self, plugin_id: impl Into<String>, service: Arc<dyn ServicePlugin>) {
+        let plugin_id = plugin_id.into();
+        {
+            let mut services = self.services.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            services.entry(plugin_id).or_insert(service);
+        }
+        self.settle_services();
+    }
+
+    pub fn set_node_runtime(&self, node: Arc<crate::node_runtime::NodeRuntimeStore>) {
+        let _ = self.node.set(node);
+    }
+
+    #[must_use]
+    pub fn with_service(self, plugin_id: impl Into<String>, service: Arc<dyn ServicePlugin>) -> Self {
+        self.set_service(plugin_id, service);
+        self
+    }
+
+    #[must_use]
+    pub fn with_node_runtime(self, node: Arc<crate::node_runtime::NodeRuntimeStore>) -> Self {
+        self.set_node_runtime(node);
+        self
+    }
+
+    #[must_use]
+    pub fn state_dir(&self) -> &Path {
+        &self.state_dir
+    }
+
+    /// The router for `plugin_id`, when this daemon attached one.
+    #[must_use]
+    pub fn service(&self, plugin_id: &str) -> Option<Arc<dyn ServicePlugin>> {
+        self.services.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(plugin_id).map(Arc::clone)
+    }
+
+    #[must_use]
+    pub fn node_runtime(&self) -> Option<&Arc<crate::node_runtime::NodeRuntimeStore>> {
+        self.node.get()
+    }
+
+    /// Read from `plugins.json` per call rather than cached, so turning a plugin off lands on the
+    /// next call rather than the next daemon.
+    #[must_use]
+    pub fn plugin_enabled(&self, plugin_id: &str) -> bool {
+        is_enabled(&self.state_dir, plugin_id)
+    }
+
+    /// Apply the roster's enable bit to every attached service: a disable revokes that plugin's live
+    /// capabilities and stops its child now, not on the next call.
+    pub fn settle_services(&self) {
+        let services: Vec<(String, Arc<dyn ServicePlugin>)> = {
+            let services = self.services.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            services.iter().map(|(id, service)| (id.clone(), Arc::clone(service))).collect()
+        };
+        // Outside the lock: `set_enabled` reaches a supervisor, and holding a registry lock across
+        // another subsystem's is how two locks become one deadlock.
+        for (plugin_id, service) in services {
+            service.set_enabled(self.plugin_enabled(&plugin_id));
+        }
+    }
+
+    /// Answer one `machine.plugins.*` command under `may_write`, or `None` when it is not one.
+    ///
+    /// One critical section owns the file write, its snapshot and the revision stamped on it, so
+    /// two callers -- two windows, or a window and a relay collaborator -- cannot number their
+    /// snapshots in the reverse order of their writes. A settings write is not a roster write: it
+    /// bumps no revision and broadcasts nothing, since the roster every window shows did not change.
+    #[must_use]
+    pub fn answer_roster(&self, may_write: bool, now: &dyn Fn() -> String, command: &ClientCommand) -> Option<Answered> {
+        let store = PluginsStore::new(&self.state_dir);
+        let is_write = matches!(command, ClientCommand::MachinePluginsSetEnabledCmd(_));
+        let event = {
+            let mut revision = self.revision.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut event = answer(&store, may_write, now, command)?;
+            if let DaemonEvent::MachinePluginsResult(result) = &mut event {
+                if is_write {
+                    *revision += 1;
+                }
+                result.revision = Some(*revision);
+            }
+            // After the write, of the same predicate that gates a call.
+            self.settle_services();
+            event
+        };
+        // A write changes state every window shows; the uncorrelated copy tells the others to update
+        // (and, on disable, close their plugin pane). Reads are not broadcast, and a refusal is not
+        // a change.
+        let changed = is_write && matches!(event, DaemonEvent::MachinePluginsResult(_));
+        if changed {
+            if let DaemonEvent::MachinePluginsResult(mut copy) = event.clone() {
+                copy.request_id = None;
+                self.manager.broadcast(DaemonEvent::MachinePluginsResult(copy));
+            }
+        }
+        Some(Answered { event, changed })
+    }
+
+    /// Answer one `machine.node.*` command under `may_write`, or `None` when it is not one or this
+    /// daemon has no runtime store. Async because an install downloads; callers spawn it.
+    pub async fn answer_node(&self, may_write: bool, now: &(dyn Fn() -> String + Send + Sync), command: &ClientCommand) -> Option<Answered> {
+        let store = self.node.get()?;
+        let (event, changed) = match command {
+            ClientCommand::MachineNodeInstallCmd(cmd) => {
+                if !may_write {
+                    return Some(Answered {
+                        event: crate::models::refusal("only the machine's owner can install its Node runtime", cmd.request_id.clone(), now),
+                        changed: false,
+                    });
+                }
+                match store.install().await {
+                    Ok(_) => (crate::node_runtime::result(store, &cmd.machine_id, cmd.request_id.clone()), true),
+                    Err(err) => (
+                        crate::models::refusal(&format!("Node.js could not be installed: {err}"), cmd.request_id.clone(), now),
+                        false,
+                    ),
+                }
+            }
+            ClientCommand::MachineNodeReadCmd(_) | ClientCommand::MachineNodeWriteCmd(_) => {
+                let is_write = matches!(command, ClientCommand::MachineNodeWriteCmd(_));
+                let store = Arc::clone(store);
+                let command = command.clone();
+                let now_value = now();
+                // The probes run processes; off the async executor's threads.
+                let answered = tokio::task::spawn_blocking(move || {
+                    crate::node_runtime::answer(&store, may_write, &move || now_value.clone(), &command)
+                })
+                .await
+                .ok()
+                .flatten()?;
+                let is_result = matches!(answered, DaemonEvent::MachineNodeResult(_));
+                (answered, is_write && is_result)
+            }
+            _ => return None,
+        };
+        if changed {
+            if let DaemonEvent::MachineNodeResult(mut copy) = event.clone() {
+                copy.request_id = None;
+                self.manager.broadcast(DaemonEvent::MachineNodeResult(copy));
+            }
+        }
+        Some(Answered { event, changed })
+    }
+}
+
+/// The plugin system over a relay binding: a [`ForwarderHost`] decorator answering the roster, the
+/// plugin settings, the Node runtime and an Asset Studio `plugin.call`.
+///
+/// **A read needs any role and a write needs `owner`**, the rule `RelayModelsHost` states for the
+/// models, name and providers: the roster is no more sensitive than the capabilities every
+/// participant already receives, while turning a plugin on, changing its settings or installing a
+/// runtime changes what every other viewer of this machine is offered. A studio call is not gated
+/// here at all -- the router resolves the caller's role itself (`asset_studio/authz.rs`), which is
+/// the gate the client's own presence check defers to.
+///
+/// It replaces `RelayAssetStudioHost`, which refused every studio call on this transport while the
+/// plugin system was local-only.
+pub struct RelayPluginsHost {
+    inner: Arc<dyn cadre_forwarder::ForwarderHost>,
+    shared: Arc<PluginsShared>,
+    /// The machine id **this binding** is known by on its relay. Every command here names the
+    /// machine it is about, and one that names another is refused rather than answered from this
+    /// daemon's state under that name -- which is what every client would then file it as.
+    machine_id: String,
+    role_for: crate::projects::ProjectRoleResolver,
+    now: cadre_daemon_support::projects::Clock,
+}
+
+impl std::fmt::Debug for RelayPluginsHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayPluginsHost").finish_non_exhaustive()
+    }
+}
+
+impl RelayPluginsHost {
+    #[must_use]
+    pub fn new(
+        inner: Arc<dyn cadre_forwarder::ForwarderHost>,
+        shared: Arc<PluginsShared>,
+        machine_id: impl Into<String>,
+        role_for: crate::projects::ProjectRoleResolver,
+        now: cadre_daemon_support::projects::Clock,
+    ) -> Self {
+        Self { inner, shared, machine_id: machine_id.into(), role_for, now }
+    }
+
+    /// The machine a plugin-system command says it is about, when it is one of ours.
+    fn addressed_machine(command: &ClientCommand) -> Option<(&str, Option<String>)> {
+        match command {
+            ClientCommand::MachinePluginsReadCmd(c) => Some((&c.machine_id, c.request_id.clone())),
+            ClientCommand::MachinePluginsSetEnabledCmd(c) => Some((&c.machine_id, c.request_id.clone())),
+            ClientCommand::MachinePluginsConfigReadCmd(c) => Some((&c.machine_id, c.request_id.clone())),
+            ClientCommand::MachinePluginsConfigWriteCmd(c) => Some((&c.machine_id, c.request_id.clone())),
+            ClientCommand::MachineNodeReadCmd(c) => Some((&c.machine_id, c.request_id.clone())),
+            ClientCommand::MachineNodeWriteCmd(c) => Some((&c.machine_id, c.request_id.clone())),
+            ClientCommand::MachineNodeInstallCmd(c) => Some((&c.machine_id, c.request_id.clone())),
+            _ => None,
+        }
+    }
+}
+
+impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
+    fn list_sessions(&self) -> Vec<cadre_protocol::generated::SessionSummary> {
+        self.inner.list_sessions()
+    }
+
+    fn subscribe_events(&self, handler: cadre_transport::host::EventHandler) -> cadre_transport::host::Subscription {
+        self.inner.subscribe_events(handler)
+    }
+
+    fn handle<'a>(
+        &'a self,
+        command: ClientCommand,
+        caller: &'a cadre_forwarder::Caller,
+    ) -> cadre_forwarder::host::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            // Addressed to some other machine: refused, whatever the role. The pool routes by
+            // machine so this never happens by accident; a client that does it on purpose would
+            // otherwise have this daemon's state answered -- and broadcast -- under another's name.
+            if let Some((machine_id, request_id)) = Self::addressed_machine(&command) {
+                if machine_id != self.machine_id {
+                    caller.reply(crate::models::refusal(
+                        &format!("this command is addressed to machine {machine_id}, and this is {}", self.machine_id),
+                        request_id,
+                        &*self.now,
+                    ));
+                    return;
+                }
+            }
+            // A service plugin's call first, and **spawned**: it can hold the service lock for two
+            // minutes, and `ForwarderHost::handle` is awaited so one connection's commands stay in
+            // order -- an order a `requestId`-correlated call does not need and every other command
+            // on the connection must not wait behind. The `Caller` is cloned, which its own docs say
+            // answers the same caller, so an owned copy cannot become a broadcast.
+            //
+            // Not role-gated here: the router resolves the caller's own role (`asset_studio/authz`),
+            // which is the gate the client's presence check defers to, and it distinguishes a read
+            // verb from a write one -- which this layer could not.
+            if let ClientCommand::PluginCall(call) = &command {
+                if let Some(service) = self.shared.service(&call.plugin_id) {
+                    let ctx = crate::fs::RelayFsContext::of(caller);
+                    if call.context.machine_id != self.machine_id {
+                        service.refuse(
+                            ctx.as_ref(),
+                            call,
+                            &format!("This call is for machine {}, and this is {}.", call.context.machine_id, self.machine_id),
+                        );
+                        return;
+                    }
+                    // Read fresh and the generation captured in the same stretch, as on the local
+                    // socket: a disable that lands between here and the task is caught, not borrowed from.
+                    let generation = service.generation();
+                    if !self.shared.plugin_enabled(&call.plugin_id) {
+                        service.refuse(ctx.as_ref(), call, &format!("{} is turned off on this machine.", plugin_name(&call.plugin_id)));
+                        return;
+                    }
+                    let call = call.clone();
+                    tokio::spawn(async move {
+                        service.handle_authorized(call, ctx, generation).await;
+                    });
+                    return;
+                }
+                if is_bundled_service(&call.plugin_id) {
+                    // A service plugin this build ships and this daemon attached no router for: a
+                    // misconfigured composition. Answered rather than passed to a catch-all that
+                    // says nothing, for the reason the whole relay-decorator family exists -- a
+                    // caller with no reply waits out its own deadline instead of being told no.
+                    crate::asset_studio::router::reply_unroutable(
+                        crate::fs::RelayFsContext::of(caller).as_ref(),
+                        call,
+                        &format!("This machine cannot run {}.", plugin_name(&call.plugin_id)),
+                    );
+                    return;
+                }
+            }
+            let role = (self.role_for)(caller);
+            if role.is_some() {
+                let may_write = role == Some(cadre_protocol::generated::Role::Owner);
+                if let Some(answered) = self.shared.answer_roster(may_write, &*self.now, &command) {
+                    caller.reply(answered.event);
+                    return;
+                }
+                if matches!(
+                    command,
+                    ClientCommand::MachineNodeReadCmd(_) | ClientCommand::MachineNodeWriteCmd(_) | ClientCommand::MachineNodeInstallCmd(_)
+                ) {
+                    // Spawned for the discovery command's reason: a read probes executables and an
+                    // install downloads, neither of which the connection's other commands should wait on.
+                    let shared = Arc::clone(&self.shared);
+                    let caller = caller.clone();
+                    let now = Arc::clone(&self.now);
+                    tokio::spawn(async move {
+                        if let Some(answered) = shared.answer_node(may_write, &*now, &command).await {
+                            caller.reply(answered.event);
+                        }
+                    });
+                    return;
+                }
+            }
+            self.inner.handle(command, caller).await;
+        })
+    }
+
+    fn handles_binary(&self) -> bool {
+        self.inner.handles_binary()
+    }
+
+    fn handle_binary<'a>(
+        &'a self,
+        frame: cadre_transport::BinaryFrameMessage,
+        caller: &'a cadre_forwarder::Caller,
+    ) -> cadre_forwarder::host::BoxFuture<'a, ()> {
+        self.inner.handle_binary(frame, caller)
+    }
+
+    // Every defaulted method below is **forwarded**, not inherited -- see `RelayFsHost`'s note.
+    fn list_local_presence(&self) -> Vec<cadre_protocol::generated::Presence> {
+        self.inner.list_local_presence()
+    }
+
+    fn advertisement(&self) -> cadre_daemon::registry::AdapterAdvertisement {
+        self.inner.advertisement()
+    }
+
+    fn default_machine_name(&self) -> Option<String> {
+        self.inner.default_machine_name()
+    }
+
+    fn emit_external_presence(&self, presence: cadre_protocol::generated::Presence) {
+        self.inner.emit_external_presence(presence);
+    }
+
+    fn seed_mentions(&self, session_id: &str, pending: BTreeMap<String, i64>) {
+        self.inner.seed_mentions(session_id, pending);
+    }
+
+    fn set_default_role(&self, user_id: &str, role: cadre_protocol::generated::ShareRole) {
+        self.inner.set_default_role(user_id, role);
+    }
+
+    fn set_machine_owner(&self, user_id: &str) {
+        self.inner.set_machine_owner(user_id);
+    }
+
+    fn revoke_default_role(&self, user_id: &str) {
+        self.inner.revoke_default_role(user_id);
+    }
+
+    fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
+        self.inner.release_relay_viewer(connection_id, session_id);
+    }
+
+    fn handle_session_fork(&self, event: cadre_protocol::generated::SessionForkEvent) {
+        self.inner.handle_session_fork(event);
+    }
+
+    fn handle_session_rotate_key(&self, event: cadre_protocol::generated::SessionRotateKeyEvent) {
+        self.inner.handle_session_rotate_key(event);
+    }
+
+    fn handle_signal(&self, signal: cadre_protocol::generated::SignalMessage) {
+        self.inner.handle_signal(signal);
+    }
 }
 
 #[cfg(test)]
@@ -734,5 +1263,309 @@ mod tests {
             r#type: cadre_protocol::generated::DaemonInfoCmd::TYPE.to_string(),
         });
         assert!(answer(&store, true, &now, &cmd).is_none());
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // The relay decorator: the same shared state, under the caller's share role.
+    // ------------------------------------------------------------------------------------------
+
+    #[derive(Default)]
+    struct RelayWire {
+        events: std::sync::Mutex<Vec<DaemonEvent>>,
+    }
+
+    impl RelayWire {
+        fn caller(self: &Arc<Self>, user_id: &str) -> cadre_forwarder::Caller {
+            let events = Arc::clone(self);
+            cadre_forwarder::Caller::new(
+                cadre_daemon::ReplyContext {
+                    connection_id: format!("relay:b1:{user_id}"),
+                    identity: Some(cadre_protocol::generated::Viewer {
+                        user_id: user_id.to_string(),
+                        name: user_id.to_string(),
+                        avatar: None,
+                    }),
+                    binding_id: Some("b1".to_string()),
+                    reply: Arc::new(move |event| events.events.lock().unwrap().push(event)),
+                },
+                Arc::new(|_: &cadre_protocol::generated::BinaryFrameHeader, _: &[u8]| {}),
+            )
+        }
+
+        fn events(&self) -> Vec<DaemonEvent> {
+            self.events.lock().unwrap().clone()
+        }
+
+        async fn settled(&self) -> Vec<DaemonEvent> {
+            // Spawned answers land a tick or two later.
+            for _ in 0..50 {
+                if !self.events.lock().unwrap().is_empty() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            self.events()
+        }
+    }
+
+    #[derive(Default)]
+    struct Passthrough {
+        seen: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl std::fmt::Debug for Passthrough {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Passthrough").finish_non_exhaustive()
+        }
+    }
+
+    impl cadre_forwarder::ForwarderHost for Passthrough {
+        fn list_sessions(&self) -> Vec<cadre_protocol::generated::SessionSummary> {
+            Vec::new()
+        }
+
+        fn subscribe_events(&self, _: cadre_transport::host::EventHandler) -> cadre_transport::host::Subscription {
+            cadre_transport::host::Subscription::noop()
+        }
+
+        fn handle<'a>(&'a self, command: ClientCommand, _: &'a cadre_forwarder::Caller) -> cadre_forwarder::host::BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let kind = serde_json::to_value(&command).ok().and_then(|v| v.get("type").and_then(|t| t.as_str()).map(str::to_string));
+                self.seen.lock().unwrap().push(kind.unwrap_or_default());
+            })
+        }
+    }
+
+    /// `owner` owns the machine, `mate` collaborates, anyone else has no role here.
+    fn roles() -> crate::projects::ProjectRoleResolver {
+        Arc::new(|caller: &cadre_forwarder::Caller| match caller.identity().map(|id| id.user_id.as_str()) {
+            Some("owner") => Some(cadre_protocol::generated::Role::Owner),
+            Some("mate") => Some(cadre_protocol::generated::Role::Collaborator),
+            _ => None,
+        })
+    }
+
+    fn relay_host(
+        dir: &Path,
+        services: Vec<(&str, Arc<dyn ServicePlugin>)>,
+    ) -> (RelayPluginsHost, Arc<Passthrough>, Arc<PluginsShared>) {
+        let registry = Arc::new(crate::adapters::create_adapter_registry());
+        let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
+        let shared = Arc::new(PluginsShared::new(dir, manager));
+        for (plugin_id, service) in services {
+            shared.set_service(plugin_id, service);
+        }
+        let inner = Arc::new(Passthrough::default());
+        let host = RelayPluginsHost::new(
+            Arc::clone(&inner) as Arc<dyn cadre_forwarder::ForwarderHost>,
+            Arc::clone(&shared),
+            "m-1",
+            roles(),
+            Arc::new(|| "2026-09-04T00:00:00Z".to_string()),
+        );
+        (host, inner, shared)
+    }
+
+    /// A studio router over the echo supervisor, and a Godot router over its own -- what a daemon
+    /// attaches, so a call routed here reaches a real router rather than a stand-in for one.
+    fn routers(dir: &Path) -> (crate::asset_studio::Router, crate::godot_ui_design::Router) {
+        let registry = Arc::new(crate::adapters::create_adapter_registry());
+        let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
+        let projects = Arc::new(cadre_daemon_support::projects::ProjectManager::new(
+            cadre_daemon_support::projects::ProjectManagerDeps {
+                vcs: Arc::new(cadre_vcs::VcsRegistry::new()),
+                store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(dir.join("projects.json"))),
+                worktree_root: Some(dir.join("worktrees")),
+                new_id: cadre_daemon_support::projects::uuid_ids(),
+                create_watcher: cadre_daemon_support::projects::default_create_watcher(),
+            },
+        ));
+        let authorizer = || {
+            crate::asset_studio::StudioAuthorizer::new(
+                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+                crate::fs::create_fs_authorizer(&projects, &manager),
+            )
+        };
+        (
+            crate::asset_studio::Router::with_supervisor(
+                authorizer(),
+                dir.to_path_buf(),
+                crate::asset_studio::supervisor::tests::echo_supervisor(),
+            ),
+            crate::godot_ui_design::Router::with_supervisor(
+                authorizer(),
+                dir.to_path_buf(),
+                crate::asset_studio::supervisor::tests::echo_supervisor(),
+            ),
+        )
+    }
+
+    fn set_enabled(plugin_id: &str, enabled: bool, request_id: &str) -> ClientCommand {
+        ClientCommand::MachinePluginsSetEnabledCmd(cadre_protocol::generated::MachinePluginsSetEnabledCmd {
+            r#type: "machine.plugins.setEnabled".to_string(),
+            machine_id: "m-1".to_string(),
+            plugin_id: plugin_id.to_string(),
+            enabled,
+            request_id: Some(request_id.to_string()),
+        })
+    }
+
+    fn read_roster(request_id: &str) -> ClientCommand {
+        ClientCommand::MachinePluginsReadCmd(cadre_protocol::generated::MachinePluginsReadCmd {
+            r#type: "machine.plugins.read".to_string(),
+            machine_id: "m-1".to_string(),
+            request_id: Some(request_id.to_string()),
+        })
+    }
+
+    fn plugin_call(plugin_id: &str, contribution_id: &str, method: &str) -> ClientCommand {
+        ClientCommand::PluginCall(cadre_protocol::generated::PluginCall {
+            r#type: "plugin.call".to_string(),
+            context: cadre_protocol::generated::PluginContextRef { machine_id: "m-1".to_string(), session_id: Some("sess-a".to_string()) },
+            plugin_id: plugin_id.to_string(),
+            contribution_id: contribution_id.to_string(),
+            instance_id: Some("tab-1".to_string()),
+            method: method.to_string(),
+            params: Some(serde_json::json!({})),
+            request_id: Some("req-1".to_string()),
+        })
+    }
+
+    fn studio_call(method: &str) -> ClientCommand {
+        plugin_call("asset-studio", "asset-studio.editor", method)
+    }
+
+    fn message_of(event: &DaemonEvent) -> String {
+        match event {
+            DaemonEvent::SessionEvent(e) => e.event.data.as_ref().and_then(|d| d["message"].as_str()).unwrap_or_default().to_string(),
+            DaemonEvent::PluginError(e) => e.message.clone(),
+            other => format!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn over_a_relay_the_owner_turns_a_plugin_on_and_the_snapshot_is_numbered_by_the_shared_counter() {
+        use cadre_forwarder::ForwarderHost as _;
+        let dir = temp_dir("relay-owner-write");
+        let (host, inner, shared) = relay_host(&dir, Vec::new());
+        let wire = Arc::new(RelayWire::default());
+
+        host.handle(set_enabled("asset-studio", true, "w-1"), &wire.caller("owner")).await;
+        let events = wire.events();
+        let [DaemonEvent::MachinePluginsResult(reply)] = events.as_slice() else { panic!("{events:?}") };
+        assert_eq!((reply.request_id.as_deref(), reply.revision), (Some("w-1"), Some(1)));
+        assert!(reply.plugins.iter().any(|p| p.manifest.id == "asset-studio" && p.enabled));
+        assert!(is_enabled(&dir, "asset-studio"));
+        assert!(inner.seen.lock().unwrap().is_empty(), "answered here, never passed through");
+
+        // The local socket answering next sees the same counter: one write, one number.
+        let local = shared.answer_roster(true, &now, &set_enabled("desktop-pet", true, "w-2")).expect("answered");
+        let DaemonEvent::MachinePluginsResult(local) = local.event else { panic!() };
+        assert_eq!(local.revision, Some(2));
+    }
+
+    #[tokio::test]
+    async fn over_a_relay_a_collaborator_reads_the_roster_but_may_not_change_it() {
+        use cadre_forwarder::ForwarderHost as _;
+        let dir = temp_dir("relay-mate");
+        let (host, inner, _) = relay_host(&dir, Vec::new());
+        let wire = Arc::new(RelayWire::default());
+
+        host.handle(read_roster("r-1"), &wire.caller("mate")).await;
+        assert!(matches!(wire.events().as_slice(), [DaemonEvent::MachinePluginsResult(r)] if r.request_id.as_deref() == Some("r-1")));
+
+        host.handle(set_enabled("asset-studio", true, "w-1"), &wire.caller("mate")).await;
+        let refused = wire.events().into_iter().nth(1).expect("a refusal");
+        assert!(message_of(&refused).contains("owner"), "{}", message_of(&refused));
+        assert!(!is_enabled(&dir, "asset-studio"), "nothing was written");
+        assert!(inner.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn over_a_relay_a_stranger_with_no_role_falls_through_to_the_inner_host() {
+        use cadre_forwarder::ForwarderHost as _;
+        let dir = temp_dir("relay-stranger");
+        let (host, inner, _) = relay_host(&dir, Vec::new());
+        let wire = Arc::new(RelayWire::default());
+        host.handle(read_roster("r-1"), &wire.caller("nobody")).await;
+        assert!(wire.events().is_empty());
+        assert_eq!(inner.seen.lock().unwrap().as_slice(), ["machine.plugins.read"]);
+    }
+
+    /// **Every** service plugin, not just the first one: the relay decorator this replaced refused
+    /// Asset Studio *and* UI Studio by id, so a merge that routed one and forgot the other would
+    /// leave the second silently unreachable over a relay -- and its Plugin Store card offering an
+    /// editor whose every call times out.
+    #[tokio::test]
+    async fn over_a_relay_each_service_plugin_is_refused_while_off_and_routed_to_its_own_router_once_on() {
+        use cadre_forwarder::ForwarderHost as _;
+        let dir = temp_dir("relay-service-call");
+        let (studio, godot) = routers(&dir);
+        let (host, inner, shared) = relay_host(
+            &dir,
+            vec![
+                (crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio) as Arc<dyn ServicePlugin>),
+                (crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID, Arc::new(godot) as Arc<dyn ServicePlugin>),
+            ],
+        );
+        let calls = [
+            ("asset-studio", studio_call("listProjects"), "Asset Studio is turned off on this machine."),
+            (
+                crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID,
+                plugin_call(
+                    crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID,
+                    crate::godot_ui_design::GODOT_UI_DESIGN_EDITOR_CONTRIBUTION,
+                    "status",
+                ),
+                "UI Studio is turned off on this machine.",
+            ),
+        ];
+
+        for (plugin_id, call, off_message) in calls {
+            // Off: refused here, with the local socket's sentence, and nothing reaches the router.
+            let wire = Arc::new(RelayWire::default());
+            host.handle(call.clone(), &wire.caller("mate")).await;
+            let events = wire.events();
+            let [refused] = events.as_slice() else { panic!("{plugin_id}: {events:?}") };
+            assert_eq!(message_of(refused), off_message);
+            assert!(inner.seen.lock().unwrap().is_empty());
+
+            // On: not refused at this layer -- the router answers, applying its own authorization.
+            shared.answer_roster(true, &now, &set_enabled(plugin_id, true, "w-1")).expect("enabled");
+            let wire = Arc::new(RelayWire::default());
+            host.handle(call, &wire.caller("mate")).await;
+            let answered = wire.settled().await;
+            let [event] = answered.as_slice() else { panic!("{plugin_id}: {answered:?}") };
+            // The router's own gate spoke -- a typed denial, because this caller has no fs role on
+            // the machine yet -- rather than this layer's refusal or the inner host's silence.
+            let DaemonEvent::PluginResult(result) = event else { panic!("{plugin_id}: {event:?}") };
+            let error = result.result.as_ref().and_then(|r| r.get("error")).cloned().unwrap_or_default();
+            assert_eq!(error["denial"], "no-role", "{plugin_id}: {error}");
+            assert!(inner.seen.lock().unwrap().is_empty(), "{plugin_id}: a service call is its router's, never the inner host's");
+        }
+    }
+
+    /// A service plugin this build ships and this daemon attached no router for: answered, not
+    /// dropped. The decorator this replaced refused both ids without consulting any router, so a
+    /// caller always heard something; falling through to the session manager's catch-all would have
+    /// left it waiting out its own deadline instead.
+    #[tokio::test]
+    async fn over_a_relay_a_service_plugin_with_no_router_is_refused_rather_than_dropped() {
+        use cadre_forwarder::ForwarderHost as _;
+        let dir = temp_dir("relay-no-router");
+        let (host, inner, _) = relay_host(&dir, Vec::new());
+        let wire = Arc::new(RelayWire::default());
+        host.handle(studio_call("listProjects"), &wire.caller("mate")).await;
+        let events = wire.events();
+        let [refused] = events.as_slice() else { panic!("{events:?}") };
+        assert_eq!(message_of(refused), "This machine cannot run Asset Studio.");
+        assert!(inner.seen.lock().unwrap().is_empty());
+
+        // A plugin with no service contribution is not this decorator's business at all: the page
+        // hosts it and sends no `plugin.call`, so anything claiming to be one falls through.
+        let wire = Arc::new(RelayWire::default());
+        host.handle(plugin_call("desktop-pet", "desktop-pet.widget", "pet.state"), &wire.caller("mate")).await;
+        assert!(wire.events().is_empty());
+        assert_eq!(inner.seen.lock().unwrap().as_slice(), ["plugin.call"]);
     }
 }
