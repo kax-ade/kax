@@ -459,7 +459,10 @@ impl ProvidersStore {
             ProviderAuthMode::Profile => {}
             _ => return env,
         }
-        let Some(profile) = active_profile(entry) else { return env };
+        let Some(active) = entry.active_profile_id.as_deref() else { return env };
+        let Some(profile) = entry.profiles.iter().find(|profile| profile.id == active) else {
+            return env;
+        };
         if let Some(base_url) = profile.base_url.as_deref().map(str::trim).filter(|url| !url.is_empty()) {
             env.extend(cadre_protocol::binding::endpoint_env(vendor, base_url));
         }
@@ -589,28 +592,6 @@ impl ProvidersStore {
             }
         }
         env
-    }
-
-    /// The credential for a provider-spending operation: the token of an active `profile`-mode
-    /// profile named (by id, then display name) by `profile`. Resolved per operation so a key edited
-    /// in Machine Settings is used immediately; the secret never leaves the daemon.
-    #[must_use]
-    pub(crate) fn active_credential(&self, profile: &str) -> Option<String> {
-        if profile.is_empty() {
-            return None;
-        }
-        let stored = crate::paths::read_providers_config(&self.state_dir);
-        let active = || stored.values().filter(|entry| Self::is_profile_mode(entry)).filter_map(active_profile);
-        active()
-            .find(|candidate| candidate.id == profile)
-            .or_else(|| active().find(|candidate| candidate.name == profile))
-            .and_then(|candidate| candidate.token.clone())
-            .filter(|token| !token.is_empty())
-    }
-
-    fn is_profile_mode(entry: &StoredProvider) -> bool {
-        let mode = entry.mode.as_deref().map_or(ProviderAuthMode::Cli, |raw| ProviderAuthMode::from(raw.to_string()));
-        matches!(mode, ProviderAuthMode::Profile)
     }
 
     /// The variable this vendor reads its credential from **on this machine**.
@@ -781,13 +762,6 @@ impl ProvidersStore {
     pub fn versions(&self) -> Vec<cadre_protocol::generated::MachineProviderVersion> {
         self.describe().1
     }
-}
-
-/// The profile one entry's `activeProfileId` names, if it exists. Shared by session environment
-/// injection and provider-spending operations so they cannot disagree about which is active.
-fn active_profile(entry: &StoredProvider) -> Option<&StoredProfile> {
-    let active = entry.active_profile_id.as_deref()?;
-    entry.profiles.iter().find(|profile| profile.id == active)
 }
 
 /// One reference row, **bounded and redacted** on the way out.

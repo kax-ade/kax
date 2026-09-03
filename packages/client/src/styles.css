@@ -17,23 +17,6 @@
    that card, so the panel existed only as its shadow, and a chip had no extent at all. Keep them in
    step with `resolveRaisedSurface` - a stale literal here is a visible flash of the old defect on
    every cold start, which is exactly the window a first-paint value exists to cover. */
-/* Pop surfaces (the Zero theme). A raised surface opts in with `surface-pop`. The class is inert in
-   every built-in theme: `--surface-border-width` is 0px and the shadow rule is gated on the
-   `data-surface` attribute `theme/apply.ts` writes, so `shadow-sm`/`shadow-md`/`shadow-lg` keep
-   painting. The gate is what keeps the default themes pixel-identical: a Tailwind `shadow-*` utility
-   sets `--tw-shadow`, and whichever rule is later in the stylesheet wins regardless of class order.
-   `(0,2,0)` beats `.shadow-sm`'s `(0,1,0)` only when the attribute is present. The colour comes from
-   `* { border-color: var(--border) }` below, so border and shadow always agree with the palette. */
-@layer components {
-  .surface-pop {
-    border-style: solid;
-    border-width: var(--surface-border-width);
-  }
-  [data-surface="pop"] .surface-pop {
-    box-shadow: var(--shadow-pop);
-  }
-}
-
 @layer base {
   :root {
     --font-display: ui-sans-serif, system-ui, sans-serif;
@@ -44,10 +27,6 @@
     --radius-lg: calc(var(--radius) + 4px);
     --control-h: 2.25rem;
     --row-py: 0.45rem;
-    /* Flat by default: no border and Tailwind's own "no shadow". A theme with a `surface` block
-       (the Zero theme) overrides both at runtime; see `resolveSurface` in theme/resolve.ts. */
-    --surface-border-width: 0px;
-    --shadow-pop: 0 0 #0000;
 
     /* What the user agent paints with, for the window before `theme/apply.ts` runs. See the note
        in that file: custom properties colour only what our own rules paint, and native `<select>`

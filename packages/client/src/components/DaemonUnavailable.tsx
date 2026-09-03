@@ -59,7 +59,7 @@ export function DaemonUnavailable({
       aria-label={t("connection.daemonUnavailable.sectionAria")}
       className="mx-auto flex h-full max-w-xl flex-col justify-center px-6 py-10"
     >
-      <div className="surface-pop rounded-md bg-card p-6 shadow-lg">
+      <div className="rounded-md bg-card p-6 shadow-lg">
         <h1 className="font-display text-xl font-semibold tracking-tight">
           {noDaemon
             ? t("connection.daemonUnavailable.titleNoDaemon")

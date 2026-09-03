@@ -64,18 +64,9 @@ const MIB = 1024 * 1024;
  * Like KaTeX, none of it is on the first-paint path: `TerminalView` reaches the renderer through a
  * dynamic import, so a user who never opens a terminal downloads none of the 0.32 MiB. That does not
  * reduce the total this number guards, which is why the ceiling moved instead.
- *
- * ## Raised to 17.5 for the bundled Asset Studio editor (2026-09-02)
- *
- * Measured after a clean desktop build, `16.10 -> 17.01 MiB`. The plugin document is a separate
- * Rollup entry and therefore stays off the application's first-paint path: its React Flow canvas,
- * editor shell and stylesheet are emitted as `assetStudio-*.js` (0.243 MiB) and
- * `assetStudio-*.css` (0.058 MiB), fetched only after an enabled Asset Studio tab is opened. The
- * remainder is the host bridge, manifest/settings UI and shared protocol surface that CADRE needs
- * to discover and open a plugin safely.
  */
 const BUDGET = {
-  totalMiB: 17.5,
+  totalMiB: 16.5,
   largestChunkMiB: 4.0,
 };
 

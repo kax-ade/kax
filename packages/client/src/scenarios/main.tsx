@@ -3,7 +3,6 @@ import { createRoot } from "react-dom/client";
 import { SCENARIOS, scenarioWorkspaceSource } from "./registry.js";
 import { createWorkbenchHost } from "../workbench/host.js";
 import { initWorkbench, setWorkspaceSource } from "../workbench/services.js";
-import { resolvePluginAssetOrigin } from "../workbench/pluginAssetOrigin.js";
 import "../fonts.js";
 import "../styles.css";
 import "./styles.css";
@@ -291,11 +290,3 @@ if (scenario?.startsWorkbench !== false) {
 root.render(<ScenarioMount>{element}</ScenarioMount>);
 // The entry's own answer, captured here rather than sampled later: see `workbenchHandle`.
 void markReady(scenario?.startsWorkbench !== false);
-/*
-  Resolved exactly as `src/main.tsx` resolves it, and for the same reason a plugin pane must never
-  build a frame before this settles: there is no Tauri bridge under this harness, so it settles to
-  `"same-origin"` immediately -- matching the app's own dev/web behaviour -- unless a test calls
-  `window.__cadreWorkbench!.setPluginAssetOrigin(...)` first (`e2e/csp.spec.ts`'s isolated-origin
-  proof does exactly that, to exercise the packaged answer with no Tauri runtime to ask for it).
-*/
-void resolvePluginAssetOrigin();

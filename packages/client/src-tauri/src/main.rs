@@ -98,16 +98,10 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
             path.is_file()
         });
 
-    let plugin = paths::resolve_plugin_runtime(&exe_dir, is_dev, resource_dir.as_deref(), &|path| {
-        path.is_file()
-    });
-
     Ok(paths::Paths {
         native_cli: native_cli.map(|path| path.to_string_lossy().into_owned()),
         state_dir: state_dir.to_string_lossy().into_owned(),
         is_dev,
-        plugin_root: plugin.as_ref().map(|(root, _)| root.to_string_lossy().into_owned()),
-        plugin_node: plugin.as_ref().map(|(_, node)| node.to_string_lossy().into_owned()),
     })
 }
 
@@ -134,22 +128,8 @@ fn cadre_exec(
     //
     // No env overrides. `CADRE_ENGINE` named a script for Node to run and `CADRE_NODE` named the
     // runtime to detach the daemon with; the binary re-execs *itself* for that, so both are inert.
-    let native = resolved
-        .native_cli
-        .as_deref()
-        .ok_or_else(|| cli_missing(resolved.is_dev))?;
-    // The one thing handed down: where the packaged Asset Studio bundle and its Node runtime are.
-    // `cadre up` detaches a daemon that inherits this environment, which is how the supervisor finds
-    // them without a path baked into either binary. Absent in dev, where the daemon walks up from
-    // its own executable to the checkout's `plugins/asset-studio/service.mjs`.
-    let plugin_env: Vec<(std::ffi::OsString, std::ffi::OsString)> = match (&resolved.plugin_root, &resolved.plugin_node) {
-        (Some(root), Some(node)) => vec![
-            ("CADRE_PLUGIN_ROOT".into(), root.into()),
-            ("CADRE_PLUGIN_NODE".into(), node.into()),
-        ],
-        _ => Vec::new(),
-    };
-    exec::run_engine(Path::new(native), &checked, &plugin_env, timeout)
+    let native = resolved.native_cli.as_deref().ok_or_else(|| cli_missing(resolved.is_dev))?;
+    exec::run_engine(Path::new(native), &checked, &[], timeout)
 }
 
 /// The `cadre` binary these commands run, or the same refusal `cadre_exec` gives.

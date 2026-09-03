@@ -643,15 +643,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cadre-plugin-ipc"
-version = "0.2.0"
-dependencies = [
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "cadre-protocol"
 version = "0.2.0"
 dependencies = [
@@ -764,7 +755,6 @@ dependencies = [
  "cadre-daemon-support",
  "cadre-forwarder",
  "cadre-fs",
- "cadre-plugin-ipc",
  "cadre-protocol",
  "cadre-shell",
  "cadre-transport",
@@ -777,7 +767,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "tokio-rustls",

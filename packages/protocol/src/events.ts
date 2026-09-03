@@ -17,7 +17,6 @@ import {
 } from "./fs.js";
 import { SessionSearchResult } from "./search.js";
 import { SessionHistoryResult } from "./history.js";
-import { MachinePluginsConfigResult, MachinePluginsResult, PluginError, PluginResult } from "./plugins.js";
 import { ProjectInfo, WorktreeInfo, WorktreeStatus, FileStatusEntry } from "./vcs.js";
 
 /**
@@ -1766,12 +1765,6 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   SessionHistoryResult,
   DaemonProtocolMismatch,
   RequestCancelled,
-  // Additive, and safe to drop: a client built before the plugin system existed never asked
-  // for a plugin roster and never issues a `plugin.call`, so it has nothing to render these on.
-  MachinePluginsResult,
-  MachinePluginsConfigResult,
-  PluginResult,
-  PluginError,
   // Daemon -> client bulk payload on a text-only transport; see BinaryEnvelope.
   BinaryEnvelope,
 ]);

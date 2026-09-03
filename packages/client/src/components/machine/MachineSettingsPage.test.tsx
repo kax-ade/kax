@@ -93,8 +93,6 @@ function stubController(over: Partial<Controller> = {}): Controller {
     writeMachineModels: vi.fn(async () => ({ models: [] as MachineModel[], modelVersions: [], modelDefaults: [] })),
     readMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
     writeMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
-    readMachinePlugins: vi.fn(async () => ({ plugins: [] })),
-    setMachinePluginEnabled: vi.fn(async () => ({ plugins: [] })),
     discoverProviderModels: vi.fn(async () => ({
       vendor: "claude" as const,
       profileId: "p1",
@@ -1538,3 +1536,4 @@ describe("MachineSettingsPage - providers", () => {
     expect(row?.textContent).not.toContain("settings.json");
   });
 });
+

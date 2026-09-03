@@ -46,12 +46,7 @@ export async function startDistServer(): Promise<DistServer> {
       res.end("not found");
       return;
     }
-    res.writeHead(200, {
-      "Content-Type": MIME[extname(file)] ?? "application/octet-stream",
-      // The production plugin asset server and Vite preview both send this: an iframe sandboxed
-      // without allow-same-origin has the opaque `null` origin, and its ES modules are CORS-mode.
-      "Access-Control-Allow-Origin": "*",
-    });
+    res.writeHead(200, { "Content-Type": MIME[extname(file)] ?? "application/octet-stream" });
     res.end(readFileSync(file));
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));

@@ -41,7 +41,6 @@
  * further out.
  */
 import { test, expect, chromium, type Browser, type Page } from "@playwright/test";
-import { openAssetStudio } from "./_plugin-menu.js";
 import { gotoScenario } from "./_ready";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createServer as createHttpServer, type Server } from "node:http";
@@ -58,7 +57,6 @@ import type {
   SessionSummary,
 } from "@cadre/protocol";
 import { minutesAgo } from "../src/scenarios/seed.js";
-import { ASSET_STUDIO_FIXTURE_PROJECT_NAME } from "../src/scenarios/assetStudioFixture.js";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const TAURI_CONF = resolve(here, "..", "src-tauri", "tauri.conf.json");
@@ -904,92 +902,4 @@ test("codicons, webfonts, workers and the TextMate wasm all survive packaging", 
     pageErrors.filter((error) => !PRE_EXISTING_PAGE_ERRORS.some((known) => error.includes(known))),
     `the packaged window threw: ${pageErrors[0] ?? ""}`,
   ).toEqual([]);
-});
-
-/**
- * **The canary the whole plugin-editor isolation fix exists for.** Every other test in this file
- * (and every test in `e2e/csp.spec.ts`) runs in a browser with no Tauri runtime in it, or in a
- * packaged window against the *main* frame -- none of them can say anything about a **second**
- * frame's IPC standing, because none of them can create one under a real WebView2. This one does.
- *
- * The defect: `asset-studio.html` used to be served from `tauri://localhost`, the same origin the
- * main window itself loads from. Tauri's IPC layer classifies a frame's origin from the URL that
- * frame's own script reports (`webview.rs`'s `is_local_url`), and a `tauri://localhost` frame is
- * `Origin::Local` -- which matches this window's `core:default` capability regardless of whether
- * that frame is `sandbox="allow-scripts"` with no `allow-same-origin`. WebView2 injects Tauri's IPC
- * bootstrap into *every* frame it creates irrespective of `sandbox` (Microsoft's own
- * `AddScriptToExecuteOnDocumentCreated` runs on subframes too), so the sandbox attribute alone
- * never stopped a compromised plugin from calling `cadre_exec`, `cadre_credentials_upsert`, or any
- * of this window's other commands -- it only stopped the DOM access the attribute actually
- * governs. See `src/workbench/pluginAssetOrigin.ts`'s header for the full argument and the fix:
- * the frame's document is a `srcdoc` document -- `about:srcdoc`, a URL this app does not serve and
- * no capability matches -- so `Origin::Remote` refuses every command at the Rust core, with or
- * without the injected global still existing in that frame's JS context. (An earlier fix served the
- * frame from an isolated loopback origin; WebKit refuses that as mixed content under `tauri://`.)
- *
- * What this test asserts, against the **real** WebView2 window this file already drives:
- *
- * - The plugin frame has no `src` at all, only `srcdoc`: never `tauri://localhost` or
- *   `https://tauri.localhost`.
- * - If `window.__TAURI_INTERNALS__` exists inside that frame at all (WebView2's injection may or
- *   may not still reach a cross-origin frame; this test does not assume either way), calling
- *   `invoke("cadre_paths")` from it does not resolve with a real answer -- it either has no bridge
- *   to call, or the call is refused by the ACL.
- * - The **main** frame's own `invoke("cadre_paths")` still resolves normally, so this is a
- *   narrowing of the plugin frame's standing rather than a break in Tauri's IPC generally.
- *
- * **Not executed on this checkout's development host.** This suite is Windows-only by construction
- * (`beforeAll` above throws immediately on any other platform) because it drives the packaged
- * window over WebView2's CDP endpoint, which only Windows exposes. It runs on CI via
- * `.github/workflows/installer.yml`'s `pnpm --filter @cadre/client test:packaged` step, which is
- * `workflow_dispatch`-gated (see that workflow's own header) -- so this canary is *runnable*, and
- * proven correct as TypeScript and against this file's own conventions, but its actual pass/fail
- * on real WebView2 has not been observed from this session and must be watched the first time this
- * workflow runs after this change lands.
- */
-test("the plugin editor frame cannot invoke a Tauri command, while the main frame still can", async () => {
-  await gotoScenario(page, "buddy-plugin-pane", { base: "http://tauri.localhost", timeout: 60_000 });
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-  await openAssetStudio(page);
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-
-  const frames = page.locator("[data-cadre-plugin-pane] iframe");
-  await expect(frames).toHaveCount(1);
-  await expect(frames).toHaveAttribute("sandbox", "allow-scripts allow-downloads");
-
-  const studio = frames.contentFrame().getByTestId("asset-studio");
-  await expect(studio, "the plugin frame never rendered - did the shipped CSP get the frame's script hashes?").toBeVisible({
-    timeout: 30_000,
-  });
-  await expect(studio.locator(".project-switcher select option")).toHaveText([ASSET_STUDIO_FIXTURE_PROJECT_NAME]);
-
-  // The frame is a `srcdoc` document -- no URL on `tauri://localhost` at all, which is what keeps
-  // Tauri's IPC from ever classifying it as local.
-  expect(await frames.getAttribute("src"), "the plugin frame must not have a URL").toBeNull();
-  expect(await frames.getAttribute("srcdoc"), "the plugin frame must carry its document inline").toContain("<script type=\"module\">");
-
-  const frameHandle = await frames.elementHandle();
-  const pluginFrame = await frameHandle?.contentFrame();
-  const invokeOutcome = await pluginFrame?.evaluate(async () => {
-    if (typeof window.__TAURI_INTERNALS__ === "undefined") return { hadBridge: false };
-    try {
-      const result = await window.__TAURI_INTERNALS__.invoke("cadre_paths");
-      return { hadBridge: true, resolved: true, result };
-    } catch (error) {
-      return { hadBridge: true, resolved: false, error: String(error) };
-    }
-  });
-  expect(invokeOutcome, "could not evaluate inside the plugin frame at all").toBeTruthy();
-  if (invokeOutcome!.hadBridge) {
-    expect(
-      invokeOutcome!.resolved,
-      `the plugin frame's invoke("cadre_paths") resolved: ${JSON.stringify(invokeOutcome)} -- ` +
-        "the isolation fix did not take effect: this frame must never reach a real command answer",
-    ).toBe(false);
-  }
-
-  // The narrowing is of the *plugin frame's* standing, not of Tauri IPC generally: the main
-  // window's own bridge must still answer normally.
-  const mainFrameResult = await page.evaluate(() => window.__TAURI_INTERNALS__!.invoke("cadre_paths"));
-  expect(mainFrameResult, "the main frame's own invoke stopped working").toBeTruthy();
 });

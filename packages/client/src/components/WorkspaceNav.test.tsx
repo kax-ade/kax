@@ -29,12 +29,11 @@ function mount() {
 const page = () => screen.getByTestId("page").textContent;
 
 describe("WorkspaceNav", () => {
-  it("offers exactly the four pages, in reading order", () => {
+  it("offers exactly the three pages, in reading order", () => {
     mount();
     const nav = screen.getByLabelText("workspace");
     expect([...nav.querySelectorAll("button")].map((row) => row.textContent)).toEqual([
       "Search",
-      "Plugin Store",
       "Settings",
       "Members",
     ]);
@@ -42,7 +41,6 @@ describe("WorkspaceNav", () => {
 
   it.each([
     ["Search", "search"],
-    ["Plugin Store", "plugins"],
     ["Settings", "settings"],
     ["Members", "members"],
   ])("opens the %s page and marks its row as current", async (label, id) => {
