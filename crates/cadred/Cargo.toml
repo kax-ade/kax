@@ -48,6 +48,8 @@ description = "CADRE's daemon: the composition root that wires the adapters, the
 fake-adapter = []
 
 [dependencies]
+# The frame this daemon writes to the supervised Asset Studio child (`plugins/asset-studio/service.mjs`).
+cadre-plugin-ipc = { path = "../cadre-plugin-ipc" }
 cadre-adapter = { path = "../cadre-adapter" }
 # The ACP client driver (Gemini CLI). A separate crate from `cadre-adapter` because it brings the
 # official ACP SDK and its second async ecosystem; `cadred` is where the two meet, because `cadred`
@@ -106,6 +108,14 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 # through `cadre-transport`.
 rustls-pki-types = { version = "1", features = ["std"] }
 
+# Unpacking the managed Node runtime (`src/node_runtime.rs`): nodejs.org ships `.tar.gz` for macOS
+# and Linux and `.zip` for Windows, so each target carries only the decoder its archive needs. Measured
+# before adding: the three together are ~260 KiB of release binary and ten crates not already in the
+# graph -- against shelling out to a `tar` that a minimal container may not have. Zed makes the same
+# choice for the same runtime. `zip` with `deflate` only: nodejs.org's archives use nothing else.
+flate2 = "1"
+tar = "0.4"
+
 # The footprint sampler (`src/bin/idle_footprint.rs`) measures the daemon **from outside**, so it
 # needs `OpenProcess` + `GetProcessMemoryInfo`. Same pin and same features as
 # `cadre-daemon-support`, which measures itself from inside with the same API.
@@ -115,6 +125,8 @@ windows-sys = { version = "0.60", features = [
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
 ] }
+# See `flate2` above: the Windows archive is a zip.
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
@@ -132,4 +144,8 @@ bytes = "1"
 # re-encoded rather than moved.
 base64 = { workspace = true }
 rcgen = "0.13"
+# The Asset Studio's workspace fixtures. Every case that resolves a workspace needs a directory
+# that really exists, because the authorizer resolves symlinks and a path that cannot be
+# canonicalized fails closed -- so a `/tmp/made-up` string would pass for the wrong reason.
+tempfile = "3"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }

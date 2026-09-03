@@ -75,6 +75,18 @@ function route(client: SessionTransport | undefined, command: ClientCommandMsg):
 }
 
 /**
+ * Every command this pool routes **by session** — the domain of `send`'s `default:` arm, named as a
+ * type so that arm can assert its membership instead of assuming it.
+ *
+ * Structural on purpose: membership is "carries a top-level `sessionId`", not a hand-kept list of
+ * `type` literals that the next command family would be added to by whoever remembered. A command
+ * addressed some other way — by `machineId` (`fs.*`, `machine.*`, `session.search`), by a binary
+ * header, or by a nested `context` (`plugin.call`) — is not a member, so naming it in an arm above
+ * is not optional. See {@link MultiMachineTransport.send}.
+ */
+export type SessionScopedCommand = Extract<ClientCommandMsg, { sessionId: string }>;
+
+/**
  * A command every member gets, answered true when **any** of them took it.
  *
  * Not "all": these are the pool-wide reads and the hello, and one machine sitting behind a refused
@@ -105,6 +117,19 @@ function broadcast(clients: Iterable<SessionTransport>, command: ClientCommandMs
 export class MultiMachineTransport implements SessionTransport {
   private readonly clients = new Map<string, SessionTransport>();
   private readonly unsubscribers = new Map<string, () => void>();
+  /**
+   * Members whose dial has actually resolved, as opposed to merely started.
+   *
+   * `clients` gains an entry the instant {@link addMachine} begins dialling, so that a second call
+   * for the same machine while the first is still in flight has something to check against without
+   * a second connection racing the first. That makes `clients` (and so {@link connectedMachines})
+   * answer "is this machine's slot claimed", not "can a command reach it right now" - two different
+   * questions a retry-in-flight machine answers differently. This set is the second answer: it gains
+   * the id only once `client.connect()` has resolved for the client currently holding that slot, and
+   * loses it wherever `clients` loses the same id (dial failure, an unexpected close, `removeMachine`,
+   * `close`) - so it is always a subset of `clients`, never the reverse.
+   */
+  private readonly ready = new Set<string>();
   private readonly sessionMachine = new Map<string, string>();
   private readonly handlers = new Set<(event: DaemonEventMsg) => void>();
   /** {@link onMachineEvent}'s subscribers, which get the source machine beside the event. */
@@ -189,6 +214,7 @@ export class MultiMachineTransport implements SessionTransport {
       client.send({ type: "client.hello", ...hello });
       client.send({ type: "session.list" });
       this.clearDialFailure(machineId);
+      this.ready.add(machineId);
     } catch (err) {
       // Whether this dial still speaks for the machine. `connect()` is several round trips long, and
       // `removeMachine` or `close` can land inside it - after which this failure is nobody's news:
@@ -198,6 +224,7 @@ export class MultiMachineTransport implements SessionTransport {
       if (current) {
         this.clients.delete(machineId);
         if (this.unsubscribers.get(machineId) === unsubscribe) this.unsubscribers.delete(machineId);
+        this.ready.delete(machineId);
         this.pruneMachineSessions(machineId);
       }
       unsubscribe();
@@ -235,6 +262,7 @@ export class MultiMachineTransport implements SessionTransport {
   removeMachine(machineId: string): void {
     const client = this.clients.get(machineId);
     this.clients.delete(machineId);
+    this.ready.delete(machineId);
     this.unsubscribers.get(machineId)?.();
     this.unsubscribers.delete(machineId);
     this.pruneMachineSessions(machineId);
@@ -246,6 +274,15 @@ export class MultiMachineTransport implements SessionTransport {
 
   connectedMachines(): string[] {
     return [...this.clients.keys()];
+  }
+
+  /**
+   * Whether a command sent to `machineId` right now has an actually-connected client behind it, as
+   * opposed to a slot in {@link connectedMachines} still waiting on its first (or a retried) dial.
+   * See {@link ready} for why the two differ.
+   */
+  machineReady(machineId: string): boolean {
+    return this.ready.has(machineId);
   }
 
   transportInfo(): TransportInfo {
@@ -348,6 +385,14 @@ export class MultiMachineTransport implements SessionTransport {
       case "shell.snapshot":
       case "shell.claim":
       case "shell.close":
+      case "machine.plugins.read":
+      case "machine.plugins.setEnabled":
+      case "machine.plugins.config.read":
+      case "machine.plugins.config.write":
+      case "machine.node.read":
+      case "machine.node.write":
+      case "machine.node.install":
+      case "plugin.call":
         // Plain shell terminals are **local-only**, and this pool is a set of *remote* machines. A
         // shell command sent over it would be refused at the far end anyway — the daemon requires a
         // server-verified local transport — so forwarding it would spend a round trip to be told no,
@@ -363,7 +408,12 @@ export class MultiMachineTransport implements SessionTransport {
         // transport only. Reported as not sent, because that is what happened.
         return false;
       default: {
-        const machineId = this.sessionMachine.get(command.sessionId);
+        // Session-scoped, and this annotation is the guard rather than a comment about one: every
+        // command the arms above do not name has to carry a top-level `sessionId`. A new family
+        // that does not — the plugin and Node-runtime commands were exactly that — fails this package's
+        // `tsc` build here, instead of quietly looking up `sessionMachine.get(undefined)`.
+        const scoped: SessionScopedCommand = command;
+        const machineId = this.sessionMachine.get(scoped.sessionId);
         if (!machineId) return false;
         return route(this.clients.get(machineId), command);
       }
@@ -448,6 +498,7 @@ export class MultiMachineTransport implements SessionTransport {
     const clients = [...this.clients.values()];
     for (const unsubscribe of this.unsubscribers.values()) unsubscribe();
     this.clients.clear();
+    this.ready.clear();
     this.unsubscribers.clear();
     this.sessionMachine.clear();
     // Announced, not merely forgotten: a subscriber holding "machine unreachable" for a pool that no
@@ -562,6 +613,7 @@ export class MultiMachineTransport implements SessionTransport {
       offClose = client.onClose?.((info) => {
         if (released || this.clients.get(machineId) !== client) return;
         this.clients.delete(machineId);
+        this.ready.delete(machineId);
         this.unsubscribers.delete(machineId);
         this.pruneMachineSessions(machineId);
         release();

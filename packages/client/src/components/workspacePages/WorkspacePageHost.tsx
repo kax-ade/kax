@@ -48,11 +48,13 @@ import {
 } from "./route.js";
 import { MachineSettingsPage } from "./MachineSettingsPage.js";
 import { MembersPage } from "./MembersPage.js";
+import { PluginStorePage } from "./PluginStorePage.js";
 import { SearchPage } from "./SearchPage.js";
 import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage.js";
 
 const TITLES: Record<PlainWorkspacePageId, MessageKey> = {
   search: "workspace.page.searchTitle",
+  plugins: "workspace.page.pluginsTitle",
   settings: "workspace.page.settingsTitle",
   members: "workspace.page.membersTitle",
 };
@@ -156,7 +158,7 @@ export function WorkspacePageHost({
       // A stable handle for the scenario driver and the e2e specs, which need to wait for *a* page
       // rather than for one page's translated title.
       data-cadre-workspace-page={route.page}
-      className="absolute inset-0 z-10 flex flex-col overflow-hidden rounded-lg bg-card"
+      className="surface-pop absolute inset-0 z-10 flex flex-col overflow-hidden rounded-lg bg-card"
     >
       {/* `border-divider`, not `border-border`: the rule under the header is a seam, and the
           opaque border token is calibrated to be the visible edge of an input. See `styles.css`. */}
@@ -183,6 +185,7 @@ export function WorkspacePageHost({
           the flex item and pushes the header off the top of the panel. */}
       <div className="min-h-0 flex-1 overflow-hidden">
         {route.page === "search" ? <SearchPage /> : null}
+        {route.page === "plugins" ? <PluginStorePage preferredMachineId={route.machineId} onOpenSettings={onOpenSettings} /> : null}
         {route.page === "settings" ? (
           <WorkspaceSettingsPage anchor={route.anchor} nonce={route.nonce} fetchImpl={fetchImpl} />
         ) : null}
