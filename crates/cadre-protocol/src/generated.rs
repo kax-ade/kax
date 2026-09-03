@@ -4961,10 +4961,17 @@ impl PluginContributionService {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PluginContributionTheme {
+    pub dark: PluginThemePalette,
+    pub density: PluginThemeDensity,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub fonts: Option<PluginThemeFonts>,
     pub id: PluginContributionId,
     pub kind: String,
+    pub light: PluginThemePalette,
     pub name: PluginContributionTitle,
-    pub tokens: PluginThemeTokens,
+    pub radius: PluginThemeLength,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub surface: Option<PluginThemeSurface>,
 }
 
 impl PluginContributionTheme {
@@ -5120,15 +5127,63 @@ pub struct PluginSettingOption {
 /// `#/$defs/PluginThemeColor`
 pub type PluginThemeColor = String;
 
-/// `#/$defs/PluginThemeTokens`
+/// `#/$defs/PluginThemeDensity`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PluginThemeDensity {
+    #[serde(rename = "compact")]
+    Compact,
+    #[serde(rename = "comfortable")]
+    Comfortable,
+    #[serde(rename = "spacious")]
+    Spacious,
+}
+
+/// `#/$defs/PluginThemeFontFamily`
+pub type PluginThemeFontFamily = String;
+
+/// `#/$defs/PluginThemeFonts`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct PluginThemeTokens {
-    pub background: PluginThemeColor,
-    pub card: PluginThemeColor,
-    pub foreground: PluginThemeColor,
-    pub primary: PluginThemeColor,
+pub struct PluginThemeFonts {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub body: Option<PluginThemeFontFamily>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub display: Option<PluginThemeFontFamily>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub mono: Option<PluginThemeFontFamily>,
+}
+
+/// `#/$defs/PluginThemeLength`
+pub type PluginThemeLength = String;
+
+/// `#/$defs/PluginThemePalette`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginThemePalette {
+    pub accent: PluginThemeColor,
+    #[serde(rename = "accentFg")]
+    pub accent_fg: PluginThemeColor,
+    pub bg: PluginThemeColor,
+    pub border: PluginThemeColor,
+    pub err: PluginThemeColor,
+    pub fg: PluginThemeColor,
+    pub muted: PluginThemeColor,
+    pub ok: PluginThemeColor,
+    pub surface: PluginThemeColor,
+    pub warn: PluginThemeColor,
+}
+
+/// `#/$defs/PluginThemeSurface`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginThemeSurface {
+    #[serde(rename = "borderWidth", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub border_width: Option<PluginThemeLength>,
+    #[serde(rename = "popShadow", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub pop_shadow: Option<PluginThemeLength>,
 }
 
 /// `#/$defs/Presence`

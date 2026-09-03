@@ -65,6 +65,33 @@ const FUTURE_PLUGIN: MachinePluginStateMsg = {
   enabled: false,
 };
 
+const ZERO_PALETTE = {
+  bg: "#f0eee9", surface: "#ffffff", fg: "#1a1a1a", muted: "#6a6a6a", border: "#1a1a1a",
+  accent: "#2368c4", accentFg: "#ffffff", ok: "#1e7b48", warn: "#8a6400", err: "#b8323d",
+};
+
+const THEME_PLUGIN: MachinePluginStateMsg = {
+  manifest: {
+    id: "zero-theme",
+    name: "Gear Zero Theme",
+    version: "0.1.0",
+    description: "Paper and ink.",
+    permissions: [],
+    contributions: [{
+      kind: "theme",
+      id: "zero-theme.zero",
+      name: "Gear Zero",
+      radius: "12px",
+      density: "comfortable",
+      light: ZERO_PALETTE,
+      dark: ZERO_PALETTE,
+      fonts: { body: "Space Grotesk", mono: "Space Mono" },
+      surface: { borderWidth: "2px", popShadow: "4px" },
+    }],
+  },
+  enabled: false,
+};
+
 const SESSION: SessionSummary = {
   sessionId: "s-1",
   machineId: "m-1",
@@ -391,6 +418,53 @@ describe("PluginStorePage", () => {
       { provider: "openai-compatible", model: "gpt-image-1" },
       undefined,
     ));
+  });
+
+  it("offers Apply for an enabled theme contribution, which sets the theme and takes its fonts", async () => {
+    const store = seed({ plugins: [{ ...THEME_PLUGIN, enabled: true }] });
+    mount(store, controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [{ ...THEME_PLUGIN, enabled: true }] })) }));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "View details for Gear Zero Theme" }));
+    const dialog = screen.getByRole("dialog", { name: "Gear Zero Theme" });
+    expect(within(dialog).getByText("Theme")).toBeDefined();
+
+    const before = store.getState().fonts;
+    await user.click(within(dialog).getByRole("button", { name: "Apply the Gear Zero theme" }));
+    expect(store.getState().themeId).toBe("zero-theme-zero");
+    // Only the roles the theme recommends move; the display font it did not name is left alone.
+    expect(store.getState().fonts).toEqual({ ...before, body: "Space Grotesk", mono: "Space Mono" });
+    const applied = within(dialog).getByRole("button", { name: "Apply the Gear Zero theme" }) as HTMLButtonElement;
+    expect(applied.textContent).toBe("Applied");
+    expect(applied.disabled).toBe(true);
+  });
+
+  /**
+   * A theme id that collides with a built-in's resolves to the **built-in**: `mergeThemes` keeps
+   * the built-in, exactly as it does for a user's own theme file. Offering Apply there would paint
+   * something else, take this plugin's fonts on the way, and then call itself "Applied".
+   */
+  it("offers no Apply for a theme contribution whose id a built-in already owns", async () => {
+    const colliding: MachinePluginStateMsg = {
+      ...THEME_PLUGIN,
+      enabled: true,
+      manifest: {
+        ...THEME_PLUGIN.manifest,
+        contributions: [{ ...THEME_PLUGIN.manifest.contributions[0]!, id: "quiet.editorial" }],
+      },
+    };
+    mount(seed({ plugins: [colliding] }), controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [colliding] })) }));
+    await userEvent.setup().click(await screen.findByRole("button", { name: "View details for Gear Zero Theme" }));
+    const dialog = screen.getByRole("dialog", { name: "Gear Zero Theme" });
+    expect(within(dialog).getByText("Theme")).toBeDefined();
+    expect(within(dialog).queryByRole("button", { name: "Apply the Gear Zero theme" })).toBeNull();
+  });
+
+  it("offers no Apply for a theme whose plugin is not installed", async () => {
+    mount(seed({ plugins: [THEME_PLUGIN] }), controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [THEME_PLUGIN] })) }));
+    await userEvent.setup().click(await screen.findByRole("button", { name: "View details for Gear Zero Theme" }));
+    const dialog = screen.getByRole("dialog", { name: "Gear Zero Theme" });
+    expect(within(dialog).getByText("Theme")).toBeDefined();
+    expect(within(dialog).queryByRole("button", { name: "Apply the Gear Zero theme" })).toBeNull();
   });
 
   it("closes only the details drawer on Escape when hosted as a workspace page", async () => {

@@ -12,6 +12,7 @@ import {
   Search,
   Settings2,
   ShieldCheck,
+  Sparkles,
   type LucideIcon,
 } from "lucide-react";
 import type { MachinePluginStateMsg, PluginSettingFieldMsg } from "@cadre/protocol";
@@ -22,6 +23,9 @@ import { Input } from "../ui/input.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { cn } from "../../lib/utils.js";
 import { registerPluginEditor } from "../../workbench/pluginPane.js";
+import { pluginThemeOf } from "../../theme/pluginThemes.js";
+import { selectAvailableThemes } from "../../theme/availableThemes.js";
+import type { Theme } from "../../theme/schema.js";
 import { isWritable, machineAccessState, useMachineWritable } from "../MachinePermissionIcon.js";
 import { Button } from "../ui/button.js";
 import {
@@ -254,13 +258,14 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
  *
  * A manifest carries no artwork -- `PluginManifest` has no icon field, and inventing one would put
  * a manifest-supplied URL into an `<img>` on this page, which `pluginBundles.ts`'s header explains
- * this build never does. So the two plugins this build bundles get a hand-picked glyph, and any
+ * this build never does. So the three plugins this build bundles get a hand-picked glyph, and any
  * later manifest falls back to the glyph for its first contribution's kind, coloured by a hash of
  * its id so two unknown plugins are still told apart at a glance.
  */
 const KNOWN_ICONS: Readonly<Record<string, LucideIcon>> = {
   "asset-studio": Palette,
   "desktop-pet": Cat,
+  "zero-theme": Sparkles,
 };
 const KIND_ICONS: Record<Contribution["kind"], LucideIcon> = {
   editor: LayoutPanelLeft,
@@ -278,6 +283,7 @@ const TILE_TONES: readonly string[] = [
 const KNOWN_TONES: Readonly<Record<string, string>> = {
   "asset-studio": TILE_TONES[0]!,
   "desktop-pet": TILE_TONES[1]!,
+  "zero-theme": TILE_TONES[2]!,
 };
 
 function toneOf(pluginId: string): string {
@@ -346,6 +352,11 @@ export function PluginStorePage({ preferredMachineId }: { preferredMachineId?: s
   const plugins = machine?.plugins;
   const offline = machine?.online === false;
   const writable = useMachineWritable(machineId ?? "");
+  const themeId = useSessionState((s) => s.themeId);
+  const setThemeId = useSessionState((s) => s.setThemeId);
+  const fonts = useSessionState((s) => s.fonts);
+  const setFonts = useSessionState((s) => s.setFonts);
+  const availableThemes = useSessionState(selectAvailableThemes);
 
   const [error, setError] = useState<string>();
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -479,6 +490,39 @@ export function PluginStorePage({ preferredMachineId }: { preferredMachineId?: s
         });
       }
     }
+  }
+
+  /**
+   * Make a theme contribution the window's theme. A local preference, not a daemon write, so it is
+   * gated on neither `writable` nor `offline` -- only on the plugin being enabled, since a disabled
+   * plugin's theme is not in `selectAvailableThemes` and choosing it would paint the fallback.
+   *
+   * This is the **one** place a theme's recommended fonts are applied. `store.fonts` is its own
+   * preference with its own controls in Appearance; picking the theme there leaves them alone, and
+   * pressing Apply here is the explicit "give me the whole look" that justifies rewriting them.
+   */
+  function applyTheme(theme: Theme) {
+    setThemeId(theme.id);
+    if (theme.fonts) setFonts({ ...fonts, ...theme.fonts });
+  }
+
+  /**
+   * The theme a contribution would actually paint, or `undefined` when pressing Apply would be a
+   * lie.
+   *
+   * Being enabled is not enough. `mergeThemes` lets a built-in win an id collision, so a
+   * contribution whose id normalises onto one is silently *not* the theme that id resolves to --
+   * selecting it would paint the built-in, take this plugin's fonts, and then label itself
+   * "Applied". Asking the resolved list, and for a theme this plugin authored, is what makes the
+   * button's claim true; it also covers a contribution the client's own schema refused.
+   */
+  function offeredTheme(plugin: PluginState, contribution: Extract<Contribution, { kind: "theme" }>): Theme | undefined {
+    if (!plugin.enabled) return undefined;
+    const theme = pluginThemeOf(plugin.manifest.id, contribution);
+    if (!theme) return undefined;
+    return availableThemes.find((candidate) => candidate.id === theme.id && candidate.author === plugin.manifest.id)
+      ? theme
+      : undefined;
   }
 
   // Every plugin the daemon reports is one this build bundles (`crates/cadred/src/plugins.rs`
@@ -819,12 +863,30 @@ export function PluginStorePage({ preferredMachineId }: { preferredMachineId?: s
               <section aria-labelledby="plugin-store-contributions">
                 <h3 id="plugin-store-contributions" className="text-sm font-medium">{t("workspace.pluginStore.contributions")}</h3>
                 <ul className="mt-2 grid gap-2">
-                  {selected.manifest.contributions.map((contribution) => (
-                    <li key={contribution.id} className="flex items-center justify-between gap-3 rounded-md bg-accent px-3 py-2 text-xs">
-                      <span className="min-w-0 truncate">{contributionName(contribution)}</span>
-                      <span className="shrink-0 text-muted-foreground">{t(KIND_KEYS[contribution.kind])}</span>
-                    </li>
-                  ))}
+                  {selected.manifest.contributions.map((contribution) => {
+                    const theme = contribution.kind === "theme" ? offeredTheme(selected, contribution) : undefined;
+                    const applied = theme !== undefined && themeId === theme.id;
+                    return (
+                      <li key={contribution.id} className="flex items-center justify-between gap-3 rounded-md bg-accent px-3 py-2 text-xs">
+                        <span className="min-w-0 truncate">{contributionName(contribution)}</span>
+                        <span className="flex shrink-0 items-center gap-2">
+                          <span className="text-muted-foreground">{t(KIND_KEYS[contribution.kind])}</span>
+                          {theme ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2.5 text-xs"
+                              disabled={applied}
+                              aria-label={t("workspace.pluginStore.applyThemeAria", { theme: theme.name })}
+                              onClick={() => applyTheme(theme)}
+                            >
+                              {t(applied ? "workspace.pluginStore.themeApplied" : "workspace.pluginStore.applyTheme")}
+                            </Button>
+                          ) : null}
+                        </span>
+                      </li>
+                    );
+                  })}
                 </ul>
               </section>
 

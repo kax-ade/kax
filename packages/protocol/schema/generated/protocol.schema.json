@@ -5054,15 +5054,33 @@
         "name": {
           "$ref": "#/$defs/PluginContributionTitle"
         },
-        "tokens": {
-          "$ref": "#/$defs/PluginThemeTokens"
+        "radius": {
+          "$ref": "#/$defs/PluginThemeLength"
+        },
+        "density": {
+          "$ref": "#/$defs/PluginThemeDensity"
+        },
+        "light": {
+          "$ref": "#/$defs/PluginThemePalette"
+        },
+        "dark": {
+          "$ref": "#/$defs/PluginThemePalette"
+        },
+        "fonts": {
+          "$ref": "#/$defs/PluginThemeFonts"
+        },
+        "surface": {
+          "$ref": "#/$defs/PluginThemeSurface"
         }
       },
       "required": [
         "kind",
         "id",
         "name",
-        "tokens"
+        "radius",
+        "density",
+        "light",
+        "dark"
       ],
       "additionalProperties": true
     },
@@ -5333,28 +5351,97 @@
       "type": "string",
       "pattern": "^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$"
     },
-    "PluginThemeTokens": {
+    "PluginThemeDensity": {
+      "type": "string",
+      "enum": [
+        "compact",
+        "comfortable",
+        "spacious"
+      ]
+    },
+    "PluginThemeFontFamily": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9 ]+$"
+    },
+    "PluginThemeFonts": {
       "type": "object",
       "properties": {
-        "background": {
+        "display": {
+          "$ref": "#/$defs/PluginThemeFontFamily"
+        },
+        "body": {
+          "$ref": "#/$defs/PluginThemeFontFamily"
+        },
+        "mono": {
+          "$ref": "#/$defs/PluginThemeFontFamily"
+        }
+      },
+      "additionalProperties": true
+    },
+    "PluginThemeLength": {
+      "type": "string",
+      "pattern": "^\\d+(?:\\.\\d+)?(?:px|rem)$"
+    },
+    "PluginThemePalette": {
+      "type": "object",
+      "properties": {
+        "bg": {
           "$ref": "#/$defs/PluginThemeColor"
         },
-        "foreground": {
+        "surface": {
           "$ref": "#/$defs/PluginThemeColor"
         },
-        "card": {
+        "fg": {
           "$ref": "#/$defs/PluginThemeColor"
         },
-        "primary": {
+        "muted": {
+          "$ref": "#/$defs/PluginThemeColor"
+        },
+        "border": {
+          "$ref": "#/$defs/PluginThemeColor"
+        },
+        "accent": {
+          "$ref": "#/$defs/PluginThemeColor"
+        },
+        "accentFg": {
+          "$ref": "#/$defs/PluginThemeColor"
+        },
+        "ok": {
+          "$ref": "#/$defs/PluginThemeColor"
+        },
+        "warn": {
+          "$ref": "#/$defs/PluginThemeColor"
+        },
+        "err": {
           "$ref": "#/$defs/PluginThemeColor"
         }
       },
       "required": [
-        "background",
-        "foreground",
-        "card",
-        "primary"
+        "bg",
+        "surface",
+        "fg",
+        "muted",
+        "border",
+        "accent",
+        "accentFg",
+        "ok",
+        "warn",
+        "err"
       ],
+      "additionalProperties": true
+    },
+    "PluginThemeSurface": {
+      "type": "object",
+      "properties": {
+        "borderWidth": {
+          "$ref": "#/$defs/PluginThemeLength"
+        },
+        "popShadow": {
+          "$ref": "#/$defs/PluginThemeLength"
+        }
+      },
       "additionalProperties": true
     },
     "Presence": {

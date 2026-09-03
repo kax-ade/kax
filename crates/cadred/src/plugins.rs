@@ -28,17 +28,20 @@ use crate::host::VCS_SESSION_ID;
 
 /// Every plugin this build ships, regardless of whether it is enabled on any machine.
 ///
-/// Two today. Each manifest is the versioned package's own `manifest.json`, embedded at build time
-/// so the daemon and the bundle it ships beside cannot describe the plugin differently. The Desktop
-/// Pet contributes only a `widget`: the client hosts it entirely in the page and never sends a
-/// `plugin.call` for it, so this roster entry is the whole of what the daemon knows about it.
+/// Three today. Each manifest is the versioned package's own `manifest.json`, embedded at build
+/// time so the daemon and the bundle it ships beside cannot describe the plugin differently. The
+/// Desktop Pet contributes only a `widget` and the Zero theme only a `theme`: the client hosts both
+/// entirely in the page and never sends a `plugin.call` for either, so their roster entries are the
+/// whole of what the daemon knows about them. Embedding the theme here is also what proves, at
+/// `cargo test` time, that the manifest deserialises into the generated `PluginContributionTheme`.
 #[must_use]
 pub fn bundled_manifests() -> Vec<PluginManifest> {
-    vec![asset_studio_manifest(), desktop_pet_manifest()]
+    vec![asset_studio_manifest(), desktop_pet_manifest(), zero_theme_manifest()]
 }
 
 const ASSET_STUDIO_MANIFEST: &str = include_str!("../../../plugins/asset-studio/manifest.json");
 const DESKTOP_PET_MANIFEST: &str = include_str!("../../../plugins/desktop-pet/manifest.json");
+const ZERO_THEME_MANIFEST: &str = include_str!("../../../plugins/zero-theme/manifest.json");
 
 fn asset_studio_manifest() -> PluginManifest {
     serde_json::from_str(ASSET_STUDIO_MANIFEST).expect("plugins/asset-studio/manifest.json is a PluginManifest")
@@ -46,6 +49,10 @@ fn asset_studio_manifest() -> PluginManifest {
 
 fn desktop_pet_manifest() -> PluginManifest {
     serde_json::from_str(DESKTOP_PET_MANIFEST).expect("plugins/desktop-pet/manifest.json is a PluginManifest")
+}
+
+fn zero_theme_manifest() -> PluginManifest {
+    serde_json::from_str(ZERO_THEME_MANIFEST).expect("plugins/zero-theme/manifest.json is a PluginManifest")
 }
 
 #[derive(Debug)]
@@ -593,6 +600,39 @@ mod tests {
         assert_eq!(pet.manifest.contributions.len(), 1);
         store.set_enabled("desktop-pet", true).expect("enable the pet");
         assert!(is_enabled(store.state_dir(), "desktop-pet"));
+    }
+
+    /// The Zero theme is the third bundled plugin and the first `theme` contribution. Deserialising
+    /// its manifest through the generated `PluginContributionTheme` is the daemon's whole part in it,
+    /// and this is where that is proved: a manifest field the schema does not know, or a colour that
+    /// is not a hex literal, fails here rather than in a client that never sees the roster.
+    #[test]
+    fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
+        let manifests = bundled_manifests();
+        assert_eq!(manifests.len(), 3, "asset-studio, desktop-pet and zero-theme");
+        let store = PluginsStore::new(temp_dir("zero-theme-bundled"));
+        let zero = store
+            .list()
+            .into_iter()
+            .find(|s| s.manifest.id == "zero-theme")
+            .expect("zero-theme is bundled");
+        assert!(!zero.enabled);
+        assert!(zero.manifest.permissions.is_empty());
+        assert_eq!(zero.manifest.contributions.len(), 1);
+        use cadre_protocol::generated::PluginContribution;
+        let PluginContribution::PluginContributionTheme(theme) = &zero.manifest.contributions[0] else {
+            panic!("the Zero theme's one contribution is a theme");
+        };
+        assert_eq!(theme.id, "zero-theme.zero");
+        assert_eq!(theme.light.bg, "#f0eee9");
+        assert_eq!(theme.dark.bg, "#1a1a1a");
+        assert_eq!(theme.radius, "12px");
+        let surface = theme.surface.as_ref().expect("the Zero theme opts into pop surfaces");
+        assert_eq!(surface.border_width.as_deref(), Some("2px"));
+        assert_eq!(surface.pop_shadow.as_deref(), Some("4px"));
+        assert_eq!(theme.fonts.as_ref().and_then(|f| f.body.as_deref()), Some("Space Grotesk"));
+        store.set_enabled("zero-theme", true).expect("enable the theme");
+        assert!(is_enabled(store.state_dir(), "zero-theme"));
     }
 
     #[test]
