@@ -188,6 +188,12 @@ export interface MachinePluginsSnapshot {
   plugins: readonly MachinePluginStateMsg[];
 }
 
+/** One plugin's configured settings on a machine: values, and which secrets are set (never their values). */
+export interface PluginConfigSnapshot {
+  values: Readonly<Record<string, string>>;
+  secretsSet: readonly string[];
+}
+
 /**
  * The token to send back with the next write of `vendor`, or `undefined` when there is not one.
  *
@@ -640,6 +646,22 @@ export interface Controller {
     pluginId: string,
     enabled: boolean,
   ): Promise<MachinePluginsSnapshot>;
+  /**
+   * Read one plugin's settings on `machineId` -- the ones its manifest declares (`settings`), as the
+   * Plugin Store's form shows them. Secrets come back as names only; the daemon never sends a value.
+   */
+  readPluginConfig(machineId: string, pluginId: string): Promise<PluginConfigSnapshot>;
+  /**
+   * Write one plugin's settings and return the state after the write. `values` replaces every
+   * non-secret setting it names (empty clears); a secret in `secrets` is set to the string given or
+   * cleared with `null`, and one not named is kept -- the form never holds the current secret.
+   */
+  writePluginConfig(
+    machineId: string,
+    pluginId: string,
+    values: Readonly<Record<string, string>>,
+    secrets?: Readonly<Record<string, string | null>>,
+  ): Promise<PluginConfigSnapshot>;
   /**
    * Fetch one page of transcript **older** than what this client holds, and fold it into
    * `store.history`.
@@ -2430,6 +2452,54 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     entry.resolve(snapshot);
   }
 
+  const pendingPluginConfig = new Map<string, Pending<PluginConfigSnapshot> & { pluginId: string }>();
+
+  function askPluginConfig(
+    machineId: string,
+    pluginId: string,
+    what: string,
+    command: (requestId: string) => ClientCommandMsg,
+  ): Promise<PluginConfigSnapshot> {
+    return new Promise<PluginConfigSnapshot>((resolve, reject) => {
+      const requestId = nextRequestId();
+      const timer = setTimeout(() => {
+        pendingPluginConfig.delete(requestId);
+        reject(new Error(`${what} timeout`));
+      }, fsTimeoutMs);
+      pendingPluginConfig.set(requestId, { resolve, reject, timer, machineId, pluginId });
+      if (!engine.send(command(requestId))) {
+        pendingPluginConfig.delete(requestId);
+        clearTimeout(timer);
+        reject(new Error(`${what} was not sent: no connection to this machine`));
+      }
+    });
+  }
+
+  function settlePluginConfig(event: Extract<DaemonEventMsg, { type: "machine.plugins.config.result" }>): void {
+    if (event.requestId === undefined) return;
+    const entry = pendingPluginConfig.get(event.requestId);
+    if (!entry) return;
+    pendingPluginConfig.delete(event.requestId);
+    clearTimeout(entry.timer);
+    if (event.machineId !== entry.machineId || event.pluginId !== entry.pluginId) {
+      entry.reject(new Error(
+        `machine.plugins.config.result named ${event.machineId}/${event.pluginId}, expected ${entry.machineId}/${entry.pluginId}`,
+      ));
+      return;
+    }
+    entry.resolve({ values: event.values, secretsSet: event.secretsSet });
+  }
+
+  /** A refused or failed `machine.plugins.config` command. See {@link failPlugins}. */
+  function failPluginConfig(requestId: string, reason: string): boolean {
+    const entry = pendingPluginConfig.get(requestId);
+    if (!entry) return false;
+    pendingPluginConfig.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
+    return true;
+  }
+
   /** A refused or failed `machine.plugins` command. See {@link failModels}. */
   function failPlugins(requestId: string, reason: string): boolean {
     const entry = pendingPlugins.get(requestId);
@@ -2669,7 +2739,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   function failPendingForMachine(machineId: string): void {
     const reason = `${machineId} left the machine pool before it answered`;
     const maps: Map<string, Pending<any>>[] =
-      [pendingAdd, pendingModels, pendingName, pendingProviders, pendingPlugins, pendingDiscovery, pendingHistory];
+      [
+        pendingAdd,
+        pendingModels,
+        pendingName,
+        pendingProviders,
+        pendingPlugins,
+        pendingPluginConfig,
+        pendingDiscovery,
+        pendingHistory,
+      ];
     for (const map of maps) {
       // Snapshotted rather than iterated live. Deleting the *current* entry mid-iteration is
       // defined behaviour for a `Map`, so this is not fixing a bug - it removes the need for the
@@ -2853,6 +2932,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (event.type === "machine.plugins.result") {
       settlePlugins(event.requestId, event.machineId, event.revision, { plugins: event.plugins });
     }
+    if (event.type === "machine.plugins.config.result") {
+      settlePluginConfig(event);
+    }
     if (event.type === "project.list.result") {
       for (const p of event.projects) requestWorktrees(p);
     }
@@ -2924,7 +3006,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           // The plugin roster's own pair, riding the same sentinel for the same reason
           // (`crates/cadred/src/plugins.rs::answer`, e.g. an unknown plugin id or a non-owner
           // write): unclaimed, it would be filed as a version-control failure too.
-          || failPlugins(event.requestId, reason));
+          || failPlugins(event.requestId, reason)
+          || failPluginConfig(event.requestId, reason));
       const correlated = event.requestId === undefined ? undefined : sentText.get(event.requestId);
       // The session has to agree as well as the id. `emitError` **broadcasts** two of the refusals it
       // stamps (an unknown session, a read-only mirror), so a second tab signed in as the same user
@@ -4170,6 +4253,30 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         machineId,
         pluginId,
         enabled,
+        requestId,
+      }));
+    },
+    readPluginConfig(machineId, pluginId) {
+      if (!machinePluginsReachable(machineId)) {
+        return Promise.reject(new Error("Plugins are only available for the local machine."));
+      }
+      return askPluginConfig(machineId, pluginId, `machine.plugins.config.read ${machineId}`, (requestId) => ({
+        type: "machine.plugins.config.read",
+        machineId,
+        pluginId,
+        requestId,
+      }));
+    },
+    writePluginConfig(machineId, pluginId, values, secrets) {
+      if (!machinePluginsReachable(machineId)) {
+        return Promise.reject(new Error("Plugins are only available for the local machine."));
+      }
+      return askPluginConfig(machineId, pluginId, `machine.plugins.config.write ${machineId}`, (requestId) => ({
+        type: "machine.plugins.config.write",
+        machineId,
+        pluginId,
+        values: { ...values },
+        ...(secrets === undefined ? {} : { secrets: { ...secrets } }),
         requestId,
       }));
     },

@@ -644,9 +644,14 @@ impl SessionHost for DaemonHost {
             // at the keyboard, so the write permit is unconditional here. One critical section owns
             // the file write, its snapshot and the revision stamped on it, so two windows cannot
             // number their snapshots in the reverse order of their writes.
-            ClientCommand::MachinePluginsReadCmd(_) | ClientCommand::MachinePluginsSetEnabledCmd(_) => {
+            ClientCommand::MachinePluginsReadCmd(_)
+            | ClientCommand::MachinePluginsSetEnabledCmd(_)
+            | ClientCommand::MachinePluginsConfigReadCmd(_)
+            | ClientCommand::MachinePluginsConfigWriteCmd(_) => {
                 if let Some(store) = &self.models {
                     let plugins = crate::plugins::PluginsStore::new(store.state_dir());
+                    // A settings write is not a roster write: it bumps no revision and broadcasts
+                    // nothing, since the roster every window shows did not change.
                     let is_write = matches!(command, ClientCommand::MachinePluginsSetEnabledCmd(_));
                     let event = {
                         let mut revision = self.plugin_revision.lock().expect("plugins poisoned");

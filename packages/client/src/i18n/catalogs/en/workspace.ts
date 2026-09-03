@@ -85,6 +85,18 @@ export const workspace = {
     kindTheme: "Theme",
     kindService: "Service",
     openHint: "Open a chat on {{machine}} to use this plugin.",
+    /** The settings form in the details drawer, drawn from the manifest's `settings`. */
+    settings: "Settings",
+    settingsLoading: "Reading settings…",
+    settingsReadFailed: "Settings could not be read: {{message}}",
+    settingsSave: "Save settings",
+    settingsSaving: "Saving…",
+    settingsSaved: "Settings saved.",
+    settingsFailed: "Settings could not be saved: {{message}}",
+    settingsReadOnly: "Only the machine's owner can change these settings.",
+    secretSet: "Set. Leave blank to keep it.",
+    secretUnset: "Not set.",
+    secretClear: "Clear the saved value",
   },
   /**
    * The headings on the settings page, one per section.
