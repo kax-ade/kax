@@ -30,7 +30,6 @@ export const machine: Catalog["machine"] = {
     view: "显示",
     providers: "供应方",
     providerCrumb: "供应方 · {{vendor}}",
-    plugins: "插件",
     permissions: "权限",
     readOnly: "你对这台机器只有只读权限，因此无法在这里修改它的设置。",
     noAccess: "你无权访问这台机器，因此这里的任何内容都无法修改。",
@@ -292,15 +291,5 @@ export const machine: Catalog["machine"] = {
       duplicate: "{{id}} 已经在 {{vendor}} 的列表里了。",
       writeFailed: "更改未能保存：{{message}}",
     },
-  },
-
-  plugins: {
-    lead: "{{machine}} 可以使用的插件，以及每个插件在这台机器上是否已启用。",
-    loading: "正在读取这台机器的插件……",
-    loadFailed: "无法读取这台机器的插件：{{message}}",
-    retry: "重试",
-    offline: "{{machine}} 已离线，因此无法读取或修改它的插件。",
-    empty: "此版本未包含任何插件。",
-    toggleAria: "开启或关闭 {{plugin}}",
   },
 };

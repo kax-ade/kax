@@ -5,7 +5,7 @@ import { hasMachinePlugins, machinePlugin, resetPluginRegistry } from "../workbe
 import { emptyContext } from "./context.js";
 
 /**
- * `machine.plugins.read` / `.setEnabled`, the pair the Machine Settings -> Plugins page edits a
+ * `machine.plugins.read` / `.setEnabled`, the pair the Plugin Store uses to edit a
  * plugin's enable state through. Mirrors `controller.models.test.ts`: same pending-map shape, same
  * correlation and cleanup rules, checked here for the plugin roster specifically rather than
  * assumed from the models suite passing.

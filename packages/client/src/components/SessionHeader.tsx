@@ -13,7 +13,7 @@ import { pluginHeaderActions, pluginWidgetActions } from "./pluginHeaderActions.
 import { usePluginWidgetPrefs } from "./PluginWidgetLayer.js";
 import { setPluginWidgetHidden } from "../workbench/pluginWidgets.js";
 import { registerPluginEditor } from "../workbench/pluginPane.js";
-import { openMachineSettings } from "./workspacePages/route.js";
+import { openPluginStore } from "./workspacePages/route.js";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -131,7 +131,6 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
   const machinePlugins = useSessionState((s) => s.machines.get(session.machineId)?.plugins);
   const pluginActions = pluginHeaderActions(machinePlugins);
   const widgetActions = pluginWidgetActions(machinePlugins);
-  const machineName = useSessionState((s) => s.machines.get(session.machineId)?.name);
 
   return (
     /*
@@ -346,9 +345,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
           ))}
           <DropdownMenuSeparator />
           <DropdownMenuItem
-            onSelect={() =>
-              openMachineSettings({ machineId: session.machineId, machineName: machineName ?? session.machineId, section: "plugins" })
-            }
+            onSelect={() => openPluginStore(session.machineId)}
           >
             <span className="text-sm">{t("session.sessionHeader.managePlugins")}</span>
           </DropdownMenuItem>

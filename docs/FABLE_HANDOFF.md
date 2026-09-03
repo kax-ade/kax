@@ -38,8 +38,8 @@ CADRE hosts the upstream DSH Asset Studio (`dsh-game-asset-studio` 0.2.0) as a *
   window's capabilities; a loopback `http://` server is mixed content under WebKit's secure
   `tauri://` page and renders as a black pane on macOS.
 - The entry point is the session header's plugins menu (a puzzle icon at the right end of the row):
-  one item per enabled plugin editor contribution, and "Manage plugins…" into the machine's
-  settings page for the plugins that are bundled but off.
+  one item per enabled plugin editor contribution, and "Manage plugins…" into the Plugin Store for
+  the plugins that are bundled but off.
 
 Project data stays in the upstream format, `.dsh/asset-studio/` under the session workspace.
 Uploads are staged through `fs.writeFile` under `.cadre/asset-studio/.import-tmp/` and imported by

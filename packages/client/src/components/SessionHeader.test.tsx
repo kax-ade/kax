@@ -682,13 +682,13 @@ describe("SessionHeader - plugins menu", () => {
     expect(screen.getByText("No plugins are enabled on this machine.")).toBeDefined();
   });
 
-  it("lists a bundled-but-disabled plugin nowhere, and routes to this machine's plugin settings instead", async () => {
+  it("lists a bundled-but-disabled plugin nowhere, and routes to the plugin store instead", async () => {
     const user = mountWith([assetStudioPlugin(false)]);
     await user.click(screen.getByRole("button", { name: "Plugins" }));
     expect(screen.queryByRole("menuitem", { name: "Asset Studio" })).toBeNull();
 
     await user.click(screen.getByRole("menuitem", { name: "Manage plugins…" }));
-    expect(getWorkspaceRoute()).toMatchObject({ page: "machine", machineId: "m-1", machineName: "studio-box", section: "plugins" });
+    expect(getWorkspaceRoute()).toMatchObject({ page: "plugins", machineId: "m-1" });
     expect(pluginEditorOpen).not.toHaveBeenCalled();
   });
 

@@ -25,8 +25,8 @@
  *
  * # Why the route is a union
  *
- * `machine` needs a machine, and the other three must not carry one. A single interface with every
- * field optional would let `{ page: "machine" }` typecheck with nothing to render and
+ * `machine` needs a machine, `plugins` may prefer one, and the other pages carry neither. A single
+ * interface with every field optional would let `{ page: "machine" }` typecheck with nothing to render and
  * `{ page: "search", machineId }` typecheck with a field nothing reads. Discriminating on `page`
  * makes the host's `route.page === "machine"` branch narrow to a shape that has the id, so the page
  * component takes the route itself rather than six props unpacked from it.
@@ -35,9 +35,9 @@
 import { useSyncExternalStore } from "react";
 import type { Vendor } from "@cadre/protocol";
 
-export type WorkspacePageId = "search" | "settings" | "members" | "machine";
+export type WorkspacePageId = "search" | "plugins" | "settings" | "members" | "machine";
 
-/** The three that are opened by name alone, which is every page the workspace nav lists. */
+/** The four that are opened by name alone, which is every page the workspace nav lists. */
 export type PlainWorkspacePageId = Exclude<WorkspacePageId, "machine">;
 
 /** A heading on the settings page a caller can ask to be scrolled to. */
@@ -54,7 +54,7 @@ export type WorkspaceSettingsAnchor = "general" | "invite" | "connection" | "mac
  * which is where every caller that used to land on them lands now. Deleted rather than aliased,
  * because the route lives in memory and nothing persisted could still name the old value.
  */
-export type MachineSettingsSection = "general" | "permissions" | "providers" | "plugins" | "view";
+export type MachineSettingsSection = "general" | "permissions" | "providers" | "view";
 
 /** What every route carries, whichever page it names. */
 interface RouteCommon {
@@ -94,6 +94,7 @@ export interface MachineSettingsRoute extends RouteCommon {
 
 export type WorkspaceRoute =
   | (RouteCommon & { readonly page: "search" })
+  | (RouteCommon & { readonly page: "plugins"; readonly machineId?: string })
   | (RouteCommon & { readonly page: "members" })
   | (RouteCommon & {
       readonly page: "settings";
@@ -136,6 +137,13 @@ export function openWorkspacePage(id: PlainWorkspacePageId, anchor?: WorkspaceSe
     id === "settings"
       ? { page: id, ...(anchor === undefined ? {} : { anchor }), nonce }
       : { page: id, nonce };
+  emit();
+}
+
+/** Open the workspace Plugin Store, optionally preferring the machine of the session that led here. */
+export function openPluginStore(machineId?: string): void {
+  nonce += 1;
+  route = { page: "plugins", ...(machineId === undefined ? {} : { machineId }), nonce };
   emit();
 }
 
