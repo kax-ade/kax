@@ -46,6 +46,9 @@ importers:
       '@cadre/crypto':
         specifier: workspace:*
         version: link:../crypto
+      '@cadre/desktop-pet-plugin':
+        specifier: workspace:*
+        version: link:../../plugins/desktop-pet
       '@cadre/protocol':
         specifier: workspace:*
         version: link:../protocol
@@ -430,6 +433,8 @@ importers:
       '@types/react-dom':
         specifier: ^18.3.0
         version: 18.3.7(@types/react@18.3.31)
+
+  plugins/desktop-pet: {}
 
   services/api: {}
 

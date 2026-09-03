@@ -29,17 +29,24 @@ use crate::host::VCS_SESSION_ID;
 
 /// Every plugin this build ships, regardless of whether it is enabled on any machine.
 ///
-/// One today. The manifest is the versioned package's own `manifest.json`, embedded at build time
-/// so the daemon and the bundle it ships beside cannot describe the plugin differently.
+/// Two today. Each manifest is the versioned package's own `manifest.json`, embedded at build time
+/// so the daemon and the bundle it ships beside cannot describe the plugin differently. The Desktop
+/// Pet contributes only a `widget`: the client hosts it entirely in the page and never sends a
+/// `plugin.call` for it, so this roster entry is the whole of what the daemon knows about it.
 #[must_use]
 pub fn bundled_manifests() -> Vec<PluginManifest> {
-    vec![asset_studio_manifest()]
+    vec![asset_studio_manifest(), desktop_pet_manifest()]
 }
 
 const ASSET_STUDIO_MANIFEST: &str = include_str!("../../../plugins/asset-studio/manifest.json");
+const DESKTOP_PET_MANIFEST: &str = include_str!("../../../plugins/desktop-pet/manifest.json");
 
 fn asset_studio_manifest() -> PluginManifest {
     serde_json::from_str(ASSET_STUDIO_MANIFEST).expect("plugins/asset-studio/manifest.json is a PluginManifest")
+}
+
+fn desktop_pet_manifest() -> PluginManifest {
+    serde_json::from_str(DESKTOP_PET_MANIFEST).expect("plugins/desktop-pet/manifest.json is a PluginManifest")
 }
 
 #[derive(Debug)]
@@ -328,6 +335,26 @@ mod tests {
             .unwrap();
         assert!(!asset_studio.enabled);
         assert_eq!(asset_studio.manifest.contributions.len(), 2);
+    }
+
+    /// The pet ships beside Asset Studio, off by default like everything else, and with the one
+    /// contribution the client hosts for it. A duplicate id would make `set_enabled` ambiguous.
+    #[test]
+    fn the_desktop_pet_is_bundled_disabled_and_every_bundled_id_is_distinct() {
+        let manifests = bundled_manifests();
+        let ids: BTreeSet<&str> = manifests.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids.len(), manifests.len(), "bundled plugin ids repeat");
+        let store = PluginsStore::new(temp_dir("pet-bundled"));
+        let pet = store
+            .list()
+            .into_iter()
+            .find(|s| s.manifest.id == "desktop-pet")
+            .expect("desktop-pet is bundled");
+        assert!(!pet.enabled);
+        assert!(pet.manifest.permissions.is_empty());
+        assert_eq!(pet.manifest.contributions.len(), 1);
+        store.set_enabled("desktop-pet", true).expect("enable the pet");
+        assert!(is_enabled(store.state_dir(), "desktop-pet"));
     }
 
     #[test]

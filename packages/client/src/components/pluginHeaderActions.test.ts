@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MachinePluginStateMsg } from "@cadre/protocol";
-import { pluginHeaderActions } from "./pluginHeaderActions.js";
+import { pluginHeaderActions, pluginWidgetActions } from "./pluginHeaderActions.js";
 
 function plugin(enabled: boolean): MachinePluginStateMsg {
   return {
@@ -69,5 +69,24 @@ describe("pluginHeaderActions", () => {
       enabled: true,
     };
     expect(pluginHeaderActions([mixed])).toEqual([]);
+  });
+
+  /** The counterpart rule for widgets: the same enabled gate, feeding the header's checkboxes. */
+  it("offers a widget action per widget contribution of an enabled plugin, and none for editors or disabled plugins", () => {
+    const pet: MachinePluginStateMsg = {
+      manifest: {
+        id: "desktop-pet",
+        name: "Desktop Pet",
+        version: "0.1.0",
+        permissions: [],
+        contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "desktop-pet.html" }],
+      },
+      enabled: true,
+    };
+    expect(pluginWidgetActions([plugin(true), pet])).toEqual([
+      { pluginId: "desktop-pet", contributionId: "desktop-pet.widget", title: "Desktop Pet" },
+    ]);
+    expect(pluginWidgetActions([{ ...pet, enabled: false }])).toEqual([]);
+    expect(pluginWidgetActions(undefined)).toEqual([]);
   });
 });

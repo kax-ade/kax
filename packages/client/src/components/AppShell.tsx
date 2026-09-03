@@ -35,6 +35,7 @@ import { attachBuddyLayout } from "../workbench/buddyLayout.workbench.js";
 import { BUDDY_DEGRADED, BUDDY_REFERENCE_CAP, type BuddyLayoutHandle } from "../workbench/buddyLayout.js";
 import { useWorkbenchStarted } from "../workbench/useWorkbenchStarted.js";
 import { WorkbenchProblems } from "../workbench/WorkbenchProblems.js";
+import { PluginWidgetLayer } from "./PluginWidgetLayer.js";
 import { clearWorkbenchProblem, reportWorkbenchProblem } from "../workbench/problems.js";
 import { watchWorkbenchTheme } from "../workbench/theme.js";
 import { watchSessionLabels } from "./sessionLabels.js";
@@ -551,6 +552,8 @@ export function AppShell() {
         inside the thing that did not start. See `workbench/problems.ts`.
       */}
       <WorkbenchProblems />
+      {/* Plugin widgets float over everything above: fixed boxes the workbench never lays out. */}
+      <PluginWidgetLayer />
       {/*
         Every React subtree that lives inside a VS Code-owned node - the sidebar
         views and every session pane - renders from here. Placement inside the

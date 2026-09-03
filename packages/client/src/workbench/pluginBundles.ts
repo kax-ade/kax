@@ -33,6 +33,7 @@
  * exactly one transferred `MessagePort`.
  */
 
+import { DESKTOP_PET_PLUGIN_ID, DESKTOP_PET_WIDGET_CONTRIBUTION } from "@cadre/desktop-pet-plugin/contract";
 import { ASSET_STUDIO_EDITOR_CONTRIBUTION, ASSET_STUDIO_PLUGIN_ID } from "../plugins/assetStudioContract.js";
 
 /**
@@ -45,14 +46,32 @@ import { ASSET_STUDIO_EDITOR_CONTRIBUTION, ASSET_STUDIO_PLUGIN_ID } from "../plu
  * and the web build.
  */
 export const ASSET_STUDIO_BUNDLE_URL = "/plugin-frames/asset-studio.html";
+/** The bundled Desktop Pet widget document, built by the same config into the same directory. */
+export const DESKTOP_PET_BUNDLE_URL = "/plugin-frames/desktop-pet.html";
+/** Every frame document this build ships; `pluginAssetOrigin.ts` fetches each once at boot. */
+export const PLUGIN_BUNDLE_URLS: readonly string[] = [ASSET_STUDIO_BUNDLE_URL, DESKTOP_PET_BUNDLE_URL];
 
 /**
- * Every editor contribution this build ships a bundle for. A `Map` with literal keys and literal
+ * Every editor or widget contribution this build ships a bundle for. A `Map` with literal keys and literal
  * values: nothing is computed, so there is no input to this table at all.
  */
 const BUNDLES = new Map<string, string>([
   [`${ASSET_STUDIO_PLUGIN_ID} ${ASSET_STUDIO_EDITOR_CONTRIBUTION}`, ASSET_STUDIO_BUNDLE_URL],
+  [`${DESKTOP_PET_PLUGIN_ID} ${DESKTOP_PET_WIDGET_CONTRIBUTION}`, DESKTOP_PET_BUNDLE_URL],
 ]);
+
+/**
+ * The `sandbox` tokens one (plugin, contribution) frame is created with. `allow-scripts` for every
+ * frame and never `allow-same-origin`; `allow-downloads` only for Asset Studio's editor, which saves
+ * its exports from its own document. A widget that only reads state and moves itself gets nothing
+ * beyond scripts -- the least a frame can run with is the default, not the most.
+ */
+export function pluginFrameSandbox(pluginId: string, contributionId: string): string {
+  if (pluginId === ASSET_STUDIO_PLUGIN_ID && contributionId === ASSET_STUDIO_EDITOR_CONTRIBUTION) {
+    return "allow-scripts allow-downloads";
+  }
+  return "allow-scripts";
+}
 
 /**
  * The document to load for one (plugin, contribution) pair, or `undefined` for a contribution this

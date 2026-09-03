@@ -205,6 +205,14 @@ export const session = {
     managePlugins: "管理插件…",
   },
 
+  pet: {
+    waiting: "等待你的批准",
+    error: "出了点问题",
+    sleeping: "呼……呼……",
+    done: "搞定！",
+    hide: "隐藏宠物",
+  },
+
   archivedSessionView: {
     failureNoServer: "此归档位于你尚未加入的服务器上。请从导航栏角落加入该服务器，然后重新打开。",
     failureNoKey: "此归档所封装到的密钥都不属于你——它没有共享给你。",

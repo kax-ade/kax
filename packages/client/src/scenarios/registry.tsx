@@ -2496,6 +2496,8 @@ function workbenchScenario(
     pluginEnabled?: boolean;
     /** With `pluginEnabled`, open Asset Studio before marking the screenshot ready. */
     openPlugin?: boolean;
+    /** With `pluginEnabled`, turn the Desktop Pet on too, so its widget floats over the workbench. */
+    petEnabled?: boolean;
   },
 ): ReactElement {
   const { store, controller, mock } = createScenarioContext(options);
@@ -2508,7 +2510,7 @@ function workbenchScenario(
   if (options.pluginEnabled) {
     const enabled = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({
       ...plugin,
-      enabled: plugin.manifest.id === "asset-studio",
+      enabled: plugin.manifest.id === "asset-studio" || (options.petEnabled === true && plugin.manifest.id === "desktop-pet"),
     }));
     store.getState().setMachinePlugins("machine-studio", enabled);
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
@@ -3307,6 +3309,17 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
     },
     // Disabled is the default for every plugin on a fresh machine; the `-enabled` scenario is the
     // one that flips this.
+    enabled: false,
+  },
+  {
+    manifest: {
+      id: "desktop-pet",
+      name: "Desktop Pet",
+      version: "0.1.0",
+      description: "A small companion that floats over the workbench and mirrors what the active session's agent is doing.",
+      permissions: [],
+      contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "desktop-pet.html" }],
+    },
     enabled: false,
   },
 ];
@@ -10108,6 +10121,22 @@ export const SCENARIOS: Scenario[] = [
         layoutMode: "buddy",
         openFile: true,
         pluginEnabled: true,
+      });
+    },
+  },
+  {
+    id: "buddy-desktop-pet",
+    title: "Buddy - the Desktop Pet floating over the workbench",
+    description:
+      "The Desktop Pet plugin enabled on the session's machine: its widget contribution floats in a sandboxed "
+      + "frame over the bottom-right corner, reading the active session's activity over the bridge. The "
+      + "header's plugins menu lists it as a checkbox that hides and shows it.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        pluginEnabled: true,
+        petEnabled: true,
       });
     },
   },

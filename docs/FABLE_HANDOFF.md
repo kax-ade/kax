@@ -45,6 +45,29 @@ Project data stays in the upstream format, `.dsh/asset-studio/` under the sessio
 Uploads are staged through `fs.writeFile` under `.cadre/asset-studio/.import-tmp/` and imported by
 path; the service deletes the staged copy.
 
+## Desktop Pet (second bundled plugin, 2026-09-03)
+
+`plugins/desktop-pet/` is the first `widget` contribution and the proof that a second plugin is a
+registry entry rather than a second host: `manifest.json` (no permissions, one widget), `sprites.webp`
+(24 poses cut from the supplied sheet, background removed, 6 x 4 cells of 264 x 256), `contract.ts`
+(the three `pet.*` methods, the `PetState` the host answers, the pose table) and `browser.ts` (the
+frame: a poll loop over the bridge, a pose scheduler per mood, drag/poke/hide gestures).
+
+- **Host side.** `components/PluginWidgetLayer.tsx` mounts one fixed box per enabled, shown widget of
+  the active session's machine and reuses `PluginFrameController` unchanged, so a widget is granted a
+  frame under exactly the conditions an editor tab is. `plugins/desktopPetBridge.ts` answers
+  `pet.state` from the store (`plugins/petMood.ts` maps `sessionActivity` + `permissionBarState` +
+  the summary to a mood), `pet.move` and `pet.hide` write the per-viewer preference in
+  `workbench/pluginWidgets.ts` (localStorage). The daemon only embeds the manifest
+  (`crates/cadred/src/plugins.rs`); no `plugin.call` is ever sent for the pet.
+- **Menu.** The session header's plugins menu lists widget contributions as checkboxes
+  (`pluginWidgetActions`), beside the editor items. Hiding is a viewer preference; disabling is the
+  machine's roster, and it removes the widget everywhere.
+- **Build.** `vite.plugin.config.ts` now builds the frame named by `CADRE_PLUGIN_FRAME`, and
+  `scripts/build-plugin-frames.mjs` runs it once per frame (Rollup allows `inlineDynamicImports` for
+  one input). The sprite sheet is inlined as a `data:` URL (`assetsInlineLimit`); `plugin-frame-csp.mjs`
+  hashes every `dist-plugin/*.html`. Scenario `buddy-desktop-pet`; e2e `plugin-widget.spec.ts`.
+
 ## Deferred (v1)
 
 Pet/Theme fixtures (removed), `.dsh` → `.cadre` data migration, MCP tools, remote marketplace,
@@ -67,6 +90,24 @@ Asset Studio over a relay (refused explicitly by `RelayAssetStudioHost`, never d
    frame and its hashes. The upstream client registers itself through `window.__ModuleLoader__` as
    it runs, so it must stay a separate script after the one that installs the loader; a bundled
    dynamic `import()` of it is hoisted by `inlineDynamicImports` to run first, and fails.
+
+## Frame constraints that bit (2026-09-03)
+
+- The sandboxed frame cannot show `window.prompt`/`window.confirm` (no `allow-modals`), and wry
+  0.55's WebKit view has no JavaScript-dialog delegate anyway, so the upstream's New / Rename /
+  Archive / Remove-from-canvas did nothing on macOS. `scripts/plugin-frame-upstream.mjs` rewrites
+  those four call sites at build time to `await __cadreDialogs.*`, a plain-DOM dialog `browser.tsx`
+  installs before the upstream script runs; the replacement counts are asserted so an upstream bump
+  cannot silently ship dead buttons. No `<form>` in that dialog: without `allow-forms` a submission
+  is swallowed before any handler runs.
+- Upload failed with ENOENT on every fresh workspace: `fs.writeFile`'s `create` makes the file, not
+  its parents. `assetStudioTransfers.upload` now `fs.mkdir`s `.cadre/asset-studio/.import-tmp/`
+  (recursive) first. `e2e/plugin-real-daemon.spec.ts` drives create, edit, download, upload,
+  rename, new, archive and remove against the real service.
+- `~/.cadre/asset-studio.json` on the development Mac was set to `{"provider":"deterministic"}`
+  while testing: every generation returns the built-in placeholder sprite. The default is
+  `openai-compatible` with the credential read from the `OPENAI_API_KEY` provider profile or
+  environment variable.
 
 ## Known gaps
 
