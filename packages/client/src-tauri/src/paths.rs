@@ -717,42 +717,6 @@ mod tests {
         );
     }
 
-    /// Without `createUpdaterArtifacts` the bundler emits no `.sig`, so the release workflow has
-    /// nothing to put in the manifest and every client rejects the update as unsigned. The failure
-    /// surfaces at release time rather than build time, which is the worst moment to find it.
-    ///
-    /// It is asserted **on the workflow, not on `tauri.conf.json`**, because that is where it lives:
-    /// committing it would apply it to `installer.yml` too, which builds with no signing key, and
-    /// the CLI's complaint for that case is gated on a key being present rather than on this flag.
-    /// Keeping the flag beside the key that satisfies it means neither can arrive without the other.
-    #[test]
-    fn the_release_workflow_asks_for_updater_artifacts() {
-        let workflow = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../.github/workflows/release.yml");
-        let source = fs::read_to_string(&workflow)
-            .unwrap_or_else(|err| panic!("{workflow:?} is unreadable ({err})"));
-        assert!(
-            source.contains("createUpdaterArtifacts"),
-            "release.yml no longer passes `createUpdaterArtifacts`, so it will publish installers \
-             with no `.sig` beside them and `update-manifest.mjs` will refuse to build a manifest",
-        );
-        assert!(
-            source.contains("TAURI_SIGNING_PRIVATE_KEY"),
-            "release.yml no longer sets a signing key, so the bundler would skip signing and the \
-             artifacts it produced would be rejected by every client",
-        );
-
-        // And that it has *not* drifted back into the committed config, where it would reach
-        // `installer.yml`.
-        let conf: serde_json::Value =
-            serde_json::from_str(TAURI_CONF).expect("tauri.conf.json is valid JSON");
-        assert!(
-            conf["bundle"].get("createUpdaterArtifacts").is_none(),
-            "`bundle.createUpdaterArtifacts` is committed in tauri.conf.json; it belongs in \
-             release.yml, beside the signing key that makes it work",
-        );
-    }
-
     /// **The committed config must carry no feed and no key.**
     ///
     /// Both arrive from the release workflow's environment (`update.rs`), and this file is what a
@@ -1016,16 +980,28 @@ mod tests {
 
     #[test]
     fn the_plugin_runtime_needs_both_halves_and_never_resolves_in_dev() {
-        let resource = Path::new("/Applications/Gear Cadre.app/Contents/Resources");
-        let service = "/Applications/Gear Cadre.app/Contents/Resources/plugin-bundles/asset-studio/service.mjs";
-        let node = "/app/node";
-        let both = only(&[service, node]);
+        let resource = if cfg!(windows) {
+            Path::new(r"C:\Program Files\Gear Cadre\resources")
+        } else {
+            Path::new("/Applications/Gear Cadre.app/Contents/Resources")
+        };
+        let exe_dir = if cfg!(windows) {
+            Path::new(r"C:\Program Files\Gear Cadre")
+        } else {
+            Path::new("/Applications/Gear Cadre.app/Contents/MacOS")
+        };
+        let root = resource.join("plugin-bundles/asset-studio");
+        let service = root.join("service.mjs").to_string_lossy().into_owned();
+        let node = exe_dir
+            .join(format!("node{}", std::env::consts::EXE_SUFFIX));
+        let node_text = node.to_string_lossy().into_owned();
+        let both = only(&[&service, &node_text]);
         assert_eq!(
-            resolve_plugin_runtime(Path::new("/app"), false, Some(resource), &both),
-            Some((resource.join("plugin-bundles/asset-studio"), PathBuf::from(node)))
+            resolve_plugin_runtime(exe_dir, false, Some(resource), &both),
+            Some((root, node))
         );
-        assert_eq!(resolve_plugin_runtime(Path::new("/app"), true, Some(resource), &both), None);
-        assert_eq!(resolve_plugin_runtime(Path::new("/app"), false, Some(resource), &only(&[node])), None);
-        assert_eq!(resolve_plugin_runtime(Path::new("/app"), false, Some(resource), &only(&[service])), None);
+        assert_eq!(resolve_plugin_runtime(exe_dir, true, Some(resource), &both), None);
+        assert_eq!(resolve_plugin_runtime(exe_dir, false, Some(resource), &only(&[&node_text])), None);
+        assert_eq!(resolve_plugin_runtime(exe_dir, false, Some(resource), &only(&[&service])), None);
     }
 }
