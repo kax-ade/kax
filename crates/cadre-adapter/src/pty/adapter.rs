@@ -153,6 +153,15 @@ pub fn claude_pty_argv(opts: &SpawnOptions, settings: Option<&ApprovalHookSettin
         argv.push("--model".to_string());
         argv.push(model.clone());
     }
+    // CADRE's own servers, **additively**: a terminal binding passes no `--setting-sources`, so the
+    // CLI loads its whole ambient stack on its own, and `--mcp-config` without `--strict-mcp-config`
+    // adds to that set and wins a name (measured on 2.1.251). This used to be dropped here, so a
+    // `pty` binding silently ignored the one field the protocol models MCP with. The same envelope
+    // the SDK side builds — `{"mcpServers": …}` — and the same rule that an empty map adds nothing.
+    if !opts.mcp_servers.is_empty() {
+        argv.push("--mcp-config".to_string());
+        argv.push(serde_json::json!({ "mcpServers": opts.mcp_servers }).to_string());
+    }
     if let Some(extra) = opts.args.get("cliArgs").and_then(|v| v.as_array()) {
         for arg in extra.iter().filter_map(|a| a.as_str()) {
             argv.push(arg.to_string());
@@ -1292,6 +1301,27 @@ mod tests {
         let rebind = claude_pty_argv(&opts_with(json!({ "sessionId": "s-1", "resume": "s-1" })), None);
         assert_eq!(rebind, vec!["--resume", "s-1"]);
         assert!(!rebind.contains(&"--session-id".to_string()));
+    }
+
+    /// A terminal binding honours `SpawnArgs.mcpServers` too — additively, since it loads the CLI's
+    /// own stack by passing no `--setting-sources` — and, as on the SDK side, an empty map is not a
+    /// flag. This field used to be dropped here entirely.
+    #[test]
+    fn cadres_mcp_servers_reach_a_terminal_binding_and_an_empty_map_adds_nothing() {
+        let mut opts = opts_with(json!({ "sessionId": "s-1" }));
+        opts.mcp_servers.insert(
+            "weather".into(),
+            serde_json::from_value(json!({ "command": "npx", "args": ["-y", "weather-mcp"] })).unwrap(),
+        );
+        let argv = claude_pty_argv(&opts, None);
+        let at = argv.iter().position(|a| a == "--mcp-config").unwrap_or_else(|| panic!("{argv:?}"));
+        let config: serde_json::Value = serde_json::from_str(&argv[at + 1]).unwrap();
+        assert_eq!(config["mcpServers"]["weather"]["command"], json!("npx"), "{config}");
+        assert_eq!(config["mcpServers"].as_object().unwrap().len(), 1);
+        assert!(!argv.contains(&"--strict-mcp-config".to_string()), "additive, as the CLI is: {argv:?}");
+
+        let bare = claude_pty_argv(&opts_with(json!({ "sessionId": "s-1" })), None);
+        assert!(!bare.contains(&"--mcp-config".to_string()), "{bare:?}");
     }
 
     #[test]

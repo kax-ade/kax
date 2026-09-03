@@ -26,7 +26,7 @@
 //! which the gate silently never fires looks exactly like a session in which no tool needed one.
 //! It is surfaced as an `error` event rather than swallowed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -34,6 +34,7 @@ use cadre_protocol::generated::{EventKind, Vendor};
 use serde_json::json;
 use tokio::sync::Mutex;
 
+use super::ambient_mcp;
 use super::executable::resolve_claude_executable;
 use super::normalize::normalize_sdk_message;
 use crate::availability::{AdapterAvailability, AvailabilityProbe};
@@ -220,7 +221,7 @@ impl AgentAdapter for ClaudeAdapter {
         // endpoint or mcp servers. What is wanted is what *this binary* offers, and every one of
         // those either narrows the answer or spends credentials on a question that needs none —
         // the `initialize` handshake is answered before any of them apply.
-        let options = claude_options(executable.clone(), &SpawnOptions::default());
+        let options = claude_options(executable.clone(), &SpawnOptions::default(), &serde_json::Map::new());
         let (session, _events) = match cadre_claude_sdk::Session::spawn(options).await {
             Ok(started) => started,
             Err(err) => {
@@ -278,7 +279,30 @@ impl AgentAdapter for ClaudeAdapter {
         // session is driving, including when the caller pinned it past the search.
         let probe_executable = executable.clone();
 
-        let options = claude_options(executable, &opts);
+        // The MCP servers the CLI would have loaded here on its own, read **now** — never cached —
+        // so a `claude mcp add` between two spawns reaches the second. Read from the environment
+        // the child will see (this process's, with the spawn's `env` over it), because that is the
+        // environment the CLI would have expanded `${VAR}`s from. See `ambient_mcp`.
+        let ambient = if inherits_vendor_mcp(&opts) {
+            let mut child_env: BTreeMap<String, String> = std::env::vars().collect();
+            child_env.extend(opts.env.iter().map(|(k, v)| (k.clone(), v.clone())));
+            let home = ambient_mcp::ClaudeHome::from_env(&child_env);
+            // Absolute, because the CLI's `projects` keys are: a relative `cwd` would match no
+            // entry and read `.mcp.json` relative to the daemon rather than to the session.
+            // Resolved against this process's directory, which is where the child's relative
+            // `cwd` would resolve too. (Raised by an independent review.)
+            let cwd = std::path::Path::new(&opts.cwd);
+            let cwd = if cwd.is_absolute() {
+                cwd.to_path_buf()
+            } else {
+                std::env::current_dir().map_or_else(|_| cwd.to_path_buf(), |dir| dir.join(cwd))
+            };
+            ambient_mcp::ambient_mcp_servers(&ambient_mcp::RealFiles, &home, &cwd, &child_env, cfg!(windows))
+        } else {
+            ambient_mcp::AmbientMcp::default()
+        };
+
+        let options = claude_options(executable, &opts, &ambient.servers);
 
         let (session, sdk_events) = cadre_claude_sdk::Session::spawn(options).await?;
         let session = Arc::new(session);
@@ -287,6 +311,15 @@ impl AgentAdapter for ClaudeAdapter {
         // Before any vendor frame is normalized, so the first line of a transcript says what
         // produced the rest of it. Never fatal — see `version`'s header.
         self.report_version(&sink, &probe_executable).await;
+        // What the CLI's own files declared and this session did **not** load, said in the
+        // transcript rather than in a log nobody reads: the roster that follows shows what did
+        // load, and this is the only place the difference between the two is explained.
+        if !ambient.skipped.is_empty() {
+            sink.emit(
+                EventKind::Status,
+                json!({ "phase": MCP_CONFIG_SKIPPED_PHASE, "detail": ambient.skipped.join("\n") }),
+            );
+        }
 
         // The model harvest, in a **detached** task and never awaited here.
         //
@@ -554,6 +587,22 @@ impl AgentSession for ClaudeSdkSession {
     }
 }
 
+/// The `status.phase` under which the CLI-declared servers this session did *not* load are listed.
+/// One event, one line per skip, emitted before the roster so a reader sees both.
+pub const MCP_CONFIG_SKIPPED_PHASE: &str = "mcp_config_skipped";
+
+/// Whether this spawn takes the CLI's own MCP servers as well as CADRE's — `args.inheritVendorMcp`,
+/// **true unless said otherwise**, because the goal is that a CADRE session behaves as the CLI does
+/// in the same directory. `false` is the pre-parity behaviour: `SpawnArgs.mcpServers` only. An
+/// `args` key rather than a typed field, exactly as `cliArgs` is: it is this adapter's switch, not
+/// a protocol concept, and the daemon forwards `args` untouched.
+fn inherits_vendor_mcp(opts: &SpawnOptions) -> bool {
+    opts.args.get(INHERIT_VENDOR_MCP_ARG).and_then(serde_json::Value::as_bool).unwrap_or(true)
+}
+
+/// The `SpawnArgs.args` key [`inherits_vendor_mcp`] reads.
+pub const INHERIT_VENDOR_MCP_ARG: &str = "inheritVendorMcp";
+
 /// Everything a `claude` child is configured with, from one spawn request.
 ///
 /// Lifted out of [`ClaudeAdapter::start`] so it can be **asserted without a process**. The argv is
@@ -565,7 +614,15 @@ impl AgentSession for ClaudeSdkSession {
 /// with a wrong answer available. It is answered here, by
 /// [`tests::an_injected_credential_never_re_admits_the_settings_file`], rather than by everybody
 /// remembering.
-fn claude_options(executable: String, opts: &SpawnOptions) -> cadre_claude_sdk::ClaudeOptions {
+///
+/// `ambient` is what the CLI's own files declare for this directory ([`ambient_mcp`]), already
+/// read; it is a parameter rather than read here so the merge can be asserted over fixtures. The
+/// harvest passes an empty map — see `refresh_models`.
+fn claude_options(
+    executable: String,
+    opts: &SpawnOptions,
+    ambient: &serde_json::Map<String, serde_json::Value>,
+) -> cadre_claude_sdk::ClaudeOptions {
     let mut options = cadre_claude_sdk::ClaudeOptions::new(executable).cwd(&opts.cwd);
     // **Which conversation this is**, and the three daemon-owned args that say so. Read here rather
     // than left to `cliArgs`, because they are refused *in* `cliArgs`
@@ -594,11 +651,22 @@ fn claude_options(executable: String, opts: &SpawnOptions) -> cadre_claude_sdk::
     for (key, value) in &opts.env {
         options = options.env(key, value);
     }
+    // The CLI's own servers for this directory, with CADRE's laid over them — the session's entry
+    // wins a name whole, which is where `--mcp-config` was measured to sit against the CLI's files.
+    // `--setting-sources=` stays empty throughout: the servers arrive on this flag precisely so the
+    // permissions in `~/.claude/settings.json` do not (see `ambient_mcp`'s header).
+    //
     // The bare map: `build_args` adds the `{"mcpServers": …}` envelope itself, and adding it here
     // too registered one server named `mcpServers` and none of the real ones
     // (`tests::the_mcp_map_reaches_the_command_line_wrapped_exactly_once`).
-    if !opts.mcp_servers.is_empty() {
-        options.mcp_servers = Some(json!(opts.mcp_servers));
+    let session: serde_json::Map<String, serde_json::Value> = opts
+        .mcp_servers
+        .iter()
+        .map(|(name, config)| (name.clone(), json!(config)))
+        .collect();
+    let merged = ambient_mcp::merge_session_over(ambient.clone(), session);
+    if !merged.is_empty() {
+        options.mcp_servers = Some(serde_json::Value::Object(merged));
     }
     // `cliArgs` is the untyped escape hatch, appended verbatim and last, exactly as the `pty`
     // adapter does — and refused upstream for the identity flags for the same reason.
@@ -617,6 +685,19 @@ mod tests {
     /// `SpawnOptions` carrying exactly the daemon-supplied `args` under test. Same helper, same
     /// name, as `crate::pty::adapter`'s — the two argv builders are the two halves of one mapping
     /// and their tests read as a pair.
+    /// `claude_options` with **no ambient servers** — the pre-parity shape, which is what every
+    /// test below that is not about MCP inheritance means by "the argv".
+    fn options_of(executable: String, opts: &SpawnOptions) -> cadre_claude_sdk::ClaudeOptions {
+        claude_options(executable, opts, &serde_json::Map::new())
+    }
+
+    /// The `--mcp-config` payload of an argv, parsed back, or `None` when the flag is absent.
+    fn mcp_config_of(args: &[String]) -> Option<serde_json::Map<String, serde_json::Value>> {
+        let at = args.iter().position(|a| a == "--mcp-config")?;
+        let config: serde_json::Value = serde_json::from_str(&args[at + 1]).unwrap();
+        config["mcpServers"].as_object().cloned()
+    }
+
     fn opts_with(args: serde_json::Value) -> SpawnOptions {
         let mut opts = SpawnOptions::new("/tmp");
         opts.args = args.as_object().unwrap().clone();
@@ -638,7 +719,7 @@ mod tests {
         opts.env.insert("ANTHROPIC_BASE_URL".into(), "http://10.0.0.9:18789".into());
         opts.env.insert("ANTHROPIC_AUTH_TOKEN".into(), "sk-not-a-real-token".into());
 
-        let args = claude_options("/nonexistent/claude".to_string(), &opts).build_args();
+        let args = options_of("/nonexistent/claude".to_string(), &opts).build_args();
         assert!(
             args.contains(&"--setting-sources=".to_string()),
             "the empty setting-sources list is gone, so ~/.claude/settings.json is loaded again: {args:?}"
@@ -703,7 +784,7 @@ mod tests {
     */
     #[test]
     fn the_identity_args_the_daemon_owns_reach_the_command_line() {
-        let resumed = claude_options(
+        let resumed = options_of(
             "/nonexistent/claude".to_string(),
             &opts_with(json!({ "resume": "abc-123" })),
         )
@@ -714,7 +795,7 @@ mod tests {
         );
         assert!(!resumed.iter().any(|a| a == "--fork-session"), "{resumed:?}");
 
-        let forked = claude_options(
+        let forked = options_of(
             "/nonexistent/claude".to_string(),
             &opts_with(json!({ "resume": "s-new", "forkSession": true, "sessionId": "s-new" })),
         )
@@ -722,7 +803,7 @@ mod tests {
         assert!(forked.windows(2).any(|w| w == ["--resume", "s-new"]), "{forked:?}");
         assert!(forked.iter().any(|a| a == "--fork-session"), "{forked:?}");
 
-        let spawned = claude_options(
+        let spawned = options_of(
             "/nonexistent/claude".to_string(),
             &opts_with(json!({ "sessionId": "11111111-2222-3333-4444-555555555555" })),
         )
@@ -736,7 +817,7 @@ mod tests {
         );
 
         // Both: the rebind shape. The resume decides, and the pin is dropped rather than refused.
-        let both = claude_options(
+        let both = options_of(
             "/nonexistent/claude".to_string(),
             &opts_with(json!({ "sessionId": "s-1", "resume": "s-1" })),
         )
@@ -750,7 +831,7 @@ mod tests {
     /// ordinary spawn would be a session the CLI refuses to start.
     #[test]
     fn a_spawn_that_names_no_conversation_carries_no_identity_flag() {
-        let args = claude_options("/nonexistent/claude".to_string(), &SpawnOptions::new("."))
+        let args = options_of("/nonexistent/claude".to_string(), &SpawnOptions::new("."))
             .build_args();
         assert!(
             !args.iter().any(|a| a == "--resume" || a == "--session-id" || a == "--fork-session"),
@@ -781,7 +862,7 @@ mod tests {
             }))
             .unwrap(),
         );
-        let args = claude_options("/nonexistent/claude".to_string(), &opts).build_args();
+        let args = options_of("/nonexistent/claude".to_string(), &opts).build_args();
         let at = args
             .iter()
             .position(|a| a == "--mcp-config")
@@ -800,9 +881,61 @@ mod tests {
         assert_eq!(servers["weather"]["args"], json!(["-y", "weather-mcp"]), "{config}");
 
         // And an empty map adds nothing: `--mcp-config` with no servers is noise on the argv.
-        let bare = claude_options("/nonexistent/claude".to_string(), &SpawnOptions::new("."))
+        let bare = options_of("/nonexistent/claude".to_string(), &SpawnOptions::new("."))
             .build_args();
         assert!(!bare.iter().any(|a| a == "--mcp-config"), "{bare:?}");
+    }
+
+    /*
+        **The CLI's own servers ride the same flag, under CADRE's.** This is the parity change: a
+        session used to see only `SpawnArgs.mcpServers`, because `--setting-sources=` (kept, and
+        asserted here) excludes everything the CLI would have read on its own. Now the ambient set
+        `ambient_mcp` reads arrives merged on `--mcp-config`, and the session's entry wins a name
+        whole — the position `--mcp-config` was measured to take against the CLI's files.
+    */
+    #[test]
+    fn the_clis_own_servers_arrive_under_cadres_and_the_settings_fence_holds() {
+        let ambient: serde_json::Map<String, serde_json::Value> = json!({
+            "perforce": { "type": "stdio", "command": "p4-mcp-server.exe" },
+            "shared": { "command": "the-machines-copy" },
+            "plugin:playwright:playwright": { "command": "npx", "args": ["@playwright/mcp@latest"] },
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let mut opts = SpawnOptions::new(".");
+        opts.mcp_servers.insert(
+            "shared".into(),
+            serde_json::from_value(json!({ "command": "cadres-copy" })).unwrap(),
+        );
+        opts.mcp_servers.insert(
+            "weather".into(),
+            serde_json::from_value(json!({ "command": "weather-mcp" })).unwrap(),
+        );
+        let args = claude_options("/nonexistent/claude".to_string(), &opts, &ambient).build_args();
+        let servers = mcp_config_of(&args).expect("--mcp-config");
+        let mut names: Vec<&String> = servers.keys().collect();
+        names.sort();
+        assert_eq!(names, ["perforce", "plugin:playwright:playwright", "shared", "weather"]);
+        assert_eq!(servers["shared"]["command"], json!("cadres-copy"), "the session wins a name, whole");
+        assert_eq!(servers["perforce"]["command"], json!("p4-mcp-server.exe"));
+        // The fence: inheriting the CLI's *servers* must not have re-admitted its *settings*.
+        assert!(args.contains(&"--setting-sources=".to_string()), "{args:?}");
+        assert!(!args.iter().any(|a| a == "--strict-mcp-config"), "connectors still load: {args:?}");
+
+        // Ambient alone, with nothing of CADRE's, is still a flag — the whole point.
+        let alone = claude_options("/nonexistent/claude".to_string(), &SpawnOptions::new("."), &ambient).build_args();
+        assert_eq!(mcp_config_of(&alone).unwrap().len(), 3);
+    }
+
+    /// `args.inheritVendorMcp: false` is the pre-parity behaviour, read where `start()` reads it.
+    #[test]
+    fn inheritance_is_on_unless_the_spawn_says_otherwise() {
+        assert!(inherits_vendor_mcp(&SpawnOptions::new(".")));
+        assert!(inherits_vendor_mcp(&opts_with(json!({ "inheritVendorMcp": true }))));
+        assert!(!inherits_vendor_mcp(&opts_with(json!({ "inheritVendorMcp": false }))));
+        // Not a boolean: the default, rather than a guess at what "yes" was meant to spell.
+        assert!(inherits_vendor_mcp(&opts_with(json!({ "inheritVendorMcp": "no" }))));
     }
 
     /// The plumbing between the catalog and the advertisement, which is what turns a filed outcome
