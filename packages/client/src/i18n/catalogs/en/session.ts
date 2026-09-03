@@ -73,27 +73,52 @@ export const session = {
     takeKeyboardConfirm: "Take it",
     takeKeyboardCancel: "Leave it",
     /**
-     * An occupied conversation, explained **once**, above the composer, in the order a person asks:
-     * what is going on, what the button does, what it will not do.
+     * An occupied conversation, explained **once**, over the composer, in the order a person asks:
+     * what is going on (the one line), then - only after they click - what taking over does and
+     * what it will not do (the dialog).
      *
      * These used to be terse ("Something outside CADRE is running this session (pid 4821)") and
-     * were drawn twice -- on the view bar and again here -- so the reader met the same clipped
-     * sentence in two places and read it as two problems. Now there is one block and it can afford
-     * whole sentences: *another program* rather than "something", *read-only here* as the
-     * consequence, and the pid kept because it is the one fact that lets the reader find the
-     * process themselves.
+     * were drawn twice -- on the view bar and again above the composer -- so the reader met the same
+     * clipped sentence in two places and read it as two problems. The block that replaced them said
+     * the pid in its sentence and again in its caveat, which was the same fact twice in one place.
+     * Now the line says what is happening and the dialog says what will be done about it.
      *
-     * Two keys for the pid sentence rather than one with an optional clause: " in <cwd>" is a
-     * prepositional phrase, and where it goes relative to the pid is the language's business.
+     * `occupiedByPid` is the observer's sentence: it has the full "read-only here" consequence
+     * because for that reader there is no click to explain it.
+     *
+     * Two keys for the pid sentence in the dialog rather than one with an optional clause: " in
+     * <cwd>" is a prepositional phrase, and where it goes relative to the pid is the language's
+     * business.
      */
     occupiedAria: "session occupied",
     occupiedByPid:
       "Another program outside CADRE is running this conversation right now (process {{pid}}), so "
       + "it is read-only here.",
-    occupiedByPidInCwd:
-      "Another program outside CADRE is running this conversation right now (process {{pid}}, "
-      + "working in {{cwd}}), so it is read-only here.",
-    takeOverStopsProcess: "Take over (stops that process)",
+    /**
+     * The one line over the disabled composer, for a reader who may take over. No cwd: it is what
+     * made the old sentence wrap, and it moved into the dialog beside the caveat it qualifies.
+     * "Click to take over" is the affordance - the whole region is the control, and there is no
+     * button to carry a verb.
+     */
+    occupiedLine:
+      "Another program outside CADRE is running this conversation (process {{pid}}) — click to take over.",
+    occupiedLineUnnamed:
+      "Another program outside CADRE appears to be running this conversation — click to take over.",
+    /**
+     * The composer's own reason while occupied. Never drawn - the overlay is what the reader sees -
+     * but `composerReason` has to answer something true for the state, and "not loaded" was not it.
+     */
+    composerOccupied:
+      "Another program outside CADRE is running this conversation, so it is read-only here.",
+    takeOverDialogTitle: "Take over this conversation?",
+    takeOverDialogProcess: "Process {{pid}} is running it.",
+    takeOverDialogProcessInCwd: "Process {{pid}}, working in {{cwd}}, is running it.",
+    /**
+     * Named for what it *ends*. The unnamed path confirms with `takeOverCta` instead, because that
+     * path stops nothing and its label must not promise that it does.
+     */
+    takeOverConfirmPid: "Take over (stops process {{pid}})",
+    takeOverCancel: "Cancel",
     /**
      * "Cannot be asked" is there for Windows, where the daemon refuses outright rather than asking
      * (`DefaultProcessProbe::request_stop` returns false: the only stop the platform offers kills
