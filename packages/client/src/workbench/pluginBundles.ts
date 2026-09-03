@@ -83,4 +83,3 @@ export function pluginFrameSandbox(pluginId: string, contributionId: string): st
 export function pluginBundleUrl(pluginId: string, contributionId: string): string | undefined {
   return BUNDLES.get(`${pluginId} ${contributionId}`);
 }
-
