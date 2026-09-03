@@ -12,6 +12,17 @@ export interface PluginWidgetPrefs {
   dy: number;
 }
 
+export interface PluginWidgetViewport {
+  width: number;
+  height: number;
+}
+
+export const WIDGET_WIDTH = 200;
+export const WIDGET_HEIGHT = 236;
+const DEFAULT_RIGHT = 24;
+/** Clears the composer toolbar while keeping the pet near its bottom-right anchor. */
+const DEFAULT_BOTTOM = 96;
+
 const STORAGE_KEY = "cadre.pluginWidgets";
 /** Farther than any screen; a corrupt or hostile value cannot park a widget off in the distance. */
 const MAX_OFFSET = 20_000;
@@ -28,6 +39,28 @@ function key(pluginId: string, contributionId: string): string {
 
 function clamp(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? Math.max(-MAX_OFFSET, Math.min(MAX_OFFSET, value)) : 0;
+}
+
+function between(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+/** Where the box lands, kept fully inside the viewport whatever an older stored offset says. */
+export function widgetPlacement(
+  prefs: Pick<PluginWidgetPrefs, "dx" | "dy">,
+  viewport: PluginWidgetViewport,
+): { right: number; bottom: number } {
+  const maxRight = Math.max(0, viewport.width - WIDGET_WIDTH);
+  const maxBottom = Math.max(0, viewport.height - WIDGET_HEIGHT);
+  return {
+    right: between(DEFAULT_RIGHT - prefs.dx, 0, maxRight),
+    bottom: between(DEFAULT_BOTTOM - prefs.dy, 0, maxBottom),
+  };
+}
+
+/** A window too small to keep the widget above the composer shows no widget until it grows again. */
+export function widgetFits(viewport: PluginWidgetViewport): boolean {
+  return viewport.width >= WIDGET_WIDTH && viewport.height >= WIDGET_HEIGHT + DEFAULT_BOTTOM;
 }
 
 function load(): Record<string, PluginWidgetPrefs> {
@@ -69,10 +102,29 @@ export function setPluginWidgetHidden(pluginId: string, contributionId: string, 
   save({ ...load(), [k]: { ...current, hidden } });
 }
 
-export function movePluginWidget(pluginId: string, contributionId: string, dx: number, dy: number): void {
+export function movePluginWidget(
+  pluginId: string,
+  contributionId: string,
+  dx: number,
+  dy: number,
+  viewport: PluginWidgetViewport,
+): void {
   const k = key(pluginId, contributionId);
   const current = pluginWidgetPrefs(pluginId, contributionId);
-  save({ ...load(), [k]: { ...current, dx: clamp(current.dx + clamp(dx)), dy: clamp(current.dy + clamp(dy)) } });
+  const maxRight = Math.max(0, viewport.width - WIDGET_WIDTH);
+  const maxBottom = Math.max(0, viewport.height - WIDGET_HEIGHT);
+  const currentDx = between(current.dx, DEFAULT_RIGHT - maxRight, DEFAULT_RIGHT);
+  const currentDy = between(current.dy, DEFAULT_BOTTOM - maxBottom, DEFAULT_BOTTOM);
+  const moveX = clamp(dx);
+  const moveY = clamp(dy);
+  save({
+    ...load(),
+    [k]: {
+      ...current,
+      dx: moveX === 0 ? current.dx : between(currentDx + moveX, DEFAULT_RIGHT - maxRight, DEFAULT_RIGHT),
+      dy: moveY === 0 ? current.dy : between(currentDy + moveY, DEFAULT_BOTTOM - maxBottom, DEFAULT_BOTTOM),
+    },
+  });
 }
 
 /** Told after any preference changes; the listener re-reads what it cares about. */

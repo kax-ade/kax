@@ -90,6 +90,8 @@ describe("selectActiveTheme", () => {
     seedLocalMachine(store, [{ ...ZERO_THEME_PLUGIN, enabled: true }]);
     store.getState().setThemeId("zero-theme-zero");
     expect(selectActiveTheme(store.getState())?.id).toBe("zero-theme-zero");
+    store.getState().clearMachinePlugins("m-1");
+    expect(selectActiveTheme(store.getState())).toBeUndefined();
     store.getState().setMachinePlugins("m-1", [{ ...ZERO_THEME_PLUGIN, enabled: false }]);
     expect(selectActiveTheme(store.getState())?.id).toBe(BUILTIN_THEMES[0]!.id);
     expect(store.getState().themeId).toBe("zero-theme-zero");
