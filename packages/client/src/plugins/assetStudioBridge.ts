@@ -124,6 +124,12 @@ async function uploadStaged(params: unknown, identity: PluginBridgeIdentity, con
 async function previewBytes(params: unknown, identity: PluginBridgeIdentity): Promise<PluginBridgeBinaryResult | AssetStudioBridgePreviewRefusal> {
   const parsed = DownloadToken.safeParse((params as { token?: unknown } | null)?.token);
   if (!parsed.success) throw new Error(ASSET_STUDIO_BAD_PARAMS);
+  // Declared past what the bridge will hand over: refused before a byte is asked for, rather than
+  // streamed up to `ASSET_MAX_DOWNLOAD_BYTES` (160 MiB) and refused by the check below once it had
+  // all arrived. That check stays -- a declaration is parsed, not trusted.
+  if (parsed.data.byteLength === 0 || parsed.data.byteLength > PLUGIN_BRIDGE_MAX_BLOB_BYTES) {
+    throw new Error(ASSET_STUDIO_PREVIEW_TOO_LARGE);
+  }
   let file;
   try {
     file = await requirePluginHostRuntime().download(callIdentity(identity), parsed.data);

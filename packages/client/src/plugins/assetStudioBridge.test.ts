@@ -472,6 +472,23 @@ describe("host.preview", () => {
     }
   });
 
+  /**
+   * The token declares its `byteLength`, and the transfer layer would happily stream up to
+   * `ASSET_MAX_DOWNLOAD_BYTES` (160 MiB) only for the check above to refuse anything over 32 MiB
+   * once it had all arrived. A declared size the bridge can never hand over is refused before a
+   * byte is asked for. The post-download check stays: the declaration is parsed, not trusted.
+   */
+  it("refuses a token declaring more than the bridge will transfer without downloading anything", async () => {
+    for (const byteLength of [0, PLUGIN_BRIDGE_MAX_BLOB_BYTES + 1]) {
+      resetPluginBridgeMethods();
+      const runtime = previewRuntime(PNG);
+      const session = studioSession();
+      expect(messageOf(await session.handle(request(HOST_PREVIEW, { token: { ...TOKEN, byteLength } }))))
+        .toBe(PLUGIN_BRIDGE_GENERIC_FAILURE);
+      expect(runtime.download).not.toHaveBeenCalled();
+    }
+  });
+
   it("returns the studio's typed error when it refused, and no bytes", async () => {
     const studioError: StudioErrorMsg = { code: "NOT_FOUND", message: "no bytes", recoverable: false };
     fakeRuntime({
