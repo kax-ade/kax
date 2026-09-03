@@ -410,12 +410,20 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // table in front of it. The service child is not started here: the supervisor spawns it on the
     // first call and stops it when idle. The credential store is the daemon's own, so a key pasted on
     // the Providers page is the one the next operation runs with.
+    // Which Node runs that child. One store for the supervisor and for the `machine.node.*`
+    // commands the Settings page asks, so what Settings shows is exactly what a spawn runs. The HTTP
+    // client is the discovery module's shared one: one trust decision per process, not two.
+    let node_runtime = Arc::new(crate::node_runtime::NodeRuntimeStore::new(
+        &state_dir,
+        Arc::new(crate::http::DaemonHttpTransport::new()),
+    ));
     let asset_studio = crate::asset_studio::Router::new(
         crate::asset_studio::StudioAuthorizer::new(
             Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
             crate::fs::create_fs_authorizer(&projects, &manager),
         ),
         state_dir.clone(),
+        Arc::clone(&node_runtime),
     )
     .with_credentials(crate::asset_studio::StudioCredentials::with_store(
         Arc::clone(&providers),
@@ -649,6 +657,8 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         // machine that answered `machine.name.read` differently on two channels would be the defect
         // one field over.
         .with_machine_name(Arc::clone(&machine_name))
+        // The Node the Asset Studio child runs on, read and chosen from Settings over this socket.
+        .with_node_runtime(Arc::clone(&node_runtime))
         // And the way to *refill* what that advertisement reads. One adapter per vendor —
         // `harvesters` explains why asking both of claude's would start two processes to fill one
         // memo — awaited in sequence rather than joined, because two vendors harvesting at once

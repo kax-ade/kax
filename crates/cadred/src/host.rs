@@ -155,6 +155,9 @@ pub struct DaemonHost {
     /// command falls through rather than being answered wrongly -- a daemon built without one
     /// cannot say what this box is called, and its caller's timeout is what says so.
     machine_name: Option<Arc<crate::machine_name::MachineNameStore>>,
+    /// Answers the `machine.node.*` triple when set. Optional for the same reason `machine_name`
+    /// is, with the same fall-through when absent.
+    node_runtime: Option<Arc<crate::node_runtime::NodeRuntimeStore>>,
     /// Re-harvests the vendor model lists for `machine.models.refresh`. Optional like `models`, and
     /// absent means the command is *refused* rather than answered from the memo — a refresh that
     /// silently returned the stale list would be indistinguishable from one that worked.
@@ -230,6 +233,7 @@ impl DaemonHost {
             default_binding: DefaultBinding::unset(),
             models: None,
             machine_name: None,
+            node_runtime: None,
             search: None,
             history: None,
             asset_studio: None,
@@ -263,6 +267,14 @@ impl DaemonHost {
     #[must_use]
     pub fn with_machine_name(mut self, store: Arc<crate::machine_name::MachineNameStore>) -> Self {
         self.machine_name = Some(store);
+        self
+    }
+
+    /// Answer `machine.node.read` / `.write` / `.install` from this store -- the same store the
+    /// Asset Studio supervisor resolves its Node from, so what Settings shows is what a spawn runs.
+    #[must_use]
+    pub fn with_node_runtime(mut self, store: Arc<crate::node_runtime::NodeRuntimeStore>) -> Self {
+        self.node_runtime = Some(store);
         self
     }
 
@@ -616,6 +628,62 @@ impl SessionHost for DaemonHost {
                 }
                 // No store attached: fall through rather than reply, exactly as the models pair
                 // does. A silent success would be worse than the caller's own timeout.
+            }
+            // The Node runtime, gated as the pair above is. **Spawned rather than answered inline**,
+            // like the discovery command below: a read probes up to three executables and an
+            // install downloads tens of megabytes, and neither belongs on this connection's read
+            // loop. The answer (and, after a write or an install, the uncorrelated broadcast every
+            // other window updates from) is sent when the work is done.
+            ClientCommand::MachineNodeReadCmd(_)
+            | ClientCommand::MachineNodeWriteCmd(_)
+            | ClientCommand::MachineNodeInstallCmd(_) => {
+                if let Some(store) = &self.node_runtime {
+                    let store = Arc::clone(store);
+                    let ctx = Arc::clone(ctx);
+                    let now = Arc::clone(&self.now);
+                    let manager = self.manager.clone();
+                    tokio::spawn(async move {
+                        let (event, changed) = match &command {
+                            ClientCommand::MachineNodeInstallCmd(cmd) => {
+                                let machine_id = cmd.machine_id.clone();
+                                let request_id = cmd.request_id.clone();
+                                match store.install().await {
+                                    Ok(_) => (crate::node_runtime::result(&store, &machine_id, request_id), true),
+                                    Err(err) => (
+                                        crate::models::refusal(
+                                            &format!("Node.js could not be installed: {err}"),
+                                            request_id,
+                                            &*now,
+                                        ),
+                                        false,
+                                    ),
+                                }
+                            }
+                            other => {
+                                let is_write = matches!(other, ClientCommand::MachineNodeWriteCmd(_));
+                                let store = Arc::clone(&store);
+                                let other = other.clone();
+                                let now = Arc::clone(&now);
+                                let answered = tokio::task::spawn_blocking(move || {
+                                    crate::node_runtime::answer(&store, true, &*now, &other)
+                                })
+                                .await
+                                .ok()
+                                .flatten();
+                                let Some(event) = answered else { return };
+                                (event, is_write)
+                            }
+                        };
+                        ctx.reply(&event);
+                        if changed {
+                            if let DaemonEvent::MachineNodeResult(mut broadcast) = event {
+                                broadcast.request_id = None;
+                                manager.broadcast(DaemonEvent::MachineNodeResult(broadcast));
+                            }
+                        }
+                    });
+                    return;
+                }
             }
             // The Providers page's own pair, gated the same way and for the same reason: the local
             // socket is the person at the keyboard, so the write permit is unconditional here and
