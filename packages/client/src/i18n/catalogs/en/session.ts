@@ -535,6 +535,25 @@ export const session = {
     doneMarked: "Filed as done.",
     doneCleared: "Back in the list.",
     undo: "Undo",
+    /** The plugins menu's icon button, and its title. */
+    plugins: "Plugins",
+    /** The menu with nothing to open: the bundled plugins are all off for this machine. */
+    pluginsNone: "No plugins are enabled on this machine.",
+    /** The menu's last item: the Plugins section of this machine's settings page. */
+    managePlugins: "Manage plugins…",
+  },
+
+  /**
+   * The Desktop Pet's speech bubble, one line per mood the host reports
+   * (`plugins/desktopPetBridge.ts`). `working` reuses the `agent` verbs; `idle` says nothing.
+   */
+  pet: {
+    waiting: "Waiting for your approval",
+    error: "Something went wrong",
+    sleeping: "Zzz…",
+    done: "Done!",
+    /** The hide button inside the pet's frame; hiding is undone from the plugins menu. */
+    hide: "Hide the pet",
   },
 
   archivedSessionView: {

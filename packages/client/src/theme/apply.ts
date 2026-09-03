@@ -35,6 +35,8 @@ export function applyTheme(
     root.style.setProperty(key, value);
   }
   root.dataset.mode = mode;
+  // `[data-surface="pop"]` gates the pop shadow in `styles.css`; see `resolveSurface` in `resolve.ts`.
+  root.dataset.surface = vars["--surface-style"] ?? "flat";
   root.classList.toggle("dark", mode === "dark");
 
   /*

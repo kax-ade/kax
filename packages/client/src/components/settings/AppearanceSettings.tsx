@@ -3,6 +3,7 @@ import { useSessionState } from "../../react/context.js";
 import { usePlatform } from "../../platform/context.js";
 import type { ThemeMode } from "../../theme/schema.js";
 import { AVAILABLE_FONTS } from "../../theme/fonts.js";
+import { selectActiveTheme, selectAvailableThemes } from "../../theme/availableThemes.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { LOCALES, LOCALE_LABELS, type LocaleSetting } from "../../i18n/locale.js";
 import { Button } from "../ui/button.js";
@@ -45,7 +46,7 @@ const LOCALE_SETTINGS: LocaleSetting[] = ["system", ...LOCALES];
 export function AppearanceSettings() {
   const t = useT();
   const platform = usePlatform();
-  const themes = useSessionState(useShallow((s) => s.availableThemes.map((t) => [t.id, t.name] as const)));
+  const themes = useSessionState(useShallow((s) => selectAvailableThemes(s).map((t) => [t.id, t.name] as const)));
   const themeId = useSessionState((s) => s.themeId);
   const mode = useSessionState((s) => s.themeMode);
   const setThemeId = useSessionState((s) => s.setThemeId);
@@ -54,13 +55,16 @@ export function AppearanceSettings() {
   const setFonts = useSessionState((s) => s.setFonts);
   const locale = useSessionState((s) => s.locale);
   const setLocale = useSessionState((s) => s.setLocale);
-  const active = useSessionState((s) => s.availableThemes.find((t) => t.id === s.themeId));
+  // What the page is painting, which is not always `themeId`: a plugin theme whose plugin was
+  // disabled leaves the id dangling and the bootstrap on the first built-in. The Select shows that
+  // one rather than an empty trigger, and Export exports what is on screen.
+  const active = useSessionState(selectActiveTheme);
 
   return (
     <div className="flex flex-col gap-4 text-sm">
       <div>
         <div className="mb-1 text-xs font-medium text-muted-foreground">{t("settings.appearance.theme")}</div>
-        <Select value={themeId} onValueChange={setThemeId}>
+        <Select value={active?.id ?? themeId} onValueChange={setThemeId}>
           <SelectTrigger aria-label={t("settings.appearance.themeAria")} className="w-full"><SelectValue /></SelectTrigger>
           <SelectContent>
             {themes.map(([id, name]) => <SelectItem key={id} value={id}>{name}</SelectItem>)}

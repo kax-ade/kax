@@ -68,7 +68,7 @@
 //! routed there at all; and if it could, `cadre_shell::authorize_shell` refuses any requester whose
 //! server-measured `local` is false, which every relay caller's is.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use cadre_daemon::SessionManager;
 use cadre_daemon_support::projects::{ProjectCommand, ProjectEvent, ProjectManager, Reply};
@@ -173,6 +173,9 @@ pub struct DaemonHost {
     /// Answers `session.history` when set. Optional and shared exactly as `search` is, and for the
     /// same reason -- see [`crate::history`].
     history: Option<Arc<crate::history::HistoryService>>,
+    /// Answers an Asset Studio `plugin.call` when set. Optional like every other subsystem here:
+    /// the tests that only exercise `daemon.info` build a host with nothing attached.
+    asset_studio: Option<crate::asset_studio::Router>,
     /// What a `machine.models.read` should report, which is the whole advertisement — vendor
     /// harvests and custom ids together — and therefore not something this host can compute.
     ///
@@ -185,6 +188,8 @@ pub struct DaemonHost {
     /// harvest outcomes and the two have to be one reading of one moment — see
     /// [`crate::models::AdvertisedModels`].
     advertised_models: crate::models::AdvertisedModels,
+    /// Orders correlated plugin replies against roster broadcasts sent to other local windows.
+    plugin_revision: Arc<Mutex<i64>>,
 }
 
 impl std::fmt::Debug for DaemonHost {
@@ -193,6 +198,7 @@ impl std::fmt::Debug for DaemonHost {
             .field("projects", &self.projects.is_some())
             .field("fs", &self.fs.is_some())
             .field("shells", &self.shells.is_some())
+            .field("asset_studio", &self.asset_studio.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -226,7 +232,9 @@ impl DaemonHost {
             machine_name: None,
             search: None,
             history: None,
+            asset_studio: None,
             advertised_models: Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
+            plugin_revision: Arc::new(Mutex::new(0)),
             refresh_models: None,
         }
     }
@@ -319,6 +327,32 @@ impl DaemonHost {
     #[must_use]
     pub fn with_fs(mut self, fs: FsManager) -> Self {
         self.fs = Some(fs);
+        self
+    }
+
+    /// Bring the studio's admission gate into line with the persisted roster. Called wherever a
+    /// `machine.plugins.*` command was just answered — a read too, so a client that reads the roster
+    /// after *somebody else* disabled it also settles the studio.
+    pub fn settle_asset_studio(&self) {
+        if let Some(studio) = &self.asset_studio {
+            studio.set_enabled(self.asset_studio_enabled());
+        }
+    }
+
+    /// Read from `plugins.json` per call rather than cached, so turning a plugin off lands on the
+    /// next call rather than the next daemon. No models store means no state directory: **false**.
+    fn asset_studio_enabled(&self) -> bool {
+        self.models.as_ref().is_some_and(|store| {
+            crate::plugins::is_enabled(store.state_dir(), crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID)
+        })
+    }
+
+    /// Answer an Asset Studio `plugin.call`. Absent, the call reaches the session manager's
+    /// `_ => {}` and is never answered — same shape and hazard as [`Self::with_fs`].
+    #[must_use]
+    pub fn with_asset_studio(mut self, studio: crate::asset_studio::Router) -> Self {
+        self.asset_studio = Some(studio);
+        self.settle_asset_studio();
         self
     }
 
@@ -606,6 +640,47 @@ impl SessionHost for DaemonHost {
                     }
                 }
             }
+            // The plugin roster, gated as the Providers pair above is: the local socket is the person
+            // at the keyboard, so the write permit is unconditional here. One critical section owns
+            // the file write, its snapshot and the revision stamped on it, so two windows cannot
+            // number their snapshots in the reverse order of their writes.
+            ClientCommand::MachinePluginsReadCmd(_)
+            | ClientCommand::MachinePluginsSetEnabledCmd(_)
+            | ClientCommand::MachinePluginsConfigReadCmd(_)
+            | ClientCommand::MachinePluginsConfigWriteCmd(_) => {
+                if let Some(store) = &self.models {
+                    let plugins = crate::plugins::PluginsStore::new(store.state_dir());
+                    // A settings write is not a roster write: it bumps no revision and broadcasts
+                    // nothing, since the roster every window shows did not change.
+                    let is_write = matches!(command, ClientCommand::MachinePluginsSetEnabledCmd(_));
+                    let event = {
+                        let mut revision = self.plugin_revision.lock().expect("plugins poisoned");
+                        let Some(mut event) = crate::plugins::answer(&plugins, true, &*self.now, &command) else {
+                            return;
+                        };
+                        if let DaemonEvent::MachinePluginsResult(result) = &mut event {
+                            if is_write {
+                                *revision += 1;
+                            }
+                            result.revision = Some(*revision);
+                        }
+                        // After the write, of the same predicate that gates a call: a disable revokes
+                        // every live download token and stops the service now, not on the next call.
+                        self.settle_asset_studio();
+                        event
+                    };
+                    ctx.reply(&event);
+                    // A write changes state every local window shows; the uncorrelated copy tells the
+                    // others to update (and, on disable, close their plugin pane). Reads are not broadcast.
+                    if is_write {
+                        if let DaemonEvent::MachinePluginsResult(mut changed) = event {
+                            changed.request_id = None;
+                            self.manager.broadcast(DaemonEvent::MachinePluginsResult(changed));
+                        }
+                    }
+                    return;
+                }
+            }
             // **Spawned rather than answered inline**, and the only `machine.*` command that is.
             // It makes a request to a third-party host, so holding the transport's read loop for
             // it would stall every other command on this connection behind somebody else's
@@ -701,6 +776,33 @@ impl SessionHost for DaemonHost {
         // the eight, so asking costs a `match` rather than the clone of a whole `ClientCommand` this
         // routing used to pay on every message. The rebinding is what carries the command back out
         // to the session manager below.
+        // **Before** the filesystem branch, and spawned like it: every studio method does file, pipe
+        // or provider I/O. Gated on the plugin being enabled, read fresh, and the enable generation is
+        // captured in this same synchronous stretch — a disable that lands between here and the
+        // spawned task advances it, and the queued call is refused rather than borrowing the new one.
+        let command = if let (Some(studio), ClientCommand::PluginCall(call)) = (&self.asset_studio, &command) {
+            if call.plugin_id == crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID {
+                let studio_ctx = FsContext::of(ctx);
+                let generation = studio.generation();
+                if !self.asset_studio_enabled() {
+                    crate::asset_studio::router::reply_unroutable(
+                        studio_ctx.as_ref(),
+                        call,
+                        "Asset Studio is turned off on this machine.",
+                    );
+                    return;
+                }
+                let studio = studio.clone();
+                let call = call.clone();
+                tokio::spawn(async move {
+                    studio.handle_authorized(call, studio_ctx, generation).await;
+                });
+                return;
+            }
+            command
+        } else {
+            command
+        };
         let command = if let Some(fs) = &self.fs {
             if let ClientCommand::RequestCancel(cancel) = &command {
                 // Registry-wide, not filesystem-specific — see the module header.
@@ -813,6 +915,10 @@ impl SessionHost for DaemonHost {
         if let Some(fs) = &self.fs {
             fs.on_disconnect(connection_id);
         }
+        // A download token is a capability bound to this connection; a gone connection leaves none.
+        if let Some(studio) = &self.asset_studio {
+            studio.on_disconnect(connection_id);
+        }
         // A terminal is **not** closed here: ownership is by principal, so a panel survives a
         // reload. What goes is the byte subscription and the keyboard.
         if let Some(shells) = &self.shells {
@@ -824,8 +930,9 @@ impl SessionHost for DaemonHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadre_protocol::generated::{DaemonInfoResultStartedBy, DaemonShutdownCmd, WorktreeRemoveCmd};
-    use std::sync::Mutex;
+    use cadre_protocol::generated::{
+        DaemonInfoResultStartedBy, DaemonShutdownCmd, MachinePluginsSetEnabledCmd, WorktreeRemoveCmd,
+    };
 
     fn info_stub() -> DaemonInfoResult {
         DaemonInfoResult {
@@ -922,6 +1029,49 @@ mod tests {
             matches!(events.as_slice(), [DaemonEvent::DaemonInfoResult(_)]),
             "expected exactly one daemon.info.result, got {events:?}"
         );
+    }
+
+    #[test]
+    fn a_plugin_write_replies_to_its_caller_and_broadcasts_the_new_roster_to_every_window() {
+        let state = tempfile::tempdir().expect("state dir");
+        let registry = Arc::new(crate::adapters::create_adapter_registry());
+        let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
+        let host = DaemonHost::new(manager, None, Arc::new(info_stub), Arc::new(|| {})).with_models(
+            Arc::new(crate::models::ModelsStore::new(state.path())),
+            Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
+        );
+        let broadcasts = Arc::new(Mutex::new(Vec::<DaemonEvent>::new()));
+        let seen = Arc::clone(&broadcasts);
+        let _subscription = host.on_event(Arc::new(move |event| seen.lock().unwrap().push(event.clone())));
+        let replies = Arc::new(Collector::default());
+        let ctx = Arc::new(ReplyContext::new(
+            "window-a".into(),
+            true,
+            Arc::clone(&replies) as Arc<dyn cadre_transport::ReplyChannel>,
+        ));
+
+        host.handle(
+            ClientCommand::MachinePluginsSetEnabledCmd(MachinePluginsSetEnabledCmd {
+                r#type: MachinePluginsSetEnabledCmd::TYPE.to_string(),
+                machine_id: "m-1".to_string(),
+                plugin_id: "asset-studio".to_string(),
+                enabled: true,
+                request_id: Some("write-1".to_string()),
+            }),
+            &ctx,
+        );
+
+        let reply = replies.events.lock().unwrap();
+        let [DaemonEvent::MachinePluginsResult(reply)] = reply.as_slice() else {
+            panic!("expected one correlated plugin reply, got {reply:?}")
+        };
+        assert_eq!((reply.request_id.as_deref(), reply.machine_id.as_deref(), reply.revision), (Some("write-1"), Some("m-1"), Some(1)));
+        let broadcast = broadcasts.lock().unwrap();
+        let [DaemonEvent::MachinePluginsResult(broadcast)] = broadcast.as_slice() else {
+            panic!("expected one plugin roster broadcast, got {broadcast:?}")
+        };
+        assert_eq!((broadcast.request_id.as_deref(), broadcast.revision), (None, Some(1)));
+        assert!(broadcast.plugins.iter().any(|plugin| plugin.manifest.id == "asset-studio" && plugin.enabled));
     }
 
     #[tokio::test]

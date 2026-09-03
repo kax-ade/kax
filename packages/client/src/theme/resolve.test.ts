@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
-import { resolveTheme, type Mode } from "./resolve.js";
+import { resolveSurface, resolveTheme, type Mode } from "./resolve.js";
 import { BUILTIN_THEMES } from "./builtins/index.js";
 import {
   MIN_ACCENT_CONTRAST,
@@ -281,5 +281,35 @@ describe("resolveTheme", () => {
   it("maps density to control height + row padding", () => {
     expect(resolveTheme(THEME, "light")["--control-h"]).toBe("1.9rem"); // compact
     expect(resolveTheme({ ...THEME, density: "spacious" }, "light")["--control-h"]).toBe("2.6rem");
+  });
+});
+
+describe("the surface tokens", () => {
+  it("are flat for a theme with no surface block -- a 0px border and Tailwind's own no-shadow value", () => {
+    const vars = resolveTheme(THEME, "light");
+    expect(vars["--surface-border-width"]).toBe("0px");
+    expect(vars["--shadow-pop"]).toBe("0 0 #0000");
+    expect(vars["--surface-style"]).toBe("flat");
+  });
+
+  it("paint a hard offset shadow in the border colour for a pop theme", () => {
+    const vars = resolveTheme({ ...THEME, surface: { borderWidth: "2px", popShadow: "4px" } }, "dark");
+    expect(vars["--surface-border-width"]).toBe("2px");
+    expect(vars["--shadow-pop"]).toBe("4px 4px 0 0 var(--border)");
+    expect(vars["--surface-style"]).toBe("pop");
+  });
+
+  it("count either half of the surface block as opting in", () => {
+    expect(resolveSurface({ surface: { borderWidth: "2px" } })["--surface-style"]).toBe("pop");
+    expect(resolveSurface({ surface: { popShadow: "3px" } })["--surface-style"]).toBe("pop");
+    expect(resolveSurface({ surface: {} })["--surface-style"]).toBe("flat");
+    expect(resolveSurface({})["--surface-style"]).toBe("flat");
+  });
+
+  it("match the first-paint defaults styles.css hard-codes", () => {
+    const tokens = firstPaintTokens("light");
+    const flat = resolveSurface({});
+    expect(tokens["--surface-border-width"]).toBe(flat["--surface-border-width"]);
+    expect(tokens["--shadow-pop"]).toBe(flat["--shadow-pop"]);
   });
 });
