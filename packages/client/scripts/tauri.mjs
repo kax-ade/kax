@@ -6,17 +6,17 @@
 // before `beforeBuildCommand` runs -- so the frame is built here first, and the policy is passed as
 // a `--config` overlay rather than written into `tauri.conf.json` (which would change a tracked file
 // on every build). See `scripts/plugin-frame-csp.mjs`.
-import { spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildPluginFrames } from "./build-plugin-frames.mjs";
 import { shippedCsp } from "./plugin-frame-csp.mjs";
+import { spawnPnpmSync } from "./pnpm-command.mjs";
 
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 
-function run(command, argv) {
-  const result = spawnSync(command, argv, { cwd: PACKAGE_DIR, stdio: "inherit" });
+function runPnpm(argv) {
+  const result = spawnPnpmSync(argv, { cwd: PACKAGE_DIR, stdio: "inherit" });
   if (result.error !== undefined) throw result.error;
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
@@ -26,4 +26,4 @@ if (args[0] === "dev" || args[0] === "build") {
   buildPluginFrames();
   extra.push("--config", JSON.stringify({ app: { security: { csp: shippedCsp() } } }));
 }
-run("pnpm", ["exec", "tauri", ...args, ...extra]);
+runPnpm(["exec", "tauri", ...args, ...extra]);

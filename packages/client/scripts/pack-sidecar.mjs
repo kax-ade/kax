@@ -33,6 +33,7 @@ import { existsSync } from "node:fs";
 import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnPnpmSync } from "./pnpm-command.mjs";
 
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const TAURI_DIR = join(PACKAGE_DIR, "src-tauri");
@@ -225,7 +226,7 @@ async function packPlugin(tripleName) {
     `--config.supportedArchitectures.cpu=${arch.cpu}`,
   ];
   process.stdout.write(`pnpm ${argv.join(" ")} (in ${PLUGIN_BUNDLE_DIR})\n`);
-  const run = spawnSync("pnpm", argv, { cwd: PLUGIN_BUNDLE_DIR, stdio: "inherit", env: { ...process.env, CI: "true" } });
+  const run = spawnPnpmSync(argv, { cwd: PLUGIN_BUNDLE_DIR, stdio: "inherit", env: { ...process.env, CI: "true" } });
   if (run.error !== undefined) throw run.error;
   if (run.status !== 0) throw new Error(`pnpm install exited ${run.status}`);
   // `.bin` holds the only symlinks a hoisted install leaves, and nothing runs them.
