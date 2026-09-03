@@ -48,8 +48,42 @@ test.describe("plugin widget", () => {
       return hit === button || button.contains(hit);
     })).toBe(true);
 
+    /*
+      The frame is opaque to hit-testing, so the box may be no taller than what the pet draws. The
+      scenario's pet is idle, which says nothing, so the box is the sprite stage alone -- and the
+      transcript directly above the sprite is the page's, not the frame's. Same check as Send: the
+      point is the *host's* `elementFromPoint`, which is what a real click consults.
+    */
+    const box = await widget(page).boundingBox();
+    expect(box!.height).toBe(160);
+    expect(await page.evaluate(([x, y]) => {
+      const hit = document.elementFromPoint(x, y);
+      return hit !== null && hit.tagName !== "IFRAME" && !hit.closest("[data-cadre-plugin-widget]");
+    }, [box!.x + box!.width / 2, box!.y - 30] as const)).toBe(true);
+
     await page.setViewportSize({ width: 600, height: 320 });
     await expect(widget(page)).toHaveCount(0);
+  });
+
+  test("grows the box for a speech bubble, and only then", async ({ page }) => {
+    await openScenario(page);
+    const frame = widget(page).locator("iframe");
+    const pet = frame.contentFrame().getByTestId("desktop-pet");
+    await expect(pet).toHaveAttribute("data-pet-mood", "idle");
+    await expect.poll(async () => (await widget(page).boundingBox())!.height).toBe(160);
+
+    // The session errors: the pet has something to say, the bubble shows, and the box grows with it
+    // -- by the bubble's height, not to the fixed maximum.
+    await page.evaluate(() => {
+      const summary = { ...window.__cadreWorkbench!.session("session-editor")!, status: "error" as const };
+      window.__cadreScenario!.emit({ type: "session.lifecycle", sessionId: "session-editor", change: "error", summary });
+    });
+    await expect(pet).toHaveAttribute("data-pet-mood", "error");
+    await expect.poll(async () => (await widget(page).boundingBox())!.height, { timeout: 5_000 }).toBeGreaterThan(160);
+    const grown = (await widget(page).boundingBox())!.height;
+    expect(grown).toBeLessThanOrEqual(236);
+    const bubble = await frame.contentFrame().locator(".bubble").boundingBox();
+    expect(grown).toBe(160 + Math.ceil(bubble!.height) + 6); // the bubble plus its 6px margin
   });
 
   test("the plugins menu lists the widget as a checkbox that hides it and shows it again", async ({ page }) => {

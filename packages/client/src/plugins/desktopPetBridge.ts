@@ -1,5 +1,5 @@
 /**
- * The host side of the Desktop Pet plugin: the three `pet.*` bridge methods, answered in this page
+ * The host side of the Desktop Pet plugin: the four `pet.*` bridge methods, answered in this page
  * from the store. Nothing here goes to the daemon -- the pet mirrors what the client already knows
  * about the session it is bound to, and its position is a per-viewer preference.
  *
@@ -9,14 +9,14 @@
 
 import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import {
-  DESKTOP_PET_PLUGIN_ID, DESKTOP_PET_WIDGET_CONTRIBUTION, PET_HIDE, PET_MOVE, PET_STATE,
+  DESKTOP_PET_PLUGIN_ID, DESKTOP_PET_WIDGET_CONTRIBUTION, PET_EXTENT, PET_HIDE, PET_MOVE, PET_STATE,
   type PetMood, type PetState,
 } from "@cadre/desktop-pet-plugin/contract";
 import { describeActivity } from "../components/transcript/ActivityLine.js";
 import type { ActivityVerb } from "../components/transcript/activity.js";
 import { t } from "../i18n/index.js";
 import { registerPluginBridgeMethod } from "../workbench/pluginBridge.js";
-import { movePluginWidget, setPluginWidgetHidden } from "../workbench/pluginWidgets.js";
+import { movePluginWidget, setPluginWidgetExtent, setPluginWidgetHidden } from "../workbench/pluginWidgets.js";
 import { petMood } from "./petMood.js";
 
 /** The slice of the store the pet reads, and the whole of it. */
@@ -70,6 +70,11 @@ export function registerDesktopPetBridge(source: { getState(): DesktopPetStateSo
   });
   register(PET_HIDE, (_params, identity) => {
     setPluginWidgetHidden(identity.pluginId, identity.contributionId, true);
+    return true;
+  });
+  register(PET_EXTENT, (params, identity) => {
+    // Clamped in the store: the frame reports, it does not size the page's hit-target.
+    setPluginWidgetExtent(identity.pluginId, identity.contributionId, (params as { height?: unknown } | null)?.height);
     return true;
   });
 
