@@ -150,15 +150,66 @@ describe("PluginStorePage", () => {
     const activeController = mount(seed({ plugins: [PLUGIN, FUTURE_PLUGIN] }));
 
     expect(await screen.findByText("Asset Studio")).toBeDefined();
-    expect(screen.getAllByText("Official")).toHaveLength(2);
-    expect(screen.getByText("Version 0.2.0")).toBeDefined();
     expect(screen.getByText(PLUGIN.manifest.description!)).toBeDefined();
-    expect(screen.getByText("Editor")).toBeDefined();
-    expect(screen.getByText("Service")).toBeDefined();
+    expect(screen.getByText("2 available")).toBeDefined();
+    // The type filter offers only the kinds the catalog has: no Theme pill for a build without one.
+    const filter = screen.getByRole("group", { name: "Filter by contribution type" });
+    expect(within(filter).getAllByRole("button").map((b) => b.textContent)).toEqual(["All", "Editor", "Widget", "Service"]);
     // A bundled widget plugin is offered too: this page is the only place a plugin can be turned on.
     expect(screen.getByText("Desktop Pet")).toBeDefined();
-    expect(screen.getByText("Widget")).toBeDefined();
+    // Nothing is on yet, so the installed strip says so rather than standing empty.
+    expect(screen.getByText("Nothing installed yet. Pick a plugin below to get started.")).toBeDefined();
     expect(activeController.readMachinePlugins).toHaveBeenCalledWith("m-1");
+  });
+
+  it("shows installed plugins as a strip of tiles that open the same details drawer", async () => {
+    mount(seed({ plugins: [enabled(true), FUTURE_PLUGIN] }));
+    const user = userEvent.setup();
+
+    expect(await screen.findByRole("heading", { name: "Installed on Studio" })).toBeDefined();
+    expect(screen.getByText("1 plugin")).toBeDefined();
+    const tile = screen.getByRole("button", { name: "Asset Studio, installed. View details" });
+    expect(screen.queryByRole("button", { name: "Desktop Pet, installed. View details" })).toBeNull();
+    // The row keeps its own state mark, so the strip and the row agree.
+    const row = screen.getByRole("button", { name: "View details for Asset Studio" }).closest("li")!;
+    expect(within(row).getByText("Installed")).toBeDefined();
+    expect(within(screen.getByRole("button", { name: "View details for Desktop Pet" }).closest("li")!).queryByText("Installed")).toBeNull();
+
+    await user.click(tile);
+    const dialog = screen.getByRole("dialog", { name: "Asset Studio" });
+    expect(within(dialog).getByText("Version 0.2.0")).toBeDefined();
+    expect(within(dialog).getByText("Official")).toBeDefined();
+    expect(within(dialog).getByRole("button", { name: "Uninstall Asset Studio" })).toBeDefined();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(tile);
+  });
+
+  it("narrows the catalog by search text and by contribution type, and clears both at once", async () => {
+    mount(seed({ plugins: [PLUGIN, FUTURE_PLUGIN] }));
+    const user = userEvent.setup();
+    await screen.findByText("Asset Studio");
+
+    // Search matches the description too, not only the name.
+    await user.type(screen.getByRole("searchbox", { name: "Search plugins" }), "future");
+    expect(screen.queryByText("Asset Studio")).toBeNull();
+    expect(screen.getByText("Desktop Pet")).toBeDefined();
+
+    await user.clear(screen.getByRole("searchbox", { name: "Search plugins" }));
+    await user.click(screen.getByRole("button", { name: "Editor" }));
+    expect(screen.getByRole("button", { name: "Editor" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Asset Studio")).toBeDefined();
+    expect(screen.queryByText("Desktop Pet")).toBeNull();
+
+    await user.type(screen.getByRole("searchbox", { name: "Search plugins" }), "pet");
+    // The rows and their statuses are gone, so the empty message is the live region that says so.
+    expect(screen.getByRole("status").textContent).toBe("No plugins match “pet”.");
+    await user.click(screen.getByRole("button", { name: "Clear search and filters" }));
+    expect(screen.getByText("Asset Studio")).toBeDefined();
+    expect(screen.getByText("Desktop Pet")).toBeDefined();
+    expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true");
+    // Clearing unmounted the button that was pressed; the caret lands in the search box, not on body.
+    expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Search plugins" }));
   });
 
   it("installs without optimistic state and blocks duplicate submissions", async () => {
@@ -285,6 +336,8 @@ describe("PluginStorePage", () => {
     expect(within(dialog).getByText("Network")).toBeDefined();
     expect(within(dialog).getByText("Storage")).toBeDefined();
     expect(within(dialog).getByText("Asset Studio Service")).toBeDefined();
+    expect(within(dialog).getByText("Editor")).toBeDefined();
+    expect(within(dialog).getByText("Service")).toBeDefined();
     await user.keyboard("{Escape}");
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
