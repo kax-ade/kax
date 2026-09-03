@@ -79,6 +79,7 @@ import { UserProfile } from "../components/UserProfile.js";
 import { DiffSummary } from "../components/DiffSummary.js";
 import { MarkdownContent } from "../components/markdown/Markdown.js";
 import { ProjectSwitcher } from "../components/ProjectSwitcher.js";
+import { DaemonStoppedNotice } from "../components/DaemonStoppedNotice.js";
 import { StaleEngineNotice } from "../components/StaleEngineNotice.js";
 import { AppProvider, useStoreApi } from "../react/context.js";
 import { LocalDaemonProvider } from "../daemon/context.js";
@@ -3742,6 +3743,9 @@ function SidebarPanes() {
           this machine's engine is genuinely older than the app (#451), so every other scenario is
           unaffected and the one that arranges it gets the real component in the real slot. */}
       <StaleEngineNotice />
+      {/* Likewise: null unless the engine is stopped, failed or starting, so only the scenarios
+          that arrange one of those draw it — in the slot `AppShell` gives it. */}
+      <DaemonStoppedNotice onOpenSettings={() => {}} />
       {/* Unconditional, like the real thing: Chats is the sidebar container's only view and is
           registered `canToggleVisibility: false` (`workbench/views.tsx`), so there is no hidden
           state for this frame to reproduce. */}
@@ -10449,6 +10453,59 @@ export const SCENARIOS: Scenario[] = [
         controller,
         sidebarFrame(),
         scenarioDaemon(daemonBuiltAt(daemonRunning("app", true), STALE_ENGINE_BUILD)),
+      );
+    },
+  },
+  {
+    /**
+     * The sidebar's answer to a stopped engine, in a context where nothing else says so: the
+     * relay workspace, where `DaemonUnavailable` never draws. Seeded connected so the rest of the
+     * column looks healthy — which is exactly the picture that used to hide the fact.
+     */
+    id: "daemon-stopped-notice",
+    title: "Daemon Stopped Notice (sidebar)",
+    description:
+      "The local engine is not running and the active workspace is a relay, so no overlay says so: "
+      + "the notice stack does, beside where an outdated engine would be announced, with Start.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      return renderComponent(
+        store,
+        controller,
+        sidebarFrame(),
+        scenarioDaemon({ state: "stopped", url: DAEMON_URL, canStart: true }, {
+          start: async () => {
+            window.__cadreDaemonCalls = [...(window.__cadreDaemonCalls ?? []), "start"];
+            return daemonRunning("app", true);
+          },
+        }),
+      );
+    },
+  },
+  {
+    id: "daemon-failed-notice",
+    title: "Daemon Failed Notice (sidebar)",
+    description:
+      "The same slot when the engine failed to start: the CLI's one-line reason, verbatim, and a "
+      + "route to Settings where the kind, the hint and the log tail are.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "dark" });
+      seedLocalMode(store);
+      return renderComponent(
+        store,
+        controller,
+        sidebarFrame(),
+        scenarioDaemon({
+          state: "failed",
+          url: DAEMON_URL,
+          canStart: true,
+          error: {
+            kind: "port-in-use",
+            message: "port 7878 is already held by pid 4242 (node.exe)",
+            conflict: { pid: 4242, processName: "node.exe", port: 7878 },
+          },
+        }),
       );
     },
   },
