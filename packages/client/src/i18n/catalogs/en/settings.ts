@@ -80,6 +80,35 @@ export const settings = {
     transportRelay: "Relay",
     transportDirect: "Direct",
     transportUnknown: "-",
+    /*
+      The Node runtime section. `nodeUsing` and `nodeFound` are two sentences on purpose: the first
+      says what a plugin service *will* run on, the second says what else the daemon can see, and
+      a reader with a configured path that does not work needs both to understand the difference.
+    */
+    node: "Node runtime",
+    nodeHint:
+      "Plugin services such as Asset Studio run on Node.js. CADRE uses the Node on this machine; choose a different one, or download one, if none is found.",
+    nodeUsing: "Using {{source}} Node v{{version}} at {{path}}",
+    nodeSourceConfigured: "the configured",
+    nodeSourceSystem: "the system",
+    nodeSourceManaged: "the downloaded",
+    nodeNotFound: "Node.js was not found on this machine.",
+    nodeSystemDetail: "On PATH: {{detail}}",
+    nodeConfiguredBroken: "The configured path {{path}} cannot be used: {{error}}",
+    nodePath: "Node path",
+    nodePathAria: "node path",
+    nodePathPlaceholder: "Leave empty to use the Node found on this machine",
+    nodePathSave: "Save",
+    nodePathSaveAria: "save node path",
+    nodePathClear: "Clear",
+    nodePathClearAria: "clear node path",
+    nodeSaved: "Saved.",
+    nodeErrorAria: "node runtime error",
+    nodeDownload: "Download Node v{{version}} (about 30 MB)",
+    nodeDownloadAria: "download node runtime",
+    nodeDownloading: "Downloading Node v{{version}}…",
+    nodeDownloaded: "Downloaded Node v{{version}}.",
+    nodeManagedInstalled: "Downloaded Node v{{version}} is installed at {{path}}.",
   },
   about: {
     tagline: "Multi-agent, multi-machine, multi-human control plane for Claude Code / Codex.",

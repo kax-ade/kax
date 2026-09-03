@@ -40,6 +40,13 @@ import { LocalDaemonProvider } from "./daemon/context.js";
 import { createSessionStore } from "./store/store.js";
 import type { Controller } from "./store/controller.js";
 import type { DaemonStatus, LocalDaemon } from "./platform/localDaemon.js";
+import type { NodeRuntimeResolutionMsg } from "@cadre/protocol";
+
+/** A daemon that found no Node anywhere: what a fake controller answers `machine.node.*` with. */
+const NO_NODE: NodeRuntimeResolutionMsg = {
+  node: null, configured: null, system: null, systemError: "no `node` on PATH", managed: null,
+  managedVersion: "22.12.0", minimumMajor: 22,
+};
 
 function noopController(): Controller {
   return {
@@ -94,6 +101,9 @@ function noopController(): Controller {
     readMachineModels: vi.fn(async () => ({ models: [], modelVersions: [], modelDefaults: [] })),
     readMachineName: vi.fn(async () => ({ name: null, hostname: "stub", version: "v0" })),
     writeMachineName: vi.fn(async () => ({ name: null, hostname: "stub", version: "v0" })),
+    readMachineNode: vi.fn(async () => ({ resolution: NO_NODE, version: "v0", installing: false })),
+    writeMachineNode: vi.fn(async () => ({ resolution: NO_NODE, version: "v0", installing: false })),
+    installMachineNode: vi.fn(async () => ({ resolution: NO_NODE, version: "v0", installing: false })),
     renameMachine: vi.fn(async () => {}),
     refreshMachineModels: vi.fn(async () => ({ models: [], modelVersions: [], modelDefaults: [] })),
     writeMachineModels: vi.fn(async () => ({ models: [], modelVersions: [], modelDefaults: [] })),
