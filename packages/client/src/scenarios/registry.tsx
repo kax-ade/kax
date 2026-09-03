@@ -9525,7 +9525,7 @@ export const SCENARIOS: Scenario[] = [
           return { name: null, hostname: "DESKTOP-4K7QH2", version: "v1" };
         },
         async readMachineNode() {
-          const system = { path: "C:\Program Files\nodejs\node.exe", version: "22.12.0", source: "system" as const };
+          const system = { path: "C:\\Program Files\\nodejs\\node.exe", version: "22.12.0", source: "system" as const };
           return {
             resolution: { node: system, configured: null, system, systemError: null, managed: null, managedVersion: "22.12.0", minimumMajor: 22 },
             version: "v1",

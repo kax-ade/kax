@@ -13,7 +13,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { NodeRuntimeSource } from "@cadre/protocol";
-import { useController } from "../../react/context.js";
+import { useController, useSessionState } from "../../react/context.js";
 import { useLocalDaemonControls } from "../../daemon/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { useLocalMachineId } from "../../store/localMachine.js";
@@ -34,6 +34,13 @@ export function NodeRuntimeSettings() {
   const daemon = useLocalDaemonControls();
   const machineId = useLocalMachineId();
 
+  /**
+   * The resolution as the store holds it -- written by every `machine.node.result` the controller
+   * hears, including another window's broadcast after *its* install or write. The snapshot below is
+   * this window's own (it carries the CAS token the store does not), so when the row moves under it
+   * the section reads again rather than showing a runtime that is no longer the daemon's.
+   */
+  const rowResolution = useSessionState((s) => (machineId ? s.machines.get(machineId)?.nodeRuntime : undefined));
   const [snapshot, setSnapshot] = useState<MachineNodeSnapshot | undefined>(undefined);
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState<"save" | "install" | undefined>(undefined);
@@ -65,6 +72,19 @@ export function NodeRuntimeSettings() {
       generation.current += 1;
     };
   }, [controller, machineId, daemonState, adopt]);
+
+  useEffect(() => {
+    if (machineId === undefined || snapshot === undefined || rowResolution === undefined) return;
+    if (JSON.stringify(rowResolution) === JSON.stringify(snapshot.resolution)) return;
+    const mine = ++generation.current;
+    void controller
+      .readMachineNode(machineId)
+      .then((next) => {
+        if (generation.current !== mine) return;
+        adopt(next);
+      })
+      .catch(() => undefined);
+  }, [controller, machineId, rowResolution, snapshot, adopt]);
 
   const run = useCallback(
     async (kind: "save" | "install", ask: () => Promise<MachineNodeSnapshot>, done: "saved" | "downloaded") => {
