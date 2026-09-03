@@ -962,6 +962,12 @@ pub enum ClientCommand {
     MachinePluginsConfigWriteCmd(MachinePluginsConfigWriteCmd),
     /// `type`: `plugin.call`
     PluginCall(PluginCall),
+    /// `type`: `machine.node.read`
+    MachineNodeReadCmd(MachineNodeReadCmd),
+    /// `type`: `machine.node.write`
+    MachineNodeWriteCmd(MachineNodeWriteCmd),
+    /// `type`: `machine.node.install`
+    MachineNodeInstallCmd(MachineNodeInstallCmd),
     /// `type`: `binary.frame`
     BinaryEnvelope(BinaryEnvelope),
 }
@@ -1193,6 +1199,15 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
             Some("plugin.call") => serde_json::from_value(value)
                 .map(Self::PluginCall)
                 .map_err(D::Error::custom),
+            Some("machine.node.read") => serde_json::from_value(value)
+                .map(Self::MachineNodeReadCmd)
+                .map_err(D::Error::custom),
+            Some("machine.node.write") => serde_json::from_value(value)
+                .map(Self::MachineNodeWriteCmd)
+                .map_err(D::Error::custom),
+            Some("machine.node.install") => serde_json::from_value(value)
+                .map(Self::MachineNodeInstallCmd)
+                .map_err(D::Error::custom),
             Some("binary.frame") => serde_json::from_value(value)
                 .map(Self::BinaryEnvelope)
                 .map_err(D::Error::custom),
@@ -1354,6 +1369,8 @@ pub enum DaemonEvent {
     PluginResult(PluginResult),
     /// `type`: `plugin.error`
     PluginError(PluginError),
+    /// `type`: `machine.node.result`
+    MachineNodeResult(MachineNodeResult),
     /// `type`: `binary.frame`
     BinaryEnvelope(BinaryEnvelope),
 }
@@ -1506,6 +1523,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("plugin.error") => serde_json::from_value(value)
                 .map(Self::PluginError)
+                .map_err(D::Error::custom),
+            Some("machine.node.result") => serde_json::from_value(value)
+                .map(Self::MachineNodeResult)
                 .map_err(D::Error::custom),
             Some("binary.frame") => serde_json::from_value(value)
                 .map(Self::BinaryEnvelope)
@@ -3391,6 +3411,81 @@ impl MachineNameWriteCmd {
     pub const TYPE: &'static str = "machine.name.write";
 }
 
+/// `#/$defs/MachineNodeInstallCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineNodeInstallCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+}
+
+impl MachineNodeInstallCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.node.install";
+}
+
+/// `#/$defs/MachineNodeReadCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineNodeReadCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+}
+
+impl MachineNodeReadCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.node.read";
+}
+
+/// `#/$defs/MachineNodeResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineNodeResult {
+    pub installing: bool,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub resolution: NodeRuntimeResolution,
+    pub r#type: String,
+    pub version: String,
+}
+
+impl MachineNodeResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.node.result";
+}
+
+/// `#/$defs/MachineNodeWriteCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineNodeWriteCmd {
+    #[serde(rename = "expectedVersion", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub expected_version: Option<String>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub path: Option<String>,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+}
+
+impl MachineNodeWriteCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.node.write";
+}
+
 /// `#/$defs/MachineOwnerResponse`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -4304,6 +4399,60 @@ pub enum ModelSource {
     Vendor,
     #[serde(rename = "custom")]
     Custom,
+}
+
+/// `#/$defs/NodeRuntimeLocated`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NodeRuntimeLocated {
+    pub path: String,
+    pub source: NodeRuntimeSource,
+    pub version: String,
+}
+
+/// `#/$defs/NodeRuntimeResolution`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NodeRuntimeResolution {
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub configured: Option<NodeRuntimeResolutionConfigured>,
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub managed: Option<NodeRuntimeLocated>,
+    #[serde(rename = "managedVersion")]
+    pub managed_version: String,
+    #[serde(rename = "minimumMajor")]
+    pub minimum_major: i64,
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub node: Option<NodeRuntimeLocated>,
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub system: Option<NodeRuntimeLocated>,
+    #[serde(rename = "systemError", deserialize_with = "crate::serde_support::required_nullable")]
+    pub system_error: Option<String>,
+}
+
+/// `NodeRuntimeResolution.configured`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NodeRuntimeResolutionConfigured {
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub error: Option<String>,
+    pub path: String,
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub version: Option<String>,
+}
+
+/// `#/$defs/NodeRuntimeSource`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum NodeRuntimeSource {
+    #[serde(rename = "configured")]
+    Configured,
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "managed")]
+    Managed,
 }
 
 /// `#/$defs/OrgCheckoutInfo`

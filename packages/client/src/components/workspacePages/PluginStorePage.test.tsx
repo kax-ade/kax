@@ -1,4 +1,4 @@
-import type { MachinePluginStateMsg, SessionSummary } from "@cadre/protocol";
+import type { MachinePluginStateMsg, NodeRuntimeResolutionMsg, SessionSummary } from "@cadre/protocol";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -144,9 +144,24 @@ function seed(options: {
   return store;
 }
 
+/** A daemon that found no Node anywhere -- what a service plugin's card has to say something about. */
+const NO_NODE: NodeRuntimeResolutionMsg = {
+  node: null, configured: null, system: null, systemError: "no `node` on PATH", managed: null,
+  managedVersion: "22.12.0", minimumMajor: 22,
+};
+const SYSTEM_NODE: NodeRuntimeResolutionMsg = {
+  ...NO_NODE,
+  node: { path: "/usr/local/bin/node", version: "22.12.0", source: "system" },
+  system: { path: "/usr/local/bin/node", version: "22.12.0", source: "system" },
+  systemError: null,
+};
+
 function controller(overrides: Partial<Controller> = {}) {
   return {
     readMachinePlugins: vi.fn(async () => ({ plugins: [PLUGIN] })),
+    // The real controller writes the answer into the store as it settles; a fake that only resolves
+    // leaves the row's `nodeRuntime` absent, which is the "not asked yet" the page must stay quiet on.
+    readMachineNode: vi.fn(async () => ({ resolution: SYSTEM_NODE, version: "v1", installing: false })),
     setMachinePluginEnabled: vi.fn(async () => ({ plugins: [PLUGIN] })),
     readPluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),
     writePluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),
@@ -155,10 +170,10 @@ function controller(overrides: Partial<Controller> = {}) {
   } as unknown as Controller;
 }
 
-function mount(store: ReturnType<typeof seed>, activeController = controller()) {
+function mount(store: ReturnType<typeof seed>, activeController = controller(), onOpenSettings?: (section: "connection") => void) {
   render(
     <AppProvider value={{ store, controller: activeController }}>
-      <PluginStorePage />
+      <PluginStorePage onOpenSettings={onOpenSettings} />
     </AppProvider>,
   );
   return activeController;
@@ -173,6 +188,36 @@ beforeEach(() => {
 });
 
 describe("PluginStorePage", () => {
+  /**
+   * A plugin with a background service needs a Node on the machine that runs it. The card says so
+   * only once the daemon has *reported* that it found none -- an unread resolution is silence, not
+   * a warning -- and the button it offers is the route to where the fix lives.
+   */
+  it("flags a service plugin when the daemon reports no Node, with a route to Settings, and asks the daemon once", async () => {
+    const store = seed({ plugins: [PLUGIN, FUTURE_PLUGIN] });
+    const openSettings = vi.fn();
+    const active = mount(store, controller(), openSettings);
+    await screen.findByRole("button", { name: "View details for Asset Studio" });
+    expect(active.readMachineNode).toHaveBeenCalledWith("m-1");
+
+    // Not yet reported: nothing is said, and no button is offered.
+    expect(screen.queryByRole("note", { name: /requires Node\.js/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "open Settings to choose or download Node.js" })).toBeNull();
+
+    // The daemon's answer lands in the store -- as the real controller's `settleNode` puts it there.
+    act(() => store.getState().setMachineNodeRuntime("m-1", NO_NODE));
+    const note = await screen.findByRole("note", { name: "Asset Studio requires Node.js, which was not found on this machine" });
+    expect(note.textContent).toBe("Requires Node.js — not found");
+    // Only the plugin with a service: the pet needs no Node and says nothing about it.
+    expect(screen.getAllByRole("note")).toHaveLength(1);
+    await userEvent.setup().click(screen.getByRole("button", { name: "open Settings to choose or download Node.js" }));
+    expect(openSettings).toHaveBeenCalledWith("connection");
+
+    // A Node found later takes the flag away.
+    act(() => store.getState().setMachineNodeRuntime("m-1", SYSTEM_NODE));
+    await waitFor(() => { expect(screen.queryByRole("note", { name: /requires Node\.js/ })).toBeNull(); });
+  });
+
   it("loads the local roster and lists every plugin the daemon reports -- the roster is the catalog", async () => {
     const activeController = mount(seed({ plugins: [PLUGIN, FUTURE_PLUGIN] }));
 

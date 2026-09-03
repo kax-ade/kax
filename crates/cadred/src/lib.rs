@@ -197,6 +197,7 @@ pub mod mirror;
 #[cfg(test)]
 mod mirror_measure;
 pub mod models;
+pub mod node_runtime;
 pub mod paths;
 pub mod plugins;
 pub mod projects;

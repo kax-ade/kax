@@ -278,6 +278,11 @@ describe("MultiMachineTransport", () => {
       method: "listProjects",
       requestId: "r-3",
     })).toBe(false);
+    // The Node runtime the daemon runs a service with is a fact about *its* box, read and written
+    // over the local socket only, exactly as the roster is.
+    expect(transport.send({ type: "machine.node.read", machineId: "a", requestId: "r-node-read" })).toBe(false);
+    expect(transport.send({ type: "machine.node.write", machineId: "a", path: "/usr/bin/node", requestId: "r-node-write" })).toBe(false);
+    expect(transport.send({ type: "machine.node.install", machineId: "a", requestId: "r-node-install" })).toBe(false);
     expect(clients.get("a")!.sent).toEqual([]);
   });
 

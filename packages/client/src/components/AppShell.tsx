@@ -66,8 +66,8 @@ export function AppShell() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Which section a caller wants. The daemon routes below open Connection, where the local-daemon
   // block lives; everything else keeps the dialog's own default.
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>("appearance");
-  const openSettings = useCallback((section: SettingsSection = "appearance") => {
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("connection");
+  const openSettings = useCallback((section: SettingsSection = "connection") => {
     setSettingsSection(section);
     setSettingsOpen(true);
   }, []);

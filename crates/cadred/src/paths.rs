@@ -156,11 +156,29 @@ pub struct MachineConfig {
     pub name: Option<String>,
 }
 
+/// `~/.cadre/config.json`'s optional `node` section — which Node.js this daemon runs a plugin's
+/// background service with, when the person has named one.
+///
+/// ```json
+/// { "node": { "path": "/opt/homebrew/bin/node" } }
+/// ```
+///
+/// Absent means "find one": `node` on `PATH`, else the runtime CADRE downloaded into the state
+/// directory. See `crate::node_runtime` for the order and for what an unusable configured path does
+/// (it is reported and skipped, never run). Same shape and same rules as [`MachineConfig`].
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeConfig {
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 struct CadreConfig {
     mirror: Option<MirrorConfig>,
     models: Option<ModelsConfig>,
     machine: Option<MachineConfig>,
+    node: Option<NodeConfig>,
 }
 
 /// Read the mirror section. A missing, unreadable or invalid file yields every default.
@@ -301,6 +319,82 @@ pub fn set_machine_name(
             }
             None => {
                 section.remove("name");
+            }
+        }
+        Ok(())
+    })
+}
+
+/// The explicit Node path, or `None` when the daemon is to find one. Tolerant like every other
+/// reader of this file, and for the same reason: a broken config costs a setting, not the daemon.
+#[must_use]
+pub fn read_node_path(state_dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(config_path(state_dir)).ok()?;
+    let config = match serde_json::from_str::<CadreConfig>(&raw) {
+        Ok(config) => config,
+        Err(err) => {
+            eprintln!("[cadre] config.json is invalid ({err}) -- ignoring it and finding Node on PATH");
+            return None;
+        }
+    };
+    let path = config.node?.path?;
+    let trimmed = path.trim();
+    if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
+}
+
+/// The `expectedVersion` token for the Node path -- [`machine_name_version`]'s digest, over a
+/// different discriminant so a token for one setting can never satisfy a write of the other.
+#[must_use]
+pub fn node_path_version(path: Option<&str>) -> String {
+    use sha2::{Digest as _, Sha256};
+    let mut hasher = Sha256::new();
+    match path {
+        Some(path) => {
+            hasher.update([b'p']);
+            hasher.update((path.len() as u64).to_le_bytes());
+            hasher.update(path.as_bytes());
+        }
+        None => hasher.update([b'u']),
+    }
+    hasher.finalize().iter().take(8).fold(String::new(), |mut out, byte| {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+        out
+    })
+}
+
+/// Set or clear the explicit Node path in `config.json`'s `node` section -- [`set_machine_name`]
+/// over a different key, with the same three rules and the same idempotent CAS.
+///
+/// # Errors
+///
+/// [`StaleModelList`] when `expected` no longer describes the stored value; `InvalidData` when the
+/// existing file is not a JSON object or its `node` key is not one; the underlying `io::Error`.
+pub fn set_node_path(
+    state_dir: &Path,
+    path: Option<&str>,
+    expected: Option<&str>,
+) -> std::io::Result<PathBuf> {
+    let next = path.map(str::trim).filter(|path| !path.is_empty()).map(str::to_string);
+    let expected = expected.map(str::to_string);
+    patch_config(state_dir, "node", move |section| {
+        if let Some(expected) = expected {
+            let current = section
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+                .map(str::to_string);
+            if node_path_version(current.as_deref()) != expected && current != next {
+                return Err(std::io::Error::other(StaleModelList));
+            }
+        }
+        match &next {
+            Some(path) => {
+                section.insert("path".to_string(), serde_json::Value::String(path.clone()));
+            }
+            None => {
+                section.remove("path");
             }
         }
         Ok(())
