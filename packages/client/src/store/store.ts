@@ -8,6 +8,7 @@ import type {
   MachineModel,
   MachinePermission,
   MachinePluginStateMsg,
+  NodeRuntimeResolutionMsg,
   OrgEvent,
   OrgTree,
   PresenceViewer,
@@ -694,6 +695,8 @@ export interface SessionState {
   clearMachinePlugins(machineId: string): void;
   /** Drop every connection-scoped plugin roster without removing the machine rows themselves. */
   clearAllMachinePlugins(): void;
+  /** Record which Node one machine's daemon resolves, from a `machine.node.result`. */
+  setMachineNodeRuntime(machineId: string, nodeRuntime: NodeRuntimeResolutionMsg): void;
   applyRegistryEvent(event: RegistryEvent, contextId?: ContextId): void;
   removeMachineSessions(machineId: string, contextId?: ContextId): void;
   removeMachineProjects(machineId: string, contextId?: ContextId): void;
@@ -2437,17 +2440,29 @@ export function createSessionStore(options: {
       }
     },
     clearAllMachinePlugins: () => {
+      // The Node resolution goes with the roster: both were learned from the connection that is gone.
       for (const [contextId, context] of get().contexts) {
-        if (![...context.machines.values()].some((machine) => machine.plugins !== undefined)) continue;
+        if (![...context.machines.values()].some((machine) => machine.plugins !== undefined || machine.nodeRuntime !== undefined)) continue;
         get().patchContext(contextId, (ctx) => {
           const machines = new Map(ctx.machines);
           for (const [machineId, row] of machines) {
-            if (row.plugins === undefined) continue;
-            const { plugins: _plugins, ...withoutPlugins } = row;
+            if (row.plugins === undefined && row.nodeRuntime === undefined) continue;
+            const { plugins: _plugins, nodeRuntime: _nodeRuntime, ...withoutPlugins } = row;
             machines.set(machineId, withoutPlugins);
           }
           ctx.machines = machines;
         });
+      }
+    },
+    setMachineNodeRuntime: (machineId, nodeRuntime) => {
+      for (const [contextId, context] of get().contexts) {
+        if (context.machines.get(machineId) === undefined) continue;
+        get().patchContext(contextId, (ctx) => {
+          const row = ctx.machines.get(machineId);
+          if (row === undefined) return UNCHANGED;
+          ctx.machines = new Map(ctx.machines).set(machineId, { ...row, nodeRuntime });
+        });
+        return;
       }
     },
     applyRegistryEvent: (event, contextId) => {

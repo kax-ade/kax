@@ -28,11 +28,15 @@ describe("SettingsModal", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
 
-  it("defaults to Appearance and switches sections via the rail", () => {
+  it("defaults to Connection, lists it first, and switches sections via the rail", () => {
     renderModal(true);
-    expect(screen.getByLabelText("theme")).toBeDefined(); // Appearance content
-    fireEvent.click(screen.getByRole("button", { name: "Connection" }));
-    expect(screen.getByLabelText("daemon url")).toBeDefined();
+    expect(screen.getByLabelText("daemon url")).toBeDefined(); // Connection content
+    expect(shownSection()).toBe("Connection");
+    // Connection leads the rail: it is where a fresh install has something to do.
+    const rail = [...document.querySelectorAll("[aria-label='settings sections'] button")].map((b) => b.textContent);
+    expect(rail).toEqual(["Connection", "Appearance", "Keybindings", "Account", "About"]);
+    fireEvent.click(screen.getByRole("button", { name: "Appearance" }));
+    expect(screen.getByLabelText("theme")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "About" }));
     expect(screen.getByText("CADRE")).toBeDefined();
   });

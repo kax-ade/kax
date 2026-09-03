@@ -15,9 +15,11 @@ export type SettingsSection = "appearance" | "connection" | "keybindings" | "acc
  * Holds keys, not labels. The array is module scope, so resolving the text here would translate it
  * once at import and leave the navigation in the launch language for the rest of the process.
  */
+// Connection first: it is where a fresh install has something to do (the daemon, the machine's
+// name, the Node runtime a plugin needs) and where every "why does this not work" route lands.
 const SECTIONS = [
-  { id: "appearance", labelKey: "settings.modal.appearance" },
   { id: "connection", labelKey: "settings.modal.connection" },
+  { id: "appearance", labelKey: "settings.modal.appearance" },
   { id: "keybindings", labelKey: "settings.modal.keybindings" },
   { id: "account", labelKey: "settings.modal.account" },
   { id: "about", labelKey: "settings.modal.about" },
@@ -26,7 +28,7 @@ const SECTIONS = [
 export function SettingsModal({
   open,
   onClose,
-  initialSection = "appearance",
+  initialSection = "connection",
 }: {
   open: boolean;
   onClose: () => void;

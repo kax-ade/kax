@@ -185,7 +185,7 @@ export function WorkspacePageHost({
           the flex item and pushes the header off the top of the panel. */}
       <div className="min-h-0 flex-1 overflow-hidden">
         {route.page === "search" ? <SearchPage /> : null}
-        {route.page === "plugins" ? <PluginStorePage preferredMachineId={route.machineId} /> : null}
+        {route.page === "plugins" ? <PluginStorePage preferredMachineId={route.machineId} onOpenSettings={onOpenSettings} /> : null}
         {route.page === "settings" ? (
           <WorkspaceSettingsPage anchor={route.anchor} nonce={route.nonce} fetchImpl={fetchImpl} />
         ) : null}

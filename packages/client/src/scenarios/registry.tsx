@@ -8620,6 +8620,32 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "plugin-store-no-node",
+    title: "Plugin Store — Asset Studio needs Node.js",
+    description:
+      "The daemon has reported that it found no Node.js on this machine: the one plugin with a background "
+      + "service wears the notice and the route to Settings › Connection, and the pet, which needs none, says nothing.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      store.getState().setMachineNodeRuntime("machine-studio", {
+        node: null, configured: null, system: null, systemError: "no `node` on PATH", managed: null,
+        managedVersion: "22.12.0", minimumMajor: 22,
+      });
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachinePlugins: async (machineId) => {
+            store.getState().setMachinePlugins(machineId, BUNDLED_PLUGIN_ROSTER);
+            return { plugins: BUNDLED_PLUGIN_ROSTER };
+          },
+        },
+        <PluginStorePage onOpenSettings={() => window.alert("Settings › Connection")} />,
+      );
+    },
+  },
+  {
     id: "plugin-store-details-open",
     title: "Plugin Store — Asset Studio details",
     description: "The right-side details drawer with permissions, contributions, and install action.",
@@ -9473,6 +9499,77 @@ export const SCENARIOS: Scenario[] = [
         ...controller,
         async readMachineName() {
           return { name: null, hostname: "DESKTOP-4K7QH2", version: "v1" };
+        },
+      };
+      return renderComponent(
+        store,
+        scenarioController,
+        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        scenarioDaemon(daemonRunning("app", true)),
+      );
+    },
+  },
+  {
+    id: "settings-connection-node-runtime",
+    title: "Settings - Connection, the Node runtime",
+    description:
+      "Which Node.js the local daemon runs plugin services with. Here the daemon found one on PATH, so "
+      + "the section names it, offers the path field for a different one, and the download as a spare.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      store.getState().setTransportMode({ mode: "direct" });
+      const scenarioController: Controller = {
+        ...controller,
+        async readMachineName() {
+          return { name: null, hostname: "DESKTOP-4K7QH2", version: "v1" };
+        },
+        async readMachineNode() {
+          const system = { path: "C:\\Program Files\\nodejs\\node.exe", version: "22.12.0", source: "system" as const };
+          return {
+            resolution: { node: system, configured: null, system, systemError: null, managed: null, managedVersion: "22.12.0", minimumMajor: 22 },
+            version: "v1",
+            installing: false,
+          };
+        },
+      };
+      return renderComponent(
+        store,
+        scenarioController,
+        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        scenarioDaemon(daemonRunning("app", true)),
+      );
+    },
+  },
+  {
+    id: "settings-connection-node-missing",
+    title: "Settings - Connection, no Node.js found",
+    description:
+      "The daemon found no acceptable Node: a configured path that is too old is named with why, PATH "
+      + "had nothing, and the download is the fix on offer.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      store.getState().setTransportMode({ mode: "direct" });
+      const scenarioController: Controller = {
+        ...controller,
+        async readMachineName() {
+          return { name: null, hostname: "DESKTOP-4K7QH2", version: "v1" };
+        },
+        async readMachineNode() {
+          return {
+            resolution: {
+              node: null,
+              configured: { path: "/home/me/.nvm/versions/node/v18.20.4/bin/node", version: null, error: "is Node v18.20.4; v22 or newer is needed" },
+              system: null,
+              systemError: "no `node` on PATH",
+              managed: null,
+              managedVersion: "22.12.0",
+              minimumMajor: 22,
+            },
+            version: "v1",
+            installing: false,
+          };
         },
       };
       return renderComponent(

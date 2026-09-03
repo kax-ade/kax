@@ -246,14 +246,51 @@ impl HttpTransport for DaemonHttpTransport {
         let target = parse(&request.url).map_err(ArchiveError::Transport)?;
         refuse_proxied(&request.url, target.secure, self.proxies.as_ref())
             .map_err(ArchiveError::Transport)?;
-        tokio::time::timeout(REQUEST_TIMEOUT, self.connect_and_exchange(&target, &request))
-            .await
-            .map_err(|_| ArchiveError::Transport(format!("{} timed out", request.url)))?
-            .map_err(|e| ArchiveError::Transport(format!("{}: {e}", request.url)))
+        tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            self.connect_and_exchange(&target, &request, MAX_RESPONSE_BYTES),
+        )
+        .await
+        .map_err(|_| ArchiveError::Transport(format!("{} timed out", request.url)))?
+        .map_err(|e| ArchiveError::Transport(format!("{}: {e}", request.url)))
     }
 }
 
+/// What a `GET` may bring back through [`DaemonHttpTransport::download`], and how long it may take.
+///
+/// Separate from the relay defaults on purpose: those are sized for JSON, and a caller fetching an
+/// artefact -- the managed Node runtime, tens of megabytes on a slow link -- states its own ceiling
+/// and its own patience rather than widening the defaults every relay call would then inherit.
+#[derive(Clone, Copy, Debug)]
+pub struct DownloadLimits {
+    pub max_bytes: usize,
+    pub timeout: std::time::Duration,
+}
+
 impl DaemonHttpTransport {
+    /// `GET` `url` into memory, within `limits`. The same connection, TLS and proxy policy as
+    /// [`HttpTransport::send`]; only the ceiling and the deadline differ. A non-2xx status is an
+    /// error naming it, because a caller downloading an artefact has no use for a 404's body.
+    ///
+    /// # Errors
+    ///
+    /// The transport failure, the timeout, an oversized body, or the HTTP status.
+    pub async fn download(&self, url: &str, limits: DownloadLimits) -> std::io::Result<Vec<u8>> {
+        let invalid = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, what);
+        let target = parse(url).map_err(invalid)?;
+        refuse_proxied(url, target.secure, self.proxies.as_ref()).map_err(invalid)?;
+        let request = HttpRequest { method: "GET", url: url.to_string(), headers: Vec::new(), body: None };
+        let response = tokio::time::timeout(
+            limits.timeout,
+            self.connect_and_exchange(&target, &request, limits.max_bytes),
+        )
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{url} timed out")))??;
+        if !response.ok() {
+            return Err(std::io::Error::other(format!("{url} answered HTTP {}", response.status)));
+        }
+        Ok(response.body)
+    }
     /// Open the connection this request needs, then run the exchange over it.
     ///
     /// The split from [`exchange`] is what keeps "the body is everything up to EOF" a single
@@ -263,10 +300,11 @@ impl DaemonHttpTransport {
         &self,
         target: &Target,
         request: &HttpRequest,
+        max_bytes: usize,
     ) -> std::io::Result<HttpResponse> {
         let tcp = tokio::net::TcpStream::connect(&target.authority).await?;
         if !target.secure {
-            return exchange(tcp, target, request).await;
+            return exchange(tcp, target, request, max_bytes).await;
         }
         // Resolved once for the transport, not once per request — see the module header.
         let decision = self.trust().map_err(|err| {
@@ -301,15 +339,17 @@ impl DaemonHttpTransport {
                 None => err,
             }
         })?;
-        exchange(stream, target, request).await
+        exchange(stream, target, request, max_bytes).await
     }
 }
 
-/// One HTTP/1.1 exchange over an already-connected stream, plaintext or TLS.
+/// One HTTP/1.1 exchange over an already-connected stream, plaintext or TLS. `max_bytes` caps the
+/// raw response (head and body together); see the note on the read below.
 async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     target: &Target,
     request: &HttpRequest,
+    max_bytes: usize,
 ) -> std::io::Result<HttpResponse> {
     let mut stream = stream;
     let body = request.body.as_deref().unwrap_or(&[]);
@@ -350,18 +390,18 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     stream.flush().await?;
 
     let mut raw = Vec::new();
-    // `MAX_RESPONSE_BYTES + 1`, and the `+ 1` is the whole point: `take(n).read_to_end` reports a
+    // `max_bytes + 1`, and the `+ 1` is the whole point: `take(n).read_to_end` reports a
     // clean EOF at exactly `n`, so a cap of `n` would turn an over-limit response into a *truncated
     // success* — a JSON body cut in half, parsed as a protocol error rather than as the transport
     // failure it is. Reading one byte past the cap is how "exactly at the limit" is told from
     // "over it".
-    tokio::io::AsyncReadExt::take(&mut stream, MAX_RESPONSE_BYTES as u64 + 1)
+    tokio::io::AsyncReadExt::take(&mut stream, max_bytes as u64 + 1)
         .read_to_end(&mut raw)
         .await?;
-    if raw.len() > MAX_RESPONSE_BYTES {
+    if raw.len() > max_bytes {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            format!("the response exceeded {MAX_RESPONSE_BYTES} bytes"),
+            format!("the response exceeded {max_bytes} bytes"),
         ));
     }
     let split = raw

@@ -128,9 +128,15 @@ impl std::fmt::Debug for Router {
 }
 
 impl Router {
+    /// The production router: a supervisor whose child runs on whatever Node `node_runtime` resolves.
     #[must_use]
-    pub fn new(authorizer: StudioAuthorizer, state_dir: impl Into<PathBuf>) -> Self {
-        Self::with_supervisor(authorizer, state_dir, Arc::new(Supervisor::default()))
+    pub fn new(
+        authorizer: StudioAuthorizer,
+        state_dir: impl Into<PathBuf>,
+        node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>,
+    ) -> Self {
+        let launcher = Arc::new(super::supervisor::NodeLauncher::new(node_runtime));
+        Self::with_supervisor(authorizer, state_dir, Arc::new(Supervisor::new(launcher)))
     }
 
     #[must_use]

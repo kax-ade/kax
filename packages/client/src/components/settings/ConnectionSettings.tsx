@@ -2,6 +2,7 @@ import { Dot } from "lucide-react";
 import { useSessionState } from "../../react/context.js";
 import { LocalDaemonSettings } from "../DaemonControls.js";
 import { DefaultMachineName } from "./DefaultMachineName.js";
+import { NodeRuntimeSettings } from "./NodeRuntimeSettings.js";
 import { RelayOnlySwitch } from "../RelayOnlySwitch.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
@@ -51,6 +52,10 @@ export function ConnectionSettings() {
           offers for a daemon this session started. Renders nothing where there is no local daemon
           to manage (the web build, and any caller that did not mount `LocalDaemonProvider`). */}
       <LocalDaemonSettings />
+
+      {/* Which Node.js that daemon runs plugin services with -- found on this machine, or chosen or
+          downloaded here. Same gate as the machine name: nothing where there is no local daemon. */}
+      <NodeRuntimeSettings />
 
       {/*
         §4.3: the switch mutates one specific server, so it renders nothing when there is none

@@ -18,6 +18,7 @@ import {
 import { SessionSearchResult } from "./search.js";
 import { SessionHistoryResult } from "./history.js";
 import { MachinePluginsConfigResult, MachinePluginsResult, PluginError, PluginResult } from "./plugins.js";
+import { MachineNodeResult } from "./node-runtime.js";
 import { ProjectInfo, WorktreeInfo, WorktreeStatus, FileStatusEntry } from "./vcs.js";
 
 /**
@@ -1772,6 +1773,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   MachinePluginsConfigResult,
   PluginResult,
   PluginError,
+  MachineNodeResult,
   // Daemon -> client bulk payload on a text-only transport; see BinaryEnvelope.
   BinaryEnvelope,
 ]);
