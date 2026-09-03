@@ -7,7 +7,7 @@ import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import { isWorkbenchStarted } from "./host.js";
 import { attachPluginBridge, randomPluginInstanceId, type PluginBridgeHost } from "./pluginBridge.js";
 import { pluginEditorMatches, type PluginEditorRef } from "./pluginEditorInput.js";
-import { pluginBundleUrl } from "./pluginBundles.js";
+import { pluginBundleUrl, pluginFrameSandbox } from "./pluginBundles.js";
 import { pluginAssetOriginState, whenPluginAssetOriginResolved } from "./pluginAssetOrigin.js";
 import { onMachinePluginsChanged, pluginContributionStatus } from "./pluginRegistry.js";
 import { pluginHostRuntime } from "../plugins/hostRuntime.js";
@@ -237,12 +237,12 @@ export class PluginFrameController {
       `"blocked"` both mean "no frame yet" here, exactly as an unread roster does; the only
       difference is that `"pending"` is retried once the answer lands and `"blocked"` never is.
     */
-    const assetOrigin = pluginAssetOriginState();
+    const assetOrigin = pluginAssetOriginState(relativeSrc);
     if (assetOrigin.kind === "blocked") return;
     if (assetOrigin.kind === "pending") {
       if (!this.awaitingAssetOrigin) {
         this.awaitingAssetOrigin = true;
-        void whenPluginAssetOriginResolved().then(() => {
+        void whenPluginAssetOriginResolved(relativeSrc).then(() => {
           this.awaitingAssetOrigin = false;
           this.reconcile();
         });
@@ -256,11 +256,12 @@ export class PluginFrameController {
 
   private createFrame(target: PluginFrameTarget, srcdoc: string): void {
     const iframe = document.createElement("iframe");
-    // `allow-scripts` plus `allow-downloads` (the studio saves exports from its own document) -- no `allow-same-origin`, which is what makes this an opaque
+    // `allow-scripts`, plus `allow-downloads` only where a contribution needs it (see
+    // `pluginFrameSandbox`) -- never `allow-same-origin`, which is what makes this an opaque
     // origin with no access to this page's DOM, storage or Tauri globals. Set as an attribute
     // rather than the `sandbox` IDL property for the same reason every value here is a plain
-    // string: there is exactly one token and no ambiguity about how it serialises.
-    iframe.setAttribute("sandbox", "allow-scripts allow-downloads");
+    // string: there is no ambiguity about how it serialises.
+    iframe.setAttribute("sandbox", pluginFrameSandbox(target.pluginId, target.contributionId));
     iframe.title = target.title ?? target.pluginId;
     iframe.style.width = "100%";
     iframe.style.height = "100%";

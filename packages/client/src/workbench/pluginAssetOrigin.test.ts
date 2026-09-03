@@ -43,17 +43,26 @@ describe("resolvePluginAssetOrigin", () => {
 
   it("blocks on a 404, on a chunked document, and on a fetch that throws -- never a frame at this origin", async () => {
     await resolvePluginAssetOrigin("/x", fetchAnswering(404, ""));
-    expect(pluginAssetOriginState()).toEqual({ kind: "blocked" });
+    expect(pluginAssetOriginState("/x")).toEqual({ kind: "blocked" });
     resetPluginAssetOriginForTest();
     await resolvePluginAssetOrigin("/x", fetchAnswering(200, CHUNKED));
-    expect(pluginAssetOriginState()).toEqual({ kind: "blocked" });
+    expect(pluginAssetOriginState("/x")).toEqual({ kind: "blocked" });
     resetPluginAssetOriginForTest();
     await resolvePluginAssetOrigin("/x", (async () => { throw new Error("offline"); }) as unknown as typeof fetch);
-    expect(pluginAssetOriginState()).toEqual({ kind: "blocked" });
+    expect(pluginAssetOriginState("/x")).toEqual({ kind: "blocked" });
   });
 
   it("lets a test force the state", () => {
     setPluginAssetOriginForTest({ kind: "ready", srcdoc: "<p>x</p>" });
     expect(pluginAssetOriginState()).toEqual({ kind: "ready", srcdoc: "<p>x</p>" });
+  });
+
+  it("resolves each bundle on its own: one frame blocked leaves the other ready", async () => {
+    const fetchImpl = vi.fn(async (url: string) => ({ ok: url.endsWith("desktop-pet.html"), text: async () => SELF_CONTAINED })) as unknown as typeof fetch;
+    await resolvePluginAssetOrigin(["/plugin-frames/asset-studio.html", "/plugin-frames/desktop-pet.html"], fetchImpl);
+    expect(pluginAssetOriginState("/plugin-frames/asset-studio.html")).toEqual({ kind: "blocked" });
+    expect(pluginAssetOriginState("/plugin-frames/desktop-pet.html")).toEqual({ kind: "ready", srcdoc: SELF_CONTAINED });
+    expect(pluginAssetOriginState("/plugin-frames/other.html")).toEqual({ kind: "pending" });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 });

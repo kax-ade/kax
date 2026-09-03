@@ -543,6 +543,19 @@ export const session = {
     managePlugins: "Manage plugins…",
   },
 
+  /**
+   * The Desktop Pet's speech bubble, one line per mood the host reports
+   * (`plugins/desktopPetBridge.ts`). `working` reuses the `agent` verbs; `idle` says nothing.
+   */
+  pet: {
+    waiting: "Waiting for your approval",
+    error: "Something went wrong",
+    sleeping: "Zzz…",
+    done: "Done!",
+    /** The hide button inside the pet's frame; hiding is undone from the plugins menu. */
+    hide: "Hide the pet",
+  },
+
   archivedSessionView: {
     failureNoServer:
       "This archive lives on a server you are not on. Join it from the corner of the rail, then open this again.",

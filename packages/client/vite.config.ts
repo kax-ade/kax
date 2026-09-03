@@ -78,10 +78,11 @@ const cspMeta: Plugin = {
  * `workbench/pluginAssetOrigin.ts`. Missing means "run `pnpm build`" -- a frame that 404s would be
  * a black pane, so the build fails and the dev server says why.
  */
-const PLUGIN_FRAMES: Record<string, string> = {
-  "/plugin-frames/asset-studio.html": resolve(__dirname, "dist-plugin", "asset-studio.html"),
-};
-const PLUGIN_FRAME_HINT = "plugin frame not built: run `pnpm exec vite build -c vite.plugin.config.ts`";
+const PLUGIN_FRAMES: Record<string, string> = Object.fromEntries(
+  Object.keys(JSON.parse(readFileSync(resolve(__dirname, "plugin-frames.json"), "utf8")) as Record<string, unknown>)
+    .map((name) => [`/plugin-frames/${name}.html`, resolve(__dirname, "dist-plugin", `${name}.html`)]),
+);
+const PLUGIN_FRAME_HINT = "plugin frame not built: run `node scripts/build-plugin-frames.mjs`";
 const pluginFrames: Plugin = {
   name: "cadre-plugin-frames",
   configureServer(server) {

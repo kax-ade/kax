@@ -27,8 +27,8 @@ export default function globalSetup(): void {
   buildPluginFrame();
 }
 
-/** `dist-plugin/asset-studio.html`: the vite dev server serves it and the plugin pane loads it. */
+/** `dist-plugin/*.html`: the vite dev server serves them and the plugin pane and widgets load them. */
 function buildPluginFrame(): void {
-  const result = spawnSync("pnpm", ["exec", "vite", "build", "-c", "vite.plugin.config.ts"], { stdio: "inherit" });
-  if (result.status !== 0) throw new Error(`the plugin frame did not build (exit ${result.status})`);
+  const result = spawnSync("node", ["scripts/build-plugin-frames.mjs"], { stdio: "inherit" });
+  if (result.status !== 0) throw new Error(`the plugin frames did not build (exit ${result.status})`);
 }

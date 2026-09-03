@@ -9,7 +9,9 @@ import { FOCUS_RING } from "./ui/focus.js";
 import { MODE_BADGE_ANCHOR_ATTR, SessionModeBadge } from "./SessionModeBadge.js";
 import { PresenceAvatars } from "./PresenceAvatars.js";
 import { setDoneReason, useIsSessionObserver } from "./session-done.js";
-import { pluginHeaderActions } from "./pluginHeaderActions.js";
+import { pluginHeaderActions, pluginWidgetActions } from "./pluginHeaderActions.js";
+import { usePluginWidgetPrefs } from "./PluginWidgetLayer.js";
+import { setPluginWidgetHidden } from "../workbench/pluginWidgets.js";
 import { registerPluginEditor } from "../workbench/pluginPane.js";
 import { openMachineSettings } from "./workspacePages/route.js";
 import {
@@ -19,6 +21,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  DropdownMenuCheckboxItem,
 } from "./ui/dropdown-menu.js";
 
 /**
@@ -125,7 +128,9 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
    * contribution gets an item the same way, and a disabled one gets none (see
    * `pluginHeaderActions`'s own header for why filtering happens there rather than here).
    */
-  const pluginActions = pluginHeaderActions(useSessionState((s) => s.machines.get(session.machineId)?.plugins));
+  const machinePlugins = useSessionState((s) => s.machines.get(session.machineId)?.plugins);
+  const pluginActions = pluginHeaderActions(machinePlugins);
+  const widgetActions = pluginWidgetActions(machinePlugins);
   const machineName = useSessionState((s) => s.machines.get(session.machineId)?.name);
 
   return (
@@ -308,7 +313,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          {pluginActions.length === 0 ? (
+          {pluginActions.length === 0 && widgetActions.length === 0 ? (
             <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
               {t("session.sessionHeader.pluginsNone")}
             </DropdownMenuLabel>
@@ -331,6 +336,14 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
               </DropdownMenuItem>
             ))
           )}
+          {/*
+            Widgets are checkboxes rather than items: a widget is either floating over the
+            workbench or it is not, and the reader is toggling that, not opening something. The
+            preference is this viewer's (`workbench/pluginWidgets.ts`); the plugin stays enabled.
+          */}
+          {widgetActions.map((action) => (
+            <PluginWidgetToggle key={`${action.pluginId}:${action.contributionId}`} {...action} />
+          ))}
           <DropdownMenuSeparator />
           <DropdownMenuItem
             onSelect={() =>
@@ -343,5 +356,18 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
       </DropdownMenu>
       <PresenceAvatars sessionId={session.sessionId} />
     </div>
+  );
+}
+
+function PluginWidgetToggle({ pluginId, contributionId, title }: { pluginId: string; contributionId: string; title: string }) {
+  const prefs = usePluginWidgetPrefs(pluginId, contributionId);
+  return (
+    <DropdownMenuCheckboxItem
+      data-cadre-plugin-widget-toggle={`${pluginId}:${contributionId}`}
+      checked={!prefs.hidden}
+      onCheckedChange={(checked) => setPluginWidgetHidden(pluginId, contributionId, checked !== true)}
+    >
+      <span className="text-sm">{title}</span>
+    </DropdownMenuCheckboxItem>
   );
 }

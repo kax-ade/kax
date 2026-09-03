@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// `pnpm tauri <args>`: build the plugin frame, then run the Tauri CLI with the shipped CSP extended
-// by that frame's inline-script hash.
+// `pnpm tauri <args>`: build the plugin frames, then run the Tauri CLI with the shipped CSP extended
+// by their inline-script hashes.
 //
 // The hash has to be known when the CLI starts -- `app.security.csp` is compiled into the binary
 // before `beforeBuildCommand` runs -- so the frame is built here first, and the policy is passed as
@@ -9,6 +9,7 @@
 import { spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildPluginFrames } from "./build-plugin-frames.mjs";
 import { shippedCsp } from "./plugin-frame-csp.mjs";
 
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -22,7 +23,7 @@ function run(command, argv) {
 
 const extra = [];
 if (args[0] === "dev" || args[0] === "build") {
-  run("pnpm", ["exec", "vite", "build", "-c", "vite.plugin.config.ts"]);
+  buildPluginFrames();
   extra.push("--config", JSON.stringify({ app: { security: { csp: shippedCsp() } } }));
 }
 run("pnpm", ["exec", "tauri", ...args, ...extra]);
