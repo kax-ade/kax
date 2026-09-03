@@ -323,16 +323,25 @@ test("transport p2p scenario shows privacy indicator", async ({ page }) => {
  * `ChatList`, the list the app really renders, carries "no badge of any kind" by an explicit
  * decision. So the two facts a reader needs are the two the pane states, and they are both here.
  */
-test("an occupied session names the process and offers to stop it, once", async ({ page }) => {
+test("an occupied session locks the composer under one line, and asks before it stops the process", async ({ page }) => {
   await gotoScenario(page, "occupied-session");
+  // The composer is drawn and locked, not replaced by a notice.
+  await expect(page.getByLabel("Message")).toBeDisabled();
   // One control. The view bar used to carry a second take-over beside its own copy of the
-  // explanation, and the two read as two warnings; now the block above the composer is the only
-  // place either is said, so a loose /take over/i has exactly one thing to match.
+  // explanation, and the two read as two warnings; now the line over the composer is the only
+  // place either is said, so a loose /take over/i has exactly one thing to match - and it is the
+  // line itself, naming the pid, because CADRE knows which process it is about to end.
   await expect(page.getByRole("button", { name: /take over/i })).toHaveCount(1);
-  await expect(page.getByRole("button", { name: /take over \(stops that process\)/i })).toBeVisible();
-  // And the explanation names the pid, because CADRE knows which process it is about to end.
-  const block = page.getByRole("note", { name: "session occupied" });
-  await expect(block).toContainText(/process 4821/);
+  const region = page.getByRole("button", { name: /\(process 4821\) — click to take over/i });
+  await expect(region).toBeVisible();
+  await expect(page.getByRole("button", { name: /^take over/i })).toHaveCount(0);
+  // Nothing is stopped without asking. The dialog carries the cwd and the caveat the line left out.
+  await region.click();
+  const dialog = page.getByRole("dialog", { name: "Take over this conversation?" });
+  await expect(dialog).toContainText(/process 4821, working in \/home\/dev\/acme/i);
+  await expect(dialog).toContainText(/finish what it is writing and exit/i);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
   await expect(page.getByRole("note", { name: "terminal unavailable" })).toHaveCount(0);
 });
 

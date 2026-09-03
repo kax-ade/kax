@@ -8788,14 +8788,15 @@ export const SCENARIOS: Scenario[] = [
       The roster badge this used to show came from `SessionSidebar`, which no shipping surface
       mounted - and the shipping chat list carries "no badge of any kind" by an explicit decision
       (`ChatList`), so there is nothing to re-home it to. What a reader of a mirror actually gets is
-      all in the pane, in **one** block above the composer: what is running the conversation, the
-      take-over that stops it, and what that will and will not do. The view bar used to repeat the
-      first and the second and no longer says anything about an occupied session.
+      all in the pane: the ordinary composer, locked, under **one line** that names the process and
+      is itself the control. Clicking it opens the dialog that says what taking over will and will
+      not do. The block this replaced stood where the composer should be and said the pid twice; the
+      view bar used to repeat it again and no longer says anything about an occupied session.
     */
     title: "Occupied session",
     description:
-      "A process outside CADRE is running this conversation: one block above the composer names the "
-      + "process, offers the take-over, and says what it will do. Nothing on the view bar.",
+      "A process outside CADRE is running this conversation: the composer is drawn locked under one "
+      + "line naming the process, and clicking the line asks before stopping it. Nothing on the view bar.",
     render() {
       const { store, controller } = createScenarioContext();
       seedMachines(store, [MACHINES[0]]);
@@ -8814,10 +8815,9 @@ export const SCENARIOS: Scenario[] = [
       the role branch was on screen at all, which is why the pane offering an observer a button the
       daemon refuses went unseen for as long as it did.
 
-      What to look at: the strip above the composer states the occupancy and then the *role* instead
-      of the caveat about stopping process 4821 (there is no button to caveat), and the composer is
-      disabled with its own observer sentence - two surfaces that used to disagree with each other.
-      The view bar says nothing: it used to repeat the strip, and no longer does for any reader.
+      What to look at: the layer over the locked composer states the occupancy and then the *role*,
+      and is a note rather than a button - there is nothing to click and no dialog to reach. The
+      view bar says nothing: it used to repeat the strip, and no longer does for any reader.
     */
     title: "Occupied session - observer",
     description:

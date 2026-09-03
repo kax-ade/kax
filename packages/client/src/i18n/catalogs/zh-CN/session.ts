@@ -16,7 +16,6 @@ export const session = {
     sending: "发送中…",
     takeKeyboardConfirm: "接管",
     takeKeyboardCancel: "先不接管",
-    occupiedAria: "会话被占用",
     occupiedByPid: "CADRE 之外的另一个程序正在运行这段对话（进程 {{pid}}），因此这里只能只读查看。",
     occupiedLine: "CADRE 之外的另一个程序正在运行这段对话（进程 {{pid}}）——点击接管。",
     occupiedLineUnnamed: "CADRE 之外的另一个程序似乎正在运行这段对话——点击接管。",

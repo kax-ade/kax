@@ -90,7 +90,6 @@ export const session = {
      * <cwd>" is a prepositional phrase, and where it goes relative to the pid is the language's
      * business.
      */
-    occupiedAria: "session occupied",
     occupiedByPid:
       "Another program outside CADRE is running this conversation right now (process {{pid}}), so "
       + "it is read-only here.",
