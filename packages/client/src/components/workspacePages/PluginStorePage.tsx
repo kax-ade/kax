@@ -34,10 +34,6 @@ const PERMISSION_KEYS = {
   storage: "workspace.pluginStore.permissionStorage",
 } as const satisfies Record<PluginState["manifest"]["permissions"][number], MessageKey>;
 
-// v1 is an intentionally curated storefront. The daemon roster can contain fixture or future
-// built-ins, but listing them here would advertise products that this release does not support.
-const STORE_PLUGIN_IDS = new Set(["asset-studio"]);
-
 function contributionName(contribution: Contribution): string {
   return "title" in contribution ? contribution.title : contribution.name;
 }
@@ -320,7 +316,6 @@ export function PluginStorePage({ preferredMachineId }: { preferredMachineId?: s
       || !currentMachine
       || currentMachine.online === false
       || !currentlyWritable
-      || !STORE_PLUGIN_IDS.has(pluginId)
       || !currentPlugin
       || currentPlugin.enabled === enabled
     ) return;
@@ -410,7 +405,10 @@ export function PluginStorePage({ preferredMachineId }: { preferredMachineId?: s
   }
 
   const machineName = machine.name || machineId;
-  const catalogPlugins = plugins?.filter((plugin) => STORE_PLUGIN_IDS.has(plugin.manifest.id)) ?? [];
+  // Every plugin the daemon reports is one this build bundles (`crates/cadred/src/plugins.rs`
+  // embeds the manifests), so the roster *is* the catalog. An allowlist here once hid Desktop Pet
+  // from the only page that can turn a plugin on.
+  const catalogPlugins = plugins ?? [];
   const selected = catalogPlugins.find((plugin) => plugin.manifest.id === selectedId);
 
   if (plugins === undefined && !offline && error === undefined) {
