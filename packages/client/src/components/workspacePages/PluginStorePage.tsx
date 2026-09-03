@@ -25,7 +25,7 @@ import { registerPluginEditor } from "../../workbench/pluginPane.js";
 import { pluginThemeOf } from "../../theme/pluginThemes.js";
 import { selectAvailableThemes } from "../../theme/availableThemes.js";
 import type { Theme } from "../../theme/schema.js";
-import { isWritable, machineAccessState, useMachineWritable } from "../MachinePermissionIcon.js";
+import { isWritable, machineAccessState, useMachineManageable, useMachineWritable } from "../MachinePermissionIcon.js";
 import { Button } from "../ui/button.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import {
@@ -356,23 +356,35 @@ export function PluginStorePage({
     role and the transport routes them by machine, so this page no longer has a "local only" card.
   */
   const [chosenMachineId, setChosenMachineId] = useState<string>();
-  const machineIds = useSessionState((s) => [...s.machines.keys()].join("\u0000")).split("\u0000").filter(Boolean);
-  const machineId = useSessionState((s) => {
-    const known = (id: string | undefined) => (id !== undefined && s.machines.has(id) ? id : undefined);
-    // A machine picked on this page beats the route's, which beats the session's, which beats this
-    // box; with none of those, the first machine the context lists -- and the picker in the header
-    // is how a reader with several moves off it.
-    return known(chosenMachineId) ?? known(preferredMachineId) ?? known(activeSession?.machineId) ?? known(localMachineId)
-      ?? [...s.machines.values()].find((row) => row.online !== false)?.machineId ?? [...s.machines.keys()][0];
-  });
-  const machine = useSessionState((s) => machineId ? s.machines.get(machineId) : undefined);
-  const machineNames = useSessionState((s) => new Map([...s.machines.values()].map((row) => [row.machineId, row.name || row.machineId])));
+  // The roster map itself -- a stable reference the store replaces on change -- so everything
+  // derived below is derived in render rather than by selectors that mint a new value per call
+  // (which `useSyncExternalStore` would read as a snapshot that never settles).
+  const machineRows = useSessionState((s) => s.machines);
+  const contextId = useSessionState((s) => s.active.contextId);
+  const machineIds = [...machineRows.keys()];
+  const known = (id: string | undefined) => (id !== undefined && machineRows.has(id) ? id : undefined);
+  // A machine picked on this page beats the route's, which beats the session's, which beats this
+  // box; with none of those, the first online machine the context lists -- and the picker in the
+  // header is how a reader with several moves off it.
+  const machineId = known(chosenMachineId) ?? known(preferredMachineId) ?? known(activeSession?.machineId) ?? known(localMachineId)
+    ?? [...machineRows.values()].find((row) => row.online !== false)?.machineId ?? machineIds[0];
+  const machine = machineId ? machineRows.get(machineId) : undefined;
   const plugins = machine?.plugins;
   // Which Node the daemon would run a service with, from its last `machine.node.result`. Absent
   // until the read below lands; absent never reads as "no Node".
   const nodeRuntime = machine?.nodeRuntime;
   const offline = machine?.online === false;
-  const writable = useMachineWritable(machineId ?? "");
+  /*
+    Who may install: this box's owner is always its owner; on a remote machine the daemon refuses
+    anyone but the machine's owner (`RelayPluginsHost`: any role reads, `Owner` writes), and of the
+    relay's two verdicts `manage` is the one that tracks that, not `write` -- a workspace member
+    writes to the machine's sessions and may not reconfigure the machine. An honest UI, not the
+    enforcement: the daemon still says no to a button this gets wrong.
+  */
+  const writableHere = useMachineWritable(machineId ?? "");
+  const manageable = useMachineManageable(machineId ?? "");
+  const isThisBox = machineId !== undefined && machineId === localMachineId;
+  const writable = isThisBox ? writableHere : manageable;
   const themeId = useSessionState((s) => s.themeId);
   const setThemeId = useSessionState((s) => s.setThemeId);
   const fonts = useSessionState((s) => s.fonts);
@@ -412,19 +424,17 @@ export function PluginStorePage({
   async function setInstalled(pluginId: string, enabled: boolean) {
     if (!machineId) return;
     const current = store.getState();
-    const currentContext = current.contexts.get(current.active.contextId);
     const currentMachine = current.machines.get(machineId);
     const currentPlugin = currentMachine?.plugins?.find((plugin) => plugin.manifest.id === pluginId);
-    const currentlyWritable = isWritable(machineAccessState(
-      current.machineAccess.get(machineId),
-      current.relayScoped,
-      current.machineAccessStatus,
-    ));
+    const currentlyWritable = machineId === selectLocalMachineId(current)
+      ? isWritable(machineAccessState(current.machineAccess.get(machineId), current.relayScoped, current.machineAccessStatus))
+      : current.machineManage.has(machineId);
     // A context, permission or liveness update can land between the last paint and this event.
-    // Re-check the enforcing inputs before a stale button can put a command on the wire: the
-    // machine is still one this context knows, is online, and this viewer may still write to it.
+    // Re-check the enforcing inputs before a stale button can put a command on the wire: the same
+    // context this page chose its machine in (another relay may list a machine under the same id),
+    // the machine still known and online, and this viewer still allowed to change it.
     if (
-      currentContext === undefined
+      current.active.contextId !== contextId
       || !currentMachine
       || currentMachine.online === false
       || !currentlyWritable
@@ -458,7 +468,6 @@ export function PluginStorePage({
     try {
       const api = await registerPluginEditor();
       const current = store.getState();
-      const currentContext = current.contexts.get(current.active.contextId);
       const currentSession = current.activeSessionId
         ? current.sessions.get(current.activeSessionId)
         : undefined;
@@ -468,7 +477,7 @@ export function PluginStorePage({
         ?.enabled === true;
       if (
         getWorkspaceRoute() !== requestedFrom
-        || currentContext === undefined
+        || current.active.contextId !== contextId
         || !current.machines.has(machineId)
         || currentSession?.sessionId !== activeSession.sessionId
         || currentSession.machineId !== machineId
@@ -563,7 +572,6 @@ export function PluginStorePage({
   }
 
   const machineName = machine.name || machineId;
-  const isThisBox = machineId === localMachineId;
 
   if (plugins === undefined && !offline && error === undefined) {
     return <p className="p-6 text-sm text-muted-foreground">{t("workspace.pluginStore.loading")}</p>;
@@ -672,7 +680,7 @@ export function PluginStorePage({
                 <SelectTrigger aria-label={t("workspace.pluginStore.machinePickerAria")} className="h-8 w-56"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {machineIds.map((id) => (
-                    <SelectItem key={id} value={id}>{machineNames.get(id) ?? id}</SelectItem>
+                    <SelectItem key={id} value={id}>{machineRows.get(id)?.name || id}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
