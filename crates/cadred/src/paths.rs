@@ -2053,13 +2053,30 @@ pub fn read_plugin_config(state_dir: &Path, plugin_id: &str) -> serde_json::Map<
 
 /// Merge `values` into the plugin's settings object: an empty string removes the key, anything
 /// else replaces it, and keys the caller did not name (a service's own extra fields) are kept.
+///
+/// **Refuses an unparseable existing file rather than overwriting it** -- the rule
+/// [`set_plugin_enabled`] states and every writer in this module holds. The *reader* above is
+/// tolerant because a broken optional file must not stop the daemon; a *writer* that inherited that
+/// tolerance turned a hand edit with a typo into `{}` and then published the merge, so one save of
+/// one key silently deleted every other. Scratch + rename for the same reason `set_plugin_enabled`
+/// gives: a write interrupted by a crash must not leave a truncated file that the tolerant reader
+/// would then hand the next save as empty.
+///
+/// # Errors
+///
+/// `InvalidData` when the file exists and is not a JSON object; otherwise the underlying `io::Error`.
 pub fn write_plugin_config(
     state_dir: &Path,
     plugin_id: &str,
     values: &std::collections::BTreeMap<String, String>,
 ) -> std::io::Result<()> {
     let _guard = lock_plugin_writes(state_dir)?;
-    let mut stored = read_plugin_config(state_dir, plugin_id);
+    let path = plugin_config_path(state_dir, plugin_id);
+    let mut stored = match read_plugin_json::<serde_json::Value>(&path)? {
+        None => serde_json::Map::new(),
+        Some(serde_json::Value::Object(map)) => map,
+        Some(_) => return Err(not_an_object(&path)),
+    };
     for (key, value) in values {
         if value.is_empty() {
             stored.remove(key);
@@ -2067,9 +2084,7 @@ pub fn write_plugin_config(
             stored.insert(key.clone(), serde_json::Value::String(value.clone()));
         }
     }
-    let json = serde_json::to_string_pretty(&serde_json::Value::Object(stored))
-        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-    std::fs::write(plugin_config_path(state_dir, plugin_id), json)
+    publish_json(&path, &serde_json::Value::Object(stored), false)
 }
 
 #[must_use]
@@ -2078,6 +2093,57 @@ pub fn read_plugin_secrets(state_dir: &Path, plugin_id: &str) -> std::collection
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default()
+}
+
+/// The strict read behind both plugin writers: `None` for a missing file, `InvalidData` naming the
+/// path for one that does not parse as `T`, and the raw `io::Error` for anything else.
+fn read_plugin_json<T: serde::de::DeserializeOwned>(path: &Path) -> std::io::Result<Option<T>> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => serde_json::from_str::<T>(&raw).map(Some).map_err(|err| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} is not valid JSON of the expected shape ({err}); fix it by hand and try again", path.display()),
+            )
+        }),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn not_an_object(path: &Path) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("{} is not a JSON object; fix it by hand and try again", path.display()),
+    )
+}
+
+/// Write `value` to a scratch file beside `path` and rename it into place -- [`scratch_path`], the
+/// shape [`set_plugin_enabled`] uses. `private` creates the scratch `0o600` where the concept
+/// exists, exactly as [`write_private_json`] does, so the mode rides the rename with the bytes.
+fn publish_json<T: Serialize>(path: &Path, value: &T, private: bool) -> std::io::Result<()> {
+    let json = serde_json::to_string_pretty(value)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let scratch = scratch_path(path);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    let written = options
+        .open(&scratch)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, format!("{json}\n").as_bytes()));
+    if let Err(err) = written.and_then(|()| std::fs::rename(&scratch, path)) {
+        let _ = std::fs::remove_file(&scratch);
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// One secret setting's value, when it is set and non-empty.
@@ -2089,13 +2155,23 @@ pub fn plugin_secret(state_dir: &Path, plugin_id: &str, key: &str) -> Option<Str
 }
 
 /// Merge `updates` into the plugin's secrets: `None` or an empty string clears a key. `0o600`.
+///
+/// Same refusal and same scratch + rename as [`write_plugin_config`], and here the stakes are the
+/// ones that motivated both: what a tolerant writer would have deleted is every *other* stored API
+/// key, with no error to say so.
+///
+/// # Errors
+///
+/// `InvalidData` when the file exists and is not a JSON object of strings; otherwise the
+/// underlying `io::Error`.
 pub fn write_plugin_secrets(
     state_dir: &Path,
     plugin_id: &str,
     updates: &std::collections::BTreeMap<String, Option<String>>,
 ) -> std::io::Result<()> {
     let _guard = lock_plugin_writes(state_dir)?;
-    let mut stored = read_plugin_secrets(state_dir, plugin_id);
+    let path = plugin_secrets_path(state_dir, plugin_id);
+    let mut stored = read_plugin_json::<std::collections::BTreeMap<String, String>>(&path)?.unwrap_or_default();
     for (key, value) in updates {
         match value {
             Some(value) if !value.is_empty() => {
@@ -2106,7 +2182,7 @@ pub fn write_plugin_secrets(
             }
         }
     }
-    write_private_json(&plugin_secrets_path(state_dir, plugin_id), &stored)
+    publish_json(&path, &stored, true)
 }
 
 fn lock_plugin_writes(
@@ -3063,5 +3139,95 @@ mod tests {
             std::fs::read_to_string(plugins_path(&dir)).expect("still there"),
             "{ not json"
         );
+    }
+
+    #[test]
+    fn a_plugin_settings_write_merges_and_removes_and_leaves_no_scratch_behind() {
+        let dir = temp_dir("plugin-config-merge");
+        write_plugin_config(&dir, "asset-studio", &[("model".to_string(), "gpt-image-2".to_string())].into())
+            .expect("first write");
+        write_plugin_config(&dir, "asset-studio", &[("size".to_string(), "1024".to_string())].into())
+            .expect("second write");
+        write_plugin_config(&dir, "asset-studio", &[("model".to_string(), String::new())].into())
+            .expect("clearing write");
+        let stored = read_plugin_config(&dir, "asset-studio");
+        assert_eq!(stored.get("model"), None, "an empty string removes the key");
+        assert_eq!(stored.get("size"), Some(&serde_json::Value::String("1024".into())));
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "no scratch file should survive a successful write");
+    }
+
+    /// The defect this fences: the tolerant reader turned a corrupt file into `{}`, and the writer
+    /// merged into that and published it -- so a hand edit with a typo cost every other stored
+    /// secret, silently. A writer must refuse what it cannot read, as `set_plugin_enabled` does.
+    #[test]
+    fn an_unparseable_plugin_settings_file_is_refused_rather_than_overwritten() {
+        let dir = temp_dir("plugin-config-invalid");
+        std::fs::create_dir_all(&dir).expect("state dir");
+        let config = plugin_config_path(&dir, "asset-studio");
+        let secrets = plugin_secrets_path(&dir, "asset-studio");
+        std::fs::write(&config, "{ not json").expect("write garbage");
+        // Valid JSON of the wrong shape is the same refusal: a number where a string is expected.
+        std::fs::write(&secrets, r#"{"apiKey": 123, "other": "sk-keep"}"#).expect("write wrong shape");
+
+        let err = write_plugin_config(&dir, "asset-studio", &[("size".to_string(), "1024".to_string())].into())
+            .expect_err("must refuse");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        let err = write_plugin_secrets(&dir, "asset-studio", &[("apiKey".to_string(), Some("sk-new".to_string()))].into())
+            .expect_err("must refuse");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+        assert_eq!(std::fs::read_to_string(&config).expect("still there"), "{ not json");
+        assert_eq!(
+            std::fs::read_to_string(&secrets).expect("still there"),
+            r#"{"apiKey": 123, "other": "sk-keep"}"#,
+            "the other secret is still in the file, not replaced by the one incoming key"
+        );
+        // The readers stay tolerant: a broken optional file must not stop the daemon.
+        assert!(read_plugin_config(&dir, "asset-studio").is_empty());
+        assert!(read_plugin_secrets(&dir, "asset-studio").is_empty());
+    }
+
+    #[test]
+    fn a_plugin_settings_file_that_is_not_an_object_is_refused() {
+        let dir = temp_dir("plugin-config-not-object");
+        std::fs::create_dir_all(&dir).expect("state dir");
+        std::fs::write(plugin_config_path(&dir, "asset-studio"), "[1, 2]").expect("write array");
+        let err = write_plugin_config(&dir, "asset-studio", &[("size".to_string(), "1024".to_string())].into())
+            .expect_err("must refuse");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_plugin_secrets_write_keeps_every_key_it_was_not_asked_about() {
+        let dir = temp_dir("plugin-secrets-merge");
+        write_plugin_secrets(&dir, "asset-studio", &[("apiKey".to_string(), Some("sk-a".to_string()))].into())
+            .expect("first");
+        write_plugin_secrets(&dir, "asset-studio", &[("token".to_string(), Some("t-b".to_string()))].into())
+            .expect("second");
+        write_plugin_secrets(&dir, "asset-studio", &[("apiKey".to_string(), None)].into()).expect("clear");
+        assert_eq!(plugin_secret(&dir, "asset-studio", "apiKey"), None);
+        assert_eq!(plugin_secret(&dir, "asset-studio", "token").as_deref(), Some("t-b"));
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "no scratch file should survive a successful write");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plugin_secrets_file_is_created_private_even_through_the_scratch_rename() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = temp_dir("plugin-secrets-mode");
+        write_plugin_secrets(&dir, "asset-studio", &[("apiKey".to_string(), Some("sk-a".to_string()))].into())
+            .expect("write");
+        let mode = std::fs::metadata(plugin_secrets_path(&dir, "asset-studio")).expect("meta").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "mode {mode:o}");
     }
 }
