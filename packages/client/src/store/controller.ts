@@ -2709,15 +2709,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   /**
    * Whether a command addressed to `machineId` has anywhere to go *right now*.
    *
-   * Outside fan-out the engine holds one connection and `connection === "connected"` is the whole
-   * answer. Inside it, the registry publishes a machine as online well before the pool has dialled
+   * Outside fan-out the engine holds one connection and the send itself is the whole answer. Inside
+   * it, the registry publishes a machine as online well before the pool has dialled
    * it, and a send to an undialled machine is refused - which would mark the machine `failed` and
    * leave it that way until its next online edge, having waited out a dial that was seconds away.
+   * So inside fan-out the question is put to the pool: `machineReady` is true once the dial has
+   * actually connected, and the roster subscription asks again on the store update that follows.
+   *
+   * This used to answer "local context, no fan-out" -- the plugin system's v1 fence. It came down
+   * with the daemon and the transport learning to answer and route these commands per machine; a
+   * remote session's Plugins menu, its Asset Studio and its Plugin Store all hang off this reading.
    */
-  function machinePluginsReachable(_machineId: string): boolean {
-    const state = store.getState();
-    return state.contexts.get(state.active.contextId)?.kind === "local"
-      && fanoutTransport === undefined;
+  function machinePluginsReachable(machineId: string): boolean {
+    // One connection: `engine.send` itself reports a command that could not leave, which is what a
+    // disconnected socket produces, so nothing is decided here that the send would not decide better.
+    if (fanoutTransport === undefined) return true;
+    return fanoutTransport.machineReady(machineId);
   }
 
   /**
@@ -4351,7 +4358,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     readMachinePlugins(machineId) {
       if (!machinePluginsReachable(machineId)) {
-        return Promise.reject(new Error("Plugins are only available for the local machine."));
+        return Promise.reject(new Error(`no connection to ${machineId} yet`));
       }
       // Through the shared path rather than straight to `askPlugins`: a Settings page opened while
       // the automatic read is still on the wire settles with *that* request instead of issuing a
@@ -4361,7 +4368,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     setMachinePluginEnabled(machineId, pluginId, enabled) {
       if (!machinePluginsReachable(machineId)) {
-        return Promise.reject(new Error("Plugins are only available for the local machine."));
+        return Promise.reject(new Error(`no connection to ${machineId} yet`));
       }
       return askPlugins(machineId, `machine.plugins.setEnabled ${machineId}`, (requestId) => ({
         type: "machine.plugins.setEnabled",
@@ -4373,7 +4380,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     readPluginConfig(machineId, pluginId) {
       if (!machinePluginsReachable(machineId)) {
-        return Promise.reject(new Error("Plugins are only available for the local machine."));
+        return Promise.reject(new Error(`no connection to ${machineId} yet`));
       }
       return askPluginConfig(machineId, pluginId, `machine.plugins.config.read ${machineId}`, (requestId) => ({
         type: "machine.plugins.config.read",
@@ -4384,7 +4391,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     writePluginConfig(machineId, pluginId, values, secrets) {
       if (!machinePluginsReachable(machineId)) {
-        return Promise.reject(new Error("Plugins are only available for the local machine."));
+        return Promise.reject(new Error(`no connection to ${machineId} yet`));
       }
       return askPluginConfig(machineId, pluginId, `machine.plugins.config.write ${machineId}`, (requestId) => ({
         type: "machine.plugins.config.write",
