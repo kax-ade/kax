@@ -194,7 +194,18 @@ function useAutoCollapseOnEnd(running: boolean, reset: () => void) {
  * still sits in `muted-foreground`, which is what keeps it chrome rather than speech; size is the
  * axis that was carrying too much of that job.
  */
-const HEADER_ROW = "flex w-full items-center gap-1.5 px-1 py-1 text-sm text-muted-foreground";
+/**
+ * **`font-medium`, `tracking-wide`, and a rule to the right edge** — the second pass on the same
+ * problem. Size alone did not settle it: at `text-sm` the row was legible but still read as a line
+ * of prose in a lighter ink, one more sentence between the bubble and the answer, and it sat in the
+ * same type as the tool rows' monospace headers below it. A round title is neither. It is the label
+ * of a section, so it takes the shape every section label in this app has (weight, letterspacing,
+ * muted ink — `ChatList`'s category heading, `MachineSection`'s) minus the uppercasing, which would
+ * shout numbers and clock times; and it takes the one thing no other transcript row has, a hairline
+ * from the end of the words to the edge, which is what makes it a *divider* rather than a *remark*.
+ * The rule is drawn by {@link RoundHeader}, after the chevron, so the chevron stays beside the words.
+ */
+const HEADER_ROW = "flex w-full items-center gap-1.5 px-1 py-1 text-sm font-medium tracking-wide text-muted-foreground";
 
 /**
  * The catalog key for each of the three words, bare and with a clock time beside it.
@@ -241,17 +252,17 @@ function outcomeWord(
 ): string | undefined {
   const outcome = effectiveOutcome(round, running, settled);
   /*
-    **The old words survive for a transcript with no lifecycle edge at all**, and leaving them out
-    was a real regression a second review pass caught.
+    **No word for a transcript with no lifecycle edge, and no "something failed" fallback.**
 
-    `roundBroke` still falls back to `Round.failed` there — it is the only signal such a transcript
-    has — so the row goes red. With no word beside it, that red is the *whole* statement, which is
-    precisely the defect `someFailed` was added to fix: a reader who cannot see the colour learns
-    nothing, and folded is the state where the error itself is off screen. So the fallback keeps its
-    sentence; what changed is that a round which *reported* an outcome never reaches this branch, and
-    a round that reported `done` is never called a failure.
+    This used to say `someFailed` there, on the argument that `Round.failed` was the only signal such
+    a transcript had. It was the wrong signal: a step that errored is a fact about the step, not about
+    the round — an agent that greps a path that is not there, notices, and finishes the job did not
+    fail — and the tool-run row directly under this one already says "something failed" beside the
+    step that did. Saying it twice, once about the wrong thing, is what made the row's loudest word
+    a word readers learned to skip. So the row says how the round *ended* when the session reported
+    that, and otherwise how long it took, and leaves the step's verdict to the step.
   */
-  if (outcome === undefined) return round.failed ? tr("session.round.someFailed") : undefined;
+  if (outcome === undefined) return undefined;
   // `unknown`: this build has no word for what the session reported, and printing the raw wire value
   // would put an untranslated string on the row. Nor may it borrow `someFailed` — the round ended,
   // and "some call in it errored" is not an answer to how. See `OUTCOME_KEY`.
@@ -269,24 +280,18 @@ function outcomeWord(
  * tool call in here errored", and that fired on most long rounds while saying nothing about whether
  * the round succeeded.
  *
- * The fallback to {@link Round.failed} is for transcripts that carry no lifecycle edge **at all** —
- * an archive written before those were recorded, a mirror that never saw one. There the old
- * inference is the only signal there is, and losing it would make a round that visibly blew up look
- * ordinary. A round that *reported* `done` is never reddened by a failed step inside it, which is
- * the case this exists to stop.
- *
- * **`unknown` takes the reported branch, not the fallback**, and the difference is the whole reason
- * that value exists. A round the session ended with a `stopReason` newer than this build is a round
- * that ended; we cannot name how, but "some tool call in there errored" is not an answer to that
- * question either — falling back would put the old lie on screen for exactly the transcripts a newer
- * daemon produces. Raised by an independent review pass.
+ * **No fallback to {@link Round.failed}** for a transcript that carries no lifecycle edge — an
+ * archive written before those were recorded, a mirror that never saw one. That fallback reddened the
+ * row for a step's error and put "something failed" beside it, on a row that is about the round; the
+ * step's own row says so already, in the same words, next to the thing that failed (see
+ * {@link outcomeWord}). A round that *reported* `done` is never reddened by a failed step inside it,
+ * and a round that reported nothing is not judged by one either.
  *
  * Never while it is still running: a live round has not ended, so it has not ended badly.
  */
 function roundBroke(round: Round, running: boolean, settled: boolean): boolean {
   if (running) return false;
-  const outcome = effectiveOutcome(round, running, settled);
-  return outcome === undefined ? round.failed : outcome === "failed";
+  return effectiveOutcome(round, running, settled) === "failed";
 }
 
 /**
@@ -400,6 +405,10 @@ function RoundHeader({
           {expanded ? "▾" : "▸"}
         </span>
       ) : null}
+      {/* The rule — see `HEADER_ROW`. `flex-1` takes whatever the words left; `min-w-4` keeps a
+          stub visible when a long summary leaves almost nothing, so the row never loses the one
+          mark that says what it is. */}
+      <span aria-hidden className="ml-1 min-w-4 flex-1 border-t border-border/50" />
     </>
   );
 

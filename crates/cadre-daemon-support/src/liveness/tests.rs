@@ -24,6 +24,9 @@ struct FakeProcess {
     /// Who holds a file open. Defaults to "cannot say", which is what the Claude cases assume and
     /// what the Codex probe behaved like before it asked.
     holders: HoldersFn,
+    /// The executable behind a pid. Defaults to "cannot say", as the real probe answers on a
+    /// platform with no reader.
+    name: TokenFn,
 }
 
 impl Default for FakeProcess {
@@ -34,6 +37,7 @@ impl Default for FakeProcess {
             token: Box::new(|_| Some("tok".into())),
             stop: Box::new(|_| true),
             holders: Box::new(|_| None),
+            name: Box::new(|_| None),
         }
     }
 }
@@ -54,6 +58,9 @@ impl ProcessProbe for FakeProcess {
     }
     async fn holders_of(&self, path: &std::path::Path) -> Option<Vec<i64>> {
         (self.holders)(path)
+    }
+    fn name_of(&self, pid: i64) -> Option<String> {
+        (self.name)(pid)
     }
 }
 
@@ -83,10 +90,31 @@ async fn names_the_process_running_a_session_with_its_pid_and_cwd() {
             kind: SessionOccupantKind::Process,
             pid: Some(1234),
             cwd: Some("/work".into()),
+            process_name: None,
             proc_start: Some("639218045301252010".into()),
             detail: None,
         })
     );
+}
+
+/// The warning wants a name a person can act on, and the OS has one: it rides the occupant when the
+/// probe can read it, for the pid the registry named and no other.
+#[tokio::test]
+async fn names_the_executable_behind_the_pid_when_the_os_will_say() {
+    let dir = claude_dir(&[(
+        "1234.json",
+        r#"{"pid":1234,"sessionId":"sess-a","cwd":"/work","startedAt":10}"#,
+    )]);
+    let probes = ClaudeLiveness::with_dir(
+        dir.path(),
+        probe(FakeProcess {
+            name: Box::new(|pid| (pid == 1234).then(|| "claude.exe".to_string())),
+            ..FakeProcess::default()
+        }),
+    );
+    probes.refresh().await;
+    let occupant = probes.occupant_of(Vendor::Claude, "sess-a").expect("occupied");
+    assert_eq!(occupant.process_name.as_deref(), Some("claude.exe"));
 }
 
 #[tokio::test]
@@ -211,6 +239,7 @@ mod stop {
             pid: Some(pid),
             proc_start: proc_start.map(str::to_string),
             cwd: None,
+            process_name: None,
             detail: None,
         }
     }
@@ -408,6 +437,7 @@ mod stop {
                     pid: None,
                     proc_start: None,
                     cwd: None,
+                    process_name: None,
                     detail: None,
                 },
             )
@@ -488,6 +518,7 @@ mod codex {
             pid: None,
             proc_start: None,
             cwd: None,
+            process_name: None,
             detail: None,
         }
     }
@@ -498,6 +529,7 @@ mod codex {
             pid: Some(pid),
             proc_start: None,
             cwd: None,
+            process_name: None,
             detail: None,
         }
     }
@@ -886,6 +918,7 @@ mod vendor_dispatch {
                     pid: None,
                     proc_start: None,
                     cwd: None,
+                    process_name: None,
                     detail: None,
                 },
             )

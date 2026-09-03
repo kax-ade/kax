@@ -146,15 +146,14 @@ export function RoundNav({
         const running = round.key === runningKey;
         const active = round.key === current;
         /*
-          Red when the round *ended* badly, and — only for a round we can see — when a tool call in it
-          errored. The second half is the old rule and is kept for transcripts that carry no lifecycle
-          edge **at all**, where it is the only signal there is. An `unknown` outcome is a reported
-          end this build has no word for and takes the reported branch, not the fallback. See
-          `roundBroke` in `Round.tsx`, which is the same decision for the header.
+          Red when the round *ended* badly — and only then. This used to fall back to "a tool call in
+          it errored" for a transcript with no lifecycle edge, as the header did; both stopped, for
+          the same reason (`roundBroke` in `Round.tsx`): a step's failure is the step's verdict, said
+          on the step's own row, and a red dot for a round that went on to finish was the rail
+          crying wolf. An `unknown` outcome is a reported end this build has no word for, and is not
+          red either.
         */
-        const failed = round.outcome === undefined
-          ? live.get(round.key)?.failed === true
-          : round.outcome === "failed";
+        const failed = round.outcome === "failed";
         const name = round.prompt.length > 0
           ? tr("session.round.jumpTo", { prompt: round.prompt })
           : tr("session.round.jumpToUntitled");

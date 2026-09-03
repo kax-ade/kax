@@ -921,6 +921,9 @@ impl State {
                     "a terminal orphaned by an earlier cadred is still running it".to_string(),
                 ),
                 proc_start: None,
+                // An orphaned PTY child is a `claude` the earlier daemon spawned; the daemon has no
+                // process probe in hand here, and the detail already says what it is.
+                process_name: None,
             });
         }
         // No probe configured is no signal, so `dead` — see `LivenessProbe`.

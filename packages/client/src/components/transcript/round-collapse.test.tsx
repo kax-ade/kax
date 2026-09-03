@@ -211,16 +211,28 @@ describe("a round header with no lifecycle edge behind it", () => {
   }
 
   /*
-    **The red must not be the whole statement.** `roundBroke` falls back to the tool-level inference
-    here, because it is the only signal such a transcript has, so the row is drawn `destructive`. A
-    reader who cannot see that colour then learns nothing at all — which is the defect the
-    `someFailed` wording was added for in the first place, and dropping it while keeping the colour
-    would have quietly reintroduced it. Raised by a second independent review pass.
+    **A failed step is the step's verdict, not the round's.** With no lifecycle edge the header used
+    to fall back to the tool-level inference — red row, "something failed" — which on a live mirrored
+    session (where every round is edgeless) put that phrase on the round line for any step that
+    errored, directly above the tool-run row saying the same words about the step that did. The round
+    line now says neither; the run row, which this also checks, still does.
   */
-  it("keeps the failure in words, not only in the colour", () => {
+  it("leaves a failed step's verdict to the tool-run row, off the round line", () => {
     const { container } = show(withFailedCall());
-    expect(container.querySelector(`[data-round="${OWN_ROUND}"][data-round-failed]`)).not.toBeNull();
-    expect(container.querySelector("[data-round-header]")?.textContent).toContain("something failed");
+    expect(container.querySelector(`[data-round="${OWN_ROUND}"][data-round-failed]`)).toBeNull();
+    expect(container.querySelector("[data-round-header]")?.textContent).not.toContain("something failed");
+  });
+
+  /*
+    The words did not vanish, they moved: on a round that *ended* on the failed step, the run survives
+    the fold as the closing slot (below), and its own row carries the verdict. No click, deliberately —
+    a fold choice is remembered through the config store, and a click here would leak into the tests
+    around it (see `OWN` above for the last time that happened).
+  */
+  it("still says which step failed, on that step's own row", () => {
+    const { container } = show(withFailedCall().slice(0, 3));
+    expect(container.querySelector("[data-round-header]")?.textContent).not.toContain("something failed");
+    expect(container.querySelector("[data-tool-run] > button")?.textContent).toContain("something failed");
   });
 
   /*

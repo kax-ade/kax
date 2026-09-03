@@ -27,6 +27,15 @@ pub trait ProcessProbe: Send + Sync {
     async fn holders_of(&self, _path: &Path) -> Option<Vec<i64>> {
         None
     }
+    /// The executable behind `pid`, as the OS names it (`claude.exe`, `codex`), or `None` when it
+    /// will not say. The sixth question, and the one the take-over warning turns on: "process 152036"
+    /// is a number a person cannot act on, and the vendor's name is a guess about the process rather
+    /// than the process. Synchronous because every reader below is one syscall or one `/proc` read,
+    /// and it is asked on the emit path. Default `None`, so a probe that answers only the older
+    /// questions still compiles and still reads as "cannot say".
+    fn name_of(&self, _pid: i64) -> Option<String> {
+        None
+    }
 }
 
 /// The real probe.
@@ -106,6 +115,23 @@ impl ProcessProbe for DefaultProcessProbe {
             .ok()
             .flatten()
     }
+
+    fn name_of(&self, pid: i64) -> Option<String> {
+        if pid <= 0 {
+            return None;
+        }
+        platform::name_of(pid)
+    }
+}
+
+/// The last path component of an executable path, or `None` for an empty one.
+fn file_name_of(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let name = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed);
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 /// Ask `pid` to exit and **wait** for it, the way design §5(b) requires — shared by every vendor
@@ -271,6 +297,36 @@ mod platform {
         super::now_ms() - i64::try_from(uptime_ms).unwrap_or(0)
     }
 
+    /// The executable's file name, from `QueryFullProcessImageNameW` on a limited-information handle —
+    /// the same access `is_alive` already opens with, so a pid this crate can see alive it can also
+    /// name. `None` for a pid that is gone, or one another user owns.
+    pub(super) fn name_of(pid: i64) -> Option<String> {
+        use windows_sys::Win32::System::Threading::QueryFullProcessImageNameW;
+        let pid = u32::try_from(pid).ok()?;
+        // SAFETY: `OpenProcess` returns a handle or null; the handle is closed on every path below.
+        // `QueryFullProcessImageNameW` writes at most `len` UTF-16 units into a buffer of that
+        // capacity and reports how many it wrote.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return None;
+            }
+            // Sized for the long-path maximum (32,767 UTF-16 units), not `MAX_PATH`: a CLI installed
+            // under a deep, long-path-aware prefix is exactly the process a person needs named, and a
+            // fixed 1024 would answer `None` for it with `ERROR_INSUFFICIENT_BUFFER`. (Raised by an
+            // independent review.) Heap-allocated so the 64 KiB is not on the caller's stack.
+            let mut buffer = vec![0u16; 32_767];
+            let mut len = buffer.len() as u32;
+            let ok = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut len);
+            CloseHandle(handle);
+            if ok == 0 {
+                return None;
+            }
+            let path = String::from_utf16_lossy(&buffer[..len as usize]);
+            super::file_name_of(&path)
+        }
+    }
+
     pub(super) fn request_stop(_pid: i64) -> bool {
         false
     }
@@ -401,6 +457,38 @@ mod platform {
         unsafe { libc::kill(pid, libc::SIGTERM) == 0 }
     }
 
+    /// The executable's file name: `/proc/<pid>/exe` on Linux (a symlink to the binary, so it names
+    /// `node` for a script-launched CLI exactly as `ps` would), `proc_pidpath` on macOS. `None`
+    /// where the kernel refuses — another user's process — or on a platform with neither.
+    #[cfg(target_os = "linux")]
+    pub(super) fn name_of(pid: i64) -> Option<String> {
+        let target = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+        // A binary replaced while running reads as `<path> (deleted)`; the name is still the name.
+        let text = target.to_string_lossy();
+        let text = text.strip_suffix(" (deleted)").unwrap_or(&text);
+        super::file_name_of(text)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn name_of(pid: i64) -> Option<String> {
+        let pid = libc::pid_t::try_from(pid).ok()?;
+        let mut buffer = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: `proc_pidpath` writes at most `buffersize` bytes into `buffer` and returns the
+        // length written, or 0 on failure.
+        let len = unsafe {
+            libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32)
+        };
+        if len <= 0 {
+            return None;
+        }
+        super::file_name_of(&String::from_utf8_lossy(&buffer[..len as usize]))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn name_of(_pid: i64) -> Option<String> {
+        None
+    }
+
     /// Who has `path` open, by walking `/proc/<pid>/fd` — the same read `lsof` does on Linux.
     ///
     /// **A process this walk cannot look inside is skipped, and the answer is still `Some`.**
@@ -500,5 +588,40 @@ mod platform {
             return 0;
         }
         i64::from(value.tv_sec as i32) * 1000 + i64::from(value.tv_usec as i32) / 1000
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The one process every test can name: itself. Proves the platform reader is wired (a `None`
+    /// here on Windows, Linux or macOS is a reader that never asked) and that what comes back is a
+    /// bare file name — the warning shows it beside a pid, not a path.
+    #[test]
+    fn the_current_process_names_itself() {
+        let probe = DefaultProcessProbe::new();
+        let name = probe.name_of(i64::from(std::process::id())).expect("the OS names this process");
+        assert!(!name.is_empty());
+        assert!(!name.contains('/') && !name.contains('\\'), "a file name, not a path: {name}");
+        if cfg!(windows) {
+            assert!(name.to_ascii_lowercase().ends_with(".exe"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_pid_that_is_not_a_process_has_no_name() {
+        let probe = DefaultProcessProbe::new();
+        assert_eq!(probe.name_of(0), None);
+        assert_eq!(probe.name_of(-1), None);
+    }
+
+    #[test]
+    fn file_name_of_takes_the_last_component_on_either_separator() {
+        assert_eq!(file_name_of(r"C:\Users\a\claude.exe").as_deref(), Some("claude.exe"));
+        assert_eq!(file_name_of("/usr/local/bin/codex").as_deref(), Some("codex"));
+        assert_eq!(file_name_of("node").as_deref(), Some("node"));
+        assert_eq!(file_name_of(""), None);
+        assert_eq!(file_name_of("   "), None);
     }
 }

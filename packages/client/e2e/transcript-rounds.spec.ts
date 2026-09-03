@@ -153,6 +153,38 @@ test.describe("transcript rounds", () => {
     await expect(headerOf(live)).not.toContainText("done");
   });
 
+  /**
+   * **A mirrored session's newest round is live, not "not cancelled".** A terminal-driven
+   * conversation carries no `state_update`, so with `running` read off that stream the round folded
+   * to its last tool call under a frozen "cooked for" while the occupant's `claude` worked on — one
+   * step visible at a time, a stopwatch that never moved. The round is now treated as in flight until
+   * the process is known gone: every step shown, present tense, and the clock **counting**, which is
+   * what the two readings a second apart prove.
+   */
+  test("treats a mirrored session's newest round as live: every step shown, clock counting", async ({ page }) => {
+    await gotoScenario(page, "occupied-session-live-round");
+    const live = rounds(page).last();
+    await expect(live).toHaveAttribute("data-round-running", "");
+    await expect(headerOf(live).locator("button")).toHaveAttribute("aria-expanded", "true");
+    // All three steps, across two tool runs — not only the closing one.
+    await expect(live.locator("[data-tool-call]")).toHaveCount(3);
+    await expect(live.locator("[data-tool-run]")).toHaveCount(2);
+    const header = headerOf(live);
+    await expect(header).toContainText("cooking for");
+    await expect(header).not.toContainText("cancelled");
+    await expect(header).not.toContainText("something failed");
+    // The clock moves *forward*: the duration is parsed out of the sentence and compared as
+    // seconds, so a rerender that changed some other word could not stand in for a tick.
+    const seconds = async () => {
+      const text = (await header.textContent()) ?? "";
+      const m = /cooking for (?:(\d+)m )?(\d+)s/.exec(text);
+      expect(m, `no duration in the header: ${text}`).not.toBeNull();
+      return Number(m![1] ?? 0) * 60 + Number(m![2]);
+    };
+    const before = await seconds();
+    await expect.poll(seconds, { timeout: 4_000 }).toBeGreaterThan(before);
+  });
+
   test("draws one tool call as one line until it is opened", async ({ page }) => {
     await gotoScenario(page, "session-rounds-running");
     const call = rounds(page).last().locator("[data-tool-call]").first();

@@ -6667,6 +6667,9 @@
         "cwd": {
           "type": "string"
         },
+        "processName": {
+          "type": "string"
+        },
         "detail": {
           "type": "string"
         }

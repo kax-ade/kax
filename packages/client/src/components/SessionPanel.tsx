@@ -452,21 +452,28 @@ export function SessionPanel({
    */
   const occupancy: { line: string; says: string; process: string; caveat: string; confirm: string; pending: string } =
     occupant?.kind === "process" && occupant.pid !== undefined
-      ? {
-          line: t("session.sessionPanel.occupiedLine", { pid: occupant.pid }),
-          says: t("session.sessionPanel.occupiedByPid", { pid: occupant.pid }),
+      ? (() => {
+          // The executable's name beside the pid when the daemon read one (`claude.exe, process
+          // 152036`), the pid alone when it did not. Composed once, spliced into every sentence.
+          const who = occupant.processName === undefined
+            ? t("session.sessionPanel.occupantPid", { pid: occupant.pid })
+            : t("session.sessionPanel.occupantNamed", { name: occupant.processName, pid: occupant.pid });
+          return {
+          line: t("session.sessionPanel.occupiedLine", { who }),
+          says: t("session.sessionPanel.occupiedByPid", { who }),
           // Two keys rather than one with an optional clause spliced in: " in <cwd>" is a
           // prepositional phrase, and where it goes relative to the pid is the language's business.
           process: occupant.cwd === undefined
-            ? t("session.sessionPanel.takeOverDialogProcess", { pid: occupant.pid })
-            : t("session.sessionPanel.takeOverDialogProcessInCwd", { pid: occupant.pid, cwd: occupant.cwd }),
-          caveat: t("session.sessionPanel.takeOverPidCaveat", { pid: occupant.pid }),
-          confirm: t("session.sessionPanel.takeOverConfirmPid", { pid: occupant.pid }),
+            ? t("session.sessionPanel.takeOverDialogProcess", { who })
+            : t("session.sessionPanel.takeOverDialogProcessInCwd", { who, cwd: occupant.cwd }),
+          caveat: t("session.sessionPanel.takeOverPidCaveat", { who }),
+          confirm: t("session.sessionPanel.takeOverConfirmPid", { who }),
           // Says what is being waited *for*, not just that something is happening: this asks a
           // process outside CADRE to stop and waits for it to finish writing, which is seconds
           // during which the only other feedback is silence.
           pending: t("session.sessionPanel.stoppingProcess"),
-        }
+          };
+        })()
       : {
           // `unnamed`: found, and carrying no pid. "Found" is the word doing the work - this is not
           // the old "cannot tell", and offering to stop a process picked by vendor name could end
@@ -660,27 +667,37 @@ export function SessionPanel({
   const activity = useMemo(() => sessionActivity(events), [events]);
   const turnRunning = activity.kind === "running";
   /**
-   * Is the newest round still open — which is a wider question than `turnRunning`, and the one the
-   * round header asks. A turn blocked on a permission request has not ended: the agent is waiting on
-   * a person, and a header that read "cancelled" over the very prompt asking them was the same
-   * defect as the mirror case below, from a different edge.
-   *
-   * `dead` closes it whatever the last edge said: a process that is gone is waiting on nobody, and a
-   * turn whose last word was `requires_action` before it died would otherwise hold the header open
-   * for good.
-   */
-  const roundOpen = !dead && activity.kind !== "idle";
-  /**
-   * Whether `roundOpen === false` is a fact or an absence.
+   * Whether `activity.kind === "idle"` is a fact or an absence.
    *
    * A mirrored conversation publishes no `state_update` at all — a re-read transcript is not a
    * running session, and the daemon's lifecycle is deliberately never fed one — so its newest round
-   * reads "not running" here whatever the occupant's process is doing. The header must not infer
+   * reads "idle" there whatever the occupant's process is doing. The header must not infer
    * `cancelled` from that silence, which is what it did: a human's live Claude session, nine tool
    * uses into a round, read "cooked for 8m 6s, 9 tool uses, cancelled" with its work folded away.
    * `dead` counts as known, because a process that is gone has stopped whatever it was doing.
    */
   const roundSettled = useMemo(() => dead || lifecycleKnown(events), [dead, events]);
+  /**
+   * Is the newest round still open — which is a wider question than `turnRunning`, and the one the
+   * round header asks. A turn blocked on a permission request has not ended: the agent is waiting on
+   * a person, and a header that read "cancelled" over the very prompt asking them was the same
+   * defect as the mirror case above, from a different edge.
+   *
+   * **An unsettled round on a live session is open.** Fixing the *word* for the mirror case above
+   * left the *fold* and the *clock* wrong: with `running` false the round still collapsed to its
+   * last block and the header still read "cooked for 8m 6s", frozen, while the occupant's `claude`
+   * worked on — so a person watching a terminal session in CADRE saw one tool call at a time and a
+   * stopwatch that never moved. The transcript's silence is not evidence the round ended; the one
+   * thing that is evidence is the process going away, which `dead` says (a mirror flips to `ended`
+   * after `DEFAULT_IDLE` without a write). Until then the honest rendering is the live one: every
+   * step shown, the clock ticking. A round that in fact finished on a still-live mirror reads as
+   * running for at most that idle horizon, which is the price of never folding live work away.
+   *
+   * `dead` closes it whatever the last edge said: a process that is gone is waiting on nobody, and a
+   * turn whose last word was `requires_action` before it died would otherwise hold the header open
+   * for good.
+   */
+  const roundOpen = !dead && (activity.kind !== "idle" || !roundSettled);
   /**
    * What is waiting to be sent to this session's agent.
    *

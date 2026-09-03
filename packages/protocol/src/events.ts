@@ -177,6 +177,15 @@ export const SessionOccupant = z.object({
    */
   procStart: z.string().optional(),
   cwd: z.string().optional(),
+  /**
+   * The executable behind `pid`, as the OS names it — `claude.exe`, `codex`, `node` — read at the
+   * moment the occupant was observed. So the warning can say *what* is running the conversation and
+   * not only its number: "process 152036" tells a person nothing they can act on, "claude.exe
+   * (152036)" tells them which window to look for. Absent when the OS would not say (a pid that
+   * exited between the registry read and the query, or a platform with no reader), which is the
+   * honest gap rather than a guess from the vendor name.
+   */
+  processName: z.string().optional(),
   /** Free text for a UI to show verbatim when it has nothing better; never parsed. */
   detail: z.string().optional(),
 }).refine(

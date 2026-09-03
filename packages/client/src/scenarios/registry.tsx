@@ -8831,6 +8831,37 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    /**
+     * The occupied session mid-round: a mirror carries no `state_update`, so its newest round has no
+     * lifecycle edge. It used to fold to its last tool call under a frozen "cooked for" — the reader
+     * watching their own terminal session in CADRE saw one step at a time and a stopwatch that never
+     * moved. Now the round is live: every step shown, the clock ticking, nothing called cancelled.
+     * The transcript ends on a call with no result, and has several steps, so a fold would be visible.
+     */
+    id: "occupied-session-live-round",
+    title: "Occupied session - round in flight",
+    description:
+      "A terminal-driven conversation mid-round: with no lifecycle edge to read, the newest round is "
+      + "treated as live — all of its work expanded, the clock counting — rather than folded to its "
+      + "last step under a frozen duration.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      const session = occupiedSession("session-occupied-live", { lastSeq: 6 });
+      seedSession(store, session, { active: true });
+      seedTranscript(store, session.sessionId, [
+        { kind: "user_message", data: { text: "Run the whole suite and fix whatever it finds." }, ts: minutesAgo(3) },
+        { kind: "tool_call", data: { toolCallId: "t-1", name: "Bash", input: { command: "pnpm test" } }, ts: minutesAgo(3) },
+        { kind: "tool_result", data: { toolCallId: "t-1", output: "3 failed, 3355 passed" }, ts: minutesAgo(2) },
+        { kind: "assistant_text", data: { text: "Three failures, all in `board.test.ts`. Reading them." }, ts: minutesAgo(2) },
+        { kind: "tool_call", data: { toolCallId: "t-2", name: "Read", input: { file_path: "packages/client/src/components/transcript/board.test.ts" } }, ts: minutesAgo(2) },
+        { kind: "tool_result", data: { toolCallId: "t-2", output: "…" }, ts: minutesAgo(1) },
+        { kind: "tool_call", data: { toolCallId: "t-3", name: "Edit", input: { file_path: "packages/client/src/components/transcript/board.ts" } }, ts: minutesAgo(1) },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
+    },
+  },
+  {
     id: "occupied-session-observer",
     /*
       The same conversation read by somebody who may not seize it - the state issue #251 was about,

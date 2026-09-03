@@ -259,6 +259,7 @@ async fn an_occupied_session_is_refused_and_the_occupant_is_named() {
     let h = Harness::build(HarnessOptions {
         liveness: Some(FixedProbe::reporting(Some(SessionOccupant {
             kind: SessionOccupantKind::Process,
+            process_name: None,
             pid: Some(4821),
             cwd: Some("/x".to_string()),
             detail: None,
