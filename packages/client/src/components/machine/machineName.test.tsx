@@ -60,7 +60,20 @@ function mountSomebodyElsesMachine(row: MachineInfo, onOpenSettings: (section: "
   store.getState().setMachines([row], SERVER_ID);
   store.getState().setMachineAccess([{ machineId: row.machineId, permission: "write", manage: true }], SERVER_ID);
   render(
-    <AppProvider value={{ store, controller: { renameMachine: vi.fn(async () => {}) } as unknown as Controller }}>
+    <AppProvider
+      value={{
+        store,
+        controller: {
+          renameMachine: vi.fn(async () => {}),
+          // The Node runtime section a remote machine's General tab mounts asks this; not what this case is about.
+          readMachineNode: vi.fn(async () => ({
+            resolution: { node: null, configured: null, system: null, systemError: null, managed: null, managedVersion: "22.12.0", minimumMajor: 22 },
+            version: "v0",
+            installing: false,
+          })),
+        } as unknown as Controller,
+      }}
+    >
       <MachineSettingsPage
         route={{ page: "machine", machineId: row.machineId, machineName: row.name, section: "general", nonce: 1 }}
         onOpenSettings={onOpenSettings}

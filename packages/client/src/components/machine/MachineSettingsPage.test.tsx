@@ -89,6 +89,8 @@ function session(over: Partial<SessionSummary> = {}): SessionSummary {
 function stubController(over: Partial<Controller> = {}): Controller {
   return {
     removeProject: vi.fn(),
+    // The Node runtime section a remote machine's General tab now mounts asks this; it is not what these cases are about.
+    readMachineNode: vi.fn(async () => ({ resolution: { node: null, configured: null, system: null, systemError: null, managed: null, managedVersion: "22.12.0", minimumMajor: 22 }, version: "v0", installing: false })),
     readMachineModels: vi.fn(async () => ({ models: [] as MachineModel[], modelVersions: [], modelDefaults: [] })),
     writeMachineModels: vi.fn(async () => ({ models: [] as MachineModel[], modelVersions: [], modelDefaults: [] })),
     readMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
