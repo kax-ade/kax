@@ -7098,9 +7098,6 @@
         "conversationId": {
           "$ref": "#/$defs/ConversationId"
         },
-        "parentSessionId": {
-          "$ref": "#/$defs/SessionId"
-        },
         "requestId": {
           "$ref": "#/$defs/RequestId"
         }

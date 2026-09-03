@@ -114,7 +114,6 @@ async fn refuses_a_spawn_for_a_vendor_with_no_adapter() {
     h.manager
         .handle(
             ClientCommand::SessionSpawn(SessionSpawn {
-                parent_session_id: None,
                 r#type: SessionSpawn::TYPE.to_string(),
                 machine_id: "m".to_string(),
                 vendor: Vendor::Codex,
@@ -139,7 +138,6 @@ async fn a_refused_spawn_answers_its_request_id() {
     h.manager
         .handle(
             ClientCommand::SessionSpawn(SessionSpawn {
-                parent_session_id: None,
                 r#type: SessionSpawn::TYPE.to_string(),
                 machine_id: "m".to_string(),
                 vendor: Vendor::Claude,
@@ -164,7 +162,6 @@ async fn a_successful_spawn_answers_its_request_id_once() {
     h.manager
         .handle(
             ClientCommand::SessionSpawn(SessionSpawn {
-                parent_session_id: None,
                 r#type: SessionSpawn::TYPE.to_string(),
                 machine_id: "m".to_string(),
                 vendor: Vendor::Claude,
@@ -204,7 +201,6 @@ async fn refuses_a_second_binding_for_a_live_conversation() {
     h.manager
         .handle(
             ClientCommand::SessionSpawn(SessionSpawn {
-                parent_session_id: None,
                 r#type: SessionSpawn::TYPE.to_string(),
                 machine_id: "m".to_string(),
                 vendor: Vendor::Claude,

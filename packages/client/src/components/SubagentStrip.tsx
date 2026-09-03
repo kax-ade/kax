@@ -1,36 +1,26 @@
 import { useShallow } from "zustand/react/shallow";
-import { Bot, Plus } from "lucide-react";
-import type { SessionSummary, Vendor } from "@cadre/protocol";
+import { Bot } from "lucide-react";
+import type { SessionSummary } from "@cadre/protocol";
 import { useT } from "../i18n/index.js";
-import { useController, useSessionState } from "../react/context.js";
-import { isSubagent, subagentsOf } from "../store/subagents.js";
+import { useSessionState } from "../react/context.js";
+import { subagentsOf } from "../store/subagents.js";
 import { openSubagent } from "./openSubagent.js";
 import { sessionTitle } from "./session-list.js";
-import { vendorAvailability } from "./SpawnModeChoice.js";
 
 /** Product names, untranslated - see `SessionPanel`'s copy of the same table. */
 const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 
-/** The two a chat can delegate to. Gemini is left out for `DRAFT_VENDORS`' reason. */
-const SUBAGENT_VENDORS: readonly Vendor[] = ["claude", "codex"];
-
 /**
- * The chat's subagents, directly under the agent board: the ones still running, and the two buttons
- * that start another (`docs/superpowers/specs/2026-09-02-subagents-design.md` §2.3).
+ * The agent's own subagents that are still running, directly under the agent board
+ * (`docs/superpowers/specs/2026-09-03-native-subagents-design.md` §2.5).
  *
- * Its own strip rather than rows inside {@link AgentBoard}, because the two answer different
- * questions from different sources. The board is derived from the transcript - what the *model*
- * decided to delegate through its `Task` tool, non-interactive and gone when the turn ends. This is
- * read from the roster - sessions a *person* started from here, each with a transcript of its own and
- * a composer to type into. Folding them together would make a `Task` row look clickable.
+ * Read from the roster, not the transcript: each row is a child *session* discovery adopted from
+ * `<session>/subagents/agent-*.jsonl` (Claude) or a `thread_source: "subagent"` rollout (Codex), so a
+ * row opens a transcript of its own beside this chat. The board above draws the same delegations
+ * from the parent's tool calls; the two agree because both key on the child's agent id.
  *
- * Shown while the parent is alive, because it carries the start buttons; and for a dead parent only
- * while something it started is still running, so nothing that is executing goes unlisted. Never
- * shown inside a subagent's own pane - a subagent of a subagent is not offered.
- *
- * Status is the summary's: the strip does not attach to a child's transcript, so it says "running"
- * and does not pretend to know whether the child is mid-turn. Clicking a row opens the child beside
- * this chat; `onOpen` is injectable so the tests need no workbench.
+ * Renders nothing when no child is running - a finished delegation is the previewer's list's to
+ * show. Shown inside a child's own pane too: a subagent of a subagent is real.
  */
 export function SubagentStrip({
   sessionId,
@@ -40,17 +30,11 @@ export function SubagentStrip({
   onOpen?: (sessionId: string) => void | Promise<void>;
 }) {
   const t = useT();
-  const controller = useController();
-  const session = useSessionState((s) => s.sessions.get(sessionId));
   const children = useSessionState(useShallow((s) => subagentsOf(s.sessions.values(), sessionId)));
   const transcripts = useSessionState((s) => s.transcripts);
-  const machine = useSessionState(useShallow((s) => (session ? s.machines.get(session.machineId) : undefined)));
-  const spawning = useSessionState((s) => s.subagentSpawning.has(sessionId));
 
-  if (session === undefined || isSubagent(session)) return null;
   const running = children.filter((child) => child.status === "running");
-  const alive = session.state === "alive";
-  if (!alive && running.length === 0) return null;
+  if (running.length === 0) return null;
 
   return (
     <div
@@ -60,46 +44,13 @@ export function SubagentStrip({
     >
       <div className="flex items-center gap-1.5 px-2 py-1 text-muted-foreground">
         <Bot aria-hidden className="size-3.5 shrink-0" />
-        <span className="truncate">
-          {running.length === 0
-            ? t("session.subagents.none")
-            : t("session.subagents.running", { count: running.length })}
-        </span>
-        {alive ? (
-          <span className="ml-auto flex shrink-0 items-center gap-1">
-            {SUBAGENT_VENDORS.map((vendor) => {
-              const availability = vendorAvailability(machine, vendor);
-              const label = VENDOR_LABELS[vendor] ?? vendor;
-              // The daemon's own sentence when it sent one; a plain "cannot run" otherwise.
-              const title = availability.available
-                ? t("session.subagents.start", { vendor: label })
-                : availability.detail ?? t("session.subagents.unavailable", { vendor: label });
-              return (
-                <button
-                  key={vendor}
-                  type="button"
-                  data-testid={`subagent-start-${vendor}`}
-                  disabled={spawning || !availability.available}
-                  title={title}
-                  aria-label={title}
-                  onClick={() => controller.spawnSubagent(sessionId, vendor)}
-                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <Plus aria-hidden className="size-3" />
-                  {spawning ? t("session.subagents.starting") : label}
-                </button>
-              );
-            })}
-          </span>
-        ) : null}
+        <span className="truncate">{t("session.subagents.running", { count: running.length })}</span>
       </div>
-      {running.length > 0 ? (
-        <ul role="list" className="border-t border-border px-2 py-1">
-          {running.map((child) => (
-            <SubagentRow key={child.sessionId} child={child} title={sessionTitle(child, transcripts)} onOpen={onOpen} />
-          ))}
-        </ul>
-      ) : null}
+      <ul role="list" className="border-t border-border px-2 py-1">
+        {running.map((child) => (
+          <SubagentRow key={child.sessionId} child={child} title={sessionTitle(child, transcripts)} onOpen={onOpen} />
+        ))}
+      </ul>
     </div>
   );
 }

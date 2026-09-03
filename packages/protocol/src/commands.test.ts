@@ -40,18 +40,6 @@ describe("SessionSpawn", () => {
     });
     expect(parsed.args).toEqual({});
   });
-
-  it("carries the parent a subagent is started from, and needs no cwd or target with it", () => {
-    const parsed = SessionSpawn.parse({
-      type: "session.spawn",
-      machineId: "m-1",
-      vendor: "codex",
-      parentSessionId: "s-parent",
-    });
-    expect(parsed.parentSessionId).toBe("s-parent");
-    expect(parsed.cwd).toBeUndefined();
-    expect(parsed.target).toBeUndefined();
-  });
 });
 
 describe("SessionInput", () => {

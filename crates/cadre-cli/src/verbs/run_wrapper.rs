@@ -462,7 +462,6 @@ pub async fn run_wrapped(options: RunWrappedOptions) -> WrapperOutcome {
                 user_id: user_id.clone(),
             }));
             wrapper.send(&ClientCommand::SessionSpawn(SessionSpawn {
-                parent_session_id: None,
                 args: spawn_args(cols, rows, &cli_args, model.as_deref(), endpoint.as_deref()),
                 conversation_id: None,
                 cwd: Some(cwd),

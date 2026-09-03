@@ -320,7 +320,6 @@ impl Harness {
 #[must_use]
 pub fn spawn_command() -> ClientCommand {
     ClientCommand::SessionSpawn(SessionSpawn {
-        parent_session_id: None,
         r#type: SessionSpawn::TYPE.to_string(),
         machine_id: "m".to_string(),
         vendor: cadre_protocol::generated::Vendor::Claude,

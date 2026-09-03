@@ -38,7 +38,6 @@ function noop(): Controller {
     disconnectContext: vi.fn(async () => {}),
     spawn: vi.fn(),
     spawnTo: vi.fn(),
-    spawnSubagent: vi.fn(),
     openSession: vi.fn(),
     renameSession: vi.fn(),
     setSessionDone: vi.fn(() => true),

@@ -266,7 +266,6 @@ async fn reads_session_meta_back_in_the_order_it_was_written() {
         session_id: id.into(),
         name: None,
         done: true,
-        parent_session_id: None,
         updated_at: at.into(),
     };
     store.save(&[row("z", "T1"), row("a", "T2"), row("m", "T1")]).await.unwrap();
@@ -318,7 +317,6 @@ async fn upgrades_a_database_written_before_session_meta_existed() {
             session_id: "s-1".into(),
             name: Some("the deploy one".into()),
             done: true,
-            parent_session_id: None,
             updated_at: "T1".into(),
         }])
         .await
@@ -339,49 +337,6 @@ async fn upgrades_a_database_written_before_session_meta_existed() {
     assert_eq!(reopened.load().await.unwrap().len(), 1, "the rows survive a reopen");
     assert!(reopened.migration_flag("done.json").await.unwrap());
     reopened.close().await.unwrap();
-}
-
-/// A `session_meta` table written before the subagent link existed gains the column and round-trips
-/// it — the same non-duplicate `SCHEMA` + `MIGRATIONS` pair as `mirror_title.cwd`, fenced for the
-/// same reason: a lost link is not fatal, so nothing would break loudly if the migration were missing.
-#[tokio::test]
-async fn upgrades_a_session_meta_table_written_before_the_parent_column() {
-    use crate::session_meta::{SessionMetaRecord, SessionMetaStore};
-
-    let dir = TempDir::new("cadre-conv-meta-parent");
-    let path = dir.join("cadre.db");
-    {
-        let legacy = rusqlite::Connection::open(&path).unwrap();
-        legacy
-            .execute_batch(
-                "CREATE TABLE session_meta (session_id TEXT PRIMARY KEY, name TEXT,
-                   done INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);
-                 INSERT INTO session_meta VALUES ('s-old', 'named', 0, 'T0');",
-            )
-            .unwrap();
-    }
-
-    let store = SqliteConversationStore::new(&path);
-    let rows = store.load().await.unwrap();
-    assert_eq!(rows.len(), 1, "the four-column row is still readable");
-    assert_eq!(rows[0].parent_session_id, None);
-    store
-        .save(&[
-            rows[0].clone(),
-            SessionMetaRecord {
-                session_id: "s-child".into(),
-                name: None,
-                done: false,
-                parent_session_id: Some("s-old".into()),
-                updated_at: "T1".into(),
-            },
-        ])
-        .await
-        .unwrap();
-    let rows = store.load().await.unwrap();
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[1].parent_session_id.as_deref(), Some("s-old"));
-    store.close().await.unwrap();
 }
 
 #[tokio::test]

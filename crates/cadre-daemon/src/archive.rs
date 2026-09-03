@@ -622,8 +622,6 @@ impl SessionManager {
                 worktree_id: None,
                 owner_user_id: None,
                 parent_session_id: Some(event.parent_session_id.clone()),
-                // A fork is lineage, not delegation: the branch is not a subagent of its source.
-                subagent_of: None,
             },
         )
         .await;

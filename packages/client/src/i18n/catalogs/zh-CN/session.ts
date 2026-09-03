@@ -298,12 +298,8 @@ export const session = {
 
   subagents: {
     aria: "此对话的子代理",
-    none: "暂无子代理",
     running_one: "{{count}} 个子代理运行中",
     running_other: "{{count}} 个子代理运行中",
-    start: "启动 {{vendor}} 子代理",
-    starting: "正在启动……",
-    unavailable: "此机器无法运行 {{vendor}}",
     open: "打开 {{title}}",
     statusRunning: "运行中",
     statusEnded: "已结束",

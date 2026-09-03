@@ -581,7 +581,6 @@ async fn drive(
             // every optional field is what makes an absent one *absent* rather than an explicit
             // `null`, which is a different message on the wire.
             client.send(&ClientCommand::SessionSpawn(SessionSpawn {
-                parent_session_id: None,
                 args: SpawnArgs {
                     adapter_id: adapter_id.clone(),
                     cols: None,
