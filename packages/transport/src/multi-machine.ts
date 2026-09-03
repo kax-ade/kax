@@ -338,6 +338,18 @@ export class MultiMachineTransport implements SessionTransport {
       // machine in the pool spend its own credential on an outbound request nobody asked it for.
       // Addressed, for that reason before the attribution one.
       case "machine.providers.discover":
+      // The plugin system, for the same two reasons and one more: a plugin is turned on **for a
+      // machine**, a plugin's settings are that machine's, and the Node runtime a service runs on
+      // is the one on the daemon's own box. Broadcasting a `setEnabled` would install a plugin on
+      // every machine in the pool; broadcasting a `machine.node.install` would download a runtime
+      // onto each of them. The daemon applies the caller's share role to every one of these.
+      case "machine.plugins.read":
+      case "machine.plugins.setEnabled":
+      case "machine.plugins.config.read":
+      case "machine.plugins.config.write":
+      case "machine.node.read":
+      case "machine.node.write":
+      case "machine.node.install":
       case "fs.listDir":
       case "fs.roots":
       // D1's root-scoped operations address a machine, never a session: the daemon serves its own
@@ -357,6 +369,12 @@ export class MultiMachineTransport implements SessionTransport {
       // history, never the address of the request; the daemon answers for its own transcripts only.
       case "session.search":
         return route(this.clients.get(command.machineId), command);
+      // A plugin call names its machine inside `context` -- the session it is *for* lives there,
+      // and the daemon that answers is that machine's, which resolves the caller's role and runs
+      // the service. Addressed by that field rather than by `sessionMachine`, so a call for a
+      // session this pool has not yet heard of still reaches the machine the frame was opened on.
+      case "plugin.call":
+        return route(this.clients.get(command.context.machineId), command);
       case "project.list":
       case "project.remove":
       case "project.reconnect":
@@ -385,14 +403,6 @@ export class MultiMachineTransport implements SessionTransport {
       case "shell.snapshot":
       case "shell.claim":
       case "shell.close":
-      case "machine.plugins.read":
-      case "machine.plugins.setEnabled":
-      case "machine.plugins.config.read":
-      case "machine.plugins.config.write":
-      case "machine.node.read":
-      case "machine.node.write":
-      case "machine.node.install":
-      case "plugin.call":
         // Plain shell terminals are **local-only**, and this pool is a set of *remote* machines. A
         // shell command sent over it would be refused at the far end anyway — the daemon requires a
         // server-verified local transport — so forwarding it would spend a round trip to be told no,
@@ -410,7 +420,8 @@ export class MultiMachineTransport implements SessionTransport {
       default: {
         // Session-scoped, and this annotation is the guard rather than a comment about one: every
         // command the arms above do not name has to carry a top-level `sessionId`. A new family
-        // that does not — the plugin and Node-runtime commands were exactly that — fails this package's
+        // that does not — the plugin and Node-runtime commands were, before they were addressed by
+        // machine above — fails this package's
         // `tsc` build here, instead of quietly looking up `sessionMachine.get(undefined)`.
         const scoped: SessionScopedCommand = command;
         const machineId = this.sessionMachine.get(scoped.sessionId);
