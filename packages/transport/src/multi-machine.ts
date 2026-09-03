@@ -387,6 +387,8 @@ export class MultiMachineTransport implements SessionTransport {
       case "shell.close":
       case "machine.plugins.read":
       case "machine.plugins.setEnabled":
+      case "machine.plugins.config.read":
+      case "machine.plugins.config.write":
       case "plugin.call":
         // Plain shell terminals are **local-only**, and this pool is a set of *remote* machines. A
         // shell command sent over it would be refused at the far end anyway — the daemon requires a

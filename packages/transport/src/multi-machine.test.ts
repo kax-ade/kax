@@ -258,6 +258,19 @@ describe("MultiMachineTransport", () => {
       requestId: "r-2",
     })).toBe(false);
     expect(transport.send({
+      type: "machine.plugins.config.read",
+      machineId: "a",
+      pluginId: "asset-studio",
+      requestId: "r-config-read",
+    })).toBe(false);
+    expect(transport.send({
+      type: "machine.plugins.config.write",
+      machineId: "a",
+      pluginId: "asset-studio",
+      values: { model: "gpt-image-1" },
+      requestId: "r-config-write",
+    })).toBe(false);
+    expect(transport.send({
       type: "plugin.call",
       context: { machineId: "a", sessionId: "s-a" },
       pluginId: "asset-studio",
