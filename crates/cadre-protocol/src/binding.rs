@@ -347,7 +347,7 @@ pub fn subagent_refusal(vendor: Vendor) -> ModeRefusal {
     ModeRefusal {
         reason: ModeRefusalReason::SubagentReadOnly,
         message: format!(
-            "This is a subagent {name} started for itself, so it is read-only here: nothing outside \r
+            "A subagent that {name} started for itself, read-only here: nothing outside \r
              {name} can send to a running subagent or resume one by its own id. Steer it from the \r
              parent chat instead - the agent that started it is the one that can talk to it."
         ),

@@ -257,7 +257,7 @@ describe("SessionPanel", () => {
     expect(screen.queryByText(/Take over/)).toBeNull();
     expect(screen.queryByText(/Keyboard free|Take the keyboard/)).toBeNull();
     const note = screen.getByTestId("subagent-read-only");
-    expect(note.textContent).toMatch(/subagent Claude started for itself/);
+    expect(note.textContent).toMatch(/A subagent that Claude started for itself/);
     fireEvent.click(screen.getByText("open “Fix the flaky e2e”"));
     expect(controller.openSession).toHaveBeenCalledWith("s-parent");
   });

@@ -948,7 +948,7 @@ export function subagentRefusal(vendor: Vendor): ModeRefusal {
   const name = VENDOR_LABELS[vendor];
   return {
     reason: "subagent-read-only",
-    message: `This is a subagent ${name} started for itself, so it is read-only here: nothing outside `
+    message: `A subagent that ${name} started for itself, read-only here: nothing outside `
       + `${name} can send to a running subagent or resume one by its own id. Steer it from the parent `
       + "chat instead - the agent that started it is the one that can talk to it.",
   };

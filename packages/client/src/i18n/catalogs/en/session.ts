@@ -672,7 +672,7 @@ export const session = {
      */
     readOnlyAria: "subagent, read-only",
     readOnly:
-      "This is a subagent {{vendor}} started for itself, so it is read-only here: nothing outside "
+      "A subagent that {{vendor}} started for itself, read-only here: nothing outside "
       + "{{vendor}} can send to a running subagent. Steer it from the parent chat:",
     openParent: "open “{{title}}”",
   },
