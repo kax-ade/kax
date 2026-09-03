@@ -234,6 +234,8 @@ declare global {
        * move when the editor did (`subagentPane.tsx`).
        */
       activeSessionId(): string | undefined;
+      /** The session as the store holds it, for a test that wants to emit a changed copy of it. */
+      session(sessionId: string): SessionSummary | undefined;
       /**
        * Execute a registered command by id.
        *
@@ -2178,6 +2180,7 @@ function WorkbenchBoot({
         openFile: (path: string) => workbench.openFileEditor(machineId, path),
         setLayoutMode: (mode) => store.getState().setLayoutMode(mode),
         activeSessionId: () => store.getState().activeSessionId,
+        session: (sessionId) => store.getState().sessions.get(sessionId),
         /**
          * Flip one plugin's enable bit on `machineId`, the way `Controller.settlePlugins` would
          * from a real `machine.plugins.result` -- a test hook because this scenario has no daemon

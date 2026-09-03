@@ -17,9 +17,9 @@ import { registerDesktopPetBridge } from "../plugins/desktopPetBridge.js";
 import { PluginFrameController, type PluginFrameTarget } from "../workbench/pluginPane.js";
 import {
   onPluginWidgetPrefsChanged,
+  pluginWidgetExtent,
   pluginWidgetPrefs,
   type PluginWidgetPrefs,
-  WIDGET_HEIGHT,
   WIDGET_WIDTH,
   widgetFits,
   widgetPlacement,
@@ -59,6 +59,9 @@ export function PluginWidgetLayer() {
 
 function PluginWidget({ target }: { target: PluginFrameTarget }) {
   const prefs = usePluginWidgetPrefs(target.pluginId, target.contributionId);
+  // How tall the frame says it is drawn: the stage, plus the bubble while one is up. The box follows
+  // so the page under the empty part of a full-height box stays clickable. See `PetExtent`.
+  const extent = useSyncExternalStore(onPluginWidgetPrefsChanged, () => pluginWidgetExtent(target.pluginId, target.contributionId));
   const host = useRef<HTMLDivElement>(null);
   const controller = useRef<PluginFrameController>();
   const viewport = useSyncExternalStore(
@@ -98,7 +101,7 @@ function PluginWidget({ target }: { target: PluginFrameTarget }) {
       // `color-scheme: normal` on the host box, matched by the frame's own root: a frame whose
       // colour scheme differs from its embedder is painted on an opaque canvas, and the pet has to
       // sit on the page, not on a white card.
-      style={{ right, bottom, width: WIDGET_WIDTH, height: WIDGET_HEIGHT, colorScheme: "normal" }}
+      style={{ right, bottom, width: WIDGET_WIDTH, height: extent, colorScheme: "normal" }}
     >
       <div ref={host} style={{ width: "100%", height: "100%" }} />
     </div>

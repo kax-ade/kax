@@ -18,7 +18,14 @@ export interface PluginWidgetViewport {
 }
 
 export const WIDGET_WIDTH = 200;
+/**
+ * The box at its tallest: the sprite stage plus room for a speech bubble above it. The frame is
+ * opaque to the page's hit-testing, so this is also how much of the page a widget can cover -- which
+ * is why the box is not always this tall: see {@link setPluginWidgetExtent}.
+ */
 export const WIDGET_HEIGHT = 236;
+/** The box at its shortest: the sprite stage alone, which is what shows when no bubble is up. */
+export const WIDGET_MIN_HEIGHT = 160;
 const DEFAULT_RIGHT = 24;
 /** Clears the composer toolbar while keeping the pet near its bottom-right anchor. */
 const DEFAULT_BOTTOM = 96;
@@ -30,6 +37,8 @@ const MAX_OFFSET = 20_000;
 const DEFAULT: PluginWidgetPrefs = { hidden: false, dx: 0, dy: 0 };
 
 let cache: Record<string, PluginWidgetPrefs> | undefined;
+/** Per widget, the height its frame last reported. Not persisted: a fresh frame reports again. */
+const extents = new Map<string, number>();
 const listeners = new Set<() => void>();
 
 /** A JSON tuple rather than a joined string: two ids with a separator in them cannot alias. */
@@ -135,8 +144,29 @@ export function onPluginWidgetPrefsChanged(listener: () => void): () => void {
   };
 }
 
+/**
+ * The frame says how tall it is drawn right now; the box follows, within
+ * [{@link WIDGET_MIN_HEIGHT}, {@link WIDGET_HEIGHT}]. Clamped because the frame is not trusted to
+ * size the page's hit-target: it can only say how much of the room it was given it is using.
+ */
+export function setPluginWidgetExtent(pluginId: string, contributionId: string, height: unknown): void {
+  const k = key(pluginId, contributionId);
+  const next = typeof height === "number" && Number.isFinite(height)
+    ? between(Math.ceil(height), WIDGET_MIN_HEIGHT, WIDGET_HEIGHT)
+    : WIDGET_HEIGHT;
+  if (extents.get(k) === next) return;
+  extents.set(k, next);
+  for (const listener of [...listeners]) listener();
+}
+
+/** The box height for this widget: what its frame reported, or the full height until it does. */
+export function pluginWidgetExtent(pluginId: string, contributionId: string): number {
+  return extents.get(key(pluginId, contributionId)) ?? WIDGET_HEIGHT;
+}
+
 export function resetPluginWidgetPrefsForTest(): void {
   cache = undefined;
+  extents.clear();
   try {
     globalThis.localStorage?.removeItem(STORAGE_KEY);
   } catch {
