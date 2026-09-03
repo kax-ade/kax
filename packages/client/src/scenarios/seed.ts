@@ -236,7 +236,7 @@ export function occupiedSession(id: string, overrides: Partial<SessionSummary> =
     machineId: "machine-studio",
     state: "occupied",
     tracked: false,
-    occupant: { kind: "process", pid: 4821, cwd: "/home/dev/acme" },
+    occupant: { kind: "process", pid: 4821, cwd: "/home/dev/acme", processName: "claude.exe" },
     // **No `mode`**, which is what the daemon actually stamps (`discoveredSummary`, `manager.ts`):
     // nothing of CADRE's executes this conversation, so it has no binding and therefore no mode.
     lastSeq: 2,

@@ -166,6 +166,9 @@ impl LivenessProbe for ClaudeLiveness {
             pid: Some(entry.pid),
             proc_start: entry.proc_start.clone(),
             cwd: entry.cwd.clone(),
+            // Asked of the OS now rather than stored in the snapshot: one syscall, and a pid that
+            // has since been reused by something else names *that* something, which is the truth.
+            process_name: self.processes.name_of(entry.pid),
             detail: None,
         })
     }

@@ -455,6 +455,7 @@ async fn a_mirrored_conversation_publishes_no_activity_state() {
     let h = Harness::build(HarnessOptions {
         liveness: Some(FixedProbe::reporting(Some(SessionOccupant {
             kind: SessionOccupantKind::Process,
+            process_name: None,
             pid: Some(4821),
             cwd: Some("/x".to_string()),
             detail: None,
@@ -643,6 +644,7 @@ async fn an_interrupt_is_refused_for_a_session_another_process_is_running() {
     let h = Harness::build(HarnessOptions {
         liveness: Some(FixedProbe::reporting(Some(SessionOccupant {
             kind: SessionOccupantKind::Process,
+            process_name: None,
             pid: Some(4821),
             cwd: Some("/x".to_string()),
             detail: None,

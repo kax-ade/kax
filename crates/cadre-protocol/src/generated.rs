@@ -6482,6 +6482,8 @@ pub struct SessionOccupant {
     pub pid: Option<i64>,
     #[serde(rename = "procStart", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub proc_start: Option<String>,
+    #[serde(rename = "processName", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub process_name: Option<String>,
 }
 
 /// `SessionOccupant.kind`

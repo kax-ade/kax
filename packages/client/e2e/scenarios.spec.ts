@@ -332,13 +332,13 @@ test("an occupied session locks the composer under one line, and asks before it 
   // place either is said, so a loose /take over/i has exactly one thing to match - and it is the
   // line itself, naming the pid, because CADRE knows which process it is about to end.
   await expect(page.getByRole("button", { name: /take over/i })).toHaveCount(1);
-  const region = page.getByRole("button", { name: /\(process 4821\) — click to take over/i });
+  const region = page.getByRole("button", { name: /\(claude\.exe, process 4821\) — click to take over/i });
   await expect(region).toBeVisible();
   await expect(page.getByRole("button", { name: /^take over/i })).toHaveCount(0);
   // Nothing is stopped without asking. The dialog carries the cwd and the caveat the line left out.
   await region.click();
   const dialog = page.getByRole("dialog", { name: "Take over this conversation?" });
-  await expect(dialog).toContainText(/process 4821, working in \/home\/dev\/acme/i);
+  await expect(dialog).toContainText(/claude\.exe, process 4821, working in \/home\/dev\/acme/i);
   await expect(dialog).toContainText(/finish what it is writing and exit/i);
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toHaveCount(0);
