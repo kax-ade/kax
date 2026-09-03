@@ -65,26 +65,65 @@ export const PluginContributionWidget = z.object({
 export type PluginContributionWidgetMsg = z.infer<typeof PluginContributionWidget>;
 
 /**
- * The small, closed palette a declarative theme contribution may override.
+ * A declarative theme, as data.
  *
- * Values are hex colours rather than arbitrary CSS. A manifest is data, not a stylesheet: keeping
- * this list closed prevents a theme from smuggling `url(...)`, layout rules or new selectors into
- * the host while still proving that theme plugins are a distinct contribution type.
+ * Values are hex colours and constrained lengths rather than arbitrary CSS. A manifest is data,
+ * not a stylesheet: keeping every field closed prevents a theme from smuggling `url(...)`, layout
+ * rules or new selectors into the host. The palette's field names mirror the client's
+ * `theme/schema.ts` on purpose, so a contribution converts to a client theme without a mapping
+ * table that could drift.
  */
 export const PluginThemeColor = z.string().regex(/^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$/);
-export const PluginThemeTokens = z.object({
-  background: PluginThemeColor,
-  foreground: PluginThemeColor,
-  card: PluginThemeColor,
-  primary: PluginThemeColor,
+export const PluginThemePalette = z.object({
+  bg: PluginThemeColor,
+  surface: PluginThemeColor,
+  fg: PluginThemeColor,
+  muted: PluginThemeColor,
+  border: PluginThemeColor,
+  accent: PluginThemeColor,
+  accentFg: PluginThemeColor,
+  ok: PluginThemeColor,
+  warn: PluginThemeColor,
+  err: PluginThemeColor,
 });
-export type PluginThemeTokensMsg = z.infer<typeof PluginThemeTokens>;
+export type PluginThemePaletteMsg = z.infer<typeof PluginThemePalette>;
+/** A CSS length in `px` or `rem` only -- `12px`, `0.75rem`. No `calc()`, no `var()`, no `em`. */
+export const PluginThemeLength = z.string().regex(/^\d+(?:\.\d+)?(?:px|rem)$/);
+export const PluginThemeDensity = z.enum(["compact", "comfortable", "spacious"]);
+/**
+ * A font family the client may know. Letters, digits and spaces only: a family is a name, and a
+ * comma or a quote would make it a font *stack*, which is a stylesheet fragment. A name the client
+ * does not bundle is ignored rather than emitted, so a manifest cannot reach a system font by name.
+ */
+export const PluginThemeFontFamily = z.string().min(1).max(64).regex(/^[A-Za-z0-9 ]+$/);
+export const PluginThemeFonts = z.object({
+  display: PluginThemeFontFamily.optional(),
+  body: PluginThemeFontFamily.optional(),
+  mono: PluginThemeFontFamily.optional(),
+});
+export type PluginThemeFontsMsg = z.infer<typeof PluginThemeFonts>;
+/**
+ * The "pop" surface style: a solid border and a hard offset shadow on raised surfaces. Both are
+ * lengths, never colours -- the border takes the palette's `border`, and so does the shadow, so the
+ * two cannot disagree.
+ */
+export const PluginThemeSurface = z.object({
+  borderWidth: PluginThemeLength.optional(),
+  /** The offset of the hard shadow: `4px` paints `4px 4px 0 0 <border>`. */
+  popShadow: PluginThemeLength.optional(),
+});
+export type PluginThemeSurfaceMsg = z.infer<typeof PluginThemeSurface>;
 
 export const PluginContributionTheme = z.object({
   kind: z.literal("theme"),
   id: PluginContributionId,
   name: PluginContributionTitle,
-  tokens: PluginThemeTokens,
+  radius: PluginThemeLength,
+  density: PluginThemeDensity,
+  light: PluginThemePalette,
+  dark: PluginThemePalette,
+  fonts: PluginThemeFonts.optional(),
+  surface: PluginThemeSurface.optional(),
 });
 export type PluginContributionThemeMsg = z.infer<typeof PluginContributionTheme>;
 

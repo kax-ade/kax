@@ -476,7 +476,7 @@ export function AppShell() {
           way the reference does, by fill: `bg-card` against the shell's `bg-background`, with the
           6px gap and the radius doing the rest.
         */}
-        <div className="flex w-72 shrink-0 flex-col overflow-hidden rounded-lg bg-card text-sm">
+        <div className="surface-pop flex w-72 shrink-0 flex-col overflow-hidden rounded-lg bg-card text-sm">
           <ProjectSwitcher />
           {/*
             Under the workspace title, above everything that lists conversations.

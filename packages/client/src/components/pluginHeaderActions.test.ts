@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { MachinePluginStateMsg } from "@cadre/protocol";
 import { pluginHeaderActions, pluginWidgetActions } from "./pluginHeaderActions.js";
 
+const PET_PALETTE = {
+  bg: "#111111", surface: "#222222", fg: "#eeeeee", muted: "#aaaaaa", border: "#eeeeee",
+  accent: "#7777ff", accentFg: "#111111", ok: "#4fc07f", warn: "#e6b422", err: "#ff7b86",
+};
+
 function plugin(enabled: boolean): MachinePluginStateMsg {
   return {
     manifest: {
@@ -43,11 +48,11 @@ describe("pluginHeaderActions", () => {
   });
 
   /**
-   * Test-only fixtures proving the boundary between contribution kinds, exactly the ones
-   * `crates/cadred/src/plugins.rs`'s `pet_and_theme_fixture` and `packages/protocol/src/
-   * plugins.test.ts` already exercise on the wire -- never added to a bundled manifest, and this
-   * test is the reason: a `widget` or a `theme` contribution must not silently grow a session
-   * header button the way an `editor` contribution does.
+   * A test-only fixture proving the boundary between contribution kinds, the same shapes
+   * `packages/protocol/src/plugins.test.ts` exercises on the wire. Both kinds ship in real bundled
+   * manifests now (the Desktop Pet's widget, the Zero theme), and this test is the reason neither
+   * grew a button: a `widget` or a `theme` contribution must not silently appear in the session
+   * header the way an `editor` contribution does.
    */
   it("ignores a widget or a theme contribution, even from an otherwise-editor-bearing plugin", () => {
     const mixed: MachinePluginStateMsg = {
@@ -62,7 +67,10 @@ describe("pluginHeaderActions", () => {
             kind: "theme",
             id: "test-pet.theme",
             name: "Pet Theme",
-            tokens: { background: "#111111", foreground: "#eeeeee", card: "#222222", primary: "#7777ff" },
+            radius: "8px",
+            density: "compact",
+            light: PET_PALETTE,
+            dark: PET_PALETTE,
           },
         ],
       },

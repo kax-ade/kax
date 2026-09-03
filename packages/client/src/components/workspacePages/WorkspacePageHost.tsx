@@ -158,7 +158,7 @@ export function WorkspacePageHost({
       // A stable handle for the scenario driver and the e2e specs, which need to wait for *a* page
       // rather than for one page's translated title.
       data-cadre-workspace-page={route.page}
-      className="absolute inset-0 z-10 flex flex-col overflow-hidden rounded-lg bg-card"
+      className="surface-pop absolute inset-0 z-10 flex flex-col overflow-hidden rounded-lg bg-card"
     >
       {/* `border-divider`, not `border-border`: the rule under the header is a seam, and the
           opaque border token is calibrated to be the visible edge of an input. See `styles.css`. */}

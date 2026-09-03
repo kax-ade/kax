@@ -101,6 +101,10 @@ export const workspace = {
     kindWidget: "Widget",
     kindTheme: "Theme",
     kindService: "Service",
+    /** Beside a theme contribution in the drawer: make it this window's theme (and take its fonts). */
+    applyTheme: "Apply",
+    applyThemeAria: "Apply the {{theme}} theme",
+    themeApplied: "Applied",
     openHint: "Open a chat on {{machine}} to use this plugin.",
     /** The settings form in the details drawer, drawn from the manifest's `settings`. */
     settings: "Settings",

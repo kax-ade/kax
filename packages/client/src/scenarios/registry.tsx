@@ -92,6 +92,7 @@ import { createEngine } from "../engine/engine.js";
 import { LOCAL_MACHINE, createController } from "../store/controller.js";
 import { DEFAULT_KEYBINDINGS, createSessionStore } from "../store/store.js";
 import { startThemeBootstrap } from "../theme/bootstrap.js";
+import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 import { startI18nBootstrap } from "../i18n/bootstrap.js";
 import { BUILTIN_THEMES } from "../theme/builtins/index.js";
 import type { Theme } from "../theme/schema.js";
@@ -350,6 +351,8 @@ interface ScenarioOptions {
   connection?: ConnectionState;
   themeId?: string;
   themeMode?: "light" | "dark" | "system";
+  /** The three font roles; defaults to the app's own. Persisted like the theme, so reset on every scenario. */
+  fonts?: FontSelection;
   /**
    * Which layout the scenario is a picture of. **Defaults to `workbench`**, not to
    * the app's own default.
@@ -741,9 +744,14 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   // one would otherwise leak into the next one navigated to in the same test. Reset to the
   // documented default; a scenario that wants otherwise says so after seeding.
   state.setActiveProjectKey(undefined);
-  state.setAvailableThemes(BUILTIN_THEMES);
+  // The built-ins are always available (`selectAvailableThemes` starts from them); this clears any
+  // user themes a previous scenario installed, so a theme id resolves the same way every time.
+  state.setUserThemes([]);
   state.setThemeId(options.themeId ?? "technical-precision");
   state.setThemeMode(modeOverride() ?? options.themeMode ?? "dark");
+  // Fonts persist to the shared origin like the theme, so a scenario that picked the Zero type would
+  // otherwise leak it into every scenario shot after it.
+  state.setFonts(options.fonts ?? DEFAULT_FONTS);
   // Persisted to the same origin every scenario shares, like the sidebar sections above:
   // written on every scenario so a buddy page cannot leak into the next one navigated to.
   state.setLayoutMode(options.layoutMode ?? "workbench");
@@ -964,8 +972,8 @@ function ScenarioOpenUserCard({ sessionId }: { sessionId: string }) {
   );
 }
 
-/** Opens the real Plugin Store details drawer and holds the screenshot until its portal is ready. */
-function ScenarioPluginStoreDetails() {
+/** Opens the real Plugin Store details drawer for one plugin and holds the screenshot until its portal is ready. */
+function ScenarioPluginStoreDetails({ plugin = "Asset Studio" }: { plugin?: string }) {
   const [opened, setOpened] = useState(false);
   const clicked = useRef(false);
 
@@ -976,7 +984,7 @@ function ScenarioPluginStoreDetails() {
       if (cancelled) return;
       if (!clicked.current) {
         const trigger = document.querySelector<HTMLButtonElement>(
-          'button[aria-label="View details for Asset Studio"]',
+          `button[aria-label="View details for ${plugin}"]`,
         );
         if (trigger) {
           clicked.current = true;
@@ -991,7 +999,7 @@ function ScenarioPluginStoreDetails() {
     };
     requestAnimationFrame(poll);
     return () => { cancelled = true; };
-  }, [opened]);
+  }, [opened, plugin]);
 
   return (
     <>
@@ -2536,6 +2544,11 @@ function workbenchScenario(
     openPlugin?: boolean;
     /** With `pluginEnabled`, turn the Desktop Pet on too, so its widget floats over the workbench. */
     petEnabled?: boolean;
+    /**
+     * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
+     * "zero-theme-zero"` to actually paint in it; on its own it only makes the theme available.
+     */
+    zeroThemeEnabled?: boolean;
   },
 ): ReactElement {
   const { store, controller, mock } = createScenarioContext(options);
@@ -2548,7 +2561,9 @@ function workbenchScenario(
   if (options.pluginEnabled) {
     const enabled = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({
       ...plugin,
-      enabled: plugin.manifest.id === "asset-studio" || (options.petEnabled === true && plugin.manifest.id === "desktop-pet"),
+      enabled: plugin.manifest.id === "asset-studio"
+        || (options.petEnabled === true && plugin.manifest.id === "desktop-pet")
+        || (options.zeroThemeEnabled === true && plugin.manifest.id === "zero-theme"),
     }));
     store.getState().setMachinePlugins("machine-studio", enabled);
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
@@ -3328,8 +3343,8 @@ const MACHINE_MODELS_FRESH: MachineModel[] = [
  * gemini configuration: an empty entry list would claim a look that never happened.
  */
 /**
- * The one real bundled plugin, exactly as `crates/cadred/src/plugins.rs::asset_studio_manifest`
- * describes it -- kept in step by hand rather than generated, the same way every other roster
+ * The three real bundled plugins, exactly as `crates/cadred/src/plugins.rs::bundled_manifests`
+ * describes them -- kept in step by hand rather than generated, the same way every other roster
  * fixture in this file stands in for a daemon this scenario has none of.
  */
 const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
@@ -3360,7 +3375,37 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
     },
     enabled: false,
   },
+  {
+    manifest: {
+      id: "zero-theme",
+      name: "Gear Zero Theme",
+      version: "0.1.0",
+      description: "The Gear Zero look: paper and ink, one blue, hard offset shadows on every raised surface. Recommends Space Grotesk and Space Mono, which CADRE bundles; CJK text falls back to the system font.",
+      permissions: [],
+      contributions: [{
+        kind: "theme",
+        id: "zero-theme.zero",
+        name: "Gear Zero",
+        radius: "12px",
+        density: "comfortable",
+        light: {
+          bg: "#f0eee9", surface: "#ffffff", fg: "#1a1a1a", muted: "#6a6a6a", border: "#1a1a1a",
+          accent: "#2368c4", accentFg: "#ffffff", ok: "#1e7b48", warn: "#8a6400", err: "#b8323d",
+        },
+        dark: {
+          bg: "#1a1a1a", surface: "#262626", fg: "#f0eee9", muted: "#a3a3a3", border: "#e5e2da",
+          accent: "#5b9cf0", accentFg: "#1a1a1a", ok: "#4fc07f", warn: "#e6b422", err: "#ff7b86",
+        },
+        fonts: { display: "Space Grotesk", body: "Space Grotesk", mono: "Space Mono" },
+        surface: { borderWidth: "2px", popShadow: "4px" },
+      }],
+    },
+    enabled: false,
+  },
 ];
+
+/** What the Plugin Store's Apply button sets for the Zero theme, for the scenarios that paint in it. */
+const ZERO_FONTS: FontSelection = { display: "Space Grotesk", body: "Space Grotesk", mono: "Space Mono" };
 
 const MACHINE_PROVIDERS: MachineProvider[] = [
   {
@@ -4643,12 +4688,13 @@ function FocusRingBoard(): ReactElement {
   );
 }
 
-/** The board under a named theme, which the scenario installs as the only available one. */
+/** The board under a named theme, which the scenario installs beside the built-ins and selects. */
 function focusRingScenario(theme: Theme, mode: "light" | "dark"): ReactElement {
   const { store, controller } = createScenarioContext({ themeMode: mode, themeId: theme.id });
-  // After `createScenarioContext`, which sets the built-ins: the bootstrap is subscribed to the
-  // store, so replacing the list is what makes it resolve `themeId` to this theme and re-apply.
-  store.getState().setAvailableThemes([theme]);
+  // After `createScenarioContext`: the bootstrap is subscribed to the store, so installing the theme
+  // as a user theme is what makes it resolve `themeId` to this one and re-apply. A built-in passed
+  // here is already available and this write is a no-op for it.
+  store.getState().setUserThemes([theme]);
   return renderComponent(store, controller, <FocusRingBoard />);
 }
 
@@ -8609,6 +8655,44 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "plugin-store-zero-theme-details",
+    title: "Plugin Store — Zero theme details",
+    description: "The details drawer of the installed Zero theme plugin, with its one theme contribution and the Apply action.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: plugin.manifest.id === "zero-theme" }));
+      store.getState().setMachinePlugins("machine-studio", plugins);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachinePlugins: async () => ({ plugins }),
+        },
+        <ScenarioPluginStoreDetails plugin="Gear Zero Theme" />,
+      );
+    },
+  },
+  {
+    id: "plugin-store-zero-theme-applied",
+    title: "Plugin Store — painted in the Zero theme",
+    description: "The store itself after the Zero theme has been applied: paper background, ink borders and hard offset shadows on every raised surface.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light", themeId: "zero-theme-zero", fonts: ZERO_FONTS });
+      seedMachineSettings(store);
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: true }));
+      store.getState().setMachinePlugins("machine-studio", plugins);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachinePlugins: async () => ({ plugins }),
+        },
+        <PluginStorePage />,
+      );
+    },
+  },
+  {
     id: "plugin-store-remote-unavailable",
     title: "Plugin Store — remote context",
     description: "The local-only boundary shown while the active context is a relay.",
@@ -10195,6 +10279,39 @@ export const SCENARIOS: Scenario[] = [
         layoutMode: "buddy",
         pluginEnabled: true,
         petEnabled: true,
+      });
+    },
+  },
+  {
+    id: "buddy-zero-theme",
+    title: "Buddy - the Zero theme, light",
+    description:
+      "The Zero theme plugin enabled on the session's machine and chosen as the window's theme: warm paper, "
+      + "ink text, one blue, and a 2px border with a hard offset shadow on every button, field, menu and card. "
+      + "Disabling the plugin drops the window back to the first built-in without touching the saved choice.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        themeId: "zero-theme-zero",
+        fonts: ZERO_FONTS,
+        layoutMode: "buddy",
+        pluginEnabled: true,
+        zeroThemeEnabled: true,
+      });
+    },
+  },
+  {
+    id: "buddy-zero-theme-dark",
+    title: "Buddy - the Zero theme, dark",
+    description: "The Zero theme's authored dark variant: ink background, paper text and a paper offset shadow, the same blue lifted for contrast.",
+    render() {
+      return workbenchScenario({
+        themeMode: "dark",
+        themeId: "zero-theme-zero",
+        fonts: ZERO_FONTS,
+        layoutMode: "buddy",
+        pluginEnabled: true,
+        zeroThemeEnabled: true,
       });
     },
   },

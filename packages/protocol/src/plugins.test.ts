@@ -24,11 +24,29 @@ const serviceContribution = {
   name: "Asset Studio Service",
 };
 
+const midnightPalette = {
+  bg: "#090B10",
+  surface: "#121722",
+  fg: "#E8EDF7",
+  muted: "#9AA3B8",
+  border: "#2A3143",
+  accent: "#8B9CFF",
+  accentFg: "#090B10",
+  ok: "#4FC07F",
+  warn: "#E6B422",
+  err: "#FF7B86",
+};
+
 const themeContribution = {
   kind: "theme",
   id: "midnight.dark",
   name: "Midnight",
-  tokens: { background: "#090B10", foreground: "#E8EDF7", card: "#121722", primary: "#8B9CFF" },
+  radius: "0.75rem",
+  density: "comfortable",
+  light: midnightPalette,
+  dark: midnightPalette,
+  fonts: { body: "Space Grotesk", mono: "Space Mono" },
+  surface: { borderWidth: "2px", popShadow: "4px" },
 };
 
 const assetStudioManifest = {
@@ -51,12 +69,41 @@ describe("PluginContribution", () => {
     expect(r.success).toBe(false);
   });
 
-  it("rejects CSS expressions in declarative theme tokens", () => {
+  it("parses a theme that declares neither fonts nor a surface style", () => {
+    const { fonts, surface, ...bare } = themeContribution;
+    expect(PluginContribution.parse(bare)).toEqual(bare);
+  });
+
+  it("rejects CSS expressions in declarative theme colours", () => {
     const result = PluginContribution.safeParse({
       ...themeContribution,
-      tokens: { ...themeContribution.tokens, background: "url(https://example.test/x)" },
+      light: { ...midnightPalette, bg: "url(https://example.test/x)" },
     });
     expect(result.success).toBe(false);
+  });
+
+  it("rejects a colour that is not a hex literal", () => {
+    for (const bg of ["rgb(0 0 0)", "black", "#fff", "#12345"]) {
+      const result = PluginContribution.safeParse({ ...themeContribution, light: { ...midnightPalette, bg } });
+      expect(result.success, bg).toBe(false);
+    }
+  });
+
+  it("rejects a radius or surface length that is not a plain px/rem value", () => {
+    for (const radius of ["12", "calc(1px + 2px)", "1em", "var(--radius)", "-4px"]) {
+      expect(PluginContribution.safeParse({ ...themeContribution, radius }).success, radius).toBe(false);
+    }
+    const surface = { borderWidth: "2px", popShadow: "4px 4px 0 0 red" };
+    expect(PluginContribution.safeParse({ ...themeContribution, surface }).success).toBe(false);
+  });
+
+  it("rejects an unknown density", () => {
+    expect(PluginContribution.safeParse({ ...themeContribution, density: "huge" }).success).toBe(false);
+  });
+
+  it("rejects a font stack where a single family name is expected", () => {
+    const fonts = { body: "Space Grotesk, serif" };
+    expect(PluginContribution.safeParse({ ...themeContribution, fonts }).success).toBe(false);
   });
 });
 

@@ -533,7 +533,12 @@ export interface SessionState {
    */
   buddyReferences: Map<string, BuddyReferenceMemory>;
   fonts: FontSelection;
-  availableThemes: Theme[];
+  /**
+   * Themes read from the user's own theme files, and only those. Built-ins and plugin themes are
+   * not stored: `theme/availableThemes.ts` derives the full list from this, the built-in array and
+   * the local machine's plugin roster, so there is no second writer to race.
+   */
+  userThemes: Theme[];
   dockLayout?: unknown;
   keybindings: KeyBindings;
   /**
@@ -703,7 +708,7 @@ export interface SessionState {
   /** Record one session's right group. See {@link SessionState.buddyReferences}. */
   rememberBuddyReferences(sessionId: string, memory: BuddyReferenceMemory): void;
   setFonts(fonts: FontSelection): void;
-  setAvailableThemes(themes: Theme[]): void;
+  setUserThemes(themes: Theme[]): void;
   setDockLayout(layout: unknown): void;
   applyEvent(event: DaemonEventMsg, contextId?: ContextId): void;
   /**
@@ -1924,7 +1929,7 @@ export function createSessionStore(options: {
     // the local scope's project and nothing else's.
     activeProjectKey: recallProject(initial.selectionMemory, active),
     ...activeProjection,
-    availableThemes: [],
+    userThemes: [],
     activeSessionId: undefined,
     sendFailures: new Map<string, SendFailure>(),
     subagentsToOpen: [],
@@ -2556,7 +2561,7 @@ export function createSessionStore(options: {
       return { buddyReferences };
     }),
     setFonts: (fonts) => { set({ fonts }); saveSettings(currentSettings(get)); },
-    setAvailableThemes: (themes) => set({ availableThemes: themes }),
+    setUserThemes: (themes) => set({ userThemes: themes }),
     setDockLayout: (layout) => { set({ dockLayout: layout }); saveSettings(currentSettings(get)); },
 
     setKeybindings: (bindings) => { set({ keybindings: bindings }); saveSettings(currentSettings(get)); },

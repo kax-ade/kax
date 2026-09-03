@@ -70,9 +70,41 @@ frame: a poll loop over the bridge, a pose scheduler per mood, drag/poke/hide ge
   one input). The sprite sheet is inlined as a `data:` URL (`assetsInlineLimit`); `plugin-frame-csp.mjs`
   hashes every `dist-plugin/*.html`. Scenario `buddy-desktop-pet`; e2e `plugin-widget.spec.ts`.
 
+## Gear Zero Theme (third bundled plugin, 2026-09-03)
+
+`plugins/zero-theme/` is the first `theme` contribution and a manifest-only plugin: no frame, no
+bundle, no CSP hash, no `plugin.call`. The daemon embeds the manifest (`crates/cadred/src/plugins.rs`)
+and the client turns the contribution into a theme.
+
+- **Protocol.** `PluginContributionTheme` carries a whole theme -- `radius`, `density`, `light` and
+  `dark` palettes in the client's own field names, optional `fonts` and `surface` -- as hex colours and
+  `px`/`rem` lengths only. A manifest is data, not a stylesheet: no `url()`, no `calc()`, no font
+  stacks. Regenerate the Rust with `cargo run -p cadre-protocol --bin generate` after touching it.
+- **Availability is a derivation.** `theme/availableThemes.ts::selectAvailableThemes` is the built-ins,
+  then `store.userThemes`, then `theme/pluginThemes.ts::pluginThemes(localRoster)` (enabled plugins of
+  the local machine only). The list used to be stored state written from two places, and the async
+  user-theme load clobbered the other writer; there is no `availableThemes` field any more. A plugin
+  theme's id is its contribution id in kebab-case (`zero-theme.zero` -> `zero-theme-zero`).
+- **Disabling the plugin** leaves `themeId` dangling on purpose: `startThemeBootstrap` paints the
+  first built-in, Appearance's Select shows what is painted, and re-enabling restores the choice.
+- **Pop surfaces.** `resolveTheme` emits `--surface-border-width` (default `0px`), `--shadow-pop`
+  (default `0 0 #0000`, the offset shadow in `var(--border)` otherwise) and `--surface-style`, which
+  `apply.ts` mirrors to `data-surface` on `<html>`. Raised primitives (button variants, input, select,
+  popover, dropdown, dialog, the card panels) carry the `surface-pop` class from `styles.css`; its
+  shadow rule is gated on `[data-surface="pop"]` so `shadow-*` utilities keep painting in every other
+  theme. The built-ins are pixel-identical to before.
+- **Fonts** are a recommendation. `store.fonts` is its own preference; the only thing that applies a
+  theme's fonts is the Plugin Store drawer's Apply button. Space Grotesk and Space Mono are bundled
+  via `@fontsource`; Noto Sans SC is not (CJK falls back to the system font).
+- **Palette.** The site's raw values fail three of `contrast.ts`'s floors (white on `#2a78d6` is 4.42,
+  its amber 3.29 on paper, its red 4.40), so the manifest ships `#2368c4` / `#8a6400` / `#b8323d`, and
+  `theme/pluginThemes.test.ts` holds the manifest to `paletteContrastFailures` like a built-in.
+  Scenarios `buddy-zero-theme`, `buddy-zero-theme-dark`, `plugin-store-zero-theme-*`; e2e
+  `plugin-theme.spec.ts`.
+
 ## Deferred (v1)
 
-Pet/Theme fixtures (removed), MCP tools, remote marketplace,
+MCP tools, remote marketplace,
 Asset Studio over a relay (refused explicitly by `RelayAssetStudioHost`, never dropped).
 
 ## Where to look first when reviewing
