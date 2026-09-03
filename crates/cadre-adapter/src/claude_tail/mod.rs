@@ -42,6 +42,7 @@ use crate::types::{
 /// that is that session's directory, and the invariant is relied on rather than enforced.
 pub async fn locate_claude(path: &std::path::Path) -> Option<MirrorLocation> {
     let session_id = path.file_name()?.to_string_lossy().trim_end_matches(".jsonl").to_string();
+    let is_child_file = session_id.starts_with("agent-");
     // The **first** record carrying a `cwd` decides, so the read stops there rather than filling
     // `HEAD_BUDGET` for every candidate. Same answer as scanning the whole head; see
     // `mirror::head_lines_until` for why the difference matters now that discovery has no freshness
@@ -66,7 +67,13 @@ pub async fn locate_claude(path: &std::path::Path) -> Option<MirrorLocation> {
         // flag. (Narrowed from "any record scanned" by an independent review, back when this
         // refused.) A flagged record with no `sessionId` is a child that cannot name its parent; it
         // is still adopted, and simply unparented.
-        let parent = (record.get("isSidechain") == Some(&serde_json::json!(true)))
+        //
+        // **And the file has to be named as a child** - `agent-<agentId>.jsonl` - for the flag to
+        // make it one. A main transcript whose first `cwd`-bearing record happened to be an inlined
+        // sidechain (the pre-2.1 shape, with a preamble that carries no `cwd`) would otherwise be
+        // filed under a parent and made read-only. The two facts have to agree; a flagged record in
+        // a conversation's own file is a conversation. (Raised by an independent review.)
+        let parent = (is_child_file && record.get("isSidechain") == Some(&serde_json::json!(true)))
             .then(|| record.get("sessionId").and_then(serde_json::Value::as_str))
             .flatten()
             .filter(|id| !id.is_empty())
@@ -838,6 +845,25 @@ mod tests {
         let found = locate_claude(&path).await.unwrap();
         assert_eq!(found.parent_session_id.as_deref(), Some("p-1"));
         assert_eq!(found.parent_tool_call_id, None);
+    }
+
+    /// A conversation's own file whose first `cwd`-bearing record is an inlined sidechain - the
+    /// pre-2.1 shape behind a preamble that carries no `cwd` - is still a conversation. The flag
+    /// alone does not make a child; the file has to be named as one. (Raised by an independent
+    /// review.)
+    #[tokio::test]
+    async fn a_flagged_record_in_a_conversations_own_file_does_not_make_it_a_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("11111111-2222-3333-4444-555555555555.jsonl");
+        std::fs::write(
+            &path,
+            "{\"type\":\"queue-operation\",\"operation\":\"enqueue\"}\n\
+             {\"isSidechain\":true,\"agentId\":\"inline\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"cwd\":\"/repo\",\"type\":\"user\"}\n",
+        )
+        .unwrap();
+        let found = locate_claude(&path).await.expect("located as a conversation");
+        assert_eq!(found.parent_session_id, None);
+        assert_eq!(found.session_id, "11111111-2222-3333-4444-555555555555");
     }
 
     /// A conversation of its own names no parent - the field is what tells the two apart downstream.

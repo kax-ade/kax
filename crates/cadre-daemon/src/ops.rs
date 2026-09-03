@@ -503,10 +503,9 @@ impl SessionManager {
     /// `parent` makes the mirror a **subagent** of another session - Claude's `subagents/agent-*.jsonl`,
     /// Codex's `thread_source: "subagent"` rollout - which the daemon keeps read-only
     /// (`docs/superpowers/specs/2026-09-03-native-subagents-design.md` §2.1). It names the parent by
-    /// *native* id, and that is resolved here: a CADRE-spawned Codex parent has a session id of its own
-    /// and its thread id in `claimed_native_ids`, so a child that names the thread is filed under the
-    /// session. A mirror parent's session id *is* its native id, and a Claude child's parent is its
-    /// Claude session id either way, so those resolve to themselves.
+    /// *native* id, which the row keeps; `State::publishable` resolves it to a session id on every
+    /// emit (`resolve_native_parent`), so a CADRE-spawned Codex parent registered *after* its child,
+    /// or re-filed across a restart, is found the next time the row goes out rather than never.
     #[allow(clippy::too_many_arguments)]
     pub fn register_deferred_mirror(
         &self,
@@ -534,7 +533,9 @@ impl SessionManager {
             let mut summary =
                 discovered_summary(session_id, machine_id, vendor, cwd, modified_at, started_at, now);
             if let Some(parent) = &parent {
-                summary.parent_session_id = Some(state.resolve_native_parent(&parent.native_id));
+                // The native id, as the transcript named it. `publishable` resolves it to a session
+                // id on every emit, so the answer follows the roster rather than this moment's.
+                summary.parent_session_id = Some(parent.native_id.clone());
                 summary.parent_tool_call_id = parent.tool_call_id.clone();
             }
             // **The rehydration that matters.** A mirrored session's id is derived from its

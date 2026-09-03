@@ -982,7 +982,14 @@ impl SessionManager {
                             parent_tool_call_id: record.parent_tool_call_id.clone(),
                         }))
                     }
-                    (None, None, None) => Some(None),
+                    // A refusal carries no parent either: a row that names one while naming no
+                    // session is the half-known shape above, and is re-read rather than trusted to
+                    // keep a transcript refused. (Raised by an independent review.)
+                    (None, None, None)
+                        if record.parent_session_id.is_none() && record.parent_tool_call_id.is_none() =>
+                    {
+                        Some(None)
+                    }
                     _ => None,
                 }
             })

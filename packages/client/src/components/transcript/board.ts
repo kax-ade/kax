@@ -128,8 +128,11 @@ function childIdOf(data: Record<string, unknown>): string | undefined {
 
 /** Codex's answer to `spawn_agent`, parsed, or `undefined` for any other result. */
 function codexSpawnOutput(data: Record<string, unknown>): { agent_id?: unknown } | undefined {
-  const output = data.output;
-  if (typeof output !== "string" || !output.startsWith("{")) return undefined;
+  const output = typeof data.output === "string" ? data.output.trim() : "";
+  // Trimmed first: a trailing newline on the tool's output is the ordinary case, and one that read
+  // as "not JSON" closed the row on the spawn's answer - so the child fell off the strip while it ran.
+  // (Raised by an independent review.)
+  if (!output.startsWith("{")) return undefined;
   try {
     const parsed = JSON.parse(output) as unknown;
     return typeof parsed === "object" && parsed !== null && "agent_id" in parsed ? (parsed as { agent_id?: unknown }) : undefined;

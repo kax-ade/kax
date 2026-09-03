@@ -885,15 +885,18 @@ impl State {
     /// the thread is filed under the session. A mirror's session id *is* its native id, and a Claude
     /// child names its parent's Claude session id, which is the CADRE id in both the mirror and the
     /// SDK case - so those resolve to the id as given. Unknown ids resolve to themselves too: the
-    /// parent may simply not have been registered yet, and a link to an id the roster fills in later
-    /// beats a dropped one.
-    pub fn resolve_native_parent(&self, native_id: &str) -> String {
+    /// parent may simply not have been registered yet, and `publishable` asks again on every emit.
+    ///
+    /// Scoped to the child's vendor: a native id is the vendor's, and two vendors could in principle
+    /// mint the same string.
+    pub fn resolve_native_parent(&self, vendor: Vendor, native_id: &str) -> String {
         self.sessions
             .keys()
             .into_iter()
             .find(|id| {
-                self.sessions.get(id).and_then(|session| session.vendor_session_id()).as_deref()
-                    == Some(native_id)
+                self.summaries.get(id).is_some_and(|summary| summary.vendor == vendor)
+                    && self.sessions.get(id).and_then(|session| session.vendor_session_id()).as_deref()
+                        == Some(native_id)
             })
             .unwrap_or_else(|| native_id.to_string())
     }
@@ -977,6 +980,14 @@ impl State {
         // `pty` as "there is a terminal here" for a process that is gone.
         if state != SessionState::Alive {
             row.mode = None;
+        }
+        // A subagent's parent, resolved **here and every time** rather than once at registration:
+        // the row keeps the native id the transcript named, and this maps it to a session id
+        // against the roster as it stands now. So a Codex child adopted before its CADRE-spawned
+        // parent registered, or across a restart that re-filed the parent, is not pinned to a
+        // resolution made against an emptier roster. (Raised by an independent review.)
+        if let Some(native) = row.parent_session_id.as_deref() {
+            row.parent_session_id = Some(self.resolve_native_parent(summary.vendor, native));
         }
         Some(row)
     }

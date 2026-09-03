@@ -42,6 +42,17 @@ fn register(h: &Harness, session_id: &str, vendor: Vendor, parent: Option<Mirror
     );
 }
 
+/// `common::spawn_command`, for Codex: the parent has to be the child's vendor for the link to hold.
+fn codex_spawn() -> ClientCommand {
+    match common::spawn_command() {
+        ClientCommand::SessionSpawn(mut spawn) => {
+            spawn.vendor = Vendor::Codex;
+            ClientCommand::SessionSpawn(spawn)
+        }
+        other => other,
+    }
+}
+
 fn listed(h: &Harness, session_id: &str) -> SessionSummary {
     h.manager
         .list_session_summaries()
@@ -115,12 +126,13 @@ async fn a_claude_child_carries_its_parent_and_the_call_that_started_it() {
 async fn a_codex_child_of_a_cadre_spawned_parent_resolves_to_the_parents_session_id() {
     use cadre_daemon::testing::{seq_ids, FakeAdapter, FakeAdapterOptions};
     use cadre_daemon::{AdapterRegistry, Deps, SessionManager};
-    use common::{spawn_command, Sink};
+    use common::Sink;
 
     // The fake adapter reports this as the thread id Codex minted for the spawned session.
     let adapter = FakeAdapter::new(FakeAdapterOptions {
         id: "fake".to_string(),
         keep_open: true,
+        vendor: Some(Vendor::Codex),
         vendor_session_id: Some("019ed046-2634-79a1-b736-265fc47c7168".to_string()),
         ..FakeAdapterOptions::default()
     });
@@ -133,7 +145,7 @@ async fn a_codex_child_of_a_cadre_spawned_parent_resolves_to_the_parents_session
     let out = Sink::new();
     let sink = out.clone();
     std::mem::forget(manager.on_event(move |event| sink.push(event)));
-    manager.handle(spawn_command(), &ctx("conn", Some(ALICE), &out)).await;
+    manager.handle(codex_spawn(), &ctx("conn", Some(ALICE), &out)).await;
     let parent = manager.list_session_summaries().into_iter().find(|s| s.session_id == "s-cadre");
     assert!(parent.is_some(), "the parent is listed under CADRE's id, not the thread's");
 
@@ -160,13 +172,53 @@ async fn a_codex_child_of_a_cadre_spawned_parent_resolves_to_the_parents_session
     manager.stop_all().await;
 }
 
-/// A parent nothing here knows resolves to itself: a mirror parent's session id *is* its native id,
-/// and a parent registered a moment later fills the link in from the other side.
+/// A parent nothing here knows resolves to itself: a mirror parent's session id *is* its native id.
 #[tokio::test]
 async fn an_unknown_parent_id_is_kept_as_given() {
     let h = Harness::build(HarnessOptions::default());
     register(&h, "child-1", Vendor::Codex, Some(MirrorParent { native_id: "t-parent".into(), tool_call_id: None }));
     assert_eq!(listed(&h, "child-1").parent_session_id.as_deref(), Some("t-parent"));
+}
+
+/// …and the resolution follows the roster rather than the moment of registration: a child adopted
+/// before its CADRE-spawned parent lists under the thread id until the parent registers, and under
+/// the parent's session id from then on. (Raised by an independent review.)
+#[tokio::test]
+async fn a_child_adopted_before_its_parent_is_re_filed_when_the_parent_registers() {
+    use cadre_daemon::testing::{seq_ids, FakeAdapter, FakeAdapterOptions};
+    use cadre_daemon::{AdapterRegistry, Deps, SessionManager};
+    use common::Sink;
+
+    let adapter = FakeAdapter::new(FakeAdapterOptions {
+        id: "fake".to_string(),
+        keep_open: true,
+        vendor: Some(Vendor::Codex),
+        vendor_session_id: Some("t-parent".to_string()),
+        ..FakeAdapterOptions::default()
+    });
+    let mut registry = AdapterRegistry::new();
+    registry.register(adapter.clone());
+    let mut deps = Deps::new(std::sync::Arc::new(registry));
+    deps.new_id = seq_ids(&["s-cadre"]);
+    deps.now = std::sync::Arc::new(|| common::T.to_string());
+    let manager = SessionManager::new(deps);
+    let out = Sink::new();
+    let sink = out.clone();
+    std::mem::forget(manager.on_event(move |event| sink.push(event)));
+
+    // The child first, naming a thread nothing lists yet.
+    manager.register_deferred_mirror(
+        "t-child", "local", Vendor::Codex, "/repo", mirror_factory(adapter.clone()),
+        Some("t-child".to_string()), None, None, None,
+        Some(MirrorParent { native_id: "t-parent".into(), tool_call_id: None }),
+    );
+    let child = |m: &SessionManager| m.list_session_summaries().into_iter().find(|s| s.session_id == "t-child").unwrap();
+    assert_eq!(child(&manager).parent_session_id.as_deref(), Some("t-parent"));
+
+    // Then the parent, whose live agent reports that thread id.
+    manager.handle(codex_spawn(), &ctx("conn", Some(ALICE), &out)).await;
+    assert_eq!(child(&manager).parent_session_id.as_deref(), Some("s-cadre"), "re-filed on the next emit");
+    manager.stop_all().await;
 }
 
 /// Every route that would execute a child ends in `awaken`, and `awaken` refuses a child by name -

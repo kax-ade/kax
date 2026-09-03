@@ -136,7 +136,8 @@ describe("agentBoard", () => {
       toolCallId: "call_1", name: "spawn_agent",
       input: { agent_type: "worker", model: "gpt-5.5", message: "Write the migration for the parent column.\nDo not commit." },
     });
-    const spawned = evt(2, "tool_result", { toolCallId: "call_1", output: '{"agent_id":"019ed048-1212","nickname":"Franklin"}', isError: false });
+    // With the trailing newline the tool's output actually carries.
+    const spawned = evt(2, "tool_result", { toolCallId: "call_1", output: '{"agent_id":"019ed048-1212","nickname":"Franklin"}\n', isError: false });
     const open = agentBoard([spawn, spawned]);
     expect(open.subagents).toMatchObject([{ label: "Write the migration for the parent column. Do not commit.", status: "running", agentId: "019ed048-1212" }]);
     expect(open.subagents[0]!.endedAt).toBeUndefined();
