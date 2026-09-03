@@ -131,6 +131,17 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
   const machinePlugins = useSessionState((s) => s.machines.get(session.machineId)?.plugins);
   const pluginActions = pluginHeaderActions(machinePlugins);
   const widgetActions = pluginWidgetActions(machinePlugins);
+  /*
+    The checkmark column, reserved on every item once anything in the menu can carry one.
+
+    A widget is a `DropdownMenuCheckboxItem`, which indents its label by `pl-8` to leave room for the
+    tick at `left-2`; the editor items beside it are plain and sit at `px-2`. Mixed, that reads as
+    one item being mysteriously indented -- and an *unticked* widget leaves the column empty, so the
+    indent looks like a stray blank rather than like a control. Reserving it on the plain items too
+    is what every native menu does. Conditional, because a menu with nothing checkable has no column
+    to reserve and would only be indenting itself for no reason.
+  */
+  const checkColumn = widgetActions.length > 0 ? "pl-8" : undefined;
 
   return (
     /*
@@ -320,6 +331,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
             pluginActions.map((action) => (
               <DropdownMenuItem
                 key={`${action.pluginId}:${action.contributionId}`}
+                className={checkColumn}
                 data-cadre-plugin-action={`${action.pluginId}:${action.contributionId}`}
                 onSelect={() => {
                   void registerPluginEditor().then((api) =>
@@ -345,6 +357,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
           ))}
           <DropdownMenuSeparator />
           <DropdownMenuItem
+            className={checkColumn}
             onSelect={() => openPluginStore(session.machineId)}
           >
             <span className="text-sm">{t("session.sessionHeader.managePlugins")}</span>
