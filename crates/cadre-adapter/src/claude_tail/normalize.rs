@@ -213,6 +213,17 @@ fn user_record(rec: &Value, opts: &TranscriptNormalizeOptions) -> Vec<Normalized
         return if is_meta { Vec::new() } else { human_turn(text, extract_claude_human_input) };
     }
     let Some(blocks) = content.and_then(Value::as_array) else { return Vec::new() };
+    // The record-level result of an `Agent` (née `Task`) call names the child it started:
+    // `toolUseResult.agentId` is the `<agentId>` of `<session>/subagents/agent-<agentId>.jsonl`, which
+    // is the transcript discovery adopts as that child's own session. Carried on the event so a
+    // client can join the board's row to the child without guessing from a description. Only the
+    // transcript has it - the live stream's `tool_result` block does not - so the SDK path joins
+    // the other way, through the child's `toolUseId` (see `locate_claude`).
+    let agent_id = rec
+        .get("toolUseResult")
+        .and_then(|result| result.get("agentId"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty());
 
     blocks
         .iter()
@@ -223,14 +234,15 @@ fn user_record(rec: &Value, opts: &TranscriptNormalizeOptions) -> Vec<Normalized
                     Some(other) => safe_json(other),
                     None => String::new(),
                 };
-                vec![NormalizedEvent::new(
-                    EventKind::ToolResult,
-                    json!({
-                        "toolCallId": block.get("tool_use_id").cloned().unwrap_or(Value::Null),
-                        "output": output,
-                        "isError": block.get("is_error") == Some(&Value::Bool(true)),
-                    }),
-                )]
+                let mut data = json!({
+                    "toolCallId": block.get("tool_use_id").cloned().unwrap_or(Value::Null),
+                    "output": output,
+                    "isError": block.get("is_error") == Some(&Value::Bool(true)),
+                });
+                if let Some(agent_id) = agent_id {
+                    data["agentId"] = json!(agent_id);
+                }
+                vec![NormalizedEvent::new(EventKind::ToolResult, data)]
             }
             Some("text") => match (is_meta, block.get("text").and_then(Value::as_str)) {
                 (false, Some(text)) => human_turn(text, extract_claude_human_input),
@@ -407,6 +419,24 @@ mod tests {
         assert_eq!(events[0].kind, EventKind::ToolResult);
         assert_eq!(events[0].data["toolCallId"], json!("t1"));
         assert_eq!(events[0].data["isError"], json!(true));
+        assert!(events[0].data.get("agentId").is_none(), "an ordinary result names no child");
+    }
+
+    /// The result of an `Agent` call names the child it started, at the record level; carried on the
+    /// event so a client can open `agent-<agentId>` from the board's row.
+    #[test]
+    fn an_agent_tool_result_carries_the_child_it_started() {
+        let line = json!({
+            "type": "user",
+            "message": { "content": [
+                { "type": "tool_result", "tool_use_id": "toolu_01", "content": "Here is the map." },
+            ] },
+            "toolUseResult": { "agentId": "ac56136c1a1f86095", "status": "completed", "isAsync": false },
+        })
+        .to_string();
+        let events = normalize(&line);
+        assert_eq!(events[0].kind, EventKind::ToolResult);
+        assert_eq!(events[0].data["agentId"], json!("ac56136c1a1f86095"));
     }
 
     #[test]
