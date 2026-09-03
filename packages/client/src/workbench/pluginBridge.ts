@@ -826,6 +826,18 @@ export interface PluginBridgeHost {
   dispose(): void;
 }
 
+export interface PluginBridgeHostOptions {
+  /**
+   * Told once, after a second `load` has revoked the channel and the frame's dataset reads
+   * `"revoked"`. The bridge itself never grants the new document anything -- it cannot tell a
+   * hostile self-navigation from the reload a `srcdoc` iframe performs whenever the DOM re-parents
+   * it, which VS Code's gridview does on every group collapse and layout toggle. The *owner* of the
+   * iframe can tell them apart well enough to act: it may discard this element and build a fresh
+   * one, which is guaranteed to load the trusted document. See `PluginFrameController`.
+   */
+  onRevoked?: () => void;
+}
+
 /**
  * Wire one {@link PluginBridgeSession} to one iframe: build the `MessageChannel` after its first
  * controlled document loads, transfer `port2` in exactly one `postMessage`, and route every
@@ -835,11 +847,13 @@ export function attachPluginBridge(
   iframe: HTMLIFrameElement,
   identity: PluginBridgeIdentity,
   canWrite: () => boolean,
+  options: PluginBridgeHostOptions = {},
 ): PluginBridgeHost {
   let session: PluginBridgeSession | undefined;
   let port: MessagePort | undefined;
   let disposed = false;
   let admittedDocument = false;
+  let revoked = false;
 
   const closeChannel = (): void => {
     session?.dispose();
@@ -857,6 +871,13 @@ export function attachPluginBridge(
     closeChannel();
     if (admittedDocument) {
       iframe.dataset.cadrePluginDocument = "revoked";
+      // Every grant is gone before the owner hears of it, so whatever it does next -- including
+      // nothing -- the replaced document holds no port. Told once per host: a document that keeps
+      // reloading after the owner declined to rebuild is not news.
+      if (!revoked) {
+        revoked = true;
+        options.onRevoked?.();
+      }
       return;
     }
     admittedDocument = true;

@@ -1096,6 +1096,39 @@ describe("attachPluginBridge", () => {
     document.body.removeChild(iframe);
   });
 
+  it("tells its owner once, after the grant is gone, when a later load revokes the document", () => {
+    const iframe = fakeIframe();
+    const contentWindow = iframe.contentWindow!;
+    const ports: MessagePort[] = [];
+    const original = contentWindow.postMessage.bind(contentWindow);
+    contentWindow.postMessage = ((data: unknown, origin: string, transfer?: Transferable[]) => {
+      const sent = transfer?.[0];
+      if (sent instanceof MessagePort) ports.push(sent);
+      return original(data, origin, transfer as never);
+    }) as typeof contentWindow.postMessage;
+    const seen: string[] = [];
+    const host = attachPluginBridge(iframe, IDENTITY, () => true, {
+      // Observed from inside the callback: the dataset already says revoked and no second port
+      // has been posted, so an owner that rebuilds here cannot race a grant to the old document.
+      onRevoked: () => seen.push(`${iframe.dataset.cadrePluginDocument}:${ports.length}`),
+    });
+
+    iframe.dispatchEvent(new Event("load"));
+    expect(seen).toEqual([]);
+    iframe.dispatchEvent(new Event("load"));
+    expect(seen).toEqual(["revoked:1"]);
+    // A third load is not news: the owner heard, and declined or already replaced this element.
+    iframe.dispatchEvent(new Event("load"));
+    expect(seen).toEqual(["revoked:1"]);
+    expect(ports).toHaveLength(1);
+
+    host.dispose();
+    // Nor is anything after dispose.
+    iframe.dispatchEvent(new Event("load"));
+    expect(seen).toEqual(["revoked:1"]);
+    document.body.removeChild(iframe);
+  });
+
   it("routes a request that arrives on the transferred port through the session", async () => {
     registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
       handler: async () => ({ ok: true }),

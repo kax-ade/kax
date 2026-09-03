@@ -138,6 +138,22 @@ export function resetPluginCloseRegistry(): void {
 }
 
 /**
+ * How many times, within {@link PLUGIN_FRAME_REBUILD_WINDOW_MS}, a pane rebuilds a frame whose
+ * document reloaded under it before it stops and leaves the revoked frame where it is.
+ *
+ * A reload the pane did not ask for is one of two things: the DOM re-parented the iframe -- VS
+ * Code's gridview does that on every group collapse and layout toggle, and a `srcdoc` frame reloads
+ * each time -- or the document navigated itself. The bridge revokes either way (`attachPluginBridge`
+ * cannot tell them apart), and the pane answers by building a fresh frame, which is safe in both
+ * cases: a new element loads the trusted `srcdoc` this code sets and nothing else, so a hostile
+ * document gains nothing by having been replaced. What it *could* gain is a loop -- reload, rebuild,
+ * reload -- and this budget is what denies it that. Five in ten seconds is more layout changes than a
+ * person makes and fewer than a script does.
+ */
+export const PLUGIN_FRAME_REBUILD_BUDGET = 5;
+export const PLUGIN_FRAME_REBUILD_WINDOW_MS = 10_000;
+
+/**
  * The load/teardown half of a plugin editor pane, kept out of the async body below so it can be
  * tested at all -- the same split `pluginEditorInput.ts`'s header describes, applied to the part
  * that owns an iframe. Nothing here imports the VS Code service graph; it needs a DOM element, the
@@ -154,6 +170,8 @@ export class PluginFrameController {
   /** Set while a `whenPluginAssetOriginResolved()` wait is outstanding, so `reconcile` does not
    * attach a second waiter for every roster write that arrives before the first one settles. */
   private awaitingAssetOrigin = false;
+  /** When each recent rebuild happened -- the sliding window {@link PLUGIN_FRAME_REBUILD_BUDGET} is spent against. */
+  private rebuilds: number[] = [];
 
   /**
    * @param closeTab Called when this tab must go: the roster has settled as "no" for the current
@@ -269,9 +287,10 @@ export class PluginFrameController {
     const identity = {
       pluginId: target.pluginId,
       contributionId: target.contributionId,
-      // Per frame. Only its first document receives a `MessageChannel`; a later navigation revokes
-      // it and receives no replacement (see `attachPluginBridge`). The id identifies the open tab,
-      // which is what `PluginCall.instanceId` is for.
+      // Per frame. Only its first document receives a `MessageChannel`; a later load revokes it
+      // and receives no replacement (see `attachPluginBridge`) -- the pane builds a *new* frame
+      // with a new id instead (`replaceRevokedFrame`). The id identifies the open tab, which is
+      // what `PluginCall.instanceId` is for.
       instanceId: randomPluginInstanceId(),
       machineId: target.machineId,
       sessionId: target.sessionId,
@@ -283,7 +302,9 @@ export class PluginFrameController {
       scheduling, and setting `src` before insertion is also what stops the browser committing an
       `about:blank` document first and firing a load for it.
     */
-    this.bridge = attachPluginBridge(iframe, identity, () => canWriteNow(target));
+    this.bridge = attachPluginBridge(iframe, identity, () => canWriteNow(target), {
+      onRevoked: () => this.replaceRevokedFrame(iframe),
+    });
     /*
       Published now, alongside the bridge, and withdrawn with it in `teardownFrame`. The pairing is
       the point: the frame's ability to close its own tab lasts exactly as long as the port it would
@@ -296,6 +317,25 @@ export class PluginFrameController {
     iframe.srcdoc = srcdoc;
     this.host?.appendChild(iframe);
     this.iframe = iframe;
+  }
+
+  /**
+   * The bridge revoked `iframe` because its document loaded a second time. Build a fresh frame in
+   * its place, within {@link PLUGIN_FRAME_REBUILD_BUDGET}; past it, leave the revoked element alone.
+   *
+   * The identity check comes first: a `load` on an element this pane already tore down or replaced
+   * -- `clear`, `setTarget`, or an earlier rebuild -- is not this pane's business any more, and
+   * acting on it would rebuild a frame for a tab that may no longer be showing.
+   */
+  private replaceRevokedFrame(iframe: HTMLIFrameElement): void {
+    if (this.disposed || this.iframe !== iframe) return;
+    const now = Date.now();
+    this.rebuilds = this.rebuilds.filter((at) => now - at < PLUGIN_FRAME_REBUILD_WINDOW_MS);
+    if (this.rebuilds.length >= PLUGIN_FRAME_REBUILD_BUDGET) return;
+    this.rebuilds.push(now);
+    this.teardownFrame();
+    // Through the same gate every other frame passes: the roster and the asset origin decide, again.
+    this.reconcile();
   }
 
   private teardownFrame(): void {
