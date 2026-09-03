@@ -1,11 +1,13 @@
+import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Bot } from "lucide-react";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import { useT } from "../i18n/index.js";
 import { useSessionState } from "../react/context.js";
 import { subagentsOf } from "../store/subagents.js";
 import { openSubagent } from "./openSubagent.js";
 import { sessionTitle } from "./session-list.js";
+import { agentBoard, joinSubagents } from "./transcript/board.js";
 
 /** Product names, untranslated - see `SessionPanel`'s copy of the same table. */
 const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
@@ -14,26 +16,34 @@ const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex"
  * The agent's own subagents that are still running, directly under the agent board
  * (`docs/superpowers/specs/2026-09-03-native-subagents-design.md` §2.5).
  *
- * Read from the roster, not the transcript: each row is a child *session* discovery adopted from
- * `<session>/subagents/agent-*.jsonl` (Claude) or a `thread_source: "subagent"` rollout (Codex), so a
- * row opens a transcript of its own beside this chat. The board above draws the same delegations
- * from the parent's tool calls; the two agree because both key on the child's agent id.
+ * Each row is a child *session* discovery adopted from `<session>/subagents/agent-*.jsonl` (Claude)
+ * or a `thread_source: "subagent"` rollout (Codex), so a row opens a transcript of its own beside
+ * this chat. Which of them are *running* is the parent's own account: no probe knows a subagent, so
+ * the answer is whether the spawn call the board drew has returned (`joinSubagents`), and the board
+ * above and this strip therefore cannot disagree.
  *
  * Renders nothing when no child is running - a finished delegation is the previewer's list's to
  * show. Shown inside a child's own pane too: a subagent of a subagent is real.
  */
 export function SubagentStrip({
   sessionId,
+  events,
   onOpen = openSubagent,
 }: {
   sessionId: string;
+  events: readonly SessionEventMsg[];
   onOpen?: (sessionId: string) => void | Promise<void>;
 }) {
   const t = useT();
   const children = useSessionState(useShallow((s) => subagentsOf(s.sessions.values(), sessionId)));
   const transcripts = useSessionState((s) => s.transcripts);
+  // Same memo bargain as `AgentBoard`: `insertBySeq` returns the same array when nothing changed.
+  const board = useMemo(() => agentBoard(events), [events]);
+  const running = useMemo(
+    () => joinSubagents(board, children).filter((entry) => entry.running).map((entry) => entry.child),
+    [board, children],
+  );
 
-  const running = children.filter((child) => child.status === "running");
   if (running.length === 0) return null;
 
   return (

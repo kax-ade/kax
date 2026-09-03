@@ -666,6 +666,15 @@ export const session = {
     statusError: "failed",
     /** The previewer's list: every subagent of the active chat, running or not. */
     allTitle: "Subagents of “{{title}}”",
+    /**
+     * What a child's pane ends in, in place of the composer. It states what the pane is, why it is
+     * read-only, and - as a link - where to go instead; the vendor is a product name.
+     */
+    readOnlyAria: "subagent, read-only",
+    readOnly:
+      "This is a subagent {{vendor}} started for itself, so it is read-only here: nothing outside "
+      + "{{vendor}} can send to a running subagent. Steer it from the parent chat:",
+    openParent: "open “{{title}}”",
   },
 
   /**

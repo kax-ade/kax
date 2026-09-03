@@ -305,6 +305,9 @@ export const session = {
     statusEnded: "已结束",
     statusError: "已失败",
     allTitle: "“{{title}}”的子代理",
+    readOnlyAria: "子代理，只读",
+    readOnly: "这是 {{vendor}} 为自己启动的子代理，因此在这里只读：{{vendor}} 之外没有任何东西能向运行中的子代理发送消息。请在父对话中引导它：",
+    openParent: "打开“{{title}}”",
   },
 
   automation: {

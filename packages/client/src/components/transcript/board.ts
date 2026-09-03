@@ -8,7 +8,7 @@
  *   (protocol `PlanData`), and Claude's `TodoWrite` list outlives the turn that created it — a
  *   checklist set two turns ago and still being worked through is *the* plan, so scoping it to the
  *   current turn would blank the board halfway through the work it describes.
- * - **Sub-agents are scoped to the current turn**, because a `Task` that ran three turns ago is
+ * - **Sub-agents are scoped to the current turn**, because a delegation that ran three turns ago is
  *   history and history is what the scrollback is for. The boundary is the last `user_message`, so
  *   a finished turn's sub-agents stay on the board while the session is idle: what just happened is
  *   the most useful thing the board can show once nothing is happening.
@@ -16,9 +16,17 @@
  * **Not the `subagent_start` / `subagent_end` markers**, though they exist
  * (`crates/cadre-adapter/src/claude_tail/thread.rs`). `lane_change()` emits them on every *lane
  * switch* in the reconstructed thread, so a sub-agent that is still working "ends" the moment the
- * transcript interleaves one main-thread record. They are lane markers, not lifetimes. The `Task`
+ * transcript interleaves one main-thread record. They are lane markers, not lifetimes. The spawn
  * call and its `tool_result` are a true start/end pair, they mean the same thing on the SDK and
  * mirror paths, and reading them needs no Rust change at all.
+ *
+ * **The board is also the join point to the child's own session.** Discovery adopts each child's
+ * transcript as a session linked to its parent (`docs/superpowers/specs/2026-09-03-native-subagents-
+ * design.md`), and a row learns which one it is - from the result (Claude's `agentId`, Codex's
+ * `agent_id`) or, failing that, from a child that names this call (`parentToolCallId`, the SDK-mode
+ * case where the live stream's result carries no id). A row with a `sessionId` is a thing you can
+ * open; {@link joinSubagents} runs the same match the other way, so the roster's children learn
+ * whether they are still running.
  */
 
 import type { SessionEventMsg } from "@cadre/protocol";
@@ -33,10 +41,18 @@ export interface SubagentRow {
   /** What the agent said it delegated. Untrusted model output — render as text. */
   label: string;
   status: SubagentStatus;
-  /** When the `Task` call was made, for the elapsed reading. */
+  /** When the spawn call was made, for the elapsed reading. */
   startedAt: string;
   /** When its result arrived; absent while it is still running. */
   endedAt?: string;
+  /**
+   * The child's own id as the vendor reports it - Claude's `agentId`, Codex's `agent_id` - once the
+   * result has named it. The child's *session* id follows the vendor's file naming: `agent-<id>` for
+   * Claude (the transcript's stem), the id itself for Codex (the rollout's thread id).
+   */
+  agentId?: string;
+  /** The child's session, once it can be named. See {@link attachSubagentSessions}. */
+  sessionId?: string;
 }
 
 export interface AgentBoard {
@@ -67,8 +83,14 @@ export function planProgress(entries: readonly { status: string }[]): { done: nu
   return { done: entries.filter((entry) => entry.status === "completed").length, total: entries.length };
 }
 
-/** The name Claude gives its delegation tool. Not a CADRE concept; it is what the wire carries. */
-const TASK = "Task";
+/**
+ * The names the vendors give their delegation tools. Not CADRE concepts; they are what the wire
+ * carries. Claude Code renamed `Task` to `Agent` in 2.1.x and both are matched, since a transcript
+ * from before the rename still says the old one. `spawn_agent` is Codex's.
+ */
+const SPAWN_TOOLS = new Set(["Task", "Agent", "spawn_agent"]);
+/** Codex ends a child explicitly; its `close_agent` names the child, not the spawn call. */
+const CLOSE_TOOL = "close_agent";
 
 const LABEL_LIMIT = 60;
 
@@ -87,6 +109,33 @@ function text(value: unknown, limit = LABEL_LIMIT): string | undefined {
   const clean = String(value).replace(/\s+/gu, " ").trim();
   if (clean === "") return undefined;
   return clean.length > limit ? `${clean.slice(0, limit - 1)}…` : clean;
+}
+
+/**
+ * The child a spawn's result named, in either vendor's spelling.
+ *
+ * Claude's transcript normaliser puts `agentId` on the event (the record-level `toolUseResult`);
+ * Codex's `spawn_agent` answers with a JSON string, `{"agent_id": "…", "nickname": "…"}`, which rides
+ * in `output` like every other tool result and is parsed here rather than in Rust, because it is the
+ * one tool whose output the board reads. Untrusted either way: only a non-empty string is accepted.
+ */
+function childIdOf(data: Record<string, unknown>): string | undefined {
+  if (typeof data.agentId === "string" && data.agentId !== "") return data.agentId;
+  const parsed = codexSpawnOutput(data);
+  const id = parsed?.agent_id;
+  return typeof id === "string" && id !== "" ? id : undefined;
+}
+
+/** Codex's answer to `spawn_agent`, parsed, or `undefined` for any other result. */
+function codexSpawnOutput(data: Record<string, unknown>): { agent_id?: unknown } | undefined {
+  const output = data.output;
+  if (typeof output !== "string" || !output.startsWith("{")) return undefined;
+  try {
+    const parsed = JSON.parse(output) as unknown;
+    return typeof parsed === "object" && parsed !== null && "agent_id" in parsed ? (parsed as { agent_id?: unknown }) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -127,14 +176,26 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
 
     if (kind === "tool_call") {
       const data = dataOf(event);
-      if (data.name !== TASK) continue;
+      const input = typeof data.input === "object" && data.input !== null ? (data.input as Record<string, unknown>) : {};
+      if (data.name === CLOSE_TOOL) {
+        // Codex's spawn call returns as soon as the child exists, so its result is not the end of
+        // the child; `close_agent` is. Matched by the child's id, which the spawn's result named.
+        const target = text(input.target, 200);
+        const row = target === undefined ? undefined : subagents.find((candidate) => candidate.agentId === target);
+        if (row && row.status === "running") {
+          row.status = "done";
+          row.endedAt = event.ts;
+        }
+        continue;
+      }
+      if (typeof data.name !== "string" || !SPAWN_TOOLS.has(data.name)) continue;
       const toolCallId = idOf(data);
       // Unpairable: no id means no result can ever be matched to it, so it would spin forever.
       if (toolCallId === undefined || byId.has(toolCallId)) continue;
-      const input = typeof data.input === "object" && data.input !== null ? (data.input as Record<string, unknown>) : {};
       const row: SubagentRow = {
         toolCallId,
-        label: text(input.description) ?? text(input.subagent_type) ?? text(data.title) ?? "subagent",
+        // Claude: the parent's one-line description of the delegation. Codex: the brief's first line.
+        label: text(input.description) ?? text(input.subagent_type) ?? text(input.message) ?? text(data.title) ?? "subagent",
         status: "running",
         startedAt: event.ts,
       };
@@ -149,10 +210,20 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
       if (toolCallId === undefined) continue;
       const row = byId.get(toolCallId);
       // Every tool result passes through here, and all but the delegations miss — which is the
-      // cheap way to avoid a second index of which ids were `Task` calls.
+      // cheap way to avoid a second index of which ids were spawn calls.
       if (!row) continue;
-      row.status = data.isError === true ? "failed" : "done";
-      row.endedAt = event.ts;
+      const agentId = childIdOf(data);
+      if (agentId !== undefined) row.agentId = agentId;
+      if (data.isError === true) {
+        row.status = "failed";
+        row.endedAt = event.ts;
+      } else if (codexSpawnOutput(data) !== undefined) {
+        // Codex answers a spawn with the child's id while the child runs on; the row stays open
+        // until `close_agent` names it. Claude's result *is* the child's completion.
+      } else {
+        row.status = "done";
+        row.endedAt = event.ts;
+      }
     }
   }
 
@@ -166,4 +237,53 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
     };
   });
   return { plan, subagents };
+}
+
+/** A child as the join needs it: its session, and the parent's call when the vendor recorded one. */
+export interface ChildRef {
+  sessionId: string;
+  parentToolCallId?: string | undefined;
+}
+
+/** The session ids a child could be filed under, given what the vendor named it. */
+function childSessionIds(agentId: string): readonly string[] {
+  return [`agent-${agentId}`, agentId];
+}
+
+/**
+ * Give each row its child session, both ways round.
+ *
+ * A row that named its child (`agentId`) finds the session by the vendor's file naming; a row that
+ * did not - the live SDK stream's `tool_result` carries no `agentId` - is found *by* a child that
+ * names the call (`parentToolCallId`, from Claude's sidecar). Rows for children the roster does not
+ * hold stay as they are, which is the mirror case before discovery has adopted the file.
+ */
+export function attachSubagentSessions(rows: readonly SubagentRow[], children: readonly ChildRef[]): SubagentRow[] {
+  const known = new Set(children.map((child) => child.sessionId));
+  const byCall = new Map<string, string>();
+  for (const child of children) {
+    if (child.parentToolCallId !== undefined) byCall.set(child.parentToolCallId, child.sessionId);
+  }
+  return rows.map((row) => {
+    const named = row.agentId === undefined ? undefined : childSessionIds(row.agentId).find((id) => known.has(id));
+    const sessionId = named ?? byCall.get(row.toolCallId);
+    return sessionId === undefined ? row : { ...row, sessionId };
+  });
+}
+
+/**
+ * Whether each child is still running, by the parent's own account.
+ *
+ * No probe knows a subagent, so its summary's `state` says nothing (a mirror reads `dead` when
+ * nothing of ours executes it). What *is* known is whether the parent's spawn call has returned -
+ * the same pair the board draws - so this is the one answer to "running", and the strip and the
+ * previewer both read it. A child no row accounts for is not running: its spawn is older than the
+ * current turn, or it was adopted from a transcript whose parent this window never saw.
+ */
+export function joinSubagents<T extends ChildRef>(board: AgentBoard, children: readonly T[]): { child: T; running: boolean }[] {
+  const rows = attachSubagentSessions(board.subagents, children);
+  return children.map((child) => ({
+    child,
+    running: rows.some((row) => row.sessionId === child.sessionId && row.status === "running"),
+  }));
 }
