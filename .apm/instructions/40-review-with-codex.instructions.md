@@ -1,17 +1,30 @@
 ---
-description: Claude implements, Codex reviews; how to actually reach Codex, and the review loop
+description: The harness you run in implements; the other harness reviews (or a fresh session of the same one); how to actually reach Codex, and the review loop
 ---
-## Implement with Claude, review with Codex
+## Implement in your own harness, review from the other one
 
-Division of labor for development work in this repo:
+Division of labor for development work in this repo. It is symmetric — the rule is about
+*roles*, not about which model is better:
 
-- **Claude does all the work**: design, specs, implementation plans, the code itself,
-  task orchestration, and its own review passes — the superpowers workflow as usual.
-  Do **not** hand implementation off to Codex or any other model.
-- **Codex is a reviewer, never an implementer.** A second model critiquing finished work
-  catches what the author cannot see. Use the CLI at the absolute path below with
-  `model: "gpt-5.6-sol"`, a read-only sandbox, and a demand for a **specific defect list**
-  rather than a verdict.
+- **The harness you are running in does all the work**: design, specs, implementation plans,
+  the code itself, task orchestration, and its own review passes. In Claude Code that is
+  Claude with the superpowers workflow; in Codex it is Codex. Do **not** hand implementation
+  off to the other model — an implementer that delegates the build has nothing of its own to
+  put in front of a reviewer.
+- **The other harness is the reviewer.** A second model critiquing finished work catches what
+  the author cannot see, so a Claude session sends its work to Codex for review, and a Codex
+  session sends its work to Claude. In both directions: give it concrete artifacts (the diff,
+  the spec, measured numbers) and demand a **specific defect list** rather than a verdict.
+- **If the other harness is not available, review from a new session of the same harness.**
+  A fresh context has not watched the work being built, which is most of what makes an
+  outside review useful. Claude reviewing Claude via `claude -p` (prompt and artifact on stdin),
+  or Codex reviewing Codex via `codex exec … -`, is a real second pass; the *same* session
+  re-reading its own diff is not, and does not satisfy step 2 of the loop below. Say which
+  route was used.
+
+The rest of this page is the plumbing for the Codex-as-reviewer direction, because that is the
+one that has needed workarounds on this machine. The review loop at the bottom applies whichever
+way round the roles are.
 
 ### Codex cannot reach the filesystem on this machine — paste everything inline
 
@@ -77,22 +90,26 @@ Three further quirks:
   `~/.codex/config.toml`, a small diff came back in 6s. Treat a hang as worth re-testing at `low`
   rather than as a standing property.
 
-Codex review is a supplement to Claude's own review loops, not a replacement. If Codex is
-unreachable, say so plainly and proceed with Claude review only — a skipped review that is
-reported is fine, a skipped review that is not is a lie about how the change was checked.
+The outside review is a supplement to the implementer's own review loops, not a replacement. If
+the other harness is unreachable, say so plainly and fall back to a fresh session of your own
+harness; if that is not possible either, say *that* and proceed with self-review only — a skipped
+review that is reported is fine, a skipped review that is not is a lie about how the change was
+checked.
 
 ### Review loop
 
-Run this before committing anything non-trivial — a spec, a plan, or a diff:
+Run this before **every** PR is opened, and before committing anything non-trivial on the way
+there — a spec, a plan, or a diff:
 
-1. **Claude reviews first.** Finish the work, then run Claude's own passes
+1. **The implementer reviews first.** Finish the work, then run your own passes
    (spec self-review, or the superpowers spec-compliance + code-quality reviews). Don't
-   send Codex something you haven't read yourself; you'll get feedback on defects you
-   would have caught anyway.
-2. **Then one independent Codex pass**, with the artifact pasted inline as above. Ask for a
-   specific defect list, ranked, with a file/section anchor per item.
+   send the reviewer something you haven't read yourself; you'll get feedback on defects
+   you would have caught anyway.
+2. **Then one independent pass from the other harness** (or a fresh session of your own, per
+   the fallback above), with the artifact pasted inline as above. Ask for a specific defect
+   list, ranked, with a file/section anchor per item.
 3. **Triage every finding against the source.** For each: confirmed, rejected with a
-   reason, or needs a user decision. Codex states wrong things with total confidence, so
+   reason, or needs a user decision. Reviewers state wrong things with total confidence, so
    an unverified finding is a hypothesis, not a defect — check it before changing code.
 4. **Never apply a finding unexamined**, and never silently drop one. Say which findings
    were rejected and why; a discarded-without-explanation finding is indistinguishable
