@@ -34,7 +34,7 @@ use crate::host::VCS_SESSION_ID;
 /// entirely in the page and never sends a `plugin.call` for either, so their roster entries are the
 /// whole of what the daemon knows about them. Embedding the theme here is also what proves, at
 /// `cargo test` time, that the manifest deserialises into the generated `PluginContributionTheme`.
-/// Asset Studio and Godot Design each contribute an `editor` and a `service`, and each has a
+/// Asset Studio and UI Studio each contribute an `editor` and a `service`, and each has a
 /// router (`crate::asset_studio`, `crate::godot_ui_design`) that answers its `plugin.call`s.
 #[must_use]
 pub fn bundled_manifests() -> Vec<PluginManifest> {
@@ -642,7 +642,7 @@ mod tests {
         assert!(is_enabled(store.state_dir(), "zero-theme"));
     }
 
-    /// Godot Design is the fourth bundled plugin and the second with a `service`: an editor tab whose
+    /// UI Studio is the fourth bundled plugin and the second with a `service`: an editor tab whose
     /// calls the daemon routes to a supervised Node child (`crate::godot_ui_design`). Its two settings
     /// are what the Plugin Store renders and what the service is handed as `config`.
     #[test]

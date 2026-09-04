@@ -459,8 +459,8 @@ importers:
         specifier: workspace:*
         version: link:../frame-runtime
       dsh-godot-ui-design:
-        specifier: file:vendor/dsh-godot-ui-design-0.5.0.tgz
-        version: file:plugins/godot-ui-design/vendor/dsh-godot-ui-design-0.5.0.tgz(react@18.3.1)
+        specifier: file:vendor/dsh-godot-ui-design-0.5.1.tgz
+        version: file:plugins/godot-ui-design/vendor/dsh-godot-ui-design-0.5.1.tgz(react@18.3.1)
       react:
         specifier: ^18.3.0
         version: 18.3.1
@@ -2836,9 +2836,9 @@ packages:
       '@deepseek-ai/dsh-typert-protocol':
         optional: true
 
-  dsh-godot-ui-design@file:plugins/godot-ui-design/vendor/dsh-godot-ui-design-0.5.0.tgz:
-    resolution: {integrity: sha512-qgiUp0uVv5ulN+19iQRGYz82Txs4A9u0su4Snp3RnciL2WInEtZ9h3M47OkWIm7JMbDN+fMV09Kqlr7ZVKQH5w==, tarball: file:plugins/godot-ui-design/vendor/dsh-godot-ui-design-0.5.0.tgz}
-    version: 0.5.0
+  dsh-godot-ui-design@file:plugins/godot-ui-design/vendor/dsh-godot-ui-design-0.5.1.tgz:
+    resolution: {integrity: sha512-TWbEnb5nbVcGiSmwLiIDNf5mV7uH3LZbHViNkm49dmVcaHtVJt7CTFZmwcr5zWP+kR7GU44VlOgKDdEp/K34VQ==, tarball: file:plugins/godot-ui-design/vendor/dsh-godot-ui-design-0.5.1.tgz}
+    version: 0.5.1
     engines: {node: '>=22'}
     peerDependencies:
       react: ^18.2.0
@@ -6405,7 +6405,7 @@ snapshots:
     transitivePeerDependencies:
       - '@types/node'
 
-  dsh-godot-ui-design@file:plugins/godot-ui-design/vendor/dsh-godot-ui-design-0.5.0.tgz(react@18.3.1):
+  dsh-godot-ui-design@file:plugins/godot-ui-design/vendor/dsh-godot-ui-design-0.5.1.tgz(react@18.3.1):
     dependencies:
       pngjs: 7.0.0
     optionalDependencies:

@@ -1,5 +1,5 @@
 /**
- * A deterministic Godot Design back end for the scenario page.
+ * A deterministic UI Studio back end for the scenario page.
  *
  * The plugin's frame is the *product* document: it loads the upstream design client, which asks
  * the host for `status` and `project.discover` on mount, then for the project's layouts, scenes,
@@ -107,7 +107,7 @@ export function installGodotUiDesignFixture(): () => void {
     calls.push(method);
     switch (method) {
       case "status":
-        return ok({ pluginVersion: "0.5.0", available: true, godot: { path: "/Applications/Godot.app", version: "4.3.stable" } });
+        return ok({ pluginVersion: "0.5.1", available: true, godot: { path: "/Applications/Godot.app", version: "4.3.stable" } });
       case "project.discover":
         return ok({ projects: [PROJECT] });
       case "scene.list":
