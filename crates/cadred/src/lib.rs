@@ -188,6 +188,7 @@ pub mod bindings;
 pub mod daemon;
 pub mod discovery;
 pub mod fs;
+pub mod godot_ui_design;
 pub mod history;
 pub mod host;
 pub mod http;

@@ -1,9 +1,15 @@
 {
   "asset-studio": {
     "entry": "asset-studio.html",
-    "upstream": "dsh-game-asset-studio/client"
+    "upstream": "dsh-game-asset-studio/client",
+    "package": "@cadre/asset-studio-plugin"
   },
   "desktop-pet": {
     "entry": "desktop-pet.html"
+  },
+  "godot-ui-design": {
+    "entry": "godot-ui-design.html",
+    "upstream": "dsh-godot-ui-design/client",
+    "package": "@cadre/godot-ui-design-plugin"
   }
 }

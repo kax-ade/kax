@@ -49,7 +49,15 @@ impl RelayAssetStudioHost {
 /// carrying an `AssetStudioError`) because there is no domain here to have refused — the call never
 /// reached one.
 const REMOTE_UNAVAILABLE: &str =
-    "Asset Studio is only available on this machine's own local session.";
+    "This plugin is only available on this machine's own local session.";
+
+/// The plugins whose calls are refused over a relay: every one with a supervised `service`, since
+/// that is the part v1 does not reach remotely. The page-hosted plugins (a widget, a theme) send
+/// no `plugin.call` at all and so are not named here.
+const LOCAL_ONLY_PLUGINS: [&str; 2] = [
+    super::router::ASSET_STUDIO_PLUGIN_ID,
+    crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID,
+];
 
 impl ForwarderHost for RelayAssetStudioHost {
     fn list_sessions(&self) -> Vec<cadre_protocol::generated::SessionSummary> {
@@ -66,7 +74,7 @@ impl ForwarderHost for RelayAssetStudioHost {
     fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if let ClientCommand::PluginCall(call) = &command {
-                if call.plugin_id == super::router::ASSET_STUDIO_PLUGIN_ID {
+                if LOCAL_ONLY_PLUGINS.contains(&call.plugin_id.as_str()) {
                     caller.reply(DaemonEvent::PluginError(PluginError {
                         r#type: PluginError::TYPE.to_string(),
                         request_id: call.request_id.clone(),
@@ -243,6 +251,25 @@ mod tests {
                 assert_eq!(error.request_id.as_deref(), Some("req-1"));
                 assert!(error.message.contains("local"), "{}", error.message);
             }
+            other => panic!("the relay path answered {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_godot_design_call_over_a_relay_binding_is_refused_the_same_way() {
+        let inner = Arc::new(Passthrough::default());
+        let host = RelayAssetStudioHost::new(Arc::clone(&inner) as Arc<dyn ForwarderHost>);
+        let wire = Arc::new(RelayWire::default());
+        let caller = wire.caller("mate");
+        let ClientCommand::PluginCall(mut plugin_call) = call("status", serde_json::json!({})) else {
+            panic!("a plugin call")
+        };
+        plugin_call.plugin_id = crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID.to_string();
+        plugin_call.contribution_id = crate::godot_ui_design::GODOT_UI_DESIGN_EDITOR_CONTRIBUTION.to_string();
+        host.handle(ClientCommand::PluginCall(plugin_call), &caller).await;
+        assert!(inner.seen.lock().unwrap().is_empty());
+        match wire.events().first() {
+            Some(DaemonEvent::PluginError(error)) => assert_eq!(error.plugin_id, "godot-ui-design"),
             other => panic!("the relay path answered {other:?}"),
         }
     }

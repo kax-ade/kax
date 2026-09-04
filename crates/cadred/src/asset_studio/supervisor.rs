@@ -41,7 +41,7 @@ pub trait Launcher: Send + Sync {
 pub type NodeResolver = Arc<dyn Fn() -> Result<PathBuf, String> + Send + Sync>;
 
 /// `node <service.mjs>`: the Node the runtime store resolves (`crate::node_runtime`), and the
-/// service from `CADRE_PLUGIN_ROOT` or, in a checkout, relative to the running binary.
+/// plugin's service from `CADRE_PLUGIN_ROOT` or, in a checkout, relative to the running binary.
 #[derive(Clone)]
 pub struct NodeLauncher {
     node: NodeResolver,
@@ -55,9 +55,10 @@ impl std::fmt::Debug for NodeLauncher {
 }
 
 impl NodeLauncher {
-    /// The production launcher: Node from the store, the service from the environment or checkout.
+    /// The production launcher for one bundled plugin: Node from the store, the service from the
+    /// environment or checkout under `plugin_id`'s directory.
     #[must_use]
-    pub fn new(node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>) -> Self {
+    pub fn new(node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>, plugin_id: &str) -> Self {
         Self::with_resolver(
             Arc::new(move || {
                 node_runtime
@@ -66,7 +67,7 @@ impl NodeLauncher {
                     .map(|located| located.path)
                     .ok_or_else(|| crate::node_runtime::NOT_FOUND_MESSAGE.to_string())
             }),
-            configured_service(),
+            configured_service(plugin_id),
         )
     }
 
@@ -81,7 +82,7 @@ impl Launcher for NodeLauncher {
         if !self.service.is_file() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
-                format!("Asset Studio service is missing: {}", self.service.display()),
+                format!("the plugin service is missing: {}", self.service.display()),
             ));
         }
         // Resolved per spawn, not per launcher: a Node chosen or downloaded in Settings has to
@@ -103,22 +104,23 @@ impl Launcher for NodeLauncher {
     }
 }
 
-/// `CADRE_PLUGIN_ROOT/service.mjs`, else `plugins/asset-studio/service.mjs` found by walking up
-/// from the binary (`crates/target/<profile>/cadre` → the checkout) and then from the cwd.
-fn configured_service() -> PathBuf {
+/// `CADRE_PLUGIN_ROOT/<plugin_id>/service.mjs` -- the app installs every bundled plugin under one
+/// `plugin-bundles/` directory and hands that down -- else `plugins/<plugin_id>/service.mjs` found
+/// by walking up from the binary (`crates/target/<profile>/cadre` → the checkout) and then from the cwd.
+pub(crate) fn configured_service(plugin_id: &str) -> PathBuf {
     if let Some(root) = std::env::var_os("CADRE_PLUGIN_ROOT") {
-        return PathBuf::from(root).join("service.mjs");
+        return PathBuf::from(root).join(plugin_id).join("service.mjs");
     }
-    let relative = Path::new("plugins/asset-studio/service.mjs");
+    let relative = Path::new("plugins").join(plugin_id).join("service.mjs");
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let exe = std::env::current_exe().unwrap_or_default();
     exe.ancestors()
         .skip(1)
         .take(6)
         .chain(cwd.ancestors().take(3))
-        .map(|root| root.join(relative))
+        .map(|root| root.join(&relative))
         .find(|candidate| candidate.is_file())
-        .unwrap_or_else(|| cwd.join(relative))
+        .unwrap_or_else(|| cwd.join(&relative))
 }
 
 #[derive(Debug)]
@@ -309,7 +311,7 @@ fn now_ms() -> u64 {
 }
 
 fn unavailable(reason: &str) -> StudioError {
-    StudioError::recoverable("SERVICE_UNAVAILABLE", format!("The Asset Studio service is unavailable: {reason}"))
+    StudioError::recoverable("SERVICE_UNAVAILABLE", format!("The plugin service is unavailable: {reason}"))
 }
 
 fn disabled() -> StudioError {
@@ -387,9 +389,11 @@ process.stdin.on("data", (chunk) => {
 
     #[test]
     fn the_service_script_is_found_from_the_binary_or_the_checkout() {
-        let service = configured_service();
-        assert!(service.ends_with(Path::new("plugins/asset-studio/service.mjs")));
-        assert!(service.is_file(), "{}", service.display());
+        for plugin in ["asset-studio", "godot-ui-design"] {
+            let service = configured_service(plugin);
+            assert!(service.ends_with(Path::new("plugins").join(plugin).join("service.mjs")));
+            assert!(service.is_file(), "{}", service.display());
+        }
     }
 
     #[tokio::test]

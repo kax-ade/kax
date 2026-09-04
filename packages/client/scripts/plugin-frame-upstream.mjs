@@ -1,34 +1,53 @@
-// The one patch applied to the upstream studio client on its way into the plugin frame.
+// The patches applied to an upstream plugin client on its way into its plugin frame.
 //
-// `dsh-game-asset-studio/client` asks for a project name with `window.prompt` and confirms an
-// archive or a removal with `window.confirm`. Both are dead where this frame runs: a sandboxed
-// iframe without `allow-modals` ignores them, and the desktop shell's WebKit view (wry 0.55) ships
-// no JavaScript-dialog delegate at all, so even the main window gets `null`/`false` back silently.
-// The four call sites all sit in functions that are, or can be made, `async`, so each becomes an
-// `await` on the frame's own dialog (`__cadreDialogs`, installed by `browser.tsx` before this
-// script runs). Every replacement is counted: an upstream release that moves or adds a call site
-// fails the build here instead of shipping a button that does nothing.
-const REPLACEMENTS = [
-  // `createProject` and `renameCurrent`: both `async () => { const name = window.prompt(…` already.
-  { from: /const name = window\.prompt\(/g, to: "const name = await __cadreDialogs.prompt(", count: 2 },
-  // `archiveCurrent`, already async.
-  { from: /if \(!project \|\| !window\.confirm\(t\.confirmArchive\)\) return;/g, to: "if (!project || !(await __cadreDialogs.confirm(t.confirmArchive))) return;", count: 1 },
-  // `removeFromDetails` is synchronous upstream; it becomes async, which its one caller (an onClick) tolerates.
-  {
-    from: /const removeFromDetails = \(\) => \{\n(\s*)if \(!detailsNode \|\| !window\.confirm\(t\.confirmRemove\)\) return;/g,
-    to: "const removeFromDetails = async () => {\n$1if (!detailsNode || !(await __cadreDialogs.confirm(t.confirmRemove))) return;",
-    count: 1,
-  },
-];
+// Both upstream clients ask questions with `window.prompt` / `window.confirm`. Both are dead where a
+// frame runs: a sandboxed iframe without `allow-modals` ignores them, and the desktop shell's WebKit
+// view (wry 0.55) ships no JavaScript-dialog delegate at all, so even the main window gets
+// `null`/`false` back silently. Every call site sits in a function that is, or can be made, `async`,
+// so each becomes an `await` on the frame's own dialog (`__cadreDialogs`, installed by the plugin's
+// `browser.tsx` before the upstream script runs). Every replacement is counted: an upstream release
+// that moves or adds a call site fails the build here instead of shipping a button that does nothing.
+const PATCHES = {
+  // `dsh-game-asset-studio/client`
+  "asset-studio": [
+    // `createProject` and `renameCurrent`: both `async () => { const name = window.prompt(…` already.
+    { from: /const name = window\.prompt\(/g, to: "const name = await __cadreDialogs.prompt(", count: 2 },
+    // `archiveCurrent`, already async.
+    { from: /if \(!project \|\| !window\.confirm\(t\.confirmArchive\)\) return;/g, to: "if (!project || !(await __cadreDialogs.confirm(t.confirmArchive))) return;", count: 1 },
+    // `removeFromDetails` is synchronous upstream; it becomes async, which its one caller (an onClick) tolerates.
+    {
+      from: /const removeFromDetails = \(\) => \{\n(\s*)if \(!detailsNode \|\| !window\.confirm\(t\.confirmRemove\)\) return;/g,
+      to: "const removeFromDetails = async () => {\n$1if (!detailsNode || !(await __cadreDialogs.confirm(t.confirmRemove))) return;",
+      count: 1,
+    },
+  ],
+  // `dsh-godot-ui-design/client`
+  "godot-ui-design": [
+    // `createBlank`, a `useCallback(async () => …)`: the name of a new blank layout.
+    { from: /window\.prompt\("Layout name", "New screen"\)/g, to: '(await __cadreDialogs.prompt("Layout name", "New screen"))', count: 1 },
+    // `exportDesign`, `async (send) => …`: replacing a non-empty composer draft. The frame's draft is
+    // always empty (`browser.tsx`), so this never opens; patched so the upstream check stays intact.
+    {
+      from: /window\.confirm\("Replace the current unsent conversation draft with this Godot design task\?"\)/g,
+      to: '(await __cadreDialogs.confirm("Replace the current unsent conversation draft with this Godot design task?"))',
+      count: 1,
+    },
+  ],
+};
 
-/** @param {string} source the upstream client script, verbatim */
-export function patchUpstreamDialogs(source) {
+/**
+ * @param {string} frame the plugin frame's name in `plugin-frames.json`
+ * @param {string} source the upstream client script, verbatim
+ */
+export function patchUpstream(frame, source) {
+  const patches = PATCHES[frame];
+  if (patches === undefined) throw new Error(`plugin frame: no upstream patch table for ${frame}`);
   let out = source;
-  for (const { from, to, count } of REPLACEMENTS) {
+  for (const { from, to, count } of patches) {
     const seen = [...out.matchAll(from)].length;
-    if (seen !== count) throw new Error(`plugin frame: expected ${count} upstream site(s) for ${from}, found ${seen}; re-check the patch against this dsh-game-asset-studio release`);
+    if (seen !== count) throw new Error(`plugin frame ${frame}: expected ${count} upstream site(s) for ${from}, found ${seen}; re-check the patch against this upstream release`);
     out = out.replace(from, to);
   }
-  if (/window\.(prompt|confirm|alert)\(/.test(out)) throw new Error("plugin frame: the upstream client still calls a window dialog after patching");
+  if (/window\.(prompt|confirm|alert)\(/.test(out)) throw new Error(`plugin frame ${frame}: the upstream client still calls a window dialog after patching`);
   return out;
 }
