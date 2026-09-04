@@ -49,6 +49,11 @@ target/
 # holds `target/debug/cadre.exe`. Ignored for the same reason `target/` is, and worth naming
 # explicitly: a 125 MB rlib under it was rejected by GitHub's file-size hook once already.
 target-unlocked/
+# And any other `--target-dir target-<something>` a session builds into -- a scratch target beside
+# a locked one is a habit, and `git add -A crates` after one has been created stages 6,000 build
+# artefacts. Ignored for `target-unlocked/`'s reason, generalised: the rlib that tripped GitHub's
+# file-size hook was under a name nobody had listed yet.
+target-*/
 packages/client/src-tauri/gen/
 
 # P2P spike: standalone npm lockfile (deps pinned via package.json ranges)
