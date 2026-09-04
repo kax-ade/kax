@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 // `Bot` is the provider's mark in the new-chat card too, deliberately: the same idea gets the same
 // glyph, so the pane and the card that made it read as one control set.
 import { Bot, Cpu } from "lucide-react";
@@ -54,6 +54,7 @@ export function ComposerModelPicker({
   writable,
   busy,
   vendorName,
+  openRequest = 0,
 }: {
   sessionId: string;
   /** False when this reader cannot write here at all - an observer, or a session that has ended. */
@@ -62,6 +63,19 @@ export function ComposerModelPicker({
   busy: boolean;
   /** The vendor as a person writes it, for the refusal sentence. Owned by the caller, which has it. */
   vendorName: string;
+  /**
+   * Bumped by a bare `/model` in the composer, to open this menu.
+   *
+   * **A counter, not a boolean.** Two bare `/model`s are two requests, and a flag the first left
+   * true would make the second open nothing — while a flag the parent had to reset would need a
+   * second round trip through this component to do it.
+   *
+   * This is the only state that moved out of Radix's hands, and the component is **no less
+   * truthful for it**: `open` is about whether a list is on screen, not about which model is
+   * running. Everything the comments above insist on staying non-optimistic — the trigger, the
+   * dedup window, the 1M switch — reads the daemon's word exactly as before.
+   */
+  openRequest?: number;
 }) {
   const t = useT();
   const controller = useController();
@@ -227,6 +241,25 @@ export function ComposerModelPicker({
   */
   const endpoint = useEndpointModels(machineId ?? "", vendor, !disabled);
 
+  /*
+    `/model` with no id, answered by opening the control that already exists rather than by a second
+    one built for the command.
+
+    **Gated on `disabled`**, so the command cannot reach past a refusal the trigger is already
+    stating: opening a menu over a Codex session, or one mid-turn, would offer a choice the daemon
+    would refuse. The send seam has its own check for the vendor case (`refusal` on the
+    advertisement); this is the same answer at the other end, and the two agreeing is the point.
+
+    Skipping the initial `0` matters: without it every pane would open its model menu on mount.
+  */
+  const [open, setOpen] = useState(false);
+  const lastRequest = useRef(openRequest);
+  useEffect(() => {
+    if (openRequest === lastRequest.current) return;
+    lastRequest.current = openRequest;
+    if (!disabled) setOpen(true);
+  }, [openRequest, disabled]);
+
   return (
     <>
       {/*
@@ -283,6 +316,8 @@ export function ComposerModelPicker({
         // The *option's* id rather than the running one, which differ by the modifier when the
         // session is at 1M. See {@link selected}.
         value={option?.id ?? ""}
+        open={open}
+        onOpenChange={setOpen}
         disabled={disabled}
         onValueChange={(next) => {
           const picked = models.find((entry) => entry.id === next);

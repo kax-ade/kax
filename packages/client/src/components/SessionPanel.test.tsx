@@ -1,8 +1,9 @@
 import { PTY_GATED } from "../test-support/pty-gate.js";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
-import type { ProjectInfo, SessionSummary } from "@cadre/protocol";
+import type { ProjectInfo, SessionSummary, SlashCommand } from "@cadre/protocol";
 import { SessionPanel } from "./SessionPanel.js";
+import { CADRE_COMMANDS } from "./transcript/slashCommands.js";
 import { AppProvider } from "../react/context.js";
 import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
@@ -2158,5 +2159,155 @@ describe("SessionPanel - agent activity", () => {
     const store = createSessionStore(); seed(store, "alive"); working(store);
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
     expect(screen.queryByLabelText("plan and sub-agents")).toBeNull();
+  });
+});
+
+/**
+ * Sending a line that begins with a CADRE command.
+ *
+ * The dispatch lives at the composer's one send seam rather than in the `/` menu, because a reader
+ * can type the whole line by hand and never open a menu. So these drive the field directly — no
+ * menu involved — which is exactly the path that has to work.
+ */
+describe("SessionPanel: the / commands", () => {
+  /**
+   * Advertised as an ordinary claude session does: everything CADRE implements, unrefused.
+   *
+   * Written through `setCommands` rather than `applyEvent`, because that is the path the real
+   * ingest takes — `session.commands` is read in `controller.ts` and written here, exactly as
+   * `queue.state` is. `controller.test.ts` covers the event reaching this mutator.
+   */
+  function advertise(
+    store: ReturnType<typeof createSessionStore>,
+    commands: readonly SlashCommand[] = CADRE_COMMANDS.map((name) => ({ name, source: "cadre" })),
+  ) {
+    store.getState().setCommands("s-1", commands);
+  }
+
+  function type(text: string) {
+    // `Message`, not `getByRole("textbox")`: `SessionHeader`'s rename box is one too.
+    fireEvent.change(screen.getByLabelText<HTMLTextAreaElement>("Message"), {
+      target: { value: text },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  }
+
+  function mount(commands?: readonly SlashCommand[]) {
+    const store = createSessionStore();
+    seed(store, "alive");
+    advertise(store, commands);
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    return controller;
+  }
+
+  it("sets a goal instead of sending it to the agent", async () => {
+    const controller = mount();
+    type("/goal the suite is green");
+    await waitFor(() =>
+      expect(controller.setGoal).toHaveBeenCalledWith("s-1", "the suite is green"));
+    expect(controller.sendInput).not.toHaveBeenCalled();
+  });
+
+  it("pauses and clears the goal", async () => {
+    const controller = mount();
+    type("/goal pause");
+    await waitFor(() => expect(controller.setGoalStatus).toHaveBeenCalledWith("s-1", "paused"));
+    expect(controller.sendInput).not.toHaveBeenCalled();
+  });
+
+  it("sets a loop with the interval it was given", async () => {
+    const controller = mount();
+    type("/loop 5m check the deploy");
+    await waitFor(() => expect(controller.setLoop).toHaveBeenCalledWith(
+      "s-1",
+      "check the deploy",
+      { mode: "interval", everySeconds: 300 },
+    ));
+    expect(controller.sendInput).not.toHaveBeenCalled();
+  });
+
+  /** Any id, verbatim — nothing in the stack validates one, so neither does this. */
+  it("switches to a model no list names", async () => {
+    const controller = mount();
+    type("/model glm-5.3");
+    await waitFor(() => expect(controller.setModel).toHaveBeenCalledWith("s-1", "glm-5.3"));
+    expect(controller.sendInput).not.toHaveBeenCalled();
+  });
+
+  it("opens the review for the session's worktree", async () => {
+    const store = createSessionStore();
+    seed(store, "alive", { worktreeId: "w-1" });
+    advertise(store);
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    type("/review");
+    await waitFor(() => expect(controller.openReview).toHaveBeenCalledWith("w-1"));
+    expect(controller.sendInput).not.toHaveBeenCalled();
+  });
+
+  /** No worktree, nothing to review. Refusing beats an error the daemon has to invent. */
+  it("says so when there is no worktree to review", async () => {
+    const controller = mount();
+    type("/review");
+    await waitFor(() => expect(screen.getByText("/review is not available here.")).toBeDefined());
+    expect(controller.openReview).not.toHaveBeenCalled();
+    expect(controller.sendInput).not.toHaveBeenCalled();
+  });
+
+  it("passes a vendor command to the agent unchanged", async () => {
+    const controller = mount([
+      ...CADRE_COMMANDS.map((name) => ({ name, source: "cadre" as const })),
+      { name: "compact", source: "vendor" },
+    ]);
+    type("/compact");
+    await waitFor(() => expect(controller.sendInput).toHaveBeenCalledWith("s-1", "/compact", []));
+  });
+
+  it("passes a command nobody advertised to the agent unchanged", async () => {
+    const controller = mount();
+    type("/doctor");
+    await waitFor(() => expect(controller.sendInput).toHaveBeenCalledWith("s-1", "/doctor", []));
+  });
+
+  /**
+   * The refusal the daemon stamped, said again where the reader insisted. The menu greyed the row
+   * and gave the reason; this is the same answer for somebody who typed the line by hand.
+   */
+  it("reports a refused command rather than acting on it", async () => {
+    const controller = mount([{ name: "model", source: "cadre", refusal: "vendorLacksCapability" }]);
+    type("/model glm-5.3");
+    await waitFor(() => expect(screen.getByText("/model is not available here.")).toBeDefined());
+    expect(controller.setModel).not.toHaveBeenCalled();
+    expect(controller.sendInput).not.toHaveBeenCalled();
+  });
+
+  /**
+   * A newer daemon advertising a CADRE command this build cannot run. Sending it as text would leak
+   * it to the agent, which is the shadowing failure arriving by version skew.
+   */
+  it("refuses a cadre command it does not know, rather than forwarding it", async () => {
+    const controller = mount([{ name: "teleport", source: "cadre" }]);
+    type("/teleport now");
+    await waitFor(() => expect(screen.getByText(/does not know \/teleport/)).toBeDefined());
+    expect(controller.sendInput).not.toHaveBeenCalled();
+  });
+
+  it("asks for the argument a command needs", async () => {
+    const controller = mount();
+    type("/goal");
+    await waitFor(() =>
+      expect(screen.getByText("/goal needs something after it.")).toBeDefined());
+    expect(controller.setGoal).not.toHaveBeenCalled();
+    expect(controller.sendInput).not.toHaveBeenCalled();
+  });
+
+  /** A session that has heard no advertisement dispatches nothing: every line is text. */
+  it("sends everything as text when nothing is advertised", async () => {
+    const controller = mount([]);
+    type("/goal the suite is green");
+    await waitFor(() => expect(controller.sendInput)
+      .toHaveBeenCalledWith("s-1", "/goal the suite is green", []));
+    expect(controller.setGoal).not.toHaveBeenCalled();
   });
 });
