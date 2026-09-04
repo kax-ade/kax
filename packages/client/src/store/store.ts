@@ -17,6 +17,7 @@ import type {
   RegistryEvent,
   SessionEventMsg,
   SessionSummary,
+  SlashCommand,
   Viewer,
   WorktreeInfo,
   WorktreeStatus,
@@ -409,6 +410,20 @@ export interface SessionState {
    */
   queues: Map<string, readonly QueueEntry[]>;
   /**
+   * Per session, the commands the composer's `/` menu may offer.
+   *
+   * Held on exactly the terms {@link SessionState.queues} is — the daemon's list, replaced
+   * wholesale, absent when there is nothing, and dropped on disconnect. A session absent from the
+   * map offers no menu at all, which is also what a daemon predating this event produces: it sends
+   * no `session.commands`, so `/` opens nothing and a command typed by hand still travels to the
+   * vendor as text, exactly as it did before.
+   *
+   * Dropping on disconnect matters more here than it does for a queue. A `cadre` entry is one this
+   * client *dispatches*, so a stale list does not merely show something untrue — it would act on
+   * the session through a daemon that never advertised the capability.
+   */
+  commands: Map<string, readonly SlashCommand[]>;
+  /**
    * Per session, the terminal size the last `pty.snapshot` reported - the *binding's* size (§7.3).
    *
    * Not on `SessionSummary`: the daemon flattens `mode`, `model` and `endpoint` onto the roster but
@@ -576,6 +591,15 @@ export interface SessionState {
   setQueue(sessionId: string, entries: readonly QueueEntry[]): void;
   /** Drop every queue — what a disconnect does, since these are one connection's news. */
   clearQueues(): void;
+  /**
+   * Replace one session's command advertisement. An empty list removes it.
+   *
+   * A replace rather than a merge, for {@link setQueue}'s reason: `session.commands` is complete
+   * for the session, and that completeness is what lets a vendor's list shrink.
+   */
+  setCommands(sessionId: string, commands: readonly SlashCommand[]): void;
+  /** Drop every advertisement — what a disconnect does. See {@link SessionState.commands}. */
+  clearCommands(): void;
   /** Record the terminal size a snapshot reported. See {@link SessionState.ptySize}. */
   setPtySize(sessionId: string, size: { cols: number; rows: number }): void;
   /**
@@ -1941,6 +1965,7 @@ export function createSessionStore(options: {
     machineKeyRefusals: new Map<string, string>(),
     ptyIdle: new Map<string, boolean>(),
     queues: new Map<string, readonly QueueEntry[]>(),
+    commands: new Map<string, readonly SlashCommand[]>(),
     ptySize: new Map<string, { cols: number; rows: number }>(),
 
     setConnection: (state, error, contextId) => {
@@ -2029,6 +2054,41 @@ export function createSessionStore(options: {
       return { queues };
     }),
     clearQueues: () => set((s) => (s.queues.size === 0 ? s : { queues: new Map() })),
+    setCommands: (sessionId, list) => set((s) => {
+      const held = s.commands.get(sessionId);
+      // The common case on a daemon that advertises nothing, and writing it would publish a new Map
+      // identity per attach. Same guard `setQueue` opens with.
+      if (held === undefined && list.length === 0) return s;
+      /*
+        Value equality across every field, not just the name.
+
+        An attach replays the advertisement, and a rebind re-emits it — so the *same* list arrives
+        repeatedly in the ordinary course of things. Comparing names alone would have been enough
+        for that, and wrong for the case the re-emit exists to carry: a rebind that lifts
+        `/model`'s refusal changes nothing but `refusal`, and a menu that kept showing the command
+        as unavailable would be the one thing this event was added to correct.
+      */
+      if (
+        held !== undefined &&
+        held.length === list.length &&
+        held.every((entry, i) => {
+          const next = list[i];
+          return next !== undefined
+            && entry.name === next.name
+            && entry.source === next.source
+            && entry.description === next.description
+            && entry.argumentHint === next.argumentHint
+            && entry.refusal === next.refusal;
+        })
+      ) {
+        return s;
+      }
+      const commands = new Map(s.commands);
+      if (list.length === 0) commands.delete(sessionId);
+      else commands.set(sessionId, list);
+      return { commands };
+    }),
+    clearCommands: () => set((s) => (s.commands.size === 0 ? s : { commands: new Map() })),
     setPtySize: (sessionId, size) => set((s) => {
       const held = s.ptySize.get(sessionId);
       // Value equality, not identity: every snapshot carries a size, and the ordinary case is the same

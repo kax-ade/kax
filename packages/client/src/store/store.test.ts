@@ -2100,3 +2100,63 @@ describe("the remembered machine names", () => {
       .toEqual({ "cmt1ikuzw0002sfsu8fv5nd51": "DESKTOP-GKK8GOB" });
   });
 });
+
+/**
+ * The command advertisement behind the composer's `/` menu.
+ *
+ * Held exactly as `queues` is, and for the same reason: it is what *this connection* last heard
+ * from the daemon about one session, so it is replaced wholesale and dropped on disconnect.
+ */
+describe("session commands", () => {
+  const goal = { name: "goal", source: "cadre" } as const;
+  const compact = { name: "compact", source: "vendor", description: "Compact" } as const;
+
+  it("holds one session's list and replaces it wholesale", () => {
+    const store = createSessionStore();
+    store.getState().setCommands("s1", [goal]);
+    expect(store.getState().commands.get("s1")).toEqual([goal]);
+
+    store.getState().setCommands("s1", [goal, compact]);
+    expect(store.getState().commands.get("s1")).toEqual([goal, compact]);
+  });
+
+  /**
+   * An empty list is meaningful on the wire, and here it means "offer nothing" rather than "no
+   * news" — the same rule `setQueue` follows when it clears the strip.
+   */
+  it("empties a list rather than keeping the last non-empty one", () => {
+    const store = createSessionStore();
+    store.getState().setCommands("s1", [goal]);
+    store.getState().setCommands("s1", []);
+    expect(store.getState().commands.get("s1")).toBeUndefined();
+  });
+
+  /** No new Map identity for news that changes nothing — the menu must not re-render per attach. */
+  it("is a no-op when the same list arrives again", () => {
+    const store = createSessionStore();
+    store.getState().setCommands("s1", [goal, compact]);
+    const before = store.getState().commands;
+    store.getState().setCommands("s1", [{ ...goal }, { ...compact }]);
+    expect(store.getState().commands).toBe(before);
+  });
+
+  it("keeps sessions apart", () => {
+    const store = createSessionStore();
+    store.getState().setCommands("s1", [goal]);
+    store.getState().setCommands("s2", [compact]);
+    expect(store.getState().commands.get("s1")).toEqual([goal]);
+    expect(store.getState().commands.get("s2")).toEqual([compact]);
+  });
+
+  /**
+   * A reconnect must not leave a menu offering what a restarted daemon has not re-advertised: a
+   * `cadre` command this client would *dispatch* is worse to be wrong about than a queue entry,
+   * because dispatching it acts on the session.
+   */
+  it("drops everything on disconnect", () => {
+    const store = createSessionStore();
+    store.getState().setCommands("s1", [goal]);
+    store.getState().clearCommands();
+    expect(store.getState().commands.size).toBe(0);
+  });
+});
