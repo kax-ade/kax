@@ -135,10 +135,10 @@ fn cadre_exec(
         .native_cli
         .as_deref()
         .ok_or_else(|| cli_missing(resolved.is_dev))?;
-    // The one thing handed down: where the packaged Asset Studio bundle is. `cadre up` detaches a
-    // daemon that inherits this environment, which is how the supervisor finds it without a path
-    // baked into either binary. Absent in dev, where the daemon walks up from its own executable to
-    // the checkout's `plugins/asset-studio/service.mjs`. Which *Node* runs it is the daemon's own
+    // The one thing handed down: where the packaged plugin bundles are. `cadre up` detaches a
+    // daemon that inherits this environment, which is how each supervisor finds its
+    // `<plugin id>/service.mjs` without a path baked into either binary. Absent in dev, where the
+    // daemon walks up from its own executable to the checkout's `plugins/<id>/service.mjs`. Which *Node* runs it is the daemon's own
     // business -- found on the machine, or chosen or downloaded from Settings -- and no longer
     // travels in this environment.
     let plugin_env: Vec<(std::ffi::OsString, std::ffi::OsString)> = match &resolved.plugin_root {

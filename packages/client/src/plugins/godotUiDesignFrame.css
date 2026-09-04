@@ -1,0 +1,16 @@
+html, body, #root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+/*
+ * The upstream view sizes itself for DSH's page (`calc(100vh - 112px)` under a header, with a
+ * 640px floor). In this frame the viewport *is* the pane, so it fills it and the floor goes: a
+ * buddy-mode pane is often shorter than 640px, and the view has its own compact layouts for that.
+ */
+#root .gac-root {
+  height: 100vh !important;
+  min-height: 0 !important;
+}
