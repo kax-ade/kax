@@ -183,6 +183,11 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     // where it came from even when the reader predates the reason, plus the two the MCP roster
     // adds: `McpServerStatus` because a vendor's next connection state must degrade to unknown
     // rather than fail the whole roster, and `McpServerOrigin` for the same reason as
-    // `AutomationSource` — an origin nobody recognises still has to render.
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 20);
+    // `AutomationSource` — an origin nobody recognises still has to render, plus
+    // `SlashCommandRefusal`, because a client that cannot name why a command is unavailable can
+    // still report *that* it is, and greying a row for an unspoken reason beats failing to parse
+    // the advertisement it arrived in. (Its neighbour `SlashCommandSource` is deliberately
+    // **closed** and so is not counted here: an unknown source has no safe reading — guessing
+    // forwards a CADRE command to the agent as text, or refuses one the agent would have run.)
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 21);
 }
