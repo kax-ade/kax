@@ -102,9 +102,9 @@ and the client turns the contribution into a theme.
   Scenarios `buddy-zero-theme`, `buddy-zero-theme-dark`, `plugin-store-zero-theme-*`; e2e
   `plugin-theme.spec.ts`.
 
-## Godot Design (fourth bundled plugin, 2026-09-04)
+## UI Studio (fourth bundled plugin, 2026-09-04)
 
-`plugins/godot-ui-design/` hosts the upstream DSH plugin `dsh-godot-ui-design` 0.5.0 (a Godot 4
+`plugins/godot-ui-design/` hosts the upstream DSH plugin `dsh-godot-ui-design` 0.5.1 (a Godot 4
 asset library and screen-design canvas with an agent handoff contract) the way Asset Studio is
 hosted: the upstream tarball under `vendor/`, a `manifest.json` the daemon embeds, `browser.tsx`
 (the frame) and `service.mjs` (the Node child). It is the second plugin with a `service`, and the

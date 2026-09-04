@@ -429,7 +429,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Arc::clone(&providers),
         Arc::new(crate::asset_studio::ProcessEnv),
     ));
-    // Godot Design: the same session -> workspace -> role chain in front of its own supervised
+    // UI Studio: the same session -> workspace -> role chain in front of its own supervised
     // child. No credentials -- Godot runs on this machine.
     let godot_ui_design = crate::godot_ui_design::Router::new(
         crate::asset_studio::StudioAuthorizer::new(
@@ -1086,7 +1086,7 @@ pub(crate) fn binding_host(
     // And `RelayHistoryHost` beside it, for `session.history`. Same catch-all, same symptom: a
     // reader scrolling up on a shared machine would sit on a spinner that never resolves.
     let host = crate::history::RelayHistoryHost::new(Arc::new(host), history, manager);
-    // And `RelayAssetStudioHost` for an Asset Studio or Godot Design `plugin.call`: v1 is
+    // And `RelayAssetStudioHost` for an Asset Studio or UI Studio `plugin.call`: v1 is
     // local-machine only, so a service plugin's call over a relay is refused outright rather than
     // left to the catch-all's silence.
     let host = crate::asset_studio::RelayAssetStudioHost::new(Arc::new(host));

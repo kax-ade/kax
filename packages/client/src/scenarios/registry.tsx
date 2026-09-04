@@ -2552,7 +2552,7 @@ function workbenchScenario(
     openPlugin?: boolean | PluginOpenTarget;
     /** With `pluginEnabled`, turn the Desktop Pet on too, so its widget floats over the workbench. */
     petEnabled?: boolean;
-    /** With `pluginEnabled`, turn Godot Design on too, answered by its in-page fixture. */
+    /** With `pluginEnabled`, turn UI Studio on too, answered by its in-page fixture. */
     godotEnabled?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
@@ -3418,13 +3418,13 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
   {
     manifest: {
       id: "godot-ui-design",
-      name: "Godot Design",
-      version: "0.5.0",
+      name: "UI Studio",
+      version: "0.5.1",
       description: "Turns the session's Godot 4 project into a visual asset library and an editable screen-design canvas, then hands the agent a strict implementation contract. Project scripts are never executed and source scenes are never edited.",
       permissions: ["storage"],
       contributions: [
-        { kind: "editor", id: "godot-ui-design.editor", title: "Godot Design", entry: "godot-ui-design.html" },
-        { kind: "service", id: "godot-ui-design.service", name: "Godot Design Service" },
+        { kind: "editor", id: "godot-ui-design.editor", title: "UI Studio", entry: "godot-ui-design.html" },
+        { kind: "service", id: "godot-ui-design.service", name: "UI Studio Service" },
       ],
       settings: [
         { key: "godotPath", kind: "text", label: "Godot executable", labels: { "zh-CN": "Godot 可执行文件" }, placeholder: "/Applications/Godot.app/Contents/MacOS/Godot" },
@@ -3438,7 +3438,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
   "asset-studio": { action: "asset-studio:asset-studio.editor", title: "Asset Studio" },
-  "godot-ui-design": { action: "godot-ui-design:godot-ui-design.editor", title: "Godot Design" },
+  "godot-ui-design": { action: "godot-ui-design:godot-ui-design.editor", title: "UI Studio" },
 } as const;
 type PluginOpenTarget = keyof typeof PLUGIN_OPEN_TARGETS;
 
@@ -10466,7 +10466,7 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "buddy-godot-design-pane",
-    title: "Buddy - Godot Design enabled beside Asset Studio",
+    title: "Buddy - UI Studio enabled beside Asset Studio",
     description:
       "Both editor plugins enabled on the session's machine, with a file open in the right group. The plugins "
       + "menu lists two editor items; nothing is open yet.",
@@ -10482,9 +10482,9 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "buddy-godot-design-pane-open",
-    title: "Buddy - Godot Design open in the right editor group",
+    title: "Buddy - UI Studio open in the right editor group",
     description:
-      "The upstream Godot Design client running in its sandboxed frame against the in-page fixture: one discovered "
+      "The upstream UI Studio client running in its sandboxed frame against the in-page fixture: one discovered "
       + "project, its recommended pages and an empty asset library, beside the file that was already open.",
     render() {
       return workbenchScenario({

@@ -1,5 +1,5 @@
 /**
- * The Godot Design editor tab over the scenario fixture: opened from the session header's plugins
+ * The UI Studio editor tab over the scenario fixture: opened from the session header's plugins
  * menu beside Asset Studio's item, granted a frame with the least sandbox, and rendering the
  * upstream design client against the in-page answers -- the whole chain from menu click to the
  * project the upstream view discovered, with no daemon.
@@ -19,7 +19,7 @@ function pluginFrames(page: Page): Locator {
   return page.locator("[data-cadre-plugin-pane] iframe");
 }
 
-test.describe("Godot Design editor tab", () => {
+test.describe("UI Studio editor tab", () => {
   test("opens from the plugins menu and renders the discovered project through the fixture", async ({ page }) => {
     const consoleErrors: string[] = [];
     page.on("console", (message) => {
@@ -33,7 +33,7 @@ test.describe("Godot Design editor tab", () => {
     // Both editor plugins are enabled, so the menu offers both -- and only opens the one asked for.
     await page.getByRole("button", { name: "Plugins", exact: true }).click();
     await expect(page.getByRole("menuitem", { name: "Asset Studio", exact: true })).toBeVisible();
-    await expect(page.getByRole("menuitem", { name: "Godot Design", exact: true })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "UI Studio", exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
 
     await openGodotDesign(page);
@@ -43,9 +43,9 @@ test.describe("Godot Design editor tab", () => {
     expect(layout).toHaveLength(2);
     expect(layout[1]!.typeIds).toContain("cadre.pluginEditor");
     await expect(pluginFrames(page)).toHaveCount(1);
-    // Scripts only: Godot Design downloads nothing, so it is not granted `allow-downloads`.
+    // Scripts only: UI Studio downloads nothing, so it is not granted `allow-downloads`.
     await expect(pluginFrames(page)).toHaveAttribute("sandbox", "allow-scripts");
-    await expect(pluginFrames(page)).toHaveAttribute("title", "Godot Design");
+    await expect(pluginFrames(page)).toHaveAttribute("title", "UI Studio");
     await expect(page.locator("[data-workbench-problem]")).toHaveCount(0);
 
     const view = pluginFrames(page).contentFrame().locator(".gac-root");

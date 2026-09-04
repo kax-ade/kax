@@ -49,7 +49,7 @@ import { ASSET_STUDIO_EDITOR_CONTRIBUTION, ASSET_STUDIO_PLUGIN_ID } from "../plu
 export const ASSET_STUDIO_BUNDLE_URL = "/plugin-frames/asset-studio.html";
 /** The bundled Desktop Pet widget document, built by the same config into the same directory. */
 export const DESKTOP_PET_BUNDLE_URL = "/plugin-frames/desktop-pet.html";
-/** The bundled Godot Design editor document: the host runtime plus the upstream design client. */
+/** The bundled UI Studio editor document: the host runtime plus the upstream design client. */
 export const GODOT_UI_DESIGN_BUNDLE_URL = "/plugin-frames/godot-ui-design.html";
 /** Every frame document this build ships; `pluginAssetOrigin.ts` fetches each once at boot. */
 export const PLUGIN_BUNDLE_URLS: readonly string[] = [ASSET_STUDIO_BUNDLE_URL, DESKTOP_PET_BUNDLE_URL, GODOT_UI_DESIGN_BUNDLE_URL];
@@ -69,7 +69,7 @@ const BUNDLES = new Map<string, string>([
  * frame and never `allow-same-origin`; `allow-downloads` only for Asset Studio's editor, which saves
  * its exports from its own document. A widget that only reads state and moves itself gets nothing
  * beyond scripts -- the least a frame can run with is the default, not the most -- and neither does
- * Godot Design, whose exports are written into the project by the service rather than downloaded.
+ * UI Studio, whose exports are written into the project by the service rather than downloaded.
  */
 export function pluginFrameSandbox(pluginId: string, contributionId: string): string {
   if (pluginId === ASSET_STUDIO_PLUGIN_ID && contributionId === ASSET_STUDIO_EDITOR_CONTRIBUTION) {

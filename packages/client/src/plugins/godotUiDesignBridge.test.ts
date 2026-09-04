@@ -1,5 +1,5 @@
 /**
- * Godot Design's half of the bridge: the allowlist, the write classification, the two payload
+ * UI Studio's half of the bridge: the allowlist, the write classification, the two payload
  * carriers and the binary answer.
  *
  * Driven through a real {@link PluginBridgeSession}, as `assetStudioBridge.test.ts` is, because
