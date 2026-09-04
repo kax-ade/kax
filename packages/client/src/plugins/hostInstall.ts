@@ -7,7 +7,7 @@ import type { Engine } from "../engine/engine.js";
 import { selectViewerUserId } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
 import { registerAssetStudioBridge } from "./assetStudioBridge.js";
-import { registerGodotUiDesignBridge } from "./godotUiDesignBridge.js";
+import { registerUiStudioBridge } from "./uiStudioBridge.js";
 import {
   AssetStudioTransfers,
   type AssetStudioDownloadResult,
@@ -147,10 +147,10 @@ export function installPluginHost({ engine, store, sendInput }: PluginHostDeps):
   // Both bundled editor plugins register against the one seam: their bridges are keyed by
   // (plugin, contribution, method), so neither can answer for the other.
   const unregisterStudio = registerAssetStudioBridge();
-  const unregisterGodot = registerGodotUiDesignBridge();
+  const unregisterUiStudio = registerUiStudioBridge();
   const unregister = () => {
     unregisterStudio();
-    unregisterGodot();
+    unregisterUiStudio();
   };
   let disposed = false;
 

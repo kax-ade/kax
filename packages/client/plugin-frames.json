@@ -7,9 +7,9 @@
   "desktop-pet": {
     "entry": "desktop-pet.html"
   },
-  "godot-ui-design": {
-    "entry": "godot-ui-design.html",
-    "upstream": "dsh-godot-ui-design/client",
-    "package": "@cadre/godot-ui-design-plugin"
+  "ui-studio": {
+    "entry": "ui-studio.html",
+    "upstream": "ui-studio/client",
+    "package": "@cadre/ui-studio-plugin"
   }
 }

@@ -145,13 +145,13 @@ pub fn resolve_native_cli(
 }
 
 /// Where the plugin bundles were installed, relative to the resource directory. One directory per
-/// bundled service plugin sits under it (`asset-studio/`, `godot-ui-design/`), each holding that
+/// bundled service plugin sits under it (`asset-studio/`, `ui-studio/`), each holding that
 /// plugin's `service.mjs` and `node_modules`; the daemon joins `<plugin id>/service.mjs` itself.
 pub const PLUGIN_BUNDLES_DIR: &str = "plugin-bundles";
 
 /// The service plugins `scripts/pack-sidecar.mjs` installs there -- what proves the directory is a
 /// real bundle rather than the empty placeholder `build.rs` creates for a debug build.
-pub const PLUGIN_BUNDLE_IDS: [&str; 2] = ["asset-studio", "godot-ui-design"];
+pub const PLUGIN_BUNDLE_IDS: [&str; 2] = ["asset-studio", "ui-studio"];
 
 /// The packaged plugin bundles: `<resources>/plugin-bundles`, when at least one bundled plugin's
 /// `service.mjs` is there. `None` in dev (the daemon resolves the checkout itself) and when no
@@ -994,10 +994,10 @@ mod tests {
         };
         let root = resource.join("plugin-bundles");
         let studio = root.join("asset-studio/service.mjs").to_string_lossy().into_owned();
-        let godot = root.join("godot-ui-design/service.mjs").to_string_lossy().into_owned();
-        assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[&studio, &godot])), Some(root.clone()));
+        let ui_studio = root.join("ui-studio/service.mjs").to_string_lossy().into_owned();
+        assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[&studio, &ui_studio])), Some(root.clone()));
         // One bundle is enough to hand the directory down; the daemon reports the other missing.
-        assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[&godot])), Some(root.clone()));
+        assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[&ui_studio])), Some(root.clone()));
         assert_eq!(resolve_plugin_bundle(true, Some(resource), &only(&[&studio])), None);
         assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[])), None);
         assert_eq!(resolve_plugin_bundle(false, None, &only(&[&studio])), None);
