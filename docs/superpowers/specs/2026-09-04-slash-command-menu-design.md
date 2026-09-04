@@ -134,15 +134,22 @@ installed plugins.
  */
 export const SlashCommandSource = z.enum(["cadre", "vendor"]);
 
+/**
+ * Why a command is unavailable on this session. An **enum the client localises**, not a
+ * sentence — the pattern `MODE_REFUSAL_REASONS` / `modeRefusal()` already establishes.
+ * Open, so an older client degrades an unknown reason instead of throwing.
+ */
+export const SlashCommandRefusal = openEnum(["vendorLacksCapability"]);
+
 export const SlashCommand = z.object({
   /** No leading slash. */
   name: z.string().min(1),
   source: SlashCommandSource,
+  /** **Vendor commands only** — see below. */
   description: z.string().optional(),
-  /** The grammar. CADRE's own for `cadre`; the vendor's for `vendor`. */
+  /** The grammar, **vendor commands only**. */
   argumentHint: z.string().optional(),
-  /** Why this command is unavailable here, when it is. Rendered, never inferred. */
-  unavailableWhy: z.string().optional(),
+  refusal: SlashCommandRefusal.optional(),
 });
 
 export const SessionCommands = z.object({
@@ -159,8 +166,21 @@ suppressed as "nothing to say".
 Not a field on `SessionSummary`: the recorded fixture's entries are paragraph-length and
 there are 80+ of them, while summaries broadcast constantly.
 
-`unavailableWhy` carries the refusal (§4.1) so the client renders a reason instead of
-deriving one from a capability table it would have to keep in step with the daemon.
+`refusal` carries §4.1's answer so the client renders a reason instead of deriving one from a
+capability table it would have to keep in step with the daemon.
+
+### 5.1 The wire carries capability, not prose
+
+`description` and `argumentHint` are **vendor-only**. For a `cadre` command the client
+supplies both from its own i18n catalogue, because this app ships `en` and `zh-CN` and a
+daemon-authored English sentence is untranslatable. Vendor prose, by contrast, arrives
+already localised by the vendor and must not be run through i18n at all.
+
+### 5.2 An unknown `cadre` command is refused, never forwarded
+
+A newer daemon can advertise a `cadre` command an older GUI cannot dispatch. That client says
+so and sends **nothing**. Forwarding it would leak `/diff` to the vendor as text — the exact
+failure §4.2 exists to prevent, arriving by version skew rather than by shadowing.
 
 ## 6. Extract the typeahead; do not write a second one
 
