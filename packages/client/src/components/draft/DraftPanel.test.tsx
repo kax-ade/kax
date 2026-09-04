@@ -260,6 +260,34 @@ describe("send", () => {
   });
 
   /**
+   * The approval mode the card chose reaches the spawn, in the wire's vocabulary.
+   *
+   * The pair with `delivers the typed text` above, which asserts the `{}` this one has to be
+   * different from: a spawn that says nothing about approvals is the spawn every surface sent
+   * before this control existed, and one that says `bypass` is a session that will run tools
+   * without asking. Those two must not be the same message.
+   */
+  it("carries a chosen approval mode into the spawn", async () => {
+    const user = userEvent.setup();
+    const { controller } = setup();
+
+    await choose(user, /folder/i, "C:/work/cadre");
+    await choose(user, /provider/i, "claude");
+    await choose(user, /model/i, "Default");
+    await choose(user, /Approvals for this conversation/i, "No approvals");
+    await user.type(message(), "just do it");
+    await user.click(send());
+
+    expect(controller.spawnTo).toHaveBeenCalledWith(
+      { kind: "worktree.new", projectId: "p-1", base: "main" },
+      "claude",
+      { permissionMode: "bypass" },
+      "m-1",
+      "just do it",
+    );
+  });
+
+  /**
    * **One draft, one spawn.**
    *
    * `busy` alone did not give that: it clears when `sendDraft` returns, which is when the spawn is on

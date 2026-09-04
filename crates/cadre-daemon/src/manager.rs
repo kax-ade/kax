@@ -790,6 +790,7 @@ impl SessionManager {
                     model: Some(cmd.model.clone()),
                     vendor: None,
                     mode: None,
+                    permission_mode: None,
                     endpoint: None,
                     mcp_servers: None,
                     cols: None,
@@ -797,7 +798,48 @@ impl SessionManager {
                 };
                 self.enqueue_rebind(&cmd.session_id, to, RebindTier::T0, false, ctx).await;
             }
+            // The other narrow T0 front door, and the only command in this match that *widens* what
+            // an agent may do without being asked -- so unlike `SessionSetModel` it is gated before
+            // it becomes a rebind at all. See `set_permission_mode`.
+            ClientCommand::SessionSetPermissionMode(cmd) => {
+                self.set_permission_mode(cmd, ctx).await;
+            }
             ClientCommand::SessionRebind(cmd) => {
+                /*
+                  **The general rebind may not carry a permission mode**, and this refusal is a
+                  security fence rather than tidiness. An independent review found the hole: this
+                  command goes straight to `enqueue_rebind`, so a target naming `permissionMode`
+                  would reach the binding without *any* of the four checks
+                  `set_permission_mode` applies — no observer refusal, no owner requirement for
+                  `bypass`, no vendor validation, and no attribution.
+
+                  The exploit was concrete. `permission_mode_by` was maintained only by the narrow
+                  command, so a generic rebind could move the mode without touching it: turn
+                  `bypass` off generically and the owner's name stays behind; turn it back on
+                  generically and the gate answers every request in that owner's name, on a
+                  decision they did not make. (Attribution now moves with the binding, which closes
+                  the second half — but a collaborator setting `bypass` at all, or installing a mode
+                  this build cannot name, is the half that only this refusal closes.)
+
+                  Refused rather than silently stripped: a caller that asked for a mode and got an
+                  ordinary rebind would believe the gate had moved. It also keeps the door count at
+                  one, which is the property worth defending — every other check lives behind
+                  `session.setPermissionMode`.
+
+                  It stays on `RebindTarget` because the narrow command *is* a rebind internally,
+                  and because `next_binding` has to carry the live mode across a T1 relaunch.
+                */
+                if cmd.to.permission_mode.is_some() {
+                    self.inner.with_state(|state| {
+                        state.reply_error(
+                            ctx,
+                            &cmd.session_id,
+                            "a rebind cannot change approvals. Send session.setPermissionMode                              instead, which is the one path that checks who is asking.",
+                            None,
+                        );
+                    });
+                    return;
+                }
                 self.enqueue_rebind(&cmd.session_id, cmd.to, cmd.accept_tier, cmd.interrupt, ctx)
                     .await;
             }

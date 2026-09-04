@@ -16,6 +16,8 @@ fn spec(mode: SessionMode) -> BindingSpec {
         vendor: Vendor::Claude,
         mode,
         model: None,
+        // Never persisted -- see the read in `store.rs` for why an awakened binding starts asking.
+        permission_mode: None,
         endpoint: None,
         mcp: None,
         cols: None,

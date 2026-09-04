@@ -615,6 +615,11 @@ impl SessionManager {
                 vendor,
                 cwd,
                 args,
+                // No name to carry: this relaunch is the archiver's, not a person's, and the id it
+                // has is the one the archive was filed under. A permissive approval mode cannot
+                // arrive on this path anyway -- `bare_spawn_args` starts every daemon-built arg list
+                // at "ask".
+                owner_name: None,
                 name: None,
                 binding_id: ctx.binding_id.clone(),
                 conversation_id: None,

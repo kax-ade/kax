@@ -330,6 +330,7 @@ mod tests {
 
     fn summary(machine_id: &str, session_id: &str, state: SessionState) -> SessionSummary {
         SessionSummary {
+            permission_mode: None,
             conversation_id: None,
             cwd: "/repo".into(),
             // `ps` prints `name`, which the daemon has already resolved the title into.

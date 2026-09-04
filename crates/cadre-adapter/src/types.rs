@@ -91,6 +91,19 @@ pub struct SpawnOptions {
     /// credentials.
     pub env: std::collections::BTreeMap<String, String>,
     pub mcp_servers: std::collections::BTreeMap<String, McpServerConfig>,
+    /// The **vendor's** permission mode for this session, and only ever one CADRE's own gate
+    /// cannot produce — `plan`.
+    ///
+    /// Typed separately from `args` for `model`'s reason: the daemon reasons about it, because
+    /// changing it is a rebind. Absent is the ordinary case and means *do not pass a mode flag*,
+    /// which leaves the CLI in its own default and CADRE's gate the only thing answering
+    /// permissions.
+    ///
+    /// **`ask` and `bypass` never arrive here.** They are the daemon's own gate policy, applied to
+    /// a request before any adapter sees it; passing `bypassPermissions` to the CLI instead would
+    /// make it answer permissions itself, which is the state
+    /// [`crate::claude::adapter`]'s `PermissionGateDisabled` handler exists to shout about.
+    pub permission_mode: Option<String>,
     /// Terminal size for a `pty` binding (design §7.3). Ignored by every other mode. Typed for the
     /// same reason `model` is: the daemon reasons about it, since a size change is a rebind.
     pub cols: Option<u16>,
@@ -391,6 +404,25 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
     /// is why this is not a required method.
     async fn set_model(&self, _model: &str) -> Result<(), AdapterError> {
         Err(AdapterError::Other("this session cannot change model in place".into()))
+    }
+
+    /// Put the *vendor* in a permission mode, without restarting the process.
+    ///
+    /// **Only ever called for a mode CADRE's own gate cannot produce**, which today means `plan`
+    /// alone. `ask` and `bypass` are answered by the daemon before a request ever reaches an
+    /// adapter (`crates/cadre-daemon`'s gate), so they never arrive here — and they must not,
+    /// because handing the CLI a permissive mode is what makes it answer tool permissions itself
+    /// and leaves CADRE's gate silent. That state has an error event of its own
+    /// (`Event::PermissionGateDisabled`) precisely so it is never entered quietly.
+    ///
+    /// `Err` when this session cannot, for [`AgentSession::set_model`]'s reason and with a sharper
+    /// edge: a picker left sitting on `plan` over a session that is not planning is a lie about
+    /// what the agent is about to do. A default of "cannot" is why this is not a required method —
+    /// the pty and mirror sessions genuinely cannot, and saying so is the honest answer.
+    async fn set_permission_mode(&self, _mode: &str) -> Result<(), AdapterError> {
+        Err(AdapterError::Other(
+            "this session cannot change the vendor's permission mode in place".into(),
+        ))
     }
 
     /// Stop the turn in progress without ending the session — §4.2's "explicitly interrupts".

@@ -8,6 +8,7 @@ import { COMPOSER_PILL, COMPOSER_PILL_ICON } from "../composer-chrome.js";
 import { useController, useSessionState } from "../../react/context.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { LongContextToggle } from "../LongContextToggle.js";
+import { PermissionModePicker } from "../PermissionModePicker.js";
 import { ModelIdLine } from "../ModelIdLine.js";
 import { splitModifier } from "../modelIdentity.js";
 import { modelIdToSend, modelOptionsFor, useAvailableModels, type ModelOption } from "../useAvailableModels.js";
@@ -86,6 +87,14 @@ export function ComposerModelPicker({
   const vendor = useSessionState((s) => s.sessions.get(sessionId)?.vendor);
   const machineId = useSessionState((s) => s.sessions.get(sessionId)?.machineId);
   const current = useSessionState((s) => s.sessions.get(sessionId)?.model);
+  /*
+    The approval mode the *daemon* reports for this session, never a local preference.
+
+    Read off the summary for the same reason `current` is: the daemon's word is the only one that is
+    true of the running conversation, and it is what makes the pill agree across every window —
+    including the one that did not switch it. See `SessionSummary.permissionMode`.
+  */
+  const permissionMode = useSessionState((s) => s.sessions.get(sessionId)?.permissionMode);
   const advertised = useAvailableModels(machineId ?? "", vendor);
 
   /*
@@ -381,6 +390,25 @@ export function ComposerModelPicker({
           }}
         />
       ) : null}
+      {/*
+        **What this session asks about**, in the same pill the new-chat card offers, and in the same
+        place in the row: after the model *and* its 1M switch, because that switch is part of the
+        model control and nothing belongs between the two (`e2e/long-context.spec.ts` asserts the
+        adjacency by tabbing from one to the other).
+
+        Live here, unlike the provider beside it: `session.setPermissionMode` is a T0 rebind, so the
+        gate can be moved on a running conversation. Disabled under `disabled`'s *writability* half
+        only — a reader who cannot write here cannot change it — and deliberately **not** under
+        `busy`: a turn in flight is the moment a person most wants to stop being asked (or to start),
+        and the daemon's own gate on this command is about roles rather than about turns.
+      */}
+      <PermissionModePicker
+        vendor={vendor}
+        mode={permissionMode}
+        disabled={!writable}
+        {...(writable ? {} : { disabledWhy: t("session.transcript.modelUnavailableWhy") })}
+        onChange={(next) => controller.setPermissionMode(sessionId, next)}
+      />
       {/*
         The refusal in the accessibility tree as well as in the tooltip. A disabled trigger is not
         focusable, so neither its name nor its description is ever announced *on it* - but the text is

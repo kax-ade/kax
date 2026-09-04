@@ -988,6 +988,43 @@ impl Session {
         Ok(())
     }
 
+    /// Change the CLI's own permission mode for subsequent turns, without restarting the process.
+    ///
+    /// The one mode CADRE reaches for is `plan`, and the reason it needs the *vendor* is that plan
+    /// mode is not a permission at all: it changes what the agent does — produce a plan instead of
+    /// acting — so no gate of ours can imitate it. Every other CADRE permission mode is answered by
+    /// CADRE's own gate ([`crate::ClaudeOptions::gate_tools`]) and never reaches this call.
+    ///
+    /// # It does not switch the gate off, and must not be used as if it did
+    ///
+    /// `gate_tools` stays installed across this call, so `can_use_tool` keeps arriving and a human
+    /// keeps answering. That is deliberate: `plan` is a narrowing, and a caller that reached for
+    /// `bypassPermissions` here would be handing tool permissions to the CLI — which is the state
+    /// [`crate::Event::PermissionGateDisabled`] exists to shout about, not one to enter on purpose.
+    ///
+    /// # What this can and cannot tell you
+    ///
+    /// Exactly [`Session::set_model`]'s answer, and for the same reason. A build that does not know
+    /// the subtype answers `control_response/error` with
+    /// `<`[`wire::UNSUPPORTED_SUBTYPE_MARKER`]`>: set_permission_mode`, which arrives as
+    /// [`ClaudeError::ControlRequestFailed`] with [`ClaudeError::is_unsupported`] true — so a T0
+    /// that cannot happen becomes a reported refusal rather than a silent nothing, and the daemon
+    /// can say "this CLI is too old for plan mode" instead of leaving a picker sitting on a mode
+    /// the session is not in.
+    ///
+    /// It cannot tell you the mode took effect on the *model's* behaviour. The CLI also **renames**
+    /// what it receives — `crate::ClaudeOptions::permission_mode` records `manual` coming back as
+    /// `"default"` on `system/init` — so a caller that needs the resolved value reads the init frame
+    /// rather than trusting its own string.
+    pub async fn set_permission_mode(&self, mode: &str) -> Result<()> {
+        self.control_request(
+            "set_permission_mode",
+            json!({"subtype": "set_permission_mode", "mode": mode}),
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Send an arbitrary control request and await its response.
     ///
     /// `subtype` is passed separately even though it is inside `request`, because it is what the

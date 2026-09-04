@@ -1,4 +1,11 @@
-import type { OrgProjectNode, ProjectInfo, SpawnTargetMsg, Vendor, WorktreeInfo } from "@cadre/protocol";
+import type {
+  OrgProjectNode,
+  PermissionMode,
+  ProjectInfo,
+  SpawnTargetMsg,
+  Vendor,
+  WorktreeInfo,
+} from "@cadre/protocol";
 import type { DraftChat } from "../../store/drafts.js";
 import { DEFAULT_MODEL_ID } from "../modelIdentity.js";
 import { normalizePath } from "../machine-overview.js";
@@ -215,6 +222,20 @@ export function modelArgs(model: string | undefined): Record<string, string> {
   return model === undefined || model === DEFAULT_MODEL_ID ? {} : { model };
 }
 
+/**
+ * `SpawnArgs.permissionMode`, or nothing at all.
+ *
+ * `ask` is dropped for {@link modelArgs}' reason and one of its own. The reason it shares: a spawn
+ * that carries no mode is exactly the spawn every surface sent before this control existed, so the
+ * default path stays byte-identical instead of newly asserting a value. Its own reason is that
+ * `ask` is what *absence* already means on the wire (`DEFAULT_PERMISSION_MODE`), so sending it
+ * would be a second spelling of one state — and the daemon's `permission_mode_grants_all` is
+ * deliberately written so that neither spelling can grant anything.
+ */
+export function permissionModeArgs(mode: PermissionMode | undefined): Record<string, string> {
+  return mode === undefined || mode === "ask" ? {} : { permissionMode: mode };
+}
+
 /** The three writes a send may need, so a test supplies three functions instead of a store. */
 export interface DraftSpawnController {
   addDaemonProject(machineId: string, path: string): Promise<{ projectId: string; path: string }>;
@@ -295,6 +316,7 @@ export async function sendDraft(params: {
   const args = {
     ...(checkoutId !== undefined && orgProjectId !== undefined ? { checkoutId, orgProjectId } : {}),
     ...modelArgs(model),
+    ...permissionModeArgs(draft.permissionMode),
   };
   controller.spawnTo(draftTarget(projectId, folder.project, runIn), draft.vendor, args, machineId, text);
 }

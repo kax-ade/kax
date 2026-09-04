@@ -102,6 +102,7 @@ export const spawn = {
     terminalSwitch: "您切换到终端的操作未发送",
     stop: "您的停止请求未发送",
     modelSwitch: "您的模型切换未发送",
+    permissionMode: "您的授权设置未发送",
     decision: "您的“{{decision}}”决定未发送",
     takeOver: "您的接管请求未发送",
     roleChange: "您对 {{userId}} 的角色变更未发送",

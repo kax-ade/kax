@@ -589,6 +589,10 @@ async fn drive(
                     mcp_servers: None,
                     mode: None,
                     model: model.clone(),
+                    // `cadre` on a terminal offers no permission-mode flag: the picker is the GUI's,
+                    // and a session started here asks about everything -- which is the default and
+                    // the safe reading of a spawn that says nothing.
+                    permission_mode: None,
                     rows: None,
                     extra: std::collections::BTreeMap::new(),
                 },
@@ -990,6 +994,7 @@ mod tests {
 
     fn summary(session_id: &str) -> cadre_protocol::generated::SessionSummary {
         cadre_protocol::generated::SessionSummary {
+            permission_mode: None,
             conversation_id: None,
             cwd: ".".to_string(),
             // The CLI reads `name`, which the daemon has already resolved a title into.

@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use cadre_protocol::binding::redact_endpoint;
+use cadre_protocol::binding::{permission_mode_grants_all, redact_endpoint};
 use cadre_protocol::generated::{
     ApprovalResolvedData, ApprovalResolvedDataDecision, ApprovalResolvedDataScope, BindingSpec,
     DaemonEvent, EventKind, InjectedSpanKind, McpServerConfig, MentionState,
@@ -414,6 +414,18 @@ pub(crate) struct State {
     /// id at all, including one the agent never raised. A `Vec` rather than a set because withdrawal
     /// emits one event per open id and their order is the order they were asked in.
     pub pending_requests: HashMap<String, Vec<String>>,
+    /// sessionId → **who switched the approval gate off**, for as long as it is off.
+    ///
+    /// Not on the binding, which is a wire type and reaches every viewer: this is the daemon's own
+    /// note of an identity, and it exists so an auto-allowed request can be recorded against a real
+    /// person. That is not bookkeeping — `crates/cadre-adapter`'s permission code refuses a
+    /// synthetic approver on the grounds that "the audit log's value is that every row names a real
+    /// person who really decided, and a synthetic approver spends it", and a gate that answered on
+    /// its own with nobody's name attached would spend it just as thoroughly.
+    ///
+    /// Absent for every session in `ask`, which is why the gate reads *this* map rather than the
+    /// mode alone: no name, no automatic answer.
+    pub permission_mode_by: HashMap<String, Viewer>,
     pub escalations: HashMap<String, Escalation>,
     /// sessionId → its standing automation, and the timer arming its next loop fire.
     ///
@@ -622,6 +634,7 @@ impl State {
             claimed_native_ids: HashSet::new(),
             resolved: HashMap::new(),
             pending_requests: HashMap::new(),
+            permission_mode_by: HashMap::new(),
             escalations: HashMap::new(),
             automation: HashMap::new(),
             connections: OrderedMap::default(),
@@ -1190,6 +1203,41 @@ impl State {
     /// for-you write: an observer's `session.rename` reaches nothing else, so a `None` here loses
     /// the name they typed no matter what the arm around it forwards. Callers whose command carries
     /// no correlation key pass `None`.
+    /// Record — or clear — **who owns the decision to stop asking**, at the moment the binding
+    /// really moves.
+    ///
+    /// Called from the three places a binding is committed (a spawn, a T0, a T1) rather than from
+    /// the command that asked for the change, and an independent review is why. Writing it in the
+    /// handler split the two halves apart in both directions:
+    ///
+    /// - a spawn carrying `permissionMode: bypass` recorded the *mode* and no name, so the gate
+    ///   went on asking while every window drew a session that was not being asked about;
+    /// - a change *away* from `bypass` removed the name before the rebind was known to have landed,
+    ///   so a refused transition (an older CLI with no `set_permission_mode`, a queue refusal) left
+    ///   the binding permissive and the gate asking — the same disagreement the other way round.
+    ///
+    /// Committed with the binding, neither can outlive the other. The `Viewer` is
+    /// [`identity_of`]'s, which always produces one, so a permissive mode always has a name in the
+    /// ledger; and if a future path ever reaches here without a mode this build calls permissive,
+    /// the entry is **removed**, which is the fail-closed direction.
+    pub fn note_permission_mode_actor(
+        &mut self,
+        session_id: &str,
+        binding: &BindingSpec,
+        who: &Viewer,
+    ) {
+        // No lookup and no heuristic: every caller passes the identity it was given. An earlier
+        // version searched the attached connections for a matching `user_id` when only an id was to
+        // hand, and an independent review was right that a user with two windows has no defined
+        // "the" connection — the id would have been correct and the display name arbitrary. The
+        // spawn path now carries the caller's own `Viewer` instead (`StartParams::owner`).
+        if permission_mode_grants_all(binding.permission_mode.as_ref()) {
+            self.permission_mode_by.insert(session_id.to_string(), who.clone());
+        } else {
+            self.permission_mode_by.remove(session_id);
+        }
+    }
+
     pub fn refuse_observer(
         &mut self,
         ctx: &ReplyContext,
@@ -1550,6 +1598,17 @@ impl State {
             .and_then(|d| d.get("requestId"))
             .and_then(Value::as_str)
             .map(str::to_string);
+        /*
+          A request the gate is going to answer on somebody's behalf, carried past the match.
+
+          **Not answered inside the arm**, and the reason is an ordering one that a test caught: the
+          `permission_request` itself is not published until the bottom of this function, so
+          resolving inside the arm emitted `approval_resolved` for a request no client had seen --
+          and an earlier draft went further and `return`ed, which dropped the request event
+          altogether. A viewer would have been told a tool call was allowed on their behalf without
+          ever being told what the call was.
+        */
+        let mut auto_allow: Option<(String, Viewer)> = None;
         match event.event.kind {
             // `alive` only, and independent of whether a ContactChannel is configured: what makes a
             // decision auditable must not depend on an optional dependency. A session nothing of ours
@@ -1558,7 +1617,30 @@ impl State {
             EventKind::PermissionRequest if alive => {
                 if let Some(request_id) = request_id {
                     self.track_pending_request(session_id, &request_id);
-                    if self.deps.contact_channel.is_some() {
+                    /*
+                      **Is the gate going to answer this one by itself?**
+
+                      Decided here, next to the ledger entry it depends on, and *acted on* at the
+                      bottom of this function -- see `auto_allow`. Two conditions, both necessary.
+                      The mode must grant everything (`permission_mode_grants_all`, which is `false`
+                      for every mode this build cannot name, so a string from a newer client cannot
+                      become blanket permission), and somebody must own that decision: a session
+                      with no name in `permission_mode_by` is answered by nobody, whatever its mode
+                      says.
+
+                      Tracking the id *first* is what makes the automatic answer go through the same
+                      door as a click -- `resolve_decision` refuses an id that is not outstanding,
+                      which is the guard that makes any decision auditable.
+                    */
+                    auto_allow = permission_mode_grants_all(
+                        self.summaries.get(session_id).and_then(|s| s.permission_mode.as_ref()),
+                    )
+                    .then(|| self.permission_mode_by.get(session_id).cloned())
+                    .flatten()
+                    .map(|by| (request_id.clone(), by));
+                    // An escalation is a human's phone ringing about a question that is already
+                    // answered, so the two are exclusive rather than merely ordered.
+                    if auto_allow.is_none() && self.deps.contact_channel.is_some() {
                         let tool = event
                             .event
                             .data
@@ -1611,6 +1693,18 @@ impl State {
         self.emit(DaemonEvent::SessionEvent(event));
         if let Some(update) = update {
             self.publish_state(session_id, &update);
+        }
+        // **After** the request reached every client, so the answer cannot arrive before the
+        // question. From here it is indistinguishable from a click: the same ledger entry, the same
+        // `approval_resolved` naming a real person, the same delivery to the agent.
+        if let Some((request_id, by)) = auto_allow {
+            self.resolve_decision(
+                session_id,
+                &request_id,
+                Decision::Allow,
+                crate::adapter::ApprovalScope::Once,
+                by,
+            );
         }
     }
 
@@ -2414,6 +2508,11 @@ pub(crate) fn apply_binding(
     summary.conversation_id = Some(conversation_id.to_string());
     summary.mode = Some(binding.mode);
     summary.model.clone_from(&binding.model);
+    // The one field here whose flattening is a *security* requirement rather than a saved round
+    // trip: this function runs on every spawn and every rebind, so it is what makes a session
+    // nobody is being asked about look different in every window rather than only in the one that
+    // switched the gate off. See `SessionSummary.permissionMode`.
+    summary.permission_mode.clone_from(&binding.permission_mode);
     summary.endpoint = binding.endpoint.as_deref().map(|e| redact_endpoint(e).into_owned());
 }
 
@@ -2509,6 +2608,9 @@ pub(crate) fn discovered_summary(
         vendor,
         cwd: cwd.to_string(),
         status: SessionStatus::Running,
+        // No binding of ours executes a discovered conversation, so there is no gate here to be in
+        // any state -- `None` is "not applicable", the same reading `mode` has on this row.
+        permission_mode: None,
         // Both timestamps prefer what the *file* says over what this daemon happened to notice.
         // `now` is the moment of discovery, so for anything a human started before the daemon
         // came up it is simply wrong -- and wrong in a way that shows: a mirror whose `startedAt`
@@ -2588,6 +2690,10 @@ pub(crate) fn spawned_summary(
         vendor,
         cwd: cwd.to_string(),
         status: SessionStatus::Running,
+        // Filled in by `apply_binding` a few lines after every call to this function, from the
+        // binding the spawn actually produced. Left out here rather than taken as a ninth argument:
+        // the binding is the source of truth and two ways to set it is one way to disagree.
+        permission_mode: None,
         // Spawning is work: a session with no events yet was last touched when it started.
         modified_at: Some(started_at.clone()),
         started_at,

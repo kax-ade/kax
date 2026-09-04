@@ -2,6 +2,7 @@ import type { StoreApi } from "zustand/vanilla";
 import type {
   CheckoutCreateRequest,
   ClientCommandMsg,
+  PermissionMode,
   MachineInfo,
   MachineModel,
   MachineModelHarvest,
@@ -443,6 +444,20 @@ export interface Controller {
    * in flight, or an observer.
    */
   setModel(sessionId: string, model: string): void;
+  /**
+   * Change how much of the approval gate is off, on a live conversation.
+   *
+   * `session.setPermissionMode`, a sibling front door to `setModel` above and one line for the same
+   * reason: the change is always `T0`, so no tier machinery reaches this far.
+   *
+   * **Not optimistic, and here that is a safety property rather than a correctness one.** The pill
+   * keeps showing the mode the daemon last reported and moves when the daemon says so, over
+   * `binding_changed` and the summary. A pill that jumped on the click would draw "no approvals"
+   * across a session the daemon had just refused to unlock — an observer, a collaborator asking for
+   * `bypass`, a vendor with no plan mode — which is the one direction this control must never be
+   * wrong in.
+   */
+  setPermissionMode(sessionId: string, mode: PermissionMode): void;
   decide(sessionId: string, requestId: string, decision: "allow" | "deny"): void;
   /**
    * @param force proceed even though it takes an **unexpired** lease from somebody who has not
@@ -4216,6 +4231,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         // A stop that never left has to say so. Silence reads as a stop the daemon ignored, and the
         // next thing the user does about that is press it again — or give up and kill the session.
         { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.stop") }) },
+      );
+    },
+    setPermissionMode(sessionId, mode) {
+      const { userId } = store.getState();
+      send(
+        // `userId` travels, unlike `session.setModel`'s: an auto-allowed request is recorded against
+        // whoever switched the gate off, so the daemon needs a name to put in the ledger rather
+        // than only a connection to attribute to.
+        { type: "session.setPermissionMode", sessionId, userId, mode },
+        // A switch that never left is the dangerous one, exactly as for the model: the pill would
+        // sit on the old mode while the reader believed they had changed it — and in this control
+        // half the failures are refusals the daemon means, so the notice is how they get read.
+        {
+          sessionId,
+          failure: () => ({ sessionId, what: translate("spawn.sendFailure.permissionMode") }),
+        },
       );
     },
     setModel(sessionId, model) {

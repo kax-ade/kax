@@ -189,5 +189,10 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     // the advertisement it arrived in. (Its neighbour `SlashCommandSource` is deliberately
     // **closed** and so is not counted here: an unknown source has no safe reading — guessing
     // forwards a CADRE command to the agent as text, or refuses one the agent would have run.)
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 21);
+    //
+    // And `PermissionMode`, which is the one on this list whose openness is a *security* argument
+    // rather than a compatibility one: `catch`-degrading an unknown mode to `ask` would have an
+    // older client draw "every request goes to a person" over a session where that is false, so the
+    // string is kept and `permission_mode_grants_all` is what refuses to act on it.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 22);
 }
