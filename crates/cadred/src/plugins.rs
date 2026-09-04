@@ -28,23 +28,30 @@ use crate::host::VCS_SESSION_ID;
 
 /// Every plugin this build ships, regardless of whether it is enabled on any machine.
 ///
-/// Three today. Each manifest is the versioned package's own `manifest.json`, embedded at build
+/// Four today. Each manifest is the versioned package's own `manifest.json`, embedded at build
 /// time so the daemon and the bundle it ships beside cannot describe the plugin differently. The
 /// Desktop Pet contributes only a `widget` and the Zero theme only a `theme`: the client hosts both
 /// entirely in the page and never sends a `plugin.call` for either, so their roster entries are the
 /// whole of what the daemon knows about them. Embedding the theme here is also what proves, at
 /// `cargo test` time, that the manifest deserialises into the generated `PluginContributionTheme`.
+/// Asset Studio and Godot Design each contribute an `editor` and a `service`, and each has a
+/// router (`crate::asset_studio`, `crate::godot_ui_design`) that answers its `plugin.call`s.
 #[must_use]
 pub fn bundled_manifests() -> Vec<PluginManifest> {
-    vec![asset_studio_manifest(), desktop_pet_manifest(), zero_theme_manifest()]
+    vec![asset_studio_manifest(), desktop_pet_manifest(), zero_theme_manifest(), godot_ui_design_manifest()]
 }
 
 const ASSET_STUDIO_MANIFEST: &str = include_str!("../../../plugins/asset-studio/manifest.json");
 const DESKTOP_PET_MANIFEST: &str = include_str!("../../../plugins/desktop-pet/manifest.json");
 const ZERO_THEME_MANIFEST: &str = include_str!("../../../plugins/zero-theme/manifest.json");
+const GODOT_UI_DESIGN_MANIFEST: &str = include_str!("../../../plugins/godot-ui-design/manifest.json");
 
 fn asset_studio_manifest() -> PluginManifest {
     serde_json::from_str(ASSET_STUDIO_MANIFEST).expect("plugins/asset-studio/manifest.json is a PluginManifest")
+}
+
+fn godot_ui_design_manifest() -> PluginManifest {
+    serde_json::from_str(GODOT_UI_DESIGN_MANIFEST).expect("plugins/godot-ui-design/manifest.json is a PluginManifest")
 }
 
 fn desktop_pet_manifest() -> PluginManifest {
@@ -609,7 +616,7 @@ mod tests {
     #[test]
     fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
         let manifests = bundled_manifests();
-        assert_eq!(manifests.len(), 3, "asset-studio, desktop-pet and zero-theme");
+        assert_eq!(manifests.len(), 4, "asset-studio, desktop-pet, zero-theme and godot-ui-design");
         let store = PluginsStore::new(temp_dir("zero-theme-bundled"));
         let zero = store
             .list()
@@ -633,6 +640,32 @@ mod tests {
         assert_eq!(theme.fonts.as_ref().and_then(|f| f.body.as_deref()), Some("Space Grotesk"));
         store.set_enabled("zero-theme", true).expect("enable the theme");
         assert!(is_enabled(store.state_dir(), "zero-theme"));
+    }
+
+    /// Godot Design is the fourth bundled plugin and the second with a `service`: an editor tab whose
+    /// calls the daemon routes to a supervised Node child (`crate::godot_ui_design`). Its two settings
+    /// are what the Plugin Store renders and what the service is handed as `config`.
+    #[test]
+    fn godot_design_is_bundled_disabled_with_an_editor_a_service_and_two_settings() {
+        let store = PluginsStore::new(temp_dir("godot-bundled"));
+        let godot = store
+            .list()
+            .into_iter()
+            .find(|s| s.manifest.id == "godot-ui-design")
+            .expect("godot-ui-design is bundled");
+        assert!(!godot.enabled);
+        assert_eq!(godot.manifest.contributions.len(), 2);
+        let keys: Vec<&str> = godot.manifest.settings.as_deref().unwrap_or_default().iter().map(|f| f.key.as_str()).collect();
+        assert_eq!(keys, ["godotPath", "renderTimeoutMs"]);
+        store
+            .write_config("godot-ui-design", &[("godotPath".to_string(), "/opt/godot".to_string())].into_iter().collect(), None)
+            .expect("a declared text setting is accepted");
+        assert_eq!(
+            crate::paths::read_plugin_config(store.state_dir(), "godot-ui-design")["godotPath"],
+            serde_json::Value::String("/opt/godot".into())
+        );
+        store.set_enabled("godot-ui-design", true).expect("enable the plugin");
+        assert!(is_enabled(store.state_dir(), "godot-ui-design"));
     }
 
     #[test]

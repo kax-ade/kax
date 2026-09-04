@@ -102,6 +102,69 @@ and the client turns the contribution into a theme.
   Scenarios `buddy-zero-theme`, `buddy-zero-theme-dark`, `plugin-store-zero-theme-*`; e2e
   `plugin-theme.spec.ts`.
 
+## Godot Design (fourth bundled plugin, 2026-09-04)
+
+`plugins/godot-ui-design/` hosts the upstream DSH plugin `dsh-godot-ui-design` 0.5.0 (a Godot 4
+asset library and screen-design canvas with an agent handoff contract) the way Asset Studio is
+hosted: the upstream tarball under `vendor/`, a `manifest.json` the daemon embeds, `browser.tsx`
+(the frame) and `service.mjs` (the Node child). It is the second plugin with a `service`, and the
+proof that a second service plugin is a router and a bundle rather than a second host.
+
+- **Service.** The upstream host is a DSH plugin: `apply(ctx, config)` registers one RPC handler
+  on `/godot-ui-design` and resolves a project from `ctx.agents.get(sessionId).session.header.cwd`
+  or `ctx.workspaceRegistry.get(workspaceId).path`. `service.mjs` gives it a fake context whose
+  registry knows exactly the workspaces of the requests in flight: the browser's own `sessionId` /
+  `workspaceId` are **dropped** from every payload and replaced by a per-request id that resolves
+  to the workspace the daemon authorised. The endpoint *is* the `plugin.call` method; the answer is
+  the upstream `RpcResult` untouched, wrapped as `{ ok: true, value }` by the daemon. A changed
+  `godotPath` / `renderTimeoutMs` (the two Plugin Store settings, handed over as `config`) disposes
+  the upstream instance and re-applies it, since it memoises the discovered binary and its render
+  service. `service.test.mjs` drives the child over the real frame against the upstream's own
+  fixture project (`test-fixtures/godot-project/`).
+- **Daemon.** `crates/cadred/src/godot_ui_design.rs` is a `Router` built from Asset Studio's own
+  pieces -- `StudioAuthorizer`, `Supervisor`, `NodeLauncher`, `StudioError`, the `reply` envelope --
+  with its own endpoint allowlist (27) and write half (11: layouts, drafts, designs, exports,
+  context preferences). No credentials, no download tokens. `NodeLauncher::new` now takes the plugin
+  id and resolves `CADRE_PLUGIN_ROOT/<id>/service.mjs` (the app hands down `plugin-bundles/`,
+  not one plugin's directory -- `src-tauri/src/paths.rs`), else `plugins/<id>/service.mjs` in a
+  checkout. `DaemonHost` gates it on the roster exactly as it gates the studio; the relay decorator
+  refuses both service plugins by id.
+- **Frame.** The upstream client registers DSH slots; only `conversation.view` is mounted, with a
+  `connection.rpc.call` that goes over the bridge and a session scope whose conversation `send` is
+  `host.sendAgent`. Two size rules the studio's bridge did not need: every answer travels as UTF-8
+  JSON in a **binary** bridge result (a rendered scene is a PNG data URL, far above the 64 KiB
+  inline bound), and a payload above 48 KiB is staged as a blob and named by id (an export carries
+  two data URLs). The bridge, dialogs and `randomId` moved into `plugins/frame-runtime/`
+  (`@cadre/plugin-frame-runtime`), which both frames import; `scripts/plugin-frame-upstream.mjs`
+  is now a table of patches per frame (`window.prompt` in the upstream's *Create blank layout*).
+- **Build.** `plugin-frames.json` entries name their `package`, so `vite.plugin.config.ts` resolves
+  each upstream script from the plugin that depends on it; `pack-sidecar.mjs` packs every entry of
+  `SERVICE_PLUGINS` into `plugin-bundles/<id>/` (workspace deps filtered out, per-plugin required
+  files checked) and `tauri.conf.json` ships both. CSP hashes went from three to five.
+- **Tests.** Scenarios `buddy-godot-design-pane` / `-open` over `scenarios/godotUiDesignFixture.ts`
+  (layered on the studio fixture's runtime, answering only its own plugin's calls); e2e
+  `plugin-godot-real-daemon.spec.ts` installs the plugin from the Plugin Store and asserts the
+  upstream view discovers the fixture project through the real daemon and service.
+
+Known gaps, deliberate:
+
+- The upstream writes its layouts, drafts and exported contracts under **`.dsh-godot-design/`** in
+  the game repo, hard-coded in six modules, and the exported `agent-instructions.md` names that
+  directory as part of the handoff contract. Not moved under `.cadre/` (the studio's store was);
+  doing so is an upstream change.
+- `resolveProject` writes a `project.json` marker into `.dsh-godot-design/` on first use, so a
+  *read* endpoint may create that directory. The daemon's role check gates writes by endpoint, not
+  by what the upstream then does. Unreachable in v1 -- a relay caller is refused before authz and a
+  local connection holds the owner role -- but the day an observer can reach the service, every
+  project-resolving endpoint has to be treated as a write, or the marker moved out of the upstream.
+- One call or one answer carries at most 8 MiB of JSON (`GODOT_UI_DESIGN_MAX_PAYLOAD_BYTES`, the
+  daemon-to-service frame's `MAX_JSON_BYTES`), refused in the frame and in the bridge before staging
+  rather than bounced by the daemon. An export with two 1152x648 PNG data URLs is a few MiB.
+- The daemon kills an idle or disabled service with SIGKILL, which skips the upstream's exit hook.
+  Its Godot worker exits when its TCP peer goes away, but a temporary mirror under
+  `$TMPDIR/dsh-godot-design-*` may be left for the upstream's own watcher to remove next time.
+- The frame does not know the host's theme; the view paints its light palette.
+
 ## Deferred (v1)
 
 MCP tools, remote marketplace,

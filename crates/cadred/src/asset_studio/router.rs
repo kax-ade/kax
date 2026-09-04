@@ -135,7 +135,7 @@ impl Router {
         state_dir: impl Into<PathBuf>,
         node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>,
     ) -> Self {
-        let launcher = Arc::new(super::supervisor::NodeLauncher::new(node_runtime));
+        let launcher = Arc::new(super::supervisor::NodeLauncher::new(node_runtime, ASSET_STUDIO_PLUGIN_ID));
         Self::with_supervisor(authorizer, state_dir, Arc::new(Supervisor::new(launcher)))
     }
 
@@ -428,8 +428,9 @@ impl<'a> DownloadStream<'a> {
 }
 
 /// `plugin.result` carrying `{ ok: true, value }` or `{ ok: false, error }` — the studio's own
-/// vocabulary, which its UI matches on (`code`, `recoverable`, `denial`).
-fn reply(ctx: &dyn ReplyContext, call: &PluginCall, outcome: StudioResult<serde_json::Value>) {
+/// vocabulary, which its UI matches on (`code`, `recoverable`, `denial`). Shared with
+/// `crate::godot_ui_design`, whose frame maps the same envelope onto the upstream `RpcResult`.
+pub(crate) fn reply(ctx: &dyn ReplyContext, call: &PluginCall, outcome: StudioResult<serde_json::Value>) {
     let result = match outcome {
         Ok(value) => serde_json::json!({ "ok": true, "value": value }),
         Err(error) => serde_json::json!({ "ok": false, "error": error }),
