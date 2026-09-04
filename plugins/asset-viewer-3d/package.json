@@ -1,0 +1,20 @@
+{
+  "name": "@cadre/asset-viewer-3d-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./browser": "./browser.ts",
+    "./contract": "./contract.ts"
+  },
+  "files": [
+    "manifest.json"
+  ],
+  "dependencies": {
+    "@cadre/plugin-frame-runtime": "workspace:*",
+    "three": "0.185.1"
+  },
+  "devDependencies": {
+    "@types/three": "0.185.4"
+  }
+}

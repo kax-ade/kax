@@ -33,6 +33,7 @@
  * exactly one transferred `MessagePort`.
  */
 
+import { ASSET_VIEWER_EDITOR_CONTRIBUTION, ASSET_VIEWER_PLUGIN_ID } from "@cadre/asset-viewer-3d-plugin/contract";
 import { DESKTOP_PET_PLUGIN_ID, DESKTOP_PET_WIDGET_CONTRIBUTION } from "@cadre/desktop-pet-plugin/contract";
 import { GODOT_UI_DESIGN_EDITOR_CONTRIBUTION, GODOT_UI_DESIGN_PLUGIN_ID } from "@cadre/godot-ui-design-plugin/contract";
 import { ASSET_STUDIO_EDITOR_CONTRIBUTION, ASSET_STUDIO_PLUGIN_ID } from "../plugins/assetStudioContract.js";
@@ -51,8 +52,12 @@ export const ASSET_STUDIO_BUNDLE_URL = "/plugin-frames/asset-studio.html";
 export const DESKTOP_PET_BUNDLE_URL = "/plugin-frames/desktop-pet.html";
 /** The bundled Godot Design editor document: the host runtime plus the upstream design client. */
 export const GODOT_UI_DESIGN_BUNDLE_URL = "/plugin-frames/godot-ui-design.html";
+/** The bundled Asset Viewer 3D editor document: three.js and the viewer, one inline script. */
+export const ASSET_VIEWER_BUNDLE_URL = "/plugin-frames/asset-viewer-3d.html";
 /** Every frame document this build ships; `pluginAssetOrigin.ts` fetches each once at boot. */
-export const PLUGIN_BUNDLE_URLS: readonly string[] = [ASSET_STUDIO_BUNDLE_URL, DESKTOP_PET_BUNDLE_URL, GODOT_UI_DESIGN_BUNDLE_URL];
+export const PLUGIN_BUNDLE_URLS: readonly string[] = [
+  ASSET_STUDIO_BUNDLE_URL, DESKTOP_PET_BUNDLE_URL, GODOT_UI_DESIGN_BUNDLE_URL, ASSET_VIEWER_BUNDLE_URL,
+];
 
 /**
  * Every editor or widget contribution this build ships a bundle for. A `Map` with literal keys and literal
@@ -62,6 +67,7 @@ const BUNDLES = new Map<string, string>([
   [`${ASSET_STUDIO_PLUGIN_ID} ${ASSET_STUDIO_EDITOR_CONTRIBUTION}`, ASSET_STUDIO_BUNDLE_URL],
   [`${DESKTOP_PET_PLUGIN_ID} ${DESKTOP_PET_WIDGET_CONTRIBUTION}`, DESKTOP_PET_BUNDLE_URL],
   [`${GODOT_UI_DESIGN_PLUGIN_ID} ${GODOT_UI_DESIGN_EDITOR_CONTRIBUTION}`, GODOT_UI_DESIGN_BUNDLE_URL],
+  [`${ASSET_VIEWER_PLUGIN_ID} ${ASSET_VIEWER_EDITOR_CONTRIBUTION}`, ASSET_VIEWER_BUNDLE_URL],
 ]);
 
 /**

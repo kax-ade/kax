@@ -213,6 +213,26 @@ export const session = {
     hide: "隐藏宠物",
   },
 
+  assetViewer: {
+    title: "模型",
+    empty: "此工作区中没有 .glb 或 .gltf 文件。",
+    refresh: "刷新",
+    grid: "网格",
+    axes: "坐标轴",
+    loading: "加载中…",
+    truncated: "扫描提前停止，可能有文件未列出。",
+    tooLarge: "此模型超过查看器的加载上限（32 MiB）。",
+    unsupported: "此模型需要查看器未内置的解码器",
+    noWebgl: "此处不可用 WebGL，无法绘制模型。",
+    noWorkspace: "此会话没有可读取模型的工作区。",
+    unreadable: "无法列出此工作区。",
+    meshes: "网格体",
+    triangles: "三角面",
+    materials: "材质",
+    textures: "贴图",
+    size: "尺寸",
+  },
+
   archivedSessionView: {
     failureNoServer: "此归档位于你尚未加入的服务器上。请从导航栏角落加入该服务器，然后重新打开。",
     failureNoKey: "此归档所封装到的密钥都不属于你——它没有共享给你。",

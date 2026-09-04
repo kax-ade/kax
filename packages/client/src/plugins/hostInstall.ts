@@ -4,9 +4,11 @@
 
 import type { DownloadTokenMsg } from "./assetStudioContract.js";
 import type { Engine } from "../engine/engine.js";
+import type { FileSystem } from "../fs/types.js";
 import { selectViewerUserId } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
 import { registerAssetStudioBridge } from "./assetStudioBridge.js";
+import { registerAssetViewerBridge } from "./assetViewerBridge.js";
 import { registerGodotUiDesignBridge } from "./godotUiDesignBridge.js";
 import {
   AssetStudioTransfers,
@@ -84,6 +86,12 @@ export interface PluginHostDeps {
   store: { getState(): PluginWriteState };
   /** The controller's own `sendInput`: what `host.sendAgent` types into the session. */
   sendInput(sessionId: string, text: string): void;
+  /**
+   * The filesystem seam for a machine -- the same factory `services.setWorkbenchFileSystems` gets,
+   * so Asset Viewer 3D reads a model through the seam the Explorer reads through. Read on every
+   * call: a machine's seam exists only once its connection does.
+   */
+  fileSystemFor(machineId: string): FileSystem | undefined;
 }
 
 /** The live objects an installed host owns, handed back so a test can assert against them. */
@@ -110,7 +118,7 @@ export interface InstalledPluginHost {
  * and `assetStudioBridge.ts` decided *what* it means, so a second opinion here would be a third
  * place for the three to drift apart.
  */
-export function installPluginHost({ engine, store, sendInput }: PluginHostDeps): InstalledPluginHost {
+export function installPluginHost({ engine, store, sendInput, fileSystemFor }: PluginHostDeps): InstalledPluginHost {
   const client = new PluginClient(engine);
   const transfers = new AssetStudioTransfers(
     engine,
@@ -144,13 +152,18 @@ export function installPluginHost({ engine, store, sendInput }: PluginHostDeps):
   };
 
   const uninstall = setPluginHostRuntime(runtime);
-  // Both bundled editor plugins register against the one seam: their bridges are keyed by
-  // (plugin, contribution, method), so neither can answer for the other.
+  // Every bundled plugin registers against the one seam: their bridges are keyed by
+  // (plugin, contribution, method), so none can answer for another.
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterGodot = registerGodotUiDesignBridge();
+  const unregisterViewer = registerAssetViewerBridge({
+    workspaceFor: (machineId, sessionId) => pluginSessionWorkspace(store.getState(), machineId, sessionId),
+    fileSystemFor,
+  });
   const unregister = () => {
     unregisterStudio();
     unregisterGodot();
+    unregisterViewer();
   };
   let disposed = false;
 

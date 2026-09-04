@@ -303,6 +303,7 @@ describe("installPluginHost", () => {
       engine: fake.engine,
       store: { getState: () => state },
       sendInput: (sessionId, text) => typed.push([sessionId, text]),
+      fileSystemFor: () => undefined,
     });
     return { fake, host, typed };
   }
@@ -315,6 +316,7 @@ describe("installPluginHost", () => {
       engine: fake.engine,
       store: { getState: () => writeState({ kind: "local" }) },
       sendInput: () => {},
+      fileSystemFor: () => undefined,
     });
 
     expect(host.client).toBeInstanceOf(PluginClient);
@@ -557,5 +559,40 @@ describe("installPluginHost", () => {
       expect(host.runtime.canWrite(machineId, SESSION)).toBe(false);
     }
     host.dispose();
+  });
+});
+
+describe("installPluginHost and Asset Viewer 3D", () => {
+  afterEach(() => {
+    resetPluginBridgeMethods();
+    resetPluginHostRuntime();
+  });
+
+  const VIEWER = { pluginId: "asset-viewer-3d", contributionId: "asset-viewer-3d.editor" };
+
+  it("registers the viewer's methods over the page's filesystem seam, and unregisters them on dispose", async () => {
+    const fake = createFakeEngine();
+    const seen: string[] = [];
+    const host = installPluginHost({
+      engine: fake.engine,
+      store: { getState: () => writeState({ kind: "local" }) },
+      sendInput: () => {},
+      fileSystemFor: (machineId) => {
+        seen.push(machineId);
+        return undefined;
+      },
+    });
+    const session = new PluginBridgeSession({ ...VIEWER, instanceId: INSTANCE, machineId: MACHINE, sessionId: SESSION }, () => true);
+    const themed = await session.handle({ ...bridgeRequest("viewer.theme"), ...VIEWER });
+    expect((themed as PluginBridgeCallResult).result).toEqual({ dark: false });
+    // The seam is consulted per call with the frame's own machine, and a machine with no seam is a
+    // readable refusal rather than a throw.
+    const listed = await session.handle({ ...bridgeRequest("viewer.list"), ...VIEWER });
+    expect(seen).toEqual([MACHINE]);
+    expect(((listed as PluginBridgeCallResult).result as { error?: string }).error).toMatch(/workspace/);
+
+    host.dispose();
+    const after = await session.handle({ ...bridgeRequest("viewer.theme"), ...VIEWER });
+    expect(isBridgeError(after)).toBe(true);
   });
 });

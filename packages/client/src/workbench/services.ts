@@ -118,6 +118,15 @@ export function setWorkbenchFileSystems(factory: MachineFileSystemFactory): void
 }
 
 /**
+ * The filesystem seam for one machine, from whichever factory is installed -- the same answer the
+ * `cadre://` provider gets. For the page's other readers of a machine's files (a plugin bridge that
+ * hands a frame a file's bytes), so they read through the one seam rather than build a second.
+ */
+export function workbenchFileSystem(machineId: string): FileSystem | undefined {
+  return fileSystemFor(machineId);
+}
+
+/**
  * How a machine spells its paths, from the roster the store holds (`MachineInfo.pathStyle`).
  *
  * Injected like the filesystem factory and for the same reason - this module never imports the

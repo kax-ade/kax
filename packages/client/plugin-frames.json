@@ -11,5 +11,8 @@
     "entry": "godot-ui-design.html",
     "upstream": "dsh-godot-ui-design/client",
     "package": "@cadre/godot-ui-design-plugin"
+  },
+  "asset-viewer-3d": {
+    "entry": "asset-viewer-3d.html"
   }
 }

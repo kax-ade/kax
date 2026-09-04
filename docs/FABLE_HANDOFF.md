@@ -164,6 +164,56 @@ Known gaps, deliberate:
   Its Godot worker exits when its TCP peer goes away, but a temporary mirror under
   `$TMPDIR/dsh-godot-design-*` may be left for the upstream's own watcher to remove next time.
 - The frame does not know the host's theme; the view paints its light palette.
+## Asset Viewer 3D (fifth bundled plugin, 2026-09-04)
+
+`plugins/asset-viewer-3d/` is an `editor` contribution with no service and no permissions: a sidebar
+of the session workspace's `.glb` / `.gltf` files and a three.js viewport that draws the selected
+one (orbit, grid, axes, a mesh summary; light and dark follow the host). `manifest.json`,
+`contract.ts` (the five `viewer.*` methods, the limits, the payload shapes, and the pure glTF
+helpers both sides share), `browser.ts` (the frame, on the shared `plugins/frame-runtime` bridge,
+with three.js inlined by the build). The daemon only embeds the manifest
+(`crates/cadred/src/plugins.rs`); no `plugin.call` is ever sent.
+
+- **Host side.** `plugins/assetViewerBridge.ts`, registered by `installPluginHost` beside Asset
+  Studio's table. `viewer.list` is a breadth-first scan of the session cwd (depth <= 6, <= 5000
+  entries, <= 300 models, trimmed to 48 KiB of JSON; never into `node_modules`/`.git`/`target`/
+  `dist`/`build`/`.cadre` in any case or a dot-directory; a root that will not list is a readable
+  refusal, an empty one is not). `viewer.read` hands over one *model's* bytes as the bridge's
+  transferred binary result. `viewer.readResource` hands over one of that model's external buffers
+  or images, **only if the model's own document names that `uri`**: the host parses the model it
+  read and remembers its references, so a frame cannot read a stray `.png` by inventing one.
+  `viewer.theme` is polled; `viewer.rendered` is the frame telling the page a model is on screen.
+  It reads through the same per-machine filesystem seam the Explorer reads through -- `main.tsx` now
+  builds that factory once and hands it to both `services.setWorkbenchFileSystems` and the plugin
+  host -- and the session cwd comes from `pluginSessionWorkspace`.
+- **Paths and fencing.** Paths cross the bridge relative to the workspace root; the host joins them
+  onto the root, normalises, and refuses anything that climbs out, names a drive, or is the root
+  itself. Reads are also refused by extension (models; `.bin`/`.png`/`.jpg`/`.jpeg`/`.webp` for
+  resources) and `stat` first, refusing a file over the bridge's 32 MiB binary ceiling before a byte
+  is pulled. The daemon's own grant check (`crates/cadred/src/fs.rs`) remains the boundary; a
+  symlink inside the workspace is the workspace's business, as it is for the Explorer.
+- **Refusals the reader sees** (`tooLarge`, `noWorkspace`, `unreadable`) travel as an ordinary
+  `{ error }` result: the bridge collapses a thrown handler to one generic string on purpose, so a
+  message meant for a person cannot be a throw.
+- **No fetch, ever.** The frame can fetch nothing (`connect-src` has no `blob:`). External buffers
+  and images arrive over the bridge and reach GLTFLoader as `data:` URLs through
+  `LoadingManager.setURLModifier`, which refuses any URL it was not handed. An image *embedded* in
+  a buffer becomes a `blob:` the loader mints itself -- and GLTFLoader would read it with
+  `ImageBitmapLoader` (a `fetch`) wherever `createImageBitmap` exists, so the frame deletes that
+  global and the loader falls back to `TextureLoader` (an `<img>`, which `img-src blob:` allows).
+  GLB is the fast path (`parse(arrayBuffer)`); Draco / Basis / meshopt need a fetchable decoder and
+  are refused by name from `extensionsRequired`. One model may reference at most 64 files and
+  128 MiB in total; a load the reader clicked away from is abandoned at its next await.
+- **Rendering** is on demand (camera, resize, theme and model changes request one frame), disposal
+  covers geometries, materials, textures, skeletons, the PMREM target and the helpers, and a runner
+  without WebGL gets `data-viewer-gl="unavailable"` with the file list still working.
+- **Build.** A third entry in `plugin-frames.json`; the frame is one inline script of ~650 KB
+  (`bundle-budget.mjs` raised accordingly). `csp.spec.ts` asserts four inline-script hashes now.
+  Scenarios `buddy-asset-viewer-3d` and `buddy-asset-viewer-3d-open` over generated, textured cube
+  models (`scenarios/assetViewerFixture.ts`: a GLB with its PNG embedded, a `.gltf` with external
+  `.bin` and `.png`); the harness waits on `viewer.rendered`. Unit `plugins/assetViewerBridge.test.ts`,
+  `scenarios/assetViewerFixture.test.ts`, the wiring case in `hostInstall.test.ts`; e2e
+  `plugin-asset-viewer.spec.ts`.
 
 ## Deferred (v1)
 

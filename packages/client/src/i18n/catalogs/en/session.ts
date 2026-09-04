@@ -556,6 +556,30 @@ export const session = {
     hide: "Hide the pet",
   },
 
+  /**
+   * Asset Viewer 3D's frame, which has no catalogue of its own: the host hands it these with every
+   * `viewer.list` (`plugins/assetViewerBridge.ts`). The stats words follow a number.
+   */
+  assetViewer: {
+    title: "Models",
+    empty: "No .glb or .gltf files in this workspace.",
+    refresh: "Refresh",
+    grid: "Grid",
+    axes: "Axes",
+    loading: "Loading…",
+    truncated: "The scan stopped early; some files may be missing.",
+    tooLarge: "This model is larger than the viewer will load (32 MiB).",
+    unsupported: "This model needs a decoder the viewer does not ship",
+    noWebgl: "WebGL is not available here, so the model cannot be drawn.",
+    noWorkspace: "This session has no live workspace to read models from.",
+    unreadable: "The workspace could not be listed.",
+    meshes: "meshes",
+    triangles: "triangles",
+    materials: "materials",
+    textures: "textures",
+    size: "size",
+  },
+
   archivedSessionView: {
     failureNoServer:
       "This archive lives on a server you are not on. Join it from the corner of the rail, then open this again.",

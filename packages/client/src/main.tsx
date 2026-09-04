@@ -180,6 +180,28 @@ async function main(): Promise<void> {
   });
 
   /**
+   * Every file the workbench shows comes down the daemon connection (D1) - including this machine's.
+   *
+   * One client for the page, subscribed to the engine once, so it survives a transport swap
+   * (local -> relay) without re-registering; one seam per machine on top of it, cached here and
+   * handed to both readers of it -- `services.ts` for the workbench and the plugin host for Asset
+   * Viewer 3D -- so there is one seam per machine, not one per reader. There is no Tauri filesystem
+   * left to fall back to, which is the point: the capability in `src-tauri/capabilities/default.json`
+   * no longer grants the webview the disk.
+   */
+  const fsClient = createDaemonFsClient(engine);
+  const machineFileSystems = new Map<string, ReturnType<typeof createDaemonFileSystem>>();
+  const machineFileSystem = (machineId: string) => {
+    const key = machineId.toLowerCase();
+    let fs = machineFileSystems.get(key);
+    if (!fs) {
+      fs = createDaemonFileSystem(fsClient, machineId);
+      machineFileSystems.set(key, fs);
+    }
+    return fs;
+  };
+
+  /**
    * The one seam a sandboxed plugin frame reaches the app through, installed for the page.
    *
    * Here rather than anywhere under `workbench/` because that tree may not import the store, and
@@ -191,7 +213,12 @@ async function main(): Promise<void> {
    * The disposer is deliberately dropped. See that module's header: the engine, the store and the
    * controller beside it have no teardown either, and `pagehide` is not one.
    */
-  installPluginHost({ engine, store, sendInput: (sessionId, text) => controller.sendInput(sessionId, text) });
+  installPluginHost({
+    engine,
+    store,
+    sendInput: (sessionId, text) => controller.sendInput(sessionId, text),
+    fileSystemFor: machineFileSystem,
+  });
 
   // Built-ins apply immediately; user themes merge in once disk read resolves.
   bootstrapPlatformThemes(store, platform);
@@ -334,17 +361,6 @@ async function main(): Promise<void> {
   }
 
   /**
-   * Every file the workbench shows comes down the daemon connection (D1) - including this machine's.
-   *
-   * One client for the page, subscribed to the engine once, so it survives a transport swap
-   * (local -> relay) without re-registering; one seam per machine on top of it, cached by
-   * `services.ts`. There is no Tauri filesystem left to fall back to, which is the point: the
-   * capability in `src-tauri/capabilities/default.json` no longer grants the webview the disk.
-   */
-  const fsClient = createDaemonFsClient(engine);
-  const machineFileSystems = new Map<string, ReturnType<typeof createDaemonFileSystem>>();
-
-  /**
    * The `.monaco-workbench` host, built **imperatively before React**.
    *
    * This ordering is the whole point of the cutover's initialization design:
@@ -377,15 +393,7 @@ async function main(): Promise<void> {
       // Read through on every call, not captured: a roster row can arrive (or be upgraded) long
       // after the workbench started, and the provider must pick that up without re-registering.
       services.setWorkbenchPathStyles((machineId) => machinePathStyles()(machineId));
-      services.setWorkbenchFileSystems((machineId) => {
-        const key = machineId.toLowerCase();
-        let fs = machineFileSystems.get(key);
-        if (!fs) {
-          fs = createDaemonFileSystem(fsClient, machineId);
-          machineFileSystems.set(key, fs);
-        }
-        return fs;
-      });
+      services.setWorkbenchFileSystems(machineFileSystem);
       await services.initWorkbench(host);
       return services;
     });

@@ -73,9 +73,18 @@ const MIB = 1024 * 1024;
  * `assetStudio-*.css` (0.058 MiB), fetched only after an enabled Asset Studio tab is opened. The
  * remainder is the host bridge, manifest/settings UI and shared protocol surface that CADRE needs
  * to discover and open a plugin safely.
+ *
+ * ## Raised to 20.0 for the bundled Asset Viewer 3D frame (2026-09-04)
+ *
+ * Measured after a clean web build, `18.86 -> 19.48 MiB`: the whole delta is
+ * `plugin-frames/asset-viewer-3d.html` (0.62 MiB), three.js r185 plus the viewer inlined into one
+ * frame document, fetched only when an enabled Asset Viewer 3D tab is opened -- off the first-paint
+ * path like the other two frames. The starting figure is itself past the 17.5 set for Asset Studio:
+ * the tree had grown 1.3 MiB since that measurement without this number moving, which this section
+ * records rather than hides. 20.0 is the new total plus half a MiB of room, no more.
  */
 const BUDGET = {
-  totalMiB: 17.5,
+  totalMiB: 20.0,
   largestChunkMiB: 4.0,
 };
 

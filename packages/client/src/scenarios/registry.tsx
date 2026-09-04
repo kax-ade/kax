@@ -35,6 +35,7 @@ import { setMachinePlugins as mirrorMachinePlugins } from "../workbench/pluginRe
 import { setPluginAssetOriginForTest, type PluginAssetOriginState } from "../workbench/pluginAssetOrigin.js";
 import { installAssetStudioFixture } from "./assetStudioFixture.js";
 import { installGodotUiDesignFixture } from "./godotUiDesignFixture.js";
+import { assetViewerFixtureFiles, installAssetViewerFixture } from "./assetViewerFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { MachineSettingsPage } from "../components/workspacePages/MachineSettingsPage.js";
@@ -2137,6 +2138,20 @@ function WorkbenchBoot({
         ) {
           return;
         }
+        // The frame's document is at an opaque origin, so its first model landing is invisible from
+        // here -- except that the viewer reports it over the bridge (`viewer.rendered`), and the
+        // fixture publishes the reports. A screenshot waits for the first one.
+        if (openPlugin === "asset-viewer-3d") {
+          if (
+            !(await settleWhen(
+              marker,
+              () => unless((window.__cadreAssetViewerFixture?.rendered.length ?? 0) > 0, "the viewer to report its first model drawn"),
+              alive,
+            ))
+          ) {
+            return;
+          }
+        }
         if (buddy) {
           const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
           await buddyLayoutSettled();
@@ -2559,6 +2574,11 @@ function workbenchScenario(
      * "zero-theme-zero"` to actually paint in it; on its own it only makes the theme available.
      */
     zeroThemeEnabled?: boolean;
+    /**
+     * With `pluginEnabled`, turn Asset Viewer 3D on too, and put its fixture models into the
+     * in-memory workspace so the viewer has something to list and draw.
+     */
+    assetViewerEnabled?: boolean;
   },
 ): ReactElement {
   const { store, controller, mock } = createScenarioContext(options);
@@ -2574,7 +2594,8 @@ function workbenchScenario(
       enabled: plugin.manifest.id === "asset-studio"
         || (options.petEnabled === true && plugin.manifest.id === "desktop-pet")
         || (options.zeroThemeEnabled === true && plugin.manifest.id === "zero-theme")
-        || (options.godotEnabled === true && plugin.manifest.id === "godot-ui-design"),
+        || (options.godotEnabled === true && plugin.manifest.id === "godot-ui-design")
+        || (options.assetViewerEnabled === true && plugin.manifest.id === "asset-viewer-3d"),
     }));
     store.getState().setMachinePlugins("machine-studio", enabled);
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
@@ -2589,6 +2610,9 @@ function workbenchScenario(
     installAssetStudioFixture();
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
     if (options.godotEnabled) installGodotUiDesignFixture();
+    // The viewer's frame asks this page for the workspace's models; its real method table over the
+    // in-memory filesystem installed below is what makes the sidebar list something.
+    if (options.assetViewerEnabled) installAssetViewerFixture(store);
   }
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
@@ -2760,7 +2784,10 @@ function workbenchScenario(
     },
     // Binary, so the preview's local image goes through the widened read rather than through a
     // string the fixture happened to be able to hold.
-    { [EDITOR_MARKDOWN_IMAGE_PATH]: markdownFixturePng() },
+    {
+      [EDITOR_MARKDOWN_IMAGE_PATH]: markdownFixturePng(),
+      ...(options.assetViewerEnabled ? assetViewerFixtureFiles(EDITOR_CWD) : {}),
+    },
   );
   return (
     <PlatformProvider value={platform}>
@@ -3356,7 +3383,7 @@ const MACHINE_MODELS_FRESH: MachineModel[] = [
  * gemini configuration: an empty entry list would claim a look that never happened.
  */
 /**
- * The three real bundled plugins, exactly as `crates/cadred/src/plugins.rs::bundled_manifests`
+ * The five real bundled plugins, exactly as `crates/cadred/src/plugins.rs::bundled_manifests`
  * describes them -- kept in step by hand rather than generated, the same way every other roster
  * fixture in this file stands in for a daemon this scenario has none of.
  */
@@ -3433,12 +3460,24 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
     },
     enabled: false,
   },
+  {
+    manifest: {
+      id: "asset-viewer-3d",
+      name: "Asset Viewer 3D",
+      version: "0.1.0",
+      description: "Browse and inspect the glTF and GLB models in the session's workspace: orbit, zoom, grid, axes, and a mesh summary.",
+      permissions: [],
+      contributions: [{ kind: "editor", id: "asset-viewer-3d.editor", title: "Asset Viewer 3D", entry: "asset-viewer-3d.html" }],
+    },
+    enabled: false,
+  },
 ];
 
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
   "asset-studio": { action: "asset-studio:asset-studio.editor", title: "Asset Studio" },
   "godot-ui-design": { action: "godot-ui-design:godot-ui-design.editor", title: "Godot Design" },
+  "asset-viewer-3d": { action: "asset-viewer-3d:asset-viewer-3d.editor", title: "Asset Viewer 3D" },
 } as const;
 type PluginOpenTarget = keyof typeof PLUGIN_OPEN_TARGETS;
 
@@ -10494,6 +10533,38 @@ export const SCENARIOS: Scenario[] = [
         pluginEnabled: true,
         godotEnabled: true,
         openPlugin: "godot-ui-design",
+      });
+    },
+  },
+  {
+    id: "buddy-asset-viewer-3d",
+    title: "Buddy - Asset Viewer 3D enabled, with models in the workspace",
+    description:
+      "Asset Viewer 3D enabled on the session's machine, whose in-memory workspace holds a textured GLB crate and "
+      + "a .gltf robot with an external .bin and .png (plus decoys under node_modules and .git that the scan must "
+      + "skip). The header's plugins menu offers the viewer as an editor.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        pluginEnabled: true,
+        assetViewerEnabled: true,
+      });
+    },
+  },
+  {
+    id: "buddy-asset-viewer-3d-open",
+    title: "Buddy - Asset Viewer 3D open on the crate",
+    description:
+      "The same scenario after the plugins menu opens Asset Viewer 3D: the sidebar lists both models, the "
+      + "first is drawn on the grid with its mesh summary in the toolbar.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        pluginEnabled: true,
+        assetViewerEnabled: true,
+        openPlugin: "asset-viewer-3d",
       });
     },
   },

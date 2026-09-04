@@ -27,6 +27,7 @@
   "dependencies": {
     "@assistant-ui/react": "0.15.8",
     "@cadre/asset-studio-plugin": "workspace:*",
+    "@cadre/asset-viewer-3d-plugin": "workspace:*",
     "@cadre/crypto": "workspace:*",
     "@cadre/desktop-pet-plugin": "workspace:*",
     "@cadre/godot-ui-design-plugin": "workspace:*",
