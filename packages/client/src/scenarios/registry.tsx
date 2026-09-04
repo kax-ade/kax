@@ -34,7 +34,7 @@ import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { setMachinePlugins as mirrorMachinePlugins } from "../workbench/pluginRegistry.js";
 import { setPluginAssetOriginForTest, type PluginAssetOriginState } from "../workbench/pluginAssetOrigin.js";
 import { installAssetStudioFixture } from "./assetStudioFixture.js";
-import { installGodotUiDesignFixture } from "./godotUiDesignFixture.js";
+import { installUiStudioFixture } from "./uiStudioFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { MachineSettingsPage } from "../components/workspacePages/MachineSettingsPage.js";
@@ -2581,7 +2581,7 @@ function workbenchScenario(
     /** With `pluginEnabled`, turn the Desktop Pet on too, so its widget floats over the workbench. */
     petEnabled?: boolean;
     /** With `pluginEnabled`, turn UI Studio on too, answered by its in-page fixture. */
-    godotEnabled?: boolean;
+    uiStudioEnabled?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
      * "zero-theme-zero"` to actually paint in it; on its own it only makes the theme available.
@@ -2617,7 +2617,7 @@ function workbenchScenario(
       enabled: plugin.manifest.id === "asset-studio"
         || (options.petEnabled === true && plugin.manifest.id === "desktop-pet")
         || (options.zeroThemeEnabled === true && plugin.manifest.id === "zero-theme")
-        || (options.godotEnabled === true && plugin.manifest.id === "godot-ui-design"),
+        || (options.uiStudioEnabled === true && plugin.manifest.id === "ui-studio"),
     }));
     store.getState().setMachinePlugins("machine-studio", enabled);
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
@@ -2631,7 +2631,7 @@ function workbenchScenario(
     // editor part's own restore, both of which are later than this render.
     installAssetStudioFixture();
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
-    if (options.godotEnabled) installGodotUiDesignFixture();
+    if (options.uiStudioEnabled) installUiStudioFixture();
   }
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
@@ -3460,14 +3460,14 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
   },
   {
     manifest: {
-      id: "godot-ui-design",
+      id: "ui-studio",
       name: "UI Studio",
-      version: "0.5.1",
+      version: "0.6.0",
       description: "Turns the session's Godot 4 project into a visual asset library and an editable screen-design canvas, then hands the agent a strict implementation contract. Project scripts are never executed and source scenes are never edited.",
       permissions: ["storage"],
       contributions: [
-        { kind: "editor", id: "godot-ui-design.editor", title: "UI Studio", entry: "godot-ui-design.html" },
-        { kind: "service", id: "godot-ui-design.service", name: "UI Studio Service" },
+        { kind: "editor", id: "ui-studio.editor", title: "UI Studio", entry: "ui-studio.html" },
+        { kind: "service", id: "ui-studio.service", name: "UI Studio Service" },
       ],
       settings: [
         { key: "godotPath", kind: "text", label: "Godot executable", labels: { "zh-CN": "Godot 可执行文件" }, placeholder: "/Applications/Godot.app/Contents/MacOS/Godot" },
@@ -3481,7 +3481,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
   "asset-studio": { action: "asset-studio:asset-studio.editor", title: "Asset Studio" },
-  "godot-ui-design": { action: "godot-ui-design:godot-ui-design.editor", title: "UI Studio" },
+  "ui-studio": { action: "ui-studio:ui-studio.editor", title: "UI Studio" },
 } as const;
 type PluginOpenTarget = keyof typeof PLUGIN_OPEN_TARGETS;
 
@@ -10731,7 +10731,7 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "buddy-godot-design-pane",
+    id: "buddy-ui-studio-pane",
     title: "Buddy - UI Studio enabled beside Asset Studio",
     description:
       "Both editor plugins enabled on the session's machine, with a file open in the right group. The plugins "
@@ -10742,12 +10742,12 @@ export const SCENARIOS: Scenario[] = [
         layoutMode: "buddy",
         openFile: true,
         pluginEnabled: true,
-        godotEnabled: true,
+        uiStudioEnabled: true,
       });
     },
   },
   {
-    id: "buddy-godot-design-pane-open",
+    id: "buddy-ui-studio-pane-open",
     title: "Buddy - UI Studio open in the right editor group",
     description:
       "The upstream UI Studio client running in its sandboxed frame against the in-page fixture: one discovered "
@@ -10758,8 +10758,8 @@ export const SCENARIOS: Scenario[] = [
         layoutMode: "buddy",
         openFile: true,
         pluginEnabled: true,
-        godotEnabled: true,
-        openPlugin: "godot-ui-design",
+        uiStudioEnabled: true,
+        openPlugin: "ui-studio",
       });
     },
   },

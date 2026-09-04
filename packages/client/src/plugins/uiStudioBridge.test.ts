@@ -9,11 +9,11 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  GODOT_UI_DESIGN_EDITOR_CONTRIBUTION,
-  GODOT_UI_DESIGN_HOST_SEND_AGENT,
-  GODOT_UI_DESIGN_METHODS,
-  GODOT_UI_DESIGN_PLUGIN_ID,
-} from "@cadre/godot-ui-design-plugin/contract";
+  UI_STUDIO_EDITOR_CONTRIBUTION,
+  UI_STUDIO_HOST_SEND_AGENT,
+  UI_STUDIO_METHODS,
+  UI_STUDIO_PLUGIN_ID,
+} from "@cadre/ui-studio-plugin/contract";
 import {
   PLUGIN_BRIDGE_GENERIC_FAILURE,
   PluginBridgeSession,
@@ -24,26 +24,26 @@ import {
   type PluginBridgeCallResult,
 } from "../workbench/pluginBridge.js";
 import {
-  GODOT_UI_DESIGN_ANSWER_TOO_LARGE,
-  GODOT_UI_DESIGN_PAYLOAD_TOO_LARGE,
-  GODOT_UI_DESIGN_WRITE_METHODS,
+  UI_STUDIO_ANSWER_TOO_LARGE,
+  UI_STUDIO_PAYLOAD_TOO_LARGE,
+  UI_STUDIO_WRITE_METHODS,
   encodeEnvelope,
-  registerGodotUiDesignBridge,
+  registerUiStudioBridge,
   resolvePayload,
-} from "./godotUiDesignBridge.js";
-import { GODOT_UI_DESIGN_MAX_PAYLOAD_BYTES } from "@cadre/godot-ui-design-plugin/contract";
+} from "./uiStudioBridge.js";
+import { UI_STUDIO_MAX_PAYLOAD_BYTES } from "@cadre/ui-studio-plugin/contract";
 import { resetPluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "./hostRuntime.js";
 
 const IDENTITY = {
-  pluginId: GODOT_UI_DESIGN_PLUGIN_ID,
-  contributionId: GODOT_UI_DESIGN_EDITOR_CONTRIBUTION,
+  pluginId: UI_STUDIO_PLUGIN_ID,
+  contributionId: UI_STUDIO_EDITOR_CONTRIBUTION,
   instanceId: "instance-1",
   machineId: "m-1",
   sessionId: "s-1",
 };
 
 /**
- * `crates/cadred/src/godot_ui_design.rs`'s `WRITE_METHODS`, transcribed by hand -- the copy that has
+ * `crates/cadred/src/ui_studio.rs`'s `WRITE_METHODS`, transcribed by hand -- the copy that has
  * to be checked against the daemon when either moves, rather than the module under test asserting
  * that a list equals itself.
  */
@@ -98,15 +98,15 @@ function decode(result: PluginBridgeCallResult): unknown {
 
 describe("the contract", () => {
   it("classifies exactly the daemon's write endpoints as writes", () => {
-    expect([...GODOT_UI_DESIGN_WRITE_METHODS].sort()).toEqual([...DAEMON_WRITE_METHODS].sort());
-    for (const method of DAEMON_WRITE_METHODS) expect(GODOT_UI_DESIGN_METHODS).toContain(method);
+    expect([...UI_STUDIO_WRITE_METHODS].sort()).toEqual([...DAEMON_WRITE_METHODS].sort());
+    for (const method of DAEMON_WRITE_METHODS) expect(UI_STUDIO_METHODS).toContain(method);
   });
 });
 
-describe("registerGodotUiDesignBridge", () => {
+describe("registerUiStudioBridge", () => {
   it("forwards an inline payload as the plugin.call params and answers with the envelope as bytes", async () => {
     const runtime = fakeRuntime({ call: vi.fn(async () => ({ ok: true, value: { ok: true, value: { scenes: [1] } } })) });
-    registerGodotUiDesignBridge();
+    registerUiStudioBridge();
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const outcome = await session.handle(request("scene.list", { payload: { projectId: "p1" } }));
     expect(outcome?.type).toBe("cadre-plugin-bridge.result");
@@ -116,7 +116,7 @@ describe("registerGodotUiDesignBridge", () => {
 
   it("takes a staged payload by id and forwards the object it decodes to", async () => {
     const runtime = fakeRuntime({ call: vi.fn(async () => ({ ok: true, value: { ok: true, value: {} } })) });
-    registerGodotUiDesignBridge();
+    registerUiStudioBridge();
     const session = new PluginBridgeSession(IDENTITY, () => true);
     // Large enough to need more than one 256 KiB chunk, as an export with two data URLs does.
     const big = { design: { elements: Array.from({ length: 16000 }, (_, index) => ({ id: `element-${index}` })) } };
@@ -142,7 +142,7 @@ describe("registerGodotUiDesignBridge", () => {
     // A rendered scene: one data URL of a few hundred KiB inside the upstream `RpcResult`.
     const envelope = { ok: true, value: { ok: true, value: { imageDataUrl: `data:image/png;base64,${"A".repeat(300 * 1024)}` } } };
     fakeRuntime({ call: vi.fn(async () => envelope) });
-    registerGodotUiDesignBridge();
+    registerUiStudioBridge();
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const outcome = await session.handle(request("scene.preview", { payload: { projectId: "p1", scenePath: "res://ui/hud.tscn" } }));
     expect(outcome?.type).toBe("cadre-plugin-bridge.result");
@@ -154,16 +154,16 @@ describe("registerGodotUiDesignBridge", () => {
   });
 
   it("holds both carriers to the service frame's 8 MiB, above which the daemon could not carry them", () => {
-    const oversize = new Uint8Array(GODOT_UI_DESIGN_MAX_PAYLOAD_BYTES + 1).fill(0x20);
-    expect(() => resolvePayload({ blobId: "b" }, { takeBlob: () => oversize })).toThrow(GODOT_UI_DESIGN_PAYLOAD_TOO_LARGE);
-    expect(() => encodeEnvelope({ ok: true, value: "x".repeat(GODOT_UI_DESIGN_MAX_PAYLOAD_BYTES) })).toThrow(GODOT_UI_DESIGN_ANSWER_TOO_LARGE);
+    const oversize = new Uint8Array(UI_STUDIO_MAX_PAYLOAD_BYTES + 1).fill(0x20);
+    expect(() => resolvePayload({ blobId: "b" }, { takeBlob: () => oversize })).toThrow(UI_STUDIO_PAYLOAD_TOO_LARGE);
+    expect(() => encodeEnvelope({ ok: true, value: "x".repeat(UI_STUDIO_MAX_PAYLOAD_BYTES) })).toThrow(UI_STUDIO_ANSWER_TOO_LARGE);
     const fits = new Uint8Array(new TextEncoder().encode(JSON.stringify({ a: 1 })));
     expect(resolvePayload({ blobId: "b" }, { takeBlob: () => fits })).toEqual({ a: 1 });
   });
 
   it("refuses a call that names both carriers, or neither, without reaching the runtime", async () => {
     const runtime = fakeRuntime({ call: vi.fn(async () => ({ ok: true })) });
-    registerGodotUiDesignBridge();
+    registerUiStudioBridge();
     const session = new PluginBridgeSession(IDENTITY, () => true);
     for (const params of [{}, { payload: {}, blobId: "x" }, { payload: "text" }, { blobId: "" }, "nope"]) {
       const outcome = await session.handle(request("status", params));
@@ -175,7 +175,7 @@ describe("registerGodotUiDesignBridge", () => {
 
   it("refuses a blob id nothing was staged under", async () => {
     const runtime = fakeRuntime({ call: vi.fn(async () => ({ ok: true })) });
-    registerGodotUiDesignBridge();
+    registerUiStudioBridge();
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const outcome = await session.handle(request("design.save", { blobId: "never-staged" }));
     expect(outcome?.type).toBe("cadre-plugin-bridge.error");
@@ -184,32 +184,32 @@ describe("registerGodotUiDesignBridge", () => {
 
   it("refuses every write endpoint for a viewer who cannot write, and lets reads through", async () => {
     const runtime = fakeRuntime({ call: vi.fn(async () => ({ ok: true, value: { ok: true, value: {} } })) });
-    registerGodotUiDesignBridge();
+    registerUiStudioBridge();
     const session = new PluginBridgeSession(IDENTITY, () => false);
-    for (const method of GODOT_UI_DESIGN_METHODS) {
+    for (const method of UI_STUDIO_METHODS) {
       const outcome = await session.handle(request(method, { payload: {} }));
-      if (GODOT_UI_DESIGN_WRITE_METHODS.has(method)) expect(outcome?.type, method).toBe("cadre-plugin-bridge.error");
+      if (UI_STUDIO_WRITE_METHODS.has(method)) expect(outcome?.type, method).toBe("cadre-plugin-bridge.error");
       else expect(outcome?.type, method).toBe("cadre-plugin-bridge.result");
     }
-    const sent = await session.handle(request(GODOT_UI_DESIGN_HOST_SEND_AGENT, { text: "build the HUD" }));
+    const sent = await session.handle(request(UI_STUDIO_HOST_SEND_AGENT, { text: "build the HUD" }));
     expect(sent?.type).toBe("cadre-plugin-bridge.error");
-    expect(runtime.call).toHaveBeenCalledTimes(GODOT_UI_DESIGN_METHODS.length - GODOT_UI_DESIGN_WRITE_METHODS.size);
+    expect(runtime.call).toHaveBeenCalledTimes(UI_STUDIO_METHODS.length - UI_STUDIO_WRITE_METHODS.size);
   });
 
   it("types the task into the session for host.sendAgent, and refuses an empty one", async () => {
     const runtime = fakeRuntime({ sendInput: vi.fn(() => true) });
-    registerGodotUiDesignBridge();
+    registerUiStudioBridge();
     const session = new PluginBridgeSession(IDENTITY, () => true);
-    const outcome = await session.handle(request(GODOT_UI_DESIGN_HOST_SEND_AGENT, { text: "Implement the HUD" }));
+    const outcome = await session.handle(request(UI_STUDIO_HOST_SEND_AGENT, { text: "Implement the HUD" }));
     expect((outcome as PluginBridgeCallResult).result).toEqual({ sent: true });
     expect(runtime.sendInput).toHaveBeenCalledWith(IDENTITY, "Implement the HUD");
-    const empty = await session.handle(request(GODOT_UI_DESIGN_HOST_SEND_AGENT, { text: "   " }));
+    const empty = await session.handle(request(UI_STUDIO_HOST_SEND_AGENT, { text: "   " }));
     expect(empty?.type).toBe("cadre-plugin-bridge.error");
   });
 
   it("does not answer an endpoint the plugin does not have", async () => {
     const runtime = fakeRuntime({ call: vi.fn(async () => ({ ok: true })) });
-    registerGodotUiDesignBridge();
+    registerUiStudioBridge();
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const outcome = await session.handle(request("readDownload", { payload: {} }));
     expect(outcome?.type).toBe("cadre-plugin-bridge.error");
@@ -218,7 +218,7 @@ describe("registerGodotUiDesignBridge", () => {
 
   it("unregisters everything on dispose", async () => {
     fakeRuntime();
-    const dispose = registerGodotUiDesignBridge();
+    const dispose = registerUiStudioBridge();
     dispose();
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const outcome = await session.handle(request("status", { payload: {} }));

@@ -21,8 +21,8 @@ const PATCHES = {
       count: 1,
     },
   ],
-  // `dsh-godot-ui-design/client`
-  "godot-ui-design": [
+  // `ui-studio/client`
+  "ui-studio": [
     // `createBlank`, a `useCallback(async () => …)`: the name of a new blank layout.
     { from: /window\.prompt\("Layout name", "New screen"\)/g, to: '(await __cadreDialogs.prompt("Layout name", "New screen"))', count: 1 },
     // `exportDesign`, `async (send) => …`: replacing a non-empty composer draft. The frame's draft is

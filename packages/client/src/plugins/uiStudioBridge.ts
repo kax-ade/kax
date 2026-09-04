@@ -18,13 +18,13 @@
  */
 
 import {
-  GODOT_UI_DESIGN_EDITOR_CONTRIBUTION,
-  GODOT_UI_DESIGN_HOST_SEND_AGENT,
-  GODOT_UI_DESIGN_MAX_PAYLOAD_BYTES,
-  GODOT_UI_DESIGN_METHODS,
-  GODOT_UI_DESIGN_PLUGIN_ID,
-  GODOT_UI_DESIGN_WRITE_METHODS,
-} from "@cadre/godot-ui-design-plugin/contract";
+  UI_STUDIO_EDITOR_CONTRIBUTION,
+  UI_STUDIO_HOST_SEND_AGENT,
+  UI_STUDIO_MAX_PAYLOAD_BYTES,
+  UI_STUDIO_METHODS,
+  UI_STUDIO_PLUGIN_ID,
+  UI_STUDIO_WRITE_METHODS,
+} from "@cadre/ui-studio-plugin/contract";
 import {
   pluginBridgeBinaryResult,
   registerPluginBridgeMethod,
@@ -35,15 +35,15 @@ import {
 import { requirePluginHostRuntime } from "./hostRuntime.js";
 import type { PluginIdentity } from "./pluginClient.js";
 
-export { GODOT_UI_DESIGN_WRITE_METHODS } from "@cadre/godot-ui-design-plugin/contract";
+export { UI_STUDIO_WRITE_METHODS } from "@cadre/ui-studio-plugin/contract";
 
-export const GODOT_UI_DESIGN_BAD_PARAMS = "the parameters for this method are malformed";
-export const GODOT_UI_DESIGN_BLOB_MISSING = "no staged payload for this call";
-export const GODOT_UI_DESIGN_PAYLOAD_NOT_JSON = "the staged payload is not a JSON object";
-/** A staged payload above what the daemon can frame to its service (`GODOT_UI_DESIGN_MAX_PAYLOAD_BYTES`). */
-export const GODOT_UI_DESIGN_PAYLOAD_TOO_LARGE = "the staged payload is larger than the service frame carries";
+export const UI_STUDIO_BAD_PARAMS = "the parameters for this method are malformed";
+export const UI_STUDIO_BLOB_MISSING = "no staged payload for this call";
+export const UI_STUDIO_PAYLOAD_NOT_JSON = "the staged payload is not a JSON object";
+/** A staged payload above what the daemon can frame to its service (`UI_STUDIO_MAX_PAYLOAD_BYTES`). */
+export const UI_STUDIO_PAYLOAD_TOO_LARGE = "the staged payload is larger than the service frame carries";
 /** The daemon's answer, once encoded, is outside what the bridge will hand over. */
-export const GODOT_UI_DESIGN_ANSWER_TOO_LARGE = "the answer is not within the transfer size bounds";
+export const UI_STUDIO_ANSWER_TOO_LARGE = "the answer is not within the transfer size bounds";
 
 /** Exactly the five fields the bridge validated -- the daemon checks the same five. */
 function callIdentity(identity: PluginBridgeIdentity): PluginIdentity {
@@ -65,26 +65,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * and so freed -- whatever happens next). Exactly one of the two, or the call is malformed.
  */
 export function resolvePayload(params: unknown, context: Pick<PluginBridgeCallContext, "takeBlob">): Record<string, unknown> {
-  if (!isRecord(params)) throw new Error(GODOT_UI_DESIGN_BAD_PARAMS);
+  if (!isRecord(params)) throw new Error(UI_STUDIO_BAD_PARAMS);
   const inline = params.payload;
   const blobId = params.blobId;
   if (blobId === undefined) {
-    if (!isRecord(inline)) throw new Error(GODOT_UI_DESIGN_BAD_PARAMS);
+    if (!isRecord(inline)) throw new Error(UI_STUDIO_BAD_PARAMS);
     return inline;
   }
-  if (inline !== undefined || typeof blobId !== "string" || blobId.length === 0) throw new Error(GODOT_UI_DESIGN_BAD_PARAMS);
+  if (inline !== undefined || typeof blobId !== "string" || blobId.length === 0) throw new Error(UI_STUDIO_BAD_PARAMS);
   const bytes = context.takeBlob(blobId);
-  if (bytes === undefined) throw new Error(GODOT_UI_DESIGN_BLOB_MISSING);
+  if (bytes === undefined) throw new Error(UI_STUDIO_BLOB_MISSING);
   // The bridge's own blob ceiling is 32 MiB; the daemon frames at most 8 MiB to the service, and a
   // payload it would refuse is refused here rather than parsed, forwarded and bounced.
-  if (bytes.byteLength > GODOT_UI_DESIGN_MAX_PAYLOAD_BYTES) throw new Error(GODOT_UI_DESIGN_PAYLOAD_TOO_LARGE);
+  if (bytes.byteLength > UI_STUDIO_MAX_PAYLOAD_BYTES) throw new Error(UI_STUDIO_PAYLOAD_TOO_LARGE);
   let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
-    throw new Error(GODOT_UI_DESIGN_PAYLOAD_NOT_JSON);
+    throw new Error(UI_STUDIO_PAYLOAD_NOT_JSON);
   }
-  if (!isRecord(parsed)) throw new Error(GODOT_UI_DESIGN_PAYLOAD_NOT_JSON);
+  if (!isRecord(parsed)) throw new Error(UI_STUDIO_PAYLOAD_NOT_JSON);
   return parsed;
 }
 
@@ -97,7 +97,7 @@ export function encodeEnvelope(envelope: unknown): PluginBridgeBinaryResult {
   const bytes = encoded instanceof Uint8Array ? encoded : new Uint8Array(encoded);
   // The same ceiling the service frame has: the daemon cannot have carried more, so more here is a
   // malformed answer, not a large one.
-  if (bytes.byteLength === 0 || bytes.byteLength > GODOT_UI_DESIGN_MAX_PAYLOAD_BYTES) throw new Error(GODOT_UI_DESIGN_ANSWER_TOO_LARGE);
+  if (bytes.byteLength === 0 || bytes.byteLength > UI_STUDIO_MAX_PAYLOAD_BYTES) throw new Error(UI_STUDIO_ANSWER_TOO_LARGE);
   return pluginBridgeBinaryResult(bytes, { encoding: "json" });
 }
 
@@ -105,11 +105,11 @@ export function encodeEnvelope(envelope: unknown): PluginBridgeBinaryResult {
  * Register every UI Studio method on the editor contribution's bridge; one disposer for the lot.
  * Idempotent: `registerPluginBridgeMethod` keys on (plugin, contribution, method) and replaces.
  */
-export function registerGodotUiDesignBridge(): () => void {
+export function registerUiStudioBridge(): () => void {
   const disposers: (() => void)[] = [];
-  for (const method of GODOT_UI_DESIGN_METHODS) {
-    disposers.push(registerPluginBridgeMethod(GODOT_UI_DESIGN_PLUGIN_ID, GODOT_UI_DESIGN_EDITOR_CONTRIBUTION, method, {
-      requiresWrite: GODOT_UI_DESIGN_WRITE_METHODS.has(method),
+  for (const method of UI_STUDIO_METHODS) {
+    disposers.push(registerPluginBridgeMethod(UI_STUDIO_PLUGIN_ID, UI_STUDIO_EDITOR_CONTRIBUTION, method, {
+      requiresWrite: UI_STUDIO_WRITE_METHODS.has(method),
       handler: async (params, identity, context) => {
         const payload = resolvePayload(params, context);
         return encodeEnvelope(await requirePluginHostRuntime().call(callIdentity(identity), method, payload));
@@ -117,7 +117,7 @@ export function registerGodotUiDesignBridge(): () => void {
     }));
   }
   // A write: the generated task lands in the session's composer and is sent. Observers may not prompt.
-  disposers.push(registerPluginBridgeMethod(GODOT_UI_DESIGN_PLUGIN_ID, GODOT_UI_DESIGN_EDITOR_CONTRIBUTION, GODOT_UI_DESIGN_HOST_SEND_AGENT, {
+  disposers.push(registerPluginBridgeMethod(UI_STUDIO_PLUGIN_ID, UI_STUDIO_EDITOR_CONTRIBUTION, UI_STUDIO_HOST_SEND_AGENT, {
     requiresWrite: true,
     handler: (params, identity) => sendAgent(params, identity),
   }));
@@ -129,6 +129,6 @@ export function registerGodotUiDesignBridge(): () => void {
 /** `host.sendAgent`: type `text` into the session this tab is bound to. */
 function sendAgent(params: unknown, identity: PluginBridgeIdentity): { sent: boolean } {
   const text = (params as { text?: unknown } | null)?.text;
-  if (typeof text !== "string" || text.trim().length === 0) throw new Error(GODOT_UI_DESIGN_BAD_PARAMS);
+  if (typeof text !== "string" || text.trim().length === 0) throw new Error(UI_STUDIO_BAD_PARAMS);
   return { sent: requirePluginHostRuntime().sendInput(callIdentity(identity), text) };
 }

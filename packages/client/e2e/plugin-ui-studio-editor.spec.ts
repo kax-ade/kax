@@ -7,13 +7,13 @@
  * What only a real browser shows here: the second inline script (the upstream client) registered
  * through the module loader the first installed, the bridge handshake transferred a port, every
  * answer crossed back as bytes and was decoded into the upstream's `RpcResult`, and the view drew
- * the project. `godotUiDesignBridge.test.ts` owns the allowlist and the carriers.
+ * the project. `uiStudioBridge.test.ts` owns the allowlist and the carriers.
  */
 import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "./_fixtures.js";
-import { openGodotDesign } from "./_plugin-menu.js";
+import { openUiStudio } from "./_plugin-menu.js";
 import { gotoScenario } from "./_ready";
-import { GODOT_UI_DESIGN_FIXTURE_PROJECT_ID, GODOT_UI_DESIGN_FIXTURE_PROJECT_NAME } from "../src/scenarios/godotUiDesignFixture.js";
+import { UI_STUDIO_FIXTURE_PROJECT_ID, UI_STUDIO_FIXTURE_PROJECT_NAME } from "../src/scenarios/uiStudioFixture.js";
 
 function pluginFrames(page: Page): Locator {
   return page.locator("[data-cadre-plugin-pane] iframe");
@@ -27,7 +27,7 @@ test.describe("UI Studio editor tab", () => {
     });
     page.on("pageerror", (error) => consoleErrors.push(error.message));
 
-    await gotoScenario(page, "buddy-godot-design-pane");
+    await gotoScenario(page, "buddy-ui-studio-pane");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
 
     // Both editor plugins are enabled, so the menu offers both -- and only opens the one asked for.
@@ -36,7 +36,7 @@ test.describe("UI Studio editor tab", () => {
     await expect(page.getByRole("menuitem", { name: "UI Studio", exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
 
-    await openGodotDesign(page);
+    await openUiStudio(page);
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
 
     const layout = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
@@ -53,7 +53,7 @@ test.describe("UI Studio editor tab", () => {
     // `project.discover` answered one project, so the upstream selected it: its project picker holds
     // that one option (an `<option>` is never "visible" to Playwright, so the count is the assertion),
     // and the scene picker it then filled from `scene.list` defaults to the first serialized scene.
-    await expect(view.locator(`option[value="${GODOT_UI_DESIGN_FIXTURE_PROJECT_ID}"]`)).toHaveText(GODOT_UI_DESIGN_FIXTURE_PROJECT_NAME);
+    await expect(view.locator(`option[value="${UI_STUDIO_FIXTURE_PROJECT_ID}"]`)).toHaveText(UI_STUDIO_FIXTURE_PROJECT_NAME);
     await expect(view.getByRole("combobox").filter({ hasText: "res://ui/hud.tscn" })).toHaveValue("res://ui/hud.tscn");
     // The recommendations the fixture answered `design.suggest` with.
     await expect(view.getByRole("heading", { name: "Gameplay HUD" })).toBeVisible();
@@ -61,7 +61,7 @@ test.describe("UI Studio editor tab", () => {
     await expect(view.getByText("The Asset Canvas host is out of date")).toHaveCount(0);
 
     // The calls the upstream made on mount reached the fixture in the order its effects run.
-    const calls = await page.evaluate(() => window.__cadreGodotUiDesignFixture!.calls);
+    const calls = await page.evaluate(() => window.__cadreUiStudioFixture!.calls);
     expect(calls.slice(0, 2).sort()).toEqual(["project.discover", "status"]);
     expect(calls).toContain("design.suggest");
     expect(calls).toContain("asset.list");

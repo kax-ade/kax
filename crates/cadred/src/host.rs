@@ -180,7 +180,7 @@ pub struct DaemonHost {
     /// the tests that only exercise `daemon.info` build a host with nothing attached.
     asset_studio: Option<crate::asset_studio::Router>,
     /// Answers a UI Studio `plugin.call` when set; the same shape and the same hazard.
-    godot_ui_design: Option<crate::godot_ui_design::Router>,
+    ui_studio: Option<crate::ui_studio::Router>,
     /// What a `machine.models.read` should report, which is the whole advertisement — vendor
     /// harvests and custom ids together — and therefore not something this host can compute.
     ///
@@ -207,7 +207,7 @@ impl std::fmt::Debug for DaemonHost {
             .field("fs", &self.fs.is_some())
             .field("shells", &self.shells.is_some())
             .field("asset_studio", &self.asset_studio.is_some())
-            .field("godot_ui_design", &self.godot_ui_design.is_some())
+            .field("ui_studio", &self.ui_studio.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -243,7 +243,7 @@ impl DaemonHost {
             search: None,
             history: None,
             asset_studio: None,
-            godot_ui_design: None,
+            ui_studio: None,
             advertised_models: Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
             plugins: None,
             refresh_models: None,
@@ -270,8 +270,8 @@ impl DaemonHost {
             if let Some(studio) = &self.asset_studio {
                 shared.set_service(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio.clone()));
             }
-            if let Some(godot) = &self.godot_ui_design {
-                shared.set_service(crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID, Arc::new(godot.clone()));
+            if let Some(ui_studio) = &self.ui_studio {
+                shared.set_service(crate::ui_studio::UI_STUDIO_PLUGIN_ID, Arc::new(ui_studio.clone()));
             }
             if let Some(node) = &self.node_runtime {
                 shared.set_node_runtime(Arc::clone(node));
@@ -316,8 +316,8 @@ impl DaemonHost {
         if let Some(studio) = &self.asset_studio {
             shared.set_service(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio.clone()));
         }
-        if let Some(godot) = &self.godot_ui_design {
-            shared.set_service(crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID, Arc::new(godot.clone()));
+        if let Some(ui_studio) = &self.ui_studio {
+            shared.set_service(crate::ui_studio::UI_STUDIO_PLUGIN_ID, Arc::new(ui_studio.clone()));
         }
         if let Some(node) = &self.node_runtime {
             shared.set_node_runtime(Arc::clone(node));
@@ -404,8 +404,8 @@ impl DaemonHost {
         if let Some(studio) = &self.asset_studio {
             studio.set_enabled(self.plugin_enabled(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID));
         }
-        if let Some(godot) = &self.godot_ui_design {
-            godot.set_enabled(self.plugin_enabled(crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID));
+        if let Some(ui_studio) = &self.ui_studio {
+            ui_studio.set_enabled(self.plugin_enabled(crate::ui_studio::UI_STUDIO_PLUGIN_ID));
         }
     }
 
@@ -419,8 +419,8 @@ impl DaemonHost {
         if plugin_id == crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID {
             return self.asset_studio.clone().map(|router| Arc::new(router) as Arc<dyn crate::plugins::ServicePlugin>);
         }
-        if plugin_id == crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID {
-            return self.godot_ui_design.clone().map(|router| Arc::new(router) as Arc<dyn crate::plugins::ServicePlugin>);
+        if plugin_id == crate::ui_studio::UI_STUDIO_PLUGIN_ID {
+            return self.ui_studio.clone().map(|router| Arc::new(router) as Arc<dyn crate::plugins::ServicePlugin>);
         }
         None
     }
@@ -445,11 +445,11 @@ impl DaemonHost {
 
     /// Answer a UI Studio `plugin.call`; see [`Self::with_asset_studio`].
     #[must_use]
-    pub fn with_godot_ui_design(mut self, godot: crate::godot_ui_design::Router) -> Self {
+    pub fn with_ui_studio(mut self, ui_studio: crate::ui_studio::Router) -> Self {
         if let Some(shared) = &self.plugins {
-            shared.set_service(crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID, Arc::new(godot.clone()));
+            shared.set_service(crate::ui_studio::UI_STUDIO_PLUGIN_ID, Arc::new(ui_studio.clone()));
         }
-        self.godot_ui_design = Some(godot);
+        self.ui_studio = Some(ui_studio);
         self.settle_asset_studio();
         self
     }

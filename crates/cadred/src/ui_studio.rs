@@ -1,4 +1,4 @@
-//! CADRE's narrow host for the versioned UI Studio package (`plugins/godot-ui-design`).
+//! CADRE's narrow host for the versioned UI Studio package (`plugins/ui-studio`).
 //!
 //! The same shape as [`crate::asset_studio`], minus what the studio needs and this plugin does
 //! not: no credentials (Godot runs on this machine, nothing is paid for), and no download
@@ -30,16 +30,16 @@ pub use crate::asset_studio::router::reply_unroutable;
 use crate::asset_studio::supervisor::{NodeLauncher, Supervisor};
 use crate::asset_studio::{StudioError, StudioResult};
 
-pub const GODOT_UI_DESIGN_PLUGIN_ID: &str = "godot-ui-design";
-pub const GODOT_UI_DESIGN_SERVICE_CONTRIBUTION: &str = "godot-ui-design.service";
-pub const GODOT_UI_DESIGN_EDITOR_CONTRIBUTION: &str = "godot-ui-design.editor";
-pub const CONTRIBUTIONS: [&str; 2] = [GODOT_UI_DESIGN_SERVICE_CONTRIBUTION, GODOT_UI_DESIGN_EDITOR_CONTRIBUTION];
+pub const UI_STUDIO_PLUGIN_ID: &str = "ui-studio";
+pub const UI_STUDIO_SERVICE_CONTRIBUTION: &str = "ui-studio.service";
+pub const UI_STUDIO_EDITOR_CONTRIBUTION: &str = "ui-studio.editor";
+pub const CONTRIBUTIONS: [&str; 2] = [UI_STUDIO_SERVICE_CONTRIBUTION, UI_STUDIO_EDITOR_CONTRIBUTION];
 
 /// How often an idle child is looked for. The studio's sweeper runs on its token TTL; this plugin
 /// mints none, so the period is its own.
 const SWEEP_PERIOD_MS: u64 = 60_000;
 
-/// Every endpoint the upstream `apply()` dispatches -- `plugins/godot-ui-design/contract.ts`'s
+/// Every endpoint the upstream `apply()` dispatches -- `plugins/ui-studio/contract.ts`'s
 /// list, verbatim. The endpoint *is* the `plugin.call` method.
 pub const METHODS: &[&str] = &[
     "status", "project.discover", "scene.list", "scene.open", "scene.preview",
@@ -50,7 +50,7 @@ pub const METHODS: &[&str] = &[
     "context.list", "context.save", "draft.save",
 ];
 
-/// The endpoints that write into the project's `.dsh-godot-design/`. Authorised for a writing role
+/// The endpoints that write into the project's `.ui-studio/`. Authorised for a writing role
 /// only; the service refuses them again when the write bit it is handed is off.
 const WRITE_METHODS: &[&str] = &[
     "layout.copy", "layout.copyLocal", "layout.save", "layout.rebaseScene", "layout.importScene",
@@ -90,7 +90,7 @@ impl std::fmt::Debug for Router {
 }
 
 impl Router {
-    /// The production router: a supervisor whose child runs `plugins/godot-ui-design/service.mjs`
+    /// The production router: a supervisor whose child runs `plugins/ui-studio/service.mjs`
     /// on whatever Node `node_runtime` resolves.
     #[must_use]
     pub fn new(
@@ -98,7 +98,7 @@ impl Router {
         state_dir: impl Into<PathBuf>,
         node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>,
     ) -> Self {
-        let launcher = Arc::new(NodeLauncher::new(node_runtime, GODOT_UI_DESIGN_PLUGIN_ID));
+        let launcher = Arc::new(NodeLauncher::new(node_runtime, UI_STUDIO_PLUGIN_ID));
         Self::with_supervisor(authorizer, state_dir, Arc::new(Supervisor::new(launcher)))
     }
 
@@ -175,7 +175,7 @@ impl Router {
     }
 
     async fn resolve(&self, call: &PluginCall, ctx: &dyn ReplyContext, generation: u64) -> StudioResult<Caller> {
-        if call.plugin_id != GODOT_UI_DESIGN_PLUGIN_ID {
+        if call.plugin_id != UI_STUDIO_PLUGIN_ID {
             return Err(StudioError::denied("no-policy", "That call is not addressed to UI Studio."));
         }
         if !CONTRIBUTIONS.contains(&call.contribution_id.as_str()) {
@@ -193,7 +193,7 @@ impl Router {
     }
 
     /// One frame to the child. Everything authorisation decided is in the workspace and the write
-    /// bit; the plugin's configured settings (`<state_dir>/godot-ui-design.json`, what the Plugin
+    /// bit; the plugin's configured settings (`<state_dir>/ui-studio.json`, what the Plugin
     /// Store wrote) ride along as `config`, read per call so a changed Godot path lands on the next
     /// render rather than the next daemon.
     async fn dispatch(&self, call: &PluginCall, caller: &Caller) -> StudioResult<serde_json::Value> {
@@ -202,7 +202,7 @@ impl Router {
             return Err(StudioError::new("UNKNOWN_METHOD", format!("UI Studio has no '{method}' endpoint.")));
         }
         let params = call.params.clone().unwrap_or(serde_json::Value::Null);
-        let config = serde_json::Value::Object(crate::paths::read_plugin_config(&self.inner.state_dir, GODOT_UI_DESIGN_PLUGIN_ID));
+        let config = serde_json::Value::Object(crate::paths::read_plugin_config(&self.inner.state_dir, UI_STUDIO_PLUGIN_ID));
         let body = serde_json::json!({ "config": config, "params": params });
         let answered = self
             .inner
@@ -247,8 +247,8 @@ mod tests {
         PluginCall {
             r#type: PluginCall::TYPE.to_string(),
             context: PluginContextRef { machine_id: "m1".into(), session_id: Some("s1".into()) },
-            plugin_id: GODOT_UI_DESIGN_PLUGIN_ID.into(),
-            contribution_id: GODOT_UI_DESIGN_EDITOR_CONTRIBUTION.into(),
+            plugin_id: UI_STUDIO_PLUGIN_ID.into(),
+            contribution_id: UI_STUDIO_EDITOR_CONTRIBUTION.into(),
             instance_id: Some("tab-1".into()),
             method: method.into(),
             params: Some(params),
@@ -276,7 +276,7 @@ mod tests {
     }
 
     fn temp_dir(label: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("cadred-godot-{label}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cadred-ui-studio-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
@@ -285,7 +285,7 @@ mod tests {
     #[tokio::test]
     async fn a_read_is_framed_with_the_configured_settings_and_the_workspace_and_no_secret() {
         let dir = temp_dir("read");
-        std::fs::write(dir.join("godot-ui-design.json"), r#"{"godotPath":"/opt/godot","renderTimeoutMs":"45000"}"#).unwrap();
+        std::fs::write(dir.join("ui-studio.json"), r#"{"godotPath":"/opt/godot","renderTimeoutMs":"45000"}"#).unwrap();
         let router = router(&dir, Some(cadre_protocol::generated::Role::Owner));
         let wire = Arc::new(Wire::default());
         router.handle(call("scene.list", serde_json::json!({ "projectId": "p1" })), wire.clone()).await;
@@ -350,8 +350,8 @@ mod tests {
     fn the_manifest_and_the_router_agree_on_the_plugin_and_its_contributions() {
         let manifest = crate::plugins::bundled_manifests()
             .into_iter()
-            .find(|m| m.id == GODOT_UI_DESIGN_PLUGIN_ID)
-            .expect("godot-ui-design is bundled");
+            .find(|m| m.id == UI_STUDIO_PLUGIN_ID)
+            .expect("ui-studio is bundled");
         let mut ids: Vec<String> = manifest
             .contributions
             .iter()

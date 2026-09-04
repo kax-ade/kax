@@ -11,7 +11,7 @@ export async function openAssetStudio(page: Page): Promise<void> {
 }
 
 /** Open UI Studio the same way: the plugins menu, then its editor contribution's title. */
-export async function openGodotDesign(page: Page): Promise<void> {
+export async function openUiStudio(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Plugins", exact: true }).click();
   await page.getByRole("menuitem", { name: "UI Studio", exact: true }).click();
 }

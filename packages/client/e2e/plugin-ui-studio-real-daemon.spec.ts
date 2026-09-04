@@ -26,7 +26,7 @@ import {
 } from "../src/test-support/rust-daemon.js";
 
 const SESSION_NAME = "UI Studio real service";
-const FIXTURE_PROJECT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "plugins", "godot-ui-design", "test-fixtures", "godot-project");
+const FIXTURE_PROJECT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "plugins", "ui-studio", "test-fixtures", "godot-project");
 
 let dist: DistServer;
 let daemon: RunningDaemon | undefined;
@@ -51,8 +51,8 @@ test.afterEach(async () => {
 
 async function boot(page: Page): Promise<void> {
   test.setTimeout(300_000);
-  const cwd = mkdtempSync(join(tmpdir(), "cadre-godot-ui-workspace-"));
-  const stateDir = mkdtempSync(join(tmpdir(), "cadre-godot-ui-state-"));
+  const cwd = mkdtempSync(join(tmpdir(), "cadre-ui-studio-workspace-"));
+  const stateDir = mkdtempSync(join(tmpdir(), "cadre-ui-studio-state-"));
   scratch.push(cwd, stateDir);
   // The upstream package's own integration fixture: a Godot 4 project with a text scene, an
   // inherited scene and a script that must never run. Discovery walks three levels down from the
@@ -72,8 +72,8 @@ async function boot(page: Page): Promise<void> {
 
   const settings = {
     daemonUrl: daemon.url,
-    userId: "godot-ui-user",
-    name: "Godot UI User",
+    userId: "ui-studio-user",
+    name: "UI Studio User",
     themeId: "quiet-editorial",
     themeMode: "light",
     servers: [],
