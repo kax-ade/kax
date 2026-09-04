@@ -58,6 +58,14 @@ export interface MentionCandidate {
   readonly userId: string;
   readonly name: string;
   readonly online: boolean;
+  /**
+   * The reader themselves.
+   *
+   * Carried rather than compared against the store at render time so the row that says `(You)` and
+   * the sort that puts it first read the same fact. What picking it *means* is not a display
+   * detail — see `mentionCandidates.ts`.
+   */
+  readonly self?: boolean;
 }
 
 /**
