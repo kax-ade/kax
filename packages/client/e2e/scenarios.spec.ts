@@ -921,12 +921,23 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   const toolBox = (await tool.boundingBox())!;
   expect(toolBox.x).toBeLessThan(centre);
 
-  // A status detail is still on screen - a previous pass dropped every one of them. Centred, so it
-  // reads as an aside between turns rather than as a turn.
-  const status = viewport.getByText(/Dropped 12 tool results/);
+  // A machinery row is still on screen, and its payload is still *reachable* - a pass before last
+  // dropped every detail on the floor, and this is what guards against that.
+  //
+  // What changed with the log ladder is where the payload sits. `compacting` has no label, so the
+  // row draws the vendor's own phase under an `[info]` marker, and the detail is behind a collapsed
+  // disclosure rather than inline - which is the mechanism that used to put a vendor's raw marker
+  // text in a human conversation. So: the row is visible and centred, the payload is in the tree and
+  // hidden, and one click brings it out.
+  const status = viewport.locator("summary").filter({ hasText: "[info] compacting" });
   await expect(status).toBeVisible();
   const statusBox = (await status.boundingBox())!;
   expect(statusBox.x + statusBox.width / 2).toBeCloseTo(centre, 0);
+
+  const detail = viewport.getByText(/Dropped 12 tool results/);
+  await expect(detail).toBeHidden();
+  await status.click();
+  await expect(detail).toBeVisible();
 
   // The turn's three thinking statuses are one block with one header, and the reasoning reads as
   // quiet grey text under it rather than sitting behind an arrow. A regression here is not subtle:

@@ -68,6 +68,7 @@ import {
 import type { Theme, ThemeMode } from "../theme/schema.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 import { isLocaleSetting, type LocaleSetting } from "../i18n/locale.js";
+import { DEFAULT_LOG_LEVEL, isLogLevel, type LogLevel } from "../components/transcript/levels.js";
 // Types only, and from a module that imports no VS Code: the store holds buddy
 // mode's per-session memory (I4) but knows nothing about editor groups.
 import type { BuddyReferenceMemory } from "../workbench/buddyLayout.js";
@@ -534,6 +535,25 @@ export interface SessionState {
    * detached and survives the app being replaced.
    */
   autoInstallUpdates: boolean;
+  /**
+   * The quietest machinery row a transcript will draw — `error` shows least, `trace` shows all.
+   *
+   * A conversation's transcript carries two kinds of thing: what was said, and the machinery around
+   * it. The second used to arrive unfiltered, and it is not a small amount: measured over 496 local
+   * Claude transcripts, four vendor phases alone accounted for 1,421 rows a reader had to scroll
+   * past — background-task notifications, interruption markers, local command output and Codex
+   * compaction summaries, several of them printing the vendor's raw payload verbatim.
+   *
+   * `info` out of the box, which withholds all four while keeping every row that reports something
+   * that *happened to the conversation* — an interruption, a compaction, a rebind, an exit. See
+   * `transcript/levels.ts` for the ladder and what sits on each rung.
+   *
+   * **Persisted, not per-session**, like the theme and the locale: it describes how this person
+   * reads a transcript, and a setting that reset per session would be re-chosen constantly. Every
+   * transcript in the window follows it, including a decrypted archive — the filter lives in the
+   * converter, which both paths share.
+   */
+  logLevel: LogLevel;
   /** Persisted like the theme, and read by `AppShell` to decide whether to enforce buddy mode. */
   layoutMode: LayoutMode;
   /**
@@ -731,6 +751,8 @@ export interface SessionState {
   setLongContext(on: boolean): void;
   /** See {@link SessionState.autoInstallUpdates}. Set from the update banner's third option. */
   setAutoInstallUpdates(on: boolean): void;
+  /** See {@link SessionState.logLevel}. Set from Appearance settings. */
+  setLogLevel(level: LogLevel): void;
   setLayoutMode(mode: LayoutMode): void;
   /** Record one session's right group. See {@link SessionState.buddyReferences}. */
   rememberBuddyReferences(sessionId: string, memory: BuddyReferenceMemory): void;
@@ -860,6 +882,7 @@ interface PersistedSettings {
   locale: LocaleSetting;
   longContext: boolean;
   autoInstallUpdates: boolean;
+  logLevel: LogLevel;
   layoutMode: LayoutMode;
   fonts: FontSelection;
   dockLayout?: unknown;
@@ -938,6 +961,9 @@ function defaultSettings(): PersistedSettings {
     // Off out of the box, unlike `longContext`: this one installs software without being asked, so
     // it waits for an explicit yes. See {@link SessionState.autoInstallUpdates}.
     autoInstallUpdates: false,
+    // See {@link SessionState.logLevel}: withholds the four noisiest vendor phases and keeps
+    // everything that reports something happening to the conversation.
+    logLevel: DEFAULT_LOG_LEVEL,
     layoutMode: DEFAULT_LAYOUT_MODE,
     fonts: DEFAULT_FONTS,
     servers: [],
@@ -1263,6 +1289,11 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       longContext: typeof persistedFields.longContext === "boolean"
         ? persistedFields.longContext
         : fallback.longContext,
+      // Validated rather than trusted, and this one *has* to be: `settings` is a document on disk
+      // a person can edit, and an unrecognised string reaching `rank()` returns -1 - which compares
+      // as more severe than `error` and would hide every machinery row in every transcript, with
+      // nothing on screen to say why. A bad value falls back to the default alone.
+      logLevel: isLogLevel(persistedFields.logLevel) ? persistedFields.logLevel : fallback.logLevel,
       // Same strictness, and it matters more here: anything that is not literally `true` must read
       // as *off*, because the failure direction is installing software nobody agreed to.
       autoInstallUpdates: persistedFields.autoInstallUpdates === true,
@@ -1637,6 +1668,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     themeMode: s.themeMode,
     locale: s.locale,
     longContext: s.longContext,
+    logLevel: s.logLevel,
     autoInstallUpdates: s.autoInstallUpdates,
     layoutMode: s.layoutMode,
     fonts: s.fonts,
@@ -1936,6 +1968,7 @@ export function createSessionStore(options: {
     themeMode: initial.themeMode,
     locale: initial.locale,
     longContext: initial.longContext,
+    logLevel: initial.logLevel,
     autoInstallUpdates: initial.autoInstallUpdates,
     layoutMode: initial.layoutMode,
     buddyReferences: new Map<string, BuddyReferenceMemory>(),
@@ -2628,6 +2661,7 @@ export function createSessionStore(options: {
     setThemeMode: (mode) => { set({ themeMode: mode }); saveSettings(currentSettings(get)); },
     setLocale: (locale) => { set({ locale }); saveSettings(currentSettings(get)); },
     setLongContext: (on) => { set({ longContext: on }); saveSettings(currentSettings(get)); },
+    setLogLevel: (level) => { set({ logLevel: level }); saveSettings(currentSettings(get)); },
     setAutoInstallUpdates: (on) => { set({ autoInstallUpdates: on }); saveSettings(currentSettings(get)); },
     setLayoutMode: (mode) => { set({ layoutMode: mode }); saveSettings(currentSettings(get)); },
     rememberBuddyReferences: (sessionId, memory) => set((s) => {

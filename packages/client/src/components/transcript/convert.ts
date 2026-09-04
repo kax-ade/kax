@@ -1,5 +1,14 @@
 import { OUT_OF_BAND_SEQ, type MentionRef, type SessionEventMsg } from "@cadre/protocol";
 import type { ThreadMessageLike } from "@assistant-ui/react";
+import type { MessageKey } from "../../i18n/index.js";
+import {
+  DEFAULT_LOG_LEVEL,
+  carriesDetail,
+  levelOf,
+  phaseLabelKey,
+  showsAt,
+  type LogLevel,
+} from "./levels.js";
 
 /**
  * Pure `SessionEventMsg[]` -> assistant-ui conversion (spec §8).
@@ -19,10 +28,14 @@ import type { ThreadMessageLike } from "@assistant-ui/react";
  *   `plan` and `usage_update` each fold onto the turn's first one, because a plan and an occupancy
  *   reading are complete every time they are sent. So message count does not track event count -
  *   which `tool_result` folding already made true, and these make true per turn.
- * - **Every `data-*` part needs a renderer.** `status`, `transcript_line`, `error`,
- *   `permission_request`, `approval_resolved` and `plan` carry no visible text of their own, and
- *   neither does `user_message` attribution: the phase that mounts this must register a component
- *   per `DATA_PART` entry and read `metadata.custom.author`, or those lines render as nothing.
+ * - **Every `data-*` part needs a renderer.** `log`, `thinking`, `plan` and `time-divider` carry no
+ *   visible text of their own, and neither does `user_message` attribution: the phase that mounts
+ *   this must register a component per `DATA_PART` entry and read `metadata.custom.author`, or those
+ *   lines render as nothing.
+ * - **Eight kinds share one row.** `status`, `error`, `transcript_line`, `permission_request`,
+ *   `approval_resolved`, `permission_withdrawn`, `binding_changed` and an unrecognised wire kind all
+ *   become a {@link CadreLogData} carrying a severity, and a row below the reader's level is not
+ *   emitted at all. See {@link logRow} and `levels.ts`.
  */
 
 /**
@@ -44,39 +57,125 @@ export type ToolResultMessage = {
 export type ConverterMessage = ThreadMessageLike | ToolResultMessage;
 
 /**
- * `data-*` part types. `status`, `transcript_line`, `error`, `permission_request` and
- * `approval_resolved` have no first-class assistant-ui concept, so each becomes an inert data part
- * the renderer can style. The library strips the `data-` prefix, so a renderer matches on the
- * remainder (e.g. `cadre-status`).
+ * `data-*` part types. None of these has a first-class assistant-ui concept, so each becomes an
+ * inert data part the renderer can style. The library strips the `data-` prefix, so a renderer
+ * matches on the remainder (e.g. `cadre-log`).
+ *
+ * **`log` is eight former entries.** `status`, `transcript_line`, `error`, `permission_request`,
+ * `approval_resolved`, `permission_withdrawn`, `binding_changed` and `unknown` were eight part types
+ * with eight near-identical renderers, and between them they carried five different marker
+ * vocabularies (`[status]`, `[error]`, `[permission]`, `[withdrawn]`, and two with no marker at all)
+ * for one kind of thing: an aside about the session rather than something a participant said. They
+ * are one part with a severity now — which is what makes them filterable at all, since a reader
+ * cannot be asked to opt out of eight part types one at a time.
  *
  * `thinking` is the one entry that is not a kind off the wire: it is a *run* of thinking statuses
  * gathered into one message (see {@link CadreThinkingData}), because assistant-ui renders per
  * message and no part component can join two of them.
+ *
+ * `plan` and `timeDivider` stay separate deliberately. A plan is the one payload a reader *scans* —
+ * the marks have to align down the left edge, which a log line cannot do — and a divider reports no
+ * event at all: it has no severity, so putting it on the ladder would mean choosing a tier at which
+ * the transcript stops being able to orient a reader in time.
  */
 export const DATA_PART = {
-  status: "data-cadre-status",
+  log: "data-cadre-log",
   thinking: "data-cadre-thinking",
-  transcriptLine: "data-cadre-transcript-line",
-  error: "data-cadre-error",
-  permissionRequest: "data-cadre-permission-request",
-  approvalResolved: "data-cadre-approval-resolved",
-  permissionWithdrawn: "data-cadre-permission-withdrawn",
-  bindingChanged: "data-cadre-binding-changed",
   timeDivider: "data-cadre-time-divider",
   plan: "data-cadre-plan",
-  unknown: "data-cadre-unknown",
 } as const;
 
 /**
- * `structured` and `reason` are the *degradation* half of a status, and dropping them was defect #93.
+ * One machinery row: a severity, a line, and the payload behind it.
  *
- * A `pty` binding with no transcript to tail emits
- * `status { phase: "running", structured: false, reason: … }` precisely so the silence is explained
- * (`adapter/src/pty/adapter.ts`) - and this converter used to keep `phase` and `detail` and discard
- * the rest, so the client rendered `[status] running` over a chat view that would stay empty for the
- * life of the session, with a perfectly healthy terminal beside it. The reason is the whole message.
+ * # Why the line is a catalog key and not a string
+ *
+ * This file is pure — no React, no i18n — so it cannot translate. It picks the *key* and the
+ * interpolation values, and `LogPart` calls `t`. That split is what lets these rows be translated at
+ * all, which is the trade `BindingChangedPart` already made and recorded: "it is prose rather than a
+ * wire phase, which is what lets it be translated at all".
+ *
+ * `lines` is an array rather than one key because two of the rows are genuinely two sentences: a
+ * rebind that gave something up appends `bindingLost`, and a translator needs each sentence whole
+ * rather than assembled from interpolated fragments. One entry is the ordinary case.
+ *
+ * # Why `phase` is a fallback and not a label
+ *
+ * An empty `lines` means "draw `phase` verbatim, monospaced". That is the honest rendering of a
+ * vendor subtype no build has classified: the wire name is the string a reader can search the
+ * vendor's own source for, and an invented English sentence would be worse than useless. See
+ * `levels.ts`'s `phaseLabelKey`.
+ *
+ * # Why `body` is never on the line
+ *
+ * `detail` used to render inline whenever it was under 200 characters, and that is precisely the
+ * mechanism that put `[status] interrupted [Request interrupted by user]` in front of a reader — a
+ * wire enum followed by the same fact again in the vendor's punctuation. The payload is always
+ * behind a collapsed disclosure now. Nothing is lost: it is on the wire, in the daemon and in the
+ * archive either way, and one click reaches it.
+ *
+ * `body` is also where four payloads land that **no renderer has ever read** — `reason` (the pty
+ * terminal-died warning, `vendor_version`), `message` (ACP `capability` and `approval`), and
+ * `exitCode`/`stderr` on `exited`. Those were the mirror image of the noise problem: a marker with
+ * its content dropped, which is defect #93 wearing three more hats. Having one shape is what gave
+ * them somewhere to go.
  */
-export type CadreStatusData = { phase: string; detail?: unknown; structured?: boolean; reason?: string };
+/**
+ * One translated sentence in a log row.
+ *
+ * `keyValues` exists for one recurring shape: an interpolation slot whose *fallback* is itself
+ * translatable. A `binding_changed` that named neither a model nor a mode has to read "Switched to a
+ * new binding", and "a new binding" is prose — so the converter, which cannot translate, hands over
+ * the key and the renderer resolves it before interpolating. Passing the English through `values`
+ * would put an untranslated fragment inside a translated sentence, which is worse than either.
+ */
+export type LogLine = {
+  key: MessageKey;
+  values?: Record<string, string>;
+  /** Values that are themselves catalog keys, translated by the renderer before interpolation. */
+  keyValues?: Record<string, MessageKey>;
+};
+
+export type CadreLogData = {
+  level: LogLevel;
+  /** The wire kind that produced this. Read by `rounds.ts` and by tests; never drawn. */
+  kind: string;
+  /** Translated and joined by the renderer. Empty means draw {@link CadreLogData.phase}. */
+  lines: readonly LogLine[];
+  /** The vendor's own phase, for a status. Drawn verbatim when `lines` is empty. */
+  phase?: string;
+  /**
+   * A sentence the emitter wrote for a reader, appended to the line rather than hidden behind it.
+   *
+   * **`reason` and `message` are prose; `detail` is a payload.** That is the whole distinction, and
+   * it is why this field exists rather than everything going into {@link CadreLogData.body}: a
+   * `detail` is the vendor's bytes and belongs one click away, while a `reason` is a sentence
+   * somebody composed for exactly this moment — "this terminal's output stream ended and pid 8124
+   * reported no exit; stop it and rebind" is not a payload to go looking in, it is the row.
+   *
+   * Only at `error` and `warn`. Lower down the same string is still carried, in `body`, because at
+   * `debug` a paragraph per row is the wall this design removes; a warning is by definition the case
+   * where interrupting the reader is the point.
+   *
+   * Never translated, and it cannot be: it arrives off the wire in whatever words the daemon or the
+   * vendor chose. That is also why it is a separate field from `lines` — mixing an untranslatable
+   * string into the translated sentence would leave a catalog key that is half prose.
+   */
+  note?: string;
+  /** The whole payload, behind a collapsed disclosure. Absent when there is nothing more to show. */
+  body?: string;
+};
+
+/**
+ * A log row the converter is still holding open, so a later event of the same kind can rewrite it.
+ *
+ * Mutable where {@link CadreLogData} is not, because the fold edits the object *already pushed onto
+ * `out`* — the same relocation `tool_result` performs onto its `tool_call` part, and safe for the
+ * same reason: every message here is built fresh inside one `eventsToMessages` call, so nothing a
+ * previous call (or `createMessageMemo`) still holds can be reached from it. Today's one user is
+ * `usage_update`, which reports a level rather than an occurrence.
+ */
+type OpenLogRow = CadreLogData & { lines: LogLine[] };
 
 /**
  * One contiguous run of a model's reasoning, as a single message.
@@ -94,60 +193,6 @@ export type CadreStatusData = { phase: string; detail?: unknown; structured?: bo
  * renderer omits a duration it cannot make sense of rather than printing a negative one.
  */
 export type CadreThinkingData = { segments: string[]; startedAt: string; endedAt: string };
-export type CadreTranscriptLineData = { text: string; parsed?: unknown };
-export type CadreErrorData = { message: string };
-/** Informational only - the interactive approval lives in the pinned `PermissionPrompt` (§8.2). */
-export type CadrePermissionRequestData = { requestId: string; tool: string; input?: unknown };
-export type CadreApprovalResolvedData = {
-  requestId: string;
-  userId: string;
-  name: string;
-  decision: string;
-  scope?: string;
-};
-/**
- * A request nobody decided, and why. Never `userId` or `name`: this event exists because the record
- * has to stay able to say "nobody decided this", and the moment it carries an identity it cannot.
- */
-export type CadrePermissionWithdrawnData = { requestId: string; cause: string; reason: string };
-
-/**
- * A rebind, as one line of prose: what the session runs now, and anything the move gave up.
- *
- * Deliberately no longer a `status`. `StatusPart` prints a `[status]` marker and folds a `detail`
- * into a JSON disclosure, so the commonest rebind of all - a person picking another model from the
- * composer a second earlier - came back at them as a marker over a block of wire shape. Nobody
- * needs to be shown the payload of a change they just made.
- *
- * The from/to pair is **dropped rather than moved**: the destination is the question a reader
- * scrolling past has ("what is answering now?"), and the origin is whatever the line above this one
- * said. `lost` stays, as words rather than as an array, because "the transition dropped something"
- * is not a detail a reader can be expected to go looking for.
- */
-export type CadreBindingChangedData = {
-  /** What it runs now: the model when the event named one, else the mode it moved to. */
-  target: string;
-  /** Whether `target` is a model. "Switched model to pty" would be a lie about a mode change. */
-  isModel: boolean;
-  /** True when the agent process was torn down and started again (every tier above T0). */
-  restarted: boolean;
-  /** What the tier gave up, present only when it gave up something. */
-  lost?: string[];
-  /**
-   * The display name of whoever asked for it, or absent when nobody can be named.
-   *
-   * A name and not an id, which is the whole reason this is a `string` rather than the wire's
-   * `{ userId, name }` pair: the only thing the line does with it is put it in a sentence, and
-   * `u-1 switched the model to opus` is a row that tells a reader nothing they can use. The daemon
-   * resolves the name before the event is written (`RebindActor`), so an id arriving without one is
-   * a malformed emitter and degrades to **unattributed** rather than to the id.
-   *
-   * Absent is an ordinary state, not a failure. A rebind whose connection never identified itself
-   * has nobody to name, and so does every archive written before the field existed — the event is
-   * archived, and a reader opening one of those still gets the line, just without the actor.
-   */
-  by?: string;
-};
 
 /**
  * A centred time separator between two runs of conversation.
@@ -197,7 +242,6 @@ export const TIME_DIVIDER_GAP_MS = 60 * 60_000;
 export type CadrePlanEntry = { content: string; status: string; priority: string };
 /** A whole plan. Always complete - see the `plan` case for why it replaces rather than appends. */
 export type CadrePlanData = { entries: CadrePlanEntry[] };
-export type CadreUnknownData = { kind: string; data: unknown };
 
 /**
  * The `status.phase` reasoning is filed under.
@@ -227,59 +271,10 @@ export const RESULT_PHASE = "result";
  * They are not noise, though, they are *early*: they land before the `thinking` block does, which
  * makes them the only thing that can say "thinking" during the pause before the model has produced
  * a sentence to quote. So {@link isThinkingHeartbeat} hands them to the activity line, which already
- * distinguishes `Thinking…` from `Thinking… <words>`, while the chat draws nothing for them - by the
- * general rule in {@link saysOnlyItsName} rather than by a clause about this phase.
+ * distinguishes `Thinking…` from `Thinking… <words>`, while the chat files them at `debug` - by the
+ * general ladder in `levels.ts` rather than by a clause about this phase.
  */
 export const THINKING_HEARTBEAT_PHASE = "thinking_tokens";
-
-/**
- * The phases whose bare form is still worth a row of its own.
- *
- * Everything else that says nothing but its own name is vendor machinery - see
- * {@link saysOnlyItsName}. These two are the exceptions because the *name is the event*: a
- * compaction happened, or the process ended, and a reader scrolling back needs to see the point
- * where it did even when the emitter attached no words. `exited` in particular carries its
- * `exitCode` in a field `CadreStatusData` has never modelled, so suppressing it would hide the end
- * of a session and not merely the summary of one.
- */
-export const KEPT_BARE_PHASES: ReadonlySet<string> = new Set(["exited", "compact_summary"]);
-
-/**
- * Whether a status would draw `[status] <phase>` and nothing else.
- *
- * `status` is also the wire's *unknown event* bucket, deliberately: every normalizer turns a
- * lifecycle frame it has no first-class event for into a status stamped with the vendor's own name
- * for it, so the information survives a version skew instead of being dropped. That is right for
- * the wire and wrong for the chat - `claude` alone sends `init`, `hook_started` and `hook_response`
- * on an ordinary turn, and this repo runs hooks, so the pairs arrive again and again. What the
- * reader got was a column of raw wire names between their question and its answer.
- *
- * So the rule is about content rather than a list of names to hide: a status carrying `detail`,
- * `structured` or a `reason` has something a human can read and is drawn; one carrying only a phase
- * is machinery and is not. A list would have to grow by one entry per vendor release, and the entry
- * would always be added *after* somebody saw the noise.
- */
-export function saysOnlyItsName(d: Record<string, unknown>): boolean {
-  if (KEPT_BARE_PHASES.has(str(d.phase))) return false;
-  return (
-    !carriesDetail(d.detail) &&
-    d.structured === undefined &&
-    !(typeof d.reason === "string" && d.reason.trim().length > 0)
-  );
-}
-
-/**
- * Whether a status's `detail` is content rather than the appearance of it.
- *
- * A string that does not `trim()` is the case worth naming: `StatusPart` renders it literally, so
- * `detail: "   "` draws `[status] thinking` followed by three spaces - the same empty row the rule
- * above exists to remove, wearing a field that makes it look occupied. Non-strings are taken at
- * face value, because `prettyJson` turns even `{}` into something a reader can see.
- */
-function carriesDetail(detail: unknown): boolean {
-  if (detail === undefined || detail === null) return false;
-  return typeof detail === "string" ? detail.trim().length > 0 : true;
-}
 
 /** Author of a `user_message`; multi-human attribution has no first-class concept (§8.1). */
 export type CadreAuthor = { userId: string; name: string };
@@ -667,6 +662,252 @@ function dataMessage(id: string, type: `data-${string}`, data: unknown): ThreadM
 }
 
 /**
+ * A payload as the text behind a disclosure, or `undefined` when there is nothing to show.
+ *
+ * Two-space JSON for a non-string, so a `{ tier, from, to }` or a `turn/completed` params object is
+ * readable rather than one long line. Guarded, because `event.data` is `z.unknown()` on the wire and
+ * a cyclic value would otherwise throw out of the converter and take the whole transcript with it —
+ * a payload that cannot be serialized is one row's disclosure, not a blank chat view.
+ */
+function bodyText(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string") return value.trim().length === 0 ? undefined : value;
+  try {
+    return JSON.stringify(value, null, 2) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Everything a status carries beyond its phase, as one disclosure body.
+ *
+ * # Lossless by subtraction, not by a list of fields
+ *
+ * The first version of this read five named keys — `detail`, `reason`, `message`, `exitCode`,
+ * `stderr` — which closed the four defects it was written for and *left the same defect open* for
+ * every other field on the wire. `cadre-acp`'s `mode` snapshot carries `currentModeId` and
+ * `availableModes`; `vendor_version` carries `vendor`, `version`, `raw` and `recordedAgainst`; and
+ * a status from a daemon newer than this build carries whatever it likes. All of them were still
+ * being dropped, by exactly the mechanism this change exists to undo, and a reviewer reading the
+ * old comment would have been told the family was closed.
+ *
+ * So the rule is subtraction: render the prose fields as prose, and put **everything that is left**
+ * in a JSON tail. A status cannot lose a field by not being on a list, and a new emitter needs no
+ * change here at all — which is the same argument `levels.ts` makes for classifying by content
+ * rather than by a growing set of names.
+ *
+ * `phase` and `structured` are the two subtractions: the first is on the line, and the second is a
+ * routing flag whose meaning is already the sentence `structureRow` picked.
+ */
+function statusBody(d: Record<string, unknown>, withProse: boolean): string | undefined {
+  const parts: string[] = [];
+  const detail = bodyText(d.detail);
+  if (detail !== undefined) parts.push(detail);
+  // The prose, but only when it is not already on the line. See {@link CadreLogData.note}.
+  if (withProse) {
+    const prose = statusProse(d);
+    if (prose !== undefined) parts.push(prose);
+  }
+  // Kept out of the JSON tail and labelled, because `cadre-cli`'s wrapper reads this exact field to
+  // end its terminal - it is the one number on a status with a caller contract behind it, and
+  // `{"exitCode":1}` reads worse than the words for something that common.
+  if (d.exitCode !== undefined && d.exitCode !== null) parts.push(`exit code ${str(d.exitCode)}`);
+  const stderr = typeof d.stderr === "string" ? d.stderr.trim() : "";
+  if (stderr.length > 0) parts.push(stderr);
+  const rest = bodyText(remainingFields(d));
+  if (rest !== undefined) parts.push(rest);
+  return parts.length === 0 ? undefined : parts.join("\n\n");
+}
+
+/** The keys {@link statusBody} has already rendered, in prose, by the time it reaches the tail. */
+const RENDERED_STATUS_KEYS: ReadonlySet<string> = new Set([
+  "phase",
+  "structured",
+  "detail",
+  "reason",
+  "message",
+  "exitCode",
+  "stderr",
+]);
+
+/**
+ * Whatever a status carries that nothing above has drawn, or `undefined` when it carries nothing.
+ *
+ * `undefined` for an empty result rather than `{}`, because `bodyText` renders `{}` as two visible
+ * characters and a disclosure that opens onto an empty object is worse than no disclosure.
+ */
+function remainingFields(d: Record<string, unknown>): Record<string, unknown> | undefined {
+  const rest: Record<string, unknown> = {};
+  let found = false;
+  for (const [key, value] of Object.entries(d)) {
+    if (RENDERED_STATUS_KEYS.has(key) || value === undefined) continue;
+    rest[key] = value;
+    found = true;
+  }
+  return found ? rest : undefined;
+}
+
+/**
+ * The sentence a status carries for a reader: `reason`, or `message` when there is no reason.
+ *
+ * Both keys rather than one because two subsystems chose different names for the same thing —
+ * `pty/adapter.rs` and `version.rs` write `reason`, `cadre-acp` writes `message` — and neither was
+ * ever read by a renderer. Joined rather than picked when both are present, which no emitter does
+ * today: dropping one silently is how the next emitter's words go missing.
+ */
+function statusProse(d: Record<string, unknown>): string | undefined {
+  const found = (["reason", "message"] as const)
+    .map((key) => (typeof d[key] === "string" ? (d[key] as string).trim() : ""))
+    .filter((text) => text.length > 0);
+  return found.length === 0 ? undefined : found.join(" ");
+}
+
+/** One `lines` entry. A helper only so the literal keys below stay checkable at the call site. */
+function line(
+  key: MessageKey,
+  values?: Record<string, string>,
+  keyValues?: Record<string, MessageKey>,
+): LogLine {
+  return {
+    key,
+    ...(values === undefined ? {} : { values }),
+    ...(keyValues === undefined ? {} : { keyValues }),
+  };
+}
+
+/**
+ * Build one machinery row.
+ *
+ * `phase` is carried **only** when there is no label for it, which is what makes the renderer's
+ * branch total: `lines` non-empty means prose, `lines` empty means draw the vendor's own word in
+ * monospace. Carrying both would leave the renderer choosing, and two places choosing is how the
+ * strip and the scrollback came to disagree about thinking.
+ */
+function logRow(
+  level: LogLevel,
+  kind: string,
+  lines: readonly LogLine[],
+  options: { phase?: string; note?: string; body?: string } = {},
+): CadreLogData {
+  return {
+    level,
+    kind,
+    lines,
+    ...(lines.length === 0 && options.phase !== undefined ? { phase: options.phase } : {}),
+    ...(options.note === undefined ? {} : { note: options.note }),
+    ...(options.body === undefined ? {} : { body: options.body }),
+  };
+}
+
+/**
+ * Whether a row's own prose belongs **on** the line rather than behind it.
+ *
+ * The two loud tiers only. A warning is by definition the case where interrupting the reader is the
+ * point — "nothing more can be read from this terminal, and a message sent to this session from
+ * here is refused" is not a thing to make somebody click for. At `debug` and below the same string
+ * is still carried, in `body`, because a paragraph per row down there is the wall this removes.
+ */
+function proseOnTheLine(level: LogLevel): boolean {
+  return level === "error" || level === "warn";
+}
+
+/**
+ * A status as a row: the phase's label when it has one, else the phase itself.
+ *
+ * The `body` is dropped when it would only repeat the line, and `interrupted` is the case that
+ * proves the rule is needed: its whole payload is `[Request interrupted by user]`, which is the
+ * label again in the vendor's punctuation. A disclosure promising more and holding a paraphrase is
+ * worse than no disclosure — it costs the reader a click to learn nothing.
+ */
+function statusRow(level: LogLevel, d: Record<string, unknown>): CadreLogData {
+  if (typeof d.structured === "boolean") return structureRow(level, d);
+  const phase = str(d.phase, "status");
+  const key = phaseLabelKey(phase);
+  const loud = proseOnTheLine(level);
+  const body = statusBody(d, !loud);
+  const note = loud ? statusProse(d) : undefined;
+  return logRow(level, "status", key === undefined ? [] : [line(key)], {
+    phase,
+    ...(note === undefined ? {} : { note }),
+    ...(body === undefined || (key !== undefined && redundantWithLabel(phase, body)) ? {} : { body }),
+  });
+}
+
+/**
+ * The degradation notice (#93) and its retraction, as one row — and **the reason stays on the
+ * line**.
+ *
+ * This is the second and last exception to "the payload goes behind the disclosure", and it is the
+ * same exception the `error` case makes: here the payload *is* the message. `pty` mode has two
+ * channels — the terminal's bytes and the vendor's transcript, which is the only source of
+ * structured events — and when the second is missing the chat stays empty for the life of the
+ * session while the terminal beside it looks perfectly healthy. The daemon has always said so
+ * (`status { structured: false, reason }`, emitted for exactly this); the converter used to keep
+ * `phase` and drop the rest, so the reader got `[status] running` and no explanation. Making them
+ * click for the reason now would re-open that defect in a milder form.
+ *
+ * Four keys rather than two with an optional slot, because a sentence with an empty interpolation in
+ * the middle of it reads as a typo, and i18next leaves the braces in place when nothing is supplied.
+ */
+function structureRow(level: LogLevel, d: Record<string, unknown>): CadreLogData {
+  const structured = d.structured === true;
+  const raw = typeof d.reason === "string" ? d.reason.trim() : "";
+  // The daemon's own sentence, which is not written to be concatenated: it ends without punctuation,
+  // and running the hint straight onto it produced "…terminal bytes only The terminal view still…".
+  // Terminated here rather than there, because the wording belongs to whoever emitted it.
+  const reason = raw === "" ? "" : /[.!?]$/.test(raw) ? raw : `${raw}.`;
+  const key: MessageKey = structured
+    ? reason === ""
+      ? "session.transcript.log.structureBackBare"
+      : "session.transcript.log.structureBack"
+    : reason === ""
+      ? "session.transcript.log.structureLostBare"
+      : "session.transcript.log.structureLost";
+  return logRow(level, "status", [reason === "" ? line(key) : line(key, { reason })]);
+}
+
+/**
+ * Whether a payload says only what its label already said.
+ *
+ * Deliberately a **named list and not a similarity test**: two phases in the corpus have a payload
+ * that is a restatement of the phase (`interrupted`'s marker, and `compact_boundary`'s
+ * "Conversation compacted"), and everything else that looks repetitive is not — `local_command`'s
+ * detail is the actual command, `compacted`'s is the whole handoff summary. A fuzzy rule here would
+ * eventually hide a payload somebody needed, and the failure would be silent.
+ */
+const LABEL_SAYS_IT_ALL: ReadonlySet<string> = new Set(["interrupted", "compact_boundary"]);
+
+function redundantWithLabel(phase: string, body: string): boolean {
+  return LABEL_SAYS_IT_ALL.has(phase) && body.length <= REDUNDANT_BODY_LIMIT;
+}
+
+/**
+ * How long a payload may be before it is kept even for a phase on {@link LABEL_SAYS_IT_ALL}.
+ *
+ * The guard matters: `[Request interrupted by user for tool use]` is 44 characters and is the label
+ * again, but an emitter that starts appending context to that marker is saying something new, and
+ * dropping it because of the phase it arrived under would be the same silent loss this whole change
+ * is undoing. Generous enough to cover every observed marker and short enough that prose survives.
+ */
+const REDUNDANT_BODY_LIMIT = 120;
+
+/**
+ * An event kind this build has no case for, or a payload that failed its own shape check.
+ *
+ * `trace`, because the row's only content is the wire kind and the raw bytes behind it. It is
+ * reachable two ways and both are worth keeping visible at *some* level: a daemon speaking a kind
+ * newer than this build (which is what the `never` fence at the bottom of the switch exists for),
+ * and a `plan` whose `entries` is not a list — the one payload the converter refuses to coerce,
+ * because `[]` would render as "the agent abandoned its plan".
+ */
+function unknownRow(kind: string, data: unknown): CadreLogData {
+  return logRow("trace", kind, [line("session.transcript.log.unknownKind", { kind })], {
+    body: bodyText(data),
+  });
+}
+
+/**
  * Converts a session transcript into assistant-ui messages.
  *
  * `sessionId` is supplied by the caller rather than read off the events so that a transcript
@@ -745,7 +986,11 @@ function roundEndStamps(events: readonly SessionEventMsg[]): Map<number, RoundCl
 /** What {@link roundEndStamps} knows about a round, keyed on the prompt's event index. */
 type RoundClose = { endedAt: string; outcome: CadreRoundOutcome | undefined };
 
-export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: string): ConverterMessage[] {
+export function eventsToMessages(
+  events: readonly SessionEventMsg[],
+  sessionId: string,
+  minLevel: LogLevel = DEFAULT_LOG_LEVEL,
+): ConverterMessage[] {
   const out: ConverterMessage[] = [];
   const usedIds = new Set<string>();
   const usedToolCallIds = new Set<string>();
@@ -792,7 +1037,7 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
    * both of these overwrite. Reasoning accumulates instead, and does it in `thinkingRun` above.
    */
   let openPlan: CadrePlanData | undefined;
-  let openUsage: CadreStatusData | undefined;
+  let openUsage: OpenLogRow | undefined;
 
   /**
    * Picks the call a result belongs to, oldest-first within each tier so that
@@ -906,6 +1151,28 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
           dayChanged,
         } satisfies CadreTimeDividerData),
       );
+    };
+
+    /**
+     * Push one machinery row, unless the reader asked for less than its level.
+     *
+     * **The id is consumed either way, and that is the load-bearing line in this function.**
+     * `makeId` hands out `${sessionId}:${seq}:${partIndex}` from a shared set, so a filtered row
+     * that skipped its id would renumber every later message sharing that `seq` — and since the
+     * filter is the *setting*, moving the level from `info` to `debug` would re-key rows the change
+     * has nothing to do with and remount them under the reader. Reserving the slot keeps every
+     * message on exactly the id it would have had at any other level, which is the same reason
+     * `thinkingRun` reserves one for a continuing fragment above.
+     *
+     * Filtering here rather than in the renderer is deliberate: assistant-ui caches on message
+     * identity and `convert.perf.test.ts` guards the conversion ratio at 8k events, so emitting
+     * eight thousand rows for a renderer to discard would pay the whole cost of the noise to show
+     * none of it.
+     */
+    const emitLog = (row: CadreLogData): void => {
+      const reserved = id();
+      if (!showsAt(row.level, minLevel)) return;
+      out.push(dataMessage(reserved, DATA_PART.log, row));
     };
 
     // Anything at all closes the open reasoning block: text, a tool call, another status, the next
@@ -1069,27 +1336,26 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         // defect #93's degradation notice, and a version-skewed emitter that hangs one on this
         // phase must still reach `StructureNotice` rather than vanish.
         if (d.phase === RESULT_PHASE && d.structured === undefined) break;
-        // And every status that says nothing but its own name - the thinking heartbeat among them,
-        // which is why this is one rule and not a growing list of subtypes to hide. See
-        // {@link saysOnlyItsName} for why the test is on what the frame carries rather than on what
-        // it is called.
-        if (saysOnlyItsName(d)) break;
-        const data: CadreStatusData = { phase: str(d.phase, "status") };
-        if (d.detail !== undefined) data.detail = d.detail;
-        // Carried, not folded into `detail`: a renderer has to be able to *style* the difference
-        // between "here is what happened" and "this view is degraded, and here is why".
-        if (typeof d.structured === "boolean") data.structured = d.structured;
-        if (typeof d.reason === "string" && d.reason.length > 0) data.reason = d.reason;
-        out.push(dataMessage(id(), DATA_PART.status, data));
+        // Everything else is a row with a level. The old rule here - "draw nothing when the frame
+        // says only its own name" - is now the *fallback tier* in `levels.ts` rather than a
+        // suppression, which is what let `KEPT_BARE_PHASES` go: `exited` and `compact_summary` are
+        // drawn because of their level, not because they were on a list of exceptions to a cliff.
+        emitLog(statusRow(levelOf(kind, d), d));
         break;
       }
 
       case "transcript_line": {
         // `text` is the rendered line; `parsed` rides along when the tail adapter managed to parse
         // the line but produced no first-class event, so nothing on the wire is discarded here.
-        const data: CadreTranscriptLineData = { text: str(d.text ?? d.raw) };
-        if (d.parsed !== undefined) data.parsed = d.parsed;
-        out.push(dataMessage(id(), DATA_PART.transcriptLine, data));
+        // Both go in the body: this is the debug escape hatch (`raw_unknown_lines`), so the row is
+        // a raw payload end to end and has no line of its own to draw.
+        const text = str(d.text ?? d.raw);
+        const parsed = d.parsed === undefined ? undefined : bodyText(d.parsed);
+        emitLog(
+          logRow(levelOf(kind, d), kind, [line("session.transcript.log.rawLine")], {
+            body: parsed === undefined ? text : `${text}\n\n${parsed}`,
+          }),
+        );
         break;
       }
 
@@ -1097,8 +1363,15 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         // Not `status: {type:"incomplete", reason:"error"}`, though the library models that:
         // message status is read only from the *first* output of an assistant run, so an error
         // mid-run would be discarded entirely and render nothing. An inline part cannot be lost.
-        const data: CadreErrorData = { message: str(d.message, "error") };
-        out.push(dataMessage(id(), DATA_PART.error, data));
+        //
+        // The message is the **line**, not the body, and this is the one row where that is true: an
+        // error has nothing behind it to unfold, and asking a reader to click to find out what
+        // failed would be the worst possible application of the rule that hides payloads.
+        emitLog(
+          logRow(levelOf(kind, d), kind, [
+            line("session.transcript.log.error", { message: str(d.message, "error") }),
+          ]),
+        );
         break;
       }
 
@@ -1106,21 +1379,29 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         // Inert and informational. Approvals do not route through the runtime at all (§8.2): the
         // pinned `PermissionPrompt` bar owns them, so no `approval`/`interrupt` part is emitted -
         // that would create a second, inline approval channel we explicitly do not want.
-        const data: CadrePermissionRequestData = { requestId: str(d.requestId), tool: str(d.tool, "tool") };
-        if (d.input !== undefined) data.input = d.input;
-        out.push(dataMessage(id(), DATA_PART.permissionRequest, data));
+        emitLog(
+          logRow(levelOf(kind, d), kind, [
+            line("session.transcript.log.permissionRequest", { tool: str(d.tool, "tool") }),
+          ], { body: bodyText(d.input) }),
+        );
         break;
       }
 
       case "approval_resolved": {
-        const data: CadreApprovalResolvedData = {
-          requestId: str(d.requestId),
-          userId: str(d.userId),
-          name: str(d.name),
-          decision: str(d.decision),
-        };
-        if (d.scope !== undefined) data.scope = str(d.scope);
-        out.push(dataMessage(id(), DATA_PART.approvalResolved, data));
+        // A name when there is one, the id when there is not, and `?` only when there is neither -
+        // the same fallback chain the row has always drawn, kept because an approval with nobody
+        // attached is a real state (an auto-allow from a stored rule) and must not read as a bug.
+        const who = str(d.name) || str(d.userId) || "?";
+        emitLog(
+          logRow(levelOf(kind, d), kind, [
+            line(
+              d.decision === "allow"
+                ? "session.transcript.log.approvalAllowed"
+                : "session.transcript.log.approvalDenied",
+              { who, request: str(d.requestId) },
+            ),
+          ], { body: d.scope === undefined ? undefined : `scope: ${str(d.scope)}` }),
+        );
         break;
       }
 
@@ -1129,12 +1410,17 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         // back has to be able to see that the question was retired and on what grounds - the
         // absence of a prompt says nothing at all, and "nobody answered, so it was refused" is
         // exactly the thing a reader would otherwise have to guess at.
-        const data: CadrePermissionWithdrawnData = {
-          requestId: str(d.requestId),
-          cause: str(d.cause, "withdrawn"),
-          reason: str(d.reason, "it can no longer be answered"),
-        };
-        out.push(dataMessage(id(), DATA_PART.permissionWithdrawn, data));
+        //
+        // Still never `userId` or `name`: this event exists so the record stays able to say "nobody
+        // decided this", and the moment it carries an identity it cannot.
+        emitLog(
+          logRow(levelOf(kind, d), kind, [
+            line("session.transcript.log.withdrawn", {
+              request: str(d.requestId),
+              reason: str(d.reason, "it can no longer be answered"),
+            }),
+          ], { body: d.cause === undefined ? undefined : `cause: ${str(d.cause, "withdrawn")}` }),
+        );
         break;
       }
 
@@ -1146,30 +1432,66 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         //
         // It names the destination because that is the question ("what is it running now?"), and
         // nothing else. This used to be a `status` carrying `{ tier, from, to }` as its detail,
-        // which `StatusPart` drew as `[status] switched to opus` over an open block of JSON - wire
-        // shape shown back to the person who had picked that model from the composer a second
-        // earlier. See `CadreBindingChangedData` for what is kept and what is not.
+        // which drew `[status] switched to opus` over an open block of JSON - wire shape shown back
+        // to the person who had picked that model from the composer a second earlier. It is prose
+        // rather than a wire phase, which is what lets it be translated at all; the model name
+        // inside it is not, because that string is the machine's own and a person picked it by name.
         const to = typeof d.to === "object" && d.to !== null ? (d.to as Record<string, unknown>) : {};
         const model = str(to.model);
-        const changed: CadreBindingChangedData = {
-          target: model || str(to.mode),
-          isModel: model !== "",
-          restarted: d.restarted === true,
-        };
-        // Only when non-empty: `lost: []` is the ordinary case, and rendering it invites the
-        // reader to wonder what was lost.
-        if (Array.isArray(d.lost) && d.lost.length > 0) {
-          const lost = d.lost.map((entry) => str(entry)).filter((entry) => entry !== "");
-          if (lost.length > 0) changed.lost = lost;
-        }
-        // The *name*, never the id — see `CadreBindingChangedData.by`. The daemon resolves one
-        // before writing the event, so a `by` arriving without a name is a malformed emitter, and
-        // this drops the actor rather than putting `u-1` into a sentence. Unattributed is honest;
-        // an id in prose only looks like information.
+        // What it runs now: the model when the event named one, else the mode it moved to. The
+        // from/to pair is **dropped rather than moved** - the destination is the question a reader
+        // scrolling past has ("what is answering now?"), and the origin is whatever the line above
+        // this one said.
+        const target = model || str(to.mode);
+        const restarted = d.restarted === true;
+        // The *name*, never the id. The daemon resolves one before writing the event (`RebindActor`),
+        // so a `by` arriving without a name is a malformed emitter, and this drops the actor rather
+        // than putting `u-1` into a sentence: unattributed is honest, an id in prose only looks like
+        // information. Absent is an ordinary state - a rebind whose connection never identified
+        // itself has nobody to name, and so does every archive written before the field existed.
         const by = typeof d.by === "object" && d.by !== null ? (d.by as Record<string, unknown>) : {};
-        const byName = str(by.name);
-        if (byName !== "") changed.by = byName;
-        out.push(dataMessage(id(), DATA_PART.bindingChanged, changed));
+        const who = str(by.name);
+        // Six literal keys rather than one composed from the branches: the key space is typed, so a
+        // template literal would opt this out of the check that catches a renamed key at build time.
+        // The attributed and unattributed forms are separate sentences rather than one with an actor
+        // glued on the front, because a translator needs the whole sentence - Chinese puts the
+        // subject and the verb together in a way no interpolated prefix can express.
+        //
+        // An unnamed target goes through `keyValues` rather than `values`, so the stand-in prose
+        // ("a new binding") is translated rather than interpolated in English. See {@link LogLine}.
+        // `who` only when there is one: the unattributed keys have no `{{who}}` slot, and carrying
+        // an empty string into their values would put a field in the row that nothing reads.
+        const values: Record<string, string> = {
+          ...(target === "" ? {} : { target }),
+          ...(who === "" ? {} : { who }),
+        };
+        const keyValues: Record<string, MessageKey> | undefined = target === ""
+          ? { target: "session.transcript.bindingUnnamed" }
+          : undefined;
+        const pick = (key: MessageKey): LogLine => line(key, values, keyValues);
+        const bindingLines = [
+          who === ""
+            ? restarted
+              ? pick("session.transcript.bindingRestarted")
+              : model !== ""
+                ? pick("session.transcript.bindingSwitchedModel")
+                : pick("session.transcript.bindingSwitched")
+            : restarted
+              ? pick("session.transcript.bindingRestartedBy")
+              : model !== ""
+                ? pick("session.transcript.bindingSwitchedModelBy")
+                : pick("session.transcript.bindingSwitchedBy"),
+        ];
+        // A second sentence, and only when the transition actually dropped something: a reader told
+        // nothing was lost every time stops reading the clause that matters. `lost: []` is the
+        // ordinary case and rendering it invites the reader to wonder what was lost.
+        if (Array.isArray(d.lost)) {
+          const lost = d.lost.map((entry) => str(entry)).filter((entry) => entry !== "");
+          if (lost.length > 0) {
+            bindingLines.push(line("session.transcript.bindingLost", { lost: lost.join(", ") }));
+          }
+        }
+        emitLog(logRow(levelOf(kind, d), kind, bindingLines));
         // A rebind closes the plan and usage folds, and it is a *sharper* boundary than the user turn
         // that closes them below. A T1 rebind restarts the agent process, so the context window the
         // old one was filling is gone and the next reading describes a fresh window; a T0 switch
@@ -1213,8 +1535,7 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         // standing rather than retracted by a bug. `entries: []` still means what the protocol says
         // it means, because that *is* a list.
         if (!Array.isArray(d.entries)) {
-          const data: CadreUnknownData = { kind, data: event.event.data };
-          out.push(dataMessage(id(), DATA_PART.unknown, data));
+          emitLog(unknownRow(kind, event.event.data));
           break;
         }
         const entries = planEntries(d.entries);
@@ -1255,16 +1576,36 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         // so, which is exactly the misreading #236's rule exists to prevent. Since no adapter emits
         // `usage_update` yet, an intermittent-cost emitter is speculation, and replacement is the
         // rule everywhere else in this case. A row therefore reports what its own update reported.
+        //
+        // **`debug`, not `info`**, and the distinction is the one `levels.ts` is built on: occupancy
+        // is a *reading*, not an event. Nothing happened to the conversation when the number moved,
+        // and a level that is restated every turn does not belong in the tier reserved for things a
+        // reader has to account for. It stays reachable one notch down, which is all a reader
+        // watching a context window fill up needs, and #236's real home for it - a meter on
+        // `SessionHeader` - is unaffected by where this sits.
         const detail: Record<string, unknown> = { used: d.used, size: d.size };
         if (d.cost !== undefined) detail.cost = d.cost;
-        const phase = `context ${str(d.used, "?")}/${str(d.size, "?")} tokens`;
+        const usage = line("session.transcript.log.usage", {
+          used: str(d.used, "?"),
+          size: str(d.size, "?"),
+        });
+        const body = bodyText(detail);
         if (openUsage) {
-          openUsage.phase = phase;
-          openUsage.detail = detail;
+          openUsage.lines = [usage];
+          // `delete` rather than assigning `undefined`, because `body` is an optional property under
+          // `exactOptionalPropertyTypes`: an emitter that stops quoting numbers must leave the row
+          // with no disclosure, not with one that opens onto nothing.
+          if (body === undefined) delete openUsage.body;
+          else openUsage.body = body;
           break;
         }
-        openUsage = { phase, detail };
-        out.push(dataMessage(id(), DATA_PART.status, openUsage));
+        openUsage = {
+          level: "debug",
+          kind,
+          lines: [usage],
+          ...(body === undefined ? {} : { body }),
+        };
+        emitLog(openUsage);
         break;
       }
 
@@ -1322,8 +1663,7 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         // branch still runs, so an unknown kind off the wire degrades to an inert part instead of
         // vanishing (which is what `TranscriptView` does today, printing the bare kind).
         const exhaustive: never = kind;
-        const data: CadreUnknownData = { kind: String(exhaustive), data: event.event.data };
-        out.push(dataMessage(id(), DATA_PART.unknown, data));
+        emitLog(unknownRow(String(exhaustive), event.event.data));
         break;
       }
     }
@@ -1402,14 +1742,24 @@ function isPlainObject(value: object): boolean {
  * One memo per mounted transcript: it holds the previous result, so sharing one across two
  * transcripts would make each invalidate the other's cache.
  */
-export function createMessageMemo(): (events: readonly SessionEventMsg[], sessionId: string) => ConverterMessage[] {
+export function createMessageMemo(): (
+  events: readonly SessionEventMsg[],
+  sessionId: string,
+  minLevel?: LogLevel,
+) => ConverterMessage[] {
   let lastEvents: readonly SessionEventMsg[] | undefined;
   let lastSessionId: string | undefined;
+  let lastMinLevel: LogLevel | undefined;
   let lastResult: ConverterMessage[] = [];
 
-  return (events, sessionId) => {
-    if (lastEvents === events && lastSessionId === sessionId) return lastResult;
-    const next = eventsToMessages(events, sessionId);
+  return (events, sessionId, minLevel = DEFAULT_LOG_LEVEL) => {
+    // `minLevel` is part of the key, not just of the conversion: a reader who lowers the level is
+    // asking for rows this memo's previous result does not contain, and returning it would leave the
+    // setting apparently dead until the next event arrived.
+    if (lastEvents === events && lastSessionId === sessionId && lastMinLevel === minLevel) {
+      return lastResult;
+    }
+    const next = eventsToMessages(events, sessionId, minLevel);
     // A different session is a different id namespace; nothing from the previous one can match,
     // and reusing across it would be wrong rather than merely wasteful.
     if (lastSessionId === sessionId) {
@@ -1421,6 +1771,7 @@ export function createMessageMemo(): (events: readonly SessionEventMsg[], sessio
     }
     lastEvents = events;
     lastSessionId = sessionId;
+    lastMinLevel = minLevel;
     lastResult = next;
     return next;
   };
