@@ -242,6 +242,18 @@ export const session = {
     hide: "隐藏宠物",
   },
 
+  pbrRender: {
+    title: "PBR 模型",
+    empty: "此工作区中没有 .glb、.gltf 或 .fbx 文件。",
+    refresh: "刷新",
+    loading: "加载中…",
+    truncated: "扫描提前停止，可能有文件未列出。",
+    tooLarge: "此模型超过查看器的单文件上限（32 MiB）。",
+    unsupported: "此模型需要查看器未内置的解码器",
+    noWorkspace: "此会话没有可读取模型的实时工作区。",
+    unreadable: "无法列出此工作区。",
+  },
+
   archivedSessionView: {
     failureNoServer: "此归档位于你尚未加入的服务器上。请从导航栏角落加入该服务器，然后重新打开。",
     failureNoKey: "此归档所封装到的密钥都不属于你——它没有共享给你。",

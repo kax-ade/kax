@@ -11,5 +11,11 @@
     "entry": "ui-studio.html",
     "upstream": "ui-studio/client",
     "package": "@cadre/ui-studio-plugin"
+  },
+  "pbr-render": {
+    "entry": "pbr-render.html",
+    "upstream": "pbr-render/client",
+    "bootstrap": ["pbr-render/assets/three.js"],
+    "package": "@cadre/pbr-render-plugin"
   }
 }

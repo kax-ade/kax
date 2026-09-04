@@ -1,0 +1,15 @@
+{
+  "id": "pbr-render",
+  "name": "PBR Render",
+  "version": "0.1.0",
+  "description": "Inspect GLB, glTF and FBX assets with upstream PBRRender: material channels, HDR environments, orbit controls and fullscreen.",
+  "permissions": [],
+  "contributions": [
+    {
+      "kind": "editor",
+      "id": "pbr-render.editor",
+      "title": "PBR Render",
+      "entry": "pbr-render.html"
+    }
+  ]
+}

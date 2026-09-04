@@ -16,6 +16,11 @@ import {
   ASSET_STUDIO_PLUGIN_ID,
   type DownloadTokenMsg,
 } from "./assetStudioContract.js";
+import {
+  PBR_RENDER_EDITOR_CONTRIBUTION,
+  PBR_RENDER_PLUGIN_ID,
+  PBR_LIST,
+} from "@cadre/pbr-render-plugin/contract";
 import type { Engine, EngineBinaryFrame, EngineStatus } from "../engine/engine.js";
 import { emptyContext, type ContextId, type JoinedServer, type RelayContext } from "../store/context.js";
 import {
@@ -303,6 +308,7 @@ describe("installPluginHost", () => {
       engine: fake.engine,
       store: { getState: () => state },
       sendInput: (sessionId, text) => typed.push([sessionId, text]),
+      fileSystemFor: () => undefined,
     });
     return { fake, host, typed };
   }
@@ -315,6 +321,7 @@ describe("installPluginHost", () => {
       engine: fake.engine,
       store: { getState: () => writeState({ kind: "local" }) },
       sendInput: () => {},
+      fileSystemFor: () => undefined,
     });
 
     expect(host.client).toBeInstanceOf(PluginClient);
@@ -501,6 +508,34 @@ describe("installPluginHost", () => {
     );
     // And nothing new reached the engine: the handler is gone, so the refusal never got that far.
     expect(fake.sent).toHaveLength(1);
+  });
+
+  it("registers PBR Render's read-only bridge, and dispose unregisters it", async () => {
+    const { host } = install();
+    const identity = {
+      pluginId: PBR_RENDER_PLUGIN_ID,
+      contributionId: PBR_RENDER_EDITOR_CONTRIBUTION,
+      instanceId: INSTANCE,
+      machineId: MACHINE,
+      sessionId: SESSION,
+    };
+    const session = new PluginBridgeSession(identity, () => true);
+    const call: PluginBridgeCallRequest = {
+      type: "cadre-plugin-bridge.call",
+      nonce: "pbr-list",
+      ts: Date.now(),
+      ...identity,
+      method: PBR_LIST,
+    };
+    expect(await session.handle(call)).toMatchObject({
+      type: "cadre-plugin-bridge.result",
+      result: { error: expect.stringMatching(/workspace/i) },
+    });
+
+    host.dispose();
+    expect(messageOf(await session.handle({ ...call, nonce: "pbr-list-after-dispose" }))).toBe(
+      `no handler registered for "${PBR_LIST}"`,
+    );
   });
 
   it("is idempotent on dispose", async () => {

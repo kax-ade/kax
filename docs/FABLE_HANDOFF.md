@@ -165,6 +165,33 @@ Known gaps, deliberate:
   `$TMPDIR/ui-studio-*` may be left for the upstream's own watcher to remove next time.
 - The frame does not know the host's theme; the view paints its light palette.
 
+## PBR Render (fifth bundled plugin, 2026-09-05)
+
+`plugins/pbr-render/` hosts upstream `pbr-render` 0.1.0 as one read-only editor. The vendored
+tarball contains the unchanged renderer, prebuilt three.js engine and five CC0 HDR environments;
+CADRE adds only the frame adapter, bridge contract and manifest. The companion checkout lives at
+`gear-cadre-plugin/pbr-render` on `codex/gear-cadre-integration`; its sole package change exports
+the bundled assets so a sandboxed host can transport them itself.
+
+- **Frame.** `browser.ts` installs the upstream module loader, then the build appends three scripts
+  in order: adapter, engine, upstream client. Two counted source patches reuse the preloaded engine
+  and accept CADRE's synthetic model URL; a changed upstream release fails the build if either site
+  moves. The opaque `srcdoc` frame remains `sandbox="allow-scripts"` and refuses every fetch except
+  a model/resource URL it minted or one of the five known HDR paths.
+- **Filesystem boundary.** `pbr.list` scans only the active session cwd, to depth 6 / 5,000 entries /
+  300 models, skipping dot directories, `node_modules`, `target`, `dist` and `build`. Each file is
+  capped at the bridge's 32 MiB binary limit and one model plus resources at 128 MiB. glTF external
+  buffers/textures must be named by the document; FBX, which has no cheap manifest pass, may read
+  only allowlisted texture extensions below its own directory. Every path is normalized and fenced
+  again by cadred's granted roots.
+- **Build cost.** Five HDR files add 7.38 MiB and the self-contained renderer frame adds 0.86 MiB;
+  the desktop bundle measures 27.45 MiB, so `bundle-budget.mjs` moves from 17.5 to 28.0 MiB. All six
+  files stay off first paint and are requested only after an enabled PBR Render tab opens.
+- **Tests.** `pbrRenderBridge.test.ts` covers scan/resource/size/path fences and bundled HDR reads;
+  `plugin-pbr-render.spec.ts` draws both an embedded-texture GLB and an external-resource glTF with
+  upstream material/environment controls; `csp.spec.ts` runs adapter, engine and upstream client
+  under the shipped policy. Scenario `buddy-pbr-render-open` is the visual review surface.
+
 ## Deferred (v1)
 
 MCP tools, remote marketplace,

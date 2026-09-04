@@ -73,9 +73,16 @@ const MIB = 1024 * 1024;
  * `assetStudio-*.css` (0.058 MiB), fetched only after an enabled Asset Studio tab is opened. The
  * remainder is the host bridge, manifest/settings UI and shared protocol surface that CADRE needs
  * to discover and open a plugin safely.
+ *
+ * ## Raised to 28.0 for the bundled PBR Render editor (2026-09-05)
+ *
+ * Measured after a clean desktop build, `19.20 -> 27.45 MiB` (299 -> 305 files). The six new files
+ * account for the delta: five upstream CC0 HDR environments (7.38 MiB total) and one self-contained
+ * PBR frame (0.86 MiB) carrying upstream PBRRender plus its prebuilt three.js engine. The frame and
+ * HDRs stay off first paint: they are requested only when an enabled PBR Render tab opens.
  */
 const BUDGET = {
-  totalMiB: 17.5,
+  totalMiB: 28.0,
   largestChunkMiB: 4.0,
 };
 

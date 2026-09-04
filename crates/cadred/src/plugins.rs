@@ -30,23 +30,31 @@ use crate::host::VCS_SESSION_ID;
 
 /// Every plugin this build ships, regardless of whether it is enabled on any machine.
 ///
-/// Four today. Each manifest is the versioned package's own `manifest.json`, embedded at build
+/// Five today. Each manifest is the versioned package's own `manifest.json`, embedded at build
 /// time so the daemon and the bundle it ships beside cannot describe the plugin differently. The
-/// Desktop Pet contributes only a `widget` and the Zero theme only a `theme`: the client hosts both
-/// entirely in the page and never sends a `plugin.call` for either, so their roster entries are the
-/// whole of what the daemon knows about them. Embedding the theme here is also what proves, at
-/// `cargo test` time, that the manifest deserialises into the generated `PluginContributionTheme`.
-/// Asset Studio and UI Studio each contribute an `editor` and a `service`, and each has a
-/// router (`crate::asset_studio`, `crate::ui_studio`) that answers its `plugin.call`s.
+/// Desktop Pet contributes only a `widget`, the Zero theme only a `theme`, and PBR Render one
+/// read-only editor fed through the client's filesystem seam. None sends a `plugin.call`, so their
+/// roster entries are the whole of what the daemon knows about them. Embedding the theme here also
+/// proves, at `cargo test` time, that the manifest deserialises into the generated
+/// `PluginContributionTheme`. Asset Studio and UI Studio each contribute an `editor` and a
+/// `service`, and each has a router (`crate::asset_studio`, `crate::ui_studio`) that answers its
+/// `plugin.call`s.
 #[must_use]
 pub fn bundled_manifests() -> Vec<PluginManifest> {
-    vec![asset_studio_manifest(), desktop_pet_manifest(), zero_theme_manifest(), ui_studio_manifest()]
+    vec![
+        asset_studio_manifest(),
+        desktop_pet_manifest(),
+        zero_theme_manifest(),
+        pbr_render_manifest(),
+        ui_studio_manifest(),
+    ]
 }
 
 const ASSET_STUDIO_MANIFEST: &str = include_str!("../../../plugins/asset-studio/manifest.json");
 const DESKTOP_PET_MANIFEST: &str = include_str!("../../../plugins/desktop-pet/manifest.json");
 const ZERO_THEME_MANIFEST: &str = include_str!("../../../plugins/zero-theme/manifest.json");
 const UI_STUDIO_MANIFEST: &str = include_str!("../../../plugins/ui-studio/manifest.json");
+const PBR_RENDER_MANIFEST: &str = include_str!("../../../plugins/pbr-render/manifest.json");
 
 fn asset_studio_manifest() -> PluginManifest {
     serde_json::from_str(ASSET_STUDIO_MANIFEST).expect("plugins/asset-studio/manifest.json is a PluginManifest")
@@ -54,6 +62,10 @@ fn asset_studio_manifest() -> PluginManifest {
 
 fn ui_studio_manifest() -> PluginManifest {
     serde_json::from_str(UI_STUDIO_MANIFEST).expect("plugins/ui-studio/manifest.json is a PluginManifest")
+}
+
+fn pbr_render_manifest() -> PluginManifest {
+    serde_json::from_str(PBR_RENDER_MANIFEST).expect("plugins/pbr-render/manifest.json is a PluginManifest")
 }
 
 fn desktop_pet_manifest() -> PluginManifest {
@@ -1156,7 +1168,7 @@ mod tests {
     #[test]
     fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
         let manifests = bundled_manifests();
-        assert_eq!(manifests.len(), 4, "asset-studio, desktop-pet, zero-theme and ui-studio");
+        assert_eq!(manifests.len(), 5, "asset-studio, desktop-pet, zero-theme, ui-studio and pbr-render");
         let store = PluginsStore::new(temp_dir("zero-theme-bundled"));
         let zero = store
             .list()
@@ -1182,7 +1194,7 @@ mod tests {
         assert!(is_enabled(store.state_dir(), "zero-theme"));
     }
 
-    /// UI Studio is the fourth bundled plugin and the second with a `service`: an editor tab whose
+    /// UI Studio is the fifth bundled plugin and the second with a `service`: an editor tab whose
     /// calls the daemon routes to a supervised Node child (`crate::ui_studio`). Its two settings
     /// are what the Plugin Store renders and what the service is handed as `config`.
     #[test]
@@ -1206,6 +1218,24 @@ mod tests {
         );
         store.set_enabled("ui-studio", true).expect("enable the plugin");
         assert!(is_enabled(store.state_dir(), "ui-studio"));
+    }
+
+    #[test]
+    fn pbr_render_is_bundled_disabled_with_one_read_only_editor() {
+        let store = PluginsStore::new(temp_dir("pbr-render-bundled"));
+        let pbr = store
+            .list()
+            .into_iter()
+            .find(|s| s.manifest.id == "pbr-render")
+            .expect("pbr-render is bundled");
+        assert!(!pbr.enabled);
+        assert!(pbr.manifest.permissions.is_empty());
+        assert_eq!(pbr.manifest.contributions.len(), 1);
+        let PluginContribution::PluginContributionEditor(editor) = &pbr.manifest.contributions[0] else {
+            panic!("pbr-render contributes an editor");
+        };
+        assert_eq!(editor.id, "pbr-render.editor");
+        assert_eq!(editor.entry, "pbr-render.html");
     }
 
     #[test]

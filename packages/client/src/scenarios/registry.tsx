@@ -35,6 +35,7 @@ import { setMachinePlugins as mirrorMachinePlugins } from "../workbench/pluginRe
 import { setPluginAssetOriginForTest, type PluginAssetOriginState } from "../workbench/pluginAssetOrigin.js";
 import { installAssetStudioFixture } from "./assetStudioFixture.js";
 import { installUiStudioFixture } from "./uiStudioFixture.js";
+import { installPbrRenderFixture, pbrRenderFixtureFiles } from "./pbrRenderFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { MachineSettingsPage } from "../components/workspacePages/MachineSettingsPage.js";
@@ -2165,6 +2166,20 @@ function WorkbenchBoot({
         ) {
           return;
         }
+        if (target.action === "pbr-render:pbr-render.editor") {
+          if (
+            !(await settleWhen(
+              marker,
+              () => unless(
+                (window.__cadrePbrRenderFixture?.rendered.length ?? 0) > 0,
+                "PBR Render to finish its first model",
+              ),
+              alive,
+            ))
+          ) {
+            return;
+          }
+        }
         if (buddy) {
           const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
           await buddyLayoutSettled();
@@ -2582,6 +2597,8 @@ function workbenchScenario(
     petEnabled?: boolean;
     /** With `pluginEnabled`, turn UI Studio on too, answered by its in-page fixture. */
     uiStudioEnabled?: boolean;
+    /** With `pluginEnabled`, turn PBR Render on too, answered by its in-page model fixture. */
+    pbrEnabled?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
      * "zero-theme-zero"` to actually paint in it; on its own it only makes the theme available.
@@ -2617,7 +2634,8 @@ function workbenchScenario(
       enabled: plugin.manifest.id === "asset-studio"
         || (options.petEnabled === true && plugin.manifest.id === "desktop-pet")
         || (options.zeroThemeEnabled === true && plugin.manifest.id === "zero-theme")
-        || (options.uiStudioEnabled === true && plugin.manifest.id === "ui-studio"),
+        || (options.uiStudioEnabled === true && plugin.manifest.id === "ui-studio")
+        || (options.pbrEnabled === true && plugin.manifest.id === "pbr-render"),
     }));
     store.getState().setMachinePlugins("machine-studio", enabled);
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
@@ -2632,6 +2650,7 @@ function workbenchScenario(
     installAssetStudioFixture();
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
     if (options.uiStudioEnabled) installUiStudioFixture();
+    if (options.pbrEnabled) installPbrRenderFixture(store);
   }
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
@@ -2803,7 +2822,10 @@ function workbenchScenario(
     },
     // Binary, so the preview's local image goes through the widened read rather than through a
     // string the fixture happened to be able to hold.
-    { [EDITOR_MARKDOWN_IMAGE_PATH]: markdownFixturePng() },
+    {
+      [EDITOR_MARKDOWN_IMAGE_PATH]: markdownFixturePng(),
+      ...(options.pbrEnabled ? pbrRenderFixtureFiles(EDITOR_CWD) : {}),
+    },
   );
   return (
     <PlatformProvider value={platform}>
@@ -3399,7 +3421,7 @@ const MACHINE_MODELS_FRESH: MachineModel[] = [
  * gemini configuration: an empty entry list would claim a look that never happened.
  */
 /**
- * The three real bundled plugins, exactly as `crates/cadred/src/plugins.rs::bundled_manifests`
+ * The five real bundled plugins, exactly as `crates/cadred/src/plugins.rs::bundled_manifests`
  * describes them -- kept in step by hand rather than generated, the same way every other roster
  * fixture in this file stands in for a daemon this scenario has none of.
  */
@@ -3460,6 +3482,19 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
   },
   {
     manifest: {
+      id: "pbr-render",
+      name: "PBR Render",
+      version: "0.1.0",
+      description: "Upstream PBRRender model viewer for GLB, glTF and FBX assets, hosted as an isolated read-only CADRE plugin.",
+      permissions: [],
+      contributions: [
+        { kind: "editor", id: "pbr-render.editor", title: "PBR Render", entry: "pbr-render.html" },
+      ],
+    },
+    enabled: false,
+  },
+  {
+    manifest: {
       id: "ui-studio",
       name: "UI Studio",
       version: "0.6.0",
@@ -3481,6 +3516,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
   "asset-studio": { action: "asset-studio:asset-studio.editor", title: "Asset Studio" },
+  "pbr-render": { action: "pbr-render:pbr-render.editor", title: "PBR Render" },
   "ui-studio": { action: "ui-studio:ui-studio.editor", title: "UI Studio" },
 } as const;
 type PluginOpenTarget = keyof typeof PLUGIN_OPEN_TARGETS;
@@ -10727,6 +10763,35 @@ export const SCENARIOS: Scenario[] = [
         openFile: true,
         pluginEnabled: true,
         openPlugin: true,
+      });
+    },
+  },
+  {
+    id: "buddy-pbr-render",
+    title: "Buddy - PBR Render enabled",
+    description: "PBR Render is enabled for the session's machine and offered in the plugins menu beside an open file.",
+    render() {
+      return workbenchScenario({
+        themeMode: "dark",
+        layoutMode: "buddy",
+        openFile: true,
+        pluginEnabled: true,
+        pbrEnabled: true,
+      });
+    },
+  },
+  {
+    id: "buddy-pbr-render-open",
+    title: "Buddy - PBR Render showing a textured GLB",
+    description: "The upstream PBRRender client draws a model whose bytes and HDR environment cross CADRE's read-only plugin bridge.",
+    render() {
+      return workbenchScenario({
+        themeMode: "dark",
+        layoutMode: "buddy",
+        openFile: true,
+        pluginEnabled: true,
+        pbrEnabled: true,
+        openPlugin: "pbr-render",
       });
     },
   },

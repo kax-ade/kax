@@ -4,9 +4,11 @@
 
 import type { DownloadTokenMsg } from "./assetStudioContract.js";
 import type { Engine } from "../engine/engine.js";
+import type { FileSystem } from "../fs/types.js";
 import { selectViewerUserId } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
 import { registerAssetStudioBridge } from "./assetStudioBridge.js";
+import { registerPbrRenderBridge } from "./pbrRenderBridge.js";
 import { registerUiStudioBridge } from "./uiStudioBridge.js";
 import {
   AssetStudioTransfers,
@@ -84,6 +86,8 @@ export interface PluginHostDeps {
   store: { getState(): PluginWriteState };
   /** The controller's own `sendInput`: what `host.sendAgent` types into the session. */
   sendInput(sessionId: string, text: string): void;
+  /** The same per-machine filesystem seam the Explorer uses. */
+  fileSystemFor(machineId: string): FileSystem | undefined;
 }
 
 /** The live objects an installed host owns, handed back so a test can assert against them. */
@@ -110,7 +114,7 @@ export interface InstalledPluginHost {
  * and `assetStudioBridge.ts` decided *what* it means, so a second opinion here would be a third
  * place for the three to drift apart.
  */
-export function installPluginHost({ engine, store, sendInput }: PluginHostDeps): InstalledPluginHost {
+export function installPluginHost({ engine, store, sendInput, fileSystemFor }: PluginHostDeps): InstalledPluginHost {
   const client = new PluginClient(engine);
   const transfers = new AssetStudioTransfers(
     engine,
@@ -144,13 +148,17 @@ export function installPluginHost({ engine, store, sendInput }: PluginHostDeps):
   };
 
   const uninstall = setPluginHostRuntime(runtime);
-  // Both bundled editor plugins register against the one seam: their bridges are keyed by
-  // (plugin, contribution, method), so neither can answer for the other.
+  // Every bundled plugin registers against the one seam, keyed by plugin and contribution.
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterUiStudio = registerUiStudioBridge();
+  const unregisterPbr = registerPbrRenderBridge({
+    workspaceFor: (machineId, sessionId) => pluginSessionWorkspace(store.getState(), machineId, sessionId),
+    fileSystemFor,
+  });
   const unregister = () => {
     unregisterStudio();
     unregisterUiStudio();
+    unregisterPbr();
   };
   let disposed = false;
 

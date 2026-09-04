@@ -34,6 +34,7 @@
  */
 
 import { DESKTOP_PET_PLUGIN_ID, DESKTOP_PET_WIDGET_CONTRIBUTION } from "@cadre/desktop-pet-plugin/contract";
+import { PBR_RENDER_EDITOR_CONTRIBUTION, PBR_RENDER_PLUGIN_ID } from "@cadre/pbr-render-plugin/contract";
 import { UI_STUDIO_EDITOR_CONTRIBUTION, UI_STUDIO_PLUGIN_ID } from "@cadre/ui-studio-plugin/contract";
 import { ASSET_STUDIO_EDITOR_CONTRIBUTION, ASSET_STUDIO_PLUGIN_ID } from "../plugins/assetStudioContract.js";
 
@@ -51,8 +52,12 @@ export const ASSET_STUDIO_BUNDLE_URL = "/plugin-frames/asset-studio.html";
 export const DESKTOP_PET_BUNDLE_URL = "/plugin-frames/desktop-pet.html";
 /** The bundled UI Studio editor document: the host runtime plus the upstream design client. */
 export const UI_STUDIO_BUNDLE_URL = "/plugin-frames/ui-studio.html";
+/** Upstream PBRRender, hosted as a sandboxed editor and fed over the plugin byte bridge. */
+export const PBR_RENDER_BUNDLE_URL = "/plugin-frames/pbr-render.html";
 /** Every frame document this build ships; `pluginAssetOrigin.ts` fetches each once at boot. */
-export const PLUGIN_BUNDLE_URLS: readonly string[] = [ASSET_STUDIO_BUNDLE_URL, DESKTOP_PET_BUNDLE_URL, UI_STUDIO_BUNDLE_URL];
+export const PLUGIN_BUNDLE_URLS: readonly string[] = [
+  ASSET_STUDIO_BUNDLE_URL, DESKTOP_PET_BUNDLE_URL, UI_STUDIO_BUNDLE_URL, PBR_RENDER_BUNDLE_URL,
+];
 
 /**
  * Every editor or widget contribution this build ships a bundle for. A `Map` with literal keys and literal
@@ -62,6 +67,7 @@ const BUNDLES = new Map<string, string>([
   [`${ASSET_STUDIO_PLUGIN_ID} ${ASSET_STUDIO_EDITOR_CONTRIBUTION}`, ASSET_STUDIO_BUNDLE_URL],
   [`${DESKTOP_PET_PLUGIN_ID} ${DESKTOP_PET_WIDGET_CONTRIBUTION}`, DESKTOP_PET_BUNDLE_URL],
   [`${UI_STUDIO_PLUGIN_ID} ${UI_STUDIO_EDITOR_CONTRIBUTION}`, UI_STUDIO_BUNDLE_URL],
+  [`${PBR_RENDER_PLUGIN_ID} ${PBR_RENDER_EDITOR_CONTRIBUTION}`, PBR_RENDER_BUNDLE_URL],
 ]);
 
 /**

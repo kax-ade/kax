@@ -1,0 +1,256 @@
+/**
+ * A deterministic workspace of models for the PBR Render scenarios.
+ *
+ * The viewer's frame is the product document: it asks the host for the workspace's models over the
+ * bridge and draws them with three.js. A scenario that enabled the plugin and nothing else would
+ * grant a frame whose sidebar says the workspace holds no models, which is a picture of the tab
+ * existing and not of the viewer working. So this file installs the **real** method table
+ * (`registerPbrRenderBridge`) over the scenario's own in-memory filesystem, and puts two textured
+ * models in it -- a GLB with its PNG embedded in the binary chunk, and a `.gltf` with an external
+ * `.bin` and an external `.png` -- plus two decoys under directories the scan must never enter. The
+ * two texture routes are the two the frame has: an embedded image becomes a `blob:` the loader
+ * mints, an external one a `data:` URL the frame builds from bridge bytes.
+ *
+ * The models are generated here rather than checked in: a cube is a few hundred bytes of arithmetic,
+ * and generating it is what lets the `.gltf`/`.bin` pair and the GLB be provably the same geometry.
+ */
+
+import type { ViewerRendered } from "@cadre/pbr-render-plugin/contract";
+import { pluginSessionWorkspace, type PluginWriteState } from "../plugins/hostInstall.js";
+import { registerPbrRenderBridge } from "../plugins/pbrRenderBridge.js";
+import { workbenchFileSystem } from "../workbench/services.js";
+import { MARKDOWN_DOCUMENT_PNG_B64 } from "./seed.js";
+
+const GLB_MAGIC = 0x46546c67;
+const GLB_VERSION = 2;
+const CHUNK_JSON = 0x4e4f534a;
+const CHUNK_BIN = 0x004e4942;
+
+const FLOAT = 5126;
+const USHORT = 5123;
+const ARRAY_BUFFER = 34962;
+const ELEMENT_ARRAY_BUFFER = 34963;
+
+/** The relative paths the fixture puts under the workspace root. Exported so a spec asserts them by name. */
+export const PBR_RENDER_FIXTURE_GLB = "assets/models/crate.glb";
+export const PBR_RENDER_FIXTURE_GLTF = "assets/models/robot/robot.gltf";
+export const PBR_RENDER_FIXTURE_BIN = "assets/models/robot/robot.bin";
+export const PBR_RENDER_FIXTURE_PNG = "assets/models/robot/robot.png";
+/** A model the scan must not list: under `node_modules`. */
+export const PBR_RENDER_FIXTURE_DECOY = "node_modules/pkg/skip.glb";
+
+/** The 48x48 four-band PNG the markdown scenarios paint, as bytes: the fixture's one texture. */
+export function fixturePng(): Uint8Array {
+  return Uint8Array.from(atob(MARKDOWN_DOCUMENT_PNG_B64), (character) => character.charCodeAt(0));
+}
+
+interface CubeGeometry {
+  positions: Float32Array;
+  normals: Float32Array;
+  uvs: Float32Array;
+  indices: Uint16Array;
+  min: [number, number, number];
+  max: [number, number, number];
+}
+
+/** A box of the given half-extents: 24 vertices (4 per face, so the normals are flat), 12 triangles. */
+function cube(hx: number, hy: number, hz: number): CubeGeometry {
+  // Each face as (normal, u, v) with u x v = normal, so the winding is counter-clockwise from outside.
+  const faces: [number[], number[], number[]][] = [
+    [[1, 0, 0], [0, 0, -1], [0, 1, 0]],
+    [[-1, 0, 0], [0, 0, 1], [0, 1, 0]],
+    [[0, 1, 0], [1, 0, 0], [0, 0, -1]],
+    [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+    [[0, 0, 1], [1, 0, 0], [0, 1, 0]],
+    [[0, 0, -1], [-1, 0, 0], [0, 1, 0]],
+  ];
+  const half = [hx, hy, hz];
+  const positions = new Float32Array(6 * 4 * 3);
+  const normals = new Float32Array(6 * 4 * 3);
+  const uvs = new Float32Array(6 * 4 * 2);
+  const indices = new Uint16Array(6 * 6);
+  faces.forEach(([n, u, v], face) => {
+    const corners: [number, number][] = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+    corners.forEach(([su, sv], corner) => {
+      const vertex = face * 4 + corner;
+      for (let axis = 0; axis < 3; axis += 1) {
+        positions[vertex * 3 + axis] = (n[axis]! + su * u[axis]! + sv * v[axis]!) * half[axis]!;
+        normals[vertex * 3 + axis] = n[axis]!;
+      }
+      uvs[vertex * 2] = (su + 1) / 2;
+      uvs[vertex * 2 + 1] = (sv + 1) / 2;
+    });
+    const base = face * 4;
+    indices.set([base, base + 1, base + 2, base, base + 2, base + 3], face * 6);
+  });
+  // Bounds as the float32 data will actually hold them: an accessor's min/max must match its values.
+  const f = Math.fround;
+  return { positions, normals, uvs, indices, min: [f(-hx), f(-hy), f(-hz)], max: [f(hx), f(hy), f(hz)] };
+}
+
+function pad4(length: number): number {
+  return (4 - (length % 4)) % 4;
+}
+
+interface BufferView {
+  buffer: 0;
+  byteOffset: number;
+  byteLength: number;
+  target?: number;
+}
+
+/** The binary buffer: indices, positions, normals, uvs, then (for the GLB) the PNG, each 4-byte aligned. */
+function packBuffer(geometry: CubeGeometry, image?: Uint8Array): { bin: Uint8Array; views: BufferView[] } {
+  const parts: [Uint8Array, number | undefined][] = [
+    [new Uint8Array(geometry.indices.buffer), ELEMENT_ARRAY_BUFFER],
+    [new Uint8Array(geometry.positions.buffer), ARRAY_BUFFER],
+    [new Uint8Array(geometry.normals.buffer), ARRAY_BUFFER],
+    [new Uint8Array(geometry.uvs.buffer), ARRAY_BUFFER],
+    ...(image === undefined ? [] : [[image, undefined] as [Uint8Array, undefined]]),
+  ];
+  const views: BufferView[] = [];
+  let total = 0;
+  for (const [part] of parts) total += part.byteLength + pad4(part.byteLength);
+  const bin = new Uint8Array(total);
+  let offset = 0;
+  for (const [part, target] of parts) {
+    bin.set(part, offset);
+    views.push({ buffer: 0, byteOffset: offset, byteLength: part.byteLength, ...(target === undefined ? {} : { target }) });
+    offset += part.byteLength + pad4(part.byteLength);
+  }
+  return { bin, views };
+}
+
+type ImageSource = { bufferView: number; mimeType: string } | { uri: string };
+
+/** The glTF document for one textured cube; `bufferUri` names an external buffer, its absence the GLB's embedded one. */
+function gltfDocument(
+  name: string,
+  geometry: CubeGeometry,
+  color: [number, number, number],
+  packed: ReturnType<typeof packBuffer>,
+  image: ImageSource,
+  bufferUri?: string,
+): object {
+  return {
+    asset: { version: "2.0", generator: "cadre scenario fixture" },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0, name }],
+    meshes: [{ name, primitives: [{ attributes: { POSITION: 1, NORMAL: 2, TEXCOORD_0: 3 }, indices: 0, material: 0 }] }],
+    materials: [{
+      name: `${name} material`,
+      pbrMetallicRoughness: { baseColorFactor: [...color, 1], baseColorTexture: { index: 0 }, metallicFactor: 0, roughnessFactor: 0.6 },
+    }],
+    textures: [{ source: 0 }],
+    images: [image],
+    buffers: [{ byteLength: packed.bin.byteLength, ...(bufferUri === undefined ? {} : { uri: bufferUri }) }],
+    bufferViews: packed.views,
+    accessors: [
+      { bufferView: 0, componentType: USHORT, count: geometry.indices.length, type: "SCALAR" },
+      { bufferView: 1, componentType: FLOAT, count: geometry.positions.length / 3, type: "VEC3", min: geometry.min, max: geometry.max },
+      { bufferView: 2, componentType: FLOAT, count: geometry.normals.length / 3, type: "VEC3" },
+      { bufferView: 3, componentType: FLOAT, count: geometry.uvs.length / 2, type: "VEC2" },
+    ],
+  };
+}
+
+/** A complete GLB with its PNG embedded: header, JSON chunk (space-padded), BIN chunk (zero-padded). */
+export function buildCubeGlb(name = "crate", color: [number, number, number] = [0.85, 0.55, 0.25]): Uint8Array {
+  const geometry = cube(0.5, 0.5, 0.5);
+  const packed = packBuffer(geometry, fixturePng());
+  const json = new TextEncoder().encode(JSON.stringify(gltfDocument(name, geometry, color, packed, { bufferView: 4, mimeType: "image/png" })));
+  const jsonLength = json.byteLength + pad4(json.byteLength);
+  const binLength = packed.bin.byteLength + pad4(packed.bin.byteLength);
+  const total = 12 + 8 + jsonLength + 8 + binLength;
+  const out = new Uint8Array(total);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, GLB_MAGIC, true);
+  view.setUint32(4, GLB_VERSION, true);
+  view.setUint32(8, total, true);
+  view.setUint32(12, jsonLength, true);
+  view.setUint32(16, CHUNK_JSON, true);
+  out.set(json, 20);
+  out.fill(0x20, 20 + json.byteLength, 20 + jsonLength);
+  const binStart = 20 + jsonLength;
+  view.setUint32(binStart, binLength, true);
+  view.setUint32(binStart + 4, CHUNK_BIN, true);
+  out.set(packed.bin, binStart + 8);
+  return out;
+}
+
+/** The same kind of cube as a `.gltf` text document pointing at an external `.bin` and `.png`, plus both. */
+export function buildCubeGltfSet(
+  binName: string,
+  imageName: string,
+  name = "robot",
+  color: [number, number, number] = [0.35, 0.55, 0.9],
+): { gltf: string; bin: Uint8Array; image: Uint8Array } {
+  const geometry = cube(0.4, 0.8, 0.3);
+  const packed = packBuffer(geometry);
+  return {
+    gltf: JSON.stringify(gltfDocument(name, geometry, color, packed, { uri: imageName }, binName), null, 2),
+    bin: packed.bin,
+    image: fixturePng(),
+  };
+}
+
+/**
+ * The fixture's files as the `binary` map `memoryFileSystem` takes, keyed by absolute path under
+ * `root`. The `.gltf` is text, but it travels as bytes: the viewer reads through `readFileBytes`,
+ * and a fixture that let it read the document as a string would prove nothing about that path.
+ */
+export function pbrRenderFixtureFiles(root: string): Record<string, Uint8Array> {
+  const robot = buildCubeGltfSet("robot.bin", "robot.png");
+  return {
+    [`${root}/${PBR_RENDER_FIXTURE_GLB}`]: buildCubeGlb(),
+    [`${root}/${PBR_RENDER_FIXTURE_GLTF}`]: new TextEncoder().encode(robot.gltf),
+    [`${root}/${PBR_RENDER_FIXTURE_BIN}`]: robot.bin,
+    [`${root}/${PBR_RENDER_FIXTURE_PNG}`]: robot.image,
+    [`${root}/${PBR_RENDER_FIXTURE_DECOY}`]: buildCubeGlb("skip"),
+    [`${root}/.git/objects/skip.glb`]: buildCubeGlb("skip"),
+  };
+}
+
+/** What a scenario or spec may read about what the frame did: every `pbr.rendered` report, in order. */
+export interface PbrRenderFixtureHandle {
+  readonly rendered: readonly ViewerRendered[];
+}
+
+declare global {
+  interface Window {
+    /** Published by {@link installPbrRenderFixture}; absent in every scenario that does not. */
+    __cadrePbrRenderFixture?: PbrRenderFixtureHandle;
+  }
+}
+
+let installed: (() => void) | undefined;
+
+/**
+ * Register the viewer's real method table over the scenario's store and filesystem seam, and
+ * publish the handle.
+ *
+ * Idempotent for one page, like the studio's fixture: a re-render must not stack two registrations.
+ * The filesystem is the one `installMemoryFileSystem` installed, read through `workbenchFileSystem`
+ * on every call -- exactly the seam the production host reads through.
+ */
+export function installPbrRenderFixture(store: { getState(): PluginWriteState }): () => void {
+  if (installed !== undefined) return installed;
+  const rendered: ViewerRendered[] = [];
+  const unregister = registerPbrRenderBridge({
+    workspaceFor: (machineId, sessionId) => pluginSessionWorkspace(store.getState(), machineId, sessionId),
+    fileSystemFor: workbenchFileSystem,
+    onRendered: (_identity, report) => { rendered.push(report); },
+  });
+  window.__cadrePbrRenderFixture = Object.freeze({
+    get rendered(): readonly ViewerRendered[] {
+      return [...rendered];
+    },
+  });
+  installed = () => {
+    unregister();
+    if (window.__cadrePbrRenderFixture !== undefined) delete window.__cadrePbrRenderFixture;
+    installed = undefined;
+  };
+  return installed;
+}

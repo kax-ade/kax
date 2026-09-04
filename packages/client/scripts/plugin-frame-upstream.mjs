@@ -33,6 +33,19 @@ const PATCHES = {
       count: 1,
     },
   ],
+  // `pbr-render/client`: the engine and every fetch are supplied by CADRE's byte bridge.
+  "pbr-render": [
+    {
+      from: /function loadThree\(\) \{\n      const url =/g,
+      to: "function loadThree() {\n      if (window.__PBRRenderAssets__?.THREE) return Promise.resolve(window.__PBRRenderAssets__);\n      const url =",
+      count: 1,
+    },
+    {
+      from: /if \(raw\.startsWith\("\/"\) && raw\.includes\("\/files\/"\)\) return raw;/g,
+      to: 'if (raw.startsWith("/__cadre_pbr/") || (raw.startsWith("/") && raw.includes("/files/"))) return raw;',
+      count: 1,
+    },
+  ],
 };
 
 /**

@@ -28,9 +28,9 @@
  *   services inject `<style>` elements at runtime (`style-src-elem`) and set
  *   `style="..."` attributes (`style-src-attr`). Neither can carry a nonce, because
  *   neither goes through our HTML.
- * - `img-src 'self' data:` / `font-src 'self' data:` - `data:` fonts come from the
- *   `@fontsource` CSS, which inlines some faces; `data:` images are VS Code's
- *   inline SVG icons. Both are inert.
+ * - `img-src 'self' data: blob:` / `font-src 'self' data:` - `data:` fonts come from the
+ *   `@fontsource` CSS, while `data:` images are VS Code's inline SVG icons. `blob:` images are
+ *   model textures and plugin previews assembled from bytes already in the page. All are inert.
  * - `connect-src ... data:` - also **required**, and surprising: the
  *   `*-default-extension` packages register their `package.json` and grammar files
  *   as `data:application/json;base64` URLs and the overlay filesystem `fetch()`es
@@ -76,7 +76,7 @@ import { extname, join, normalize, resolve } from "node:path";
 import { shippedCsp } from "../scripts/plugin-frame-csp.mjs";
 import { fileURLToPath } from "node:url";
 import { test, expect } from "./_fixtures.js";
-import { openAssetStudio } from "./_plugin-menu.js";
+import { openAssetStudio, openPluginEditor } from "./_plugin-menu.js";
 import type { Page } from "@playwright/test";
 import { gotoScenario } from "./_ready";
 import { ASSET_STUDIO_FIXTURE_PROJECT_NAME } from "../src/scenarios/assetStudioFixture.js";
@@ -107,6 +107,7 @@ const MIME: Record<string, string> = {
   ".json": "application/json",
   ".wasm": "application/wasm",
   ".png": "image/png",
+  ".hdr": "image/vnd.radiance",
   ".svg": "image/svg+xml",
   ".woff": "font/woff",
   ".woff2": "font/woff2",
@@ -223,11 +224,14 @@ test("the policy forbids the things a webview compromise would need", () => {
   expect(POLICY).not.toContain("'unsafe-eval'");
   expect(directives.get("script-src")?.slice(0, 2)).toEqual(["'self'", "'wasm-unsafe-eval'"]);
   // The rest of `script-src` is the plugin frames' inline scripts as hashes, and only hashes: no
-  // host, no scheme. Five today -- Asset Studio's host runtime and the upstream studio it loads,
-  // the Desktop Pet's one script, and UI Studio's host runtime and the upstream design client --
-  // and the count is asserted so a frame that grew a sixth inline script, or a build that lost one,
-  // is a finding rather than a policy that quietly moved.
+  // host, no scheme. Eight today: Asset Studio's host and upstream scripts, Desktop Pet's one,
+  // UI Studio's host and upstream scripts, and PBR Render's adapter, engine and upstream client.
+  // The count is asserted so a frame that grew another inline script, or a build that lost one, is
+  // a finding rather than a policy that quietly moved.
   expect(directives.get("script-src")?.slice(2)).toEqual([
+    expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
+    expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
+    expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
     expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
     expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
     expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
@@ -499,4 +503,43 @@ test.describe("the Asset Studio plugin frame as a srcdoc document under the ship
       await hostile.close();
     }
   });
+});
+
+test("the PBR Render adapter, engine and upstream client all run under the shipped policy", async ({ page }) => {
+  const server = await serveDist(POLICY);
+  const refusals: string[] = [];
+  page.on("console", (message) => {
+    if (/Content Security Policy|Refused to|CORS|blocked/i.test(message.text())) refusals.push(message.text());
+  });
+  try {
+    await page.addInitScript(() => {
+      window.__cspViolations = [];
+      document.addEventListener("securitypolicyviolation", (event) => {
+        window.__cspViolations?.push({
+          directive: event.effectiveDirective,
+          blocked: event.blockedURI,
+          sample: event.sample,
+          source: event.sourceFile,
+          line: event.lineNumber,
+        });
+      });
+    });
+    await gotoScenario(page, "buddy-pbr-render", { base: server.base });
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await openPluginEditor(page, "PBR Render");
+    const iframe = page.locator("[data-cadre-plugin-pane] iframe");
+    await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
+    const viewer = iframe.contentFrame().getByTestId("pbr-render");
+    await expect(viewer).toHaveAttribute("data-pbr-ready", "1");
+    await expect(viewer.locator("canvas")).toBeVisible();
+    const studio = viewer.locator('[data-env="studio"]');
+    await expect.poll(async () => studio.evaluate((button) => button.style.background)).toContain("99, 142, 255");
+    const handle = await iframe.elementHandle();
+    const child = await handle?.contentFrame();
+    const violations = (await child?.evaluate(() => window.__cspViolations ?? [])) ?? [];
+    expect(summarise(violations)).toEqual([]);
+    expect(refusals).toEqual([]);
+  } finally {
+    await server.close();
+  }
 });
