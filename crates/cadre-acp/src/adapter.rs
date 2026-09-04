@@ -658,8 +658,8 @@ impl AgentSession for AcpSession {
     }
 
     /// This agent's own commands, as of its last `available_commands_update`.
-    fn vendor_commands(&self) -> Vec<cadre_protocol::generated::SlashCommand> {
-        self.vendor_commands.get()
+    fn vendor_commands_snapshot(&self) -> (Vec<cadre_protocol::generated::SlashCommand>, u64) {
+        self.vendor_commands.snapshot()
     }
 
     /// Moves on **every** update, not only a changed one: an ACP agent may re-advertise whenever it

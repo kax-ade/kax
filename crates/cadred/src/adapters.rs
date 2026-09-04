@@ -398,8 +398,8 @@ impl dm::AgentSession for BridgedSession {
     /// That one is answered at registration because the daemon's trait asks a session a question
     /// only the *adapter* can answer (see this module's header). This one the session really does
     /// know: it is the list that session's own agent advertised.
-    fn vendor_commands(&self) -> Vec<cadre_protocol::generated::SlashCommand> {
-        self.inner.vendor_commands()
+    fn vendor_commands_snapshot(&self) -> (Vec<cadre_protocol::generated::SlashCommand>, u64) {
+        self.inner.vendor_commands_snapshot()
     }
 
     fn vendor_commands_revision(&self) -> u64 {

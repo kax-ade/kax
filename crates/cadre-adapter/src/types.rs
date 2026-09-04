@@ -418,7 +418,16 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
     /// The client still has CADRE's own commands, which are the ones whose behaviour CADRE can
     /// promise anyway.
     fn vendor_commands(&self) -> Vec<SlashCommand> {
-        Vec::new()
+        self.vendor_commands_snapshot().0
+    }
+
+    /// The list **and the revision it is**, read together.
+    ///
+    /// The pair a publisher needs: reading the two separately lets it record a revision that does
+    /// not describe what it sent, and then either repeat a list or believe it has already sent one
+    /// it has not.
+    fn vendor_commands_snapshot(&self) -> (Vec<SlashCommand>, u64) {
+        (Vec::new(), 0)
     }
 
     /// Bumped whenever [`Self::vendor_commands`] would answer differently. `0` means never learned.

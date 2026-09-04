@@ -1491,9 +1491,9 @@ impl State {
           list. The emit itself is rare — once per session for claude, once per re-advertisement for
           ACP — so the cost is the load, not the broadcast.
         */
-        let changed = session.commands_changed();
+        let pending = session.commands_pending();
         self.on_emitted(session_id, emitted);
-        if changed {
+        if pending {
             self.emit_session_commands(session_id);
         }
     }
@@ -1788,7 +1788,19 @@ impl State {
     /// can change `can_set_model` — a session restarted onto another adapter — and a menu left
     /// showing `/model` as refused would be exactly what this event exists to correct.
     pub fn emit_session_commands(&mut self, session_id: &str) {
-        let Some(event) = self.session_commands(session_id) else { return };
+        let Some((event, revision)) = self.session_commands(session_id) else { return };
+        /*
+          **Recorded here and not on the reply**, and the asymmetry is the point: this is the only
+          path that tells *everyone*. Recording on a reply would mark a list published because one
+          attaching client had been handed it, and the broadcast that would have reached every other
+          viewer would then be suppressed as old news.
+
+          The revision comes from the same snapshot as the list, so what is remembered describes
+          what was sent. See `Session::commands_pending`.
+        */
+        if let Some(session) = self.sessions.get_mut(session_id) {
+            session.commands_published(revision);
+        }
         self.emit(DaemonEvent::SessionCommands(event));
     }
 
@@ -1798,13 +1810,16 @@ impl State {
     /// question, and a client that received silence could not tell "nothing to offer" from a daemon
     /// too old to have an answer.
     pub fn reply_session_commands(&mut self, ctx: &ReplyContext, session_id: &str) {
-        let Some(event) = self.session_commands(session_id) else { return };
+        let Some((event, _revision)) = self.session_commands(session_id) else { return };
+        // The revision is **not** recorded: see `emit_session_commands`. This told one connection.
         self.reply(ctx, DaemonEvent::SessionCommands(event));
     }
 
-    fn session_commands(&self, session_id: &str) -> Option<SessionCommands> {
+    /// The advertisement, and the vendor revision it was built from.
+    fn session_commands(&self, session_id: &str) -> Option<(SessionCommands, u64)> {
         let session = self.sessions.get(session_id)?;
-        Some(SessionCommands {
+        let (vendor, revision) = session.agent.vendor_commands_snapshot();
+        Some((SessionCommands {
             r#type: SessionCommands::TYPE.to_string(),
             session_id: session_id.to_string(),
             /*
@@ -1818,9 +1833,9 @@ impl State {
             */
             commands: crate::commands_registry::merge(
                 crate::commands_registry::cadre_commands(session.agent.can_set_model()),
-                session.agent.vendor_commands(),
+                vendor,
             ),
-        })
+        }, revision))
     }
 
     /// Whichever session object owns the stream now, matching [`Self::emit_in_stream`]'s order.

@@ -118,8 +118,9 @@ pub(crate) struct Session {
     /// registration is complete only by luck. This is what lets the next agent event notice that
     /// the answer has moved, at the cost of an atomic load rather than a list comparison.
     ///
-    /// Starts at `0`, which is also what a session whose agent has advertised nothing reports, so
-    /// the two agree and nothing is emitted until there is something to say.
+    /// Seeded from the agent at construction rather than from `0`, so a handshake that beat
+    /// registration — a fast claude, a resumed thread — is not re-broadcast to everyone on the
+    /// session's first event as though it were news. Raised by an independent review.
     commands_revision: u64,
     /// Users whose @-mention badge **this daemon has watched reach zero**.
     ///
@@ -240,6 +241,8 @@ impl Session {
         epoch: u64,
         options: SessionOptions,
     ) -> Self {
+        // Before the move, because the struct takes the `Arc`. See `commands_revision`.
+        let commands_revision = agent.vendor_commands_revision();
         let mut session = Self {
             session_id,
             agent,
@@ -254,7 +257,7 @@ impl Session {
             held: Vec::new(),
             pending: BTreeMap::new(),
             mentions_seeded: false,
-            commands_revision: 0,
+            commands_revision,
             mentions_cleared: std::collections::BTreeSet::new(),
             held_omitted: 0,
             queued: Vec::new(),
@@ -402,20 +405,24 @@ impl Session {
         &self.held
     }
 
-    /// Whether the agent's command list has moved since the last advertisement; records the new
-    /// revision if so.
+    /// Whether the agent's command list has moved since the last one this daemon **broadcast**.
     ///
     /// One atomic load per agent event, which is what this being a revision rather than a list
     /// buys: a claude handshake carries eighty-odd commands with paragraph-length descriptions, and
     /// cloning that on every chunk of a streaming turn to discover nothing had changed would be
     /// absurd.
-    pub fn commands_changed(&mut self) -> bool {
-        let now = self.agent.vendor_commands_revision();
-        if now == self.commands_revision {
-            return false;
-        }
-        self.commands_revision = now;
-        true
+    ///
+    /// **A test, not a record.** What is remembered is set by [`Self::commands_published`], from
+    /// the revision that came *with the list that was sent* — recording here would remember a
+    /// revision describing something else if a write landed in between, and the next broadcast
+    /// would then either repeat a list or skip one. Raised by an independent review.
+    pub fn commands_pending(&self) -> bool {
+        self.agent.vendor_commands_revision() != self.commands_revision
+    }
+
+    /// Remember what was just broadcast, by the revision the list came with.
+    pub fn commands_published(&mut self, revision: u64) {
+        self.commands_revision = revision;
     }
 
     /// Add one outstanding mention for each named person; `true` if anything changed.
