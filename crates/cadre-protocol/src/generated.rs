@@ -32,7 +32,7 @@ pub const OPEN_ENUM_DEFS: &[&str] = &["PathStyleField"];
 /// an enum with an `Unknown(String)` arm that round-trips. Derived from the
 /// artifact's `x-open-enum` marker, not transcribed. Contrast [`OPEN_ENUM_DEFS`],
 /// where an unrecognised value degrades to `None` instead.
-pub const PRESERVING_ENUM_DEFS: &[&str] = &["AutomationOrigin", "AutomationSource", "FsDenialReason", "GoalStatus", "InjectedSpanKind", "LoopStatus", "McpServerOrigin", "McpServerStatus", "ModeRefusalReason", "ModelHarvestOutcome", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "ProviderAuthMode", "SearchAuthor", "SearchHas", "SessionActivityState", "StopReason", "ToolCallStatus", "ToolKind"];
+pub const PRESERVING_ENUM_DEFS: &[&str] = &["AutomationOrigin", "AutomationSource", "FsDenialReason", "GoalStatus", "InjectedSpanKind", "LoopStatus", "McpServerOrigin", "McpServerStatus", "ModeRefusalReason", "ModelHarvestOutcome", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "ProviderAuthMode", "SearchAuthor", "SearchHas", "SessionActivityState", "SlashCommandRefusal", "StopReason", "ToolCallStatus", "ToolKind"];
 
 /// `#/$defs/AgentPtyTarget`
 ///
@@ -1303,6 +1303,8 @@ pub enum DaemonEvent {
     MentionState(MentionState),
     /// `type`: `queue.state`
     QueueState(QueueState),
+    /// `type`: `session.commands`
+    SessionCommands(SessionCommands),
     /// `type`: `turn`
     Turn(Turn),
     /// `type`: `pty.snapshot`
@@ -1424,6 +1426,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("queue.state") => serde_json::from_value(value)
                 .map(Self::QueueState)
+                .map_err(D::Error::custom),
+            Some("session.commands") => serde_json::from_value(value)
+                .map(Self::SessionCommands)
                 .map_err(D::Error::custom),
             Some("turn") => serde_json::from_value(value)
                 .map(Self::Turn)
@@ -6770,6 +6775,22 @@ impl SessionAttach {
     pub const TYPE: &'static str = "session.attach";
 }
 
+/// `#/$defs/SessionCommands`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionCommands {
+    pub commands: Vec<SlashCommand>,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl SessionCommands {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.commands";
+}
+
 /// `#/$defs/SessionDetach`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -8005,6 +8026,110 @@ pub struct SignalOffer {
 impl SignalOffer {
     /// The value the artifact pins `kind` to.
     pub const KIND: &'static str = "offer";
+}
+
+/// `#/$defs/SlashCommand`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SlashCommand {
+    #[serde(rename = "argumentHint", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub argument_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub description: Option<String>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub refusal: Option<SlashCommandRefusal>,
+    pub source: SlashCommandSource,
+}
+
+/// `#/$defs/SlashCommandRefusal`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SlashCommandRefusal {
+    /// `vendorLacksCapability`
+    VendorLacksCapability,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl SlashCommandRefusal {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["vendorLacksCapability"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::VendorLacksCapability => "vendorLacksCapability",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for SlashCommandRefusal {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "vendorLacksCapability" => Self::VendorLacksCapability,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for SlashCommandRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for SlashCommandRefusal {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SlashCommandRefusal {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/SlashCommandSource`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SlashCommandSource {
+    #[serde(rename = "cadre")]
+    Cadre,
+    #[serde(rename = "vendor")]
+    Vendor,
 }
 
 /// `#/$defs/SpawnArgs`

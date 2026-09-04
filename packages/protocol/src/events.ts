@@ -1217,6 +1217,88 @@ export const QueueState = z.object({
 });
 export type QueueStateMsg = z.infer<typeof QueueState>;
 
+/**
+ * Who implements a slash command.
+ *
+ * **Not a rebind tier**, and not the Tier 1/2/3 vocabulary the design argues in — those are ways
+ * of deciding what *ought* to be unified. This is the only distinction a client acts on: a `cadre`
+ * command it dispatches itself, a `vendor` command it types into the message and sends.
+ *
+ * Closed rather than open, deliberately, and it is the one enum here that should be. An unknown
+ * *source* has no safe reading: guessing `vendor` forwards a CADRE command to the agent as text,
+ * and guessing `cadre` refuses one the agent would have run. A closed enum makes the daemon's
+ * introduction of a third kind a parse failure at the boundary instead of a wrong action in the
+ * composer — see {@link SlashCommandRefusal} for the case that goes the other way.
+ */
+export const SlashCommandSource = z.enum(["cadre", "vendor"]);
+export type SlashCommandSource = z.infer<typeof SlashCommandSource>;
+
+/**
+ * Why a command CADRE implements is unavailable on this session.
+ *
+ * **An enum the client localises, not a sentence.** The daemon has no locale — this app ships `en`
+ * and `zh-CN` — so a refusal written there would arrive in one language and stay in it. Same
+ * reasoning as {@link ModeRefusalReason}, which the spawn path already resolves client-side.
+ *
+ * Open, unlike {@link SlashCommandSource}, because the asymmetry between them is the whole point:
+ * a reason a client cannot name is still a reason it can *report* ("unavailable here"), and
+ * degrading beats refusing to parse the message. A source it cannot name is an instruction it
+ * cannot follow.
+ *
+ * `vendorLacksCapability` is `/model` on codex and gemini today: `can_set_model` is registered for
+ * claude alone, so the in-place switch is claude's and the uniform restart-rebind path is #592.
+ */
+export const SlashCommandRefusal = openEnum(["vendorLacksCapability"]);
+export type SlashCommandRefusal = z.infer<typeof SlashCommandRefusal>;
+
+/**
+ * One command the composer's `/` menu can offer.
+ *
+ * # The wire carries capability, not prose
+ *
+ * `description` and `argumentHint` are **vendor-only**, and their absence on a `cadre` command is
+ * a decision rather than an omission. A vendor's strings arrive already localised by the vendor —
+ * the recorded claude fixture holds Chinese descriptions beside English ones — so they are
+ * rendered as they came and never passed through i18n. CADRE's own labels have to come from the
+ * client's catalogue instead, because there is no locale in the daemon to write them in.
+ *
+ * Both are **untrusted**: a vendor description is rendered as text, never as markup.
+ */
+export const SlashCommand = z.object({
+  /** Without the leading slash, so a renderer decides how to spell it. */
+  name: z.string().min(1),
+  source: SlashCommandSource,
+  /** Vendor commands only. See above. */
+  description: z.string().optional(),
+  /** The argument grammar, vendor commands only — e.g. claude's `argumentHint`. */
+  argumentHint: z.string().optional(),
+  /** Present when the command exists but cannot be run on this session. */
+  refusal: SlashCommandRefusal.optional(),
+});
+export type SlashCommand = z.infer<typeof SlashCommand>;
+
+/**
+ * Every command this session offers, CADRE's and the vendor's together.
+ *
+ * **Per session, not per machine**, which is where this parts company with the model
+ * advertisement: models are memoised on the vendor executable, while project (`.claude/commands`),
+ * user and plugin commands depend on the working directory and on what is installed. Two sessions
+ * on one machine legitimately offer different lists.
+ *
+ * **Broadcast on every change and replayed to a connection on attach**, following
+ * {@link QueueState} exactly, including that an empty list is meaningful and must never be
+ * suppressed as "nothing to say" — it is how a menu is told that what it was offering is gone.
+ *
+ * Not a field on {@link SessionSummary}: a vendor advertises upwards of eighty commands whose
+ * descriptions run to a paragraph each, and a summary is broadcast on every state change.
+ */
+export const SessionCommands = z.object({
+  type: z.literal("session.commands"),
+  sessionId: SessionId,
+  commands: z.array(SlashCommand),
+});
+export type SessionCommandsMsg = z.infer<typeof SessionCommands>;
+
 export const Turn = z.object({
   type: z.literal("turn"),
   sessionId: SessionId,
@@ -1729,6 +1811,10 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   // Additive, and safe to drop for the same reason: a client built before queueing never sets
   // `queueWhenBusy`, so a daemon has nothing of its to queue and this says nothing about it.
   QueueState,
+  // Additive, and safe to drop: a client built before the `/` menu types a command into the
+  // message like any other text, which is what it did before this event existed. What it loses is
+  // the menu, not the ability to run anything.
+  SessionCommands,
   Turn,
   // The terminal channel of `pty` mode — its own stream, never `session.event` (I4).
   PtySnapshot,
