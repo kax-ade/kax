@@ -179,6 +179,8 @@ pub struct DaemonHost {
     /// Answers an Asset Studio `plugin.call` when set. Optional like every other subsystem here:
     /// the tests that only exercise `daemon.info` build a host with nothing attached.
     asset_studio: Option<crate::asset_studio::Router>,
+    /// Answers a Godot Design `plugin.call` when set; the same shape and the same hazard.
+    godot_ui_design: Option<crate::godot_ui_design::Router>,
     /// What a `machine.models.read` should report, which is the whole advertisement — vendor
     /// harvests and custom ids together — and therefore not something this host can compute.
     ///
@@ -202,6 +204,7 @@ impl std::fmt::Debug for DaemonHost {
             .field("fs", &self.fs.is_some())
             .field("shells", &self.shells.is_some())
             .field("asset_studio", &self.asset_studio.is_some())
+            .field("godot_ui_design", &self.godot_ui_design.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -237,6 +240,7 @@ impl DaemonHost {
             search: None,
             history: None,
             asset_studio: None,
+            godot_ui_design: None,
             advertised_models: Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
             plugin_revision: Arc::new(Mutex::new(0)),
             refresh_models: None,
@@ -342,21 +346,22 @@ impl DaemonHost {
         self
     }
 
-    /// Bring the studio's admission gate into line with the persisted roster. Called wherever a
-    /// `machine.plugins.*` command was just answered — a read too, so a client that reads the roster
-    /// after *somebody else* disabled it also settles the studio.
+    /// Bring every service plugin's admission gate into line with the persisted roster. Called
+    /// wherever a `machine.plugins.*` command was just answered — a read too, so a client that reads
+    /// the roster after *somebody else* disabled a plugin also settles its service.
     pub fn settle_asset_studio(&self) {
         if let Some(studio) = &self.asset_studio {
-            studio.set_enabled(self.asset_studio_enabled());
+            studio.set_enabled(self.plugin_enabled(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID));
+        }
+        if let Some(godot) = &self.godot_ui_design {
+            godot.set_enabled(self.plugin_enabled(crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID));
         }
     }
 
     /// Read from `plugins.json` per call rather than cached, so turning a plugin off lands on the
     /// next call rather than the next daemon. No models store means no state directory: **false**.
-    fn asset_studio_enabled(&self) -> bool {
-        self.models.as_ref().is_some_and(|store| {
-            crate::plugins::is_enabled(store.state_dir(), crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID)
-        })
+    fn plugin_enabled(&self, plugin_id: &str) -> bool {
+        self.models.as_ref().is_some_and(|store| crate::plugins::is_enabled(store.state_dir(), plugin_id))
     }
 
     /// Answer an Asset Studio `plugin.call`. Absent, the call reaches the session manager's
@@ -364,6 +369,14 @@ impl DaemonHost {
     #[must_use]
     pub fn with_asset_studio(mut self, studio: crate::asset_studio::Router) -> Self {
         self.asset_studio = Some(studio);
+        self.settle_asset_studio();
+        self
+    }
+
+    /// Answer a Godot Design `plugin.call`; see [`Self::with_asset_studio`].
+    #[must_use]
+    pub fn with_godot_ui_design(mut self, godot: crate::godot_ui_design::Router) -> Self {
+        self.godot_ui_design = Some(godot);
         self.settle_asset_studio();
         self
     }
@@ -852,7 +865,7 @@ impl SessionHost for DaemonHost {
             if call.plugin_id == crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID {
                 let studio_ctx = FsContext::of(ctx);
                 let generation = studio.generation();
-                if !self.asset_studio_enabled() {
+                if !self.plugin_enabled(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID) {
                     crate::asset_studio::router::reply_unroutable(
                         studio_ctx.as_ref(),
                         call,
@@ -864,6 +877,31 @@ impl SessionHost for DaemonHost {
                 let call = call.clone();
                 tokio::spawn(async move {
                     studio.handle_authorized(call, studio_ctx, generation).await;
+                });
+                return;
+            }
+            command
+        } else {
+            command
+        };
+        // Godot Design, the same way and for the same reasons: gated on the roster read fresh, the
+        // generation captured synchronously, the work spawned.
+        let command = if let (Some(godot), ClientCommand::PluginCall(call)) = (&self.godot_ui_design, &command) {
+            if call.plugin_id == crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID {
+                let godot_ctx = FsContext::of(ctx);
+                let generation = godot.generation();
+                if !self.plugin_enabled(crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID) {
+                    crate::godot_ui_design::reply_unroutable(
+                        godot_ctx.as_ref(),
+                        call,
+                        "Godot Design is turned off on this machine.",
+                    );
+                    return;
+                }
+                let godot = godot.clone();
+                let call = call.clone();
+                tokio::spawn(async move {
+                    godot.handle_authorized(call, godot_ctx, generation).await;
                 });
                 return;
             }

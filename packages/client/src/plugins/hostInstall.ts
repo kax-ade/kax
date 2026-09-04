@@ -7,6 +7,7 @@ import type { Engine } from "../engine/engine.js";
 import { selectViewerUserId } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
 import { registerAssetStudioBridge } from "./assetStudioBridge.js";
+import { registerGodotUiDesignBridge } from "./godotUiDesignBridge.js";
 import {
   AssetStudioTransfers,
   type AssetStudioDownloadResult,
@@ -91,7 +92,7 @@ export interface InstalledPluginHost {
   readonly transfers: AssetStudioTransfers;
   readonly runtime: PluginHostRuntime;
   /**
-   * Un-install the seam, unregister Asset Studio's methods and dispose both clients.
+   * Un-install the seam, unregister every plugin's methods and dispose both clients.
    *
    * In that order, and the order is the point: the seam goes first, so a bridge call that races the
    * teardown finds no runtime and refuses, rather than reaching a disposed client and being told
@@ -101,7 +102,8 @@ export interface InstalledPluginHost {
 }
 
 /**
- * Build the production runtime, install it, and register Asset Studio's methods against the bridge.
+ * Build the production runtime, install it, and register Asset Studio's and Godot Design's methods
+ * against the bridge.
  *
  * Exactly one of everything, per the module header. Every delegation below is a forward with the
  * validated identity attached and nothing else added: the bridge decided *whether* the call happens
@@ -142,7 +144,14 @@ export function installPluginHost({ engine, store, sendInput }: PluginHostDeps):
   };
 
   const uninstall = setPluginHostRuntime(runtime);
-  const unregister = registerAssetStudioBridge();
+  // Both bundled editor plugins register against the one seam: their bridges are keyed by
+  // (plugin, contribution, method), so neither can answer for the other.
+  const unregisterStudio = registerAssetStudioBridge();
+  const unregisterGodot = registerGodotUiDesignBridge();
+  const unregister = () => {
+    unregisterStudio();
+    unregisterGodot();
+  };
   let disposed = false;
 
   return {

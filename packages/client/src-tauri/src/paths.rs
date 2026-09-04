@@ -21,8 +21,9 @@ pub struct Paths {
     pub native_cli: Option<String>,
     pub state_dir: String,
     pub is_dev: bool,
-    /// The packaged Asset Studio bundle (`service.mjs` and its `node_modules`), handed to the daemon
-    /// as `CADRE_PLUGIN_ROOT`. `null` in dev, where the daemon finds the checkout's copy itself.
+    /// The packaged plugin bundles (one `service.mjs` and `node_modules` per service plugin, under
+    /// `plugin-bundles/`), handed to the daemon as `CADRE_PLUGIN_ROOT`. `null` in dev, where the
+    /// daemon finds the checkout's copies itself.
     ///
     /// No Node runtime rides with it: the daemon finds one on the machine, or the person chooses or
     /// downloads one from Settings (`crates/cadred/src/node_runtime.rs`). The 30 MB sidecar this
@@ -143,12 +144,19 @@ pub fn resolve_native_cli(
     exists(&resource).then_some(resource)
 }
 
-/// Where the plugin bundle was installed, relative to the resource directory.
-pub const PLUGIN_BUNDLE_DIR: [&str; 2] = ["plugin-bundles", "asset-studio"];
+/// Where the plugin bundles were installed, relative to the resource directory. One directory per
+/// bundled service plugin sits under it (`asset-studio/`, `godot-ui-design/`), each holding that
+/// plugin's `service.mjs` and `node_modules`; the daemon joins `<plugin id>/service.mjs` itself.
+pub const PLUGIN_BUNDLES_DIR: &str = "plugin-bundles";
 
-/// The packaged Asset Studio bundle: `<resources>/plugin-bundles/asset-studio/service.mjs`. `None`
-/// in dev (the daemon resolves the checkout itself) and when the bundle is missing — the daemon then
-/// reports the plugin unavailable rather than running a checkout's copy from an installed app.
+/// The service plugins `scripts/pack-sidecar.mjs` installs there -- what proves the directory is a
+/// real bundle rather than the empty placeholder `build.rs` creates for a debug build.
+pub const PLUGIN_BUNDLE_IDS: [&str; 2] = ["asset-studio", "godot-ui-design"];
+
+/// The packaged plugin bundles: `<resources>/plugin-bundles`, when at least one bundled plugin's
+/// `service.mjs` is there. `None` in dev (the daemon resolves the checkout itself) and when no
+/// bundle is present — the daemon then reports the plugins unavailable rather than running a
+/// checkout's copy from an installed app.
 pub fn resolve_plugin_bundle(
     is_dev: bool,
     resource_dir: Option<&Path>,
@@ -157,10 +165,11 @@ pub fn resolve_plugin_bundle(
     if is_dev {
         return None;
     }
-    let root = PLUGIN_BUNDLE_DIR
+    let root = without_verbatim_prefix(resource_dir?).join(PLUGIN_BUNDLES_DIR);
+    PLUGIN_BUNDLE_IDS
         .iter()
-        .fold(without_verbatim_prefix(resource_dir?), |path, part| path.join(part));
-    exists(&root.join("service.mjs")).then_some(root)
+        .any(|plugin| exists(&root.join(plugin).join("service.mjs")))
+        .then_some(root)
 }
 
 /// Strip Windows' **verbatim** prefix (`\\?\`) from a path, leaving one that can be spawned.
@@ -983,11 +992,14 @@ mod tests {
         } else {
             Path::new("/Applications/Gear Cadre.app/Contents/Resources")
         };
-        let root = resource.join("plugin-bundles/asset-studio");
-        let service = root.join("service.mjs").to_string_lossy().into_owned();
-        assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[&service])), Some(root));
-        assert_eq!(resolve_plugin_bundle(true, Some(resource), &only(&[&service])), None);
+        let root = resource.join("plugin-bundles");
+        let studio = root.join("asset-studio/service.mjs").to_string_lossy().into_owned();
+        let godot = root.join("godot-ui-design/service.mjs").to_string_lossy().into_owned();
+        assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[&studio, &godot])), Some(root.clone()));
+        // One bundle is enough to hand the directory down; the daemon reports the other missing.
+        assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[&godot])), Some(root.clone()));
+        assert_eq!(resolve_plugin_bundle(true, Some(resource), &only(&[&studio])), None);
         assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[])), None);
-        assert_eq!(resolve_plugin_bundle(false, None, &only(&[&service])), None);
+        assert_eq!(resolve_plugin_bundle(false, None, &only(&[&studio])), None);
     }
 }

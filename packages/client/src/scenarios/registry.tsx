@@ -34,6 +34,7 @@ import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { setMachinePlugins as mirrorMachinePlugins } from "../workbench/pluginRegistry.js";
 import { setPluginAssetOriginForTest, type PluginAssetOriginState } from "../workbench/pluginAssetOrigin.js";
 import { installAssetStudioFixture } from "./assetStudioFixture.js";
+import { installGodotUiDesignFixture } from "./godotUiDesignFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { MachineSettingsPage } from "../components/workspacePages/MachineSettingsPage.js";
@@ -1767,8 +1768,11 @@ function WorkbenchBoot({
    * and a page side by side - which is the layout claim the nav makes.
    */
   workspacePage?: "settings" | "members";
-  /** Open Asset Studio from the session header's plugins menu after the editor layout has settled. */
-  openPlugin?: boolean;
+  /**
+   * Open an editor plugin from the session header's plugins menu after the editor layout has
+   * settled: `true` is Asset Studio, or name the plugin.
+   */
+  openPlugin?: boolean | PluginOpenTarget;
 }) {
   const [ready, setReady] = useState(false);
   /** The loading marker below, so each wait can say on it what it is still waiting for. */
@@ -2092,7 +2096,8 @@ function WorkbenchBoot({
         await nextFrame();
       }
       if (openPlugin) {
-        // The header's plugins menu, then its Asset Studio item -- the reader's route. Radix opens
+        const target = PLUGIN_OPEN_TARGETS[openPlugin === true ? "asset-studio" : openPlugin];
+        // The header's plugins menu, then the plugin's item -- the reader's route. Radix opens
         // the menu on `pointerdown` (a synthetic `click()` would not), and the item selects on click.
         const pluginsMenu = (): HTMLButtonElement | null =>
           document.querySelector<HTMLButtonElement>('button[aria-label="Plugins"]');
@@ -2106,26 +2111,26 @@ function WorkbenchBoot({
           return;
         }
         pluginsMenu()!.dispatchEvent(new PointerEvent("pointerdown", { button: 0, bubbles: true, pointerType: "mouse" }));
-        const studioItem = (): HTMLElement | null =>
-          document.querySelector<HTMLElement>('[role="menuitem"][data-cadre-plugin-action="asset-studio:asset-studio.editor"]');
+        const pluginItem = (): HTMLElement | null =>
+          document.querySelector<HTMLElement>(`[role="menuitem"][data-cadre-plugin-action="${target.action}"]`);
         if (
           !(await settleWhen(
             marker,
-            () => unless(studioItem() !== null, "the Asset Studio item to appear in the plugins menu"),
+            () => unless(pluginItem() !== null, `the ${target.title} item to appear in the plugins menu`),
             alive,
           ))
         ) {
           return;
         }
-        studioItem()!.click();
+        pluginItem()!.click();
         if (
           !(await settleWhen(
             marker,
             () => unless(
               document.querySelector(
-                '[data-cadre-plugin-pane] iframe[title="Asset Studio"][data-cadre-plugin-document="loaded"]',
+                `[data-cadre-plugin-pane] iframe[title="${target.title}"][data-cadre-plugin-document="loaded"]`,
               ) !== null,
-              "the Asset Studio document to load",
+              `the ${target.title} document to load`,
             ),
             alive,
           ))
@@ -2543,10 +2548,12 @@ function workbenchScenario(
      * the seed is the read.
      */
     pluginEnabled?: boolean;
-    /** With `pluginEnabled`, open Asset Studio before marking the screenshot ready. */
-    openPlugin?: boolean;
+    /** With `pluginEnabled`, open an editor plugin before marking the screenshot ready: `true` is Asset Studio. */
+    openPlugin?: boolean | PluginOpenTarget;
     /** With `pluginEnabled`, turn the Desktop Pet on too, so its widget floats over the workbench. */
     petEnabled?: boolean;
+    /** With `pluginEnabled`, turn Godot Design on too, answered by its in-page fixture. */
+    godotEnabled?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
      * "zero-theme-zero"` to actually paint in it; on its own it only makes the theme available.
@@ -2566,7 +2573,8 @@ function workbenchScenario(
       ...plugin,
       enabled: plugin.manifest.id === "asset-studio"
         || (options.petEnabled === true && plugin.manifest.id === "desktop-pet")
-        || (options.zeroThemeEnabled === true && plugin.manifest.id === "zero-theme"),
+        || (options.zeroThemeEnabled === true && plugin.manifest.id === "zero-theme")
+        || (options.godotEnabled === true && plugin.manifest.id === "godot-ui-design"),
     }));
     store.getState().setMachinePlugins("machine-studio", enabled);
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
@@ -2579,6 +2587,8 @@ function workbenchScenario(
     // strip. Installed here rather than lazily: a pane is built from a header click or from the
     // editor part's own restore, both of which are later than this render.
     installAssetStudioFixture();
+    // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
+    if (options.godotEnabled) installGodotUiDesignFixture();
   }
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
@@ -3405,7 +3415,32 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
     },
     enabled: false,
   },
+  {
+    manifest: {
+      id: "godot-ui-design",
+      name: "Godot Design",
+      version: "0.5.0",
+      description: "Turns the session's Godot 4 project into a visual asset library and an editable screen-design canvas, then hands the agent a strict implementation contract. Project scripts are never executed and source scenes are never edited.",
+      permissions: ["storage"],
+      contributions: [
+        { kind: "editor", id: "godot-ui-design.editor", title: "Godot Design", entry: "godot-ui-design.html" },
+        { kind: "service", id: "godot-ui-design.service", name: "Godot Design Service" },
+      ],
+      settings: [
+        { key: "godotPath", kind: "text", label: "Godot executable", labels: { "zh-CN": "Godot 可执行文件" }, placeholder: "/Applications/Godot.app/Contents/MacOS/Godot" },
+        { key: "renderTimeoutMs", kind: "text", label: "Render timeout (ms)", labels: { "zh-CN": "渲染超时（毫秒）" }, placeholder: "30000" },
+      ],
+    },
+    enabled: false,
+  },
 ];
+
+/** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
+const PLUGIN_OPEN_TARGETS = {
+  "asset-studio": { action: "asset-studio:asset-studio.editor", title: "Asset Studio" },
+  "godot-ui-design": { action: "godot-ui-design:godot-ui-design.editor", title: "Godot Design" },
+} as const;
+type PluginOpenTarget = keyof typeof PLUGIN_OPEN_TARGETS;
 
 /** What the Plugin Store's Apply button sets for the Zero theme, for the scenarios that paint in it. */
 const ZERO_FONTS: FontSelection = { display: "Space Grotesk", body: "Space Grotesk", mono: "Space Mono" };
@@ -10426,6 +10461,39 @@ export const SCENARIOS: Scenario[] = [
         openFile: true,
         pluginEnabled: true,
         openPlugin: true,
+      });
+    },
+  },
+  {
+    id: "buddy-godot-design-pane",
+    title: "Buddy - Godot Design enabled beside Asset Studio",
+    description:
+      "Both editor plugins enabled on the session's machine, with a file open in the right group. The plugins "
+      + "menu lists two editor items; nothing is open yet.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        openFile: true,
+        pluginEnabled: true,
+        godotEnabled: true,
+      });
+    },
+  },
+  {
+    id: "buddy-godot-design-pane-open",
+    title: "Buddy - Godot Design open in the right editor group",
+    description:
+      "The upstream Godot Design client running in its sandboxed frame against the in-page fixture: one discovered "
+      + "project, its recommended pages and an empty asset library, beside the file that was already open.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        openFile: true,
+        pluginEnabled: true,
+        godotEnabled: true,
+        openPlugin: "godot-ui-design",
       });
     },
   },

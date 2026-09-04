@@ -429,6 +429,16 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Arc::clone(&providers),
         Arc::new(crate::asset_studio::ProcessEnv),
     ));
+    // Godot Design: the same session -> workspace -> role chain in front of its own supervised
+    // child. No credentials -- Godot runs on this machine.
+    let godot_ui_design = crate::godot_ui_design::Router::new(
+        crate::asset_studio::StudioAuthorizer::new(
+            Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+            crate::fs::create_fs_authorizer(&projects, &manager),
+        ),
+        state_dir.clone(),
+        Arc::clone(&node_runtime),
+    );
     let shells =
         Arc::new(crate::shell::create_shell_manager(&projects, &manager, &state_dir, timers));
 
@@ -681,6 +691,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         .with_fs(fs.clone())
         // Cloned for the reason `fs` is: one token table and one supervised service per machine.
         .with_asset_studio(asset_studio.clone())
+        .with_godot_ui_design(godot_ui_design.clone())
         .with_shells(Arc::clone(&shells))
         // The same service the relay chain gets, for the reason `fs` above is cloned rather than
         // rebuilt: one instance means one mirror index and one set of ceilings.
@@ -1075,8 +1086,9 @@ pub(crate) fn binding_host(
     // And `RelayHistoryHost` beside it, for `session.history`. Same catch-all, same symptom: a
     // reader scrolling up on a shared machine would sit on a spinner that never resolves.
     let host = crate::history::RelayHistoryHost::new(Arc::new(host), history, manager);
-    // And `RelayAssetStudioHost` for an Asset Studio `plugin.call`: v1 is local-machine only, so a
-    // studio call over a relay is refused outright rather than left to the catch-all's silence.
+    // And `RelayAssetStudioHost` for an Asset Studio or Godot Design `plugin.call`: v1 is
+    // local-machine only, so a service plugin's call over a relay is refused outright rather than
+    // left to the catch-all's silence.
     let host = crate::asset_studio::RelayAssetStudioHost::new(Arc::new(host));
     // And `RelayModelsHost` for the `machine.models.*` pair. Without it they would reach
     // `SessionManager::handle`, whose `match` ends in `_ => {}` — so a client configuring a remote

@@ -49,6 +49,12 @@ importers:
       '@cadre/desktop-pet-plugin':
         specifier: workspace:*
         version: link:../../plugins/desktop-pet
+      '@cadre/godot-ui-design-plugin':
+        specifier: workspace:*
+        version: link:../../plugins/godot-ui-design
+      '@cadre/plugin-frame-runtime':
+        specifier: workspace:*
+        version: link:../../plugins/frame-runtime
       '@cadre/protocol':
         specifier: workspace:*
         version: link:../protocol
@@ -423,6 +429,9 @@ importers:
 
   plugins/asset-studio:
     dependencies:
+      '@cadre/plugin-frame-runtime':
+        specifier: workspace:*
+        version: link:../frame-runtime
       dsh-game-asset-studio:
         specifier: file:vendor/dsh-game-asset-studio-0.2.1.tgz
         version: file:plugins/asset-studio/vendor/dsh-game-asset-studio-0.2.1.tgz
@@ -441,6 +450,30 @@ importers:
         version: 18.3.7(@types/react@18.3.31)
 
   plugins/desktop-pet: {}
+
+  plugins/frame-runtime: {}
+
+  plugins/godot-ui-design:
+    dependencies:
+      '@cadre/plugin-frame-runtime':
+        specifier: workspace:*
+        version: link:../frame-runtime
+      dsh-godot-ui-design:
+        specifier: file:vendor/dsh-godot-ui-design-0.5.0.tgz
+        version: file:plugins/godot-ui-design/vendor/dsh-godot-ui-design-0.5.0.tgz(react@18.3.1)
+      react:
+        specifier: ^18.3.0
+        version: 18.3.1
+      react-dom:
+        specifier: ^18.3.0
+        version: 18.3.1(react@18.3.1)
+    devDependencies:
+      '@types/react':
+        specifier: ^18.3.0
+        version: 18.3.31
+      '@types/react-dom':
+        specifier: ^18.3.0
+        version: 18.3.7(@types/react@18.3.31)
 
   plugins/zero-theme: {}
 
@@ -2803,6 +2836,16 @@ packages:
       '@deepseek-ai/dsh-typert-protocol':
         optional: true
 
+  dsh-godot-ui-design@file:plugins/godot-ui-design/vendor/dsh-godot-ui-design-0.5.0.tgz:
+    resolution: {integrity: sha512-qgiUp0uVv5ulN+19iQRGYz82Txs4A9u0su4Snp3RnciL2WInEtZ9h3M47OkWIm7JMbDN+fMV09Kqlr7ZVKQH5w==, tarball: file:plugins/godot-ui-design/vendor/dsh-godot-ui-design-0.5.0.tgz}
+    version: 0.5.0
+    engines: {node: '>=22'}
+    peerDependencies:
+      react: ^18.2.0
+    peerDependenciesMeta:
+      react:
+        optional: true
+
   dunder-proto@1.0.1:
     resolution: {integrity: sha512-KIN/nDJBQRcXw0MLVhZE9iQHmG68qAVIBg9CqmUYjmQIhgij9U5MFvrqkUL5FbtyyzZuOeOt0zdeRe4UY7ct+A==}
     engines: {node: '>= 0.4'}
@@ -3508,6 +3551,10 @@ packages:
     resolution: {integrity: sha512-0M+L3LAD8/nm554LOla9Ayx0j0tmFZ0FBcoQ7F1VuVHpM/XpiC8RcDzBQB8W5+hA8L22THxELzeF+2WcUzvcLg==}
     engines: {node: '>=20'}
     hasBin: true
+
+  pngjs@7.0.0:
+    resolution: {integrity: sha512-LKWqWJRhstyYo9pGvgor/ivk2w94eSjE3RGVuzLGlr3NmD8bf7RcYGze1mNdEHRP6TRP6rMuDHk5t44hnTRyow==}
+    engines: {node: '>=14.19.0'}
 
   postcss-import@15.1.0:
     resolution: {integrity: sha512-hpr+J05B2FVYUAXHeK1YyI267J/dDDhMU6B6civm8hSY1jYJnBXxzKDKDswzJmtLHryrjhnDjqqp/49t8FALew==}
@@ -6358,6 +6405,12 @@ snapshots:
     transitivePeerDependencies:
       - '@types/node'
 
+  dsh-godot-ui-design@file:plugins/godot-ui-design/vendor/dsh-godot-ui-design-0.5.0.tgz(react@18.3.1):
+    dependencies:
+      pngjs: 7.0.0
+    optionalDependencies:
+      react: 18.3.1
+
   dunder-proto@1.0.1:
     dependencies:
       call-bind-apply-helpers: 1.0.2
@@ -7362,6 +7415,8 @@ snapshots:
       playwright-core: 1.62.1
     optionalDependencies:
       fsevents: 2.3.2
+
+  pngjs@7.0.0: {}
 
   postcss-import@15.1.0(postcss@8.5.26):
     dependencies:

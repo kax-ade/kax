@@ -179,9 +179,10 @@ process.stdout.write(
 );
 
 // ---------------------------------------------------------------------------------------------
-// The Asset Studio plugin: its versioned package deployed with a real `node_modules`, declared in
-// `tauri.conf.json` (`bundle.resources`); the app hands its installed location to the daemon as
-// `CADRE_PLUGIN_ROOT`. The daemon never runs a checkout's copy from an installed app.
+// The service plugins: each versioned package deployed with a real `node_modules` under its own
+// directory in `plugin-bundles/`, declared in `tauri.conf.json` (`bundle.resources`); the app hands
+// that directory to the daemon as `CADRE_PLUGIN_ROOT`, and each supervisor joins
+// `<plugin id>/service.mjs`. The daemon never runs a checkout's copy from an installed app.
 //
 // **No Node runtime is packaged.** It used to be a second `externalBin`, ~30 MiB per platform
 // fetched from nodejs.org here. The daemon now finds Node on the machine it runs on, or the person
@@ -189,7 +190,29 @@ process.stdout.write(
 // which is where the download moved to, digest-checked, for the machine that actually needs it.
 // ---------------------------------------------------------------------------------------------
 
-const PLUGIN_BUNDLE_DIR = join(TAURI_DIR, "plugin-bundles", "asset-studio");
+const PLUGIN_BUNDLES_DIR = join(TAURI_DIR, "plugin-bundles");
+
+/**
+ * Every plugin with a `service` contribution, and what its bundle has to hold to run. `files` are
+ * copied from `plugins/<id>/`; `required` are the paths, relative to the bundle, whose absence
+ * means it would not run on the target -- checked after the install rather than trusted to it.
+ */
+const SERVICE_PLUGINS = [
+  {
+    id: "asset-studio",
+    files: ["manifest.json", "service.mjs", "storage.mjs"],
+    // `sharp` is native and per-platform: the *target's* binary, or the build fails.
+    required: (arch) => [join("node_modules", "@img", arch.sharp)],
+    describe: (arch) => `sharp for ${arch.os}-${arch.cpu}`,
+  },
+  {
+    id: "godot-ui-design",
+    files: ["manifest.json", "service.mjs"],
+    // Pure JS (`pngjs`), plus the GDScript worker the service launches inside Godot.
+    required: () => [join("node_modules", "dsh-godot-ui-design", "godot", "worker.gd"), join("node_modules", "pngjs", "package.json")],
+    describe: () => "pngjs and the Godot worker",
+  },
+];
 
 /** pnpm's `supportedArchitectures` vocabulary for a target triple, so `sharp` resolves for it. */
 function pnpmArchitecture(tripleName) {
@@ -199,26 +222,31 @@ function pnpmArchitecture(tripleName) {
 }
 
 /**
- * Install the plugin package into its own directory: `manifest.json`, `service.mjs`, the versioned
- * upstream tarball and a hoisted `node_modules` (no symlinks — Tauri's resource bundler does not
+ * Install one plugin package into its own directory: its manifest and service files, the versioned
+ * upstream tarball and a hoisted `node_modules` (no symlinks -- Tauri's resource bundler does not
  * preserve them). A standalone install rather than `pnpm deploy`: deploy records its `--prod` and
  * linker settings in the workspace's own `node_modules`, and every later `pnpm` command then refuses
- * to run until the tree is reinstalled. For a cross-target build the platform-specific `sharp`
- * binary is resolved for the *target*, and its absence fails the build rather than shipping the host's.
+ * to run until the tree is reinstalled. For a cross-target build a platform-specific binary is
+ * resolved for the *target*, and its absence fails the build rather than shipping the host's.
  */
-async function packPlugin(tripleName) {
+async function packPlugin(plugin, tripleName) {
   const arch = pnpmArchitecture(tripleName);
-  const source = join(REPO_ROOT, "plugins", "asset-studio");
-  await rm(PLUGIN_BUNDLE_DIR, { recursive: true, force: true });
-  await mkdir(join(PLUGIN_BUNDLE_DIR, "vendor"), { recursive: true });
+  const source = join(REPO_ROOT, "plugins", plugin.id);
+  const bundleDir = join(PLUGIN_BUNDLES_DIR, plugin.id);
+  await rm(bundleDir, { recursive: true, force: true });
+  await mkdir(join(bundleDir, "vendor"), { recursive: true });
   const manifest = JSON.parse(await readFile(join(source, "package.json"), "utf8"));
-  // Only what the service needs. `react` is the browser half's peer, and the upstream package's own
-  // peers are the DSH host it came from, which this bundle deliberately does not have.
-  const installable = { name: manifest.name, version: manifest.version, private: true, type: "module", dependencies: manifest.dependencies };
-  await writeFile(join(PLUGIN_BUNDLE_DIR, "package.json"), `${JSON.stringify(installable, null, 2)}\n`);
-  for (const file of ["manifest.json", "service.mjs", "storage.mjs"]) await copyFile(join(source, file), join(PLUGIN_BUNDLE_DIR, file));
+  // Only what the service needs. `react` is the browser half's peer, the upstream package's own
+  // peers are the DSH host it came from, and a `workspace:` dependency is the frame runtime the
+  // browser half imports -- none of which this bundle has or needs.
+  const dependencies = Object.fromEntries(
+    Object.entries(manifest.dependencies ?? {}).filter(([, spec]) => !String(spec).startsWith("workspace:")),
+  );
+  const installable = { name: manifest.name, version: manifest.version, private: true, type: "module", dependencies };
+  await writeFile(join(bundleDir, "package.json"), `${JSON.stringify(installable, null, 2)}\n`);
+  for (const file of plugin.files) await copyFile(join(source, file), join(bundleDir, file));
   for (const tarball of await readdir(join(source, "vendor"))) {
-    await copyFile(join(source, "vendor", tarball), join(PLUGIN_BUNDLE_DIR, "vendor", tarball));
+    await copyFile(join(source, "vendor", tarball), join(bundleDir, "vendor", tarball));
   }
   const argv = [
     "install", "--prod", "--ignore-workspace", "--prefer-offline",
@@ -228,20 +256,20 @@ async function packPlugin(tripleName) {
     `--config.supportedArchitectures.os=${arch.os}`,
     `--config.supportedArchitectures.cpu=${arch.cpu}`,
   ];
-  process.stdout.write(`pnpm ${argv.join(" ")} (in ${PLUGIN_BUNDLE_DIR})\n`);
-  const run = spawnPnpmSync(argv, { cwd: PLUGIN_BUNDLE_DIR, stdio: "inherit", env: { ...process.env, CI: "true" } });
+  process.stdout.write(`pnpm ${argv.join(" ")} (in ${bundleDir})\n`);
+  const run = spawnPnpmSync(argv, { cwd: bundleDir, stdio: "inherit", env: { ...process.env, CI: "true" } });
   if (run.error !== undefined) throw run.error;
   if (run.status !== 0) throw new Error(`pnpm install exited ${run.status}`);
   // `.bin` holds the only symlinks a hoisted install leaves, and nothing runs them.
-  await rm(join(PLUGIN_BUNDLE_DIR, "node_modules", ".bin"), { recursive: true, force: true });
-  await rm(join(PLUGIN_BUNDLE_DIR, "pnpm-lock.yaml"), { force: true });
-  for (const required of ["service.mjs", "storage.mjs", "manifest.json", join("node_modules", "@img", arch.sharp)]) {
-    if (!existsSync(join(PLUGIN_BUNDLE_DIR, required))) {
-      throw new Error(`plugin bundle at ${PLUGIN_BUNDLE_DIR} is missing ${required}; it would not run on ${tripleName}`);
+  await rm(join(bundleDir, "node_modules", ".bin"), { recursive: true, force: true });
+  await rm(join(bundleDir, "pnpm-lock.yaml"), { force: true });
+  for (const required of [...plugin.files, ...plugin.required(arch)]) {
+    if (!existsSync(join(bundleDir, required))) {
+      throw new Error(`plugin bundle at ${bundleDir} is missing ${required}; it would not run on ${tripleName}`);
     }
   }
-  const entries = await readdir(join(PLUGIN_BUNDLE_DIR, "node_modules"));
-  process.stdout.write(`plugin packaged: asset-studio (${entries.length} packages, sharp for ${arch.os}-${arch.cpu})\n  to   ${PLUGIN_BUNDLE_DIR}\n`);
+  const entries = await readdir(join(bundleDir, "node_modules"));
+  process.stdout.write(`plugin packaged: ${plugin.id} (${entries.length} packages, ${plugin.describe(arch)})\n  to   ${bundleDir}\n`);
 }
 
-await packPlugin(triple);
+for (const plugin of SERVICE_PLUGINS) await packPlugin(plugin, triple);

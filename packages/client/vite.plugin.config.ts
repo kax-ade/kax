@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin, type UserConfigFnObject } from "vite";
 import base from "./vite.config";
 // @ts-expect-error plain ESM shared with the build scripts
-import { patchUpstreamDialogs } from "./scripts/plugin-frame-upstream.mjs";
+import { patchUpstream } from "./scripts/plugin-frame-upstream.mjs";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 
@@ -34,7 +34,7 @@ const __dirname = fileURLToPath(new URL(".", import.meta.url));
  * and emitting) and `scripts/build-plugin-frames.mjs` (building) read too. Keys are the document
  * names under `dist-plugin/` and `/plugin-frames/`.
  */
-const PLUGIN_FRAMES = JSON.parse(readFileSync(resolve(__dirname, "plugin-frames.json"), "utf8")) as Record<string, { entry: string; upstream?: string }>;
+const PLUGIN_FRAMES = JSON.parse(readFileSync(resolve(__dirname, "plugin-frames.json"), "utf8")) as Record<string, { entry: string; upstream?: string; package?: string }>;
 
 const FRAME = process.env.CADRE_PLUGIN_FRAME ?? "asset-studio";
 const spec = PLUGIN_FRAMES[FRAME];
@@ -70,10 +70,12 @@ const singleFile: Plugin = {
     }
     html = html.replace(/[ \t]*<link\b[^>]*\brel="modulepreload"[^>]*>\n?/g, "");
     if (spec.upstream !== undefined) {
+      if (spec.package === undefined) throw new Error(`plugin frame ${FRAME} names an upstream script but no package to resolve it from`);
       // Verbatim but for one patch: its `window.prompt`/`window.confirm` calls, which no sandboxed
-      // frame and no wry WebKit view can answer (see `scripts/plugin-frame-upstream.mjs`).
-      const upstream = patchUpstreamDialogs(await readFile(
-        createRequire(resolve(__dirname, "node_modules/@cadre/asset-studio-plugin/package.json")).resolve(spec.upstream),
+      // frame and no wry WebKit view can answer (see `scripts/plugin-frame-upstream.mjs`). Resolved
+      // from the plugin's own package, which is the one place the upstream tarball is a dependency.
+      const upstream = patchUpstream(FRAME, await readFile(
+        createRequire(resolve(__dirname, `node_modules/${spec.package}/package.json`)).resolve(spec.upstream),
         "utf8",
       ));
       html = html.replace(/<\/script>/, () => `</script>\n<script type="module">${upstream.replace(/<\/script/gi, "<\\/script")}</script>`);
