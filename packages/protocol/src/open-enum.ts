@@ -125,6 +125,7 @@ export const OPEN_ENUM_EXPORTS = [
   "SearchAuthor",
   "SearchHas",
   "SessionActivityState",
+  "SlashCommandRefusal",
   "StopReason",
   "ToolCallStatus",
   "ToolKind",
