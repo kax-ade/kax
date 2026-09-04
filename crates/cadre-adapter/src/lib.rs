@@ -70,6 +70,7 @@
 pub mod availability;
 pub mod claude;
 pub mod claude_tail;
+pub mod commands;
 pub mod codex;
 pub mod codex_app_server;
 pub mod codex_tail;

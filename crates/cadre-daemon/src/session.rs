@@ -111,6 +111,16 @@ pub(crate) struct Session {
     /// [`Self::seed_pending_mentions`]; a second fold is refused because it could only undo what this
     /// daemon has learned since the first.
     mentions_seeded: bool,
+    /// The `vendor_commands_revision` the last `session.commands` was built from.
+    ///
+    /// The agent learns its command list *after* the spawn — claude's arrives with the handshake
+    /// milliseconds later, an ACP agent's whenever it feels like it — so an advertisement sent at
+    /// registration is complete only by luck. This is what lets the next agent event notice that
+    /// the answer has moved, at the cost of an atomic load rather than a list comparison.
+    ///
+    /// Starts at `0`, which is also what a session whose agent has advertised nothing reports, so
+    /// the two agree and nothing is emitted until there is something to say.
+    commands_revision: u64,
     /// Users whose @-mention badge **this daemon has watched reach zero**.
     ///
     /// The load-bearing half of making the relay's seed safe, and it exists because `pending` cannot
@@ -244,6 +254,7 @@ impl Session {
             held: Vec::new(),
             pending: BTreeMap::new(),
             mentions_seeded: false,
+            commands_revision: 0,
             mentions_cleared: std::collections::BTreeSet::new(),
             held_omitted: 0,
             queued: Vec::new(),
@@ -389,6 +400,22 @@ impl Session {
     #[cfg(test)]
     pub fn held(&self) -> &[HeldMessage] {
         &self.held
+    }
+
+    /// Whether the agent's command list has moved since the last advertisement; records the new
+    /// revision if so.
+    ///
+    /// One atomic load per agent event, which is what this being a revision rather than a list
+    /// buys: a claude handshake carries eighty-odd commands with paragraph-length descriptions, and
+    /// cloning that on every chunk of a streaming turn to discover nothing had changed would be
+    /// absurd.
+    pub fn commands_changed(&mut self) -> bool {
+        let now = self.agent.vendor_commands_revision();
+        if now == self.commands_revision {
+            return false;
+        }
+        self.commands_revision = now;
+        true
     }
 
     /// Add one outstanding mention for each named person; `true` if anything changed.

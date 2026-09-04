@@ -226,6 +226,11 @@ impl AgentAdapter for GeminiAcpAdapter {
         }
         let agent = AcpAgent::new(config);
 
+        // This agent's own slash commands, filled by `available_commands_update` — which an ACP
+        // agent may send at any time and more than once, unlike claude's one-shot handshake.
+        let vendor_commands = Arc::new(cadre_adapter::commands::VendorCommands::new());
+        let driver_commands = Arc::clone(&vendor_commands);
+
         let driver_sink = sink.clone();
         let loop_sink = sink.clone();
         let driver_pending = Arc::clone(&pending);
@@ -246,7 +251,23 @@ impl AgentAdapter for GeminiAcpAdapter {
                 .on_receive_notification(
                     {
                         let sink = driver_sink.clone();
+                        let commands = Arc::clone(&driver_commands);
                         async move |notification: SessionNotification, _cx| {
+                            /*
+                              The command list is read here rather than in `normalize`, because it
+                              is not something that *happened*: it says what can be typed. An event
+                              would enter the transcript and the archive, where no renderer has
+                              anything to do with it — the objection the normalizer's own table has
+                              always made about this notification, which is why it dropped it.
+
+                              Wholesale, and on every update: each one is complete for the agent, so
+                              a command it has stopped offering disappears.
+                            */
+                            if let agent_client_protocol::schema::v1::SessionUpdate::
+                                AvailableCommandsUpdate(update) = &notification.update
+                            {
+                                commands.set(crate::normalize::available_commands(update));
+                            }
                             if let Some(event) = crate::normalize::normalize(&notification.update) {
                                 sink.push(event);
                             }
@@ -426,6 +447,7 @@ impl AgentAdapter for GeminiAcpAdapter {
         Ok((
             Box::new(AcpSession {
                 commands,
+                vendor_commands,
                 stop: Mutex::new(Some(stop)),
                 pending,
                 vendor_session_id,
@@ -470,6 +492,11 @@ pub struct AcpSession {
     /// daemon calls it on teardown *and* on a rebind's way out.
     stop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     pending: PendingMap,
+    /// This agent's own slash commands, replaced by each `available_commands_update`.
+    ///
+    /// Distinct from `commands` above, which is the *driver's* command channel — an unfortunate
+    /// collision of a good name, resolved in favour of the one that has been here longer.
+    vendor_commands: Arc<cadre_adapter::commands::VendorCommands>,
     vendor_session_id: Arc<Mutex<Option<String>>>,
     /// Held so the event stream stays open for as long as the session does, exactly as the Codex
     /// driver holds its own.
@@ -629,6 +656,17 @@ impl AgentSession for AcpSession {
     fn vendor_session_id(&self) -> Option<String> {
         lock(&self.vendor_session_id).clone()
     }
+
+    /// This agent's own commands, as of its last `available_commands_update`.
+    fn vendor_commands(&self) -> Vec<cadre_protocol::generated::SlashCommand> {
+        self.vendor_commands.get()
+    }
+
+    /// Moves on **every** update, not only a changed one: an ACP agent may re-advertise whenever it
+    /// likes — a plugin loading, a mode changing — and each one is worth re-reading.
+    fn vendor_commands_revision(&self) -> u64 {
+        self.vendor_commands.revision()
+    }
 }
 
 #[cfg(test)]
@@ -670,6 +708,7 @@ mod tests {
             commands,
             stop: Mutex::new(Some(stop)),
             pending: Arc::new(Mutex::new(HashMap::new())),
+            vendor_commands: Arc::new(cadre_adapter::commands::VendorCommands::new()),
             vendor_session_id: Arc::new(Mutex::new(None)),
             _sink: sink,
         }
@@ -751,6 +790,7 @@ mod tests {
             commands,
             stop: Mutex::new(Some(stop)),
             pending: Arc::new(Mutex::new(HashMap::new())),
+            vendor_commands: Arc::new(cadre_adapter::commands::VendorCommands::new()),
             vendor_session_id: Arc::new(Mutex::new(None)),
             _sink: sink,
         };

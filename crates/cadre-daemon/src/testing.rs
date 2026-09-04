@@ -128,6 +128,12 @@ pub struct FakeSession {
     /// what issue #187's user could not see.
     send_error: Option<String>,
     can_set_model: bool,
+    /// The agent's own slash commands, and how many times it has advertised them.
+    ///
+    /// Shared with the handle a test keeps, so a case can advertise *after* the session is running
+    /// — which is the only interesting timing, since that is what every real vendor does: claude
+    /// answers its handshake milliseconds after the spawn, and an ACP agent whenever it likes.
+    vendor_commands: Arc<AdvertisedCommands>,
     /// Decremented exactly once, on the first `stop`. See [`FakeAdapter::live_peak`].
     live: Arc<Mutex<LiveAgents>>,
     stopped: Mutex<bool>,
@@ -292,6 +298,14 @@ impl AgentSession for FakeSession {
         self.can_set_model
     }
 
+    fn vendor_commands(&self) -> Vec<cadre_protocol::generated::SlashCommand> {
+        self.vendor_commands.get()
+    }
+
+    fn vendor_commands_revision(&self) -> u64 {
+        self.vendor_commands.revision()
+    }
+
     async fn set_model(&self, model: &str) -> Result<(), AgentError> {
         if !self.can_set_model {
             return Err(AgentError::new("agent cannot change model in place"));
@@ -302,6 +316,34 @@ impl AgentSession for FakeSession {
 
     async fn interrupt(&self) {
         self.state.lock().unwrap().interrupts += 1;
+    }
+}
+
+/// What a fake agent says its own slash commands are, and how often it has said it.
+///
+/// A local twin of `cadre_adapter::commands::VendorCommands`, and the duplication is the layering
+/// working rather than failing: `cadre-daemon` does not depend on `cadre-adapter` — the two
+/// `AgentSession` traits are bridged in `cadred` precisely so the daemon can be tested without an
+/// adapter crate in scope. Fifteen lines in a test double is the price of that, and a cheaper one
+/// than the dependency.
+#[derive(Debug, Default)]
+struct AdvertisedCommands {
+    commands: Mutex<Vec<cadre_protocol::generated::SlashCommand>>,
+    revision: std::sync::atomic::AtomicU64,
+}
+
+impl AdvertisedCommands {
+    fn set(&self, commands: Vec<cadre_protocol::generated::SlashCommand>) {
+        *self.commands.lock().unwrap() = commands;
+        self.revision.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+
+    fn get(&self) -> Vec<cadre_protocol::generated::SlashCommand> {
+        self.commands.lock().unwrap().clone()
+    }
+
+    fn revision(&self) -> u64 {
+        self.revision.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -367,6 +409,10 @@ pub struct FakeAdapter {
     /// sessions proves the first half; only the arguments prove the second, and a fence tested
     /// only by its refusals is a fence that could be refusing everything.
     starts: Mutex<Vec<SpawnOptions>>,
+    /// Shared with every session this adapter starts, so a test can advertise commands **after** a
+    /// session is running — which is the only timing worth exercising, because it is the one every
+    /// real vendor has. See [`Self::advertise_commands`].
+    vendor_commands: Arc<AdvertisedCommands>,
 }
 
 impl FakeAdapter {
@@ -378,7 +424,28 @@ impl FakeAdapter {
             live: Arc::new(Mutex::new(LiveAgents::default())),
             sessions: Mutex::new(Vec::new()),
             starts: Mutex::new(Vec::new()),
+            vendor_commands: Arc::new(AdvertisedCommands::default()),
         })
+    }
+
+    /// Say what this agent's own slash commands are, as a vendor does once it has decided.
+    ///
+    /// Deliberately *not* a spawn option: an advertisement that was already in place when the
+    /// session registered would let the daemon pass its tests by emitting once at registration,
+    /// which is exactly the behaviour that leaves a real composer offering CADRE's commands alone.
+    pub fn advertise_commands(&self, names: &[&str]) {
+        self.vendor_commands.set(
+            names
+                .iter()
+                .map(|name| cadre_protocol::generated::SlashCommand {
+                    name: (*name).to_string(),
+                    source: cadre_protocol::generated::SlashCommandSource::Vendor,
+                    description: Some(format!("the vendor's {name}")),
+                    argument_hint: None,
+                    refusal: None,
+                })
+                .collect(),
+        );
     }
 
     /// Make the next `start` fail — or, with `None`, succeed again.
@@ -473,6 +540,7 @@ impl AgentAdapter for FakeAdapter {
             session_scoped_request_prefix: self.options.session_scoped_request_prefix.clone(),
             keep_open: self.options.keep_open,
             can_set_model: self.options.can_set_model,
+            vendor_commands: Arc::clone(&self.vendor_commands),
             live: Arc::clone(&self.live),
             stopped: Mutex::new(false),
         });

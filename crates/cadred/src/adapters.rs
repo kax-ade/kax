@@ -393,6 +393,19 @@ impl dm::AgentSession for BridgedSession {
         self.can_set_model
     }
 
+    /// Straight delegation, unlike `can_set_model` above.
+    ///
+    /// That one is answered at registration because the daemon's trait asks a session a question
+    /// only the *adapter* can answer (see this module's header). This one the session really does
+    /// know: it is the list that session's own agent advertised.
+    fn vendor_commands(&self) -> Vec<cadre_protocol::generated::SlashCommand> {
+        self.inner.vendor_commands()
+    }
+
+    fn vendor_commands_revision(&self) -> u64 {
+        self.inner.vendor_commands_revision()
+    }
+
     async fn set_model(&self, model: &str) -> Result<(), dm::AgentError> {
         self.inner.set_model(model).await.map_err(|e| agent_error(&e))
     }
