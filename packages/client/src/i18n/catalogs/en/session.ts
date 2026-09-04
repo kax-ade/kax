@@ -831,6 +831,43 @@ export const session = {
     readOnly: "Read-only. Servers are configured where the session was started.",
   },
 
+  /**
+   * The approval-gate picker, on **both** composers — shared deliberately, unlike the model copy
+   * beside it.
+   *
+   * The model pill's strings are duplicated between the new-chat card and a live session because
+   * the two surfaces answer different questions there (one picks a model, the other changes one).
+   * This control asks the same question in both places, in the same words, about the same three
+   * states — and a session's safety posture reading differently depending on which composer you
+   * happen to be looking at is exactly the confusion the field exists to prevent.
+   */
+  permissions: {
+    aria: "Approvals for this conversation",
+    /** The pill's own text: short, because it sits in a toolbar beside three other pills. */
+    ask: "Ask me",
+    bypass: "No approvals",
+    plan: "Plan only",
+    /**
+     * The menu row's second line — what the mode actually does, in the terms a person is deciding
+     * in. `SelectItem`'s `description` prop puts these under the label without repeating them on
+     * the closed pill.
+     *
+     * `bypassDetail` names the cost rather than the benefit, and names it in the second person.
+     * "Runs every tool without asking" is what the setting *is*; "you will not be asked again" is
+     * what it will feel like at 2am, and that is the sentence worth reading before clicking.
+     */
+    askDetail: "Every tool call waits for a person to allow it. The default.",
+    bypassDetail: "Every tool call runs immediately. Nobody is asked, including you.",
+    planDetail: "The agent writes a plan instead of acting on it.",
+    /** Why a row is dead, said on the row rather than after the click. */
+    planUnsupported: "{{vendor}} has no plan mode.",
+    ownerOnly: "Only this conversation's owner can switch approvals off.",
+    /** The pill's tooltip while the gate is off, so the state has a sentence and not just a colour. */
+    bypassWhy: "Approvals are off for this conversation. Every tool call runs without asking.",
+    /** A mode a newer daemon reported that this build cannot name. Preserved rather than guessed. */
+    unknown: "Unknown ({{mode}})",
+    unknownDetail: "This session is in a mode this version of CADRE does not know about.",
+  },
   transcript: {
     /**
      * The header on a run of the model's reasoning. Deliberately *not* `agent.thinking`, which is

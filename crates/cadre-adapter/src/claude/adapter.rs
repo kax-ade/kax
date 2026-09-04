@@ -600,6 +600,15 @@ impl AgentSession for ClaudeSdkSession {
         Ok(())
     }
 
+    /// The vendor's spelling goes through untranslated, because for the one mode CADRE sends here
+    /// the two vocabularies agree (`plan`). A mapping table would be a place for them to diverge
+    /// silently; the daemon is what decides *whether* to call this, and
+    /// `cadre_protocol::binding::permission_mode_supported` is what decides whether it may.
+    async fn set_permission_mode(&self, mode: &str) -> Result<(), AdapterError> {
+        self.session.set_permission_mode(mode).await?;
+        Ok(())
+    }
+
     async fn interrupt(&self) -> Result<(), AdapterError> {
         // Best-effort, like the TypeScript's: a query with no turn under way rejects, and that is
         // not a failure to report.
@@ -678,6 +687,16 @@ fn claude_options(
     }
     if let Some(model) = &opts.model {
         options = options.model(model);
+    }
+    // **The vendor's own permission mode, and only where CADRE has no way to produce it** — see
+    // `SpawnOptions::permission_mode`. Absent leaves the flag off entirely rather than passing a
+    // default: the CLI *renames* what it receives (`manual` came back as `default` on
+    // `system/init`), so sending a mode we did not mean to change is a way to change it.
+    //
+    // `gate_tools` below is untouched by this. `plan` narrows what the agent will attempt; it is
+    // not permission to do any of it, and CADRE still asks a person about every tool call.
+    if let Some(mode) = &opts.permission_mode {
+        options = options.permission_mode(mode);
     }
     // Merged over the daemon's own by the SDK crate, which documents the same rule. Note what is
     // *not* here: an entry of this map can never become a `--setting-sources` value, because the

@@ -1,4 +1,4 @@
-import type { Vendor } from "@cadre/protocol";
+import type { PermissionMode, Vendor } from "@cadre/protocol";
 
 /**
  * An unsent chat: what the composer has been told, before there is a session to tell it to.
@@ -19,6 +19,15 @@ export interface DraftChat {
   vendor?: Vendor;
   /** A model id as the vendor names it; `"default"` is the vendor's own convention, not a null. */
   model?: string;
+  /**
+   * How much of the approval gate this session should *start* with switched off.
+   *
+   * Absent is `ask`, which is the default and the state of every draft nobody has touched. Kept on
+   * the draft rather than derived so the choice survives the pane being closed and reopened, like
+   * every other thing this card asks — and dropped from the spawn when it is `ask`, so a spawn that
+   * says nothing stays byte-identical to the one every surface sent before this control existed.
+   */
+  permissionMode?: PermissionMode;
   /** `"worktree.new"` or `"worktree.existing:<id>"`, encoded as `SpawnFlow` encoded it. */
   runIn?: string;
   text?: string;

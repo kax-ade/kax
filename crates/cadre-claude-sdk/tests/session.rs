@@ -508,6 +508,72 @@ async fn set_model_on_an_incapable_build_is_reported_as_unsupported() {
     assert!(matches!(err, ClaudeError::ControlRequestFailed { ref subtype, .. } if subtype == "set_model"));
 }
 
+/// The frame `set_permission_mode` puts on the wire, and the refusal an older build answers with.
+///
+/// Both halves in one case because they are one claim: CADRE reaches for this only to enter the
+/// vendor's `plan` mode, and a build that cannot do it has to *say so* — otherwise the picker sits
+/// on a mode the session is not in, which is the silent-wrong-state shape `set_model`'s own
+/// unsupported test exists for.
+///
+/// The mode string is asserted verbatim. It is the vendor's spelling rather than CADRE's
+/// (`PermissionMode::Plan` is `"plan"` and happens to agree today), and a translation layer that
+/// started sending CADRE's own vocabulary would be sending the CLI a mode it has never heard of.
+#[tokio::test]
+async fn set_permission_mode_sends_the_vendors_spelling_and_reports_an_incapable_build() {
+    let (session, _events, mut cli) = scripted();
+    let pending = tokio::spawn({
+        let session = session.clone();
+        async move { session.set_permission_mode("plan").await }
+    });
+
+    let frame = cli.next_frame_ignoring_initialize().await;
+    assert_eq!(frame["request"], json!({ "subtype": "set_permission_mode", "mode": "plan" }));
+    let request_id = frame["request_id"].as_str().expect("request_id").to_string();
+
+    cli.send(&json!({
+        "type": "control_response",
+        "response": {
+            "subtype": "error",
+            "request_id": request_id,
+            "error": "Unsupported control request subtype: set_permission_mode"
+        }
+    }))
+    .await;
+
+    let err = settled(pending).await.expect("task").expect_err("must not report success");
+    assert!(err.is_unsupported(), "must be recognisable as unavailable, not just failed: {err:?}");
+    assert!(
+        matches!(err, ClaudeError::ControlRequestFailed { ref subtype, .. }
+            if subtype == "set_permission_mode"),
+        "the report must name the operation so the daemon can say which one failed",
+    );
+}
+
+/// A build that *does* know the subtype acknowledges it, and the acknowledgement carries no
+/// `response` — which must not be read as failure.
+///
+/// The same shape `set_model` relies on (`wire.rs`: "`response` is absent on a bare
+/// acknowledgement"), pinned here too because this call is the only thing standing between the
+/// picker and a mode the session really is in.
+#[tokio::test]
+async fn set_permission_mode_treats_a_bare_acknowledgement_as_success() {
+    let (session, _events, mut cli) = scripted();
+    let pending = tokio::spawn({
+        let session = session.clone();
+        async move { session.set_permission_mode("plan").await }
+    });
+
+    let frame = cli.next_frame_ignoring_initialize().await;
+    let request_id = frame["request_id"].as_str().expect("request_id").to_string();
+    cli.send(&json!({
+        "type": "control_response",
+        "response": { "subtype": "success", "request_id": request_id }
+    }))
+    .await;
+
+    settled(pending).await.expect("task").expect("a bare acknowledgement is a success");
+}
+
 /// **#142, the plumbing half: a malformed answer must not strand its waiter.**
 ///
 /// The frame is the one #100 measured — a `control_response` whose `request_id` is missing

@@ -154,6 +154,7 @@ fn to_adapter_options(opts: dm::SpawnOptions) -> ad::SpawnOptions {
         // transmuted because the two types are genuinely different containers.
         args: opts.args.into_iter().collect(),
         model: opts.model,
+        permission_mode: opts.permission_mode,
         env: opts.env,
         mcp_servers: opts.mcp_servers,
         cols: clamp_terminal_size(opts.cols),
@@ -408,6 +409,10 @@ impl dm::AgentSession for BridgedSession {
 
     async fn set_model(&self, model: &str) -> Result<(), dm::AgentError> {
         self.inner.set_model(model).await.map_err(|e| agent_error(&e))
+    }
+
+    async fn set_permission_mode(&self, mode: &str) -> Result<(), dm::AgentError> {
+        self.inner.set_permission_mode(mode).await.map_err(|e| agent_error(&e))
     }
 
     async fn interrupt(&self) {

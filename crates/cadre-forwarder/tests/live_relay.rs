@@ -1906,6 +1906,7 @@ async fn what_the_spawning_terminal_types_reaches_the_daemon() {
     }));
     client.send(&ClientCommand::SessionSpawn(SessionSpawn {
         args: SpawnArgs {
+            permission_mode: None,
             adapter_id: None,
             cols: None,
             endpoint: None,
@@ -2147,6 +2148,7 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
     }));
     client.send(&ClientCommand::SessionSpawn(SessionSpawn {
         args: SpawnArgs {
+            permission_mode: None,
             adapter_id: None,
             cols: None,
             endpoint: None,
@@ -2559,6 +2561,7 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
     // ---- 2. a spawn naming B lands on B, and nowhere else.
     let spawn_on_b = ClientCommand::SessionSpawn(SessionSpawn {
         args: SpawnArgs {
+            permission_mode: None,
             adapter_id: None,
             cols: None,
             endpoint: None,

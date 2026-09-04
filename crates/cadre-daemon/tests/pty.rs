@@ -360,6 +360,7 @@ async fn replaces_the_terminal_on_a_rebind_rather_than_keeping_a_screen_that_is_
                     cols: Some(90),
                     rows: None,
                     model: None,
+                    permission_mode: None,
                     vendor: None,
                     mode: None,
                     endpoint: None,

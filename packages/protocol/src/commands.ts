@@ -4,7 +4,7 @@ import {
   FsDeleteCmd, FsListDirCmd, FsMkdirCmd, FsReadFileCmd, FsRenameCmd, FsRootsCmd, FsStatCmd,
   FsWriteFileCmd,
 } from "./fs.js";
-import { ProviderAuthMode, ProviderProfileInput, RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
+import { PermissionMode, ProviderAuthMode, ProviderProfileInput, RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
 import { MentionRef } from "./mentions.js";
 import { PtyAttach, PtyDetach, PtyInput, PtyResize } from "./pty.js";
 import { SessionSearchCmd } from "./search.js";
@@ -104,6 +104,31 @@ export const SessionSetModel = z.object({
   model: z.string().min(1),
 });
 export type SessionSetModelMsg = z.infer<typeof SessionSetModel>;
+
+/**
+ * Change how much of the approval gate is off, on a running conversation.
+ *
+ * A narrow front door beside {@link SessionSetModel}, for its reason and one more of its own. The
+ * shared reason: a `permissionMode` change is always T0 ({@link rebindTier}), so a client offering
+ * a picker needs no tier machinery to use it.
+ *
+ * The reason of its own is that this is the only command in this file that **widens what an agent
+ * may do without being asked**, so the daemon gates it on more than the ability to send. A viewer
+ * who cannot answer a permission prompt cannot switch the prompt off either, and `bypass`
+ * additionally needs the right to write on the machine — the two checks the daemon already
+ * resolves, applied to the control that would otherwise route around both of them.
+ *
+ * `userId` for the reason `PermissionDecision` carries one: an auto-allowed request is recorded
+ * against **the person who set the mode**, because the ledger's value is that every row names
+ * somebody who really decided, and a synthetic approver spends it.
+ */
+export const SessionSetPermissionMode = z.object({
+  type: z.literal("session.setPermissionMode"),
+  sessionId: SessionId,
+  userId: UserId,
+  mode: PermissionMode,
+});
+export type SessionSetPermissionModeMsg = z.infer<typeof SessionSetPermissionMode>;
 
 /**
  * Move a conversation onto a different binding (§4).
@@ -808,6 +833,10 @@ export const ClientCommand = z.discriminatedUnion("type", [
   MachineProviderModelsDiscoverCmd,
   SessionSpawn,
   SessionSetModel,
+  // Additive: a daemon that predates it drops what it cannot parse, and a client that never sees
+  // the mode move in `binding_changed` learns the gate here is not switchable — which is the safe
+  // way round, because the gate it could not switch off is still on.
+  SessionSetPermissionMode,
   SessionRebind,
   // Additive: a daemon that predates it drops what it cannot parse, and a client that gets no
   // `state_update` back learns the turn was not stopped here.

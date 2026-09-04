@@ -16,6 +16,7 @@ import { vendorAvailability, type MachineAdvertisement } from "../SpawnModeChoic
 import type { SpawnPathOption } from "../session-list.js";
 import type { DraftChat } from "../../store/drafts.js";
 import { LongContextToggle } from "../LongContextToggle.js";
+import { PermissionModePicker } from "../PermissionModePicker.js";
 import { ModelIdLine } from "../ModelIdLine.js";
 import { useEndpointModels } from "../useEndpointModels.js";
 import { MachineAccessMark } from "../MachineSharingToggle.js";
@@ -361,6 +362,29 @@ export function DraftControls({
           onChange={onLongContext}
         />
       ) : null}
+
+      {/*
+        **What this session will ask about**, after everything about what it will run.
+
+        Not between the model and its 1M switch, which is where this first went and where
+        `e2e/long-context.spec.ts` caught it: that switch is *part of* the model control ("the
+        modifier, beside the model it modifies"), and the spec asserts the adjacency by tabbing from
+        the model picker and expecting the switch next. A control inserted there separates a thing
+        from its own modifier in the tab order as well as on screen.
+
+        So the row reads: where the work happens, what runs it, which model, that model's context
+        window — and then the one control that is about *consequences* rather than about the work.
+
+        `vendor` is passed so a row the chosen provider has no equivalent for is disabled with the
+        reason on it, which is the same treatment the provider control above gives a vendor this
+        machine cannot run.
+      */}
+      <PermissionModePicker
+        vendor={draft.vendor}
+        mode={draft.permissionMode}
+        disabled={disabled}
+        onChange={(permissionMode) => onPatch({ permissionMode })}
+      />
 
       {/*
         The fourth control, and only for a folder whose VCS reports isolation (D9). Absent for a

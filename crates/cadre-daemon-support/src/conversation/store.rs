@@ -916,6 +916,22 @@ impl ConversationStore for SqliteConversationStore {
                         vendor: parse_vendor(&row.1)?,
                         mode: parse_mode(&row.2)?,
                         model: row.3,
+                        /*
+                          **Deliberately not a column, and `None` is the point rather than a gap.**
+
+                          Every other field here is persisted so an awakening relaunches the binding
+                          it had. The permission mode is the one field where restoring the last
+                          value is the wrong answer: `bypass` means "stop asking anybody", and a
+                          conversation that comes back days later with the gate still off would be
+                          running on a decision nobody made about *this* session, in a window nobody
+                          had open when it was taken. So an awakened binding starts where a fresh
+                          one does — asking — and somebody has to say otherwise again, in front of
+                          the conversation they are saying it about.
+
+                          Fail-closed by construction: adding a column later would silently reverse
+                          this, so it is stated here rather than left to be inferred from a schema.
+                        */
+                        permission_mode: None,
                         endpoint: row.4,
                         mcp: row
                             .5

@@ -1256,6 +1256,7 @@ mod tests {
             .handle(
                 ClientCommand::SessionSpawn(cadre_protocol::generated::SessionSpawn {
                     args: cadre_protocol::generated::SpawnArgs {
+                        permission_mode: None,
                         adapter_id: Some("fake".to_owned()),
                         cols: None,
                         endpoint: None,

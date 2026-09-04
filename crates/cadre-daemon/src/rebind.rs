@@ -36,12 +36,12 @@ use std::sync::Arc;
 use cadre_protocol::binding::{
     endpoint_env, mcp_names, mode_refusal, rebind_tier, reserved_cli_flag,
     reserved_cli_flag_refusal, reserved_spawn_arg, reserved_spawn_arg_refusal, tier_exceeds,
-    ModeRefusal,
+    vendor_permission_mode_change, vendor_spawn_permission_mode, ModeRefusal,
 };
 use cadre_protocol::generated::{
-    BindingChangedData, BindingSpec, EventKind, McpServerConfig, PermissionWithdrawalCause,
-    RebindActor, RebindTarget, RebindTier, SessionLifecycleChange, SessionMode, SessionState,
-    SessionSummary, Vendor,
+    BindingChangedData, BindingSpec, EventKind, McpServerConfig, PermissionMode,
+    PermissionWithdrawalCause, RebindActor, RebindTarget, RebindTier, SessionLifecycleChange,
+    SessionMode, SessionState, SessionSummary, Vendor,
 };
 use cadre_protocol::lifecycle::Operation as LifecycleOperation;
 use serde_json::Value;
@@ -561,12 +561,45 @@ impl SessionManager {
                 );
             });
         }
-        let model = plan.next.model.clone().unwrap_or_default();
-        if let Err(err) = plan.agent.set_model(&model).await {
-            self.inner.with_state(|state| {
-                state.reply_error(ctx, session_id, &format!("model change failed: {err}"), None);
-            });
-            return;
+        /*
+          **Only the fields that actually moved.** This used to call `set_model` unconditionally,
+          which was correct while `model` was the only T0-able field — a T0 was reached only when
+          the model changed. It stopped being correct the moment `permissionMode` became T0 too: a
+          mode-only change would have called `set_model("")` (the `unwrap_or_default`), which is a
+          real round trip that resets the session's model. So each half is guarded by its own
+          comparison, and a T0 that moves neither sends nothing.
+        */
+        if plan.next.model != plan.from.model {
+            let model = plan.next.model.clone().unwrap_or_default();
+            if let Err(err) = plan.agent.set_model(&model).await {
+                self.inner.with_state(|state| {
+                    state.reply_error(ctx, session_id, &format!("model change failed: {err}"), None);
+                });
+                return;
+            }
+        }
+        if plan.next.permission_mode != plan.from.permission_mode {
+            // `ask` and `bypass` are CADRE's gate and tell the vendor nothing; `plan` is the
+            // vendor's, in both directions. See `vendor_permission_mode_change`.
+            let to = plan.next.permission_mode.clone().unwrap_or(PermissionMode::Ask);
+            if let Some(vendor_mode) =
+                vendor_permission_mode_change(plan.from.permission_mode.as_ref(), &to)
+            {
+                if let Err(err) = plan.agent.set_permission_mode(vendor_mode).await {
+                    self.inner.with_state(|state| {
+                        // Named as the mode it failed to reach rather than as "a rebind failed":
+                        // the picker has to go back to what the session is really in, and the
+                        // reader has to be told which of the two it is.
+                        state.reply_error(
+                            ctx,
+                            session_id,
+                            &format!("could not put this session in {to} mode: {err}"),
+                            None,
+                        );
+                    });
+                    return;
+                }
+            }
         }
         self.inner.with_state(|state| {
             if let Some(live) = state.conversation_of.get_mut(session_id) {
@@ -575,6 +608,8 @@ impl SessionManager {
             if let Some(summary) = state.summaries.get_mut(session_id) {
                 apply_binding(summary, &plan.conversation_id, &plan.next);
             }
+            // With the binding, never before it: see `note_permission_mode_actor`.
+            state.note_permission_mode_actor(session_id, &plan.next, &identity_of(ctx, None));
             state.emit_session_event(
                 session_id,
                 EventKind::BindingChanged,
@@ -671,6 +706,15 @@ impl SessionManager {
                 cwd: plan.cwd.clone(),
                 args,
                 model: plan.next.model.clone(),
+                // The relaunch carries the mode the T1 is moving *to*, for the reason the spawn
+                // does. A restart is the one moment the vendor flag and the live control request
+                // agree by construction, because there is no live session yet to disagree with.
+                permission_mode: plan
+                    .next
+                    .permission_mode
+                    .as_ref()
+                    .and_then(vendor_spawn_permission_mode)
+                    .map(str::to_owned),
                 env: plan.env.clone(),
                 mcp_servers: plan.mcp_servers.clone().unwrap_or_default(),
                 cols: plan.next.cols,
@@ -727,6 +771,7 @@ impl SessionManager {
             }
             let mut summary = plan.summary.clone();
             apply_binding(&mut summary, &plan.conversation_id, &plan.next);
+            state.note_permission_mode_actor(session_id, &plan.next, &identity_of(ctx, None));
             // Step 3. `register` with `resumed` set carries the ring, continues the seq stream, and
             // emits neither the `created` lifecycle nor the `spawned` status banner — both would be
             // a lie about a conversation that started long ago.
@@ -883,6 +928,7 @@ fn next_binding(from: &BindingSpec, to: &RebindTarget) -> BindingSpec {
         vendor: to.vendor.unwrap_or(from.vendor),
         mode,
         model: to.model.clone().or_else(|| from.model.clone()),
+        permission_mode: to.permission_mode.clone().or_else(|| from.permission_mode.clone()),
         endpoint: to.endpoint.clone().or_else(|| from.endpoint.clone()),
         mcp: match &to.mcp_servers {
             None => from.mcp.clone(),

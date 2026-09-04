@@ -818,6 +818,9 @@
           "type": "string",
           "minLength": 1
         },
+        "permissionMode": {
+          "$ref": "#/$defs/PermissionMode"
+        },
         "endpoint": {
           "type": "string",
           "minLength": 1
@@ -1007,6 +1010,9 @@
         },
         {
           "$ref": "#/$defs/SessionSetModel"
+        },
+        {
+          "$ref": "#/$defs/SessionSetPermissionMode"
         },
         {
           "$ref": "#/$defs/SessionRebind"
@@ -5084,6 +5090,15 @@
       ],
       "additionalProperties": true
     },
+    "PermissionMode": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "ask",
+        "bypass",
+        "plan"
+      ]
+    },
     "PermissionWithdrawalCause": {
       "type": "string",
       "minLength": 1,
@@ -6309,6 +6324,9 @@
         "model": {
           "type": "string",
           "minLength": 1
+        },
+        "permissionMode": {
+          "$ref": "#/$defs/PermissionMode"
         },
         "endpoint": {
           "type": "string",
@@ -8097,6 +8115,31 @@
       ],
       "additionalProperties": true
     },
+    "SessionSetPermissionMode": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.setPermissionMode"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "mode": {
+          "$ref": "#/$defs/PermissionMode"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "userId",
+        "mode"
+      ],
+      "additionalProperties": true
+    },
     "SessionSpawn": {
       "type": "object",
       "properties": {
@@ -8214,6 +8257,9 @@
         "model": {
           "type": "string",
           "minLength": 1
+        },
+        "permissionMode": {
+          "$ref": "#/$defs/PermissionMode"
         },
         "endpoint": {
           "type": "string",
@@ -8946,6 +8992,9 @@
         },
         "mode": {
           "$ref": "#/$defs/SessionMode"
+        },
+        "permissionMode": {
+          "$ref": "#/$defs/PermissionMode"
         },
         "cols": {
           "$ref": "#/$defs/Shared_cols"

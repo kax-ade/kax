@@ -135,6 +135,42 @@ function setup(options: {
 }
 
 const PICKER = /Model for the next message/;
+const APPROVALS = /Approvals for this conversation/;
+
+/**
+ * The approval pill, in a *live* session — the half `PermissionModePicker.test.tsx` cannot cover.
+ *
+ * That suite renders the component alone and asserts what it draws. These two are about the wiring
+ * this pane owns: which command a pick becomes, and that the pill reads the **daemon's** report
+ * rather than anything local. The second is the load-bearing one — an optimistic pill would draw
+ * "no approvals" over a session the daemon had just refused to unlock.
+ */
+describe("composer approval mode pill", () => {
+  it("switches the live session's approvals with the narrow command, not a rebind", async () => {
+    const user = userEvent.setup();
+    const { controller } = setup({ machine: MACHINE });
+
+    await user.click(screen.getByLabelText(APPROVALS));
+    await user.click(await screen.findByRole("option", { name: "No approvals" }));
+
+    expect(controller.setPermissionMode).toHaveBeenCalledWith("s-1", "bypass");
+  });
+
+  it("shows the mode the daemon reported for this session, not the one last clicked", async () => {
+    const user = userEvent.setup();
+    setup({ machine: MACHINE, summary: { permissionMode: "bypass" } });
+
+    // Already off, from the summary: another window switched it, or this one did and the daemon
+    // agreed. Either way the pill is the daemon's word.
+    expect(screen.getByLabelText(APPROVALS).textContent).toContain("No approvals");
+
+    // And a click that the daemon has not answered does **not** move it. This is the property that
+    // makes a refusal legible: the pill still says what the session really is.
+    await user.click(screen.getByLabelText(APPROVALS));
+    await user.click(await screen.findByRole("option", { name: "Ask me" }));
+    expect(screen.getByLabelText(APPROVALS).textContent).toContain("No approvals");
+  });
+});
 
 describe("composer model picker", () => {
   /**

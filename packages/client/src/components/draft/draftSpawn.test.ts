@@ -8,6 +8,7 @@ import {
   folderHasIsolation,
   folderOptions,
   modelArgs,
+  permissionModeArgs,
   resolveModel,
   resolveRunIn,
   selectedFolder,
@@ -282,6 +283,22 @@ describe("resolveModel", () => {
  * the spawn every surface sent before this control existed carried no `model` key at all. Sending the
  * literal string would change what "Default" means from "the vendor decides" to "pass `default`".
  */
+/**
+ * The mode a draft chose reaches the spawn, and `ask` reaches it as *nothing*.
+ *
+ * The second half is the one worth a test. `ask` is what absence already means on the wire, so
+ * sending it would be a second spelling of one state — and, more practically, it would make every
+ * spawn from this build differ from every spawn before it for a setting nobody touched.
+ */
+describe("permissionModeArgs", () => {
+  it("sends a chosen mode and omits the default", () => {
+    expect(permissionModeArgs("bypass")).toEqual({ permissionMode: "bypass" });
+    expect(permissionModeArgs("plan")).toEqual({ permissionMode: "plan" });
+    expect(permissionModeArgs("ask")).toEqual({});
+    expect(permissionModeArgs(undefined)).toEqual({});
+  });
+});
+
 describe("modelArgs", () => {
   it("omits the default rather than sending it, and passes anything else through", () => {
     expect(modelArgs("default")).toEqual({});

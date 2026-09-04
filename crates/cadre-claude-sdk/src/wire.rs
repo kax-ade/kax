@@ -278,6 +278,20 @@ pub const CONTRACT: &[FrameSpec] = &[
                `Session::set_model` for what that means for the caller.",
     },
     FrameSpec {
+        name: "control_request/set_permission_mode",
+        direction: Direction::ToCli,
+        // `Inferred`, and the tag is the honest half of this entry: the subtype is the vendor SDK's
+        // own `Query.setPermissionMode`, a second implementation of this protocol by the vendor, but
+        // nothing here has watched a real `claude` answer it. Promote it the day a recording exists
+        // — `no_inferred_claim_is_actually_recorded` will demand that anyway.
+        provenance: Provenance::Inferred,
+        note: "`{subtype, mode}`. CADRE sends it for one mode only, `plan`, because plan mode is \
+               the agent's own behaviour rather than a permission our gate could imitate — see \
+               `Session::set_permission_mode`, including why a permissive mode must never be sent \
+               here. Expect the same rename hazard as the launch flag: `ClaudeOptions::\
+               permission_mode` records `manual` coming back as `default` on `system/init`.",
+    },
+    FrameSpec {
         name: "control_response/success",
         direction: Direction::ToCli,
         provenance: Provenance::Recorded,

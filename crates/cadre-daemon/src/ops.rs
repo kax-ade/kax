@@ -7,16 +7,17 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use cadre_protocol::binding::{
-    endpoint_env, mcp_names, reserved_cli_flag, reserved_cli_flag_refusal, reserved_spawn_arg,
-    reserved_spawn_arg_refusal,
+    endpoint_env, mcp_names, permission_mode_grants_all, permission_mode_refusal,
+    reserved_cli_flag, reserved_cli_flag_refusal, reserved_spawn_arg, reserved_spawn_arg_refusal,
+    vendor_spawn_permission_mode,
 };
 use cadre_protocol::generated::{
     BindingSpec, EventKind, InjectedSpanKind, McpServerConfig, PermissionDecision,
-    PermissionDecisionScope,
+    PermissionDecisionScope, RebindTier,
     PermissionWithdrawalCause, RebindTarget, Role, SessionActivityState, SessionInput,
     SessionInterrupt, SessionLifecycleChange, SessionMode, SessionQueueClear, SessionQueueFlush,
-    SessionQueueRemove, SessionSpawn, SessionState,
-    SessionStatus, SessionSummary, SessionTakeover, SpawnArgs, Vendor,
+    SessionQueueRemove, SessionSetPermissionMode, SessionSpawn, SessionState,
+    SessionStatus, SessionSummary, SessionTakeover, SpawnArgs, Vendor, Viewer,
 };
 use cadre_protocol::lifecycle::Operation as LifecycleOperation;
 use serde_json::{json, Value};
@@ -45,6 +46,14 @@ pub(crate) struct StartParams {
     /// Who asked for this session, when the caller knows. Passed to the archiver so a machine with
     /// no relay-side owner lookup still archives under the right identity.
     pub owner_user_id: Option<String>,
+    /// **The same person, as a name a ledger row can show.**
+    ///
+    /// Beside the id rather than replacing it because the archiver wants the id and only the id.
+    /// It exists because a spawn can ask for a permissive approval mode, and the row recording an
+    /// auto-allowed request then has to name somebody — `identity_of` produces both halves at the
+    /// command, and dropping one here made the daemon reconstruct it by searching connections,
+    /// which an independent review pointed out has no defined answer for a user with two windows.
+    pub owner_name: Option<String>,
     /// Set only by a fork, and only so the archive it creates records what it was branched from.
     pub parent_session_id: Option<String>,
 }
@@ -102,6 +111,13 @@ pub(crate) fn binding_from(
             vendor,
             mode,
             model: args.model.clone(),
+            /*
+              The spawn's own asking, carried onto the binding so every window sees it and a later
+              change is priced against it. Validated by the caller — `SessionManager::spawn` refuses
+              a mode this vendor cannot be put in before reaching here, because the honest place to
+              refuse is the one that can still decline to start anything.
+            */
+            permission_mode: args.permission_mode.clone(),
             endpoint: args.endpoint.clone(),
             mcp: mcp_names(args.mcp_servers.as_ref()),
             // Only for a terminal-backed binding: recording a size on an `sdk` binding would make a
@@ -129,6 +145,11 @@ pub(crate) fn bare_spawn_args() -> SpawnArgs {
         mcp_servers: None,
         mode: None,
         model: None,
+        // The daemon's own arg lists never *ask* for a mode. An awakening, a fork and a T1 relaunch
+        // all start where a fresh session does -- asking -- for the reason
+        // `conversation::store`'s read gives: `bypass` is a decision about the session somebody was
+        // looking at, and it must not be inherited by one nobody is.
+        permission_mode: None,
         rows: None,
         extra: BTreeMap::new(),
     }
@@ -185,6 +206,29 @@ impl SessionManager {
             let message = reserved_spawn_arg_refusal(key, command.vendor);
             self.inner.with_state(|state| state.emit_error(&session_id, &message, None));
             return;
+        }
+        /*
+          **A permission mode this vendor cannot be put in refuses the spawn**, rather than being
+          recorded and quietly ignored.
+
+          Found by mutating `permission_mode_grants_all` and watching every daemon test stay green:
+          the refusal in `set_permission_mode` covers the *live* command, and this path had nothing
+          at all — so a spawn could record a mode the vendor has no equivalent for, or one this
+          build cannot name, and the summary would then claim it for the life of the session. With a
+          predicate one edit less careful than the shipped one, "cannot name" would have meant
+          "grants everything".
+
+          Refused rather than downgraded to `ask`, which is the choice worth stating: a caller that
+          asked for `plan` and silently got an ordinary session would be told nothing, and the agent
+          would start *acting* on work somebody meant to have planned first. A well-behaved client
+          cannot reach this — the picker disables exactly these rows — so a refusal here means a
+          client got it wrong, and saying so is how it gets fixed.
+        */
+        if let Some(mode) = &command.args.permission_mode {
+            if let Some(refusal) = permission_mode_refusal(command.vendor, mode) {
+                self.inner.with_state(|state| state.emit_error(&session_id, &refusal, None));
+                return;
+            }
         }
         // Resolved by mode when the caller named one. Reading `mode` straight into the recorded
         // binding while resolving the adapter by vendor alone made `session.spawn` with
@@ -266,7 +310,8 @@ impl SessionManager {
             }
         }
 
-        let owner_user_id = identity_of(ctx, None).user_id;
+        let who = identity_of(ctx, None);
+        let owner_user_id = who.user_id.clone();
         let refused = self.inner.with_state(|state| {
             if let Some(conversation_id) = &command.conversation_id {
                 // Invariant I1: a caller may continue a conversation, but not run a second agent for
@@ -329,6 +374,7 @@ impl SessionManager {
                 project_id,
                 worktree_id,
                 owner_user_id: Some(owner_user_id),
+                owner_name: Some(who.name.clone()),
                 parent_session_id: None,
             },
         )
@@ -353,6 +399,15 @@ impl SessionManager {
                 cwd: p.cwd.clone(),
                 args,
                 model: split.binding.model.clone(),
+                // Translated at the seam rather than passed through: the binding holds CADRE's
+                // vocabulary and the adapter takes the vendor's, and for every mode CADRE answers
+                // itself this is `None` -- no flag at all. See `vendor_spawn_permission_mode`.
+                permission_mode: split
+                    .binding
+                    .permission_mode
+                    .as_ref()
+                    .and_then(vendor_spawn_permission_mode)
+                    .map(str::to_owned),
                 env: split.env.clone(),
                 mcp_servers: split.mcp_servers.clone().unwrap_or_default(),
                 cols: split.binding.cols,
@@ -420,6 +475,30 @@ impl SessionManager {
                 .or_else(|| state.conversation_of.get(session_id).map(|c| c.conversation_id.clone()))
                 .unwrap_or_else(|| (state.deps.new_conversation_id)());
             apply_binding(&mut summary, &conversation_id, &split.binding);
+            /*
+              A spawn that asked for a permissive mode needs a name in the ledger, for the reason
+              `note_permission_mode_actor` gives: without one the gate keeps asking while every
+              window draws a session nobody is being asked about — the wrong lie in the wrong
+              direction. The spawner is the right name and needs no separate check: this same block
+              makes them the conversation's `Owner`, which is exactly who the live command requires.
+            */
+            state.note_permission_mode_actor(
+                session_id,
+                &split.binding,
+                // `StartParams::owner_user_id` rather than a `ctx`: `start_managed` is reached by a
+                // spawn, a fork and an awakening, and the owner is the one identity all three
+                // carry. `identity_of` is not available here for exactly that reason.
+                &Viewer {
+                    user_id: p.owner_user_id.clone().unwrap_or_default(),
+                    // The id where no name travelled, which is `identity_of`'s own fallback.
+                    name: p
+                        .owner_name
+                        .clone()
+                        .or_else(|| p.owner_user_id.clone())
+                        .unwrap_or_default(),
+                    avatar: None,
+                },
+            );
             // CADRE launched this process, so its transcript is CADRE's to claim from discovery. Set
             // *before* `register`, because the `created` lifecycle it emits derives the state from
             // exactly this.
@@ -1782,6 +1861,7 @@ impl SessionManager {
             adapter: Arc<dyn AgentAdapter>,
             binding_id: Option<String>,
             owner_user_id: String,
+            owner_name: String,
             /// The durable conversation this session already belonged to, if any.
             ///
             /// Read **before** the `stop` below, which is the whole point: `stop` removes the
@@ -1909,6 +1989,7 @@ impl SessionManager {
             Plan::Run(Box::new(AwakenPlan {
                 binding_id: ctx.binding_id.clone().or_else(|| state.session_bindings.get(session_id).cloned()),
                 owner_user_id: who.user_id,
+                owner_name: who.name,
                 conversation_id: state
                     .conversation_of
                     .get(session_id)
@@ -1981,6 +2062,7 @@ impl SessionManager {
                 project_id: plan.summary.project_id.clone(),
                 worktree_id: plan.summary.worktree_id.clone(),
                 owner_user_id: Some(plan.owner_user_id.clone()),
+                owner_name: Some(plan.owner_name.clone()),
                 parent_session_id: None,
             },
         )
@@ -2556,6 +2638,105 @@ impl SessionManager {
         true
     }
 
+    // --------------------------------------------- the gate on the gate
+
+    /// `session.setPermissionMode` — the only command in this daemon that **widens what an agent
+    /// may do without being asked**, which is why it is four refusals before it is a rebind.
+    ///
+    /// The rebind itself is ordinary: a T0 target carrying nothing but the mode, through the same
+    /// machinery `session.setModel` uses, so the binding, the summary and `binding_changed` all
+    /// move together and every window learns the gate moved. What is specific to this command is
+    /// what happens *before* that:
+    ///
+    /// 1. **An occupied conversation is refused**, for `decision`'s reason: a conversation
+    ///    something outside CADRE is executing has no gate of ours to configure.
+    /// 2. **An observer is refused.** Somebody who may not answer a permission prompt may not
+    ///    switch the prompt off either — that would be the read-only role's one route to a write.
+    /// 3. **`bypass` is the owner's alone.** A collaborator can already answer every prompt one at
+    ///    a time, so this is not about capability; it is that "stop asking anybody, including after
+    ///    I close this window" is a decision about the session rather than about one tool call, and
+    ///    the session has exactly one owner (`ops.rs` sets the spawner). Narrowing (`plan`) and
+    ///    restoring (`ask`) are not gated this way: a mode that asks *more* needs no privilege.
+    /// 4. **A mode this vendor cannot be put in is refused with the reason**, rather than recorded
+    ///    and quietly ignored. `permission_mode_supported` is the same predicate the client
+    ///    disables the row with, so a refusal here means a client got it wrong — not a user.
+    pub(crate) async fn set_permission_mode(
+        &self,
+        command: SessionSetPermissionMode,
+        ctx: &ReplyContext,
+    ) {
+        let who = identity_of(ctx, Some(&command.user_id));
+        let refused = self.inner.with_state(|state| {
+            /*
+              Occupied is **broadcast** while the refusals below **reply**, which is `decision`'s
+              split and is deliberate rather than inherited: "something outside CADRE is running
+              this conversation" is a fact about the session that every viewer's controls depend on,
+              and the four below are answers to the one person who asked. Nothing is left waiting
+              either way -- this command carries no `requestId` and has no correlated reply, so the
+              client's own send-failure notice is what covers a message that never landed. (Raised
+              by an independent review, which read the pair as an inconsistency.)
+            */
+            if state.state_of(&command.session_id) == SessionState::Occupied {
+                let message = state.occupied_refusal(&command.session_id);
+                state.emit_error(&command.session_id, &message, None);
+                return true;
+            }
+            let Some(summary) = state.summaries.get(&command.session_id) else {
+                state.reply_error(
+                    ctx,
+                    &command.session_id,
+                    &format!("unknown session {}", command.session_id),
+                    None,
+                );
+                return true;
+            };
+            let vendor = summary.vendor;
+            if state.refuse_observer(ctx, &command.session_id, &who.user_id, None) {
+                return true;
+            }
+            if permission_mode_grants_all(Some(&command.mode))
+                && state.effective_role(&command.session_id, &who.user_id) != Role::Owner
+            {
+                state.reply_error(
+                    ctx,
+                    &command.session_id,
+                    "only this conversation's owner may switch approvals off for everybody. You                      can still answer each request as it arrives.",
+                    None,
+                );
+                return true;
+            }
+            if let Some(refusal) = permission_mode_refusal(vendor, &command.mode) {
+                state.reply_error(ctx, &command.session_id, &refusal, None);
+                return true;
+            }
+            /*
+              **Whose decision this is is not written here**, and an independent review is why.
+
+              It used to be, before the rebind was enqueued, on the argument that the name alone
+              grants nothing. True, and not enough: the *removal* half ran early too, so a
+              transition away from `bypass` that the rebind then refused left the binding permissive
+              and the gate asking. It is now committed with the binding —
+              `State::note_permission_mode_actor`, called from the three places a binding moves — so
+              the mode and its owner cannot disagree.
+            */
+            false
+        });
+        if refused {
+            return;
+        }
+        let to = RebindTarget {
+            permission_mode: Some(command.mode.clone()),
+            vendor: None,
+            mode: None,
+            model: None,
+            endpoint: None,
+            mcp_servers: None,
+            cols: None,
+            rows: None,
+        };
+        self.enqueue_rebind(&command.session_id, to, RebindTier::T0, false, ctx).await;
+    }
+
     // ------------------------------------------------------------- decisions
 
     pub(crate) fn decision(&self, command: &PermissionDecision, ctx: &ReplyContext) {
@@ -2731,6 +2912,12 @@ impl SessionManager {
             state.last_broadcast_state.remove(session_id);
             state.resolved.remove(session_id);
             state.pending_requests.remove(session_id);
+            // The name behind an automatic answer goes with the session it answered for. It grants
+            // nothing on its own, but a map keyed by session id that nothing ever removes from is a
+            // leak -- and an id can be reused (a fork, an awakening), which is the case where a
+            // leftover name would be a person credited with a decision in a conversation they had
+            // no part in.
+            state.permission_mode_by.remove(session_id);
             let keys: Vec<String> = state
                 .escalations
                 .iter()

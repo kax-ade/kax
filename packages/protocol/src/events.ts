@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, QueuedMessageId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
-import { MachineCapabilitiesField, MachineModel, MachineModelDefaultsField, MachineModelHarvestField, MachineModelVersionsField, MachineModelsField, MachineProvider, MachineProviderVersionsField, ModeRefusalReason, SessionMode, VendorUnavailable } from "./binding.js";
+import { MachineCapabilitiesField, MachineModel, MachineModelDefaultsField, MachineModelHarvestField, MachineModelVersionsField, MachineModelsField, MachineProvider, MachineProviderVersionsField, ModeRefusalReason, PermissionMode, SessionMode, VendorUnavailable } from "./binding.js";
 import { EventKind } from "./event-kind.js";
 import { openEnum } from "./open-enum.js";
 import { MentionRef } from "./mentions.js";
@@ -360,6 +360,20 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    */
   mode: SessionMode.optional(),
   model: z.string().min(1).optional(),
+  /**
+   * How much of CADRE's approval gate is off — flattened onto the summary for a reason stronger
+   * than the round trip the fields above save.
+   *
+   * **A session where nobody is being asked has to look different in every window**, including the
+   * one that did not switch it off and the one that opened afterwards. A mode kept only in the
+   * client that set it would draw a gated session for everybody else, which is the failure this
+   * whole surface exists to avoid — the daemon already refuses to let a *vendor*-disabled gate pass
+   * silently (`Event::PermissionGateDisabled`), and CADRE's own must not be quieter than that.
+   *
+   * Absent means `ask`, and that is a safe default rather than merely a compatible one: a daemon
+   * that predates the field asks about everything.
+   */
+  permissionMode: PermissionMode.optional(),
   endpoint: z.string().min(1).optional(),
   /**
    * Whether somebody has declared this conversation finished — the `Done` gesture.
