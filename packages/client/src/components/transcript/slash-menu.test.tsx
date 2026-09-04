@@ -10,7 +10,7 @@
 
 import { emptyConfigStore } from "../../store/configStore.js";
 import { emptyCredentialStore } from "../../store/credentials.js";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SlashCommand } from "@cadre/protocol";
@@ -147,6 +147,31 @@ describe("the / menu", () => {
     await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
     await userEvent.keyboard("{Enter}");
     await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  });
+
+  /**
+   * A highlighted run is replaced, not kept.
+   *
+   * Slicing from `selectionStart` left the selected text behind — `/go` with `go` selected became
+   * `/goal go` — and somebody who highlights something before choosing a replacement means it to
+   * go. Raised by an independent review. The `@` menu reads the same line of the shared hook, so
+   * this covers both.
+   */
+  it("replaces a selected run rather than typing around it", async () => {
+    const { box } = mount();
+    await userEvent.click(box);
+    await userEvent.type(box, "/go");
+    await waitFor(() => expect(screen.getByRole("listbox")).toBeDefined());
+
+    // Select the `go`, the way a drag would, and tell the menu the caret moved.
+    box.setSelectionRange(1, 3);
+    box.dispatchEvent(new Event("select", { bubbles: true }));
+    await waitFor(() => expect(screen.getAllByRole("option").length).toBeGreaterThan(1));
+
+    const goal = screen.getAllByRole("option").find((row) => row.textContent?.includes("/goal"));
+    expect(goal).toBeDefined();
+    fireEvent.mouseDown(goal as HTMLElement);
+    await waitFor(() => expect(box.value).toBe("/goal "));
   });
 
   it("moves the highlight with the arrows", async () => {

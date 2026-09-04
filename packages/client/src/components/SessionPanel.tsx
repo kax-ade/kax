@@ -1017,6 +1017,28 @@ export function SessionPanel({
     (s) => s.servers.find((server) => server.serverId === s.active.contextId)?.relayUrl,
   );
 
+  /** Whether this pane can show a diff at all — the same test the view switch offers one by. */
+  const canOpenDiff = viewKinds.includes("diff") && onOpenView !== undefined;
+
+  /**
+   * Why a command CADRE implements cannot run **in this pane**, as opposed to on this vendor.
+   *
+   * The daemon's advertisement answers the vendor question — it knows `can_set_model` and nothing
+   * about worktrees or which pane a session is drawn in. This answers the rest, and it is
+   * deliberately **one function read by both the menu and the dispatch**: an independent review
+   * found them disagreeing, with `/review` offered as an ordinary command on a session with no
+   * worktree and then refused the moment it was sent. A row that looks available and is not is the
+   * same defect as a completion Enter will not perform, arriving from the other end.
+   */
+  const localRefusal = useCallback(
+    (name: string): string | undefined => {
+      const unavailable = (name === "review" && session?.worktreeId === undefined)
+        || (name === "diff" && !canOpenDiff);
+      return unavailable ? t("session.commands.refusedOnSend", { name }) : undefined;
+    },
+    [session?.worktreeId, canOpenDiff, t],
+  );
+
   /**
    * Run a CADRE command, or say why it did not run.
    *
@@ -1053,25 +1075,31 @@ export function SessionPanel({
         case "loopStatus":
           controller.setLoopStatus(sessionId, intent.status);
           return;
-        case "surface":
+        case "surface": {
+          /*
+            **The same predicate the menu greys the row with.** Reading it here rather than
+            re-deciding is what keeps the two ends in step: a row shown as available and then
+            refused on send is the mirror image of a completion Enter will not perform.
+          */
+          const why = localRefusal(intent.surface);
+          if (why !== undefined) {
+            setComposerProblem(why);
+            return;
+          }
           if (intent.surface === "mcp") {
             void openMcpPane();
             return;
           }
           if (intent.surface === "review") {
-            // No worktree, no review. Refusing beats sending `worktree.openReview` with nothing to
-            // name, which the daemon would answer with an error nobody asked for.
+            // Guarded above, and re-checked because the type is `string | undefined` and sending
+            // `worktree.openReview` with nothing to name is an error nobody asked for.
             if (session?.worktreeId === undefined) return refuse("review");
             controller.openReview(session.worktreeId);
             return;
           }
-          // `viewKinds` is the same list the view switch offers, so the command and the control
-          // agree about when a diff exists. `onOpenView` is absent in panes that cannot switch
-          // (an editor tab), and a command that silently did nothing there would be worse than one
-          // that says so.
-          if (!viewKinds.includes("diff") || onOpenView === undefined) return refuse("diff");
           openView("diff");
           return;
+        }
         case "refused":
           return refuse(intent.name);
         case "unsupported":
@@ -1087,7 +1115,9 @@ export function SessionPanel({
           return;
       }
     },
-    [controller, sessionId, session?.worktreeId, viewKinds, onOpenView, openView, t],
+    // `localRefusal` carries the pane's own conditions, so `viewKinds` — a fresh array every
+    // render — is not a dependency here and cannot rebuild this on every store notification.
+    [controller, sessionId, session?.worktreeId, localRefusal, openView, t],
   );
 
   const sendInput = useCallback(
@@ -1908,6 +1938,7 @@ export function SessionPanel({
                 <SlashCommandMenu
                   commands={slashCommands}
                   vendorName={vendorName}
+                  localRefusal={localRefusal}
                   disabled={!writable}
                 />
               </>

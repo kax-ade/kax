@@ -30,7 +30,20 @@ import type { TypeaheadEdit, TypeaheadRun } from "./composerTypeahead.js";
  * argument and the menu has had its say; what the argument means is `slashCommands.ts`'s business.
  */
 export function findSlashQuery(text: string, caret: number): TypeaheadRun | undefined {
-  if (caret < 0 || caret > text.length) return undefined;
+  /*
+    **The caret must be past the slash, not merely at or before it.**
+
+    `caret === 0` is the caret sitting *in front of* `/go` — pressing Home, or clicking to the left
+    of the slash. Accepting it opened the menu on a run the reader was not typing, and choosing a
+    row then inserted in front of the existing text: `/go` became `/goal /go`. Worse, the send seam
+    disagreed, because `parseSlashInput` reads the whole draft and would have found `/go` — a name
+    nobody advertises — and forwarded it to the agent as text. A menu offering a completion that
+    Enter would not perform is the one thing the two parsers exist to keep impossible.
+
+    `findMentionQuery` never had the equivalent hole: it scans backwards from `caret - 1`, so a
+    caret at 0 finds nothing. This is the `/` half being brought into line with it.
+  */
+  if (caret <= 0 || caret > text.length) return undefined;
   if (!text.startsWith("/")) return undefined;
   // Where the name ends — the first whitespace, or the end of the draft.
   const space = text.search(/\s/u);
