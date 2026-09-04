@@ -40,10 +40,11 @@
 //! extension-bearing peers.
 
 use agent_client_protocol::schema::v1::{
-    ContentBlock, ContentChunk, SessionModeState, SessionUpdate, ToolCallStatus, ToolCallUpdate,
+    AvailableCommandInput, ContentBlock, ContentChunk, SessionModeState, SessionUpdate,
+    ToolCallStatus, ToolCallUpdate,
 };
 use cadre_adapter::NormalizedEvent;
-use cadre_protocol::generated::EventKind;
+use cadre_protocol::generated::{EventKind, SlashCommand, SlashCommandSource};
 use serde_json::{json, Value};
 
 /// One ACP update as zero or one normalized events.
@@ -119,15 +120,67 @@ pub fn normalize(update: &SessionUpdate) -> Option<NormalizedEvent> {
             }
             Some(NormalizedEvent::new(EventKind::UsageUpdate, Value::Object(payload)))
         }
-        // Everything CADRE does not model. Listed by name rather than caught with `_` so that a
-        // v1 update kind gaining a CADRE home has to be answered here — except that the enum is
-        // `#[non_exhaustive]`, so a `_` arm is *required* by the compiler and stands only for
-        // "a variant this build of the SDK does not know", never for one it does.
+        /*
+          Everything CADRE does not model **as an event**. Listed by name rather than caught with
+          `_` so that a v1 update kind gaining a CADRE home has to be answered here — except that
+          the enum is `#[non_exhaustive]`, so a `_` arm is *required* by the compiler and stands
+          only for "a variant this build of the SDK does not know", never for one it does.
+
+          `AvailableCommandsUpdate` is still `None` here, and that is not the same as being dropped
+          any more: [`available_commands`] reads it into the session's command memo, which the
+          composer's `/` menu is advertised from. It produces no *event* because it is not something
+          that happened in the conversation — putting it in the transcript would file it in the
+          archive too, where no renderer has anything to do with it, which is the objection this
+          table has always made.
+        */
         SessionUpdate::AvailableCommandsUpdate(_)
         | SessionUpdate::ConfigOptionUpdate(_)
         | SessionUpdate::SessionInfoUpdate(_) => None,
         _ => None,
     }
+}
+
+/// The commands in an `available_commands_update`, for the session's memo.
+///
+/// **Not part of [`normalize`]**, deliberately: that function answers "what happened", and this
+/// answers "what can be typed". An agent may send this at any time and more than once — a plugin
+/// loading, a mode changing — and each is complete, so the memo replaces rather than merges.
+///
+/// A command with no name is skipped, because the name is what a reader types. An empty description
+/// or hint is dropped rather than carried: the client renders the field when present, and a row
+/// with an empty line under it is worse than a row without one.
+#[must_use]
+pub fn available_commands(
+    update: &agent_client_protocol::schema::v1::AvailableCommandsUpdate,
+) -> Vec<SlashCommand> {
+    update
+        .available_commands
+        .iter()
+        .filter(|command| !command.name.is_empty())
+        .map(|command| SlashCommand {
+            name: command.name.clone(),
+            source: SlashCommandSource::Vendor,
+            description: Some(command.description.trim())
+                .filter(|text| !text.is_empty())
+                .map(str::to_string),
+            /*
+              v1's `input` has exactly one specified shape — `Unstructured`, "all text that was
+              typed after the command name" — and carries a `hint` for it. The enum is
+              `#[non_exhaustive]`, so the `_` arm stands for a member a later SDK adds; a command
+              whose input shape this build cannot read is shown without a hint rather than with a
+              rendering of its JSON, which is what v1 asks of a client that does not understand one.
+            */
+            argument_hint: match &command.input {
+                Some(AvailableCommandInput::Unstructured(input)) => Some(input.hint.trim())
+                    .filter(|hint| !hint.is_empty())
+                    .map(str::to_string),
+                _ => None,
+            },
+            // A vendor command is never refused by CADRE: it is text, and what the agent does with
+            // text is the agent's business.
+            refusal: None,
+        })
+        .collect()
 }
 
 /// The mode menu an agent returns from `session/new`, as one event.
@@ -257,9 +310,10 @@ fn wire<T: serde::Serialize>(value: &Option<T>) -> Value {
 mod tests {
     use super::*;
     use agent_client_protocol::schema::v1::{
-        Content, CurrentModeUpdate, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
-        SessionMode as AcpSessionMode, SessionModeState, TextContent, ToolCall, ToolCallContent,
-        ToolCallId, ToolCallUpdateFields, ToolKind, UsageUpdate,
+        AvailableCommand, AvailableCommandsUpdate, Content, CurrentModeUpdate, Plan, PlanEntry,
+        PlanEntryPriority, PlanEntryStatus, SessionMode as AcpSessionMode, SessionModeState,
+        TextContent, ToolCall, ToolCallContent, ToolCallId, ToolCallUpdateFields, ToolKind,
+        UnstructuredCommandInput, UsageUpdate,
     };
 
     fn chunk(text: &str) -> ContentChunk {
@@ -455,5 +509,72 @@ mod tests {
             assert_eq!(event.kind, EventKind::Status);
             assert!(cadre_protocol::acp::project(1, event.kind, &event.data).is_none());
         }
+    }
+
+    // ------------------------------------------------- the agent's own slash commands
+
+    fn command(name: &str, description: &str) -> AvailableCommand {
+        AvailableCommand::new(name, description)
+    }
+
+    #[test]
+    fn reads_the_agents_commands_for_the_composer() {
+        let update = AvailableCommandsUpdate::new(vec![
+            command("compact", "Compact the context"),
+            command("review", "Review the changes"),
+        ]);
+        let commands = available_commands(&update);
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands[0].name, "compact");
+        assert_eq!(commands[0].source, SlashCommandSource::Vendor);
+        assert_eq!(commands[0].description.as_deref(), Some("Compact the context"));
+        // Nothing CADRE refuses: a vendor command is text, and what the agent does with text is
+        // the agent's business.
+        assert_eq!(commands[0].refusal, None);
+    }
+
+    /// v1's only specified input shape carries the hint a client shows before an argument is typed.
+    #[test]
+    fn carries_the_hint_v1_specifies() {
+        let mut with_input = command("goal", "Keep going");
+        with_input.input = Some(AvailableCommandInput::Unstructured(
+            UnstructuredCommandInput::new("<condition>"),
+        ));
+        let commands = available_commands(&AvailableCommandsUpdate::new(vec![with_input]));
+        assert_eq!(commands[0].argument_hint.as_deref(), Some("<condition>"));
+    }
+
+    /// Empty prose is dropped rather than carried: the client draws the field when it is there, and
+    /// a row with a blank line under it is worse than a row without one.
+    #[test]
+    fn drops_empty_prose_rather_than_rendering_a_gap() {
+        let mut blank = command("x", "   ");
+        blank.input = Some(AvailableCommandInput::Unstructured(UnstructuredCommandInput::new("")));
+        let commands = available_commands(&AvailableCommandsUpdate::new(vec![blank]));
+        assert_eq!(commands[0].description, None);
+        assert_eq!(commands[0].argument_hint, None);
+    }
+
+    /// The name is what a reader types, so a row without one is unusable — and its neighbours are
+    /// not, which is the half that matters.
+    #[test]
+    fn skips_a_nameless_command_and_keeps_the_rest() {
+        let update = AvailableCommandsUpdate::new(vec![
+            command("", "no name"),
+            command("compact", "Compact"),
+        ]);
+        let commands = available_commands(&update);
+        assert_eq!(commands.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["compact"]);
+    }
+
+    /// **It is still not an event**, and that is the decision this module's table records: a command
+    /// list says what can be typed, not what happened, and an event would file it in the archive
+    /// where no renderer has anything to do with it.
+    #[test]
+    fn the_update_produces_no_event_of_its_own() {
+        let update = SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![
+            command("compact", "Compact"),
+        ]));
+        assert!(normalize(&update).is_none());
     }
 }

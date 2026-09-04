@@ -8,10 +8,12 @@
 
 mod common;
 
+use cadre_daemon::NormalizedEvent;
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, SessionAttach, SlashCommandRefusal, SlashCommandSource,
+    ClientCommand, DaemonEvent, EventKind, SessionAttach, SlashCommandRefusal, SlashCommandSource,
 };
 use common::{ctx, quiet_ctx, Harness, HarnessOptions, Sink};
+use serde_json::json;
 
 const SESSION: &str = "s-1";
 const ALICE: (&str, &str) = ("u-a", "Alice");
@@ -127,4 +129,131 @@ async fn every_attach_gets_its_own_answer() {
     let h = attached(true).await;
     h.manager.handle(attach(), &ctx("c-b", Some(("u-b", "Bob")), &h.out)).await;
     assert_eq!(advertisements(&h.out).len(), 2);
+}
+
+// ------------------------------------------------------- the vendor's own commands
+
+/// The list every real vendor advertises **after** the spawn.
+///
+/// Claude's rides the `initialize` answer that lands milliseconds later; an ACP agent sends
+/// `available_commands_update` whenever it likes. So a test that advertised before the session
+/// registered would prove nothing about the case that actually happens.
+async fn advertising(names: &[&str]) -> Harness {
+    let h = Harness::build(HarnessOptions { can_set_model: true, ..HarnessOptions::default() });
+    h.spawn(&quiet_ctx("c-a", Some(ALICE))).await;
+    h.out.clear();
+    h.adapter.advertise_commands(names);
+    h
+}
+
+/// Nothing re-reads the list on its own — an agent event is what makes the daemon look again.
+///
+/// Which is the design: the check is an atomic load riding a path every vendor already takes, not a
+/// timer, and not a broadcast on a schedule nobody asked for.
+async fn tick(h: &Harness) {
+    let queue = h.adapter.last_session().expect("one session").queue();
+    queue.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "." })));
+    h.settle().await;
+}
+
+#[tokio::test]
+async fn a_list_learned_after_the_spawn_is_broadcast_when_the_agent_next_speaks() {
+    let h = advertising(&["compact", "rewind"]).await;
+    tick(&h).await;
+    let names: Vec<String> = latest(&h.out).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, vec!["goal", "loop", "model", "diff", "review", "mcp", "compact", "rewind"]);
+}
+
+/// **CADRE's own commands shadow the vendor's**, which is what keeps one session from running two
+/// continuation engines — the failure the goal/loop design's §11 exists to prevent.
+#[tokio::test]
+async fn a_vendor_goal_never_reaches_a_client() {
+    let h = advertising(&["goal", "compact"]).await;
+    tick(&h).await;
+    let advertised = latest(&h.out);
+    assert_eq!(advertised.iter().filter(|(name, _)| name == "goal").count(), 1);
+    let names: Vec<&str> = advertised.iter().map(|(name, _)| name.as_str()).collect();
+    assert!(names.contains(&"compact"), "a vendor-only command was lost to the merge");
+}
+
+/// **Once, not once per event.** The daemon compares a revision rather than the list, so a session
+/// that says nothing new says nothing at all — a broadcast per chunk of a streaming turn would be
+/// one per token.
+#[tokio::test]
+async fn an_unchanged_list_is_not_re_broadcast() {
+    let h = advertising(&["compact"]).await;
+    tick(&h).await;
+    tick(&h).await;
+    tick(&h).await;
+    assert_eq!(advertisements(&h.out).len(), 1);
+}
+
+/// And a *re*-advertisement is carried, which is the case ACP has and claude does not: an agent may
+/// load a plugin, change mode, and offer something different.
+#[tokio::test]
+async fn a_second_advertisement_is_broadcast_too() {
+    let h = advertising(&["compact"]).await;
+    tick(&h).await;
+    h.adapter.advertise_commands(&["compact", "rewind"]);
+    tick(&h).await;
+
+    let all = advertisements(&h.out);
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[1].len(), all[0].len() + 1);
+}
+
+/// **An answer that beat the registration is not re-broadcast as news.**
+///
+/// A fast claude, or a resumed thread, can have answered before the daemon builds its session row.
+/// `Session::commands_revision` is seeded from the agent for exactly this: without it the first
+/// agent event would see `1 != 0` and broadcast a list every attached client already had. Raised by
+/// an independent review.
+#[tokio::test]
+async fn a_list_known_before_registration_is_not_announced_again() {
+    let h = Harness::build(HarnessOptions { can_set_model: true, ..HarnessOptions::default() });
+    // Before any session exists, so the session starts holding it — the agent having already spoken.
+    h.adapter.advertise_commands(&["compact"]);
+    h.spawn(&quiet_ctx("c-a", Some(ALICE))).await;
+    h.out.clear();
+
+    tick(&h).await;
+    assert!(advertisements(&h.out).is_empty(), "an already-known list was broadcast as news");
+
+    // And a client that asks is still told, because a reply is not a broadcast.
+    h.manager.handle(attach(), &ctx("c-a", Some(ALICE), &h.out)).await;
+    let names: Vec<String> = latest(&h.out).into_iter().map(|(name, _)| name).collect();
+    assert!(names.contains(&"compact".to_string()));
+}
+
+/// **A reply is not a broadcast**, so being handed the list does not consume it for everyone else.
+///
+/// Recording the revision on a reply would mark the list published because *one* attaching client
+/// had it, and the broadcast that would have reached every other viewer would then be suppressed as
+/// old news. Raised by an independent review.
+#[tokio::test]
+async fn telling_one_client_does_not_silence_the_broadcast_to_the_rest() {
+    let h = advertising(&["compact"]).await;
+    h.manager.handle(attach(), &ctx("c-a", Some(ALICE), &h.out)).await;
+    assert_eq!(advertisements(&h.out).len(), 1, "the attach was answered");
+
+    tick(&h).await;
+    assert_eq!(
+        advertisements(&h.out).len(),
+        2,
+        "the broadcast every other viewer needs was suppressed by one client's reply",
+    );
+}
+
+/// A vendor that advertises nothing costs nothing: no broadcast, and CADRE's own commands stand.
+#[tokio::test]
+async fn a_silent_vendor_produces_no_broadcast_at_all() {
+    let h = Harness::build(HarnessOptions { can_set_model: true, ..HarnessOptions::default() });
+    h.spawn(&quiet_ctx("c-a", Some(ALICE))).await;
+    h.out.clear();
+    tick(&h).await;
+    assert!(advertisements(&h.out).is_empty());
+
+    h.manager.handle(attach(), &ctx("c-a", Some(ALICE), &h.out)).await;
+    let names: Vec<String> = latest(&h.out).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, vec!["goal", "loop", "model", "diff", "review", "mcp"]);
 }
