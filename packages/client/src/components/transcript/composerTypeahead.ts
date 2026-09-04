@@ -109,7 +109,7 @@ export interface Typeahead<T> {
    * Attach to an element inside the composer root. It is what the composer lookup walks up from, so
    * it must render even when the menu is closed.
    */
-  anchor: React.RefObject<HTMLDivElement | null>;
+  anchor: React.MutableRefObject<HTMLDivElement | null>;
   /** The rows to draw, best first. Empty means closed. */
   matches: readonly T[];
   /** Index of the highlighted row, always within `matches`. */

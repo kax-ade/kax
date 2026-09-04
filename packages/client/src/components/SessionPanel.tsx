@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import { Crown, Eye, Key } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import type { QueueEntry, SessionEventMsg, SessionState } from "@cadre/protocol";
+import type { QueueEntry, SessionEventMsg, SessionState, SlashCommand } from "@cadre/protocol";
 import { takeoverRefusal } from "@cadre/protocol";
 import { terminalAvailability } from "./SpawnModeChoice.js";
 import { joinHistory } from "./transcript/joinHistory.js";
@@ -15,6 +15,8 @@ import {
   TranscriptThread,
 } from "./transcript/Transcript.js";
 import { InlineMentionMenu } from "./transcript/InlineMentionMenu.js";
+import { SlashCommandMenu } from "./transcript/SlashCommandMenu.js";
+import { parseSlashInput, type SlashIntent } from "./transcript/slashCommands.js";
 import { useMentionCandidates } from "./transcript/mentionCandidates.js";
 import { resolveDraftMentions, type PickedUser } from "./transcript/mentionDraft.js";
 import { ActivityLine } from "./transcript/ActivityLine.js";
@@ -48,6 +50,8 @@ import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
 const NO_EVENTS: SessionEventMsg[] = [];
 /** Shared, for the same reason {@link NO_EVENTS} is: a fresh `[]` per render defeats every memo below it. */
 const NO_QUEUE: readonly QueueEntry[] = [];
+/** Likewise: the `/` menu's items are a memo dependency, so a fresh `[]` would re-match per render. */
+const EMPTY_COMMANDS: readonly SlashCommand[] = [];
 
 /**
  * The vendor as a person would write it. `Vendor` is a wire enum (`claude`, `codex`), and "claude is
@@ -959,14 +963,34 @@ export function SessionPanel({
    */
   const known = session !== undefined;
   /**
-   * Why the last attachment did not happen, held here because nothing else can hold it.
+   * Why the last thing the composer tried did not happen, held here because nothing else can hold it.
    *
-   * The adapter below is what discovers the failure, and the library gives it nowhere to throw to:
+   * Two writers now. The **attachment adapter** is one: the library gives it nowhere to throw to —
    * paste, drop and the paperclip each swallow whatever `addAttachment` throws, and a rejected send
-   * surfaces as an unhandled rejection above the click. So the report travels by callback, from the
+   * surfaces as an unhandled rejection above the click — so the report travels by callback, from the
    * adapter through this state to the composer's `problem` prop.
+   *
+   * The **`/` command dispatch** is the other, and shares the slot rather than adding a second line
+   * under the field. Both answer one question — "why did what I just did not work?" — and they
+   * cannot be true at once: a line beginning with a CADRE command never reaches the send that would
+   * have carried an attachment.
    */
-  const [attachProblem, setAttachProblem] = useState<string | undefined>(undefined);
+  const [composerProblem, setComposerProblem] = useState<string | undefined>(undefined);
+  /**
+   * What this session's `/` menu may offer — the daemon's word, empty until it has given one.
+   *
+   * Empty is the honest default and not a placeholder: a daemon that predates `session.commands`
+   * sends none, so nothing is offered and every line typed reaches the vendor as text, which is
+   * what this composer did before the menu existed.
+   */
+  const slashCommands = useSessionState((s) => s.commands.get(sessionId)) ?? EMPTY_COMMANDS;
+  /**
+   * Bumped by a bare `/model`, to open the picker that is already on the composer's footer row.
+   *
+   * A counter rather than a boolean: two bare `/model`s in a row are two requests, and a flag left
+   * true by the first would make the second open nothing.
+   */
+  const [modelPickerRequest, setModelPickerRequest] = useState(0);
   // Stable across renders so the runtime adapter (and with it assistant-ui's conversion cache)
   // is not rebuilt on every store update.
   /**
@@ -993,16 +1017,104 @@ export function SessionPanel({
     (s) => s.servers.find((server) => server.serverId === s.active.contextId)?.relayUrl,
   );
 
+  /**
+   * Run a CADRE command, or say why it did not run.
+   *
+   * **The single place a command takes effect.** Choosing a row from the `/` menu only writes text,
+   * because a reader can type the whole line by hand and never open the menu — so understanding the
+   * string twice is how the two readings come to disagree.
+   *
+   * The state changes go to the daemon and the surfaces are opened here, which is the split the
+   * design draws: `cadred` cannot open a pane, and `cadre` on a terminal would print where this
+   * switches a view. Same command, same grammar, same availability; different rendering.
+   */
+  const runCommand = useCallback(
+    (intent: SlashIntent): void => {
+      const refuse = (name: string): void =>
+        setComposerProblem(t("session.commands.refusedOnSend", { name }));
+      switch (intent.kind) {
+        case "model":
+          controller.setModel(sessionId, intent.id);
+          return;
+        case "openModelPicker":
+          // A counter rather than a boolean: two bare `/model`s in a row are two requests, and a
+          // flag already true the second time would open nothing.
+          setModelPickerRequest((n) => n + 1);
+          return;
+        case "goal":
+          controller.setGoal(sessionId, intent.objective);
+          return;
+        case "goalStatus":
+          controller.setGoalStatus(sessionId, intent.status);
+          return;
+        case "loop":
+          controller.setLoop(sessionId, intent.prompt, intent.schedule);
+          return;
+        case "loopStatus":
+          controller.setLoopStatus(sessionId, intent.status);
+          return;
+        case "surface":
+          if (intent.surface === "mcp") {
+            void openMcpPane();
+            return;
+          }
+          if (intent.surface === "review") {
+            // No worktree, no review. Refusing beats sending `worktree.openReview` with nothing to
+            // name, which the daemon would answer with an error nobody asked for.
+            if (session?.worktreeId === undefined) return refuse("review");
+            controller.openReview(session.worktreeId);
+            return;
+          }
+          // `viewKinds` is the same list the view switch offers, so the command and the control
+          // agree about when a diff exists. `onOpenView` is absent in panes that cannot switch
+          // (an editor tab), and a command that silently did nothing there would be worse than one
+          // that says so.
+          if (!viewKinds.includes("diff") || onOpenView === undefined) return refuse("diff");
+          openView("diff");
+          return;
+        case "refused":
+          return refuse(intent.name);
+        case "unsupported":
+          setComposerProblem(t("session.commands.unsupported", { name: intent.name }));
+          return;
+        case "needsArgument":
+          setComposerProblem(t("session.commands.needsArgument", { name: intent.name }));
+          return;
+        case "tooLong":
+          setComposerProblem(t("session.commands.tooLong", { limit: intent.limit }));
+          return;
+        default:
+          return;
+      }
+    },
+    [controller, sessionId, session?.worktreeId, viewKinds, onOpenView, openView, t],
+  );
+
   const sendInput = useCallback(
     (text: string) => {
       // A message that went out retires the failure that was holding it back. The adapter clears
       // this too, on the next accepted file, but someone who gave up on the attachment and sent the
       // text by itself never reaches that path and should not be left with the red line.
-      setAttachProblem(undefined);
+      setComposerProblem(undefined);
+      /*
+        **Before anything else, and it returns rather than falling through.** A CADRE command is
+        never handed to the agent as text: `/goal` forwarded would start the vendor's own
+        continuation engine beside CADRE's, which is the two-engines failure the goal/loop design
+        §11 exists to prevent.
+
+        `slashCommands` is the daemon's advertisement, so a session that advertises nothing parses
+        nothing and every line travels as text — exactly what a daemon predating this event
+        produces.
+      */
+      const intent = parseSlashInput(text, slashCommands);
+      if (intent !== undefined) {
+        runCommand(intent);
+        return;
+      }
       controller.sendInput(sessionId, text, resolveDraftMentions(text, picked));
       setPicked([]);
     },
-    [controller, sessionId, picked],
+    [controller, sessionId, picked, slashCommands, runCommand],
   );
 
   const attachMachineId = session?.machineId;
@@ -1033,7 +1145,7 @@ export function SessionPanel({
             // starts reading `this`.
             makeDir: (id, path) => controller.makeDir(id, path),
             writeFile: (id, path, bytes, opts) => controller.writeFile(id, path, bytes, opts),
-            onProblem: setAttachProblem,
+            onProblem: setComposerProblem,
           }),
     [attachMachineId, attachCwd, attachPathStyle, controller],
   );
@@ -1763,7 +1875,7 @@ export function SessionPanel({
           */}
           <TranscriptComposer
             reason={composerBlock}
-            problem={attachProblem}
+            problem={composerProblem}
             /*
               The model picker, on the composer's own footer row.
 
@@ -1776,17 +1888,29 @@ export function SessionPanel({
                picker is: offering to name somebody in a session you cannot write to would build a
                message that will be refused. */
             overlay={
-              <InlineMentionMenu
-                people={mentionCandidates}
-                disabled={!writable}
-                onPick={(user) => {
-                  setPicked((current) =>
-                    current.some((entry) => entry.userId === user.userId)
-                      ? current
-                      : [...current, { ...user, ...(relayUrl === undefined ? {} : { relayUrl }) }],
-                  );
-                }}
-              />
+              <>
+                <InlineMentionMenu
+                  people={mentionCandidates}
+                  disabled={!writable}
+                  onPick={(user) => {
+                    setPicked((current) =>
+                      current.some((entry) => entry.userId === user.userId)
+                        ? current
+                        : [...current, { ...user, ...(relayUrl === undefined ? {} : { relayUrl }) }],
+                    );
+                  }}
+                />
+                {/*
+                  The `/` menu, beside the `@` one and gated on the same `writable`. The two cannot
+                  both be open: a mention needs an `@` after whitespace and a command needs a `/` at
+                  offset 0 of the draft, so no caret position satisfies both triggers.
+                */}
+                <SlashCommandMenu
+                  commands={slashCommands}
+                  vendorName={vendorName}
+                  disabled={!writable}
+                />
+              </>
             }
             footer={
               <>
@@ -1795,6 +1919,7 @@ export function SessionPanel({
                   writable={writable}
                   busy={turnRunning}
                   vendorName={vendorName}
+                  openRequest={modelPickerRequest}
                 />
               </>
             }
