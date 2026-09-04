@@ -28,23 +28,25 @@ use crate::host::VCS_SESSION_ID;
 
 /// Every plugin this build ships, regardless of whether it is enabled on any machine.
 ///
-/// Four today. Each manifest is the versioned package's own `manifest.json`, embedded at build
+/// Five today. Each manifest is the versioned package's own `manifest.json`, embedded at build
 /// time so the daemon and the bundle it ships beside cannot describe the plugin differently. The
-/// Desktop Pet contributes only a `widget` and the Zero theme only a `theme`: the client hosts both
-/// entirely in the page and never sends a `plugin.call` for either, so their roster entries are the
-/// whole of what the daemon knows about them. Embedding the theme here is also what proves, at
+/// Desktop Pet contributes only a `widget`, the Zero theme only a `theme`, and Asset Viewer 3D an
+/// `editor` the page feeds from its own filesystem seam: the client hosts all three entirely in the
+/// page and never sends a `plugin.call` for any of them, so their roster entries are the whole of
+/// what the daemon knows about them. Embedding the theme here is also what proves, at
 /// `cargo test` time, that the manifest deserialises into the generated `PluginContributionTheme`.
 /// Asset Studio and Godot Design each contribute an `editor` and a `service`, and each has a
 /// router (`crate::asset_studio`, `crate::godot_ui_design`) that answers its `plugin.call`s.
 #[must_use]
 pub fn bundled_manifests() -> Vec<PluginManifest> {
-    vec![asset_studio_manifest(), desktop_pet_manifest(), zero_theme_manifest(), godot_ui_design_manifest()]
+    vec![asset_studio_manifest(), desktop_pet_manifest(), zero_theme_manifest(), godot_ui_design_manifest(), asset_viewer_manifest()]
 }
 
 const ASSET_STUDIO_MANIFEST: &str = include_str!("../../../plugins/asset-studio/manifest.json");
 const DESKTOP_PET_MANIFEST: &str = include_str!("../../../plugins/desktop-pet/manifest.json");
 const ZERO_THEME_MANIFEST: &str = include_str!("../../../plugins/zero-theme/manifest.json");
 const GODOT_UI_DESIGN_MANIFEST: &str = include_str!("../../../plugins/godot-ui-design/manifest.json");
+const ASSET_VIEWER_MANIFEST: &str = include_str!("../../../plugins/asset-viewer-3d/manifest.json");
 
 fn asset_studio_manifest() -> PluginManifest {
     serde_json::from_str(ASSET_STUDIO_MANIFEST).expect("plugins/asset-studio/manifest.json is a PluginManifest")
@@ -60,6 +62,10 @@ fn desktop_pet_manifest() -> PluginManifest {
 
 fn zero_theme_manifest() -> PluginManifest {
     serde_json::from_str(ZERO_THEME_MANIFEST).expect("plugins/zero-theme/manifest.json is a PluginManifest")
+}
+
+fn asset_viewer_manifest() -> PluginManifest {
+    serde_json::from_str(ASSET_VIEWER_MANIFEST).expect("plugins/asset-viewer-3d/manifest.json is a PluginManifest")
 }
 
 #[derive(Debug)]
@@ -609,6 +615,30 @@ mod tests {
         assert!(is_enabled(store.state_dir(), "desktop-pet"));
     }
 
+    /// Asset Viewer 3D is the fourth bundled plugin: one `editor`, no permissions, no service. The
+    /// daemon's whole part in it is this roster entry, so this is where the manifest is proved to
+    /// deserialise and to start disabled like every other plugin.
+    #[test]
+    fn the_asset_viewer_is_bundled_disabled_and_declares_one_editor() {
+        let store = PluginsStore::new(temp_dir("asset-viewer-bundled"));
+        let viewer = store
+            .list()
+            .into_iter()
+            .find(|s| s.manifest.id == "asset-viewer-3d")
+            .expect("asset-viewer-3d is bundled");
+        assert!(!viewer.enabled);
+        assert!(viewer.manifest.permissions.is_empty());
+        assert_eq!(viewer.manifest.contributions.len(), 1);
+        let cadre_protocol::generated::PluginContribution::PluginContributionEditor(editor) = &viewer.manifest.contributions[0] else {
+            panic!("asset-viewer-3d contributes an editor");
+        };
+        assert_eq!(editor.id.as_str(), "asset-viewer-3d.editor");
+        assert_eq!(editor.title.as_str(), "Asset Viewer 3D");
+        assert_eq!(editor.entry.as_str(), "asset-viewer-3d.html");
+        store.set_enabled("asset-viewer-3d", true).expect("enable the viewer");
+        assert!(is_enabled(store.state_dir(), "asset-viewer-3d"));
+    }
+
     /// The Zero theme is the third bundled plugin and the first `theme` contribution. Deserialising
     /// its manifest through the generated `PluginContributionTheme` is the daemon's whole part in it,
     /// and this is where that is proved: a manifest field the schema does not know, or a colour that
@@ -616,7 +646,7 @@ mod tests {
     #[test]
     fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
         let manifests = bundled_manifests();
-        assert_eq!(manifests.len(), 4, "asset-studio, desktop-pet, zero-theme and godot-ui-design");
+        assert_eq!(manifests.len(), 5, "asset-studio, desktop-pet, zero-theme, godot-ui-design and asset-viewer-3d");
         let store = PluginsStore::new(temp_dir("zero-theme-bundled"));
         let zero = store
             .list()

@@ -1,0 +1,15 @@
+{
+  "id": "asset-viewer-3d",
+  "name": "Asset Viewer 3D",
+  "version": "0.1.0",
+  "description": "Browse and inspect the glTF and GLB models in the session's workspace: orbit, zoom, grid, axes, and a mesh summary.",
+  "permissions": [],
+  "contributions": [
+    {
+      "kind": "editor",
+      "id": "asset-viewer-3d.editor",
+      "title": "Asset Viewer 3D",
+      "entry": "asset-viewer-3d.html"
+    }
+  ]
+}
