@@ -2,7 +2,7 @@
  * Who is in this workspace, what their role lets them do, and which machines they can reach.
  *
  * Relocated from `WorkspaceSettingsModal`'s Members section, which is why the roster, the role
- * `<select>`, Remove and the add-someone picker read as they did: that behaviour is unchanged and
+ * picker, Remove and the add-someone picker read as they did: that behaviour is unchanged and
  * its reasoning is restated below. What is new is the two lines under each name.
  *
  * # Why it is a page of its own
@@ -49,6 +49,7 @@ import { readMachinePermissions } from "../../relay/permissions.js";
 import { listUsers, NotOwnerError, type RelayUserInfo } from "../../relay/shares.js";
 import { canManageWorkspace, useActiveWorkspace } from "../use-active-workspace.js";
 import { Button } from "../ui/button.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { UserCard } from "../UserCard.js";
 import { describeWorkspaceWriteError } from "../workspace/errors.js";
 import { workspaceRoleCapabilities } from "../workspace/roleCapabilities.js";
@@ -310,30 +311,37 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                   // page, and a control that can never change is more misleading than the word.
                   <span className="shrink-0 text-xs text-muted-foreground">owner</span>
                 ) : (
-                  <select
-                    aria-label={`role for ${member.displayName}`}
-                    className="shrink-0 rounded-md bg-accent px-1.5 py-0.5 text-xs disabled:opacity-60"
+                  <Select
                     value={member.role}
                     disabled={busy || !canManage}
-                    title={
-                      canManage ? undefined : "Only the workspace owner and admins can change roles."
-                    }
-                    onChange={(event) =>
+                    onValueChange={(next) =>
                       void run(() =>
                         controller.setWorkspaceMemberRole(
                           workspaceId,
                           member.userId,
-                          event.target.value as WorkspaceRole,
+                          next as WorkspaceRole,
                         ),
                       )
                     }
                   >
-                    {ASSIGNABLE.map((role) => (
-                      <option key={role} value={role}>
-                        {role}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger
+                      size="xs"
+                      className="shrink-0 disabled:opacity-60"
+                      aria-label={`role for ${member.displayName}`}
+                      title={
+                        canManage ? undefined : "Only the workspace owner and admins can change roles."
+                      }
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {ASSIGNABLE.map((role) => (
+                        <SelectItem key={role} value={role}>
+                          {role}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 )}
                 {member.role === "owner" ? null : (
                   <button
@@ -377,31 +385,40 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
               </p>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
-                <select
-                  aria-label="member to add"
-                  className="rounded-md bg-accent px-2 py-1.5 text-sm"
-                  value={addUserId}
-                  onChange={(event) => setAddUserId(event.target.value)}
-                >
-                  <option value="">Choose someone…</option>
-                  {addable.map((user) => (
-                    <option key={user.userId} value={user.userId}>
-                      {user.displayName}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label="role to add with"
-                  className="rounded-md bg-accent px-2 py-1.5 text-sm"
-                  value={addRole}
-                  onChange={(event) => setAddRole(event.target.value as WorkspaceRole)}
-                >
-                  {ASSIGNABLE.map((role) => (
-                    <option key={role} value={role}>
-                      {role}
-                    </option>
-                  ))}
-                </select>
+                {/*
+                  "Choose someone…" is the trigger's *placeholder* rather than a row in the list.
+                  It was an `<option value="">` because a native `select` has to show something
+                  before anything is picked; Radix has a slot for exactly that, and keeping it as a
+                  row would have meant an entry whose value Radix forbids — and an entry that
+                  un-picks the person you just picked, which Add already does on submit.
+                */}
+                <Select value={addUserId} onValueChange={setAddUserId}>
+                  {/* The default height, not the inline `sm` one: these two sit beside a
+                      default-size Add button, and three controls in a row at two heights read as a
+                      mistake rather than as a hierarchy. */}
+                  <SelectTrigger className="w-auto" aria-label="member to add">
+                    <SelectValue placeholder="Choose someone…" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {addable.map((user) => (
+                      <SelectItem key={user.userId} value={user.userId}>
+                        {user.displayName}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Select value={addRole} onValueChange={(next) => setAddRole(next as WorkspaceRole)}>
+                  <SelectTrigger className="w-auto" aria-label="role to add with">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {ASSIGNABLE.map((role) => (
+                      <SelectItem key={role} value={role}>
+                        {role}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
                 <Button
                   type="submit"
                   variant="outline"

@@ -168,6 +168,10 @@ export function DraftControls({
       {attach}
 
       <Select
+        // `dropUp` on all four: this row is the bottom edge of the card, which is itself at the
+        // bottom of the pane, so there is never room below a trigger here. See `ui/select.tsx` --
+        // the flag is what turns the pill's chevron the same way the list actually goes.
+        dropUp
         value={folderValue}
         disabled={disabled}
         onValueChange={(next) => {
@@ -239,6 +243,7 @@ export function DraftControls({
       </Select>
 
       <Select
+        dropUp
         value={draft.vendor ?? ""}
         disabled={disabled}
         /*
@@ -271,6 +276,7 @@ export function DraftControls({
       </Select>
 
       <Select
+        dropUp
         // The resolved id, so a model this provider does not offer reads as *unset* rather than as a
         // trigger showing a placeholder over a value Send would have passed on. See the props.
         value={model ?? ""}
@@ -365,7 +371,7 @@ export function DraftControls({
       {showWorktree && project ? (
         // The resolved value, so a `worktree.existing:<id>` naming a worktree that has since been
         // merged or discarded reads as "new worktree" here *and* at the spawn. See the props.
-        <Select value={runIn} disabled={disabled} onValueChange={(next) => onPatch({ runIn: next })}>
+        <Select dropUp value={runIn} disabled={disabled} onValueChange={(next) => onPatch({ runIn: next })}>
           <SelectTrigger aria-label={t("spawn.draft.worktreeAria")} className={TRIGGER}>
             <GitBranch className={COMPOSER_PILL_ICON} aria-hidden />
             <SelectValue />

@@ -6,6 +6,7 @@ import { AppProvider } from "../../react/context.js";
 import type { JoinedServer } from "../../store/context.js";
 import type { Controller, MachinePluginsSnapshot } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
+import { pickOption } from "../../test-support/select.js";
 import { getWorkspaceRoute, openPluginStore, openWorkspacePage, resetWorkspacePage } from "./route.js";
 import { PluginStorePage } from "./PluginStorePage.js";
 import { WorkspacePageHost } from "./WorkspacePageHost.js";
@@ -49,6 +50,33 @@ const CONFIGURABLE: MachinePluginStateMsg = {
       },
       { key: "model", kind: "text", label: "Model", placeholder: "gpt-image-1" },
       { key: "apiKey", kind: "secret", label: "API key" },
+    ],
+  },
+};
+
+/**
+ * A manifest whose option values are the strings a reserved sentinel would have taken.
+ *
+ * `none` is what the "not set" row carries internally, and a plugin author is entitled to declare
+ * an option called exactly that -- `PluginSettingOption.value` is any non-empty string up to 200
+ * characters. This fixture exists because the first version of the Radix conversion compared
+ * against a bare sentinel, so a row spelling it would have shared one value with the em dash:
+ * picking the real option would have cleared the field instead of setting it.
+ */
+const COLLIDING: MachinePluginStateMsg = {
+  ...PLUGIN,
+  manifest: {
+    ...PLUGIN.manifest,
+    settings: [
+      {
+        key: "mode",
+        kind: "select",
+        label: "Mode",
+        options: [
+          { value: "none", label: "None of them" },
+          { value: "id:none", label: "Encoded-looking" },
+        ],
+      },
     ],
   },
 };
@@ -451,6 +479,71 @@ describe("PluginStorePage", () => {
     expect(document.activeElement).toBe(details);
   });
 
+  /*
+    Both directions in one case, because they are one property: the row a stored value lands on,
+    and the value the row it was picked from sends back.
+  */
+  it("keeps an option value that spells the internal not-set row distinct from it", async () => {
+    const readPluginConfig = vi.fn(async () => ({ values: { mode: "none" }, secretsSet: [] }));
+    const writePluginConfig = vi.fn(async () => ({ values: { mode: "id:none" }, secretsSet: [] }));
+    mount(seed({ plugins: [COLLIDING] }), controller({
+      readMachinePlugins: vi.fn(async () => ({ plugins: [COLLIDING] })),
+      readPluginConfig,
+      writePluginConfig,
+    }));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "View details for Asset Studio" }));
+    const dialog = screen.getByRole("dialog", { name: "Asset Studio" });
+    await waitFor(() => expect(readPluginConfig).toHaveBeenCalled());
+
+    // A stored `none` is the *option*, not the em dash: it has a label, and this is it.
+    const mode = within(dialog).getByLabelText("Mode");
+    await waitFor(() => expect(mode.textContent).toBe("None of them"));
+
+    // And a value that already looks encoded survives the round trip unchanged.
+    await pickOption(user, mode, "Encoded-looking");
+    await user.click(within(dialog).getByRole("button", { name: "Save settings" }));
+    await waitFor(() =>
+      expect(writePluginConfig).toHaveBeenCalledWith("m-1", "asset-studio", { mode: "id:none" }, undefined),
+    );
+  });
+
+  /**
+   * A stored value the manifest no longer offers is **named**, not blanked.
+   *
+   * Reachable: the config file outlives the manifest version that wrote it, and the plugin's own
+   * service writes there too. Radix shows a placeholder only for the empty value, so a value with
+   * no matching row leaves the trigger empty -- the control would say "not set" about a setting
+   * that is set, and the next save would write that back.
+   */
+  it("names a stored value the manifest has stopped offering", async () => {
+    const writePluginConfig = vi.fn(async () => ({ values: { provider: "retired-engine" }, secretsSet: [] }));
+    const readPluginConfigMock = vi.fn(async () => ({ values: { provider: "retired-engine" }, secretsSet: [] }));
+    mount(seed({ plugins: [CONFIGURABLE] }), controller({
+      readMachinePlugins: vi.fn(async () => ({ plugins: [CONFIGURABLE] })),
+      readPluginConfig: readPluginConfigMock,
+      writePluginConfig,
+    }));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "View details for Asset Studio" }));
+    const dialog = screen.getByRole("dialog", { name: "Asset Studio" });
+
+    await waitFor(() =>
+      expect(within(dialog).getByLabelText("Image provider").textContent).toBe("retired-engine"),
+    );
+
+    // And saving without touching it keeps it, rather than clearing a setting nobody edited.
+    await user.click(within(dialog).getByRole("button", { name: "Save settings" }));
+    await waitFor(() =>
+      expect(writePluginConfig).toHaveBeenCalledWith(
+        "m-1",
+        "asset-studio",
+        { provider: "retired-engine", model: "" },
+        undefined,
+      ),
+    );
+  });
+
   it("shows the manifest's settings in the details drawer, reads what is stored, and writes values with the typed secret", async () => {
     const readPluginConfig = vi.fn(async () => ({ values: { provider: "deterministic" }, secretsSet: [] }));
     const writePluginConfig = vi.fn(async () => ({
@@ -468,11 +561,13 @@ describe("PluginStorePage", () => {
 
     // Read on open, for this machine and plugin; the stored choice is what the select shows.
     await waitFor(() => expect(readPluginConfig).toHaveBeenCalledWith("m-1", "asset-studio"));
-    const provider = within(dialog).getByLabelText("Image provider") as HTMLSelectElement;
-    await waitFor(() => expect(provider.value).toBe("deterministic"));
+    // The rendered label, because a Radix trigger has no `.value`: what it shows is the stored
+    // choice's row text, which is the fact this line was always about.
+    const provider = within(dialog).getByLabelText("Image provider");
+    await waitFor(() => expect(provider.textContent).toBe("Built-in placeholder (offline)"));
     expect(within(dialog).getByText("Not set.")).toBeDefined();
 
-    await user.selectOptions(provider, "openai-compatible");
+    await pickOption(user, provider, "OpenAI-compatible image API");
     await user.type(within(dialog).getByLabelText("Model"), "gpt-image-1");
     await user.type(within(dialog).getByLabelText("API key"), "sk-live-1");
     await user.click(within(dialog).getByRole("button", { name: "Save settings" }));

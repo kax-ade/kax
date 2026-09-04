@@ -18,6 +18,16 @@ import { DEFAULT_MODEL_ID, modelIdentity, nameModel, splitModifier } from "../mo
 import { endpointModelsOf, rememberEndpointModels, type EndpointModels } from "../useEndpointModels.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
+import {
+  itemForValue,
+  NOTHING_ITEM,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  valueForItem,
+} from "../ui/select.js";
 import { cn } from "../../lib/utils.js";
 
 /**
@@ -1652,10 +1662,12 @@ function ModelsGroup({
       {/*
         **Which model this machine starts when a spawn names none.**
 
-        A native `select` rather than the Radix one every other picker on this surface uses, for the
-        reason the radios above are native: this page is a dense settings form inside a modal, and a
-        popover menu inside a scrolling dialog is a layering problem to solve for one control that
-        has no per-row decoration to justify it.
+        The app's own `Select`, like every other picker on this surface. It was a native `<select>`
+        on the argument that a popover menu inside a scrolling dialog is a layering problem — which
+        it is not: Radix portals the menu to `document.body` *after* the dialog's own portal, so it
+        stacks above at the same `z-50`, and `AddProjectDialog` and `ForkSessionDialog` have both
+        been doing exactly this. What the native widget really bought was the platform's own
+        rendering, which is the thing that made it stand out as ugly beside the rest of the page.
 
         Placed between the offered list and the custom one because it is a statement *about* the list
         above it, and because it must be readable without scrolling past the ids it names.
@@ -1663,13 +1675,15 @@ function ModelsGroup({
       <div className="mt-2 flex flex-col gap-1 rounded bg-accent px-2 py-1.5">
         <label className="flex flex-wrap items-center gap-2 text-xs" htmlFor={`default-model-${vendor}`}>
           <span className="font-medium">{t("machine.providers.models.defaultHeading")}</span>
-          <select
-            id={`default-model-${vendor}`}
-            className="h-7 min-w-0 flex-1 rounded border border-input bg-background px-1 text-xs"
-            value={defaultModel}
+          {/*
+            `itemForValue` / `valueForItem` rather than a sentinel string: a custom id is whatever
+            somebody typed into the box below, so any spelling this file reserved for "no default"
+            is a spelling a model could have. See `ui/select.tsx`.
+          */}
+          <Select
+            value={defaultModel === "" ? NOTHING_ITEM : itemForValue(defaultModel)}
             disabled={busy || readOnly}
-            aria-label={t("machine.providers.models.defaultAria", { vendor: label })}
-            onChange={(event) => {
+            onValueChange={(next) => {
               onNotice(undefined);
               /*
                 **The whole custom list goes with it**, because `machine.models.write` replaces that
@@ -1678,16 +1692,32 @@ function ModelsGroup({
                 command's *clear*, and never `undefined`, which would be *keep* and make this control
                 do nothing.
               */
-              void onWrite(vendor, customIds, event.target.value);
+              void onWrite(vendor, customIds, valueForItem(next));
             }}
           >
-            <option value="">{t("machine.providers.models.defaultNone", { vendor: label })}</option>
-            {options.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.text}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger
+              id={`default-model-${vendor}`}
+              size="xs"
+              /* `bg-background` rather than the trigger's own `bg-accent`, and `flex-1` rather than
+                 the inline size's `w-auto`: this control sits *inside* an `bg-accent` strip and has
+                 to be a step off it, and it holds a model id, which is as long as it is. Both were
+                 true of the `<select>` this replaced, for the same two reasons. */
+              className="min-w-0 flex-1 bg-background"
+              aria-label={t("machine.providers.models.defaultAria", { vendor: label })}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={NOTHING_ITEM}>
+                {t("machine.providers.models.defaultNone", { vendor: label })}
+              </SelectItem>
+              {options.map((option) => (
+                <SelectItem key={option.value} value={itemForValue(option.value)}>
+                  {option.text}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </label>
         {/*
           What the setting *does*, and pointedly not a promise that it works — the id is not

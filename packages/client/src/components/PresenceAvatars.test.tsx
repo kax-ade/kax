@@ -1,9 +1,11 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { emptyContext } from "../store/context.js";
+import { pickOption } from "../test-support/select.js";
 import { PresenceAvatars } from "./PresenceAvatars.js";
 
 function noop(): Controller {
@@ -124,8 +126,8 @@ describe("PresenceAvatars", () => {
     fireEvent.click(hidden);
 
     // And the whole point: the owner can reach her role from here.
-    const select = await screen.findByLabelText("role for Dana");
-    fireEvent.change(select, { target: { value: "observer" } });
+    const trigger = await screen.findByLabelText("role for Dana");
+    await pickOption(userEvent.setup(), trigger, "Observer");
     expect((controller as unknown as { grantRole: ReturnType<typeof vi.fn> }).grantRole)
       .toHaveBeenCalledWith("s-1", "u-4", "observer");
   });

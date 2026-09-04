@@ -27,7 +27,16 @@ import { selectAvailableThemes } from "../../theme/availableThemes.js";
 import type { Theme } from "../../theme/schema.js";
 import { isWritable, machineAccessState, useMachineManageable, useMachineWritable } from "../MachinePermissionIcon.js";
 import { Button } from "../ui/button.js";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
+import {
+  itemForValue,
+  NOTHING_ITEM,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  valueForItem,
+} from "../ui/select.js";
 import {
   Dialog,
   DialogContent,
@@ -149,21 +158,60 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
     const label = localized(field.label, field.labels, locale);
     const description = field.description === undefined ? undefined : localized(field.description, field.descriptions, locale);
     if (field.kind === "select") {
+      /*
+        **A stored value the manifest no longer offers is a row of its own.**
+
+        Reachable, and worse than it looks: the config file outlives the manifest version that
+        wrote it, and a plugin's own service writes there too. Without the row the value matches no
+        item, and a Radix select does not merely *display* that badly -- it **clears it**. The
+        hidden native `<select>` Radix keeps for form compatibility (`SelectBubbleInput`) is synced
+        by assigning the value and dispatching `change`; a value no `<option>` carries lands as
+        `""`, and that comes back through `onValueChange` as a real edit. Measured here: a stored
+        `retired-engine` became `""` two renders after it loaded, and Save would then have written
+        that over the setting. So this row is what keeps a setting nobody touched.
+
+        Labelled as itself, untranslated: the value is a plugin's own string, like a model id.
+
+        **The `key` is part of the same fix and is not cosmetic.** Rendering the row is not enough
+        when it *arrives* with the value: Radix collects its native options in an effect, so on the
+        render where `stored` and its new row appear together the bubble syncs first, against the
+        old option set, and clears the value anyway. A changed `key` makes that transition a mount
+        instead, where the value and its option are present in the same first render and there is
+        nothing to sync. (Both halves raised by an independent review, which had the display defect
+        right and the destructive one still hidden underneath it.)
+      */
+      const stored = values[field.key] ?? "";
+      const offered = field.options ?? [];
+      const retired = stored !== "" && !offered.some((option) => option.value === stored);
       return (
         <label key={field.key} className="grid gap-1 text-xs" htmlFor={id}>
           <span className="font-medium">{label}</span>
-          <select
-            id={id}
-            className="h-8 rounded border border-input bg-background px-2 text-xs"
-            value={values[field.key] ?? ""}
+          {/*
+            Values are encoded rather than compared against a reserved string: these options come
+            out of a third-party manifest, so any spelling reserved here is one a plugin author
+            could legitimately declare. See `ui/select.tsx`.
+          */}
+          <Select
+            key={retired ? `retired:${stored}` : "offered"}
+            value={stored === "" ? NOTHING_ITEM : itemForValue(stored)}
             disabled={disabled}
-            onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))}
+            onValueChange={(next) =>
+              setValues((current) => ({ ...current, [field.key]: valueForItem(next) }))
+            }
           >
-            <option value="">{"—"}</option>
-            {(field.options ?? []).map((option) => (
-              <option key={option.value} value={option.value}>{localized(option.label, option.labels, locale)}</option>
-            ))}
-          </select>
+            <SelectTrigger id={id} size="sm" className="w-full bg-background">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={NOTHING_ITEM}>{"—"}</SelectItem>
+              {offered.map((option) => (
+                <SelectItem key={option.value} value={itemForValue(option.value)}>
+                  {localized(option.label, option.labels, locale)}
+                </SelectItem>
+              ))}
+              {retired ? <SelectItem value={itemForValue(stored)}>{stored}</SelectItem> : null}
+            </SelectContent>
+          </Select>
           {description ? <span className="text-muted-foreground">{description}</span> : null}
         </label>
       );

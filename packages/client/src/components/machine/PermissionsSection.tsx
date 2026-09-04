@@ -12,6 +12,7 @@ import {
 } from "../../relay/permissions.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { UserCard } from "../UserCard.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 
 /**
  * Who may use this machine: a grid of workspace roles, and a list of people.
@@ -325,18 +326,20 @@ function PermissionSelect<T extends MachinePermissionSetting>({
 }) {
   const t = useT();
   return (
-    <select
-      aria-label={label}
-      className="shrink-0 rounded-md bg-accent px-1.5 py-0.5 text-xs disabled:opacity-60"
-      value={value}
-      disabled={disabled}
-      onChange={(event) => onChange(event.target.value as T)}
-    >
-      {options.map((option) => (
-        <option key={option} value={option}>
-          {t(PERMISSION_LABELS[option])}
-        </option>
-      ))}
-    </select>
+    <Select value={value} disabled={disabled} onValueChange={(next) => onChange(next as T)}>
+      {/* `size="xs"`: one row of the grid is a role, a permission and nothing else, so the control
+          is the inline kind rather than a form field. The wire values are the enum and never move;
+          only `PERMISSION_LABELS` is translated. */}
+      <SelectTrigger size="xs" className="shrink-0 disabled:opacity-60" aria-label={label}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map((option) => (
+          <SelectItem key={option} value={option}>
+            {t(PERMISSION_LABELS[option])}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }

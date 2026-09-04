@@ -16,10 +16,11 @@ describe("applyTheme", () => {
   });
 
   /*
-    The half of theming the cascade cannot reach. Nothing in the app paints a native `<select>`'s
-    option popup, a form control's internals or a scrollbar outside `.scrollbar-monaco` - the user
-    agent does, and `color-scheme` is the only thing it reads. Before this, a dark palette opened a
-    white option list on all nine of the app's native selects.
+    The half of theming the cascade cannot reach. Nothing in the app paints a form control's
+    internals, a caret or a scrollbar outside `.scrollbar-monaco` - the user agent does, and
+    `color-scheme` is the only thing it reads. The defect that raised this was a dark palette
+    opening a white option list on every one of the app's native selects; those are all
+    `ui/select.tsx` now, and the property still covers the radios, carets and scrollbars.
 
     Pinned against `mode` rather than against the OS preference on purpose: `bootstrap.ts` has
     already folded `prefers-color-scheme` in via `effectiveMode`, so someone who pins "light" on a

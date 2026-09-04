@@ -5,6 +5,7 @@ import { relativeTime, type DiscoveredFolder } from "../session-list.js";
 import { Button } from "../ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../ui/dialog.js";
 import { Input } from "../ui/input.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { arrangeDetected, type DetectedGroup, type DetectedSort } from "./detectedFolders.js";
 
 const SORTS: readonly { value: DetectedSort; labelKey: MessageKey }[] = [
@@ -42,9 +43,11 @@ const GROUPS: readonly { value: DetectedGroup; labelKey: MessageKey }[] = [
  * per-row button does not need. The rows are a projection of the store, so a registered folder leaves
  * the list when the daemon confirms it -- the reader can add several in one visit and watch each go.
  *
- * Native `<select>`s for sort and group, as `PermissionsSection` uses: two controls with three
- * options each do not need a popover, and the platform widget is the one that works with a keyboard
- * everywhere without this component having to say how.
+ * Sort and group are the app's own `Select`, as `PermissionsSection` is. They were native
+ * `<select>`s on the argument that two controls with three options each do not need a popover --
+ * true as far as it goes, and beside the point: the reason to reach for the shared control is that
+ * a toolbar with one platform widget in it looks like two different applications, and Radix's
+ * `Select` is the one with the keyboard behaviour already spelled out.
  *
  * Nothing here is persisted. Sort and group reset each time the dialog opens; a stored preference
  * would be a `~/.cadre/gui` field for a control used a few times per machine.
@@ -106,26 +109,26 @@ export function DetectedFoldersDialog({
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
-            <select
-              aria-label={t("machine.folders.sortAria")}
-              className="h-8 shrink-0 rounded-md bg-accent px-1.5 text-xs"
-              value={sort}
-              onChange={(event) => setSort(event.target.value as DetectedSort)}
-            >
-              {SORTS.map((option) => (
-                <option key={option.value} value={option.value}>{t(option.labelKey)}</option>
-              ))}
-            </select>
-            <select
-              aria-label={t("machine.folders.groupAria")}
-              className="h-8 shrink-0 rounded-md bg-accent px-1.5 text-xs"
-              value={group}
-              onChange={(event) => setGroup(event.target.value as DetectedGroup)}
-            >
-              {GROUPS.map((option) => (
-                <option key={option.value} value={option.value}>{t(option.labelKey)}</option>
-              ))}
-            </select>
+            <Select value={sort} onValueChange={(next) => setSort(next as DetectedSort)}>
+              <SelectTrigger size="sm" className="shrink-0" aria-label={t("machine.folders.sortAria")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {SORTS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>{t(option.labelKey)}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={group} onValueChange={(next) => setGroup(next as DetectedGroup)}>
+              <SelectTrigger size="sm" className="shrink-0" aria-label={t("machine.folders.groupAria")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {GROUPS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>{t(option.labelKey)}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
 
           {/*

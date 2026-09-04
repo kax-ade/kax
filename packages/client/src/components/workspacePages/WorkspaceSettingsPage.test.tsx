@@ -8,6 +8,7 @@ import { AppProvider } from "../../react/context.js";
 import type { JoinedServer } from "../../store/context.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
+import { pickOption } from "../../test-support/select.js";
 import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage.js";
 
 const SERVER: JoinedServer = {
@@ -88,7 +89,8 @@ function mount(seeded: ReturnType<typeof seed>, props: { anchor?: "invite" } = {
 }
 
 const button = (name: string) => screen.getByLabelText(name) as HTMLButtonElement;
-const select = (name: string) => screen.getByLabelText(name) as HTMLSelectElement;
+/** A Radix select's trigger is a `button`, so `disabled` is read off it exactly as before. */
+const select = (name: string) => screen.getByLabelText(name) as HTMLButtonElement;
 const sections = () =>
   [...document.querySelectorAll("[data-workspace-section]")].map((node) =>
     node.getAttribute("data-workspace-section"),
@@ -256,7 +258,7 @@ describe("WorkspaceSettingsPage invites", () => {
     mount(seeded);
     const user = userEvent.setup();
 
-    await user.selectOptions(select("invite role"), "admin");
+    await pickOption(user, select("invite role"), "admin");
     await user.click(button("create invite"));
 
     expect(seeded.stubs.createWorkspaceInvite).toHaveBeenCalledWith("ws-core", "admin");

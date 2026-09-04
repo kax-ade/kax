@@ -1,6 +1,8 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { generateSigningKeyPair } from "@cadre/crypto";
+import { pickByLabel } from "../test-support/select.js";
 import { RecoveryConfigPanel, type RecoveryDeviceOption } from "./RecoveryConfigPanel.js";
 
 type FetchArgs = [input: RequestInfo | URL, init?: RequestInit];
@@ -65,7 +67,7 @@ describe("RecoveryConfigPanel", () => {
       />,
     );
 
-    fireEvent.change(screen.getByLabelText("recovery mode"), { target: { value: "guardians" } });
+    await pickByLabel(userEvent.setup(), "recovery mode", "guardians");
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
