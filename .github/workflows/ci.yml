@@ -1104,30 +1104,107 @@ jobs:
           path: .playwright-browsers
           key: ${{ runner.os }}-playwright-${{ steps.playwright.outputs.version }}
 
-      # `--with-deps` is **kept**, and the sentence that used to justify it was false (#341). It
-      # said the apt libraries Chromium links against "are part of the runner image", which was
-      # true of `ubuntu-latest` and stopped being true when #298 moved this job to
-      # `[self-hosted, Linux, X64, build]`. There is no image here; there are five long-lived
+      # `--with-deps` is used **where it can be**, which is not everywhere, and the sentence that
+      # used to justify it unconditionally has now been falsified twice over.
+      #
+      # First (#341) it said the apt libraries Chromium links against "are part of the runner
+      # image", which was true of `ubuntu-latest` and stopped being true when #298 moved this job
+      # to `[self-hosted, Linux, X64, build]`. There is no image here; there are long-lived
       # machines someone provisions by hand.
       #
-      # So what this step really does, every run: Playwright switches to root over passwordless
-      # `sudo`, runs `apt-get update` against the Ubuntu archives, and then `apt-get install` for
-      # ~30 packages. Two hosted-image assumptions in one line - that `sudo` needs no password,
-      # and that a root package install on a shared machine is nobody else's business.
+      # It was kept anyway on the argument that "the flag is the thing that cannot break the job".
+      # Then it broke the job, on the merge commit of #594: `desktopshanda-runner-03` has no
+      # passwordless `sudo`, so Playwright's switch to root asked for a password on a terminal that
+      # does not exist and the step died before installing anything --
       #
-      # It is kept anyway, because the alternative is a guess. Measured in job 96215001233
-      # (`hnd-runner-02`, 2026-08-19): "0 upgraded, 0 newly installed, 0 to remove", 4.7s. So on
-      # *that* machine the libraries are already there and the flag costs an `apt-get update`.
-      # The three `fuji-*` machines cannot be checked the same way - #330's runner deaths truncate
-      # their e2e logs before this step - and this job lands on all five. Dropping the flag on
-      # evidence from one machine out of five would trade a working job for a tidier one.
+      #     sudo: a terminal is required to read the password
+      #     Failed to install browsers
+      #
+      # -- while the same job passed on every `fuji-*` and `hnd-*` draw. That is the same shape as
+      # the bug #594 itself fixed: a red `main` decided by which machine in a heterogeneous pool
+      # happened to take the work.
+      #
+      # So the flag becomes conditional on the privilege it silently assumed, and the libraries it
+      # was there to guarantee get **checked instead of assumed**. Three cases:
+      #
+      #   - passwordless root, apt works: unchanged from before this diff. Measured in job
+      #     96215001233 (`hnd-runner-02`): "0 upgraded, 0 newly installed, 0 to remove", 4.7s --
+      #     the libraries were already there and the flag cost an `apt-get update`.
+      #   - passwordless root, apt or the network refuses: a warning, then the browser-only
+      #     install. This can only turn a red run green, because the `ldd` check below still has
+      #     to pass -- a machine genuinely missing a library still fails, and says which.
+      #   - no passwordless root (`desktopshanda-runner-03`): straight to the browser-only
+      #     install, same check.
+      #
+      # The check runs on **every** machine, including the ones that took the apt route. Not
+      # belt-and-braces: a verification that only runs on the unusual path is a verification
+      # nobody watches, and it would rot unnoticed until the day it was needed.
       #
       # **The provisioning ask, for whoever owns the fleet:** run
-      # `npx playwright install-deps chromium` once per machine as part of the image, and this
-      # step becomes `playwright install chromium` with no root, no apt and no network. Until
-      # every machine can be shown to have them, the flag is the thing that cannot break the job.
+      # `npx playwright install-deps chromium` once per machine as part of the image. Do that on
+      # all of them and the apt branch below stops being reached at all -- until then it is still
+      # taken, and still uses root, wherever passwordless sudo exists.
       - name: Install Chromium
-        run: pnpm --filter @cadre/client exec playwright install --with-deps chromium
+        shell: bash
+        run: |
+          if sudo -n true 2>/dev/null; then
+            if ! pnpm --filter @cadre/client exec playwright install --with-deps chromium; then
+              echo "::warning::$(hostname) has passwordless sudo, but 'playwright install --with-deps' failed -- apt or the network, not this repo. Falling back to the browser-only install; the library check below decides whether that is enough."
+              pnpm --filter @cadre/client exec playwright install chromium
+            fi
+          else
+            echo "::notice::$(hostname) has no passwordless sudo, so Playwright cannot apt-install Chromium's libraries; installing the browser alone and verifying them."
+            pnpm --filter @cadre/client exec playwright install chromium
+          fi
+
+          # ---- Whatever `--with-deps` would have guaranteed, ask for directly.
+          #
+          # The guards come first, because a check that finds nothing to check would *pass*, and a
+          # guard that has quietly stopped guarding is worse than no guard at all: it reports
+          # success. An unset browsers path, a missing `ldd`, a Playwright release that renames
+          # these binaries, an `ldd` that cannot read one of them -- each has to fail loudly here
+          # rather than wave the step through having verified nothing. (An independent review pass
+          # found the first draft of this check doing exactly that: every `ldd` failure was
+          # discarded by an `|| true`, so a host without `ldd` would have been declared healthy.)
+          if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then
+            echo "::error::PLAYWRIGHT_BROWSERS_PATH is unset, so there is nowhere to look for Chromium and nothing to verify."
+            exit 1
+          fi
+          if ! command -v ldd >/dev/null 2>&1; then
+            echo "::error::no 'ldd' on $(hostname), so Chromium's libraries cannot be verified. Install libc-bin on that machine."
+            exit 1
+          fi
+
+          binaries=$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f \( -name chrome -o -name headless_shell \))
+          if [ -z "$binaries" ]; then
+            echo "::error::no 'chrome' or 'headless_shell' under $PLAYWRIGHT_BROWSERS_PATH after installing chromium. Either the install did not land, or Playwright renamed its binaries and this check needs the new names."
+            exit 1
+          fi
+
+          # A here-string rather than a pipe into `while`, so the loop runs in this shell and the
+          # `exit 1` below is the step's exit rather than a subshell's.
+          reports=""
+          while IFS= read -r binary; do
+            # `LC_ALL=C` because the marker matched below is `ldd`'s English wording, and a
+            # translated loader message would read as "nothing missing".
+            if ! report=$(LC_ALL=C ldd "$binary" 2>&1); then
+              echo "::error::ldd could not inspect $binary on $(hostname), so its libraries are unverified:"
+              printf '  %s\n' "$report"
+              exit 1
+            fi
+            reports="$reports$report
+          "
+          done <<< "$binaries"
+
+          # `|| true` on this assignment only, and deliberately: under `pipefail` a `grep` that
+          # matches nothing exits 1, and matching nothing is the good case.
+          missing=$(printf '%s\n' "$reports" | grep 'not found' | awk '{print $1}' | sort -u) || true
+          if [ -n "$missing" ]; then
+            echo "::error::Chromium cannot launch on $(hostname): the shared libraries below are missing, and Playwright could not apt-install them here. Run 'npx playwright install-deps chromium' once as root on that machine."
+            printf '  %s\n' $missing
+            exit 1
+          fi
+          echo "Chromium's shared libraries are all satisfied on $(hostname) ($(printf '%s\n' "$binaries" | wc -l) binaries checked)."
 
       # Playwright starts the scenarios server itself — `reuseExistingServer` is off under CI
       # (playwright.config.ts) — and `--strictPort` means it fails outright rather than picking
