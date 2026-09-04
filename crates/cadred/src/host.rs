@@ -179,7 +179,7 @@ pub struct DaemonHost {
     /// Answers an Asset Studio `plugin.call` when set. Optional like every other subsystem here:
     /// the tests that only exercise `daemon.info` build a host with nothing attached.
     asset_studio: Option<crate::asset_studio::Router>,
-    /// Answers a Godot Design `plugin.call` when set; the same shape and the same hazard.
+    /// Answers a UI Studio `plugin.call` when set; the same shape and the same hazard.
     godot_ui_design: Option<crate::godot_ui_design::Router>,
     /// What a `machine.models.read` should report, which is the whole advertisement — vendor
     /// harvests and custom ids together — and therefore not something this host can compute.
@@ -373,7 +373,7 @@ impl DaemonHost {
         self
     }
 
-    /// Answer a Godot Design `plugin.call`; see [`Self::with_asset_studio`].
+    /// Answer a UI Studio `plugin.call`; see [`Self::with_asset_studio`].
     #[must_use]
     pub fn with_godot_ui_design(mut self, godot: crate::godot_ui_design::Router) -> Self {
         self.godot_ui_design = Some(godot);
@@ -884,7 +884,7 @@ impl SessionHost for DaemonHost {
         } else {
             command
         };
-        // Godot Design, the same way and for the same reasons: gated on the roster read fresh, the
+        // UI Studio, the same way and for the same reasons: gated on the roster read fresh, the
         // generation captured synchronously, the work spawned.
         let command = if let (Some(godot), ClientCommand::PluginCall(call)) = (&self.godot_ui_design, &command) {
             if call.plugin_id == crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID {
@@ -894,7 +894,7 @@ impl SessionHost for DaemonHost {
                     crate::godot_ui_design::reply_unroutable(
                         godot_ctx.as_ref(),
                         call,
-                        "Godot Design is turned off on this machine.",
+                        "UI Studio is turned off on this machine.",
                     );
                     return;
                 }

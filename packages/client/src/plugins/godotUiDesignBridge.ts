@@ -1,5 +1,5 @@
 /**
- * Godot Design's host-side methods, registered against the generic plugin bridge.
+ * UI Studio's host-side methods, registered against the generic plugin bridge.
  *
  * `workbench/pluginBridge.ts` is the transport and the policy -- identity, freshness, replay,
  * bounds, the write gate -- and knows no plugin. This file names the endpoints the plugin's frame
@@ -102,7 +102,7 @@ export function encodeEnvelope(envelope: unknown): PluginBridgeBinaryResult {
 }
 
 /**
- * Register every Godot Design method on the editor contribution's bridge; one disposer for the lot.
+ * Register every UI Studio method on the editor contribution's bridge; one disposer for the lot.
  * Idempotent: `registerPluginBridgeMethod` keys on (plugin, contribution, method) and replaces.
  */
 export function registerGodotUiDesignBridge(): () => void {

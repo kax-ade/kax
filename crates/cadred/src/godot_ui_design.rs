@@ -1,4 +1,4 @@
-//! CADRE's narrow host for the versioned Godot Design package (`plugins/godot-ui-design`).
+//! CADRE's narrow host for the versioned UI Studio package (`plugins/godot-ui-design`).
 //!
 //! The same shape as [`crate::asset_studio`], minus what the studio needs and this plugin does
 //! not: no credentials (Godot runs on this machine, nothing is paid for), and no download
@@ -9,7 +9,7 @@
 //! its [`StudioAuthorizer`], its [`Supervisor`] and [`NodeLauncher`], its error vocabulary and its
 //! `plugin.result` envelope.
 //!
-//! The daemon knows no Godot Design domain. A call's `params` and the service's answer are
+//! The daemon knows no UI Studio domain. A call's `params` and the service's answer are
 //! `serde_json::Value` and travel untouched: the answer is the upstream package's own `RpcResult`,
 //! wrapped as `{ ok: true, value }` by [`reply`], and its client reads the plugin-level error codes
 //! out of that result's `details`. `{ ok: false, error }` is this daemon's own refusal -- a role,
@@ -176,15 +176,15 @@ impl Router {
 
     async fn resolve(&self, call: &PluginCall, ctx: &dyn ReplyContext, generation: u64) -> StudioResult<Caller> {
         if call.plugin_id != GODOT_UI_DESIGN_PLUGIN_ID {
-            return Err(StudioError::denied("no-policy", "That call is not addressed to Godot Design."));
+            return Err(StudioError::denied("no-policy", "That call is not addressed to UI Studio."));
         }
         if !CONTRIBUTIONS.contains(&call.contribution_id.as_str()) {
-            return Err(StudioError::denied("no-policy", "Godot Design has no such contribution."));
+            return Err(StudioError::denied("no-policy", "UI Studio has no such contribution."));
         }
         let Some(session_id) = call.context.session_id.clone().filter(|id| !id.is_empty()) else {
             return Err(StudioError {
                 denial: Some("session-unknown".into()),
-                ..StudioError::recoverable("WORKSPACE_REQUIRED", "A Godot Design call has to name the session it is for.")
+                ..StudioError::recoverable("WORKSPACE_REQUIRED", "A UI Studio call has to name the session it is for.")
             });
         };
         let requester = cadre_fs::requester_of(ctx);
@@ -199,7 +199,7 @@ impl Router {
     async fn dispatch(&self, call: &PluginCall, caller: &Caller) -> StudioResult<serde_json::Value> {
         let method = call.method.as_str();
         if !METHODS.contains(&method) {
-            return Err(StudioError::new("UNKNOWN_METHOD", format!("Godot Design has no '{method}' endpoint.")));
+            return Err(StudioError::new("UNKNOWN_METHOD", format!("UI Studio has no '{method}' endpoint.")));
         }
         let params = call.params.clone().unwrap_or(serde_json::Value::Null);
         let config = serde_json::Value::Object(crate::paths::read_plugin_config(&self.inner.state_dir, GODOT_UI_DESIGN_PLUGIN_ID));

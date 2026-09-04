@@ -102,7 +102,7 @@ export interface InstalledPluginHost {
 }
 
 /**
- * Build the production runtime, install it, and register Asset Studio's and Godot Design's methods
+ * Build the production runtime, install it, and register Asset Studio's and UI Studio's methods
  * against the bridge.
  *
  * Exactly one of everything, per the module header. Every delegation below is a forward with the
