@@ -12,6 +12,7 @@ import {
   windowStart,
 } from "./Transcript.js";
 import { UNKNOWN_TOOL_NAME } from "./convert.js";
+import type { LogLevel } from "./levels.js";
 import { createStagingAttachmentAdapter } from "./attachmentAdapter.js";
 
 function evt(seq: number, kind: SessionEventMsg["event"]["kind"], data: unknown): SessionEventMsg {
@@ -26,10 +27,16 @@ function mount(
     viewerUserId?: string;
     ownsUnattributed?: boolean;
     unattributedAuthor?: { userId?: string; name?: string };
+    logLevel?: LogLevel;
   } = {},
 ) {
   return render(
-    <TranscriptRuntimeProvider events={events} sessionId="s-1" {...props}>
+    // `trace` unless a case says otherwise, so these stay tests of **rendering**. Most of the rows
+    // below are machinery the shipped default withholds, and defaulting to `info` here would turn
+    // half this file into a second copy of the filter's own tests - passing for the wrong reason,
+    // since an empty tree satisfies most "does not contain" assertions. The filter is covered in
+    // `convert.test.ts`, and the two cases that check it through the component ask for a level.
+    <TranscriptRuntimeProvider events={events} sessionId="s-1" logLevel="trace" {...props}>
       <TranscriptThread />
       <TranscriptComposer />
     </TranscriptRuntimeProvider>,
@@ -149,11 +156,16 @@ describe("transcript rendering", () => {
     expect(screen.getByText(/weighing two designs/)).toBeDefined();
   });
 
-  it("folds a long status detail into a disclosure instead of flooding the log", () => {
-    const long = "x".repeat(400);
-    const { container } = mount([evt(0, "status", { phase: "compacting", detail: long })]);
-    expect(container.querySelector("details")).not.toBeNull();
-    expect(screen.getByText(/\[status\] compacting/)).toBeDefined();
+  it("folds a status detail into a disclosure instead of flooding the log", () => {
+    // Whatever its length, which is the change: a detail under 200 characters used to render on the
+    // line, and that is the mechanism that put a vendor's raw marker in front of a reader.
+    for (const detail of ["x".repeat(400), "short enough to have fitted"]) {
+      const { container, unmount } = mount([evt(0, "status", { phase: "compacting", detail })]);
+      expect(container.querySelector("details")).not.toBeNull();
+      expect(container.querySelector("summary")!.textContent).toBe("[info] compacting");
+      expect(container.querySelector("pre")!.textContent).toBe(detail);
+      unmount();
+    }
   });
 
   /**
@@ -205,14 +217,91 @@ describe("transcript rendering", () => {
   });
 
   /*
-   * `compact_summary` and not any old phase: the converter now draws nothing for a status that says
-   * nothing but its own name, and these two are the exceptions it keeps (see `KEPT_BARE_PHASES`).
-   * So this is still the bare-status contract - `StatusPart` renders the summary when there is no
-   * detail under it - reached through the only events that can still arrive in that state.
+   * The bare-row contract: a log row with no payload draws its line and no disclosure. `[info]`
+   * rather than `[status]` - the marker carries the severity now, which is the one thing a reader
+   * scanning a transcript wants from it, where `[status]` said only "this is not speech".
    */
-  it("still renders a kept status with no detail", () => {
-    mount([evt(0, "status", { phase: "compact_summary" })]);
-    expect(screen.getByText("[status] compact_summary")).toBeDefined();
+  it("renders a row with no payload as one line under its level marker", () => {
+    const { container } = mount([evt(0, "status", { phase: "compact_summary" })]);
+    expect(screen.getByText("[info] Context compacted, with a summary")).toBeDefined();
+    expect(container.querySelector("details")).toBeNull();
+    // The word that used to be the marker is gone from the transcript entirely.
+    expect(container.textContent).not.toContain("[status]");
+  });
+
+  /**
+   * The phase a reader complained about, and the shape of the fix.
+   *
+   * It rendered as `[status] interrupted [Request interrupted by user]`: a wire enum, then the same
+   * fact again in the vendor's punctuation. Now it is one translated sentence, and the marker's
+   * payload is dropped rather than folded, because for this phase the payload *is* the label - a
+   * disclosure that opens onto a paraphrase costs a click and teaches the reader to stop clicking.
+   */
+  it("draws an interruption as prose, with the vendor's marker nowhere on screen", () => {
+    const { container } = mount([
+      evt(0, "status", { phase: "interrupted", detail: "[Request interrupted by user]" }),
+    ]);
+    expect(screen.getByText("[info] Turn interrupted")).toBeDefined();
+    expect(container.textContent).not.toContain("Request interrupted by user");
+    expect(container.querySelector("details")).toBeNull();
+  });
+
+  /**
+   * A payload that is *not* a restatement is kept - behind a disclosure, never on the line.
+   *
+   * This is the general rule and the one above is the exception to it. `local_command_stdout`'s
+   * payload used to sit inline: `[status] local_command_stdout <local-command-stdout>Set model
+   * to…</local-command-stdout>`, tags included, 107 times across the local corpus.
+   */
+  it("puts a real payload behind a disclosure rather than on the line", () => {
+    const { container } = mount([
+      evt(0, "status", {
+        phase: "local_command_stdout",
+        detail: "<local-command-stdout>Set model to `claude-opus-5`</local-command-stdout>",
+      }),
+    ]);
+    const summary = container.querySelector("summary")!;
+    expect(summary.textContent).toBe("[trace] Command output");
+    // Present, reachable, and not in the way. `<details>` with no `open` attribute is collapsed.
+    expect(container.querySelector("details")!.hasAttribute("open")).toBe(false);
+    expect(container.querySelector("pre")!.textContent).toContain("Set model to `claude-opus-5`");
+  });
+
+  /**
+   * The level's colour, which is the other half of the marker.
+   *
+   * Colour reinforces the bracket rather than replacing it, so a screenshot, a colourblind palette
+   * and a plain-text copy all still carry the level. This pins the pairing in both directions.
+   */
+  it("colours a row by its level", () => {
+    const { container } = mount([
+      evt(0, "error", { message: "529 overloaded" }),
+      evt(1, "status", { phase: "wire_drift", detail: "turn/completed changed shape" }),
+      evt(2, "status", { phase: "compact_boundary", detail: "Conversation compacted" }),
+    ]);
+    expect(screen.getByText("[error] 529 overloaded").className).toContain("text-destructive");
+    expect(container.querySelector("summary")!.textContent).toBe("[warn] Vendor reply shape changed");
+    expect(screen.getByText("[info] Conversation compacted").className).toContain("text-muted-foreground");
+  });
+
+  /**
+   * The filter, through the component rather than through the converter, because a prop that is
+   * accepted and then dropped on the floor typechecks perfectly.
+   */
+  it("withholds rows below the level the reader asked for", () => {
+    const events = [
+      evt(0, "status", { phase: "hook_started" }),
+      evt(1, "status", { phase: "interrupted", detail: "[Request interrupted by user]" }),
+      evt(2, "assistant_text", { text: "carrying on" }),
+    ];
+    const quiet = mount(events, { logLevel: "info" });
+    expect(screen.getByText("[info] Turn interrupted")).toBeDefined();
+    expect(quiet.container.textContent).not.toContain("hook_started");
+    quiet.unmount();
+
+    // One notch down and the machinery is back - withheld, never deleted.
+    const loud = mount(events, { logLevel: "debug" });
+    expect(loud.container.textContent).toContain("hook_started");
   });
 
   /**
@@ -237,37 +326,71 @@ describe("transcript rendering", () => {
     expect(screen.getByText(/receiving this session's transcript again/)).toBeDefined();
   });
 
-  it("renders the raw line for transcript_line fallback events", () => {
-    mount([evt(0, "transcript_line", { raw: "some raw line" })]);
-    expect(screen.getByText("some raw line")).toBeDefined();
+  it("keeps the raw line reachable for transcript_line fallback events", () => {
+    const { container } = mount([evt(0, "transcript_line", { raw: "some raw line" })]);
+    // Behind the disclosure: the whole row is a raw payload, which is what the `raw_unknown_lines`
+    // debug hatch produces, and it has no line of its own worth drawing.
+    expect(container.querySelector("summary")!.textContent).toBe("[trace] Raw transcript line");
+    expect(container.querySelector("pre")!.textContent).toContain("some raw line");
   });
 
   /**
    * Every `data-*` part needs a renderer or it renders as literally nothing, so this asserts one
    * per converter part type rather than trusting the map.
+   *
+   * Four part types now where there were eleven: seven aside types collapsed into `cadre-log`,
+   * which is what made a single severity filter possible at all - a reader cannot be asked to opt
+   * out of eight part types one at a time.
    */
   it("renders a component for every data part the converter emits", () => {
-    mount([
+    const { container } = mount([
       evt(0, "status", { phase: "compact_summary" }),
       evt(1, "transcript_line", { text: "raw tail line" }),
       evt(2, "error", { message: "boom" }),
       evt(3, "permission_request", { requestId: "r-1", tool: "Bash" }),
       evt(4, "approval_resolved", { requestId: "r-1", userId: "u-1", name: "Ada", decision: "allow" }),
       evt(5, "plan", { entries: [{ content: "read the spec", priority: "medium", status: "pending" }] }),
+      evt(6, "status", { phase: "thinking", detail: "weighing it up" }),
+      evt(7, "binding_changed", { tier: "T0", to: { model: "opus" }, restarted: false }),
     ]);
-    expect(screen.getByText("[status] compact_summary")).toBeDefined();
-    expect(screen.getByText("raw tail line")).toBeDefined();
+    expect(screen.getByText("[info] Context compacted, with a summary")).toBeDefined();
+    expect(container.textContent).toContain("raw tail line");
     expect(screen.getByText("[error] boom")).toBeDefined();
-    expect(screen.getByText("[permission] Bash")).toBeDefined();
-    expect(screen.getByText("Ada approved: r-1")).toBeDefined();
+    expect(screen.getByText("[info] Permission requested for Bash")).toBeDefined();
+    expect(screen.getByText("[info] Ada approved r-1")).toBeDefined();
     expect(screen.getByText("[plan] 0/1")).toBeDefined();
+    expect(screen.getByText("Thinking")).toBeDefined();
+    expect(screen.getByText("[info] Switched model to opus")).toBeDefined();
+  });
+
+  /**
+   * A phase no build has classified is drawn as the vendor's own word, monospaced.
+   *
+   * That is the honest rendering rather than a gap: the wire name is the string a reader can search
+   * the vendor's own source for, where an invented English sentence would be worse than useless.
+   * `info` by the fallback, because the frame carried a payload somebody wrote.
+   */
+  it("draws an unlabelled phase as the vendor's own word", () => {
+    const { container } = mount([
+      evt(0, "status", { phase: "some_subtype_from_a_later_release", detail: "with something to say" }),
+    ]);
+    const summary = container.querySelector("summary")!;
+    expect(summary.textContent).toBe("[info] some_subtype_from_a_later_release");
+    // `Meta`'s own box, which is where `mono` lands - not the `<summary>`, which carries only the
+    // disclosure's own classes.
+    expect(summary.closest("details")!.parentElement!.className).toContain("font-mono");
   });
 
   /**
    * A model switch is a change the reader made a click earlier, from the picker on the composer
-   * below - so what the transcript owes them is a sentence, not the event that carried it. This
-   * used to render as `[status] switched to opus` over an open block of `{ tier, from, to }` JSON,
-   * which is wire shape shown back to someone who had just chosen a model by name.
+   * below - so what the transcript owes them is a sentence, not the event that carried it. It used
+   * to render as `[status] switched to opus` over an open block of `{ tier, from, to }` JSON, which
+   * is wire shape shown back to someone who had just chosen a model by name.
+   *
+   * It carries an `[info]` marker now and did not before, which was a deliberate ask: the row is
+   * one of the machinery asides, so it belongs in the same vocabulary as the rest of them and under
+   * the same filter. The *payload* is still gone - a marker naming a severity is not the JSON block
+   * this row was cut down from.
    */
   it("draws a model switch as one centred grey line with no payload", () => {
     const { container } = mount([
@@ -279,10 +402,10 @@ describe("transcript rendering", () => {
         lost: [],
       }),
     ]);
-    const line = screen.getByText("Switched model to opus");
+    const line = screen.getByText("[info] Switched model to opus");
     expect(line.className).toContain("text-center");
     expect(line.className).toContain("text-muted-foreground");
-    // Nothing to unfold and no marker: the pair it moved between is not on screen in any form.
+    // Nothing to unfold: the pair it moved between is not on screen in any form.
     expect(container.querySelector("details")).toBeNull();
     expect(container.textContent).not.toContain("[status]");
     expect(container.textContent).not.toContain("sonnet");
@@ -307,7 +430,7 @@ describe("transcript rendering", () => {
         by: { userId: "u-ada", name: "Ada" },
       }),
     ]);
-    const line = screen.getByText("Ada switched the model to opus");
+    const line = screen.getByText("[info] Ada switched the model to opus");
     expect(line.className).toContain("text-center");
     expect(line.className).toContain("text-muted-foreground");
     // The id is the daemon's business, not the reader's.
@@ -328,7 +451,7 @@ describe("transcript rendering", () => {
         restarted: false,
       }),
     ]);
-    expect(screen.getByText("Switched model to opus")).toBeDefined();
+    expect(screen.getByText("[info] Switched model to opus")).toBeDefined();
     expect(document.body.textContent).not.toContain("undefined");
     expect(document.body.textContent).not.toContain("anonymous");
   });
@@ -337,7 +460,7 @@ describe("transcript rendering", () => {
     const { unmount } = mount([
       evt(0, "binding_changed", { tier: "T1", to: { mode: "pty" }, restarted: false, by: { userId: "u-1", name: "Bo" } }),
     ]);
-    expect(screen.getByText("Bo switched to pty")).toBeDefined();
+    expect(screen.getByText("[info] Bo switched to pty")).toBeDefined();
     unmount();
 
     mount([
@@ -349,7 +472,7 @@ describe("transcript rendering", () => {
         by: { userId: "u-1", name: "Bo" },
       }),
     ]);
-    expect(screen.getByText("Bo restarted it on pty - lost replay buffer")).toBeDefined();
+    expect(screen.getByText("[info] Bo restarted it on pty - lost replay buffer")).toBeDefined();
   });
 
   /** The one thing the cull kept, and as words: a move that cost something has to say so inline. */
@@ -363,7 +486,7 @@ describe("transcript rendering", () => {
         lost: ["replay buffer"],
       }),
     ]);
-    expect(screen.getByText("Restarted on pty - lost replay buffer")).toBeDefined();
+    expect(screen.getByText("[info] Restarted on pty - lost replay buffer")).toBeDefined();
   });
 
   /**
@@ -426,9 +549,12 @@ describe("transcript rendering", () => {
       evt(3, "usage_update", { used: 14800, size: 200000 }),
     ]);
     expect(screen.getByText("hello world")).toBeDefined();
-    expect(screen.getByText(/context 14800\/200000 tokens/)).toBeDefined();
-    // The superseded readings are gone, not stacked above it.
-    expect(screen.queryByText(/12000|13500/)).toBeNull();
+    expect(screen.getByText(/Context 14800\/200000 tokens/)).toBeDefined();
+    // The superseded readings are gone, not stacked above it. Scoped to the row's own line rather
+    // than the whole tree: the newest reading's disclosure legitimately holds `"used": 14800`, and a
+    // body search would match that.
+    const rows = [...document.querySelectorAll("summary, div")].map((n) => n.textContent ?? "");
+    expect(rows.filter((text) => /Context \d+\/200000/.test(text)).join(" ")).not.toMatch(/12000|13500/);
   });
 
   /**

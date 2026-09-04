@@ -17,6 +17,15 @@ export const settings = {
     exportTheme: "导出主题",
     language: "语言",
     languageAria: "语言",
+    /** 等级 id（error/warn/…）不翻译：它们与记录里的 `[warn]` 标记是同一个词。 */
+    logLevel: "记录详细程度",
+    logLevelAria: "记录详细程度",
+    logLevelHint: "越安静的等级会隐藏越多机器动作行。内容不会被删除——调高等级即可重新看到。",
+    logLevelErrorHint: "仅失败",
+    logLevelWarnHint: "以及警告",
+    logLevelInfoHint: "以及对话本身发生的事",
+    logLevelDebugHint: "以及厂商机器动作",
+    logLevelTraceHint: "以及原始载荷",
   },
   modal: {
     title: "设置",

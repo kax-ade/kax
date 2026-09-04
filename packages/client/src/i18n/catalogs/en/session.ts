@@ -1003,6 +1003,111 @@ export const session = {
     timeToday: "Today",
     timeYesterday: "Yesterday",
     timeOnDay: "{{day}} at {{time}}",
+    /**
+     * The machinery rows — one line each, drawn by `LogPart` under a `[level]` marker.
+     *
+     * # Why these are prose and not the vendor's own phase
+     *
+     * The row this whole group replaced was `[status] interrupted [Request interrupted by user]`: a
+     * wire enum, followed by the same fact again in the vendor's punctuation, neither of them
+     * written for a reader. A label fixes the first half and lets the payload move behind a
+     * disclosure, because once the row says "Turn interrupted" nothing on the line needs the payload
+     * to explain it. It is also the only way these rows can be translated at all — the same trade
+     * `bindingSwitchedModel` above already makes.
+     *
+     * # What is deliberately *not* here
+     *
+     * A key per phase would be a catalog that grows on every vendor release, always one release
+     * behind. These are the phases measured in the corpus; anything else is drawn as the vendor's own
+     * word, monospaced, and that is the honest rendering — the wire name is the string a reader can
+     * search the vendor's source for, and an invented English sentence would be worse than useless.
+     * See `levels.ts`'s `phaseLabelKey`.
+     *
+     * The level markers themselves (`[warn]`, `[trace]`) are **not** translated, for the reason the
+     * vendor ids above are not: they are the conventional tokens of every logger a reader has used,
+     * and a localized `[警告]` would make a screenshot harder to compare, not easier to read.
+     */
+    log: {
+      /**
+       * A person pressed escape. Its payload is the marker again (`[Request interrupted by user]`),
+       * which is why `LABEL_SAYS_IT_ALL` drops the disclosure for this one row: a `▸` that opens onto
+       * a paraphrase costs a click and teaches the reader to stop clicking.
+       */
+      interrupted: "Turn interrupted",
+      /** Codex's own compaction, whose payload is the whole handoff summary. */
+      compacted: "Context compacted",
+      /** Claude's, where the payload is the model-written summary that replaced the history. */
+      compactSummary: "Context compacted, with a summary",
+      compactBoundary: "Conversation compacted",
+      awaySummary: "Session summary",
+      scheduledTask: "Scheduled task fired",
+      localCommand: "Slash command",
+      localCommandOutput: "Command output",
+      taskNotification: "Background task reported in",
+      systemReminder: "Injected reminder",
+      /**
+       * The vendor's reply shape stopped matching what this build was written against. A warning
+       * rather than an error because the driver continues by design — `version.rs` records why: we
+       * cannot tell a breaking release from a patch release by its number.
+       */
+      wireDrift: "Vendor reply shape changed",
+      mcpSkipped: "Some MCP servers were not loaded",
+      /**
+       * Records the reader has *already been shown* are no longer part of the conversation. Nothing
+       * else on screen retracts them, which is why this is a warning and not a note.
+       */
+      rewound: "Conversation rewound",
+      exited: "Agent exited",
+      vendorVersion: "Vendor version",
+      apiError: "API error",
+      init: "Session initialized",
+      thinkingTokens: "Thinking",
+      /**
+       * **Why this chat view has no conversation in it** — and its retraction.
+       *
+       * `pty` mode has two channels: the terminal's bytes, and the vendor's own transcript, which is
+       * the only source of structured events. When the second is missing or dead, chat is empty for
+       * the life of the session while the terminal beside it looks perfectly healthy — which reads
+       * as a broken app, and is the single hardest thing about this mode to diagnose from outside.
+       *
+       * The reason is interpolated rather than hidden behind the row's disclosure, because for this
+       * row the payload *is* the message: dropping it is what defect #93 was. The `Bare` variants
+       * exist because i18next leaves `{{reason}}` on screen when nothing is supplied, and a sentence
+       * with braces in the middle reads as a typo.
+       */
+      structureLost:
+        "This session's chat has no transcript to show. {{reason}} The terminal view still shows everything the agent does.",
+      structureLostBare:
+        "This session's chat has no transcript to show. The terminal view still shows everything the agent does.",
+      structureBack: "Chat is receiving this session's transcript again. {{reason}}",
+      structureBackBare: "Chat is receiving this session's transcript again.",
+      /** The `raw_unknown_lines` debug hatch: the row is a raw payload end to end. */
+      rawLine: "Raw transcript line",
+      /**
+       * The one row whose content is on the line rather than behind the disclosure. An error has
+       * nothing to unfold, and making a reader click to find out what failed would be the worst
+       * possible application of the rule that hides payloads.
+       */
+      error: "{{message}}",
+      permissionRequest: "Permission requested for {{tool}}",
+      /**
+       * **A name, never "You".** A shared machine's scrollback is one set of bytes read by several
+       * people, so "You approved" would render differently in each of their windows and two readers
+       * discussing the same line would be discussing two different sentences. The same rule the
+       * rebind lines above follow.
+       */
+      approvalAllowed: "{{who}} approved {{request}}",
+      approvalDenied: "{{who}} denied {{request}}",
+      /**
+       * A question that stopped being one without anybody answering it. Worded as a fact about the
+       * *request* rather than about a person: the approval lines above name whoever decided, and
+       * this must never look like it does.
+       */
+      withdrawn: "Request {{request}} withdrawn: {{reason}}",
+      /** An event kind newer than this build, or a payload that failed its own shape check. */
+      unknownKind: "Unrecognized event: {{kind}}",
+      usage: "Context {{used}}/{{size}} tokens",
+    },
   },
   /**
    * A **round** — a prompt, plus everything the agent did answering it.

@@ -145,6 +145,9 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
    */
   const tr = useT();
   const server = useSessionState(useShallow(selectArchiveServer));
+  // A scalar, so no equality check is needed - unlike `server` above, this cannot be a fresh
+  // reference per publish and so cannot re-trigger the load effect.
+  const logLevel = useSessionState((s) => s.logLevel);
   const [state, setState] = useState<ViewState>({ status: "loading" });
   // Break-glass: an org-recovery archive is only readable with the reconstructed org
   // secret, which no persisted server holds. The ceremony below supplies it.
@@ -442,7 +445,14 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
       {state.window.windowStart > 0 ? (
         <ArchiveSeam window={state.window} extending={extending} problem={stepProblem} onLoadEarlier={loadEarlier} />
       ) : null}
-      <ReadOnlyTranscript events={state.events} sessionId={sessionId} viewerUserId={server?.userId} />
+      {/* The reader's own setting applies to an archive too: the filter is in the converter, which
+          the live path and the decrypted-in-page path share. */}
+      <ReadOnlyTranscript
+        events={state.events}
+        sessionId={sessionId}
+        viewerUserId={server?.userId}
+        logLevel={logLevel}
+      />
     </div>
   );
 }

@@ -6,7 +6,8 @@ import type {
   ToolCallMessagePartProps,
 } from "@assistant-ui/react";
 import type { MentionRef } from "@cadre/protocol";
-import { useLocale, useT } from "../../i18n/index.js";
+import { useLocale, useT, type MessageKey } from "../../i18n/index.js";
+import type { TFunction } from "i18next";
 import { cn } from "../../lib/utils.js";
 import { MarkdownContent } from "../markdown/Markdown.js";
 import { HeldNotice, MentionedText } from "./MentionedText.js";
@@ -16,20 +17,15 @@ import { useViewer } from "./viewer.js";
 import {
   DATA_PART,
   UNKNOWN_TOOL_NAME,
-  type CadreApprovalResolvedData,
   type CadreAuthor,
-  type CadreBindingChangedData,
-  type CadreErrorData,
-  type CadrePermissionRequestData,
-  type CadrePermissionWithdrawnData,
+  type CadreLogData,
+  type LogLine,
   type CadrePlanData,
   type CadreSentPayload,
-  type CadreStatusData,
   type CadreThinkingData,
   type CadreTimeDividerData,
-  type CadreTranscriptLineData,
-  type CadreUnknownData,
 } from "./convert.js";
+import { LOG_LEVELS, type LogLevel } from "./levels.js";
 import { dataPartName } from "./rounds.js";
 import { PLAN_MARK, planProgress } from "./board.js";
 
@@ -882,78 +878,132 @@ function Meta({
   );
 }
 
-/** `assistant_text`, but from the tail adapter's raw line channel - machinery, so monospace. */
-const TranscriptLinePart: DataMessagePartComponent<CadreTranscriptLineData> = ({ data }) => (
-  <Meta mono justify="left">
-    {data.text}
-  </Meta>
-);
-
 /**
- * **Why this chat view has no conversation in it** - rendered where the conversation would be.
+ * How a level paints, and the only place a level becomes a colour.
  *
- * `pty` mode has two channels (§3.1): the terminal's bytes, and the vendor's own transcript, which
- * is the *only* source of structured events. When the second one is missing or dead, chat is empty
- * for the life of the session while the terminal beside it looks perfectly healthy - which reads as
- * a broken app, and is the single hardest thing about this mode to diagnose from the outside.
- *
- * The daemon has always said so (`status { structured: false, reason }`, emitted for exactly this).
- * What was missing was anywhere for it to land: the converter kept `phase` and dropped the rest, so
- * the user got `[status] running` and no explanation. This is that place.
- *
- * Deliberately a **transcript entry** and not a banner. It happened at a moment - the binding
- * started without a structure channel, or ten seconds after a message was typed nothing had been
- * written - and the recovery notice that may follow it only makes sense in sequence. A pinned banner
- * would also have to be dismissed, and it would still be there after the thing it describes healed.
- *
- * Left-aligned prose rather than a centred `[status] …` line, and coloured: this is the one status
- * a reader has to actually read, and it is the difference between "no data yet" and "no data ever".
+ * `info` gets `Meta`'s own default (`text-muted-foreground`) rather than a colour of its own,
+ * because it is the tier the transcript is read at: colouring the common case leaves nothing for
+ * the uncommon one to stand out against. `debug` and `trace` dim *below* the default, so a reader
+ * who has lowered the level can still tell the rows they asked for extra from the rows they always
+ * had.
  */
-function StructureNotice({ structured, reason }: { structured: boolean; reason?: string }) {
-  const headline = structured
-    ? "Chat is receiving this session's transcript again."
-    : "This session's chat has no transcript to show.";
-  // The reason is the daemon's own sentence and is not written to be concatenated - it ends without
-  // punctuation, and running the hint straight onto it produced "…terminal bytes only The terminal
-  // view still…". Terminated here rather than there: the wording belongs to whoever emitted it.
-  const detail = reason === undefined ? undefined : /[.!?]$/.test(reason) ? reason : `${reason}.`;
-  return (
-    <Meta justify="left" className={structured ? "text-ok" : "text-warn"}>
-      <span className="font-medium">{headline}</span>
-      {detail === undefined ? null : <span className="text-muted-foreground">{` ${detail}`}</span>}
-      {structured ? null : (
-        <span className="text-muted-foreground">
-          {" The terminal view still shows everything the agent does."}
-        </span>
-      )}
-    </Meta>
+/**
+ * One {@link LogLine}, translated.
+ *
+ * `keyValues` is resolved **first**: an interpolation slot whose fallback is itself prose ("a new
+ * binding") has to be translated before it is substituted, or an English fragment lands in the
+ * middle of a Chinese sentence. See `LogLine` in `convert.ts` for why the converter cannot do it.
+ *
+ * The interpolating call goes through a widened signature, and the reason is worth stating because
+ * it looks like a hole and is not: `t`'s typed overloads resolve a *literal* key against that key's
+ * own placeholder set, and `entry.key` is the whole `MessageKey` union — most of whose members take
+ * no placeholders at all, so no overload accepts a values object for it. The key stays typed as
+ * `MessageKey`, so a renamed catalog entry is still a build error at the place it is written; only
+ * the placeholder check is given up, and it was never available for a union in the first place.
+ */
+function translateLine(t: TFunction, entry: LogLine): string {
+  if (entry.values === undefined && entry.keyValues === undefined) return t(entry.key);
+  const resolved: Record<string, string> = { ...entry.values };
+  for (const [name, key] of Object.entries(entry.keyValues ?? {})) resolved[name] = t(key);
+  return (t as unknown as (key: MessageKey, values: Record<string, string>) => string)(
+    entry.key,
+    resolved,
   );
 }
 
+const LEVEL_CLASS: Readonly<Record<LogLevel, string>> = {
+  error: "font-medium text-destructive",
+  warn: "text-warn",
+  info: "text-muted-foreground",
+  debug: "text-muted-foreground opacity-70",
+  trace: "text-muted-foreground opacity-70",
+};
+
 /**
- * A status line, and its detail when it carries one.
+ * Every machinery row in the transcript: one marker, one line, and the payload behind it.
  *
- * The detail is where the mirror normalizers put content that has no better home: a model's
- * thinking text, a compaction summary, the stdout of a local command. Rendering only `phase`
- * dropped all of it on the floor - present on the wire, invisible on screen - which reads as the
- * transcript having lost the reasoning rather than the renderer having ignored it.
+ * # What this replaced
  *
- * Long detail folds into the same disclosure the tool parts use, so a thinking block does not
- * bury the conversation it belongs to.
+ * Eight components — `StatusPart`, `ErrorPart`, `PermissionRequestPart`, `ApprovalResolvedPart`,
+ * `PermissionWithdrawnPart`, `BindingChangedPart`, `TranscriptLinePart`, `UnknownPart` — over eight
+ * `data-*` part types, between them using five marker vocabularies (`[status]`, `[error]`,
+ * `[permission]`, `[withdrawn]`, and two with none) for one kind of thing. A reader could not be
+ * asked to opt out of eight part types one at a time, which is why unifying them is what made a
+ * level setting possible at all rather than a separate nicety.
+ *
+ * # The marker is the level, and that is the whole gain
+ *
+ * `[status]` said only "this is not speech". `[warn]` says how much it matters, which is the one
+ * thing a reader scanning a transcript actually needs from a marker. The level ids are deliberately
+ * **not translated**: they are the conventional tokens of every logger, and a localized `[警告]`
+ * would make a screenshot harder to compare rather than easier to read.
+ *
+ * Colour reinforces the bracket rather than replacing it — see {@link LEVEL_CLASS}. A glyph-and-
+ * colour-only design was considered and rejected: it makes the level unreadable in a screenshot, in
+ * a colourblind palette, and in the plain-text copy of a transcript, and it would force the e2e
+ * suite to assert on class names instead of on text.
+ *
+ * # Why the payload is never on the line
+ *
+ * `StatusPart` rendered any detail under 200 characters inline, and that is exactly the mechanism
+ * that put `[status] interrupted [Request interrupted by user]` in front of a reader: a wire enum
+ * followed by the same fact again in the vendor's punctuation. Nothing is lost by collapsing it —
+ * the payload is on the wire, in the daemon and in the archive either way, and one click reaches it.
+ *
+ * Two rows put their content on the line and both are cases where the payload *is* the message: an
+ * `error`, which has nothing to unfold, and the `structured` degradation notice, whose reason is the
+ * whole point of the row (#93). Both are decided in the converter, so this component has no
+ * exceptions in it.
+ *
+ * `justify="left"` whenever there is a body, for the reason `Meta`'s own header gives: a centred
+ * disclosure that opens into several lines of prose is markedly harder to read than the flat log it
+ * replaced.
  */
-const StatusPart: DataMessagePartComponent<CadreStatusData> = ({ data }) => {
-  const summary = `[status] ${data.phase}`;
-  if (data.structured !== undefined) return <StructureNotice structured={data.structured} reason={data.reason} />;
-  if (data.detail === undefined || data.detail === null) return <Meta>{summary}</Meta>;
-  const text = typeof data.detail === "string" ? data.detail : prettyJson(data.detail);
-  if (!text) return <Meta>{summary}</Meta>;
-  if (typeof data.detail === "string" && text.length <= DETAIL_THRESHOLD) {
-    // Short enough to sit inline, but it is still prose - left, not centred.
-    return <Meta justify="left">{`${summary} ${text}`}</Meta>;
+const LogPart: DataMessagePartComponent<CadreLogData> = (props) => {
+  const t = useT();
+  /*
+    **The generic does not actually narrow, and this cast is not laziness.**
+    `DataMessagePartProps<T>` is `MessagePartState & DataMessagePart<T>`, and `MessagePartState` is
+    a union that *already contains* `DataMessagePart<any>` — so the intersection resolves `data` to
+    `any & CadreLogData`, which is `any`. Every other part component in this file has the same
+    untyped `data` and gets away with it because none of them index with it or pass it to a
+    callback; this one does both, so `noImplicitAny` is what surfaced the problem rather than a
+    reader noticing. Narrowed once, here, so the body below is genuinely checked.
+  */
+  const data = props.data as CadreLogData;
+  const marker = `[${data.level}]`;
+  // A translated sentence per line, joined with a space. Two lines happen for one payload only - a
+  // rebind that gave something up - and a translator needs each sentence whole, which is why the
+  // converter hands over keys rather than an assembled string.
+  const text = data.lines.map((entry) => translateLine(t, entry)).join(" ");
+  // No label for this phase, so the vendor's own word is drawn verbatim and monospaced. That is the
+  // honest rendering of a subtype nobody has classified: it is the string a reader can search the
+  // vendor's source for, where an invented English sentence would be worse than useless.
+  const bare = text === "" ? data.phase ?? data.kind : undefined;
+  const head = `${marker} ${bare ?? text}`;
+  const body = data.body;
+  // A `note` is the emitter's own sentence and belongs on the line - see `CadreLogData.note`. It is
+  // several words of prose, so the row is left-justified when one is present for the reason `Meta`'s
+  // header gives: centre-justified prose is markedly harder to read than the flat log it replaced.
+  const note = data.note;
+  const prose = note === undefined ? head : `${head} ${note}`;
+  if (body === undefined) {
+    return (
+      <Meta
+        justify={note === undefined ? "center" : "left"}
+        mono={bare !== undefined && note === undefined}
+        className={LEVEL_CLASS[data.level]}
+      >
+        {prose}
+      </Meta>
+    );
   }
   return (
-    <Meta justify="left">
-      <Disclosure summary={summary} body={text} open={text.length <= DETAIL_THRESHOLD} />
+    <Meta justify="left" mono={bare !== undefined && note === undefined} className={LEVEL_CLASS[data.level]}>
+      {/* Always collapsed, never `open`: `Disclosure` documents why an `open` computed from content
+          is a trap, and here there is a second reason - a row that unfolds itself is the wall of
+          payload this whole change removes, arriving one indent to the right. */}
+      <Disclosure summary={prose} body={body} />
     </Meta>
   );
 };
@@ -1037,35 +1087,6 @@ const ThinkingPart: DataMessagePartComponent<CadreThinkingData> = ({ data }) => 
   );
 };
 
-const ErrorPart: DataMessagePartComponent<CadreErrorData> = ({ data }) => (
-  <Meta className="font-medium text-destructive">{`[error] ${data.message}`}</Meta>
-);
-
-/**
- * Informational only. The decision is made in the pinned `PermissionPrompt` bar at the bottom of
- * `SessionPanel` (spec §8.2); an inline approval control here would be a second channel to the
- * same decision, with different role rules.
- */
-const PermissionRequestPart: DataMessagePartComponent<CadrePermissionRequestData> = ({ data }) => (
-  <Meta className="text-warn">{`[permission] ${data.tool}`}</Meta>
-);
-
-const ApprovalResolvedPart: DataMessagePartComponent<CadreApprovalResolvedData> = ({ data }) => (
-  <Meta className="text-ok">
-    {`${data.name || data.userId || "?"} ${data.decision === "allow" ? "approved" : "denied"}: ${data.requestId}`}
-  </Meta>
-);
-
-/**
- * A question that stopped being one without anybody answering it.
- *
- * Muted rather than `text-ok`, and worded as a fact about the *request* rather than about a person:
- * `ApprovalResolvedPart` above names whoever decided, and this one must never look like it does.
- */
-const PermissionWithdrawnPart: DataMessagePartComponent<CadrePermissionWithdrawnData> = ({ data }) => (
-  <Meta className="text-muted-foreground">{`[withdrawn] ${data.requestId}: ${data.reason}`}</Meta>
-);
-
 /**
  * The agent's plan: one checklist, replaced in place by the converter rather than re-appended.
  *
@@ -1114,49 +1135,6 @@ const PlanPart: DataMessagePartComponent<CadrePlanData> = (props) => {
       ))}
     </Meta>
   );
-};
-
-/** An event kind off the wire this build does not know. Prints the kind, as the old log did. */
-const UnknownPart: DataMessagePartComponent<CadreUnknownData> = ({ data }) => <Meta mono>{data.kind}</Meta>;
-
-/**
- * A rebind, as one grey line centred between the turns.
- *
- * Everything about it is deliberate and none of it is decoration. It goes through `Meta` like every
- * other aside, so it is centred, muted and small - visibly not something a participant said. It
- * carries **no `[status]` marker and no payload**: a model switch is a thing the reader did, one
- * click earlier, and showing them `{ tier, from, to }` for it was answering a question nobody had.
- * And it is prose rather than a wire phase, which is what lets it be translated at all; the model
- * name inside it is not, because that string is the machine's own and a person picked it by name.
- *
- * `lost` is the one thing that survived the cull, in words: a transition that gave something up has
- * to say so on the line, since the alternative is a reader who never finds out.
- */
-const BindingChangedPart: DataMessagePartComponent<CadreBindingChangedData> = ({ data }) => {
-  const t = useT();
-  const target = data.target === "" ? t("session.transcript.bindingUnnamed") : data.target;
-  const who = data.by;
-  // Six literal keys rather than one composed from the branches, and it is the same reason as
-  // before: the key space is typed, so a template literal would opt this call out of the check that
-  // catches a renamed key at build time. The attributed and unattributed forms are separate strings
-  // rather than one with a prefix glued on, because a translator needs the whole sentence — Chinese
-  // puts the actor and the verb together in a way no interpolated fragment can express.
-  const line =
-    who === undefined
-      ? data.restarted
-        ? t("session.transcript.bindingRestarted", { target })
-        : data.isModel
-          ? t("session.transcript.bindingSwitchedModel", { target })
-          : t("session.transcript.bindingSwitched", { target })
-      : data.restarted
-        ? t("session.transcript.bindingRestartedBy", { target, who })
-        : data.isModel
-          ? t("session.transcript.bindingSwitchedModelBy", { target, who })
-          : t("session.transcript.bindingSwitchedBy", { target, who });
-  const lost = data.lost === undefined || data.lost.length === 0
-    ? undefined
-    : t("session.transcript.bindingLost", { lost: data.lost.join(", ") });
-  return <Meta>{lost === undefined ? line : `${line} ${lost}`}</Meta>;
 };
 
 /** The band, in whole days, inside which a weekday name still locates a day for a reader. */
@@ -1252,17 +1230,10 @@ const TimeDividerPart: DataMessagePartComponent<CadreTimeDividerData> = ({ data 
  * is a type error here, not an invisible transcript line at runtime.
  */
 export const DATA_COMPONENTS: Record<string, DataMessagePartComponent> = {
-  [partName(DATA_PART.status)]: StatusPart as DataMessagePartComponent,
+  [partName(DATA_PART.log)]: LogPart as DataMessagePartComponent,
   [partName(DATA_PART.thinking)]: ThinkingPart as DataMessagePartComponent,
-  [partName(DATA_PART.transcriptLine)]: TranscriptLinePart as DataMessagePartComponent,
-  [partName(DATA_PART.error)]: ErrorPart as DataMessagePartComponent,
-  [partName(DATA_PART.permissionRequest)]: PermissionRequestPart as DataMessagePartComponent,
-  [partName(DATA_PART.approvalResolved)]: ApprovalResolvedPart as DataMessagePartComponent,
-  [partName(DATA_PART.permissionWithdrawn)]: PermissionWithdrawnPart as DataMessagePartComponent,
-  [partName(DATA_PART.bindingChanged)]: BindingChangedPart as DataMessagePartComponent,
   [partName(DATA_PART.timeDivider)]: TimeDividerPart as DataMessagePartComponent,
   [partName(DATA_PART.plan)]: PlanPart as DataMessagePartComponent,
-  [partName(DATA_PART.unknown)]: UnknownPart as DataMessagePartComponent,
 };
 
 /** A part type we emit but forgot to register would otherwise render nothing; say so instead. */

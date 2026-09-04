@@ -561,6 +561,65 @@ describe("the 1M-context preference", () => {
   });
 });
 
+/**
+ * The transcript's machinery filter (`SessionState.logLevel`), persisted like the theme.
+ *
+ * It describes how this person reads a transcript rather than anything about one session, so it
+ * belongs in the machine's config document and has to survive a relaunch — a filter that reset per
+ * session would be re-chosen constantly.
+ */
+describe("the transcript log level", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetConfigLocationForTests();
+    resetCredentialLocationForTests();
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+    resetConfigLocationForTests();
+    resetCredentialLocationForTests();
+  });
+
+  it("starts at info, which withholds the machinery and keeps the conversation", () => {
+    expect(settingsFromDocument(undefined).logLevel).toBe("info");
+    expect(createSessionStore().getState().logLevel).toBe("info");
+  });
+
+  it("keeps the choice in the machine's config document", async () => {
+    const { store, documents } = machineStore();
+    const session = createSessionStore({ settings: adoptConfig(await resolveSettings(store), store) });
+
+    session.getState().setLogLevel("debug");
+    await flushConfigWritesForTests();
+
+    expect(settingsIn(documents).logLevel).toBe("debug");
+    expect(localStorage.getItem("cadre.settings")).toBeNull();
+    expect(createSessionStore({ settings: settingsFromDocument(documents.get(SETTINGS_DOC)) })
+      .getState().logLevel).toBe("debug");
+  });
+
+  /**
+   * **The guard that matters most on this setting.** `rank()` answers -1 for a string it does not
+   * know, which compares as *more severe than error* — so a hand-edited `"verbose"` reaching the
+   * comparison would hide every machinery row in every transcript with nothing on screen to explain
+   * it. Anything outside the ladder falls back to the default alone.
+   */
+  it("reads a value outside the ladder as the default", () => {
+    for (const bad of ["verbose", "WARN", "", 3, null]) {
+      expect(settingsFromDocument(JSON.stringify({ logLevel: bad })).logLevel).toBe("info");
+    }
+    // A document from a build that never heard of the key is the same case.
+    expect(settingsFromDocument(JSON.stringify({ themeId: "quiet-editorial" })).logLevel).toBe("info");
+  });
+
+  it("reads back every level the ladder does have", () => {
+    for (const level of ["error", "warn", "info", "debug", "trace"]) {
+      expect(settingsFromDocument(JSON.stringify({ logLevel: level })).logLevel).toBe(level);
+    }
+  });
+});
+
 describe("settingsFromDocument", () => {
   it("reads an absent document as the defaults rather than throwing", () => {
     expect(settingsFromDocument(undefined).themeId).toBe("quiet-editorial");
