@@ -27,7 +27,12 @@ import type { TFunction } from "i18next";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { useComposerTypeahead, type TypeaheadSpec } from "./composerTypeahead.js";
-import { CADRE_COMMANDS, type CadreCommand } from "./slashCommands.js";
+import {
+  CADRE_COMMANDS,
+  COMMANDS_WITH_ARGUMENTS,
+  type CadreCommand,
+  type CommandWithArguments,
+} from "./slashCommands.js";
 import { findSlashQuery, matchCommands, replaceSlashQuery } from "./slashQuery.js";
 
 /** Module-level for the reason `MENTION_SPEC` is: it closes over nothing, so it never re-memoises. */
@@ -46,6 +51,9 @@ const SLASH_SPEC: TypeaheadSpec<SlashCommand> = {
 const isCadreCommand = (name: string): name is CadreCommand =>
   (CADRE_COMMANDS as readonly string[]).includes(name);
 
+const takesArgument = (name: string): name is CommandWithArguments =>
+  (COMMANDS_WITH_ARGUMENTS as readonly string[]).includes(name);
+
 /**
  * What to show beside a command's name.
  *
@@ -59,7 +67,8 @@ function describe(command: SlashCommand, t: TFunction): { hint: string; descript
   }
   if (!isCadreCommand(command.name)) return { hint: "", description: "" };
   return {
-    hint: t(`session.commands.hint.${command.name}`),
+    // Only the three that take one have a key; see `COMMANDS_WITH_ARGUMENTS`.
+    hint: takesArgument(command.name) ? t(`session.commands.hint.${command.name}`) : "",
     description: t(`session.commands.label.${command.name}`),
   };
 }

@@ -38,6 +38,17 @@ export const OBJECTIVE_LIMIT = 4_000;
 export const CADRE_COMMANDS = ["goal", "loop", "model", "diff", "review", "mcp"] as const;
 export type CadreCommand = (typeof CADRE_COMMANDS)[number];
 
+/**
+ * The ones that take something after the name, and therefore have a grammar to show.
+ *
+ * A separate list rather than an empty hint for the others: the i18n catalogue requires every
+ * English leaf to be a non-empty string with a Chinese counterpart, and a blank entry is
+ * indistinguishable from a translation somebody forgot. The menu consults this before asking for a
+ * key, so `session.commands.hint.*` exists for exactly these three.
+ */
+export const COMMANDS_WITH_ARGUMENTS = ["goal", "loop", "model"] as const;
+export type CommandWithArguments = (typeof COMMANDS_WITH_ARGUMENTS)[number];
+
 /** A surface a command opens rather than a change it makes. */
 export type SlashSurface = "diff" | "review" | "mcp";
 

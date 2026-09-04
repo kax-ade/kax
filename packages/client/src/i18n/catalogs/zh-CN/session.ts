@@ -170,9 +170,6 @@ export const session = {
       goal: "<条件> | clear | pause | resume",
       loop: "[间隔] <提示> | clear | pause | resume",
       model: "[模型 ID]",
-      diff: "",
-      review: "",
-      mcp: "",
     },
     refusal: {
       vendorLacksCapability: "{{vendor}} 无法就地完成此操作。",
