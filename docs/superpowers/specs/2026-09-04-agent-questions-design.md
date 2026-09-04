@@ -49,42 +49,65 @@ telling the client 'allow/deny is not the right control here', and both die at
 
 This design builds the missing surface once, for every vendor.
 
-## 0. Precondition: measure the ask before writing the mapping
+## 0. Measured, not inferred
 
-**§3's Claude mapping rests on one thing that has not been measured on this
-machine: that `AskUserQuestion` reaches CADRE through `can_use_tool` at all.**
+This section was a precondition: §3's mapping rested on the claim that
+`AskUserQuestion` reaches CADRE through `can_use_tool` at all, which nothing in
+this repo had ever seen — the tool appears in every recorded `system/init` tool
+list and in no recorded `can_use_tool`.
 
-The evidence is strong but indirect. The tool's own schema documents an
-`answers` field as *"user answers collected by the permission component"* and an
-`annotations` field as *"per-question annotations from the user"*, which says the
-permission channel is where answers come from. `requires_user_interaction` exists
-on the ask for exactly this class of tool. But every recorded fixture shows
-`AskUserQuestion` only in the init tool list, never as an ask, so nothing in this
-repo has seen one.
+**It has now been measured**, live against `claude` on 2026-09-04, by
+`crates/cadre-claude-sdk/tests/live_questions.rs`. Every inference held:
 
-Two things must be recorded before the mapping is written:
+| claim | result |
+|---|---|
+| the ask arrives as an ordinary `can_use_tool` | **yes** — `tool_name = "AskUserQuestion"` |
+| `requires_user_interaction` is set on it | **yes** — `Some(true)` |
+| input is `{questions:[…]}` with `question`, `header`, `multiSelect` | **yes**, all three present |
+| options carry `label` and `description` | **yes**; **no option ids**, confirming the ids in §1 are CADRE's own |
+| an answer travels as `Allow { updated_input }` | **yes** — the tool ran, `is_error = false` |
+| `answers` is keyed by question *text*, valued by option *label* | **yes** |
+| a `multi_select` answer is one delimited string, not an array | **yes — `", "`**, echoed back verbatim as `"SSO, MFA"` |
+| `annotations[<question>].notes` carries free text | **yes**, and the model is shown it |
 
-1. **One live `AskUserQuestion` ask**, captured into
-   `crates/cadre-claude-sdk/tests/fixtures/recorded/` in the shape the existing
-   fixtures use. What is needed from it: the `tool_name`, the exact `input`
-   shape (is it `{questions:[…]}`, are `multiSelect` and `header` present as the
-   tool schema says), and whether `requires_user_interaction` is `true` on it.
-2. **What happens under a disabled gate.** In `bypassPermissions` and
-   `acceptEdits` the CLI answers permissions itself and the adapter emits
-   `PermissionGateDisabled` (`claude/adapter.rs:447`). Whether an
-   `AskUserQuestion` in those modes reaches CADRE, is answered by the CLI, or
-   hangs is unknown, and it decides whether §5's card needs a "this session's
-   questions are being answered elsewhere" state.
+The measured tool result, in full:
 
-**§3 is therefore provisional and the rest of this design is not**, which is a
-claim worth being precise about rather than waving at. Measurement-independent:
-§1's event shapes and operation, §4's ledger, authorization, atomic claim and
-validation, §5's whole client, §6's setting. Dependent on §0 in full: §3's
-source (`can_use_tool` vs the `tool_use` content block), the `answers` value
-encoding, and whether a disabled gate needs §5 to grow a state. If the
-measurement contradicts §3, that section is rewritten and nothing else is —
-which is the point of normalizing at the adapter boundary (D11), and is why §0
-comes before it rather than being listed as step one of the plan.
+```text
+The user answered: "Which auth method should we use?"="OAuth" notes: measured
+by CADRE's live probe, "Which features should be enabled?"="SSO, MFA". Read the
+answers carefully — they may request clarification, changes, or that you not
+proceed — and follow what they actually say.
+```
+
+`preview` was **absent** from every option in the measured ask even though the
+tool schema carries it, which is why §1 has it optional. A card must render an
+option that has none.
+
+**What remains unmeasured** is the second half: what a *disabled gate* does with
+a question. In `bypassPermissions` and `acceptEdits` the CLI answers permissions
+itself and the adapter emits `PermissionGateDisabled` (`claude/adapter.rs:447`);
+whether an `AskUserQuestion` in those modes reaches CADRE, is answered by the CLI,
+or hangs is still unknown. It decides only whether §5's card needs a "this
+session's questions are being answered elsewhere" state, so it is a §5 addendum
+rather than a precondition — the mapping no longer waits on it.
+
+**One thing the measurement changed rather than confirmed:** see D13. The notes
+are rendered to the model *inline with the answer of the question they are keyed
+to*, so which question a card-level note lands on is visible to the model rather
+than being a neutral delivery detail.
+
+### How to re-run it
+
+```sh
+CADRE_CLAUDE_PATH="$HOME/.local/bin/claude.exe" \
+  cargo test -p cadre-claude-sdk --test live_questions -- --ignored --nocapture
+```
+
+It is `#[ignore]`d and costs one turn. **It sets no `--model`**, unlike
+`tests/live.rs`: that file pins `claude-haiku-4-5-20251001` to stay cheap, and on
+this machine that id answers `404` ("It may not exist or you may not have access
+to it"), so the turn fails before a tool is considered and the run measures
+nothing while looking like a protocol failure.
 
 ## Decisions
 
@@ -102,7 +125,7 @@ comes before it rather than being listed as step one of the plan.
 | D10 | **The PTY approval gate's 600s default is untouched.** | Turning off a security deadline is not something to fold into a UI feature. `DEFAULT_APPROVAL_DEADLINE_MS` (`pty/approval_hook.rs:129`) stays at `600_000`; D9's setting governs questions only. Changing it is a separate design. |
 | D11 | Normalization happens **in the Rust adapter**, per vendor; the client never learns a vendor's spelling. | It is where every other vendor shape becomes a CADRE event, and it is what makes D-level changes to one vendor's mapping invisible to the other four consumers. |
 | D12 | **Interrupt is not an escape hatch**, but the card must render a `cancelled` withdrawal. | Not designed as a way out. The event arrives from the adapter whether or not it is designed for, and a card still offering to answer a retired question is the defect `permission_withdrawn` exists to close. |
-| D13 | **One notes box per card, delivered on the first question's annotation.** | The vendor keys notes *per question* (`annotations[<question>].notes`) and this card has one box, so the mapping has to pick. Attaching the same text to every question would repeat it back to the model N times; attaching it to the first delivers it exactly once, and the model reads the whole tool result rather than treating the key as a claim about scope. Card-level `notes` in the answer schema means per-question notes can be added later without a wire change — the same extensibility argument as D8. The alternative, a notes box under every question, is more UI than the ask warrants for a field the vendor marks optional. |
+| D13 | **One notes box per card, delivered on the first question's annotation** — and the model does see it as attached to that question. | The vendor keys notes *per question* (`annotations[<question>].notes`) and this card has one box, so the mapping must pick. Attaching the same text to every question repeats it N times; the first delivers it once. **§0's measurement corrected the original rationale**, which claimed the key was a delivery vehicle rather than a claim about scope: the tool result renders as `…"Which auth method should we use?"="OAuth" notes: <text>, "Which features…"="SSO, MFA"`, so a card-level note is read by the model as a note on question one. Kept anyway, because with the overwhelmingly common single-question ask the attribution is exactly right, and the box is labelled for the card rather than for a question. If multi-question misattribution shows up in practice the fix is per-question notes, which card-level `notes` in the answer schema leaves open without a wire change — the same extensibility argument as D8. |
 | D14 | **A question is retired by one atomic claim, under the lock, before anything else happens.** | D7 removes the lease, so two people answering at the same instant is an ordinary event here rather than a freak one. Both would otherwise pass validation, both would reach the adapter, and two `question_answered` rows would name two people as the answerer of one question. The claim covers *every* retirement — answer, skip, expiry, session end, rebind, cancel — so an answer racing a withdrawal cannot be accepted after the withdrawal won. `SessionApprovals` already establishes the pattern and the reason: the entry is "removed under the lock, which is what decides a race between the deadline and a decision". |
 
 ## 1. The wire
@@ -222,8 +245,8 @@ belong on the approval prompt as buttons, which is its own change.
 
 ## 3. The Claude mapping
 
-> **Provisional pending §0.** Every value in this section is inferred from the
-> tool schema and the SDK wrapper, not recorded from a live ask.
+> **Measured.** Every value in this section was recorded from a live ask on
+> 2026-09-04 (§0), not inferred from the tool schema.
 
 In `pump` (`crates/cadre-adapter/src/claude/adapter.rs:423`), a
 `PermissionRequest` whose `tool_name` is `AskUserQuestion` emits
@@ -260,23 +283,22 @@ PermissionResult::Allow {
 }
 ```
 
-Two translations happen here, in opposite directions from §1's schema:
+Three translations happen here, in the opposite direction from §1's schema, and
+all three are measured:
 
 - **Keyed by question *text*, not by `questions[].id`**, because that is what the
   tool's own `answers` map is keyed by. CADRE's synthesized ids never reach the
-  vendor.
+  vendor. Two questions with identical text therefore collide, which is why an
+  ask carrying them is refused rather than answered.
 - **Values are option *labels*, not `optionIds`.** CADRE stores ids because a
-  label is display text that a re-ask can change; the adapter resolves each
-  `optionId` back to the label it was synthesized from when writing `answers`.
-  An `other` answer is sent as its literal text. A `multi_select` sends the
-  selected labels; whether the vendor wants them as a JSON array or a delimited
-  string is the third thing §0's measurement has to settle — the tool schema
-  types `answers` as `string` per question, which suggests a delimiter, and
-  guessing here is how an answer silently arrives as one nonsense option.
+  label is display text a re-ask can change; the adapter resolves each `optionId`
+  back to the label it was synthesized from. An `other` answer is sent as its
+  literal text.
+- **A `multi_select` is one `", "`-joined string, not an array.** Measured: the
+  probe sent `"SSO, MFA"` and the tool echoed it back unchanged. The tool schema
+  types `answers` as one string per question, and an array here is what would
+  make an answer arrive as a single nonsense option.
 - **`annotations` carries the card's notes on the first question only** (D13).
-
-This whole block is the highest-risk detail in the design and none of it may be
-written from inference; §0's recording settles all three points.
 
 **Refused asks.** Two shapes cannot be rendered and must not be emitted as
 events:
@@ -554,8 +576,15 @@ repo passing without exercising the behaviour they named.
   `Session::over_streams` — not on the helper directly. The existing comment is
   the rule: "a payload asserted anywhere but here is a payload asserted on a copy
   of the code that runs."
-- The recorded `AskUserQuestion` fixture from §0 replays into an `agent_question`
-  with the right kinds, options and `allowOther`.
+- A frozen fixture of §0's measured ask replays into an `agent_question` with the
+  right kinds, options and `allowOther`. The live probe
+  (`tests/live_questions.rs`) already exists and stays: it is the only thing that
+  can notice the vendor changing this protocol, and a frozen fixture by
+  construction cannot.
+- An option with **no `preview`** renders — measured, the vendor omits it.
+- A `multi_select` answer serializes to a `", "`-joined string. Assert the
+  delimiter itself, not just that a string came out: an array or a `","` without
+  the space is the failure this test exists for.
 - An answer produces `Allow { updated_input }` containing `answers` and
   `annotations`; a skip produces `Deny { message }` with `interrupt: None`.
 - A non-`AskUserQuestion` ask still produces `permission_request` — the
