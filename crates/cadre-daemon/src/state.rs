@@ -20,7 +20,8 @@ use cadre_protocol::generated::{
     DaemonEvent, EventKind, InjectedSpanKind, McpServerConfig, MentionState,
     PermissionWithdrawalCause,
     PermissionWithdrawnData,
-    Presence, PresenceViewer, QueueEntry, QueueState, Role, SessionActivityState, SessionEvent,
+    Presence, PresenceViewer, QueueEntry, QueueState, Role, SessionActivityState, SessionCommands,
+    SessionEvent,
     SessionEventEvent, SessionLifecycle,
     SessionLifecycleChange, SessionMode, SessionOccupant, SessionOccupantKind, SessionState,
     SessionStatus, SessionSummary, StateUpdateData, StopReason, Turn, Vendor, Viewer,
@@ -1757,6 +1758,46 @@ impl State {
                     at: message.at.clone(),
                 })
                 .collect(),
+        })
+    }
+
+    /// Publish what this session's `/` menu may offer. No-op when the session is gone.
+    ///
+    /// **Broadcast rather than replied**, like the queue above: the advertisement describes the
+    /// session rather than the asker, and every viewer's composer offers the same commands.
+    ///
+    /// Emitted on a **rebind** as well as on attach, and that is the case worth stating: a rebind
+    /// can change `can_set_model` — a session restarted onto another adapter — and a menu left
+    /// showing `/model` as refused would be exactly what this event exists to correct.
+    pub fn emit_session_commands(&mut self, session_id: &str) {
+        let Some(event) = self.session_commands(session_id) else { return };
+        self.emit(DaemonEvent::SessionCommands(event));
+    }
+
+    /// The same payload, to one connection. What an attach replays; see `ops::attach`.
+    ///
+    /// Sent whatever it holds, for the reason [`Self::reply_queue_state`] gives: this answers a
+    /// question, and a client that received silence could not tell "nothing to offer" from a daemon
+    /// too old to have an answer.
+    pub fn reply_session_commands(&mut self, ctx: &ReplyContext, session_id: &str) {
+        let Some(event) = self.session_commands(session_id) else { return };
+        self.reply(ctx, DaemonEvent::SessionCommands(event));
+    }
+
+    fn session_commands(&self, session_id: &str) -> Option<SessionCommands> {
+        let session = self.sessions.get(session_id)?;
+        Some(SessionCommands {
+            r#type: SessionCommands::TYPE.to_string(),
+            session_id: session_id.to_string(),
+            /*
+              Asked of the **live agent** rather than remembered, so the answer cannot go stale
+              behind a rebind. `rebind.rs` reads `can_set_model` off the same handle for the same
+              reason: it is a property of the process running now, not of the conversation.
+
+              The vendor's own commands are not here. Harvesting them is PR2; until then a session
+              offers CADRE's, which are the ones whose behaviour this daemon can promise.
+            */
+            commands: crate::commands_registry::cadre_commands(session.agent.can_set_model()),
         })
     }
 

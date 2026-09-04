@@ -863,6 +863,14 @@ impl SessionManager {
               before the code was written — an independent review is what noticed the gap.
             */
             state.reply_queue_state(ctx, session_id);
+            /*
+              And what the composer's `/` menu may offer here, out-of-band for the same reason the
+              queue is: it has no seq, so a `fromSeq` walk never reaches it. A client that attached
+              without this would open a menu with nothing in it and type every command as text —
+              which is what a daemon predating the event legitimately produces, and therefore
+              indistinguishable from one.
+            */
+            state.reply_session_commands(ctx, session_id);
         });
         // Outside `with_state`, because reading it means touching the bridge. See
         // `SessionManager::replay_pty_activity`.
