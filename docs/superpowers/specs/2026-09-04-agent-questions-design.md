@@ -76,10 +76,15 @@ Two things must be recorded before the mapping is written:
    hangs is unknown, and it decides whether §5's card needs a "this session's
    questions are being answered elsewhere" state.
 
-If the ask never arrives through `can_use_tool`, §3 changes shape — most likely
-to reading the `tool_use` content block and answering through a different
-mechanism — and every other section of this design stands unchanged. That is the
-point of normalizing at the adapter boundary (§3).
+**§3 is therefore provisional and the rest of this design is not**, which is a
+claim worth being precise about rather than waving at. Measurement-independent:
+§1's event shapes and operation, §4's ledger, authorization, atomic claim and
+validation, §5's whole client, §6's setting. Dependent on §0 in full: §3's
+source (`can_use_tool` vs the `tool_use` content block), the `answers` value
+encoding, and whether a disabled gate needs §5 to grow a state. If the
+measurement contradicts §3, that section is rewritten and nothing else is —
+which is the point of normalizing at the adapter boundary (D11), and is why §0
+comes before it rather than being listed as step one of the plan.
 
 ## Decisions
 
@@ -98,6 +103,7 @@ point of normalizing at the adapter boundary (§3).
 | D11 | Normalization happens **in the Rust adapter**, per vendor; the client never learns a vendor's spelling. | It is where every other vendor shape becomes a CADRE event, and it is what makes D-level changes to one vendor's mapping invisible to the other four consumers. |
 | D12 | **Interrupt is not an escape hatch**, but the card must render a `cancelled` withdrawal. | Not designed as a way out. The event arrives from the adapter whether or not it is designed for, and a card still offering to answer a retired question is the defect `permission_withdrawn` exists to close. |
 | D13 | **One notes box per card, delivered on the first question's annotation.** | The vendor keys notes *per question* (`annotations[<question>].notes`) and this card has one box, so the mapping has to pick. Attaching the same text to every question would repeat it back to the model N times; attaching it to the first delivers it exactly once, and the model reads the whole tool result rather than treating the key as a claim about scope. Card-level `notes` in the answer schema means per-question notes can be added later without a wire change — the same extensibility argument as D8. The alternative, a notes box under every question, is more UI than the ask warrants for a field the vendor marks optional. |
+| D14 | **A question is retired by one atomic claim, under the lock, before anything else happens.** | D7 removes the lease, so two people answering at the same instant is an ordinary event here rather than a freak one. Both would otherwise pass validation, both would reach the adapter, and two `question_answered` rows would name two people as the answerer of one question. The claim covers *every* retirement — answer, skip, expiry, session end, rebind, cancel — so an answer racing a withdrawal cannot be accepted after the withdrawal won. `SessionApprovals` already establishes the pattern and the reason: the entry is "removed under the lock, which is what decides a race between the deadline and a decision". |
 
 ## 1. The wire
 
@@ -130,7 +136,13 @@ export const AgentQuestionData = z.object({
   requestId: RequestId,
   /** What asked, for display and audit. Never branched on. */
   vendorTool: z.string(),
-  questions: z.array(AgentQuestion),
+  /**
+   * Non-empty, and the constraint is load-bearing: an ask with no questions has
+   * nothing for a card to render and nowhere for D13's notes to attach. An
+   * adapter that receives one refuses it (§3) rather than emitting an event whose
+   * only possible rendering is an empty box above a disabled composer.
+   */
+  questions: z.array(AgentQuestion).min(1),
   /** Whether this vendor carries free-text notes back with the answer. */
   allowNotes: z.boolean(),
 });
@@ -210,6 +222,9 @@ belong on the approval prompt as buttons, which is its own change.
 
 ## 3. The Claude mapping
 
+> **Provisional pending §0.** Every value in this section is inferred from the
+> tool schema and the SDK wrapper, not recorded from a live ask.
+
 In `pump` (`crates/cadre-adapter/src/claude/adapter.rs:423`), a
 `PermissionRequest` whose `tool_name` is `AskUserQuestion` emits
 `EventKind::AgentQuestion` instead of `EventKind::PermissionRequest`. The pending
@@ -263,6 +278,19 @@ Two translations happen here, in opposite directions from §1's schema:
 This whole block is the highest-risk detail in the design and none of it may be
 written from inference; §0's recording settles all three points.
 
+**Refused asks.** Two shapes cannot be rendered and must not be emitted as
+events:
+
+- **No questions** (`questions` empty — §1's `.min(1)`).
+- **Two questions with the same text.** The vendor's `answers` and `annotations`
+  maps are keyed by question text, so a duplicate makes one answer overwrite the
+  other and there is no encoding that recovers it.
+
+Both are denied with a message naming the problem, plus an `error` event so the
+refusal is visible rather than inferred from an agent that stops asking. The
+precedent is the `PermissionGateDisabled` arm: a control that silently does
+nothing is the one thing it may not be.
+
 A **skip** is:
 
 ```rust
@@ -275,13 +303,54 @@ PermissionResult::Deny {
 
 `interrupt: None` deliberately: a skipped question is not a stopped turn.
 
+**Expiry sends a different message, and the difference matters to the model.**
+
+```rust
+PermissionResult::Deny {
+    message: "No one answered within {n}s.",
+    interrupt: None,
+}
+```
+
+A human who skipped has made a judgement the model should respect and not
+re-litigate; a question nobody saw has not. Sending one message for both would
+tell the model a decision was made when none was — the same conflation D1 keeps
+out of the audit trail, one layer down. The existing gate already words its
+expiry exactly this way (`"no one answered within 600s"`), so this is the
+established phrasing rather than a new one.
+
+**Order, and what happens when a step fails.** The vendor is denied *first*, then
+the withdrawal is emitted:
+
+1. Claim the ledger entry atomically (D14). If it is already claimed, stop —
+   somebody answered in the meantime, and that answer stands.
+2. Send the deny to the vendor. **If this fails**, the tool call is beyond reach
+   and the failure is reported as an `error` event; the withdrawal is still
+   emitted, because the request is unanswerable either way and a client left
+   offering to answer it is the worse outcome.
+3. Emit `permission_withdrawn{cause:"expired"}`.
+
+Denying first is what makes the transcript's claim true: by the time a reader
+sees "withdrawn", the tool call really is refused rather than merely forgotten.
+This is the order `SessionApprovals` already uses, and its reasoning — in `pty`
+mode "the gate has already told the CLI **no**, so the tool call is refused, not
+merely forgotten" — is the reasoning here.
+
 **Unmappable tools keep their prompt but stop lying.** When
 `requiresUserInteraction` is `true` on a tool CADRE cannot render as a question,
-the event stays a `permission_request` and `PermissionPrompt` gains one line: the
-tool's own card is the interaction surface, so allowing it runs it as asked
-rather than answering anything. That closes the matrix's fourth defect —
-"the SDK models it; the adapter loses it" — without inventing a question that
-cannot be rendered.
+the event stays a `permission_request` and `PermissionPrompt` gains one line.
+
+The wording must not be the vendor's. `wire.rs` says "the tool's own card *is*
+the interaction surface", which is true in a terminal and **false here** — a
+session CADRE drives through the SDK has no card anywhere, so a reader told to
+use one is being sent to a surface that does not exist, and Allow runs the tool
+with nothing in it. What the line says instead is that CADRE cannot render this
+tool's interaction, so **Deny is the meaningful answer** and allowing it runs the
+tool unanswered. Deny stays focused, as it already is.
+
+That closes the matrix's fourth defect — "the SDK models it; the adapter loses
+it" — without inventing a question that cannot be rendered, and without
+inheriting a sentence that was written about a different runtime.
 
 ## 4. The daemon
 
@@ -295,9 +364,40 @@ with two differences:
   next to the approval check, with the divergence named in a comment, rather than
   as a parameter on a shared helper — a shared helper with a mode flag is how the
   two rules end up looking like one rule with a bug.
-- **First answer wins.** A second answer for a `requestId` already answered is
-  refused with the same staleness error a decided approval gets. The refusal is
-  reported, never silently swallowed.
+- **First answer wins, by claiming rather than by checking** (D14). The order is:
+  take the lock, look up the entry, **remove it**, release, then call the adapter.
+  A checked-then-acted sequence would let two simultaneous answers both pass —
+  which D7 makes an ordinary occurrence, not a freak one, since no lease
+  serializes the answerers — and produce two `question_answered` rows naming two
+  different people as the answerer of one question. The loser is refused with the
+  same staleness error a decided approval gets, before anything reaches the
+  vendor. The refusal is reported, never silently swallowed.
+- **Every retirement goes through the same claim.** Answer, skip, expiry,
+  `session_ended`, `rebound` and `cancelled` all remove the entry under the lock,
+  so an answer racing a withdrawal resolves one way or the other and never both.
+  Whichever loses is refused; whichever wins emits its event. There is no path
+  that emits a `question_answered` and a `permission_withdrawn` for one
+  `requestId`.
+
+**Validation, and where it lives.** The card cannot construct these, but a relay
+peer or an older client can, so the daemon rejects rather than forwards — a
+malformed answer that reaches the vendor either produces nonsense tool input or
+silently answers a different question than the one asked:
+
+| rejected | why |
+|---|---|
+| a `questionId` not in the ask | nothing to answer |
+| more than one `optionId` for a `select` | the ask said pick one |
+| an `optionId` not among that question's options | not offered |
+| duplicate `optionId`s in one answer | a selection is a set |
+| `other` when `allowOther` is `false` | not offered |
+| `notes` when `allowNotes` is `false` | not carried |
+| every field empty — no selections, no `other`, no `notes` | nothing was answered; a skip is `outcome:"skipped"` and says so |
+
+A **partial** answer is accepted: a card may answer two of three questions, and
+the vendor is sent what was answered. Forcing every question would make one
+unanswerable question block the ones the human could answer, and the model can
+see which keys are absent.
 
 D9's deadline: when the machine's configured question timeout is non-zero, an
 unanswered question expires into `permission_withdrawn{cause:"expired"}` and the
@@ -322,6 +422,16 @@ Two rules it must keep, both inherited:
   on an answered card and hides a later one.
 - **Answers and withdrawals stay in separate maps.** Merging them into one
   "settled" map is how a withdrawal ends up rendered as somebody's answer.
+
+**Several pending questions form a stack, and none is lost.** The card shows one
+at a time — the newest unanswered — so answering it makes the next-newest the
+newest unanswered, and the card re-renders as that one. Questions are therefore
+reached in reverse order of arrival, and the composer stays disabled until the
+stack is empty. Two properties follow and both are wanted: nothing is
+unreachable, and a burst of questions cannot produce a wall of cards above a
+composer nobody can type in. Claude asks up to four questions in a *single* ask,
+so a genuinely concurrent second ask is rare in the first place — but "rare" is
+not "impossible", which is why the ordering is stated rather than assumed.
 
 ### `components/AgentQuestionCard.tsx`
 
@@ -363,14 +473,22 @@ you.
 States, in precedence order — the same order `SessionPanel` already uses for
 approvals:
 
-| state | card |
-|---|---|
-| answered | read-only, "Answered by {name}" and the selections |
-| withdrawn | read-only, the withdrawal's own `reason`, never phrased as an answer |
-| session ended | "no longer applicable" |
-| observer | read-only, "you are observing this session" |
-| unknown `kind` present | "CADRE cannot render this question — answer in notes, or skip" |
-| otherwise | answerable |
+| state | source | card |
+|---|---|---|
+| answered | `question_answered` for this `requestId` | read-only, "Answered by {name}" and the selections |
+| withdrawn | `permission_withdrawn` for this `requestId` | read-only, the withdrawal's own `reason`, never phrased as an answer |
+| session ended | the session's own `status !== "running"` | "no longer applicable" |
+| observer | the viewer's role | read-only, "you are observing this session" |
+| unknown `kind` present | the event | "CADRE cannot render this question — answer in notes, or skip" |
+| otherwise | — | answerable |
+
+**"Session ended" is read from session status, not from a withdrawal**, and the
+two are independent on purpose. A daemon that dies without emitting anything
+still flips `status`, so a card that waited for `permission_withdrawn{cause:
+"session_ended"}` would stay answerable over a session that is gone — which is
+precisely the defect `permission_withdrawn` was added to close, reintroduced from
+the other side. Either source alone retires the card. This is also the rule
+`SessionPanel` already applies to approvals (`status !== "running"`).
 
 `occupied` is **absent** from that list on purpose: it gates approvals because
 they need the lease, and D7 says questions do not.
@@ -380,6 +498,20 @@ they need the lease, and D7 says questions do not.
 `TranscriptRuntimeProvider` already takes `disabled` (`SessionPanel.tsx:1483`),
 so it becomes `!writable || questionPending`, with one line above the field
 saying why and pointing at the card. Nothing else in the composer changes.
+
+**`questionPending` is derived, never latched, and that is what keeps a failed
+answer from wedging the pane.** It comes from `agentQuestions.ts` alone — not
+from a local "I clicked Send" flag — so every path out of a pending question
+re-enables the composer by the same mechanism: an answer, a skip, a withdrawal,
+an ended session. If the daemon *refuses* the answer (stale, unauthorized,
+adapter error) no retiring event arrives, the question is genuinely still
+pending, and the correct state is exactly what the derivation produces: the
+composer stays disabled and the card returns to answerable with the error shown
+on it. Skip is still there, so there is always a way out. The card keeps a local
+`sentFor` to disable its own buttons between click and event — the same
+acknowledgement `PermissionPrompt` needed for a slow link — but nothing outside
+the card reads it, because a latched flag that survives a refusal is how a
+composer ends up disabled with nothing left to answer.
 
 ### `transcript/convert.ts`
 
@@ -430,12 +562,29 @@ repo passing without exercising the behaviour they named.
   regression that matters most, since every existing approval path runs through
   the branch being added.
 - `requiresUserInteraction` survives on the unmapped path.
+- An empty `questions`, and two questions with the same text, are both refused
+  with an `error` event rather than emitted (§3).
+- Expiry's deny message differs from a skip's, and both reach the vendor before
+  their event is emitted. Assert the *order*: a test that only checks both
+  happened would pass with them reversed, which is the failure mode.
+- A deny that fails to reach the vendor still emits the withdrawal, plus an
+  `error`.
 - Codex's `answer_question` returns `Err`, and the daemon reports it.
 - Protocol round-trip and the generated Rust: `cargo test -p cadre-protocol`
-  after regeneration, never a hand edit.
+  after regeneration, never a hand edit. Include a case asserting `questions:
+  []` fails validation — `.min(1)` is the kind of constraint that survives a
+  regeneration only if something watches it.
 - Daemon: `write` answers, observer refused, second answer refused as stale,
   timeout `0` arms no timer, non-zero expires into
   `permission_withdrawn{cause:"expired"}`.
+- **Two answers submitted concurrently produce exactly one `question_answered`
+  and one refusal**, and the vendor is called once. The claim is a lock, so the
+  test has to actually race — two tasks released together, not two sequential
+  calls, which would pass against the broken checked-then-acted version too.
+- An answer racing a withdrawal produces one event, never both, in either
+  arrival order.
+- Every row of §4's validation table is rejected, and a partial answer is
+  accepted.
 
 ### TypeScript
 
@@ -447,7 +596,13 @@ repo passing without exercising the behaviour they named.
   six states, and the focus contract — **not** taken from a typing target, handed
   back on resolve. Query by role, not by label: an open Radix dialog aria-hides
   the page and `getByLabel("Message")` is ambiguous in this app.
-- Composer disabled while pending, re-enabled on answer, skip and withdrawal.
+- Composer disabled while pending, re-enabled on answer, skip, withdrawal and an
+  ended session — and, the case that motivated the rule, **still disabled but
+  answerable after a refused answer**, with Skip working.
+- A second question arriving while one is pending shows the newer; answering it
+  falls back to the older rather than re-enabling the composer.
+- Session status alone retires the card, with no `permission_withdrawn` in the
+  transcript.
 - `convert.test.ts`: `question_answered` produces a row; `agent_question`
   produces none.
 - A scenario in `scenarios/registry.tsx` and a screenshot pass, because the rule
