@@ -116,6 +116,10 @@ pub struct SpawnOptions {
     /// The binding's model, vendor-neutral. Separate from `args` because the daemon reasons about
     /// it — a model change is priced as a rebind tier.
     pub model: Option<String>,
+    /// The **vendor's** permission mode, and only ever one CADRE's own gate cannot produce. See
+    /// `cadre_adapter::SpawnOptions::permission_mode`; `None` means pass no flag, which is what
+    /// every mode CADRE answers itself resolves to.
+    pub permission_mode: Option<String>,
     pub env: BTreeMap<String, String>,
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
     pub cols: Option<i64>,
@@ -212,6 +216,14 @@ pub trait AgentSession: Send + Sync {
 
     async fn set_model(&self, _model: &str) -> Result<(), AgentError> {
         Err(AgentError::new("agent cannot change model in place"))
+    }
+
+    /// Put the **vendor** in a permission mode, without restarting. Only ever called for a mode
+    /// CADRE's own gate cannot produce, which today means `plan` and the `default` that leaves it;
+    /// `ask` and `bypass` are answered in `state.rs` and never reach an agent. See
+    /// `cadre_adapter::AgentSession::set_permission_mode`, which this seam mirrors.
+    async fn set_permission_mode(&self, _mode: &str) -> Result<(), AgentError> {
+        Err(AgentError::new("agent cannot change its permission mode in place"))
     }
 
     /// Stop the turn in flight, leaving the session usable. No-op where the agent cannot.

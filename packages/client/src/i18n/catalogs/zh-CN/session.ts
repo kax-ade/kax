@@ -396,6 +396,20 @@ export const session = {
     readOnly: "只读。服务器在会话启动处配置。",
   },
 
+  permissions: {
+    aria: "此会话的授权方式",
+    ask: "逐条询问",
+    bypass: "无需授权",
+    plan: "仅制定计划",
+    askDetail: "每次工具调用都要等人批准。默认如此。",
+    bypassDetail: "每次工具调用都立即执行，不询问任何人，包括你自己。",
+    planDetail: "让智能体先写出计划，而不是直接动手。",
+    planUnsupported: "{{vendor}} 没有计划模式。",
+    ownerOnly: "只有此会话的所有者才能关闭授权。",
+    bypassWhy: "此会话已关闭授权，每次工具调用都会直接执行。",
+    unknown: "未知（{{mode}}）",
+    unknownDetail: "此会话处于当前版本 CADRE 无法识别的模式。",
+  },
   transcript: {
     thinking: "思考过程",
     loading: "正在加载该会话……",

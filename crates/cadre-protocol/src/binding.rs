@@ -50,7 +50,8 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::generated::{
-    BindingSpec, McpServerConfig, MachineCapability, RebindTarget, RebindTier, SessionMode, Vendor,
+    BindingSpec, McpServerConfig, MachineCapability, PermissionMode, RebindTarget, RebindTier,
+    SessionMode, Vendor,
 };
 
 /// A spawn's untyped `args`, as it arrives from the wire.
@@ -245,6 +246,95 @@ impl ModeRefusalReason {
 pub struct ModeRefusal {
     pub reason: ModeRefusalReason,
     pub message: String,
+}
+
+/// Does this mode mean "do not ask anybody"? See `binding.ts`'s `permissionModeGrantsAll`.
+///
+/// **The only function in the daemon that may answer that question**, and it answers `false` for
+/// everything it does not recognise — including [`PermissionMode::Unknown`], which is reachable
+/// from the wire the moment a newer client names a mode this build has never heard of. A gate that
+/// tested `mode != Ask` instead would read that string as blanket permission, and the tool would
+/// have run before anybody could notice.
+///
+/// `None` is the daemon's own "nobody set one", which is `ask`.
+#[must_use]
+pub fn permission_mode_grants_all(mode: Option<&PermissionMode>) -> bool {
+    matches!(mode, Some(PermissionMode::Bypass))
+}
+
+/// Can `vendor` be put in `mode` at all? See `binding.ts`'s `permissionModeSupported`.
+///
+/// `Ask` and `Bypass` are CADRE's own gate and are therefore true for every vendor, present and
+/// future. `Plan` is the vendor's own — Claude has `--permission-mode plan`, Codex has no
+/// equivalent — and an unknown member is false, because a mode this build cannot name is one it
+/// cannot honour.
+#[must_use]
+pub fn permission_mode_supported(vendor: Vendor, mode: &PermissionMode) -> bool {
+    match mode {
+        PermissionMode::Ask | PermissionMode::Bypass => true,
+        PermissionMode::Plan => vendor == Vendor::Claude,
+        PermissionMode::Unknown(_) => false,
+    }
+}
+
+/// The vendor's own `--permission-mode` value a **spawn** should pass for this mode, if any.
+///
+/// `None` for everything CADRE's own gate handles, and `None` is not the same as "the default":
+/// it means *pass no flag at all*. The CLI renames what it receives — `ClaudeOptions::
+/// permission_mode` records `manual` coming back as `default` on `system/init` — so sending a mode
+/// we did not mean to change is one of the ways to change it.
+#[must_use]
+pub fn vendor_spawn_permission_mode(mode: &PermissionMode) -> Option<&'static str> {
+    match mode {
+        PermissionMode::Plan => Some("plan"),
+        _ => None,
+    }
+}
+
+/// What to tell the vendor when a **live** session moves from `from` to `to`, if anything.
+///
+/// Three cases, and the middle one is the one a single-value table would have lost:
+///
+/// - *into* `plan` — the vendor has to be told, because plan mode is its behaviour and not our
+///   gate's.
+/// - *out of* `plan` — the vendor has to be told **`default`**, or the agent goes on planning
+///   while CADRE's picker says it is not. A mapping that only knew how to enter a mode would leave
+///   sessions stuck in it.
+/// - anything else (`ask` ↔ `bypass`) — nothing. Those two are CADRE's own gate answering, and a
+///   round trip here would ask the CLI to change something that is not its business.
+#[must_use]
+pub fn vendor_permission_mode_change(
+    from: Option<&PermissionMode>,
+    to: &PermissionMode,
+) -> Option<&'static str> {
+    if let Some(entering) = vendor_spawn_permission_mode(to) {
+        return Some(entering);
+    }
+    matches!(from, Some(PermissionMode::Plan)).then_some("default")
+}
+
+/// Why [`permission_mode_supported`] said no, as a sentence for the person who asked.
+///
+/// Spelled here for [`mode_refusal`]'s reason: the daemon and the client both have to say it, and
+/// two hand-written sentences for one fact is how a user comes to believe they are two problems.
+#[must_use]
+pub fn permission_mode_refusal(vendor: Vendor, mode: &PermissionMode) -> Option<String> {
+    if permission_mode_supported(vendor, mode) {
+        return None;
+    }
+    let name = vendor_label(vendor);
+    Some(match mode {
+        PermissionMode::Plan => format!(
+            "{name} has no plan mode, so this conversation cannot be put in one. Planning is the \
+             agent's own behaviour rather than a permission CADRE can withhold, so no other \
+             machine will do better — ask for a plan in the message instead."
+        ),
+        other => format!(
+            "this daemon does not know the permission mode {other}, so it will not act on it. \
+             Every request here still goes to a person, which is what CADRE does when it cannot \
+             tell what was asked for."
+        ),
+    })
 }
 
 /// Why `(vendor, mode)` cannot be executed, said the same way at every surface that has to say
@@ -806,6 +896,14 @@ pub fn rebind_tier(
     if to.model.is_some() && to.model != from.model {
         bump(if can_set_model_in_place { RebindTier::T0 } else { RebindTier::T1 });
     }
+    // T0 unconditionally, and unlike `model` it does not degrade to T1 — `binding.ts` carries the
+    // argument: `ask`/`bypass` are CADRE's own gate and ask the vendor for nothing, and `plan` is a
+    // control request on the live session for the one vendor that has it. A vendor that has no such
+    // mode is *refused* by `permission_mode_supported` before a tier is computed, because a restart
+    // to reach a mode that does not exist would change nothing.
+    if to.permission_mode.is_some() && to.permission_mode != from.permission_mode {
+        bump(RebindTier::T0);
+    }
     // A `session.rebind` that names a different size still restarts, and is still priced as one:
     // *this* message tears the process down and starts a new one, so a target that names a size
     // the live binding does not have describes a restart, and the tier has to say so. (`pty.resize`
@@ -955,6 +1053,7 @@ mod tests {
             vendor: Vendor::Claude,
             mode: SessionMode::Sdk,
             model: None,
+            permission_mode: None,
             endpoint: None,
             mcp: None,
             cols: None,
@@ -967,6 +1066,7 @@ mod tests {
             vendor: None,
             mode: None,
             model: None,
+            permission_mode: None,
             endpoint: None,
             mcp_servers: None,
             cols: None,
@@ -1052,6 +1152,7 @@ mod tests {
             mcp_servers: Some(BTreeMap::new()),
             mode: Some(SessionMode::Sdk),
             model: Some("m".to_owned()),
+            permission_mode: Some(PermissionMode::Ask),
             rows: Some(24),
             extra: BTreeMap::new(),
         })
@@ -1134,6 +1235,57 @@ mod tests {
         // An empty target against an empty binding really is unchanged.
         let empty = RebindTarget { mcp_servers: Some(BTreeMap::new()), ..target() };
         assert_eq!(rebind_tier(&sdk(), &empty, true, None), None);
+    }
+
+    /// The fail-closed rule, which is the whole security argument of an *open* permission enum.
+    ///
+    /// `PermissionMode::Unknown` is reachable from the wire the moment a newer client names a mode
+    /// this build has never heard of -- `read`, say, which this enum is deliberately not shipping
+    /// yet. A gate that tested `mode != Ask` would take it as blanket permission.
+    #[test]
+    fn only_bypass_grants_everything_and_an_unknown_mode_never_does() {
+        assert!(permission_mode_grants_all(Some(&PermissionMode::Bypass)));
+        assert!(!permission_mode_grants_all(Some(&PermissionMode::Ask)));
+        assert!(!permission_mode_grants_all(Some(&PermissionMode::Plan)));
+        assert!(!permission_mode_grants_all(None));
+        assert!(!permission_mode_grants_all(Some(&PermissionMode::from("read".to_owned()))));
+        assert!(!permission_mode_grants_all(Some(&PermissionMode::from("bypass all".to_owned()))));
+    }
+
+    #[test]
+    fn offers_cadres_own_gate_everywhere_and_plan_only_where_the_vendor_has_one() {
+        for vendor in [Vendor::Claude, Vendor::Codex, Vendor::Gemini] {
+            assert!(permission_mode_supported(vendor, &PermissionMode::Ask));
+            assert!(permission_mode_supported(vendor, &PermissionMode::Bypass));
+            assert!(permission_mode_refusal(vendor, &PermissionMode::Bypass).is_none());
+        }
+        assert!(permission_mode_supported(Vendor::Claude, &PermissionMode::Plan));
+        assert!(!permission_mode_supported(Vendor::Codex, &PermissionMode::Plan));
+        // The sentence names the vendor and says no other machine will do better, so a reader does
+        // not go looking for one.
+        let refusal = permission_mode_refusal(Vendor::Codex, &PermissionMode::Plan)
+            .expect("codex has no plan mode");
+        assert!(refusal.contains("Codex"), "{refusal}");
+        assert!(refusal.contains("no other machine"), "{refusal}");
+        // And an unknown mode is refused rather than acted on, saying which way it fails.
+        let unknown = permission_mode_refusal(Vendor::Claude, &PermissionMode::from("read".to_owned()))
+            .expect("an unknown mode is not supported");
+        assert!(unknown.contains("goes to a person"), "{unknown}");
+    }
+
+    /// T0 and never T1, unlike `model` -- and asserted with `can_set_model_in_place: false`, which
+    /// is the point: a daemon with no in-place *model* switch still changes this in place, because
+    /// `ask`/`bypass` change what CADRE's own gate does and ask the vendor nothing.
+    #[test]
+    fn charges_t0_for_a_permission_mode_change_whatever_the_adapter_can_do() {
+        let to = RebindTarget { permission_mode: Some(PermissionMode::Bypass), ..target() };
+        assert_eq!(rebind_tier(&sdk(), &to, true, None), Some(RebindTier::T0));
+        assert_eq!(rebind_tier(&sdk(), &to, false, None), Some(RebindTier::T0));
+        let already = BindingSpec { permission_mode: Some(PermissionMode::Bypass), ..sdk() };
+        assert_eq!(rebind_tier(&already, &to, true, None), None);
+        // And it does not mask a restart the same target also asks for.
+        let with_mode = RebindTarget { mode: Some(SessionMode::Pty), ..to.clone() };
+        assert_eq!(rebind_tier(&sdk(), &with_mode, true, None), Some(RebindTier::T1));
     }
 
     #[test]

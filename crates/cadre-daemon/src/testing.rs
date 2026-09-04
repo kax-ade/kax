@@ -116,6 +116,12 @@ struct FakeState {
     /// Every model this session was asked to switch to in place, in order. A T0 rebind's whole
     /// observable effect on the agent.
     models: Vec<String>,
+    /// Every **vendor** permission mode this session was asked for, in order.
+    ///
+    /// Emptiness is the assertion as often as the contents are: `ask` and `bypass` are CADRE's own
+    /// gate and must reach no agent at all, so a test that switched them and found an entry here
+    /// would have found the daemon handing tool permissions to the CLI.
+    permission_modes: Vec<String>,
     interrupts: usize,
 }
 
@@ -134,6 +140,10 @@ pub struct FakeSession {
     /// — which is the only interesting timing, since that is what every real vendor does: claude
     /// answers its handshake milliseconds after the spawn, and an ACP agent whenever it likes.
     vendor_commands: Arc<AdvertisedCommands>,
+    /// A `set_permission_mode` that fails — the double for a `claude` too old to know the control
+    /// request, which the daemon has to report rather than leave a picker sitting on a mode the
+    /// session is not in.
+    permission_mode_error: Option<String>,
     /// Decremented exactly once, on the first `stop`. See [`FakeAdapter::live_peak`].
     live: Arc<Mutex<LiveAgents>>,
     stopped: Mutex<bool>,
@@ -206,6 +216,16 @@ impl FakeSession {
     #[must_use]
     pub fn stops(&self) -> usize {
         self.state.lock().unwrap().stops
+    }
+
+    /// Every **vendor** permission mode this session was asked for, in order.
+    ///
+    /// Emptiness is as much the assertion as the contents: `ask` and `bypass` are CADRE's own gate
+    /// and must reach no agent at all, so a test that switched them and found an entry here would
+    /// have found the daemon handing tool permissions to the CLI.
+    #[must_use]
+    pub fn permission_modes(&self) -> Vec<String> {
+        self.state.lock().unwrap().permission_modes.clone()
     }
 
     /// This session's event queue, so a test can make the agent talk **after** a command returned.
@@ -314,6 +334,17 @@ impl AgentSession for FakeSession {
         Ok(())
     }
 
+    /// Recorded rather than merely accepted, because the assertion the daemon's tests need is
+    /// *which* vendor mode was sent and *whether one was sent at all* -- `ask` and `bypass` must
+    /// reach no agent, and leaving `plan` has to send `default` rather than nothing.
+    async fn set_permission_mode(&self, mode: &str) -> Result<(), AgentError> {
+        if let Some(message) = self.permission_mode_error.clone() {
+            return Err(AgentError::new(message));
+        }
+        self.state.lock().unwrap().permission_modes.push(mode.to_string());
+        Ok(())
+    }
+
     async fn interrupt(&self) {
         self.state.lock().unwrap().interrupts += 1;
     }
@@ -379,6 +410,9 @@ pub struct FakeAdapterOptions {
     /// Defaults to `false`, matching [`crate::adapter::AgentSession::can_set_model`]: a double that
     /// claimed a capability by default would let a T0 test pass against an adapter that has none.
     pub can_set_model: bool,
+    /// Every `set_permission_mode` on a session this adapter starts fails with this message —
+    /// a `claude` build that does not know the control request.
+    pub permission_mode_error: Option<String>,
     /// What [`crate::adapter::AgentAdapter::models`] answers with.
     ///
     /// **Behind a lock so a test can fill it after registration**, which is the shape of the real
@@ -566,6 +600,7 @@ impl AgentAdapter for FakeAdapter {
                 }
                 Arc::new(memo)
             },
+            permission_mode_error: self.options.permission_mode_error.clone(),
             live: Arc::clone(&self.live),
             stopped: Mutex::new(false),
         });

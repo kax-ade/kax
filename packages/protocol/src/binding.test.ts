@@ -3,7 +3,8 @@ import {
   BindingChangedData, MODEL_HARVEST_OUTCOMES, MODE_REFUSAL_REASONS, MachineCapability,
   MachineModel, MachineModelHarvest, MachineProvider, McpServerConfig, ModelHarvestOutcome,
   PROVIDER_AUTH_MODES, ProviderAuthMode, ProviderProfile, ProviderProfileInput, ProviderReference,
-  ModeRefusalReason, RESERVED_ARG_KEYS, RESERVED_CLI_FLAGS, builtinModels,
+  ModeRefusalReason, PERMISSION_MODES, PermissionMode, RESERVED_ARG_KEYS, RESERVED_CLI_FLAGS,
+  builtinModels, permissionModeGrantsAll, permissionModeRefusal, permissionModeSupported,
   SpawnArgs, TERMINAL_CAPABLE_VENDORS, advertisesMode, endpointEnv, maxTier, mcpNames, modeRefusal,
   vendorCanSetModel,
   rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, reservedSpawnArg,
@@ -14,6 +15,55 @@ import { ClientCommand } from "./commands.js";
 import { DaemonEvent, EventKind, SessionSummary } from "./events.js";
 
 const sdk: BindingSpec = { vendor: "claude", mode: "sdk" };
+
+/**
+ * The fail-closed half of {@link PermissionMode}, which is the whole security argument of the
+ * field: an open enum preserves a string this build cannot honour, so the *reader* has to be the
+ * thing that refuses it.
+ */
+describe("permissionModeGrantsAll", () => {
+  it("is true for bypass and false for every other answer, including one from the future", () => {
+    expect(permissionModeGrantsAll("bypass")).toBe(true);
+    expect(permissionModeGrantsAll("ask")).toBe(false);
+    expect(permissionModeGrantsAll("plan")).toBe(false);
+    // The two that matter. `undefined` is a daemon that predates the field; `"read"` is the mode
+    // this enum is deliberately not shipping yet, and a reader that tested `mode !== "ask"` would
+    // have taken either as blanket permission.
+    expect(permissionModeGrantsAll(undefined)).toBe(false);
+    expect(permissionModeGrantsAll("read")).toBe(false);
+    expect(permissionModeGrantsAll("")).toBe(false);
+  });
+});
+
+describe("permissionModeSupported", () => {
+  it("offers CADRE's own gate everywhere and the vendor's plan mode only where it exists", () => {
+    for (const vendor of ["claude", "codex", "gemini"] as const) {
+      expect(permissionModeSupported(vendor, "ask")).toBe(true);
+      expect(permissionModeSupported(vendor, "bypass")).toBe(true);
+    }
+    expect(permissionModeSupported("claude", "plan")).toBe(true);
+    expect(permissionModeSupported("codex", "plan")).toBe(false);
+    expect(permissionModeSupported("gemini", "plan")).toBe(false);
+  });
+
+  it("refuses a mode it cannot name, and says which of the two reasons it is", () => {
+    expect(permissionModeSupported("claude", "read")).toBe(false);
+    expect(permissionModeRefusal("codex", "plan")).toBe("plan.unsupported");
+    expect(permissionModeRefusal("claude", "read")).toBe("mode.unknown");
+    expect(permissionModeRefusal("claude", "bypass")).toBeUndefined();
+  });
+
+  it("names the three modes that ship, so adding one is a deliberate edit here too", () => {
+    expect([...PERMISSION_MODES]).toEqual(["ask", "bypass", "plan"]);
+  });
+
+  it("carries an unknown mode through the wire rather than rejecting the frame", () => {
+    // The compatibility half: a summary from a newer daemon must parse, so the client can say "a
+    // mode this build does not know" instead of drawing a gated session over an ungated one.
+    expect(PermissionMode.parse("read")).toBe("read");
+    expect(() => PermissionMode.parse("")).toThrow();
+  });
+});
 
 describe("rebindTier", () => {
   it("is null when nothing changes, so a no-op rebind is not an error", () => {
@@ -26,6 +76,21 @@ describe("rebindTier", () => {
     // The portability ledger's "T0 may degrade to T1": no in-place mechanism means a restart, and
     // reporting T0 there would be exactly the silent toggle §4.2 forbids.
     expect(rebindTier(sdk, { model: "opus" }, false)).toBe("T1");
+  });
+
+  /*
+    T0 and never T1, which is the one tier rule in this file that does not depend on an adapter
+    capability: `ask`/`bypass` change what CADRE's own gate does with the next request and ask the
+    vendor nothing, and `plan` is a control request on the live session. `canSetModelInPlace: false`
+    is passed on purpose — a daemon with no in-place *model* switch still changes this in place.
+  */
+  it("charges T0 for a permission-mode change, whatever the adapter can do in place", () => {
+    expect(rebindTier(sdk, { permissionMode: "bypass" }, true)).toBe("T0");
+    expect(rebindTier(sdk, { permissionMode: "bypass" }, false)).toBe("T0");
+    expect(rebindTier({ ...sdk, permissionMode: "bypass" }, { permissionMode: "bypass" }, true))
+      .toBeNull();
+    // And it does not mask a restart the same target also asks for.
+    expect(rebindTier(sdk, { permissionMode: "bypass", mode: "pty" }, true)).toBe("T1");
   });
 
   it("charges T1 for mode, endpoint and MCP-set changes", () => {

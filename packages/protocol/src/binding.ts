@@ -28,6 +28,102 @@ export const SessionMode = z.enum(["sdk", "pty", "acp"]);
 export type SessionMode = z.infer<typeof SessionMode>;
 
 /**
+ * **How much of CADRE's own approval gate a person has switched off.**
+ *
+ * CADRE does not hand tool permissions to the vendor. A session is started with the gate on
+ * (`cadre_claude_sdk::ClaudeOptions::gate_tools`), every request becomes a `permission_request`
+ * event, and a human answers it — which is what makes a decision auditable and what lets somebody
+ * on another machine answer it. That is the default and it is `ask`.
+ *
+ * - `ask` — every request goes to a person. The default, and the only value a daemon that predates
+ *   this field can be in.
+ * - `bypass` — the gate answers `allow` itself. No prompt, no wait, and **no human in the record**;
+ *   see below on why that is said out loud rather than merely implemented.
+ * - `plan` — the *vendor's* plan mode, which is a different kind of thing from the two above and is
+ *   the reason this is one enum rather than a boolean. Planning is model behaviour: the agent is
+ *   told to produce a plan instead of acting, so no gate can imitate it and only a vendor that has
+ *   the mode can offer it ({@link permissionModeSupported}). The gate stays *on* underneath —
+ *   `plan` is not permission to do anything.
+ *
+ * # Two values that are deliberately absent, and what they are waiting for
+ *
+ * `read` and `write` — "approve reads automatically", "and edits inside this folder" — are the two
+ * people ask for most, and they need something this repo does not yet have: a **measured** list of
+ * which tools each vendor's gate actually sees. `can_use_tool` fires only for calls the CLI decides
+ * need permission (`crates/cadre-adapter/src/claude/adapter.rs`, and
+ * `docs/superpowers/specs/2026-08-17-permission-translation-matrix.md` §3 on the scheduler tools it
+ * never fires for), so a table built from the tool names a transcript happens to show would be a
+ * guess in both directions: it could auto-approve a mutation, or it could describe a mode that does
+ * nothing at all because reads never asked. Codex is worse — its five approval methods are known
+ * (`item/{commandExecution,fileChange,permissions}/requestApproval`, `execCommandApproval`,
+ * `applyPatchApproval`) but the params of a file change are not recorded anywhere here, so which
+ * files a patch touches cannot be answered, and "edits inside this folder" cannot be enforced.
+ *
+ * So they are not here. This enum takes them additively when the measurement exists.
+ *
+ * # An {@link openEnum}, and the fail-closed rule that goes with it
+ *
+ * Open rather than closed for the usual reason — a value added later must not make an older peer's
+ * parse of a whole frame fail — but the choice against `catch` is specific to this field and is a
+ * security argument rather than a compatibility one.
+ *
+ * `catch("ask")` would degrade an unknown mode to the default, and *that is the dangerous
+ * direction*: a newer daemon reporting a mode an older client has never heard of would have the
+ * client draw "every request goes to a person" over a session where that is false. Preserving the
+ * string lets the client say "a mode this build does not know" instead, which is honest.
+ *
+ * The other half of the rule belongs to whoever *acts* on the value: **an unrecognised mode is
+ * `ask`**. Preserve it for display, never for permission. `permissionModeGrantsAll` is that rule
+ * written once so no reader has to remember it.
+ */
+export const PERMISSION_MODES = ["ask", "bypass", "plan"] as const;
+export const PermissionMode = openEnum(PERMISSION_MODES);
+export type PermissionMode = OpenEnum<(typeof PERMISSION_MODES)[number]>;
+
+/** The value every session is in unless somebody changed it, and what absence means. */
+export const DEFAULT_PERMISSION_MODE: PermissionMode = "ask";
+
+/**
+ * Does this mode mean "do not ask anybody"?
+ *
+ * The **only** function that may answer that question, and it answers `false` for everything it
+ * does not recognise. A reader that compared `mode !== "ask"` instead would read a future
+ * `"read"` — or a typo, or a hostile string — as blanket permission, which is the one mistake this
+ * field can make that nobody would see until after the tool ran.
+ */
+export function permissionModeGrantsAll(mode: PermissionMode | undefined): boolean {
+  return mode === "bypass";
+}
+
+/**
+ * Can `vendor` be put in `mode` at all?
+ *
+ * Per vendor because `plan` is the vendor's own: Claude has `--permission-mode plan` and Codex has
+ * nothing equivalent, so offering it there would draw a control that could only ever be refused.
+ * `ask` and `bypass` are CADRE's own gate and therefore true everywhere, including for a vendor
+ * added later — which is why the default answer for an unknown mode is *false* but for these two is
+ * *true*: a mode this build does not know is one this build cannot honour.
+ *
+ * A client uses this to disable a row with the reason on it rather than to hide it, the way
+ * `DraftControls` already treats a provider a machine cannot run. See
+ * {@link permissionModeRefusal} for the sentence.
+ */
+export function permissionModeSupported(vendor: Vendor, mode: PermissionMode): boolean {
+  if (mode === "ask" || mode === "bypass") return true;
+  if (mode === "plan") return vendor === "claude";
+  return false;
+}
+
+/** Why {@link permissionModeSupported} said no, as a key a catalog translates. */
+export function permissionModeRefusal(
+  vendor: Vendor,
+  mode: PermissionMode,
+): "plan.unsupported" | "mode.unknown" | undefined {
+  if (permissionModeSupported(vendor, mode)) return undefined;
+  return mode === "plan" ? "plan.unsupported" : "mode.unknown";
+}
+
+/**
  * One `(vendor, mode)` pair a machine can actually execute — what an adapter *is*, on the wire.
  *
  * **Why this exists beside `capabilities: Vendor[]` rather than replacing it.** A vendor list answers
@@ -1059,6 +1155,11 @@ export const SpawnArgs = z
     /** Base URL for the vendor's API — the "GPT behind Claude" lever (§11). */
     endpoint: z.string().min(1).optional(),
     mode: SessionMode.optional(),
+    /**
+     * How much of CADRE's approval gate this conversation starts with switched off. See
+     * {@link PermissionMode}; absent is {@link DEFAULT_PERMISSION_MODE}, which is `ask`.
+     */
+    permissionMode: PermissionMode.optional(),
     /** Terminal size for a `pty` binding (§7.3). Ignored in every other mode. */
     cols: TerminalAxis.optional(),
     rows: TerminalAxis.optional(),
@@ -1411,6 +1512,17 @@ export const BindingSpec = z.object({
   vendor: Vendor,
   mode: SessionMode,
   model: z.string().min(1).optional(),
+  /**
+   * How much of the approval gate is off. On the binding rather than beside it because it is part
+   * of *how* this conversation is being executed, which is what makes a change to it a rebind —
+   * and therefore what makes it arrive at every other window through `binding_changed` rather than
+   * through a field only the client that set it knows about. An ungated session that looked gated
+   * in the next window would be the worst version of this feature.
+   *
+   * Absent means {@link DEFAULT_PERMISSION_MODE}: a daemon that predates the field asks about
+   * everything, which is the safe reading and also the true one.
+   */
+  permissionMode: PermissionMode.optional(),
   endpoint: z.string().min(1).optional(),
   /** MCP server names, sorted. The configs live in the spawn args; this is the identity. */
   mcp: z.array(z.string()).optional(),
@@ -1459,6 +1571,8 @@ export const RebindTarget = z.object({
   vendor: Vendor.optional(),
   mode: SessionMode.optional(),
   model: z.string().min(1).optional(),
+  /** See {@link BindingSpec.permissionMode}. Priced by {@link rebindTier} at T0. */
+  permissionMode: PermissionMode.optional(),
   endpoint: z.string().min(1).optional(),
   mcpServers: z.record(McpServerConfig).optional(),
   /** Terminal size for the resulting binding (§7.3). Only meaningful when it ends up in `pty`. */
@@ -1501,6 +1615,21 @@ export function rebindTier(
   if (to.endpoint !== undefined && to.endpoint !== from.endpoint) bump("T1");
   if (to.mcpServers !== undefined && !sameMcp(from.mcp, to.mcpServers, fromServers)) bump("T1");
   if (to.model !== undefined && to.model !== from.model) bump(canSetModelInPlace ? "T0" : "T1");
+  /*
+    **T0 unconditionally, and unlike `model` it does not degrade to T1.**
+
+    Not an optimism about adapters — a statement about where the mechanism lives. `ask` and
+    `bypass` are CADRE's *own* gate: changing between them changes what
+    `crates/cadre-daemon/src/state.rs` does with the next `permission_request` and asks the vendor
+    for nothing at all, so there is no in-place capability that could be missing and nothing a
+    restart would achieve. `plan` is the vendor's, and the one vendor that has it takes it as a
+    control request on the live session (`Session::set_permission_mode`), so it is in-place too.
+
+    Which leaves one case, and it is refused rather than priced: a vendor that has no such mode.
+    {@link permissionModeSupported} answers that before a tier is ever computed, because restarting
+    a process to reach a mode it does not have would be a restart that changes nothing.
+  */
+  if (to.permissionMode !== undefined && to.permissionMode !== from.permissionMode) bump("T0");
   // A `session.rebind` that names a different size still restarts, and is still priced as one.
   //
   // **The reason has changed, and the old one is now false.** This used to say that §7.3 made the

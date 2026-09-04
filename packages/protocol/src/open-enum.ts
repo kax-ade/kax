@@ -118,6 +118,7 @@ export const OPEN_ENUM_EXPORTS = [
   "McpServerStatus",
   "ModeRefusalReason",
   "ModelHarvestOutcome",
+  "PermissionMode",
   "PermissionWithdrawalCause",
   "PlanEntryPriority",
   "PlanEntryStatus",

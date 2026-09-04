@@ -212,6 +212,9 @@ pub struct HarnessOptions {
     pub max_live_mirrors: usize,
     /// Whether the sessions this adapter starts can change model in place — the T0/T1 difference.
     pub can_set_model: bool,
+    /// Every `set_permission_mode` fails with this message — a `claude` too old to know the control
+    /// request, which the daemon has to report rather than leave a picker lying.
+    pub permission_mode_error: Option<String>,
     /// Where `session.rename` and `session.setDone` are persisted. `None` keeps both in memory only,
     /// which is the default because most suites here never touch them.
     pub session_meta_store: Option<Arc<dyn cadre_daemon_support::session_meta::SessionMetaStore>>,
@@ -243,6 +246,7 @@ impl Default for HarnessOptions {
             stall: None,
             max_live_mirrors: 8,
             can_set_model: false,
+            permission_mode_error: None,
             session_meta_store: None,
             mirror_title_store: None,
             session_meta_cap: None,
@@ -269,6 +273,7 @@ impl Harness {
             send_error: options.send_error.clone(),
             stall: options.stall.clone(),
             can_set_model: options.can_set_model,
+            permission_mode_error: options.permission_mode_error.clone(),
             ..FakeAdapterOptions::default()
         });
         let mut registry = AdapterRegistry::new();
@@ -302,6 +307,17 @@ impl Harness {
     /// Spawn one session as `owner`, then clear the collected events.
     pub async fn spawn(&self, owner: &ReplyContext) {
         self.manager.handle(spawn_command(), owner).await;
+        self.settle().await;
+    }
+
+    /// A spawn of a named vendor, for the cases where the *vendor* is what is under test — a mode
+    /// only one of them has, a refusal that must name the right product.
+    pub async fn spawn_vendor(&self, vendor: cadre_protocol::generated::Vendor, owner: &ReplyContext) {
+        let mut command = spawn_command();
+        if let ClientCommand::SessionSpawn(spawn) = &mut command {
+            spawn.vendor = vendor;
+        }
+        self.manager.handle(command, owner).await;
         self.settle().await;
     }
 
@@ -343,6 +359,9 @@ pub fn spawn_args() -> cadre_protocol::generated::SpawnArgs {
         mcp_servers: None,
         mode: None,
         model: None,
+        // The harness spawns with the gate on, which is the shipped default and the state every
+        // suite but `permission_mode` means by "a session".
+        permission_mode: None,
         rows: None,
         extra: std::collections::BTreeMap::new(),
     }

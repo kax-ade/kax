@@ -204,6 +204,7 @@ fn adapter_options() -> FakeAdapterOptions {
 
 fn args_with(f: impl FnOnce(&mut SpawnArgs)) -> SpawnArgs {
     let mut args = SpawnArgs {
+        permission_mode: None,
         adapter_id: Some("rec".to_string()),
         cols: None,
         endpoint: None,
@@ -269,6 +270,7 @@ fn rebind(to: RebindTarget, accept: RebindTier, interrupt: bool) -> ClientComman
 
 fn target() -> RebindTarget {
     RebindTarget {
+        permission_mode: None,
         vendor: None,
         mode: None,
         model: None,
@@ -306,6 +308,7 @@ fn stdio(command: &str, root: &str) -> McpServerConfig {
 
 fn sdk_binding() -> BindingSpec {
     BindingSpec {
+        permission_mode: None,
         vendor: Vendor::Claude,
         mode: SessionMode::Sdk,
         model: None,
@@ -1633,6 +1636,7 @@ async fn awakening_a_discovered_conversation_carries_the_whole_binding_not_only_
                 r#type: SessionRebind::TYPE.to_string(),
                 session_id: "found-4".to_string(),
                 to: RebindTarget {
+                    permission_mode: None,
                     mode: Some(SessionMode::Pty),
                     model: Some("opus".to_string()),
                     endpoint: Some("https://proxy.test".to_string()),
@@ -1671,6 +1675,7 @@ async fn awakening_a_discovered_conversation_carries_the_whole_binding_not_only_
     assert_eq!(
         manager.binding_of("found-4"),
         Some(BindingSpec {
+            permission_mode: None,
             vendor: Vendor::Claude,
             mode: SessionMode::Pty,
             model: Some("opus".to_string()),

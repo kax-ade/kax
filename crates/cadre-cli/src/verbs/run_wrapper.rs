@@ -596,6 +596,8 @@ fn spawn_args(
         mcp_servers: None,
         mode: Some(SessionMode::Pty),
         model: model.map(str::to_string),
+        // See `session_client`: no flag from the CLI, so the gate is on.
+        permission_mode: None,
         rows: Some(rows),
         extra,
     }
@@ -1000,6 +1002,7 @@ mod tests {
             request_id: request_id.map(str::to_string),
             session_id: session_id.to_string(),
             summary: SessionSummary {
+                permission_mode: None,
                 conversation_id: None,
                 cwd: cwd.to_string(),
                 done: None,
