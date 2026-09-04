@@ -309,6 +309,19 @@ impl DaemonHost {
     /// `PluginsShared` exists to prevent.
     #[must_use]
     pub fn with_plugins(mut self, shared: Arc<crate::plugins::PluginsShared>) -> Self {
+        // Adopts whatever the earlier builders attached, exactly as `with_models` does when it has
+        // to build one: a host assembled `.with_asset_studio(r).with_plugins(shared)` would
+        // otherwise route local calls through its own field while settling an empty registry, so a
+        // disable would leave that child running and its capabilities live.
+        if let Some(studio) = &self.asset_studio {
+            shared.set_service(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio.clone()));
+        }
+        if let Some(godot) = &self.godot_ui_design {
+            shared.set_service(crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID, Arc::new(godot.clone()));
+        }
+        if let Some(node) = &self.node_runtime {
+            shared.set_node_runtime(Arc::clone(node));
+        }
         self.plugins = Some(shared);
         self
     }
