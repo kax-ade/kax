@@ -1,0 +1,49 @@
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./select.js";
+
+/**
+ * **The chevron points the way the menu opens.**
+ *
+ * Two halves, and only one of them can be asserted here. The *declared* direction is pure React --
+ * `dropUp` on the root seeds the arrow through a context, no layout involved -- so it belongs in
+ * jsdom. The *observed* direction is Radix's collision decision, which needs an engine that
+ * measures boxes: jsdom lays nothing out and reports every rect as zero, so a `data-side` read
+ * there would be fiction. `e2e/select-chevron.spec.ts` covers that half in Chromium.
+ *
+ * Asserted on lucide's own `lucide-chevron-up` / `-down` class rather than on a snapshot, because
+ * the claim is *which glyph*, and a snapshot would fail for a padding change too.
+ */
+function pick(dropUp: boolean) {
+  return render(
+    <Select dropUp={dropUp} value="a">
+      <SelectTrigger aria-label="thing">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="a">A</SelectItem>
+      </SelectContent>
+    </Select>,
+  );
+}
+
+describe("select trigger chevron", () => {
+  it("points down by default, which is where the menu goes", () => {
+    const { container } = pick(false);
+
+    expect(screen.getByLabelText("thing")).toBeTruthy();
+    expect(container.querySelector(".lucide-chevron-down")).toBeTruthy();
+    expect(container.querySelector(".lucide-chevron-up")).toBeNull();
+  });
+
+  /*
+    The case the app is full of: the composer's toolbar is the bottom edge of its card, so its four
+    pickers open upwards and used to point at the floor while doing it.
+  */
+  it("points up when the root declares that the menu opens upwards", () => {
+    const { container } = pick(true);
+
+    expect(container.querySelector(".lucide-chevron-up")).toBeTruthy();
+    expect(container.querySelector(".lucide-chevron-down")).toBeNull();
+  });
+});

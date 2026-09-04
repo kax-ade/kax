@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
+import { pickByLabel } from "../../test-support/select.js";
 import { PermissionsSection } from "./PermissionsSection.js";
 
 /**
@@ -83,12 +84,18 @@ describe("machine permissions section", () => {
     renderSection(fetchImpl);
 
     await screen.findByLabelText("permission for the member role");
-    expect((screen.getByLabelText("permission for the member role") as HTMLSelectElement).value).toBe("read");
-    expect((screen.getByLabelText("permission for the owner role") as HTMLSelectElement).value).toBe("write");
+    /*
+      The **label**, not the wire value, because the control is a Radix trigger rather than a
+      `<select>` and has no `.value` to read -- what it renders is the selected row's text. That is
+      also the honest assertion: `value === "read"` passed against a trigger showing anything at
+      all, and this one fails if the closed control stops naming the stored setting.
+    */
+    expect(screen.getByLabelText("permission for the member role").textContent).toBe("Read");
+    expect(screen.getByLabelText("permission for the owner role").textContent).toBe("Write");
 
     // A person with no row shows `inherit`, not a permission they were never given.
-    expect((screen.getByLabelText("permission for Bea") as HTMLSelectElement).value).toBe("inherit");
-    expect((screen.getByLabelText("permission for Cal") as HTMLSelectElement).value).toBe("none");
+    expect(screen.getByLabelText("permission for Bea").textContent).toBe("Use role");
+    expect(screen.getByLabelText("permission for Cal").textContent).toBe("No access");
     // The resolved answer is rendered too, so a setting that changes nothing is visibly inert.
     expect(screen.getByText("→ No access")).toBeTruthy();
     // Somebody holding a grant without being a member of the workspace says so.
@@ -132,7 +139,7 @@ describe("machine permissions section", () => {
     expect((toggle as HTMLInputElement).checked).toBe(false);
     expect(screen.getByText("Not shared. Only you can see this machine.")).toBeTruthy();
     // The grid stays usable, so the roles can be set before the switch is thrown.
-    expect((screen.getByLabelText("permission for the member role") as HTMLSelectElement).disabled)
+    expect((screen.getByLabelText("permission for the member role") as HTMLButtonElement).disabled)
       .toBe(false);
   });
 
@@ -141,7 +148,7 @@ describe("machine permissions section", () => {
     renderSection(fetchImpl);
     await screen.findByLabelText("permission for the member role");
 
-    await userEvent.selectOptions(screen.getByLabelText("permission for the member role"), "write");
+    await pickByLabel(userEvent.setup(), "permission for the member role", "Write");
 
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0]!.method).toBe("PUT");
@@ -155,12 +162,12 @@ describe("machine permissions section", () => {
     renderSection(fetchImpl);
     await screen.findByLabelText("permission for Bea");
 
-    await userEvent.selectOptions(screen.getByLabelText("permission for Bea"), "none");
+    await pickByLabel(userEvent.setup(), "permission for Bea", "No access");
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0]!.url).toBe("http://relay.test/machines/m-1/permissions/users/u-2");
     expect(calls[0]!.body).toEqual({ permission: "none" });
 
-    await userEvent.selectOptions(screen.getByLabelText("permission for Cal"), "inherit");
+    await pickByLabel(userEvent.setup(), "permission for Cal", "Use role");
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(calls[1]!.url).toBe("http://relay.test/machines/m-1/permissions/users/u-3");
     expect(calls[1]!.body).toEqual({ permission: "inherit" });

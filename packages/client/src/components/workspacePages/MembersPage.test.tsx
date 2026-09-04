@@ -6,6 +6,7 @@ import { AppProvider } from "../../react/context.js";
 import type { JoinedServer } from "../../store/context.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
+import { pickOption } from "../../test-support/select.js";
 import { MembersPage } from "./MembersPage.js";
 
 const SERVER: JoinedServer = {
@@ -135,7 +136,8 @@ function mount(seeded: ReturnType<typeof seed>, permissions: Record<string, Perm
 }
 
 const button = (name: string) => screen.getByLabelText(name) as HTMLButtonElement;
-const select = (name: string) => screen.getByLabelText(name) as HTMLSelectElement;
+/** A Radix select's trigger is a `button`, so `disabled` is read off it exactly as before. */
+const select = (name: string) => screen.getByLabelText(name) as HTMLButtonElement;
 const roster = () => screen.findByLabelText("workspace members");
 
 /**
@@ -190,8 +192,8 @@ describe("MembersPage roster", () => {
     await roster();
     const user = userEvent.setup();
 
-    await user.selectOptions(await screen.findByLabelText("member to add"), "u-cal");
-    await user.selectOptions(select("role to add with"), "viewer");
+    await pickOption(user, await screen.findByLabelText("member to add"), "Cal");
+    await pickOption(user, select("role to add with"), "viewer");
     await user.click(button("add member"));
 
     expect(seeded.stubs.addWorkspaceMember).toHaveBeenCalledWith("ws-core", "u-cal", "viewer");
@@ -379,15 +381,24 @@ describe("MembersPage across a server switch", () => {
     await waitFor(() => expect(screen.queryByText(/Studio/)).toBeNull());
   });
 
+  /*
+    The menu is **opened** to look in it, twice, because a Radix select renders its rows only while
+    it is open -- a native `<select>` kept every `<option>` in the document, which is why this case
+    used to assert on them without touching anything. Escape between the two looks, so the second
+    `findByRole` cannot pass on a row left behind by the first.
+  */
   it("stops offering the previous server's directory to add from", async () => {
     const seeded = seed("owner");
     mount(seeded);
-    await screen.findByLabelText("member to add");
+    const user = userEvent.setup();
+    await user.click(await screen.findByLabelText("member to add"));
     await waitFor(() => expect(screen.getByRole("option", { name: "Cal" })).toBeDefined());
+    await user.keyboard("{Escape}");
 
     switchToB(seeded, []);
 
     // Adding Cal here would post a userId this relay has never heard of.
+    await user.click(await screen.findByLabelText("member to add"));
     await waitFor(() => expect(screen.queryByRole("option", { name: "Cal" })).toBeNull());
     expect(await screen.findByRole("option", { name: "Dex" })).toBeDefined();
   });

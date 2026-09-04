@@ -56,6 +56,7 @@ import {
   SORT_MODES,
   type SortMode,
 } from "../../search/results.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { SearchBar } from "./SearchBar.js";
 import { SearchEmpty } from "./SearchEmpty.js";
 import { SearchFacets } from "./SearchFacets.js";
@@ -358,18 +359,26 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
       {sorted.length > 0 ? (
         <label className="flex items-center justify-end gap-1 text-[10px] text-muted-foreground">
           {t("search.sort.label")}
-          <select
-            aria-label={t("search.sort.labelAria")}
-            className="rounded border border-input bg-background px-1 py-0.5 text-[10px]"
-            value={sort}
-            onChange={(event) => setSort(event.target.value as SortMode)}
-          >
-            {SORT_MODES.map((mode) => (
-              <option key={mode} value={mode}>
-                {t(`search.sort.${mode}`)}
-              </option>
-            ))}
-          </select>
+          <Select value={sort} onValueChange={(next) => setSort(next as SortMode)}>
+            {/* `text-[10px]` and `h-6`, because this whole line is a footnote above the results and
+                the shared `xs` size is a step louder than that. `text-foreground` against the
+                `text-muted-foreground` on the label around it: the word "Sort" is chrome and the
+                chosen mode is the value, and the value is what a reader is checking. */}
+            <SelectTrigger
+              size="xs"
+              className="h-6 text-[10px] text-foreground"
+              aria-label={t("search.sort.labelAria")}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {SORT_MODES.map((mode) => (
+                <SelectItem key={mode} value={mode}>
+                  {t(`search.sort.${mode}`)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </label>
       ) : null}
 

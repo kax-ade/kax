@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
 import type { Controller, MachineProvidersSnapshot } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
+import { pickOption } from "../../test-support/select.js";
 import { MachineRowMenu } from "../MachineRowMenu.js";
 import { MachineSettingsPage } from "../workspacePages/MachineSettingsPage.js";
 import { WorkspacePageHost } from "../workspacePages/WorkspacePageHost.js";
@@ -476,10 +477,11 @@ describe("MachineSettingsPage - local folders", () => {
     expect(within(dialog).getByRole("heading", { name: /^D:/ })).toBeTruthy();
     expect(rows()).toEqual(["register C:/Users/admin", "register D:/scratch/api"]);
 
-    await userEvent.selectOptions(within(dialog).getByLabelText("group detected folders"), "none");
+    const user = userEvent.setup();
+    await pickOption(user, within(dialog).getByLabelText("group detected folders"), "No grouping");
     // Busiest first once the groups are gone.
     expect(rows()).toEqual(["register D:/scratch/api", "register C:/Users/admin"]);
-    await userEvent.selectOptions(within(dialog).getByLabelText("sort detected folders"), "recent");
+    await pickOption(user, within(dialog).getByLabelText("sort detected folders"), "Last used");
     expect(rows()).toEqual(["register C:/Users/admin", "register D:/scratch/api"]);
 
     await userEvent.type(within(dialog).getByLabelText("filter detected folders"), "scratch");
@@ -1119,14 +1121,14 @@ describe("MachineSettingsPage - providers", () => {
       writeMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: VERSIONS, modelDefaults: DEFAULTS })),
     });
     renderProviders(seed(), controller);
-    const picker = (await screen.findByLabelText(
-      "the model Claude starts with on this machine",
-    )) as HTMLSelectElement;
+    const picker = await screen.findByLabelText("the model Claude starts with on this machine");
     // What the machine stored, matched against the *advertised* string rather than the complete id
-    // this page displays the row under.
-    expect(picker.value).toBe("sonnet");
+    // this page displays the row under. Read off the closed trigger, which is where a Radix select
+    // renders the chosen row -- and the id is in that text, so this still fails if the control
+    // lands on a different spelling.
+    expect(picker.textContent).toBe("Sonnet \u2014 sonnet");
 
-    await userEvent.selectOptions(picker, "claude-opus-5[1m]");
+    await pickOption(userEvent.setup(), picker, /claude-opus-5\[1m]/);
     await waitFor(() =>
       expect(controller.writeMachineModels).toHaveBeenCalledWith(
         "m-1",
@@ -1146,7 +1148,7 @@ describe("MachineSettingsPage - providers", () => {
     });
     renderProviders(seed(), controller);
     const picker = await screen.findByLabelText("the model Claude starts with on this machine");
-    await userEvent.selectOptions(picker, "");
+    await pickOption(userEvent.setup(), picker, "Let Claude decide");
     await waitFor(() =>
       expect(controller.writeMachineModels).toHaveBeenCalledWith(
         "m-1",
@@ -1173,13 +1175,11 @@ describe("MachineSettingsPage - providers", () => {
       ),
     });
     renderProviders(seed(), controller);
-    const picker = (await screen.findByLabelText(
-      "the model Claude starts with on this machine",
-    )) as HTMLSelectElement;
-    expect(picker.value).toBe("claude-sonnet-5");
+    const picker = await screen.findByLabelText("the model Claude starts with on this machine");
     expect(screen.queryByText("claude-sonnet-5 (not offered here any more)")).toBeNull();
-    // And it is the Sonnet row wearing that spelling, not a nameless extra entry.
-    expect(picker.selectedOptions[0]?.textContent).toBe("Sonnet — claude-sonnet-5");
+    // The stored spelling *and* the row it belongs to, in one assertion now that the trigger shows
+    // the chosen row's own text: it is the Sonnet row wearing that spelling, not a nameless extra.
+    expect(picker.textContent).toBe("Sonnet — claude-sonnet-5");
   });
 
   /**
@@ -1194,11 +1194,8 @@ describe("MachineSettingsPage - providers", () => {
       ),
     });
     renderProviders(seed(), controller);
-    const picker = (await screen.findByLabelText(
-      "the model Claude starts with on this machine",
-    )) as HTMLSelectElement;
-    expect(picker.value).toBe("claude-retired-3");
-    expect(screen.getByText("claude-retired-3 (not offered here any more)")).toBeTruthy();
+    const picker = await screen.findByLabelText("the model Claude starts with on this machine");
+    expect(picker.textContent).toBe("claude-retired-3 (not offered here any more)");
   });
 
   /**
@@ -1208,13 +1205,17 @@ describe("MachineSettingsPage - providers", () => {
    */
   it("does not offer the sentinel as a machine default", async () => {
     renderProviders(seed(), withProviders());
-    const picker = (await screen.findByLabelText(
-      "the model Claude starts with on this machine",
-    )) as HTMLSelectElement;
-    expect([...picker.options].map((option) => option.value)).not.toContain("default");
-    // And with nothing stored it sits on the row that says the vendor decides.
-    expect(picker.value).toBe("");
-    expect(screen.getByText("Let Claude decide")).toBeTruthy();
+    const picker = await screen.findByLabelText("the model Claude starts with on this machine");
+    // With nothing stored it sits on the row that says the vendor decides -- read off the trigger,
+    // because that row's value is a sentinel this component owns and never leaves it.
+    expect(picker.textContent).toBe("Let Claude decide");
+
+    // The menu is opened to enumerate it: a Radix select has rows only while it is open. Every row
+    // names the id it sends, so the sentinel would be visible as one of them.
+    await userEvent.setup().click(picker);
+    const offered = (await screen.findAllByRole("option")).map((option) => option.textContent);
+    expect(offered).not.toContain("Default — default");
+    expect(offered.filter((text) => text?.endsWith("default"))).toEqual([]);
   });
 
   it("removes a model id by sending the list without it", async () => {

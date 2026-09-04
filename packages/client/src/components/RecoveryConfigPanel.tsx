@@ -9,6 +9,7 @@ import { useT } from "../i18n/index.js";
 import { Button } from "./ui/button.js";
 import { Input } from "./ui/input.js";
 import { Label } from "./ui/label.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 
 export type RecoveryMode = "none" | "guardians" | "org-key";
 
@@ -119,17 +120,17 @@ export function RecoveryConfigPanel({
     <section className="flex w-full max-w-2xl flex-col gap-4 p-4 text-sm">
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-base font-semibold">{t("signin.recoveryConfig.title")}</h2>
-        <select
-          aria-label={t("signin.recoveryConfig.modeAria")}
-          className="h-9 rounded-md bg-accent px-3 text-sm"
-          value={mode}
-          onChange={(event) => setMode(event.target.value as RecoveryMode)}
-        >
-          {/* The `value` is the wire mode and never moves; only the label is translated. */}
-          <option value="none">{t("signin.recoveryConfig.modeNone")}</option>
-          <option value="guardians">{t("signin.recoveryConfig.modeGuardians")}</option>
-          <option value="org-key">{t("signin.recoveryConfig.modeOrgKey")}</option>
-        </select>
+        <Select value={mode} onValueChange={(next) => setMode(next as RecoveryMode)}>
+          <SelectTrigger className="w-auto" aria-label={t("signin.recoveryConfig.modeAria")}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {/* The `value` is the wire mode and never moves; only the label is translated. */}
+            <SelectItem value="none">{t("signin.recoveryConfig.modeNone")}</SelectItem>
+            <SelectItem value="guardians">{t("signin.recoveryConfig.modeGuardians")}</SelectItem>
+            <SelectItem value="org-key">{t("signin.recoveryConfig.modeOrgKey")}</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
 
       {mode === "guardians" ? (

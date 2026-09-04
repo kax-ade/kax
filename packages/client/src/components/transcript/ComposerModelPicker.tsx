@@ -250,7 +250,11 @@ export function ComposerModelPicker({
         than a read-only one's. Tying it to `disabled` would have implied it becomes live once the
         turn ends.
       */}
-      <Select value={vendor ?? ""} disabled>
+      {/* `dropUp` for the reason the draft card's four carry it: the toolbar row is the bottom edge
+          of the composer card. Set on the dead provider pill too, so its chevron matches the live
+          model pill beside it -- a disabled control that disagrees with its neighbour reads as the
+          one that is broken. */}
+      <Select dropUp value={vendor ?? ""} disabled>
         <SelectTrigger
           data-testid="composer-provider"
           aria-label={t("session.transcript.providerAria")}
@@ -275,6 +279,7 @@ export function ComposerModelPicker({
         </SelectContent>
       </Select>
       <Select
+        dropUp
         // The *option's* id rather than the running one, which differ by the modifier when the
         // session is at 1M. See {@link selected}.
         value={option?.id ?? ""}

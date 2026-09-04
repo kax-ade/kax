@@ -67,7 +67,14 @@ test("Invite people opens workspace settings scrolled to the invite section", as
   // list rather than disabled: the relay answers 400 for it, and a greyed-out entry would read as
   // "ask someone with more authority" instead of "this is not a thing".
   await expect(settings.getByLabel("invite role")).toBeEnabled();
-  await expect(settings.getByLabel("invite role").getByRole("option", { name: "owner" })).toHaveCount(0);
+  // The menu has to be **opened** to look in it. Radix renders the rows only while it is open and
+  // portals them to `body`, so both halves of the old assertion were wrong once this stopped being
+  // a native `<select>`: scoped inside the trigger it matched nothing whatever the list held, and
+  // `toHaveCount(0)` then passed for the wrong reason.
+  await settings.getByLabel("invite role").click();
+  await expect(page.getByRole("option", { name: "member" })).toBeVisible();
+  await expect(page.getByRole("option", { name: "owner" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await expect(settings.getByRole("button", { name: "create invite" })).toBeEnabled();
 });
 
