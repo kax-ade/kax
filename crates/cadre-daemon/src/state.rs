@@ -1477,7 +1477,25 @@ impl State {
         // occurrence there) and false for every line of a conversation read off disk.
         let ts = event.occurred_at.as_deref().unwrap_or(now.as_str());
         let emitted = session.emit_event(event.kind, data, ts);
+        /*
+          **Has the agent learned its commands since we last said?**
+
+          An agent's own command list arrives *after* the spawn — claude's rides the `initialize`
+          answer that lands milliseconds later, an ACP agent's comes as a notification whenever it
+          likes — so the advertisement made at registration is complete only by luck, and the
+          composer of a client that spawned a chat and started typing would offer CADRE's commands
+          alone until it re-attached.
+
+          Checked here because this is the one place every agent, of every vendor, is heard from,
+          and because the check is an atomic load: `commands_changed` compares a revision, not a
+          list. The emit itself is rare — once per session for claude, once per re-advertisement for
+          ACP — so the cost is the load, not the broadcast.
+        */
+        let changed = session.commands_changed();
         self.on_emitted(session_id, emitted);
+        if changed {
+            self.emit_session_commands(session_id);
+        }
     }
 
     /// Emit a manager-authored event into a session's numbered stream.
@@ -1790,14 +1808,18 @@ impl State {
             r#type: SessionCommands::TYPE.to_string(),
             session_id: session_id.to_string(),
             /*
-              Asked of the **live agent** rather than remembered, so the answer cannot go stale
-              behind a rebind. `rebind.rs` reads `can_set_model` off the same handle for the same
-              reason: it is a property of the process running now, not of the conversation.
+              Both halves asked of the **live agent** rather than remembered, so neither can go
+              stale behind a rebind. `rebind.rs` reads `can_set_model` off the same handle for the
+              same reason: these are properties of the process running now, not of the conversation.
 
-              The vendor's own commands are not here. Harvesting them is PR2; until then a session
-              offers CADRE's, which are the ones whose behaviour this daemon can promise.
+              The vendor's list is empty until its agent has said — a handshake that has not landed,
+              an agent that advertises none — and the merge then yields CADRE's own, which are the
+              ones this daemon can promise the behaviour of anyway.
             */
-            commands: crate::commands_registry::cadre_commands(session.agent.can_set_model()),
+            commands: crate::commands_registry::merge(
+                crate::commands_registry::cadre_commands(session.agent.can_set_model()),
+                session.agent.vendor_commands(),
+            ),
         })
     }
 

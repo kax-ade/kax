@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use cadre_protocol::generated::{EventKind, McpServerConfig, SessionMode, Vendor};
+use cadre_protocol::generated::{EventKind, McpServerConfig, SessionMode, SlashCommand, Vendor};
 use serde_json::Value;
 
 use crate::availability::AdapterAvailability;
@@ -403,6 +403,33 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
     /// these for discovery dedup.
     fn vendor_session_id(&self) -> Option<String> {
         None
+    }
+
+    /// The vendor's own slash commands, for the composer's `/` menu. Empty until learned.
+    ///
+    /// A **pull**, like [`AgentAdapter::models`], rather than an event: this is a fact about the
+    /// running agent that a client asks after, not a thing that happens in a conversation. Pushing
+    /// it through the event stream would put it in the transcript and the archive, where a
+    /// renderer has nothing to do with it — the objection `cadre-acp`'s normalizer already records
+    /// for the ACP notification this reads.
+    ///
+    /// Empty is the honest default and means "this session has nothing to add", which covers the
+    /// vendor that offers no list, the handshake that has not landed, and the one that never will.
+    /// The client still has CADRE's own commands, which are the ones whose behaviour CADRE can
+    /// promise anyway.
+    fn vendor_commands(&self) -> Vec<SlashCommand> {
+        Vec::new()
+    }
+
+    /// Bumped whenever [`Self::vendor_commands`] would answer differently. `0` means never learned.
+    ///
+    /// **The daemon polls this per agent event, so it must be cheap** — an atomic load, not a
+    /// parse. That is the whole reason it exists as a separate method rather than the daemon
+    /// diffing the list itself: a claude handshake carries eighty-odd commands with
+    /// paragraph-length descriptions, and cloning that on every chunk of a streaming turn to
+    /// discover that nothing changed would be absurd.
+    fn vendor_commands_revision(&self) -> u64 {
+        0
     }
 
     /// Consumed byte offset of a file-tailing session, so the daemon can evict an idle mirror's

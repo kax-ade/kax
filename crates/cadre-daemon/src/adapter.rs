@@ -184,6 +184,23 @@ pub trait AgentSession: Send + Sync {
     ///
     /// Presence *is* the advertisement, so an adapter cannot claim a capability the running process
     /// does not have.
+    /// The vendor's own slash commands, for the composer's `/` menu. Empty until learned.
+    ///
+    /// A pull rather than an event, for the reason `cadre_adapter::types::AgentSession` states: a
+    /// command list is a fact about the running agent that a client asks after, not a thing that
+    /// happened in the conversation, and an event would file it in the archive.
+    fn vendor_commands(&self) -> Vec<cadre_protocol::generated::SlashCommand> {
+        Vec::new()
+    }
+
+    /// Bumped whenever [`Self::vendor_commands`] would answer differently. `0` means never learned.
+    ///
+    /// **Polled once per agent event**, so it has to be an atomic load rather than a parse — see
+    /// `State::on_agent_event`, which is what re-advertises when this moves.
+    fn vendor_commands_revision(&self) -> u64 {
+        0
+    }
+
     fn can_set_model(&self) -> bool {
         false
     }

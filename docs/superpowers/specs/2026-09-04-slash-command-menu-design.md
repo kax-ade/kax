@@ -108,10 +108,22 @@ project command exists only where its file does.
 cannot reproduce on codex, so a uniform approximation that shadowed it would be a
 downgrade — the principle in §2, applied against the temptation to grow Tier 1.
 
-Sources: claude's `initialize.commands`; ACP's `available_commands_update`, which
-`normalize.rs` stops dropping; codex's equivalent. Descriptions arrive **already localised
-by the vendor** (several entries in the recorded fixture are Chinese), so they are not run
-through i18n, and they are untrusted strings rendered as text, never as markup.
+Sources: claude's `initialize.commands`, and ACP's `available_commands_update`, which
+`normalize.rs` stops dropping. Descriptions arrive **already localised by the vendor**
+(several entries in the recorded fixture are Chinese), so they are not run through i18n, and
+they are untrusted strings rendered as text, never as markup.
+
+**Codex has no such list, and that is measured rather than assumed.** Its app-server
+`InitializeResponse` carries `userAgent`, `codexHome`, `platformFamily` and `platformOs` and
+nothing else, and no request or notification in the generated schema advertises commands
+(`codex app-server generate-ts`, read 2026-09-05). Codex's slash commands are **RPC methods**
+— `thread/goal/set`, `thread/goal/clear`, `thread/compact/start`, `review/start`,
+`model/list`, `skills/list` — so there is nothing to harvest, and a codex session's menu is
+CADRE's own commands alone.
+
+That asymmetry is worth stating rather than leaving as a silence, and it cuts the other way
+for Tier 2: `thread/compact/start` is exactly the mechanism a uniform `/compact` would need on
+codex (#592), so the vendor that harvests worst is the one whose *unification* is best served.
 
 ### 4.2 Shadowing
 
@@ -254,7 +266,13 @@ implementation; if nothing does, that is a finding to report, not to paper over.
 
 - **PR1** — `session.commands` + the daemon registry (Tier 1, `/model` per §4.1) + the
   typeahead extraction + the menu + `(You)`.
-- **PR2** — the Tier 3 harvest into the vendor section of the same event.
+- **PR2** — the Tier 3 harvest into the vendor section of the same event. The list is a
+  **pull** on the session (`vendor_commands`), paired with a cheap `vendor_commands_revision`
+  the daemon polls on each agent event: an agent learns its commands *after* the spawn — claude
+  milliseconds later with its handshake, an ACP agent whenever it likes — so an advertisement
+  made at registration is complete only by luck, and a composer that spawned a chat and started
+  typing would otherwise offer CADRE's commands alone until it re-attached. Comparing a
+  revision rather than a list is what makes that poll affordable on a streaming turn.
 - **PR3 and beyond** — issue #592.
 
 ## 11. Verification

@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use cadre_protocol::generated::{EventKind, Vendor};
+use cadre_protocol::generated::{EventKind, SlashCommand, Vendor};
 use serde_json::json;
 use tokio::sync::Mutex;
 
@@ -333,10 +333,13 @@ impl AgentAdapter for ClaudeAdapter {
         // `cadre_claude_sdk::Session::spawn` explains it is *not* for the handshake itself: that
         // one had to avoid pinning `Inner` for the life of a hung child, and this one is bounded by
         // `MODEL_HARVEST_TIMEOUT` rather than by the child answering.
+        // Filled by the same task, from the same response. See `ClaudeSdkSession::commands`.
+        let commands = Arc::new(crate::commands::VendorCommands::new());
         {
             let catalog = self.catalog();
             let session = Arc::clone(&session);
             let executable = probe_executable.clone();
+            let commands = Arc::clone(&commands);
             // **Taken here, before the await**, so the answer is filed against the binary this
             // session started rather than against whatever is on disk when it replies. `claude`
             // upgrades itself in place, so the two can differ within one handshake -- and a list
@@ -350,12 +353,25 @@ impl AgentAdapter for ClaudeAdapter {
                 // had run and timed out. Nothing about the *session* changes: the task is still
                 // detached, still bounded, still unable to fail a spawn. It just says what happened.
                 match session.initialize_result_within(MODEL_HARVEST_TIMEOUT).await {
-                    Some(response) => catalog.record(
-                        Vendor::Claude,
-                        &executable,
-                        stamp,
-                        crate::models::claude_models_from_initialize(&response),
-                    ),
+                    Some(response) => {
+                        /*
+                          The commands ride the same response, so they cost this task nothing extra
+                          — and taking them here rather than on demand is what lets the daemon poll
+                          for changes with an atomic load.
+
+                          Filled **before** the model list is recorded, so a client woken by the
+                          model advertisement cannot find the commands still missing. They are
+                          independent facts from one document; the order only decides which
+                          incomplete moment is reachable, and this is the one nobody can observe.
+                        */
+                        commands.set(crate::commands::claude_commands_from_initialize(&response));
+                        catalog.record(
+                            Vendor::Claude,
+                            &executable,
+                            stamp,
+                            crate::models::claude_models_from_initialize(&response),
+                        );
+                    }
                     None => catalog.record_outcome(
                         Vendor::Claude,
                         cadre_protocol::generated::ModelHarvestOutcome::TimedOut,
@@ -374,7 +390,7 @@ impl AgentAdapter for ClaudeAdapter {
         let session_mcp: Arc<BTreeSet<String>> = Arc::new(opts.mcp_servers.keys().cloned().collect());
         tokio::spawn(pump(sdk_events, sink.clone(), Arc::clone(&pending), session_mcp));
 
-        Ok((Box::new(ClaudeSdkSession { session, pending, _sink: sink }), events))
+        Ok((Box::new(ClaudeSdkSession { session, pending, commands, _sink: sink }), events))
     }
 }
 
@@ -505,6 +521,13 @@ struct ClaudeSdkSession {
     session: Arc<cadre_claude_sdk::Session>,
     /// `tool_use_id` -> control-frame `request_id`, filled by the pump.
     pending: Arc<Mutex<std::collections::HashMap<String, String>>>,
+    /// This claude's own slash commands, filled by the detached harvest when the handshake lands.
+    ///
+    /// Written there rather than read on demand, and that is what keeps the daemon's per-event poll
+    /// free: `Session::initialize_result` clones the whole handshake response, so asking it each
+    /// time would clone a document carrying eighty-odd command descriptions on every chunk of every
+    /// streaming turn — and would go on doing it forever against a claude that never answered.
+    commands: Arc<crate::commands::VendorCommands>,
     /// Held so the event stream stays open for as long as the session object does, even after the
     /// pump exits. Without it a caller holding a live session could see its events end.
     _sink: EventSink,
@@ -515,6 +538,17 @@ impl AgentSession for ClaudeSdkSession {
     async fn send(&self, text: &str) -> Result<(), AdapterError> {
         self.session.send_user_message(text)?;
         Ok(())
+    }
+
+    /// This claude's own commands — its built-ins plus whatever the project, the user and the
+    /// installed plugins add, which is why the list belongs to the *session* and not the machine.
+    fn vendor_commands(&self) -> Vec<SlashCommand> {
+        self.commands.get()
+    }
+
+    /// `0` until the handshake lands, `1` thereafter. Claude advertises once and does not update.
+    fn vendor_commands_revision(&self) -> u64 {
+        self.commands.revision()
     }
 
     async fn respond_permission(
