@@ -173,6 +173,40 @@ describe("eventsToMessages - event kinds", () => {
   });
 
   /**
+   * The restatement rule drops the marker and **nothing else**.
+   *
+   * The first version of this was a length cap — any payload under 120 characters for these two
+   * phases was dropped, on the argument that a longer one must be new information. That is not
+   * sound: the third case below is 34 characters and *is* new information, and it was being dropped
+   * silently, by the same class of bug this whole change exists to fix. A pattern per phase is what
+   * makes the rule about redundancy rather than about size. (Raised by an independent review.)
+   */
+  it("drops a payload only when it really is the label again", () => {
+    for (const detail of ["[Request interrupted by user]", "[Request interrupted by user for tool use]"]) {
+      const [message] = eventsToMessages([evt(0, "status", { phase: "interrupted", detail })], SESSION);
+      expect(logOf(message).body).toBeUndefined();
+    }
+    // Short, and not a restatement. Kept.
+    const [kept] = eventsToMessages(
+      [evt(0, "status", { phase: "interrupted", detail: "cancelled before saving draft a.ts" })],
+      SESSION,
+    );
+    expect(logOf(kept).body).toBe("cancelled before saving draft a.ts");
+    // The marker with a sentence appended to it is new information too.
+    const [appended] = eventsToMessages(
+      [evt(0, "status", { phase: "interrupted", detail: "[Request interrupted by user] mid-write to a.ts" })],
+      SESSION,
+    );
+    expect(logOf(appended).body).toContain("mid-write to a.ts");
+    // And the other member of the list, whose payload is its label in words.
+    const [compacted] = eventsToMessages(
+      [evt(0, "status", { phase: "compact_boundary", detail: "Conversation compacted" })],
+      SESSION,
+    );
+    expect(logOf(compacted).body).toBeUndefined();
+  });
+
+  /**
    * Defect #93. A `pty` binding with no transcript to tail says so on the wire -
    * `status { phase: "running", structured: false, reason: … }` - and this converter kept `phase`,
    * dropped the rest, and left the client rendering `[status] running` over a chat view that would
@@ -205,6 +239,35 @@ describe("eventsToMessages - event kinds", () => {
       SESSION,
     );
     expect(logOf(message).lines[0].values).toEqual({ reason: "the transcript is gone." });
+  });
+
+  /**
+   * The degradation notice keeps its payload too.
+   *
+   * This branch is taken on the **flag**, whatever else the frame carries, so it was the one place a
+   * `detail` could still be dropped on the floor — by exactly the mechanism the rest of this change
+   * undoes, one branch over. Found by an independent review, not by the author.
+   */
+  it("keeps a payload hung on a degradation notice by a version-skewed emitter", () => {
+    const [message] = eventsToMessages(
+      [evt(0, "status", {
+        phase: "running",
+        structured: false,
+        reason: "no transcript path",
+        detail: "watcher gave up after 3 retries",
+        exitCode: 2,
+      })],
+      SESSION,
+    );
+    expect(logOf(message)).toMatchObject({
+      level: "warn",
+      lines: [{ key: "session.transcript.log.structureLost", values: { reason: "no transcript path." } }],
+    });
+    // The reason stays in the sentence and is not repeated in the body; everything else survives.
+    const body = logOf(message).body as string;
+    expect(body).toContain("watcher gave up after 3 retries");
+    expect(body).toContain("exit code 2");
+    expect(body).not.toContain("no transcript path");
   });
 
   it("uses the bare wording when a degradation notice carries no reason at all", () => {
@@ -1300,6 +1363,8 @@ describe("eventsToMessages - thinking runs", () => {
     );
     // A `warn` log row carrying the notice's own prose, not a thinking block: `structured` is
     // checked before the phase precisely so the flag wins over the phase it happens to ride on.
+    // The thinking text is kept behind the disclosure rather than lost with the block it did not
+    // join - which it was, until an independent review found this branch skipping `statusBody`.
     expect(logOf(messages[0])).toEqual({
       level: "warn",
       kind: "status",
@@ -1307,6 +1372,7 @@ describe("eventsToMessages - thinking runs", () => {
         key: "session.transcript.log.structureLost",
         values: { reason: "terminal bytes only." },
       }],
+      body: "x",
     });
   });
 

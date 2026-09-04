@@ -100,6 +100,17 @@ describe("levelOf", () => {
   });
 
   /**
+   * **A failure outranks the flag.** With the `structured` test first, an `api_error` that happened
+   * to carry the flag would be filed `info` and hidden from a reader who had asked for errors only.
+   * No emitter sends that pair today, which is precisely why the ordering has to be deliberate
+   * rather than incidental. (Raised by an independent review.)
+   */
+  it("does not let the structured flag downgrade a failure", () => {
+    expect(status({ phase: "api_error", structured: true })).toBe("error");
+    expect(status({ phase: "api_error", structured: false, reason: "x" })).toBe("error");
+  });
+
+  /**
    * The pty terminal-died warning, whose only distinguishing mark is a `reason` with no
    * `structured` beside it. It rendered as a bare `[status] running`.
    */
@@ -137,6 +148,20 @@ describe("levelOf", () => {
       expect(status({ phase: "some_subtype_from_a_later_release", detail: "with words" })).toBe("info");
       // A non-string detail counts: it serializes into something a reader can see.
       expect(status({ phase: "unheard_of", detail: { count: 2 } })).toBe("info");
+    });
+
+    /**
+     * **`reason` and `message` are content too**, and checking only `detail` was a regression
+     * against the very rule this fallback claims to preserve: `saysOnlyItsName` tested `reason`, so
+     * `{ phase: "future_phase", reason: "disk full" }` used to be drawn and would have fallen to
+     * `debug` — invisible at the shipped default, which is the exact failure the fallback exists to
+     * prevent. Found by an independent review, not by the author.
+     */
+    it("is info when the readable content is a reason or a message rather than a detail", () => {
+      expect(status({ phase: "future_phase", reason: "disk full" })).toBe("info");
+      expect(status({ phase: "future_phase", message: "the agent declined to start" })).toBe("info");
+      // Still not content when it is only whitespace.
+      expect(status({ phase: "future_phase", reason: "  " })).toBe("debug");
     });
 
     it("is debug when it says only its own name", () => {

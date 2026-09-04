@@ -864,33 +864,43 @@ function structureRow(level: LogLevel, d: Record<string, unknown>): CadreLogData
     : reason === ""
       ? "session.transcript.log.structureLostBare"
       : "session.transcript.log.structureLost";
-  return logRow(level, "status", [reason === "" ? line(key) : line(key, { reason })]);
+  // **The body still comes along**, and leaving it off was a real loss rather than a tidy omission:
+  // this branch is taken on the *flag*, whatever else the frame carries, so a version-skewed emitter
+  // that hangs a `detail` (or an `exitCode`, or a field nobody has named) on a degradation notice
+  // had it dropped on the floor — by the same mechanism the whole change is undoing, one branch
+  // over. `withProse: false` because the reason is already in the sentence above.
+  // (Raised by an independent review.)
+  const body = statusBody(d, false);
+  return logRow(level, "status", [reason === "" ? line(key) : line(key, { reason })], {
+    ...(body === undefined ? {} : { body }),
+  });
 }
 
 /**
- * Whether a payload says only what its label already said.
+ * Payloads that are a restatement of their own phase's label, **matched exactly**.
  *
- * Deliberately a **named list and not a similarity test**: two phases in the corpus have a payload
- * that is a restatement of the phase (`interrupted`'s marker, and `compact_boundary`'s
- * "Conversation compacted"), and everything else that looks repetitive is not — `local_command`'s
- * detail is the actual command, `compacted`'s is the whole handoff summary. A fuzzy rule here would
- * eventually hide a payload somebody needed, and the failure would be silent.
+ * Two phases in the corpus carry a payload that says only what the label says: `interrupted`, whose
+ * whole detail is the CLI's marker, and `compact_boundary`, whose detail is the words "Conversation
+ * compacted". For those the disclosure would cost a click and yield a paraphrase, which teaches a
+ * reader to stop clicking.
+ *
+ * **A pattern per phase rather than a length cap**, and the first version got this wrong: it dropped
+ * *any* payload under 120 characters for these two phases, on the argument that a longer one must
+ * be new information. That is not sound — `"cancelled before saving draft a.ts"` is 34 characters
+ * and is new information, and it would have been dropped, silently, by the same class of bug this
+ * change exists to fix. Anchored and exact, so a marker with anything appended to it survives.
+ * (Raised by an independent review.)
  */
-const LABEL_SAYS_IT_ALL: ReadonlySet<string> = new Set(["interrupted", "compact_boundary"]);
+const LABEL_SAYS_IT_ALL: Readonly<Record<string, RegExp>> = {
+  // The `regex` half of `mirror::human_input::interrupted`, anchored whole: the tail is what the
+  // CLI varies (`for tool use`), and anything beyond the bracket is a sentence somebody added.
+  interrupted: /^\s*\[Request interrupted by user[^\]\n]*\]\s*$/,
+  compact_boundary: /^\s*Conversation compacted\.?\s*$/i,
+};
 
 function redundantWithLabel(phase: string, body: string): boolean {
-  return LABEL_SAYS_IT_ALL.has(phase) && body.length <= REDUNDANT_BODY_LIMIT;
+  return LABEL_SAYS_IT_ALL[phase]?.test(body) ?? false;
 }
-
-/**
- * How long a payload may be before it is kept even for a phase on {@link LABEL_SAYS_IT_ALL}.
- *
- * The guard matters: `[Request interrupted by user for tool use]` is 44 characters and is the label
- * again, but an emitter that starts appending context to that marker is saying something new, and
- * dropping it because of the phase it arrived under would be the same silent loss this whole change
- * is undoing. Generous enough to cover every observed marker and short enough that prose survives.
- */
-const REDUNDANT_BODY_LIMIT = 120;
 
 /**
  * An event kind this build has no case for, or a payload that failed its own shape check.

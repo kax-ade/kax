@@ -208,7 +208,25 @@ export function carriesDetail(detail: unknown): boolean {
  * shown because of their level, not because they are on a list.
  */
 function unlistedLevel(d: Record<string, unknown>): LogLevel {
-  return carriesDetail(d.detail) ? "info" : "debug";
+  return carriesReadableContent(d) ? "info" : "debug";
+}
+
+/**
+ * Whether a frame carries anything a human can read — `detail`, `reason` or `message`.
+ *
+ * **All three, and checking only `detail` was a regression against the rule this replaces.** The old
+ * `saysOnlyItsName` tested `detail` *and* `reason`, so `{ phase: "future_phase", reason: "disk
+ * full" }` was drawn; with `detail` alone it falls to `debug` and disappears at the shipped default,
+ * which is the precise failure mode the fallback exists to prevent. `message` joins them because
+ * `cadre-acp` uses that name for the same thing and was already invisible for exactly this reason.
+ *
+ * Raised by an independent review, which is also where the third name came from.
+ */
+function carriesReadableContent(d: Record<string, unknown>): boolean {
+  if (carriesDetail(d.detail)) return true;
+  return (["reason", "message"] as const).some(
+    (key) => typeof d[key] === "string" && (d[key] as string).trim().length > 0,
+  );
 }
 
 /**
@@ -239,12 +257,17 @@ export function levelOf(kind: string, d: Record<string, unknown>): LogLevel {
 
 function statusLevel(d: Record<string, unknown>): LogLevel {
   const phase = typeof d.phase === "string" ? d.phase : "";
-  // The degradation notice (#93) and its retraction, checked before the phase because both ride on
-  // `phase: "running"` and the flag is the whole message. A view that has gone blind is a warning; a
-  // view that has recovered is news, not a warning.
+  // **A failure outranks the degradation flag**, and the order is the whole of that claim: with the
+  // `structured` test first, an `api_error` that happened to carry the flag would be filed `info`
+  // and hidden from a reader who had asked for errors only. No emitter sends that pair today, which
+  // is exactly why the ordering has to be right rather than incidental. (Raised by an independent
+  // review.)
+  if (ERROR_PHASES.has(phase)) return "error";
+  // The degradation notice (#93) and its retraction, checked before the *remaining* phases because
+  // both ride on `phase: "running"` and the flag is the whole message. A view that has gone blind is
+  // a warning; a view that has recovered is news, not a warning.
   if (d.structured === false) return "warn";
   if (d.structured === true) return "info";
-  if (ERROR_PHASES.has(phase)) return "error";
   if (phase === "vendor_version") return vendorVersionLevel(d.drift);
   // `running` carrying a reason and no `structured` flag is the terminal-died warning
   // (`pty/adapter.rs`): the reader is being told that nothing more can be read from this session and
