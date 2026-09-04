@@ -1,39 +1,48 @@
 //! **The `AskUserQuestion` measurement**: does an agent's *question* reach CADRE at all, and in
 //! what shape is its answer accepted?
 //!
-//! This is the precondition the agent-questions design
-//! (`docs/superpowers/specs/2026-09-04-agent-questions-design.md` §0) names before its Claude
-//! mapping may be written. Nothing in this repository had ever seen an `AskUserQuestion` ask: the
+//! This began as the precondition the agent-questions design
+//! (`docs/superpowers/specs/2026-09-04-agent-questions-design.md` §0) named before its Claude
+//! mapping could be written. Nothing in this repository had ever seen an `AskUserQuestion` ask: the
 //! tool appears in every recorded `system/init` tool list and in no recorded `can_use_tool`, so the
 //! claim that CADRE can intercept a question at all rested on the tool schema's own wording — its
 //! `answers` field is documented as "user answers collected by the permission component" — rather
-//! than on a measurement.
+//! than on a measurement. It is now measured, and this file is what keeps it measured.
 //!
-//! # Three things it settles, all of which the design's §3 currently *infers*
+//! # What it establishes
 //!
-//! 1. **The source.** Does `AskUserQuestion` arrive as a `can_use_tool` ask like any other tool, or
-//!    does the CLI answer it internally and never ask?
-//! 2. **The request shape.** Whether `input.questions[]` carries `question`, `header`,
-//!    `multiSelect` and `options[]` as the tool schema says, and whether
-//!    `requires_user_interaction` is set on it — the flag whose entire purpose is to say
-//!    "allow/deny is not the control this needs".
-//! 3. **The answer encoding.** Whether `PermissionResult::Allow { updated_input }` is how an answer
-//!    travels, and — the detail most likely to be wrong — how a `multiSelect` answer is spelled.
-//!    The tool types `answers` as one string per question, which suggests a delimiter rather than
-//!    an array; guessing wrong makes an answer arrive as a single nonsense option.
+//! 1. **The source.** `AskUserQuestion` arrives as an ordinary `can_use_tool` ask, with
+//!    `requires_user_interaction` set — the flag whose entire purpose is to say "allow/deny is not
+//!    the control this needs".
+//! 2. **The request shape.** `input.questions[]`, each with a `question`, and `options[]` each with
+//!    a `label`. These four are what the mapping *reads*, so all four are asserted.
+//! 3. **The answer encoding.** `PermissionResult::Allow { updated_input }` is how an answer travels:
+//!    an `answers` map keyed by question **text**, valued by option **label**, with a `multiSelect`
+//!    answer as one `", "`-joined string rather than an array. Plus `annotations[<question>].notes`
+//!    for free text.
 //!
-//! # Why it prints more than it asserts
+//! # Why it asserts the round trip rather than printing it
 //!
-//! A measurement that fails the run when a vendor field is named something else tells you less than
-//! one that shows you what it *is* named. So the shape is printed and the two load-bearing facts
-//! are asserted: the ask arrives, and the answered tool call does not come back an error.
+//! The first version of this file printed the shapes and asserted only that an ask had arrived and
+//! that *some* tool result was not an error. An outside review pointed out that it could therefore
+//! pass while measuring nothing: the result assertion was skipped when no result arrived at all, it
+//! was not correlated to the question's own `tool_use_id` so an incidentally-allowed tool could
+//! satisfy it, the turn's own `is_error` was printed and never checked, and every field was read
+//! through `unwrap_or_default()` so a renamed one produced an empty `answers` map and still went
+//! green. A vacuous pass is the one thing a file whose entire product is *evidence* may not do, so
+//! the shape is now asserted and the proof of the round trip is that **the values sent in
+//! `updated_input` come back inside the tool result the model is shown**.
+//!
+//! What is still printed rather than asserted is the genuinely optional part — `header`,
+//! `description`, `preview`, and whether `multiSelect` is stated explicitly — because a vendor
+//! omitting an optional field is not drift. `preview` was absent from every option in the measured
+//! ask despite being in the tool schema, which is why the design has it optional.
 //!
 //! # Why it is a file of its own
 //!
-//! `tests/live.rs` is the vendor-drift suite and its helpers are private to it. Duplicating twelve
-//! lines of setup is cheaper than making them `pub` across an integration-test boundary, and CI
-//! shards by file, so a probe that costs a turn does not sit in front of the credential-free
-//! handshake tests.
+//! `tests/live.rs` is the vendor-drift suite and its helpers are private to it. Duplicating the
+//! setup is cheaper than making them `pub` across an integration-test boundary, and CI shards by
+//! file, so a probe that costs a turn does not sit in front of the credential-free handshake tests.
 //!
 //! ```sh
 //! CADRE_CLAUDE_PATH="$HOME/.local/bin/claude.exe" \
@@ -76,6 +85,9 @@ fn options(executable: PathBuf) -> ClaudeOptions {
         .extra_arg("--strict-mcp-config")
 }
 
+/// The notes text, which must come back inside the tool result if `annotations` is honoured.
+const NOTES: &str = "measured by CADRE's live probe";
+
 #[tokio::test]
 #[ignore = "spawns a real `claude` process and costs a turn; needs CADRE_CLAUDE_PATH"]
 async fn live_ask_user_question_reaches_the_permission_gate() {
@@ -112,8 +124,22 @@ async fn live_ask_user_question_reaches_the_permission_gate() {
         )
         .expect("queue the turn");
 
-    let mut asked = false;
-    let mut tool_result: Option<(serde_json::Value, bool)> = None;
+    /// The `tool_use_id` of the question under measurement, and the answers sent for it.
+    ///
+    /// Held together because the result must be correlated to *this* call: an incidental tool
+    /// allowed on the way to it also produces a `tool_result`, and accepting that one would let a
+    /// failed question pass behind a successful `Read`.
+    struct Answered {
+        tool_use_id: String,
+        /// Every value written into `answers`, in question order. Each must reappear in the result.
+        values: Vec<String>,
+        /// The `", "`-joined value of a `multiSelect` question, when the ask carried one.
+        multi: Option<String>,
+    }
+
+    let mut answered: Option<Answered> = None;
+    let mut question_result: Option<(serde_json::Value, bool)> = None;
+    let mut turn: Option<(String, bool)> = None;
     let mut drift = Vec::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
 
@@ -148,74 +174,112 @@ async fn live_ask_user_question_reaches_the_permission_gate() {
                         .expect("answer the incidental ask");
                     continue;
                 }
-                asked = true;
+                assert!(
+                    answered.is_none(),
+                    "a second AskUserQuestion arrived while the first was under measurement; this \
+                     probe measures one ask and would otherwise correlate the wrong result"
+                );
 
-                // Answer in the shape §3 infers: the original input plus an `answers` map keyed by
-                // question *text*, with a comma-joined multi-select — the delimiter the design
-                // flags as unverified.
-                let mut updated = ask.request.input.clone();
-                let questions = updated
+                // Every read below is asserted rather than defaulted. A renamed field must fail
+                // here, naming itself — defaulting it produces an empty `answers` map, which the
+                // CLI may well accept, and the run then goes green having measured nothing.
+                let input = &ask.request.input;
+                let obj = input.as_object().unwrap_or_else(|| {
+                    panic!("`can_use_tool` input is no longer a JSON object: {input}")
+                });
+                let questions = obj
                     .get("questions")
-                    .and_then(|q| q.as_array())
-                    .cloned()
-                    .unwrap_or_default();
+                    .unwrap_or_else(|| panic!("no `questions` in the ask input: {input}"))
+                    .as_array()
+                    .unwrap_or_else(|| panic!("`questions` is not an array: {input}"));
+                assert!(!questions.is_empty(), "`questions` is empty: {input}");
+
                 let mut answers = serde_json::Map::new();
-                let mut first_question: Option<String> = None;
+                let mut values = Vec::new();
+                let mut multi_value = None;
+                let mut first_question = None;
                 for (i, q) in questions.iter().enumerate() {
                     let text = q
                         .get("question")
                         .and_then(|v| v.as_str())
-                        .unwrap_or_default();
-                    let multi = q
-                        .get("multiSelect")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    let options: Vec<String> = q
+                        .unwrap_or_else(|| panic!("questions[{i}] has no `question` text: {q}"));
+                    assert!(!text.is_empty(), "questions[{i}] has an empty `question`: {q}");
+                    let options = q
                         .get("options")
-                        .and_then(|o| o.as_array())
-                        .map(|o| {
-                            o.iter()
-                                .filter_map(|opt| {
-                                    opt.get("label")
-                                        .and_then(|l| l.as_str())
-                                        .map(str::to_string)
+                        .unwrap_or_else(|| panic!("questions[{i}] has no `options`: {q}"))
+                        .as_array()
+                        .unwrap_or_else(|| panic!("questions[{i}] `options` is not an array: {q}"));
+                    assert!(!options.is_empty(), "questions[{i}] has no options to pick: {q}");
+                    let labels: Vec<String> = options
+                        .iter()
+                        .enumerate()
+                        .map(|(j, opt)| {
+                            opt.get("label")
+                                .and_then(|l| l.as_str())
+                                .unwrap_or_else(|| {
+                                    panic!("questions[{i}].options[{j}] has no `label`: {opt}")
                                 })
-                                .collect()
+                                .to_string()
                         })
-                        .unwrap_or_default();
+                        .collect();
+
+                    // Optional by the tool's own schema, so printed rather than asserted: a vendor
+                    // omitting an optional field is not drift. `preview` was absent throughout the
+                    // measured ask even though the schema carries it.
+                    let multi = q.get("multiSelect").and_then(|v| v.as_bool()).unwrap_or(false);
                     eprintln!(
-                        "=== question[{i}] multiSelect={multi} header={:?} text={text:?} options={options:?}",
+                        "=== question[{i}] multiSelect={multi} (stated={}) header={:?} \
+                         previews={} text={text:?} options={labels:?}",
+                        q.get("multiSelect").is_some(),
                         q.get("header").and_then(|h| h.as_str()),
+                        options.iter().filter(|o| o.get("preview").is_some()).count(),
                     );
-                    let value = if multi {
-                        options
-                            .iter()
-                            .take(2)
-                            .cloned()
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    } else {
-                        options.first().cloned().unwrap_or_default()
-                    };
+
+                    // First option for a single-select; the first two, `", "`-joined, for a
+                    // multi-select. The join is the encoding under measurement.
                     if first_question.is_none() {
                         first_question = Some(text.to_string());
                     }
-                    answers.insert(text.to_string(), serde_json::Value::String(value));
-                }
-                if let Some(obj) = updated.as_object_mut() {
-                    obj.insert("answers".into(), serde_json::Value::Object(answers));
-                    // D13: one card's notes land on the first question's annotation.
-                    if let Some(first) = first_question {
-                        obj.insert(
-                            "annotations".into(),
-                            serde_json::json!({ first: { "notes": "measured by CADRE's live probe" } }),
-                        );
+                    // A `multiSelect` answer goes as a JSON **array**, a single-select as a string.
+                    // Both were measured working; the array is what CADRE sends, because it is the
+                    // only form in which a label that itself contains a comma stays unambiguous —
+                    // and the labels are the vendor's text, not CADRE's.
+                    if multi {
+                        let picked: Vec<String> = labels.iter().take(2).cloned().collect();
+                        for label in &picked {
+                            values.push(label.clone());
+                        }
+                        multi_value = Some(picked.join(","));
+                        answers.insert(text.to_string(), serde_json::json!(picked));
+                    } else {
+                        let value = labels[0].clone();
+                        values.push(value.clone());
+                        answers.insert(text.to_string(), serde_json::Value::String(value));
                     }
                 }
+                assert!(!answers.is_empty(), "constructed no answers from {questions:?}");
+
+                let mut updated = input.clone();
+                let updated_obj = updated
+                    .as_object_mut()
+                    .expect("the input was an object a moment ago, so the clone is one too");
+                updated_obj.insert("answers".into(), serde_json::Value::Object(answers));
+                // D13: one card's notes land on the first question's annotation.
+                let first = first_question.expect("a non-empty questions[] has a first question");
+                updated_obj.insert(
+                    "annotations".into(),
+                    serde_json::json!({ first: { "notes": NOTES } }),
+                );
                 eprintln!(
                     "=== answering with updated_input:\n{}",
                     serde_json::to_string_pretty(&updated).unwrap_or_default()
                 );
+
+                answered = Some(Answered {
+                    tool_use_id: ask.tool_use_id().to_string(),
+                    values,
+                    multi: multi_value,
+                });
 
                 session
                     .respond_permission(
@@ -253,52 +317,108 @@ async fn live_ask_user_question_reaches_the_permission_gate() {
                 if let Message::User(user) = &message {
                     for block in user.message.content.blocks() {
                         if let cadre_claude_sdk::ContentBlock::ToolResult {
+                            tool_use_id,
                             content,
                             is_error,
-                            ..
                         } = block
                         {
                             eprintln!(
-                                "=== tool_result is_error={is_error} content:\n{}",
+                                "=== tool_result for {tool_use_id} is_error={is_error} content:\n{}",
                                 serde_json::to_string_pretty(content).unwrap_or_default()
                             );
-                            tool_result = Some((content.clone(), *is_error));
+                            // Correlated, not "the most recent one": an incidental tool's result
+                            // must never stand in for the question's.
+                            if answered.as_ref().is_some_and(|a| a.tool_use_id == *tool_use_id) {
+                                question_result = Some((content.clone(), *is_error));
+                            }
                         }
                     }
                 }
                 if let Message::Result(result) = &message {
-                    eprintln!(
-                        "=== result: subtype={} is_error={}",
-                        result.subtype, result.is_error
-                    );
-                    // The whole payload, because a run that fails here fails *before* anything was
-                    // measured, and "is_error=true" on its own names no cause.
+                    eprintln!("=== result: subtype={} is_error={}", result.subtype, result.is_error);
                     eprintln!("=== result payload: {result:#?}");
+                    turn = Some((
+                        result.result.clone().unwrap_or_else(|| result.subtype.clone()),
+                        result.is_error,
+                    ));
                     break;
                 }
             }
-            Event::Closed {
-                status,
-                stderr_tail,
-            } => {
+            Event::Closed { status, stderr_tail } => {
                 panic!("the child exited before the turn finished: {status:?} {stderr_tail}")
             }
         }
     }
 
+    // The turn first: a failed turn explains every other absence below, so reporting it second
+    // would bury the cause under a symptom. This is the check whose absence let a 404 on the
+    // pinned model look like the vendor declining to ask.
+    match &turn {
+        Some((detail, true)) => panic!("the turn failed, so nothing was measured: {detail}"),
+        Some((_, false)) => {}
+        None => panic!("the session ended without a result message, so nothing was measured"),
+    }
+
+    let answered = answered.unwrap_or_else(|| {
+        panic!(
+            "`AskUserQuestion` never reached the permission gate. The design's §3 depends on it \
+             doing so; if this reproduces, the Claude mapping must be rewritten around the \
+             `tool_use` content block instead of `can_use_tool`."
+        )
+    });
+
+    // Unconditional, unlike the first version: "no result arrived" is the strongest evidence that
+    // `updated_input` is not how an answer travels, so treating it as nothing-to-check inverted the
+    // whole point of the file.
+    let (content, is_error) = question_result.unwrap_or_else(|| {
+        panic!(
+            "the answered AskUserQuestion ({}) produced no tool result, so there is no evidence \
+             `Allow {{ updated_input }}` was accepted",
+            answered.tool_use_id
+        )
+    });
     assert!(
-        asked,
-        "`AskUserQuestion` never reached the permission gate. The design's §3 assumes it does; if \
-         this reproduces, the Claude mapping must be rewritten around the `tool_use` content block \
-         instead of `can_use_tool`."
+        !is_error,
+        "the answered AskUserQuestion came back an error, so `updated_input` is not how an answer \
+         travels: {content}"
     );
-    if let Some((content, is_error)) = &tool_result {
+
+    // The round trip, which is the actual measurement: what was sent in `updated_input` is what the
+    // model is shown. Asserting the shape of the *request* alone would leave the answer encoding —
+    // the half most likely to drift, and the half the design's §3 reads — unguarded.
+    let rendered = content.to_string();
+    for value in &answered.values {
         assert!(
-            !is_error,
-            "the answered AskUserQuestion came back an error, so `updated_input` is not how an \
-             answer travels: {content:?}"
+            rendered.contains(value.as_str()),
+            "the answer {value:?} does not appear in the tool result, so `answers` was not \
+             honoured as sent: {rendered}"
         );
     }
+    // The *join* the CLI performs on an array is printed, never asserted. CADRE sends the array, so
+    // how the CLI renders it into the sentence the model reads is the CLI's business: measured as
+    // `","` with no space, against `", "` when a pre-joined string is sent verbatim. Asserting it
+    // would turn a harmless vendor change in presentation into a red run, while asserting each
+    // label separately (above) still catches an answer that failed to arrive.
+    match &answered.multi {
+        Some(joined) => eprintln!(
+            "=== multiSelect sent as a JSON array; the CLI's own rendering of it {}: {rendered}",
+            if rendered.contains(joined.as_str()) {
+                format!("matches a {:?} join", ",")
+            } else {
+                "uses some other join".to_string()
+            }
+        ),
+        None => eprintln!(
+            "NOTE: the ask carried no multiSelect question, so the array form was not exercised. \
+             The model chose the shape of its own ask; re-run if that encoding is what you need."
+        ),
+    }
+    assert!(
+        rendered.contains(NOTES),
+        "the notes sent in `annotations` do not appear in the tool result, so free text does not \
+         reach the model this way: {rendered}"
+    );
+
     assert!(
         drift.is_empty(),
         "the live session produced frames this crate could not place: {drift:?}"
