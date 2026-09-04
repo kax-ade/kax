@@ -1817,7 +1817,7 @@ mod tests {
             Arc::new(NoNode),
             Arc::new(NoNode),
             None,
-            None,
+            Arc::new(Vec::new),
         )));
 
         let read = ClientCommand::MachineNodeReadCmd(cadre_protocol::generated::MachineNodeReadCmd {
