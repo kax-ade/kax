@@ -431,7 +431,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     ));
     // UI Studio: the same session -> workspace -> role chain in front of its own supervised
     // child. No credentials -- Godot runs on this machine.
-    let godot_ui_design = crate::godot_ui_design::Router::new(
+    let ui_studio = crate::ui_studio::Router::new(
         crate::asset_studio::StudioAuthorizer::new(
             Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
             crate::fs::create_fs_authorizer(&projects, &manager),
@@ -446,7 +446,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     let plugins_shared = Arc::new(
         crate::plugins::PluginsShared::new(state_dir.clone(), manager.clone())
             .with_service(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(asset_studio.clone()))
-            .with_service(crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID, Arc::new(godot_ui_design.clone()))
+            .with_service(crate::ui_studio::UI_STUDIO_PLUGIN_ID, Arc::new(ui_studio.clone()))
             .with_node_runtime(Arc::clone(&node_runtime)),
     );
     let shells =
@@ -705,7 +705,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         .with_fs(fs.clone())
         // Cloned for the reason `fs` is: one token table and one supervised service per machine.
         .with_asset_studio(asset_studio.clone())
-        .with_godot_ui_design(godot_ui_design.clone())
+        .with_ui_studio(ui_studio.clone())
         .with_shells(Arc::clone(&shells))
         // The same service the relay chain gets, for the reason `fs` above is cloned rather than
         // rebuilt: one instance means one mirror index and one set of ceilings.

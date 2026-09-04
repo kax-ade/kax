@@ -37,23 +37,23 @@ use crate::host::VCS_SESSION_ID;
 /// whole of what the daemon knows about them. Embedding the theme here is also what proves, at
 /// `cargo test` time, that the manifest deserialises into the generated `PluginContributionTheme`.
 /// Asset Studio and UI Studio each contribute an `editor` and a `service`, and each has a
-/// router (`crate::asset_studio`, `crate::godot_ui_design`) that answers its `plugin.call`s.
+/// router (`crate::asset_studio`, `crate::ui_studio`) that answers its `plugin.call`s.
 #[must_use]
 pub fn bundled_manifests() -> Vec<PluginManifest> {
-    vec![asset_studio_manifest(), desktop_pet_manifest(), zero_theme_manifest(), godot_ui_design_manifest()]
+    vec![asset_studio_manifest(), desktop_pet_manifest(), zero_theme_manifest(), ui_studio_manifest()]
 }
 
 const ASSET_STUDIO_MANIFEST: &str = include_str!("../../../plugins/asset-studio/manifest.json");
 const DESKTOP_PET_MANIFEST: &str = include_str!("../../../plugins/desktop-pet/manifest.json");
 const ZERO_THEME_MANIFEST: &str = include_str!("../../../plugins/zero-theme/manifest.json");
-const GODOT_UI_DESIGN_MANIFEST: &str = include_str!("../../../plugins/godot-ui-design/manifest.json");
+const UI_STUDIO_MANIFEST: &str = include_str!("../../../plugins/ui-studio/manifest.json");
 
 fn asset_studio_manifest() -> PluginManifest {
     serde_json::from_str(ASSET_STUDIO_MANIFEST).expect("plugins/asset-studio/manifest.json is a PluginManifest")
 }
 
-fn godot_ui_design_manifest() -> PluginManifest {
-    serde_json::from_str(GODOT_UI_DESIGN_MANIFEST).expect("plugins/godot-ui-design/manifest.json is a PluginManifest")
+fn ui_studio_manifest() -> PluginManifest {
+    serde_json::from_str(UI_STUDIO_MANIFEST).expect("plugins/ui-studio/manifest.json is a PluginManifest")
 }
 
 fn desktop_pet_manifest() -> PluginManifest {
@@ -424,13 +424,13 @@ impl ServicePlugin for crate::asset_studio::Router {
     }
 }
 
-impl ServicePlugin for crate::godot_ui_design::Router {
+impl ServicePlugin for crate::ui_studio::Router {
     fn generation(&self) -> u64 {
-        crate::godot_ui_design::Router::generation(self)
+        crate::ui_studio::Router::generation(self)
     }
 
     fn set_enabled(&self, enabled: bool) {
-        crate::godot_ui_design::Router::set_enabled(self, enabled);
+        crate::ui_studio::Router::set_enabled(self, enabled);
     }
 
     fn handle_authorized(
@@ -444,7 +444,7 @@ impl ServicePlugin for crate::godot_ui_design::Router {
     }
 
     fn refuse(&self, ctx: &dyn cadre_fs::ReplyContext, call: &PluginCall, message: &str) {
-        crate::godot_ui_design::reply_unroutable(ctx, call, message);
+        crate::ui_studio::reply_unroutable(ctx, call, message);
     }
 }
 
@@ -1156,7 +1156,7 @@ mod tests {
     #[test]
     fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
         let manifests = bundled_manifests();
-        assert_eq!(manifests.len(), 4, "asset-studio, desktop-pet, zero-theme and godot-ui-design");
+        assert_eq!(manifests.len(), 4, "asset-studio, desktop-pet, zero-theme and ui-studio");
         let store = PluginsStore::new(temp_dir("zero-theme-bundled"));
         let zero = store
             .list()
@@ -1183,29 +1183,29 @@ mod tests {
     }
 
     /// UI Studio is the fourth bundled plugin and the second with a `service`: an editor tab whose
-    /// calls the daemon routes to a supervised Node child (`crate::godot_ui_design`). Its two settings
+    /// calls the daemon routes to a supervised Node child (`crate::ui_studio`). Its two settings
     /// are what the Plugin Store renders and what the service is handed as `config`.
     #[test]
-    fn godot_design_is_bundled_disabled_with_an_editor_a_service_and_two_settings() {
-        let store = PluginsStore::new(temp_dir("godot-bundled"));
-        let godot = store
+    fn ui_studio_is_bundled_disabled_with_an_editor_a_service_and_two_settings() {
+        let store = PluginsStore::new(temp_dir("ui-studio-bundled"));
+        let ui_studio = store
             .list()
             .into_iter()
-            .find(|s| s.manifest.id == "godot-ui-design")
-            .expect("godot-ui-design is bundled");
-        assert!(!godot.enabled);
-        assert_eq!(godot.manifest.contributions.len(), 2);
-        let keys: Vec<&str> = godot.manifest.settings.as_deref().unwrap_or_default().iter().map(|f| f.key.as_str()).collect();
+            .find(|s| s.manifest.id == "ui-studio")
+            .expect("ui-studio is bundled");
+        assert!(!ui_studio.enabled);
+        assert_eq!(ui_studio.manifest.contributions.len(), 2);
+        let keys: Vec<&str> = ui_studio.manifest.settings.as_deref().unwrap_or_default().iter().map(|f| f.key.as_str()).collect();
         assert_eq!(keys, ["godotPath", "renderTimeoutMs"]);
         store
-            .write_config("godot-ui-design", &[("godotPath".to_string(), "/opt/godot".to_string())].into_iter().collect(), None)
+            .write_config("ui-studio", &[("godotPath".to_string(), "/opt/godot".to_string())].into_iter().collect(), None)
             .expect("a declared text setting is accepted");
         assert_eq!(
-            crate::paths::read_plugin_config(store.state_dir(), "godot-ui-design")["godotPath"],
+            crate::paths::read_plugin_config(store.state_dir(), "ui-studio")["godotPath"],
             serde_json::Value::String("/opt/godot".into())
         );
-        store.set_enabled("godot-ui-design", true).expect("enable the plugin");
-        assert!(is_enabled(store.state_dir(), "godot-ui-design"));
+        store.set_enabled("ui-studio", true).expect("enable the plugin");
+        assert!(is_enabled(store.state_dir(), "ui-studio"));
     }
 
     #[test]
@@ -1461,9 +1461,9 @@ mod tests {
         }
     }
 
-    /// A studio router over the echo supervisor, and a Godot router over its own -- what a daemon
+    /// An Asset Studio router over the echo supervisor, and a UI Studio router over its own -- what a daemon
     /// attaches, so a call routed here reaches a real router rather than a stand-in for one.
-    fn routers(dir: &Path) -> (crate::asset_studio::Router, crate::godot_ui_design::Router) {
+    fn routers(dir: &Path) -> (crate::asset_studio::Router, crate::ui_studio::Router) {
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
         let projects = Arc::new(cadre_daemon_support::projects::ProjectManager::new(
@@ -1487,7 +1487,7 @@ mod tests {
                 dir.to_path_buf(),
                 crate::asset_studio::supervisor::tests::echo_supervisor(),
             ),
-            crate::godot_ui_design::Router::with_supervisor(
+            crate::ui_studio::Router::with_supervisor(
                 authorizer(),
                 dir.to_path_buf(),
                 crate::asset_studio::supervisor::tests::echo_supervisor(),
@@ -1595,21 +1595,21 @@ mod tests {
     async fn over_a_relay_each_service_plugin_is_refused_while_off_and_routed_to_its_own_router_once_on() {
         use cadre_forwarder::ForwarderHost as _;
         let dir = temp_dir("relay-service-call");
-        let (studio, godot) = routers(&dir);
+        let (studio, ui_studio) = routers(&dir);
         let (host, inner, shared) = relay_host(
             &dir,
             vec![
                 (crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio) as Arc<dyn ServicePlugin>),
-                (crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID, Arc::new(godot) as Arc<dyn ServicePlugin>),
+                (crate::ui_studio::UI_STUDIO_PLUGIN_ID, Arc::new(ui_studio) as Arc<dyn ServicePlugin>),
             ],
         );
         let calls = [
             ("asset-studio", studio_call("listProjects"), "Asset Studio is turned off on this machine."),
             (
-                crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID,
+                crate::ui_studio::UI_STUDIO_PLUGIN_ID,
                 plugin_call(
-                    crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID,
-                    crate::godot_ui_design::GODOT_UI_DESIGN_EDITOR_CONTRIBUTION,
+                    crate::ui_studio::UI_STUDIO_PLUGIN_ID,
+                    crate::ui_studio::UI_STUDIO_EDITOR_CONTRIBUTION,
                     "status",
                 ),
                 "UI Studio is turned off on this machine.",
@@ -1719,8 +1719,8 @@ mod tests {
         // And one for a bundled plugin this daemon runs *no* router for: refused by the same fence
         // rather than by the "cannot run" arm, which would have this box speaking about m-other.
         let ClientCommand::PluginCall(mut call) = plugin_call(
-            crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID,
-            crate::godot_ui_design::GODOT_UI_DESIGN_EDITOR_CONTRIBUTION,
+            crate::ui_studio::UI_STUDIO_PLUGIN_ID,
+            crate::ui_studio::UI_STUDIO_EDITOR_CONTRIBUTION,
             "status",
         ) else {
             panic!()
@@ -1774,29 +1774,29 @@ mod tests {
         use cadre_forwarder::ForwarderHost as _;
         let dir = temp_dir("relay-settle");
         let studio = Arc::new(Recorder::default());
-        let godot = Arc::new(Recorder::default());
+        let ui_studio = Arc::new(Recorder::default());
         let (host, _inner, shared) = relay_host(
             &dir,
             vec![
                 (crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(Arc::clone(&studio)) as Arc<dyn ServicePlugin>),
-                (crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID, Arc::new(Arc::clone(&godot)) as Arc<dyn ServicePlugin>),
+                (crate::ui_studio::UI_STUDIO_PLUGIN_ID, Arc::new(Arc::clone(&ui_studio)) as Arc<dyn ServicePlugin>),
             ],
         );
         // Attaching settles the whole registry from the roster on disk, so the first router is
         // settled again when the second arrives: both off, neither ever left unsettled.
-        assert_eq!((studio.enabled(), godot.enabled()), (vec![false, false], vec![false]));
+        assert_eq!((studio.enabled(), ui_studio.enabled()), (vec![false, false], vec![false]));
 
         // A write over the relay settles both -- the one that changed and the one that did not, so a
         // plugin disabled by somebody else's window is stopped by this answer too.
         let wire = Arc::new(RelayWire::default());
         host.handle(set_enabled("asset-studio", true, "w-1"), &wire.caller("owner")).await;
         assert_eq!(studio.enabled(), [false, false, true]);
-        assert_eq!(godot.enabled(), [false, false]);
+        assert_eq!(ui_studio.enabled(), [false, false]);
 
         // And a write over the local socket, through the same shared half, settles them again.
         shared.answer_roster(true, &now, &set_enabled("asset-studio", false, "w-2")).expect("answered");
         assert_eq!(studio.enabled(), [false, false, true, false]);
-        assert_eq!(godot.enabled(), [false, false, false]);
+        assert_eq!(ui_studio.enabled(), [false, false, false]);
     }
 
     /// The Node runtime's role rule over a relay: **any role reads, `Owner` writes and installs.**

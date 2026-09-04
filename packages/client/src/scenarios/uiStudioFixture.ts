@@ -5,7 +5,7 @@
  * the host for `status` and `project.discover` on mount, then for the project's layouts, scenes,
  * suggestions and asset catalog. Every one of those goes out over the bridge and lands on
  * `plugins/hostRuntime.ts`'s seam -- so, as `assetStudioFixture.ts` does for the studio, this file
- * installs the **real** method table (`registerGodotUiDesignBridge`) over an in-page answer to the
+ * installs the **real** method table (`registerUiStudioBridge`) over an in-page answer to the
  * daemon's part, and nothing else is replaced.
  *
  * Answers are the daemon's envelope around the upstream `RpcResult`, which is what the real router
@@ -23,22 +23,22 @@ import type {
   DesignPageSuggestionV1,
   ProjectSummary,
   SceneSummary,
-} from "@cadre/godot-ui-design-plugin/browser";
-import { GODOT_UI_DESIGN_PLUGIN_ID } from "@cadre/godot-ui-design-plugin/contract";
-import { registerGodotUiDesignBridge } from "../plugins/godotUiDesignBridge.js";
+} from "@cadre/ui-studio-plugin/browser";
+import { UI_STUDIO_PLUGIN_ID } from "@cadre/ui-studio-plugin/contract";
+import { registerUiStudioBridge } from "../plugins/uiStudioBridge.js";
 import { pluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 import type { PluginIdentity } from "../plugins/pluginClient.js";
 
 /** The project the scenario opens on. Exported so a spec asserts the name rather than retyping it. */
-export const GODOT_UI_DESIGN_FIXTURE_PROJECT_NAME = "Hollow Depths";
-export const GODOT_UI_DESIGN_FIXTURE_PROJECT_ID = "3f4c1a2e-7d8b-4c9e-a1b2-c3d4e5f60718";
+export const UI_STUDIO_FIXTURE_PROJECT_NAME = "Hollow Depths";
+export const UI_STUDIO_FIXTURE_PROJECT_ID = "3f4c1a2e-7d8b-4c9e-a1b2-c3d4e5f60718";
 
 /** A fixed instant, so the catalog's `scannedAt` and every timestamp render the same twice. */
 const FIXTURE_SCANNED_AT = "2026-01-15T09:00:00.000Z";
 
 const PROJECT: ProjectSummary = {
-  id: GODOT_UI_DESIGN_FIXTURE_PROJECT_ID,
-  name: GODOT_UI_DESIGN_FIXTURE_PROJECT_NAME,
+  id: UI_STUDIO_FIXTURE_PROJECT_ID,
+  name: UI_STUDIO_FIXTURE_PROJECT_NAME,
   relativePath: "game",
   godotVersion: "4.3",
   viewport: { width: 1152, height: 648 },
@@ -92,7 +92,7 @@ function catalog(query: string, category: string): AssetCatalogV1 {
 let installed: { dispose(): void } | undefined;
 
 /** Install the fixture once; returns a disposer. A second call while installed is a no-op. */
-export function installGodotUiDesignFixture(): () => void {
+export function installUiStudioFixture(): () => void {
   if (installed !== undefined) return () => installed?.dispose();
 
   const calls: string[] = [];
@@ -107,7 +107,7 @@ export function installGodotUiDesignFixture(): () => void {
     calls.push(method);
     switch (method) {
       case "status":
-        return ok({ pluginVersion: "0.5.1", available: true, godot: { path: "/Applications/Godot.app", version: "4.3.stable" } });
+        return ok({ pluginVersion: "0.6.0", available: true, godot: { path: "/Applications/Godot.app", version: "4.3.stable" } });
       case "project.discover":
         return ok({ projects: [PROJECT] });
       case "scene.list":
@@ -129,7 +129,7 @@ export function installGodotUiDesignFixture(): () => void {
       return previous?.canWrite(machineId, sessionId) ?? true;
     },
     async call(identity: PluginIdentity, method: string, params?: unknown): Promise<unknown> {
-      if (identity.pluginId === GODOT_UI_DESIGN_PLUGIN_ID) return answer(method, (params ?? {}) as Record<string, unknown>);
+      if (identity.pluginId === UI_STUDIO_PLUGIN_ID) return answer(method, (params ?? {}) as Record<string, unknown>);
       if (previous) return previous.call(identity, method, params);
       throw new Error("no runtime answers this plugin in the scenario");
     },
@@ -142,7 +142,7 @@ export function installGodotUiDesignFixture(): () => void {
       throw new Error("this fixture has nothing to download");
     },
     sendInput(identity: PluginIdentity, text: string): boolean {
-      if (identity.pluginId === GODOT_UI_DESIGN_PLUGIN_ID) {
+      if (identity.pluginId === UI_STUDIO_PLUGIN_ID) {
         calls.push(`sendInput:${text}`);
         return true;
       }
@@ -151,9 +151,9 @@ export function installGodotUiDesignFixture(): () => void {
   };
 
   const uninstall = setPluginHostRuntime(runtime);
-  const unregister = registerGodotUiDesignBridge();
+  const unregister = registerUiStudioBridge();
 
-  window.__cadreGodotUiDesignFixture = Object.freeze({
+  window.__cadreUiStudioFixture = Object.freeze({
     get calls(): readonly string[] {
       return [...calls];
     },
@@ -167,7 +167,7 @@ export function installGodotUiDesignFixture(): () => void {
       uninstall();
       unregister();
       if (previous) setPluginHostRuntime(previous);
-      if (window.__cadreGodotUiDesignFixture !== undefined) delete window.__cadreGodotUiDesignFixture;
+      if (window.__cadreUiStudioFixture !== undefined) delete window.__cadreUiStudioFixture;
       installed = undefined;
     },
   };
@@ -175,12 +175,12 @@ export function installGodotUiDesignFixture(): () => void {
 }
 
 /** Test hook: tear down whatever is installed, so one case cannot leak into the next. */
-export function resetGodotUiDesignFixture(): void {
+export function resetUiStudioFixture(): void {
   installed?.dispose();
 }
 
 declare global {
   interface Window {
-    __cadreGodotUiDesignFixture?: { readonly calls: readonly string[] };
+    __cadreUiStudioFixture?: { readonly calls: readonly string[] };
   }
 }

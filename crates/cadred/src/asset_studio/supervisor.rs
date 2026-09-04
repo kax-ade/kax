@@ -389,7 +389,7 @@ process.stdin.on("data", (chunk) => {
 
     #[test]
     fn the_service_script_is_found_from_the_binary_or_the_checkout() {
-        for plugin in ["asset-studio", "godot-ui-design"] {
+        for plugin in ["asset-studio", "ui-studio"] {
             let service = configured_service(plugin);
             assert!(service.ends_with(Path::new("plugins").join(plugin).join("service.mjs")));
             assert!(service.is_file(), "{}", service.display());

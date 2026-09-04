@@ -30,7 +30,7 @@
     "externalBin": ["binaries/cadre"],
     "resources": {
       "plugin-bundles/asset-studio/": "plugin-bundles/asset-studio/",
-      "plugin-bundles/godot-ui-design/": "plugin-bundles/godot-ui-design/"
+      "plugin-bundles/ui-studio/": "plugin-bundles/ui-studio/"
     },
     "macOS": {
       "minimumSystemVersion": "13.0"
