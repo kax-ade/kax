@@ -442,6 +442,45 @@ export const session = {
     timeYesterday: "昨天",
     /** No preposition, and the two halves adjacent: "昨天 23:03" is how a date and a time join here. */
     timeOnDay: "{{day}} {{time}}",
+    /**
+     * 机器动作行。`[warn]`、`[trace]` 这类等级标记**不翻译**——它们是所有日志工具的通用记号，
+     * 译成「警告」只会让截图更难比对。未收录的 phase 按厂商原词等宽显示，因为那才是读者能拿去
+     * 搜厂商源码的字符串。
+     */
+    log: {
+      interrupted: "回合被打断",
+      compacted: "上下文已压缩",
+      compactSummary: "上下文已压缩，并附摘要",
+      compactBoundary: "对话已压缩",
+      awaySummary: "会话摘要",
+      scheduledTask: "定时任务已触发",
+      localCommand: "斜杠命令",
+      localCommandOutput: "命令输出",
+      taskNotification: "后台任务已回报",
+      systemReminder: "注入的提醒",
+      wireDrift: "厂商返回结构已变化",
+      mcpSkipped: "部分 MCP 服务未加载",
+      rewound: "对话已回退",
+      exited: "代理已退出",
+      vendorVersion: "厂商版本",
+      apiError: "API 错误",
+      init: "会话已初始化",
+      thinkingTokens: "思考中",
+      /** 原因直接写在行上，不藏进折叠：对这一行来说，原因就是消息本身（#93）。 */
+      structureLost: "此会话的聊天没有可显示的记录。{{reason}} 终端视图仍会显示代理的全部动作。",
+      structureLostBare: "此会话的聊天没有可显示的记录。终端视图仍会显示代理的全部动作。",
+      structureBack: "聊天已重新收到此会话的记录。{{reason}}",
+      structureBackBare: "聊天已重新收到此会话的记录。",
+      rawLine: "原始记录行",
+      error: "{{message}}",
+      permissionRequest: "{{tool}} 请求授权",
+      /** 用名字，绝不用「你」：共享机器上的记录是同一份字节，几个人各自在读。 */
+      approvalAllowed: "{{who}} 批准了 {{request}}",
+      approvalDenied: "{{who}} 拒绝了 {{request}}",
+      withdrawn: "请求 {{request}} 已撤回：{{reason}}",
+      unknownKind: "无法识别的事件：{{kind}}",
+      usage: "上下文 {{used}}/{{size}} tokens",
+    },
   },
   round: {
     /** The units are the conventional Chinese ones rather than the Latin letters. */

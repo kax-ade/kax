@@ -18,6 +18,15 @@ const text = (body: string) => ({ type: "text", text: body });
 const tool = (toolName: string, isError?: boolean) => ({ type: "tool-call", toolName, ...(isError === undefined ? {} : { isError }) });
 const data = (type: string, payload: unknown = {}) => ({ type, data: payload });
 
+/**
+ * One machinery row, which is what the eight former aside part types became.
+ *
+ * `level` and `kind` are the two fields this module reads: a round fails on `level === "error"`, and
+ * survival past a fold is decided by the level plus the three permission kinds. Defaulted to a
+ * middling `info` with no kind, so a case that cares about neither says neither.
+ */
+const log = (level = "info", kind = "status") => data(DATA_PART.log, { level, kind, lines: [] });
+
 function user(
   id: string,
   body: string,
@@ -124,9 +133,22 @@ describe("splitRounds", () => {
     expect(rounds[0]?.failed).toBe(true);
   });
 
-  it("marks a round failed when it carries an error part", () => {
-    const rounds = splitRounds([user("u1", "go"), agent("a1", [data(DATA_PART.error, { message: "boom" })])]);
+  it("marks a round failed when it carries an error-level row", () => {
+    // By the row's **level**, not by its part type, since the eight aside types became one. An
+    // `error` event is the only thing that used to reach this check, and this is what it looks like.
+    const rounds = splitRounds([user("u1", "go"), agent("a1", [log("error", "error")])]);
     expect(rounds[0]?.failed).toBe(true);
+  });
+
+  /**
+   * A warning is not a failure, and the distinction is why this is a level test rather than a
+   * membership test. The terminal dying is worth a visible row that survives a fold; it is not the
+   * round reporting that its own work broke, and colouring the round red for it would teach readers
+   * to ignore the colour - the same argument `CadreRoundSpan.outcome` records.
+   */
+  it("does not mark a round failed for a warning", () => {
+    const rounds = splitRounds([user("u1", "go"), agent("a1", [log("warn")])]);
+    expect(rounds[0]?.failed).toBe(false);
   });
 
   it("does not mark a round failed for a tool call that merely has no result yet", () => {
@@ -319,16 +341,31 @@ describe("planAgentRun", () => {
   });
 
   it("keeps an error visible whatever the round is doing", () => {
-    expect(planAgentRun([tool("Bash"), data(DATA_PART.error, { message: "boom" }), text("done")], true)).toEqual([
+    expect(planAgentRun([tool("Bash"), log("error", "error"), text("done")], true)).toEqual([
       { kind: "tool-run", indices: [0], tools: ["Bash"] },
       { kind: "part", index: 1, visibility: "always" },
       { kind: "part", index: 2, visibility: "tail" },
     ]);
   });
 
+  /**
+   * New with the ladder, and deliberately so: a summary reading `ran for 4m 12s` over a hidden
+   * warning that the terminal died makes the transcript claim less than it knows - which is the
+   * exact argument the original always-visible set was chosen on.
+   */
+  it("keeps a warning visible past a fold, which it did not used to", () => {
+    expect(planAgentRun([log("warn"), text("done")], true)).toEqual([
+      { kind: "part", index: 0, visibility: "always" },
+      { kind: "part", index: 1, visibility: "tail" },
+    ]);
+  });
+
   it("keeps a permission request and its outcome visible", () => {
+    // By kind rather than by level: these are `info`, and `info` on its own folds away. A request is
+    // by definition the thing waiting on the reader, and one kept without its outcome would read as
+    // still outstanding for the rest of the session.
     const plan = planAgentRun(
-      [data(DATA_PART.permissionRequest), data(DATA_PART.approvalResolved), data(DATA_PART.permissionWithdrawn)],
+      [log("info", "permission_request"), log("info", "approval_resolved"), log("info", "permission_withdrawn")],
       false,
     );
     expect(plan.every((slot) => slot.kind === "part" && slot.visibility === "always")).toBe(true);
@@ -340,18 +377,30 @@ describe("planAgentRun", () => {
     ]);
   });
 
-  it("treats reasoning, plans and statuses as work to be folded away", () => {
+  it("treats reasoning, plans and ordinary log rows as work to be folded away", () => {
     const plan = planAgentRun(
-      [data(DATA_PART.thinking), data(DATA_PART.plan), data(DATA_PART.status), text("done")],
+      [data(DATA_PART.thinking), data(DATA_PART.plan), log("info"), log("debug"), text("done")],
       true,
     );
-    expect(plan.slice(0, 3).every((slot) => slot.kind === "part" && slot.visibility === "intermediate")).toBe(true);
+    expect(plan.slice(0, 4).every((slot) => slot.kind === "part" && slot.visibility === "intermediate")).toBe(true);
+  });
+
+  /**
+   * A log part with no readable `data` must not take the round index down with it.
+   *
+   * `splitRounds` walks parts from two sources - the runtime's messages and the converter's own
+   * output - and a fixture that hand-builds one without a `level` is reachable in tests and in any
+   * future emitter. It folds like an ordinary row rather than throwing.
+   */
+  it("folds a log part whose data cannot be read, rather than failing", () => {
+    const plan = planAgentRun([data(DATA_PART.log, undefined), text("done")], true);
+    expect(plan[0]).toEqual({ kind: "part", index: 0, visibility: "intermediate" });
   });
 
   it("keeps every slot in document order, so an always-visible part breaks a run", () => {
     // Hoisting the error out to keep one group would move it away from the call it followed. Two
     // groups is the truthful shape: the failure happened *between* the two bursts.
-    expect(planAgentRun([tool("Bash"), tool("Read"), data(DATA_PART.error), tool("Edit"), tool("Write")], false)).toEqual([
+    expect(planAgentRun([tool("Bash"), tool("Read"), log("error", "error"), tool("Edit"), tool("Write")], false)).toEqual([
       { kind: "tool-run", indices: [0, 1], tools: ["Bash", "Read"] },
       { kind: "part", index: 2, visibility: "always" },
       { kind: "tool-run", indices: [3, 4], tools: ["Edit", "Write"] },

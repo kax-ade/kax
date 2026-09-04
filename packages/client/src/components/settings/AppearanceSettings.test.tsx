@@ -36,6 +36,46 @@ describe("AppearanceSettings", () => {
   });
 
   /**
+   * The transcript detail control, which is how a reader reaches the machinery rows.
+   *
+   * The level **ids** are not translated and are asserted as such: `LogPart` prints the same word in
+   * the transcript's own `[warn]` marker, so translating them here would make the setting and the
+   * rows it governs disagree. The sentence beside each id is what a reader chooses on, since neither
+   * `info` nor `debug` implies the other on its own.
+   */
+  it("sets the transcript log level through the store", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    render(
+      <AppProvider value={{ store, controller: noop() }}>
+        <AppearanceSettings />
+      </AppProvider>,
+    );
+
+    expect(store.getState().logLevel).toBe("info");
+    await user.click(screen.getByLabelText("transcript detail level"));
+    await user.click(await screen.findByText("debug — and vendor machinery"));
+    expect(store.getState().logLevel).toBe("debug");
+  });
+
+  /**
+   * The hint under the control, and it is load-bearing rather than decoration: a row below the level
+   * is *absent* from the transcript, with nothing in its place, so a reader who does not know the
+   * setting exists has no way to find out. That is the one real cost of dropping the rows rather
+   * than collapsing them into a count, and this is where it is paid.
+   */
+  it("says that quieter levels withhold rows without deleting them", () => {
+    const store = createSessionStore();
+    render(
+      <AppProvider value={{ store, controller: noop() }}>
+        <AppearanceSettings />
+      </AppProvider>,
+    );
+    expect(screen.getByText(/hide machinery rows/i)).toBeDefined();
+    expect(screen.getByText(/Nothing is deleted/i)).toBeDefined();
+  });
+
+  /**
    * The layout switch is gone, and so is the copy that came with it.
    *
    * The deleted test guarded a promise - "the same tabs, in the same order, with

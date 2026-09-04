@@ -6,6 +6,7 @@ import { AVAILABLE_FONTS } from "../../theme/fonts.js";
 import { selectActiveTheme, selectAvailableThemes } from "../../theme/availableThemes.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { LOCALES, LOCALE_LABELS, type LocaleSetting } from "../../i18n/locale.js";
+import { LOG_LEVELS, type LogLevel } from "../transcript/levels.js";
 import { Button } from "../ui/button.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 
@@ -28,6 +29,21 @@ const FONT_ROLE_KEYS = {
   body: "settings.appearance.fontBody",
   mono: "settings.appearance.fontMono",
 } as const;
+
+/**
+ * What each rung of the transcript log ladder admits, said beside its id.
+ *
+ * The ids are not translated — they are the conventional tokens of every logger, and `LogPart`
+ * prints the same word in the transcript's own marker, so translating them here would make the
+ * setting and the rows it governs disagree. These sentences are what a reader actually chooses on.
+ */
+const LOG_LEVEL_KEYS = {
+  error: "settings.appearance.logLevelErrorHint",
+  warn: "settings.appearance.logLevelWarnHint",
+  info: "settings.appearance.logLevelInfoHint",
+  debug: "settings.appearance.logLevelDebugHint",
+  trace: "settings.appearance.logLevelTraceHint",
+} as const satisfies Record<LogLevel, MessageKey>;
 
 /** `system` first: it is the default, and it is the only option that does not name a language, so
  * listing it among the endonyms would read as a third language. */
@@ -55,6 +71,8 @@ export function AppearanceSettings() {
   const setFonts = useSessionState((s) => s.setFonts);
   const locale = useSessionState((s) => s.locale);
   const setLocale = useSessionState((s) => s.setLocale);
+  const logLevel = useSessionState((s) => s.logLevel);
+  const setLogLevel = useSessionState((s) => s.setLogLevel);
   // What the page is painting, which is not always `themeId`: a plugin theme whose plugin was
   // disabled leaves the id dangling and the bootstrap on the first built-in. The Select shows that
   // one rather than an empty trigger, and Export exports what is on screen.
@@ -119,6 +137,28 @@ export function AppearanceSettings() {
             </div>
           ))}
         </div>
+      </div>
+
+      <div>
+        <div className="mb-1 text-xs font-medium text-muted-foreground">
+          {t("settings.appearance.logLevel")}
+        </div>
+        <Select value={logLevel} onValueChange={(v) => setLogLevel(v as LogLevel)}>
+          <SelectTrigger aria-label={t("settings.appearance.logLevelAria")} className="w-full"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {LOG_LEVELS.map((option) => (
+              <SelectItem key={option} value={option}>
+                {/* The level id and then what it withholds, because the id alone does not say: a
+                    reader choosing between `info` and `debug` is choosing between "things that
+                    happened" and "and the machinery too", and neither word implies the other. */}
+                {`${option} — ${t(LOG_LEVEL_KEYS[option])}`}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {/* Said once, under the control: rows below the level are simply absent from the
+            transcript, and a reader who does not know that has no way to find out. */}
+        <div className="mt-1 text-xs text-muted-foreground">{t("settings.appearance.logLevelHint")}</div>
       </div>
 
       <div>

@@ -46,6 +46,24 @@ function idOf(message: ConverterMessage): string | undefined {
   return (message as AnyMessage).id;
 }
 
+/**
+ * The `CadreLogData` on a message's first part, which is how every machinery row now arrives.
+ *
+ * A helper rather than a literal `toEqual` per case, because the shape has five fields of which
+ * most rows use three, and spelling all five out per assertion is how a test ends up pinning the
+ * *shape* instead of the behaviour it is named for.
+ */
+function logOf(message: ConverterMessage): AnyPart {
+  const part = firstPart(message);
+  expect(part.type).toBe(DATA_PART.log);
+  return part.data as AnyPart;
+}
+
+/** The catalog keys a row would translate, in order. */
+function keysOf(message: ConverterMessage): string[] {
+  return (logOf(message).lines as { key: string }[]).map((entry) => entry.key);
+}
+
 /** Runs the library's own conversion over our output, so the folding claims are not assumed. */
 function toThreadMessages(messages: ConverterMessage[]) {
   return convertExternalMessages<ConverterMessage>(messages, (m) => m, false, {}) as unknown as AnyMessage[];
@@ -137,9 +155,55 @@ describe("eventsToMessages - event kinds", () => {
     expect(messages[1]).toMatchObject({ isError: true });
   });
 
-  it("maps status to an inert data part", () => {
-    const [message] = eventsToMessages([evt(0, "status", { phase: "init", detail: { model: "x" } })], SESSION);
-    expect(firstPart(message)).toEqual({ type: DATA_PART.status, data: { phase: "init", detail: { model: "x" } } });
+  it("maps status to a log row at its level, with the payload behind the disclosure", () => {
+    // `init` is vendor machinery, so `debug` - which means it is not drawn at the default level at
+    // all. Asked for explicitly here; the suppression itself is covered further down.
+    const [message] = eventsToMessages(
+      [evt(0, "status", { phase: "init", detail: { model: "x" } })],
+      SESSION,
+      "debug",
+    );
+    expect(logOf(message)).toMatchObject({
+      level: "debug",
+      kind: "status",
+      lines: [{ key: "session.transcript.log.init" }],
+      // Two-space JSON, and **not** on the line: the payload is reachable and never in the way.
+      body: '{\n  "model": "x"\n}',
+    });
+  });
+
+  /**
+   * The restatement rule drops the marker and **nothing else**.
+   *
+   * The first version of this was a length cap — any payload under 120 characters for these two
+   * phases was dropped, on the argument that a longer one must be new information. That is not
+   * sound: the third case below is 34 characters and *is* new information, and it was being dropped
+   * silently, by the same class of bug this whole change exists to fix. A pattern per phase is what
+   * makes the rule about redundancy rather than about size. (Raised by an independent review.)
+   */
+  it("drops a payload only when it really is the label again", () => {
+    for (const detail of ["[Request interrupted by user]", "[Request interrupted by user for tool use]"]) {
+      const [message] = eventsToMessages([evt(0, "status", { phase: "interrupted", detail })], SESSION);
+      expect(logOf(message).body).toBeUndefined();
+    }
+    // Short, and not a restatement. Kept.
+    const [kept] = eventsToMessages(
+      [evt(0, "status", { phase: "interrupted", detail: "cancelled before saving draft a.ts" })],
+      SESSION,
+    );
+    expect(logOf(kept).body).toBe("cancelled before saving draft a.ts");
+    // The marker with a sentence appended to it is new information too.
+    const [appended] = eventsToMessages(
+      [evt(0, "status", { phase: "interrupted", detail: "[Request interrupted by user] mid-write to a.ts" })],
+      SESSION,
+    );
+    expect(logOf(appended).body).toContain("mid-write to a.ts");
+    // And the other member of the list, whose payload is its label in words.
+    const [compacted] = eventsToMessages(
+      [evt(0, "status", { phase: "compact_boundary", detail: "Conversation compacted" })],
+      SESSION,
+    );
+    expect(logOf(compacted).body).toBeUndefined();
   });
 
   /**
@@ -147,16 +211,70 @@ describe("eventsToMessages - event kinds", () => {
    * `status { phase: "running", structured: false, reason: … }` - and this converter kept `phase`,
    * dropped the rest, and left the client rendering `[status] running` over a chat view that would
    * stay empty for the life of the session. The reason *is* the message.
+   *
+   * So this is one of exactly two rows whose payload stays **on the line** rather than behind the
+   * disclosure, and the assertion checks precisely that: the reason is interpolated into the
+   * sentence, and there is no `body` for a reader to have to go looking in.
    */
   it("keeps the reason a session has no structured events, which is the whole point of saying it", () => {
     const [message] = eventsToMessages(
       [evt(0, "status", { phase: "running", structured: false, reason: "no transcript path; terminal bytes only" })],
       SESSION,
     );
-    expect(firstPart(message)).toEqual({
-      type: DATA_PART.status,
-      data: { phase: "running", structured: false, reason: "no transcript path; terminal bytes only" },
+    expect(logOf(message)).toEqual({
+      level: "warn",
+      kind: "status",
+      lines: [{
+        key: "session.transcript.log.structureLost",
+        // Terminated: the daemon's sentence ends without punctuation and is not written to be
+        // concatenated with the hint that follows it.
+        values: { reason: "no transcript path; terminal bytes only." },
+      }],
     });
+  });
+
+  it("does not double-punctuate a reason that already ends in a stop", () => {
+    const [message] = eventsToMessages(
+      [evt(0, "status", { phase: "running", structured: false, reason: "the transcript is gone." })],
+      SESSION,
+    );
+    expect(logOf(message).lines[0].values).toEqual({ reason: "the transcript is gone." });
+  });
+
+  /**
+   * The degradation notice keeps its payload too.
+   *
+   * This branch is taken on the **flag**, whatever else the frame carries, so it was the one place a
+   * `detail` could still be dropped on the floor — by exactly the mechanism the rest of this change
+   * undoes, one branch over. Found by an independent review, not by the author.
+   */
+  it("keeps a payload hung on a degradation notice by a version-skewed emitter", () => {
+    const [message] = eventsToMessages(
+      [evt(0, "status", {
+        phase: "running",
+        structured: false,
+        reason: "no transcript path",
+        detail: "watcher gave up after 3 retries",
+        exitCode: 2,
+      })],
+      SESSION,
+    );
+    expect(logOf(message)).toMatchObject({
+      level: "warn",
+      lines: [{ key: "session.transcript.log.structureLost", values: { reason: "no transcript path." } }],
+    });
+    // The reason stays in the sentence and is not repeated in the body; everything else survives.
+    const body = logOf(message).body as string;
+    expect(body).toContain("watcher gave up after 3 retries");
+    expect(body).toContain("exit code 2");
+    expect(body).not.toContain("no transcript path");
+  });
+
+  it("uses the bare wording when a degradation notice carries no reason at all", () => {
+    // i18next leaves `{{reason}}` on screen when nothing is supplied, so a sentence with an empty
+    // slot would render the braces. Four keys rather than two is what avoids that.
+    const [message] = eventsToMessages([evt(0, "status", { phase: "running", structured: false })], SESSION);
+    expect(logOf(message).lines).toEqual([{ key: "session.transcript.log.structureLostBare" }]);
   });
 
   /*
@@ -179,29 +297,32 @@ describe("eventsToMessages - event kinds", () => {
     expect(firstPart(messages[0]!)).toMatchObject({ type: "text" });
   });
 
-  it("draws a heartbeat phase that carries words, rather than hiding them", () => {
-    // No emitter does this today. The rule is written so that if one starts, the words arrive in the
-    // chat unbidden instead of being swallowed by a phase name.
+  it("files a heartbeat that carries words at debug, rather than losing the words", () => {
+    // No emitter does this today. The rule is written so that if one starts, the words are kept and
+    // are one notch away rather than swallowed by the phase name.
     const [message] = eventsToMessages(
       [evt(0, "status", { phase: "thinking_tokens", detail: "1024 tokens" })],
       SESSION,
+      "debug",
     );
-    expect(firstPart(message)).toEqual({
-      type: DATA_PART.status,
-      data: { phase: "thinking_tokens", detail: "1024 tokens" },
+    expect(logOf(message)).toMatchObject({
+      level: "debug",
+      lines: [{ key: "session.transcript.log.thinkingTokens" }],
+      body: "1024 tokens",
     });
   });
 
   it("still draws a heartbeat phase that carries a degradation notice", () => {
-    // The `structured` exception, same as `result`'s: #93's notice has a reason a reader needs, and
-    // suppressing it because of the phase it happens to share would lose it silently.
+    // The `structured` exception: #93's notice has a reason a reader needs, and filing it at the
+    // heartbeat's own tier because of the phase it happens to share would hide it by default.
     const [message] = eventsToMessages(
       [evt(0, "status", { phase: "thinking_tokens", structured: false, reason: "unknown shape" })],
       SESSION,
     );
-    expect(firstPart(message)).toEqual({
-      type: DATA_PART.status,
-      data: { phase: "thinking_tokens", structured: false, reason: "unknown shape" },
+    expect(logOf(message)).toEqual({
+      level: "warn",
+      kind: "status",
+      lines: [{ key: "session.transcript.log.structureLost", values: { reason: "unknown shape." } }],
     });
   });
 
@@ -228,30 +349,105 @@ describe("eventsToMessages - event kinds", () => {
     expect(firstPart(messages[0]!)).toMatchObject({ type: "text" });
   });
 
-  it("still draws the two bare phases where the name is the event", () => {
+  /**
+   * These two used to need an exception list (`KEPT_BARE_PHASES`) carved out of the suppression
+   * rule, because the rule was "a frame that says only its own name is not drawn" and for these
+   * the name *is* the event. On a ladder they need no exception: they are `info`, so they are
+   * drawn, and the reason they are drawn is a level rather than a membership.
+   */
+  it("draws the bare phases where the name is the event, without an exception list", () => {
     const messages = eventsToMessages(
       [evt(0, "status", { phase: "compact_summary" }), evt(1, "status", { phase: "exited", exitCode: 1 })],
       SESSION,
     );
     expect(messages).toHaveLength(2);
-    expect(firstPart(messages[0]!)).toEqual({ type: DATA_PART.status, data: { phase: "compact_summary" } });
-    expect(firstPart(messages[1]!)).toEqual({ type: DATA_PART.status, data: { phase: "exited" } });
+    expect(logOf(messages[0]!)).toMatchObject({
+      level: "info",
+      lines: [{ key: "session.transcript.log.compactSummary" }],
+    });
+    // And `exitCode` finally lands somewhere. The old shape had no field for it, so the end of a
+    // session read `[status] exited` and the code was on the wire and nowhere else.
+    expect(logOf(messages[1]!)).toMatchObject({
+      level: "info",
+      lines: [{ key: "session.transcript.log.exited" }],
+      body: "exit code 1",
+    });
   });
 
-  it("keeps a machinery phase whose frame carries an explanation, even though StatusPart hides it", () => {
-    // `reason` without `structured` is what `pty` sends when a terminal's output stream ends. Today
-    // `StatusPart` surfaces the reason only beside `structured`, so this row still reads as bare on
-    // screen - the name of this test says so rather than claiming the paragraph is visible. It is
-    // kept anyway: the frame carries something somebody wrote for a reader, and dropping it here
-    // would put the fix for that renderer gap behind a second bug.
+  it("puts a terminal-died warning at warn, with the reason a reader can act on", () => {
+    // `reason` without `structured` is what `pty` sends when a terminal's output stream ends. It
+    // used to render as a bare `[status] running`: the converter copied the reason and the only
+    // renderer that read one was gated on a flag this event does not set.
     const [message] = eventsToMessages(
       [evt(0, "status", { phase: "running", reason: "this terminal's output stream ended; stop it and rebind" })],
       SESSION,
     );
-    expect(firstPart(message)).toEqual({
-      type: DATA_PART.status,
-      data: { phase: "running", reason: "this terminal's output stream ended; stop it and rebind" },
+    // No label for `running`, so the vendor's own word is the head - but the **reason is on the
+    // line**, not behind the disclosure. `reason` is a sentence somebody composed for exactly this
+    // moment; making a reader click for "stop it and rebind" is the defect this row already had.
+    expect(logOf(message)).toEqual({
+      level: "warn",
+      kind: "status",
+      lines: [],
+      phase: "running",
+      note: "this terminal's output stream ended; stop it and rebind",
     });
+  });
+
+  /**
+   * The same string one tier down, where it stays behind the disclosure.
+   *
+   * A warning is the case where interrupting the reader is the point; at `debug` a paragraph per row
+   * is the wall this whole change removes. Same field on the wire, two placements, decided by level
+   * alone — see {@link CadreLogData.note}.
+   */
+  it("keeps the prose behind the disclosure below warn", () => {
+    const [message] = eventsToMessages(
+      [evt(0, "status", { phase: "capability", message: "this agent offered no reject-once option" })],
+      SESSION,
+      "debug",
+    );
+    expect(logOf(message)).toMatchObject({
+      level: "debug",
+      body: "this agent offered no reject-once option",
+    });
+    expect(logOf(message).note).toBeUndefined();
+  });
+
+  /**
+   * **The body is lossless by subtraction, not by a list of fields.**
+   *
+   * The first version of `statusBody` read five named keys, which closed the four defects it was
+   * written for and left the identical defect open for every other field on the wire — `mode`'s
+   * `currentModeId`, `vendor_version`'s `version` and `raw`, and anything a newer daemon sends. This
+   * is the case that would have caught that, and it is written against a field nobody has named.
+   */
+  it("keeps a field this build has never heard of, rather than dropping it", () => {
+    const [message] = eventsToMessages(
+      [evt(0, "status", { phase: "mode", currentModeId: "acceptEdits", availableModes: ["plan", "acceptEdits"] })],
+      SESSION,
+      "debug",
+    );
+    const body = logOf(message).body as string;
+    expect(body).toContain('"currentModeId": "acceptEdits"');
+    expect(body).toContain('"availableModes"');
+    // ...and never the two keys that are already drawn elsewhere.
+    expect(body).not.toContain('"phase"');
+  });
+
+  it("draws no disclosure for a status that genuinely carries nothing else", () => {
+    const [message] = eventsToMessages([evt(0, "status", { phase: "hook_started" })], SESSION, "debug");
+    // `{}` would render as two visible characters behind an arrow, which is worse than no arrow.
+    expect(logOf(message).body).toBeUndefined();
+  });
+
+  it("joins a reason and a message rather than silently dropping one", () => {
+    // No emitter sends both today. Picking one would be how the next emitter's words go missing.
+    const [message] = eventsToMessages(
+      [evt(0, "status", { phase: "wire_drift", reason: "shape moved", message: "at turn/completed" })],
+      SESSION,
+    );
+    expect(logOf(message).note).toBe("shape moved at turn/completed");
   });
 
   it("keeps the recovery too, so a stale warning is not the last word", () => {
@@ -259,9 +455,48 @@ describe("eventsToMessages - event kinds", () => {
       [evt(0, "status", { phase: "running", structured: true, reason: "transcript is being read after all" })],
       SESSION,
     );
-    expect(firstPart(message)).toMatchObject({
-      data: { structured: true, reason: "transcript is being read after all" },
+    // `info`, not `warn`: a view that has recovered is news, not a problem.
+    expect(logOf(message)).toEqual({
+      level: "info",
+      kind: "status",
+      lines: [{
+        key: "session.transcript.log.structureBack",
+        values: { reason: "transcript is being read after all." },
+      }],
     });
+  });
+
+  it("reads an ACP note out of `message`, which no renderer has ever looked at", () => {
+    // `cadre-acp` puts its `capability` and `approval` notes in `message` rather than `detail`, so
+    // the old rule saw a frame that "said only its own name" and dropped both without trace.
+    const [message] = eventsToMessages(
+      [evt(0, "status", { phase: "capability", message: "this agent offered no reject-once option" })],
+      SESSION,
+      "debug",
+    );
+    expect(logOf(message)).toMatchObject({
+      level: "debug",
+      phase: "capability",
+      body: "this agent offered no reject-once option",
+    });
+  });
+
+  /**
+   * `vendor_version`'s level comes off its own verdict, and `ahead` is the case that matters: it is
+   * "the expected state most of the time - vendors ship weekly and we do not" (`version.rs`), so
+   * warning on it would open every session with a warning nobody can act on.
+   */
+  it("takes a vendor_version row's level from its drift verdict", () => {
+    const drifts = ["recorded", "ahead", "behind", "unknown"] as const;
+    const levels = drifts.map((drift) => {
+      const [message] = eventsToMessages(
+        [evt(0, "status", { phase: "vendor_version", vendor: "claude", drift })],
+        SESSION,
+        "trace",
+      );
+      return logOf(message).level;
+    });
+    expect(levels).toEqual(["debug", "debug", "warn", "warn"]);
   });
 
   it("names the destination when a rebind restarts the agent, and keeps what it lost", () => {
@@ -281,12 +516,19 @@ describe("eventsToMessages - event kinds", () => {
     // Not the inert `unknown` part the exhaustive default would produce: a T1 rebind restarts the
     // process, so it has to be legible at the point in the scrollback where it happened.
     //
-    // And not a `status` either, which is what it used to be: `StatusPart` would have drawn the
-    // whole from/to pair as JSON under a `[status]` marker. The destination and what the move cost
-    // are the two things kept; the tier and the origin are dropped rather than folded away.
-    expect(firstPart(message)).toEqual({
-      type: DATA_PART.bindingChanged,
-      data: { target: "opus", isModel: true, restarted: true, lost: ["replay buffer"] },
+    // And not a `status` either, which is what it used to be: that drew the whole from/to pair as
+    // JSON under a `[status]` marker. The destination and what the move cost are the two things
+    // kept; the tier and the origin are dropped rather than folded away.
+    //
+    // Two `lines`, and that is why `lines` is an array: a translator needs "lost X" as its own
+    // sentence rather than as a fragment glued onto the end of another one.
+    expect(logOf(message)).toEqual({
+      level: "info",
+      kind: "binding_changed",
+      lines: [
+        { key: "session.transcript.bindingRestarted", values: { target: "opus" } },
+        { key: "session.transcript.bindingLost", values: { lost: "replay buffer" } },
+      ],
     });
   });
 
@@ -295,15 +537,27 @@ describe("eventsToMessages - event kinds", () => {
       [evt(0, "binding_changed", { tier: "T0", to: { model: "haiku" }, restarted: false, lost: [] })],
       SESSION,
     );
-    expect(firstPart(message)).toMatchObject({ data: { target: "haiku", isModel: true, restarted: false } });
+    expect(keysOf(message)).toEqual(["session.transcript.bindingSwitchedModel"]);
+    expect(logOf(message).lines[0].values).toEqual({ target: "haiku" });
     // `lost: []` is the ordinary case; rendering it would invite the reader to ask what was lost.
-    expect((firstPart(message) as { data: Record<string, unknown> }).data).not.toHaveProperty("lost");
+    expect(keysOf(message)).not.toContain("session.transcript.bindingLost");
   });
 
   it("falls back to the mode when a rebind carries no model, and says so", () => {
     const [message] = eventsToMessages([evt(0, "binding_changed", { tier: "T1", to: { mode: "pty" }, restarted: true })], SESSION);
-    // `isModel` false is the load-bearing half: "switched model to pty" would name a mode as a model.
-    expect(firstPart(message)).toMatchObject({ data: { target: "pty", isModel: false, restarted: true } });
+    // The key is the load-bearing half: "switched model to pty" would name a mode as a model. A
+    // restart picks `bindingRestarted`, which says neither.
+    expect(logOf(message).lines).toEqual([
+      { key: "session.transcript.bindingRestarted", values: { target: "pty" } },
+    ]);
+  });
+
+  it("keeps a mode-only rebind off the model wording when it did not restart", () => {
+    const [message] = eventsToMessages(
+      [evt(0, "binding_changed", { tier: "T0", to: { mode: "pty" }, restarted: false })],
+      SESSION,
+    );
+    expect(keysOf(message)).toEqual(["session.transcript.bindingSwitched"]);
   });
 
   it("carries the name of whoever asked for the rebind", () => {
@@ -311,18 +565,36 @@ describe("eventsToMessages - event kinds", () => {
       [evt(0, "binding_changed", { tier: "T0", to: { model: "opus" }, restarted: false, by: { userId: "u-1", name: "Ada" } })],
       SESSION,
     );
-    expect(firstPart(message)).toMatchObject({ data: { target: "opus", by: "Ada" } });
+    expect(logOf(message).lines).toEqual([
+      { key: "session.transcript.bindingSwitchedModelBy", values: { target: "opus", who: "Ada" } },
+    ]);
   });
 
   /**
    * The unattributed case, which is not an error state: an archive written before `by` existed has
-   * no actor, and neither does a rebind whose connection never identified itself. `by` is left
-   * absent rather than filled with a placeholder, so `BindingChangedPart` can pick the sentence
-   * that claims nobody.
+   * no actor, and neither does a rebind whose connection never identified itself. The row picks the
+   * sentence that claims nobody rather than carrying an empty actor into one that does.
    */
-  it("leaves the actor absent for a rebind that names nobody", () => {
+  it("picks the unattributed sentence for a rebind that names nobody", () => {
     const [message] = eventsToMessages([evt(0, "binding_changed", { tier: "T0", to: { model: "opus" }, restarted: false })], SESSION);
-    expect((firstPart(message) as { data: Record<string, unknown> }).data).not.toHaveProperty("by");
+    expect(keysOf(message)).toEqual(["session.transcript.bindingSwitchedModel"]);
+    expect(logOf(message).lines[0].values).not.toHaveProperty("who");
+  });
+
+  /**
+   * A rebind that named neither a model nor a mode, whose stand-in is itself prose.
+   *
+   * The key goes in `keyValues` rather than `values` so the renderer translates "a new binding"
+   * before interpolating it. Passing the English through would put an untranslated fragment in the
+   * middle of a translated sentence, which is worse than either.
+   */
+  it("hands the renderer a key, not English, for an unnamed rebind target", () => {
+    const [message] = eventsToMessages([evt(0, "binding_changed", { tier: "T0", to: {}, restarted: false })], SESSION);
+    expect(logOf(message).lines).toEqual([{
+      key: "session.transcript.bindingSwitched",
+      values: {},
+      keyValues: { target: "session.transcript.bindingUnnamed" },
+    }]);
   });
 
   /**
@@ -336,7 +608,8 @@ describe("eventsToMessages - event kinds", () => {
       [evt(0, "binding_changed", { tier: "T0", to: { model: "opus" }, restarted: false, by: { userId: "u-1", name: "" } })],
       SESSION,
     );
-    expect((firstPart(message) as { data: Record<string, unknown> }).data).not.toHaveProperty("by");
+    expect(keysOf(message)).toEqual(["session.transcript.bindingSwitchedModel"]);
+    expect(JSON.stringify(logOf(message))).not.toContain("u-1");
   });
 
   it("renders reasoning as thinking, never as the assistant's answer", () => {
@@ -370,16 +643,21 @@ describe("eventsToMessages - event kinds", () => {
   });
 
   it("reports context occupancy, and omits cost when the vendor sent none", () => {
-    const [message] = eventsToMessages([evt(0, "usage_update", { used: 1200, size: 200000 })], SESSION);
-    expect(firstPart(message)).toMatchObject({ data: { phase: "context 1200/200000 tokens" } });
+    // `debug`: occupancy is a *reading*, not an event. Nothing happened to the conversation when the
+    // number moved, so it sits one notch below the tier for things a reader has to account for.
+    const [message] = eventsToMessages([evt(0, "usage_update", { used: 1200, size: 200000 })], SESSION, "debug");
+    expect(logOf(message)).toMatchObject({
+      level: "debug",
+      lines: [{ key: "session.transcript.log.usage", values: { used: "1200", size: "200000" } }],
+    });
     // A missing price is not a price of zero.
-    expect((firstPart(message) as { data: { detail: Record<string, unknown> } }).data.detail).not.toHaveProperty("cost");
+    expect(logOf(message).body).not.toContain("cost");
   });
 
   it("carries cost when the vendor did send one", () => {
     const cost = { amount: 0.42, currency: "USD" };
-    const [message] = eventsToMessages([evt(0, "usage_update", { used: 1, size: 2, cost })], SESSION);
-    expect((firstPart(message) as { data: { detail: Record<string, unknown> } }).data.detail).toMatchObject({ cost });
+    const [message] = eventsToMessages([evt(0, "usage_update", { used: 1, size: 2, cost })], SESSION, "debug");
+    expect(logOf(message).body).toContain('"amount": 0.42');
   });
 
   it("maps transcript_line from either `text` or `raw`, keeping any parsed payload", () => {
@@ -390,13 +668,14 @@ describe("eventsToMessages - event kinds", () => {
         evt(2, "transcript_line", { raw: "{}", parsed: { type: "unknown" } }),
       ],
       SESSION,
+      "trace",
     );
-    expect(firstPart(messages[0])).toEqual({ type: DATA_PART.transcriptLine, data: { text: "raw line" } });
-    expect(firstPart(messages[1])).toEqual({ type: DATA_PART.transcriptLine, data: { text: "text line" } });
-    expect(firstPart(messages[2])).toEqual({
-      type: DATA_PART.transcriptLine,
-      data: { text: "{}", parsed: { type: "unknown" } },
-    });
+    // `trace`, so this is the debug hatch it was always meant to be: the whole row is a raw payload,
+    // it has no line of its own, and it does not appear at all until a reader asks for that tier.
+    expect(logOf(messages[0])).toMatchObject({ level: "trace", body: "raw line" });
+    expect(logOf(messages[1])).toMatchObject({ level: "trace", body: "text line" });
+    // Nothing on the wire is discarded: `parsed` rides along under the text it came from.
+    expect(logOf(messages[2]).body).toBe('{}\n\n{\n  "type": "unknown"\n}');
   });
 
   it("keeps a whitespace-only assistant_text, which the library then drops", () => {
@@ -415,9 +694,27 @@ describe("eventsToMessages - event kinds", () => {
       [evt(0, "assistant_text", { text: "before" }), evt(1, "error", { message: "spawn failed" })],
       SESSION,
     );
-    expect(firstPart(messages[1])).toEqual({ type: DATA_PART.error, data: { message: "spawn failed" } });
+    // The message is on the **line**, not behind the disclosure, and this is the other of the two
+    // exceptions to that rule: an error has nothing to unfold, and making a reader click to find
+    // out what failed would be the worst possible application of it.
+    expect(logOf(messages[1])).toEqual({
+      level: "error",
+      kind: "error",
+      lines: [{ key: "session.transcript.log.error", values: { message: "spawn failed" } }],
+    });
     // A message-level status would be dropped: only the first output of a run supplies one.
     expect((messages[1] as AnyMessage).status).toBeUndefined();
+  });
+
+  /** An error is the one row that survives every level, since `error` is the top of the ladder. */
+  it("shows an error even when the reader asked for errors only", () => {
+    const messages = eventsToMessages(
+      [evt(0, "status", { phase: "compact_boundary", detail: "Conversation compacted" }), evt(1, "error", { message: "boom" })],
+      SESSION,
+      "error",
+    );
+    expect(messages).toHaveLength(1);
+    expect(logOf(messages[0]!).level).toBe("error");
   });
 
   it("maps user_message to a user message with author attribution in metadata.custom", () => {
@@ -435,10 +732,38 @@ describe("eventsToMessages - event kinds", () => {
       [evt(0, "approval_resolved", { requestId: "r-1", userId: "u-1", name: "Ada", decision: "allow", scope: "once" })],
       SESSION,
     );
-    expect(firstPart(message)).toEqual({
-      type: DATA_PART.approvalResolved,
-      data: { requestId: "r-1", userId: "u-1", name: "Ada", decision: "allow", scope: "once" },
+    // The **name**, never "You": a shared machine's scrollback is one set of bytes read by several
+    // people, so "You approved" would render differently in each of their windows.
+    expect(logOf(message)).toMatchObject({
+      level: "info",
+      kind: "approval_resolved",
+      lines: [{
+        key: "session.transcript.log.approvalAllowed",
+        values: { who: "Ada", request: "r-1" },
+      }],
+      body: "scope: once",
     });
+  });
+
+  it("says denied for a denial, rather than interpolating the decision into one sentence", () => {
+    // Two keys, because a translator needs each verb in its own sentence - the same reason the
+    // rebind rows have six rather than one with the tier spliced in.
+    const [message] = eventsToMessages(
+      [evt(0, "approval_resolved", { requestId: "r-2", userId: "u-1", name: "Ada", decision: "deny" })],
+      SESSION,
+    );
+    expect(keysOf(message)).toEqual(["session.transcript.log.approvalDenied"]);
+  });
+
+  it("falls back through name, then id, then `?` for an approval nobody is attached to", () => {
+    // An auto-allow from a stored rule really has nobody, and it must not read as a bug.
+    const anonymous = eventsToMessages([evt(0, "approval_resolved", { requestId: "r-3", decision: "allow" })], SESSION);
+    expect(logOf(anonymous[0]!).lines[0].values).toMatchObject({ who: "?" });
+    const byId = eventsToMessages(
+      [evt(0, "approval_resolved", { requestId: "r-4", userId: "u-9", decision: "allow" })],
+      SESSION,
+    );
+    expect(logOf(byId[0]!).lines[0].values).toMatchObject({ who: "u-9" });
   });
 
   it("maps permission_request to an inert part with no interactive approval affordance", () => {
@@ -446,9 +771,11 @@ describe("eventsToMessages - event kinds", () => {
       [evt(0, "permission_request", { requestId: "r-1", tool: "Bash", input: { command: "ls" } })],
       SESSION,
     );
-    expect(firstPart(message)).toEqual({
-      type: DATA_PART.permissionRequest,
-      data: { requestId: "r-1", tool: "Bash", input: { command: "ls" } },
+    expect(logOf(message)).toMatchObject({
+      level: "info",
+      kind: "permission_request",
+      lines: [{ key: "session.transcript.log.permissionRequest", values: { tool: "Bash" } }],
+      body: '{\n  "command": "ls"\n}',
     });
     // §8.2: approvals stay in the pinned PermissionPrompt bar. No approval/interrupt part, ever.
     const serialized = JSON.stringify(message);
@@ -468,9 +795,14 @@ describe("eventsToMessages - event kinds", () => {
       [evt(0, "permission_withdrawn", { requestId: "r-1", cause: "expired", reason: "nobody answered within 600s" })],
       SESSION,
     );
-    expect(firstPart(message)).toEqual({
-      type: DATA_PART.permissionWithdrawn,
-      data: { requestId: "r-1", cause: "expired", reason: "nobody answered within 600s" },
+    expect(logOf(message)).toMatchObject({
+      level: "info",
+      kind: "permission_withdrawn",
+      lines: [{
+        key: "session.transcript.log.withdrawn",
+        values: { request: "r-1", reason: "nobody answered within 600s" },
+      }],
+      body: "cause: expired",
     });
     const serialized = JSON.stringify(message);
     expect(serialized).not.toContain('"userId"');
@@ -627,6 +959,7 @@ describe("eventsToMessages - event kinds", () => {
         evt(1, "plan", { entries: "not a list" }),
       ],
       SESSION,
+      "trace",
     );
     expect(messages).toHaveLength(2);
     // The good plan is left exactly as it was, not emptied.
@@ -634,9 +967,13 @@ describe("eventsToMessages - event kinds", () => {
       type: DATA_PART.plan,
       data: { entries: [{ content: "step one", priority: "medium", status: "in_progress" }] },
     });
-    expect(firstPart(messages[1])).toEqual({
-      type: DATA_PART.unknown,
-      data: { kind: "plan", data: { entries: "not a list" } },
+    // `trace`, so the malformed payload is reachable without being in anybody's way - and asked for
+    // explicitly here, since the default level withholds it.
+    expect(logOf(messages[1])).toMatchObject({
+      level: "trace",
+      kind: "plan",
+      lines: [{ key: "session.transcript.log.unknownKind", values: { kind: "plan" } }],
+      body: '{\n  "entries": "not a list"\n}',
     });
   });
 
@@ -653,11 +990,13 @@ describe("eventsToMessages - event kinds", () => {
         evt(2, "usage_update", { used: 1480, size: 200000 }),
       ],
       SESSION,
+      "debug",
     );
     expect(messages).toHaveLength(1);
-    expect(firstPart(messages[0])).toMatchObject({
-      data: { phase: "context 1480/200000 tokens", detail: { used: 1480, size: 200000 } },
+    expect(logOf(messages[0])).toMatchObject({
+      lines: [{ key: "session.transcript.log.usage", values: { used: "1480", size: "200000" } }],
     });
+    expect(logOf(messages[0]).body).toContain('"used": 1480');
   });
 
   it("gives each turn its own occupancy row, since each turn has its own reading", () => {
@@ -668,10 +1007,33 @@ describe("eventsToMessages - event kinds", () => {
         evt(2, "usage_update", { used: 4800, size: 200000 }),
       ],
       SESSION,
+      "debug",
     );
     expect(messages).toHaveLength(3);
-    expect(firstPart(messages[0])).toMatchObject({ data: { phase: "context 1200/200000 tokens" } });
-    expect(firstPart(messages[2])).toMatchObject({ data: { phase: "context 4800/200000 tokens" } });
+    expect(logOf(messages[0]).lines[0].values).toMatchObject({ used: "1200" });
+    expect(logOf(messages[2]).lines[0].values).toMatchObject({ used: "4800" });
+  });
+
+  /**
+   * The fold survives the rows being withheld, which is what stops the level from changing *which
+   * turn* a reading belongs to.
+   *
+   * At `info` none of these three appears; the point is that lowering the level then yields one row
+   * per turn rather than one row for the whole transcript. A fold that only ran when the row was
+   * drawn would collapse the two turns' readings together the moment somebody looked.
+   */
+  it("folds per turn whether or not the rows are drawn", () => {
+    const events = [
+      evt(0, "usage_update", { used: 1200, size: 200000 }),
+      evt(1, "usage_update", { used: 1350, size: 200000 }),
+      evt(2, "user_message", { userId: "u-1", name: "Ada", text: "carry on" }),
+      evt(3, "usage_update", { used: 4800, size: 200000 }),
+    ];
+    expect(eventsToMessages(events, SESSION).filter((m) => firstPart(m).type === DATA_PART.log)).toEqual([]);
+    const shown = eventsToMessages(events, SESSION, "debug").filter((m) => firstPart(m).type === DATA_PART.log);
+    expect(shown).toHaveLength(2);
+    expect(logOf(shown[0]!).lines[0].values).toMatchObject({ used: "1350" });
+    expect(logOf(shown[1]!).lines[0].values).toMatchObject({ used: "4800" });
   });
 
   /**
@@ -693,14 +1055,15 @@ describe("eventsToMessages - event kinds", () => {
         evt(4, "usage_update", { used: 1000, size: 1000000 }),
       ],
       SESSION,
+      "debug",
     );
     expect(messages).toHaveLength(5);
     // The pre-rebind rows still describe the agent that was replaced.
     expect(firstPart(messages[0])).toMatchObject({ data: { entries: [{ content: "old plan" }] } });
-    expect(firstPart(messages[1])).toMatchObject({ data: { phase: "context 190000/200000 tokens" } });
+    expect(logOf(messages[1]!).lines[0].values).toMatchObject({ used: "190000" });
     // ...and the successor's readings are its own rows, after the rebind line.
     expect(firstPart(messages[3])).toMatchObject({ data: { entries: [{ content: "new plan" }] } });
-    expect(firstPart(messages[4])).toMatchObject({ data: { phase: "context 1000/1000000 tokens" } });
+    expect(logOf(messages[4]!).lines[0].values).toMatchObject({ used: "1000", size: "1000000" });
   });
 
   it("degrades an unknown event kind to an inert part instead of dropping it", () => {
@@ -709,8 +1072,30 @@ describe("eventsToMessages - event kinds", () => {
       ...evt(0, "assistant_text", { x: 1 }),
       event: { kind: "future_kind", data: { x: 1 } },
     } as unknown as SessionEventMsg;
-    const [message] = eventsToMessages([rogue], SESSION);
-    expect(firstPart(message)).toEqual({ type: DATA_PART.unknown, data: { kind: "future_kind", data: { x: 1 } } });
+    const [message] = eventsToMessages([rogue], SESSION, "trace");
+    expect(logOf(message)).toMatchObject({
+      level: "trace",
+      kind: "future_kind",
+      lines: [{ key: "session.transcript.log.unknownKind", values: { kind: "future_kind" } }],
+      body: '{\n  "x": 1\n}',
+    });
+  });
+
+  /**
+   * The other half of that: at the default level a kind nobody has classified is **not** drawn.
+   *
+   * Worth pinning because it is a real trade rather than an oversight. The old converter shouted
+   * about an unknown kind, on the argument that vanishing is worse than noise; the ladder keeps it
+   * reachable instead, one setting away, and the alternative - `trace` rows on screen by default -
+   * is the wall this change exists to remove.
+   */
+  it("withholds an unknown event kind at the default level, without dropping it", () => {
+    const rogue = {
+      ...evt(0, "assistant_text", { x: 1 }),
+      event: { kind: "future_kind", data: { x: 1 } },
+    } as unknown as SessionEventMsg;
+    expect(eventsToMessages([rogue], SESSION)).toEqual([]);
+    expect(eventsToMessages([rogue], SESSION, "trace")).toHaveLength(1);
   });
 });
 
@@ -976,9 +1361,18 @@ describe("eventsToMessages - thinking runs", () => {
       [evt(0, "status", { phase: "thinking", detail: "x", structured: false, reason: "terminal bytes only" })],
       SESSION,
     );
-    expect(firstPart(messages[0])).toEqual({
-      type: DATA_PART.status,
-      data: { phase: "thinking", detail: "x", structured: false, reason: "terminal bytes only" },
+    // A `warn` log row carrying the notice's own prose, not a thinking block: `structured` is
+    // checked before the phase precisely so the flag wins over the phase it happens to ride on.
+    // The thinking text is kept behind the disclosure rather than lost with the block it did not
+    // join - which it was, until an independent review found this branch skipping `statusBody`.
+    expect(logOf(messages[0])).toEqual({
+      level: "warn",
+      kind: "status",
+      lines: [{
+        key: "session.transcript.log.structureLost",
+        values: { reason: "terminal bytes only." },
+      }],
+      body: "x",
     });
   });
 
@@ -1004,23 +1398,35 @@ describe("eventsToMessages - thinking runs", () => {
    */
   it("keeps a thinking status out of the block whatever shape structured arrives in", () => {
     const messages = eventsToMessages([evt(0, "status", { phase: "thinking", detail: "x", structured: "false" })], SESSION);
-    expect(firstPart(messages[0]).type).toBe(DATA_PART.status);
+    // Not a thinking block. `structureRow` narrows a non-boolean `structured` away, so this lands
+    // on the ordinary status path: `thinking` has no label, so it draws its own phase with the
+    // detail behind the disclosure. A visibly odd row beats a silently swallowed notice.
+    expect(logOf(messages[0])).toMatchObject({ kind: "status", lines: [], phase: "thinking", body: "x" });
   });
 
-  it("leaves a thinking status with something behind it as a plain status", () => {
-    // A non-string fails `thinkingPiece`, so it does not join the block - but `prettyJson` turns it
-    // into something a reader can see, so it is drawn rather than swallowed by the phase name.
+  it("leaves a thinking status with something behind it as a plain log row", () => {
+    // A non-string fails `thinkingPiece`, so it does not join the block - but it is a payload a
+    // reader can see, so it is kept rather than swallowed by the phase name. `info`, by the
+    // unlisted-with-a-detail fallback, so it is drawn at the default level.
     const messages = eventsToMessages([evt(0, "status", { phase: "thinking", detail: { blocks: 2 } })], SESSION);
-    expect(messages.map((m) => firstPart(m).type)).toEqual([DATA_PART.status]);
+    expect(logOf(messages[0])).toMatchObject({ level: "info", phase: "thinking", body: '{\n  "blocks": 2\n}' });
   });
 
-  it("draws nothing for a thinking status with nothing behind it, or nothing but spaces", () => {
-    // The phase says reasoning happened and the frame says nothing about it. It used to render as
-    // `[status] thinking`, which is the same empty row as `[status] init` wearing a better name -
-    // and `detail: "   "` is that row with a field that only makes it look occupied, since
-    // `StatusPart` prints the string as it stands.
+  /**
+   * The old `saysOnlyItsName` rule, still doing its job - as a *level* now rather than as a
+   * suppression.
+   *
+   * The phase says reasoning happened and the frame says nothing about it. It used to render as
+   * `[status] thinking`, which is the same empty row as `[status] init` wearing a better name, and
+   * `detail: "   "` is that row with a field that only makes it look occupied. Both now fall to
+   * `debug` by the unlisted-and-bare fallback, so neither appears at the default level - and unlike
+   * the old rule, both are still *reachable* by lowering it.
+   */
+  it("withholds a thinking status with nothing behind it, or nothing but spaces", () => {
     expect(eventsToMessages([evt(0, "status", { phase: "thinking" })], SESSION)).toEqual([]);
     expect(eventsToMessages([evt(0, "status", { phase: "thinking", detail: "   " })], SESSION)).toEqual([]);
+    // Reachable rather than gone, which is the difference from the rule this replaced.
+    expect(eventsToMessages([evt(0, "status", { phase: "thinking" })], SESSION, "debug")).toHaveLength(1);
   });
 
   /**
@@ -1294,8 +1700,12 @@ describe("eventsToMessages - message ids", () => {
       evt(1, "tool_call", { toolCallId: "t-1", name: "Bash" }),
       evt(2, "tool_result", { toolCallId: "t-1", output: "done" }),
     ];
-    const before = eventsToMessages(toolEvents, SESSION);
-    const after = eventsToMessages(insertBySeq(toolEvents, evt(0, "status", { phase: "init", detail: { model: "x" } })), SESSION);
+    const before = eventsToMessages(toolEvents, SESSION, "debug");
+    const after = eventsToMessages(
+      insertBySeq(toolEvents, evt(0, "status", { phase: "init", detail: { model: "x" } })),
+      SESSION,
+      "debug",
+    );
     expect(firstPart(after[1]).toolCallId).toBe(firstPart(before[0]).toolCallId);
     expect((after[2] as ToolResultMessage).toolCallId).toBe((before[1] as ToolResultMessage).toolCallId);
     expect(idOf(after[1])).toBe(idOf(before[0]));
@@ -1327,9 +1737,32 @@ describe("eventsToMessages - message ids", () => {
       evt(0, "assistant_text", { text: "after reconnect" }),
       evt(1, "assistant_text", { text: "next" }),
     ];
-    const messages = eventsToMessages(events, SESSION);
+    const messages = eventsToMessages(events, SESSION, "debug");
     expect(messages.map(idOf)).toEqual(["s-1:0:0", "s-1:0:1", "s-1:1:0"]);
     expect(new Set(messages.map(idOf)).size).toBe(3);
+  });
+
+  /**
+   * **A filtered row still consumes its id**, and this is the test that would go red if it did not.
+   *
+   * The `init` status above is `debug`, so at the default level it is not emitted - but `:0:0` is
+   * still taken, and "after reconnect" is still `:0:1`. Were the slot skipped, the text would become
+   * `:0:0` at `info` and `:0:1` at `debug`: changing the level would re-key the row and remount it
+   * under the reader, for a change that has nothing to do with it. The same reservation
+   * `thinkingRun` makes for a continuing fragment.
+   */
+  it("keeps every message on the id it has at any other level when a row is withheld", () => {
+    const events = [
+      evt(0, "status", { phase: "init", detail: { model: "x" } }),
+      evt(0, "assistant_text", { text: "after reconnect" }),
+      evt(1, "assistant_text", { text: "next" }),
+    ];
+    const shown = eventsToMessages(events, SESSION, "debug").map(idOf);
+    const withheld = eventsToMessages(events, SESSION, "info").map(idOf);
+    expect(withheld).toEqual(["s-1:0:1", "s-1:1:0"]);
+    // Exactly the ids the visible rows had when the filtered row was drawn - a subsequence, never a
+    // renumbering.
+    expect(shown.filter((id) => withheld.includes(id))).toEqual(withheld);
   });
 });
 
@@ -1347,7 +1780,9 @@ describe("eventsToMessages - whole transcript", () => {
       evt(8, "error", { message: "it broke" }),
     ];
 
-    const messages = eventsToMessages(events, SESSION);
+    // At `trace`, because "every kind" is the claim: two of these nine are machinery that the
+    // default level withholds, and running this at `info` would quietly stop testing them.
+    const messages = eventsToMessages(events, SESSION, "trace");
     expect(messages).toHaveLength(events.length);
 
     const rendered = JSON.stringify(messages);
@@ -1359,6 +1794,34 @@ describe("eventsToMessages - whole transcript", () => {
     const threads = toThreadMessages(messages);
     expect(threads.map((m) => m.role)).toEqual(["assistant", "user", "assistant"]);
     expect(JSON.stringify(threads)).toContain("file body");
+  });
+
+  /**
+   * The same transcript as a reader actually meets it, which is the point of the whole change.
+   *
+   * Nothing a *participant* did is filtered: the prompt, the answer, the tool call and its result,
+   * the permission question and its answer, and the failure are all still there. What goes is the
+   * spawn banner and the raw tail line - two of nine rows on a nine-event transcript, and on a real
+   * one the same rule removed 1,421 rows across 496 transcripts.
+   */
+  it("keeps the conversation and drops the machinery at the default level", () => {
+    const events = [
+      evt(0, "status", { phase: "init", detail: { model: "x" } }),
+      evt(1, "user_message", { userId: "u-1", name: "Ada", text: "read the file" }),
+      evt(2, "assistant_text", { text: "on it" }),
+      evt(3, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "a.ts" } }),
+      evt(4, "permission_request", { requestId: "t-1", tool: "Read" }),
+      evt(5, "approval_resolved", { requestId: "t-1", userId: "u-1", name: "Ada", decision: "allow" }),
+      evt(6, "tool_result", { toolCallId: "t-1", output: "file body" }),
+      evt(7, "transcript_line", { raw: "raw tail line" }),
+      evt(8, "error", { message: "it broke" }),
+    ];
+    const rendered = JSON.stringify(eventsToMessages(events, SESSION));
+    for (const kept of ["read the file", "on it", "Read", "file body", "it broke", "Ada"]) {
+      expect(rendered).toContain(kept);
+    }
+    expect(rendered).not.toContain("raw tail line");
+    expect(rendered).not.toContain("session.transcript.log.init");
   });
 });
 
@@ -1502,9 +1965,13 @@ describe("eventsToMessages - the end-of-turn result status", () => {
       [evt(0, "status", { phase: "result", structured: false, reason: "no transcript path" })],
       SESSION,
     );
-    expect(firstPart(message)).toEqual({
-      type: DATA_PART.status,
-      data: { phase: "result", structured: false, reason: "no transcript path" },
+    expect(logOf(message)).toEqual({
+      level: "warn",
+      kind: "status",
+      lines: [{
+        key: "session.transcript.log.structureLost",
+        values: { reason: "no transcript path." },
+      }],
     });
   });
 });

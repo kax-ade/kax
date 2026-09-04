@@ -211,15 +211,38 @@ function strippedName(type: string): string {
   return type.startsWith(DATA_PREFIX) ? type.slice(DATA_PREFIX.length) : type;
 }
 
-const ALWAYS_VISIBLE: ReadonlySet<string> = new Set<string>(
-  [
-    DATA_PART.error,
-    DATA_PART.permissionRequest,
-    DATA_PART.approvalResolved,
-    DATA_PART.permissionWithdrawn,
-    DATA_PART.timeDivider,
-  ].map(strippedName),
-);
+/**
+ * The one part type that survives a fold **whatever it says**: a time divider reports no work at
+ * all, and a reader scrolling a folded transcript needs to be oriented in time more, not less.
+ */
+const ALWAYS_VISIBLE: ReadonlySet<string> = new Set<string>([DATA_PART.timeDivider].map(strippedName));
+
+/** The unified machinery row, by the name the library gives it. See {@link dataPartName}. */
+const LOG_PART = strippedName(DATA_PART.log);
+
+/**
+ * The levels a machinery row has to survive a fold at.
+ *
+ * This used to be four part types on {@link ALWAYS_VISIBLE} — `error` and the three permission rows
+ * — and it is a level test now because they became one part type. The membership is deliberately
+ * *not* identical to what it replaced: `warn` is new here, and it is the change the ladder was for.
+ * A summary reading `ran for 4m 12s` over a hidden warning that the terminal died, or that the chat
+ * has no transcript to show, makes the transcript claim less than it knows — which is the exact
+ * argument the original set was chosen on.
+ *
+ * `info` is *not* included, so a compaction or a rebind still folds away with the work around it. A
+ * permission request and its resolution are the exception among `info` rows and are handled by kind
+ * below: a request is by definition the one thing waiting on the reader, and a request kept without
+ * its outcome would read as still outstanding for the rest of the session.
+ */
+const FOLD_SURVIVING_LEVELS: ReadonlySet<string> = new Set(["error", "warn"]);
+
+/** The `info` rows that outlive a fold regardless of level. See {@link FOLD_SURVIVING_LEVELS}. */
+const FOLD_SURVIVING_KINDS: ReadonlySet<string> = new Set([
+  "permission_request",
+  "approval_resolved",
+  "permission_withdrawn",
+]);
 
 /**
  * Which `data-*` part this is, by the name the *library* uses — or `undefined` for a part that is not
@@ -462,8 +485,13 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
         toolCalls += 1;
         if (isErroredToolCall(part)) failed = true;
       }
-      // By the library's name, not the converter's: see {@link dataPartName}.
-      if (dataPartName(part) === strippedName(DATA_PART.error)) failed = true;
+      // By the library's name, not the converter's: see {@link dataPartName}. And by the row's
+      // *level* rather than by its part type, since the eight aside types became one: an `error`
+      // event is the only thing that used to reach this line, and `level === "error"` is what that
+      // event now looks like. A `warn` deliberately does not fail a round — the terminal dying is
+      // worth a visible row, and it is not the round reporting that its own work broke.
+      const logged = dataPartName(part) === LOG_PART ? logDataOf(part) : undefined;
+      if (logged?.level === "error") failed = true;
       if (slot.visibility === "intermediate") hasIntermediate = true;
     }
   }
@@ -524,7 +552,31 @@ function toolNameOf(part: unknown): string | undefined {
 
 function alwaysVisible(part: unknown): boolean {
   const name = dataPartName(part);
-  return name !== undefined && ALWAYS_VISIBLE.has(name);
+  if (name === undefined) return false;
+  if (ALWAYS_VISIBLE.has(name)) return true;
+  if (name !== LOG_PART) return false;
+  const data = logDataOf(part);
+  return (
+    data !== undefined
+    && (FOLD_SURVIVING_LEVELS.has(data.level) || FOLD_SURVIVING_KINDS.has(data.kind))
+  );
+}
+
+/**
+ * The `CadreLogData` on a log part, read defensively.
+ *
+ * Read rather than cast because this walks parts from two sources — the runtime's messages and the
+ * converter's own output, which `dataPartName` documents — and a fixture that hand-builds a part
+ * without a `level` must not make a `.has()` throw and take the whole round index with it.
+ */
+function logDataOf(part: unknown): { level: string; kind: string } | undefined {
+  const data = (part as { data?: unknown } | undefined)?.data;
+  if (typeof data !== "object" || data === null) return undefined;
+  const record = data as Record<string, unknown>;
+  return {
+    level: typeof record.level === "string" ? record.level : "",
+    kind: typeof record.kind === "string" ? record.kind : "",
+  };
 }
 
 function isText(part: unknown): boolean {

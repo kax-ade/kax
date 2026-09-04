@@ -133,6 +133,7 @@ import {
   roundOutcomesTranscriptSample,
   roundsTranscriptSample,
   tallRoundsTranscriptSample,
+  machineryTranscript,
   transcriptSample,
   agentActivityTranscript,
   agentThinkingTranscript,
@@ -6997,6 +6998,108 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
+     * **The transcript a reader actually gets, and the noise it no longer has in it.**
+     *
+     * Every machinery row below was measured in a real corpus (496 Claude transcripts, 1,195 Codex
+     * rollouts) and most of them are withheld here, because the shipped default is `info`. The four
+     * that drove the whole change accounted for 1,421 rows across that corpus: `task_notification`,
+     * `interrupted`, `local_command_stdout` and Codex `compacted`.
+     *
+     * The one that is still on screen is `interrupted`, at `[info]` - and it is the shot's real
+     * subject. It used to read `[status] interrupted [Request interrupted by user]`: a wire enum,
+     * then the same fact again in the vendor's punctuation. It is one translated sentence now, with
+     * the marker carrying the severity rather than the word "status", which said only "this is not
+     * speech".
+     */
+    id: "session-log-levels-default",
+    title: "Session - machinery rows at the default level",
+    description:
+      "The shipped default (`info`). Eight machinery events are seeded; the reader sees the three "
+      + "that report something happening to the conversation - an interruption, a compaction, a "
+      + "rebind - and none of the vendor bookkeeping around them. No raw payload is on any line.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", [
+        ...transcriptSample(),
+        ...machineryTranscript(),
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * The same eight events with the setting at the bottom of the ladder.
+     *
+     * Its own shot because the pair is the argument: the rows are **withheld, never deleted**, and
+     * the only way to see that is to see the same transcript twice. It is also the shot that keeps
+     * the payload honest - every one of these has a `▸`, and nothing a vendor emitted is inline.
+     *
+     * `trace` rather than `debug` so the raw-payload tier is on screen too: `task_notification`'s
+     * temp paths and `local_command_stdout`'s tags are what the disclosure exists to hold.
+     */
+    id: "session-log-levels-trace",
+    title: "Session - the same transcript at trace",
+    description:
+      "The reader has asked for everything. The same eight events, now all drawn, each under its "
+      + "own level marker and each with its payload behind a collapsed disclosure rather than on "
+      + "the line. Nothing was deleted to produce the quiet version above.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      store.getState().setLogLevel("trace");
+      const sessionId = seedActiveTranscript(store, "session-claude", [
+        ...transcriptSample(),
+        ...machineryTranscript(),
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * The two rows whose payload stays **on the line**, because for them the payload is the message.
+     *
+     * `error` has nothing to unfold, and the `structured: false` degradation notice is the one row a
+     * reader has to actually read - it is why a `pty` session's chat is empty while the terminal
+     * beside it looks healthy, and burying that behind a click would re-open defect #93 in a milder
+     * form. Its retraction is here too, so a stale warning is never the last word.
+     */
+    id: "session-log-levels-loud",
+    title: "Session - the rows that keep their words on the line",
+    description:
+      "An error, a terminal that died, a chat with no transcript to show, and the notice that it "
+      + "started arriving after all. Coloured by level - destructive, warn, warn, info - and none "
+      + "of them behind a disclosure, because for these four the payload is the message.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", [
+        ...transcriptSample(),
+        { kind: "error", data: { message: "api_error: 529 overloaded, retrying in 4s" } },
+        {
+          kind: "status",
+          data: {
+            phase: "running",
+            reason:
+              "this terminal's output stream ended (eof) and pid 8124 reported no exit in the "
+              + "2000ms since; nothing more can be read from this terminal - stop it and rebind",
+          },
+        },
+        {
+          kind: "status",
+          data: { phase: "running", structured: false, reason: "no transcript path; terminal bytes only" },
+        },
+        {
+          kind: "status",
+          data: {
+            phase: "running",
+            structured: true,
+            reason: "transcript ~/.claude/projects/cadre/abc.jsonl is being read after all",
+          },
+        },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
      * What the pick above leaves behind in the scrollback, one turn later.
      *
      * Worth a shot of its own because it used to be the loudest thing on the screen: `[status]
@@ -7009,7 +7112,8 @@ export const SCENARIOS: Scenario[] = [
     title: "Session - the line a model switch leaves behind",
     description:
       "A T0 rebind in the scrollback: one grey line, centred with the other asides, naming only "
-      + "what is answering now. No marker, no from/to pair, nothing to unfold.",
+      + "what is answering now. An `[info]` marker and nothing else - no from/to pair, nothing to "
+      + "unfold.",
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, "session-claude", [

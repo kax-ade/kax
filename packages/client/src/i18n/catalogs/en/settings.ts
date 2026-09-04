@@ -29,6 +29,30 @@ export const settings = {
     exportTheme: "Export theme",
     language: "Language",
     languageAria: "language",
+    /**
+     * The transcript's machinery-row filter. Lives in Appearance because it is about what the
+     * reader sees, beside the theme, the language and the fonts.
+     *
+     * The level **ids** are not translated and are not in this catalog: they are the conventional
+     * tokens of every logger, and `LogPart` prints the same word in the transcript's own marker, so
+     * translating them here would make the setting and the rows it governs disagree. What is
+     * translated is the sentence beside each one — a reader choosing between `info` and `debug` is
+     * choosing between "things that happened" and "and the machinery too", and neither id implies
+     * the other.
+     */
+    logLevel: "Transcript detail",
+    logLevelAria: "transcript detail level",
+    /**
+     * Said under the control because the filter is silent: a row below the level is absent from the
+     * transcript, with nothing in its place. A reader who does not know that has no way to find out
+     * — which is the one real cost of dropping the rows rather than collapsing them into a count.
+     */
+    logLevelHint: "Quieter levels hide machinery rows. Nothing is deleted — raise the level to see them again.",
+    logLevelErrorHint: "failures only",
+    logLevelWarnHint: "and warnings",
+    logLevelInfoHint: "and what happened to the conversation",
+    logLevelDebugHint: "and vendor machinery",
+    logLevelTraceHint: "and raw payloads",
   },
   modal: {
     title: "Settings",

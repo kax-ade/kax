@@ -508,6 +508,9 @@ export function SessionPanel({
   // id - which is what `client.hello` announces there, and what a shared session stamps a turn
   // with. It collapses to the local id whenever there is no server.
   const userId = useSessionState(selectViewerUserId);
+  // Read here rather than inside the transcript, which imports no store on purpose. See
+  // `TranscriptRuntimeProvider`'s `logLevel` prop.
+  const logLevel = useSessionState((s) => s.logLevel);
   /**
    * Whose the *unattributed* turns are.
    *
@@ -1626,6 +1629,7 @@ export function SessionPanel({
         ownsUnattributed={ownsUnattributed}
         unattributedAuthor={unattributedAuthor}
         onReachedStart={loadOlder}
+        logLevel={logLevel}
       >
         {/*
           The activity line goes *into* the transcript, as its last row, rather than onto the strip

@@ -38,6 +38,7 @@ import {
   COMPOSER_TOOLBAR,
 } from "../composer-chrome.js";
 import { createMessageMemo, type ConverterMessage } from "./convert.js";
+import { DEFAULT_LOG_LEVEL, type LogLevel } from "./levels.js";
 import { AssistantPart, USER_PART_COMPONENTS, useUserTurn } from "./parts.js";
 import { RoundBlock, useRoundState } from "./Round.js";
 import { RoundNav } from "./RoundNav.js";
@@ -323,6 +324,7 @@ export function TranscriptRuntimeProvider({
   ownsUnattributed = false,
   unattributedAuthor,
   onReachedStart,
+  logLevel = DEFAULT_LOG_LEVEL,
   children,
 }: {
   events: readonly SessionEventMsg[];
@@ -343,6 +345,15 @@ export function TranscriptRuntimeProvider({
    * `viewer.tsx` for how an absent id is treated; `selectViewerUserId` is where callers get it.
    */
   viewerUserId?: string | undefined;
+  /**
+   * The quietest machinery row this transcript draws. See `SessionState.logLevel`.
+   *
+   * **A prop and not a store read**, which is the same constraint `onReachedStart` records one
+   * field down: this component imports no store, deliberately, and that is what lets the archive
+   * reader mount it with no controller behind it. Defaulted so the fixtures and the seven suites
+   * that drive this directly keep working unchanged.
+   */
+  logLevel?: LogLevel | undefined;
   /**
    * Whether turns that name no author are the reader's. True for a session CADRE is not executing on
    * a machine the reader owns, where the unnamed human at the keyboard is the reader; see
@@ -384,7 +395,10 @@ export function TranscriptRuntimeProvider({
   // event (see `convert.ts`), and a window over the *events* would turn a result whose call sits
   // above the window into a fabricated "unknown tool" line. It is the messages that are windowed,
   // one step later, and the memo is what keeps their identities stable across the slice.
-  const conversation = useMemo(() => convert(events, sessionId), [convert, events, sessionId]);
+  const conversation = useMemo(
+    () => convert(events, sessionId, logLevel),
+    [convert, events, sessionId, logLevel],
+  );
 
   /**
    * Where the reader has asked the window to start. Only ever *behind* what is rendered: the window
@@ -1990,13 +2004,21 @@ export function ReadOnlyTranscript({
   events,
   sessionId,
   viewerUserId,
+  logLevel,
 }: {
   events: readonly SessionEventMsg[];
   sessionId: string;
   viewerUserId?: string | undefined;
+  /** See `TranscriptRuntimeProvider`. Passed through so an archive obeys the reader's setting. */
+  logLevel?: LogLevel | undefined;
 }) {
   return (
-    <TranscriptRuntimeProvider events={events} sessionId={sessionId} viewerUserId={viewerUserId}>
+    <TranscriptRuntimeProvider
+      events={events}
+      sessionId={sessionId}
+      viewerUserId={viewerUserId}
+      logLevel={logLevel}
+    >
       <TranscriptThread />
     </TranscriptRuntimeProvider>
   );
