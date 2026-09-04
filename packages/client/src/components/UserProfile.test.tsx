@@ -1,9 +1,11 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { emptyContext } from "../store/context.js";
+import { pickOption } from "../test-support/select.js";
 import { UserProfile } from "./UserProfile.js";
 
 function makeController() {
@@ -45,13 +47,15 @@ describe("UserProfile as the home of the role control", () => {
   /*
     The control the deleted `Viewing:` strip carried, under the same condition it applied inline.
   */
-  it("offers an owner a role control for somebody else, and grants on the session it was opened from", () => {
+  it("offers an owner a role control for somebody else, and grants on the session it was opened from", async () => {
     const controller = makeController();
     show(seed("owner"), controller, { sessionId: "s-1" });
 
-    const select = screen.getByLabelText("role for Bea") as HTMLSelectElement;
-    expect(select.value).toBe("collaborator");
-    fireEvent.change(select, { target: { value: "observer" } });
+    // The rendered label rather than a `.value`: the control is a Radix trigger now, so what it
+    // exposes is the selected row's text. See `test-support/select.ts`.
+    const trigger = screen.getByLabelText("role for Bea");
+    expect(trigger.textContent).toBe("Collaborator");
+    await pickOption(userEvent.setup(), trigger, "Observer");
     expect(controller.grantRole).toHaveBeenCalledWith("s-1", "u-them", "observer");
   });
 

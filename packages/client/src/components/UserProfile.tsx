@@ -26,6 +26,7 @@ import { selectViewerUserId } from "../store/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { Avatar } from "./Avatar.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 
 /** A relay role as the share roster spells it, narrowed to what this surface prints. */
 function roleLabel(t: ReturnType<typeof useT>, effective: string | undefined): string | undefined {
@@ -214,23 +215,31 @@ export function UserProfile({
             <div className="flex items-center justify-between gap-4">
               <dt className="text-muted-foreground">{t("session.profile.access")}</dt>
               <dd>
-                <select
-                  aria-label={t("session.sessionPanel.roleSelectAria", { name: heading })}
-                  // `bg-accent` rather than `bg-background`: inside a popover the background token is
-                  // the card's own colour, and the control would lose its shape against it.
-                  className="rounded bg-accent px-1 py-0.5 text-xs font-medium"
+                <Select
                   value={found.effective ?? "collaborator"}
-                  onChange={(e) =>
-                    controller.grantRole(sessionId, userId, e.target.value as (typeof GRANTABLE_ROLES)[number])
+                  onValueChange={(next) =>
+                    controller.grantRole(sessionId, userId, next as (typeof GRANTABLE_ROLES)[number])
                   }
                 >
-                  {/* The `value` is the wire enum and never moves; only the label is translated. */}
-                  {GRANTABLE_ROLES.map((option) => (
-                    <option key={option} value={option}>
-                      {t(`session.profile.role.${option}` as never)}
-                    </option>
-                  ))}
-                </select>
+                  {/* `bg-accent` is the trigger's own fill and stays: inside a popover the
+                      background token is the card's own colour, and the control would lose its
+                      shape against it. */}
+                  <SelectTrigger
+                    size="xs"
+                    className="font-medium"
+                    aria-label={t("session.sessionPanel.roleSelectAria", { name: heading })}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {/* The `value` is the wire enum and never moves; only the label is translated. */}
+                    {GRANTABLE_ROLES.map((option) => (
+                      <SelectItem key={option} value={option}>
+                        {t(`session.profile.role.${option}` as never)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </dd>
             </div>
           ) : role !== undefined ? (

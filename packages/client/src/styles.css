@@ -50,10 +50,10 @@
     --shadow-pop: 0 0 #0000;
 
     /* What the user agent paints with, for the window before `theme/apply.ts` runs. See the note
-       in that file: custom properties colour only what our own rules paint, and native `<select>`
-       popups, form-control internals, autofill and non-`.scrollbar-monaco` scrollbars read this
-       instead. Kept in step with `applyTheme` for the same reason the `--accent` literals below
-       are - a disagreement here is a flash of light native chrome on every cold start. */
+       in that file: custom properties colour only what our own rules paint, and form-control
+       internals, carets, autofill and non-`.scrollbar-monaco` scrollbars read this instead. Kept in
+       step with `applyTheme` for the same reason the `--accent` literals below are - a disagreement
+       here is a flash of light native chrome on every cold start. */
     color-scheme: light;
 
     --background: #ffffff; --foreground: #17171c;
@@ -121,66 +121,19 @@
      Any explicit `border-*` color utility still wins via the utilities layer. */
   * { border-color: var(--border); }
 
-  /* Native `<select>`: two engines, two very different amounts of control.
+  /* **There is deliberately no `select` rule here any more.**
+     The app ships no native `<select>`: every picker is `ui/select.tsx`, whose menu is ordinary DOM
+     that the rules above already paint. What stood here was a page of CSS for the *platform's*
+     option popup -- `appearance: base-select`, `::picker(select)`, `--popover` on `option`,
+     `--accent` on the hovered row -- and every line of it now matches nothing.
 
-     The option list has always been the platform's, not ours. `color-scheme` (above, and
-     `theme/apply.ts`) stops it being painted light on a dark palette, and author `background-color`
-     / `color` on `option` reach the list in Chromium - but the *highlight* on the hovered and
-     selected rows does not. That one is drawn by the platform in the system accent, which is the
-     blue that appeared over the palette no matter what we set.
-
-     `appearance: base-select` is the only lever that removes it, because it replaces the platform
-     popup with real in-page DOM: `::picker(select)` is an element in the top layer, `option` is an
-     ordinary box, and `:hover` / `:checked` become ordinary selectors. Engines that do not know the
-     value drop the declaration and keep the native popup, which is the graceful half - they still
-     get `color-scheme` and the `--popover` options below, exactly as before.
-
-     Colours follow the app's own menu convention rather than inventing one: `dropdown-menu.tsx` and
-     the Radix `ui/select.tsx` both highlight with `bg-accent` + `text-accent-foreground`, so these
-     do too, and a native select now reads the same as every other menu in the app. Note this
-     reverses an earlier note here that `--accent` was unusable: that was true while the popup was
-     the platform's and an 8% wash had nothing of ours to composite against. Inside `::picker` the
-     surface underneath is `--popover`, which we paint, so the wash lands correctly.
-
-     Two things this still deliberately does not do:
-
-     - **It does not set a background on the `<select>` itself.** All eleven call sites already
-       choose one, and they disagree on purpose: `bg-background` where the control sits on a card,
-       and `bg-accent` where it sits *in* a popover and `--background` would make it vanish (see
-       the note in `UserProfile.tsx`). A background here would be overridden by those utilities
-       anyway, and writing one would only suggest otherwise.
-     - **It stays in `@layer base`.** A `text-*` utility at a call site still wins, which is what
-       lets a disabled or muted select say so. */
-  select { color: var(--foreground); appearance: base-select; }
-
-  select::picker(select) {
-    appearance: base-select;
-    background-color: var(--popover);
-    color: var(--popover-foreground);
-    border: 1px solid var(--border);
-    border-radius: 0.5rem;
-    padding: 0.25rem;
-    box-shadow: 0 10px 30px -10px rgb(0 0 0 / 0.45);
-  }
-
-  /* `--popover` is kept on the option, not moved onto the picker alone, because it is also what
-     dresses the *native* list on engines that ignored `base-select` above. */
-  select option {
-    background-color: var(--popover);
-    color: var(--popover-foreground);
-    padding: 0.25rem 0.5rem;
-    border-radius: 0.25rem;
-  }
-
-  /* `:checked` before `:hover` so the pointer still wins on the row that is already selected. */
-  select option:checked { background-color: var(--popover); }
-  select option:hover,
-  select option:focus,
-  select option:checked:hover,
-  select option:checked:focus {
-    background-color: var(--accent);
-    color: var(--accent-foreground);
-  }
+     Kept as a note rather than as commented-out code because the reasoning is the part worth
+     having: a native option list is painted by the user agent, so `color-scheme` reaches its
+     background but the hover/selected highlight is the *system accent* and only
+     `appearance: base-select` removes it, by replacing the popup with in-page DOM. Reintroducing a
+     native `<select>` means reintroducing all of that; reaching for `ui/select.tsx` means none of
+     it. `color-scheme` above stays regardless -- the native radios, the caret and the scrollbars
+     outside `.scrollbar-monaco` still read it. */
 
   html, body, #root { height: 100%; }
   /* The app shell is a fixed h-screen layout; only inner regions scroll. */

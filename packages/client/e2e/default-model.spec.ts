@@ -64,8 +64,9 @@ test("the model menu says what Default resolves to, in the vendor's own words", 
  *
  * The models half sits under an auth card, a mode list and a profile group, so it is below the fold
  * of every framed capture; a static scenario cannot scroll. This is also the only place the control's
- * *layering* is checked: it is a native `select` inside a scrolling panel, so "in the DOM" and "the
- * thing a pointer would hit" are two different claims.
+ * *layering* is checked, and that check is the reason this control may be the app's own `Select` at
+ * all: it sits inside a scrolling panel in a modal, so "in the DOM" and "the thing a pointer would
+ * hit" are two different claims.
  */
 test("machine settings offers the default model, hit-testable and set to what the machine stored", async ({ page }) => {
   await gotoScenario(page, "machine-settings-providers-models");
@@ -74,15 +75,25 @@ test("machine settings offers the default model, hit-testable and set to what th
   await picker.scrollIntoViewIfNeeded();
   await expect(picker).toBeEnabled();
   // The stored value, as an *advertised* id rather than the complete id the row above is called by.
-  await expect(picker).toHaveValue("claude-sonnet-5");
+  // Read off the closed trigger's text, which is where a Radix select shows the chosen row.
+  await expect(picker).toContainText("claude-sonnet-5");
 
   const box = await picker.boundingBox();
   expect(box, "the default-model control has no box").not.toBeNull();
   const onTop = await page.evaluate(
-    ({ x, y }) => document.elementFromPoint(x, y)?.tagName ?? null,
+    ({ x, y }) => document.elementFromPoint(x, y)?.closest("button")?.tagName ?? null,
     { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 },
   );
-  expect(onTop, "something is painted over the default-model control").toBe("SELECT");
+  // `closest("button")`, because the topmost node at that point is the trigger's own value span or
+  // its chevron rather than the trigger element -- and the claim is about what the pointer reaches,
+  // which is the control those belong to.
+  expect(onTop, "something is painted over the default-model control").toBe("BUTTON");
+
+  // And the menu really opens over the panel it is in, which is the layering claim the native
+  // `<select>` this replaced could not be asked about: its popup was an OS window.
+  await picker.click();
+  await expect(page.getByRole("option", { name: "Let Claude decide" })).toBeVisible();
+  await page.keyboard.press("Escape");
 
   await page.screenshot({ path: "screenshots/default-model-setting.png" });
 });

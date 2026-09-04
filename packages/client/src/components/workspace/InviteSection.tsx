@@ -4,6 +4,7 @@ import { useController, useSessionState } from "../../react/context.js";
 import { selectActiveRelayUrl } from "../../store/context.js";
 import { workspaceInviteLink } from "../../relay/invite.js";
 import { Button } from "../ui/button.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { CopyField } from "./CopyField.js";
 import { describeWorkspaceWriteError } from "./errors.js";
 import { expiresInWords } from "./expiry.js";
@@ -74,20 +75,18 @@ export function InviteSection({
         <label className="text-xs font-medium" htmlFor="workspace-invite-role">
           Role
         </label>
-        <select
-          id="workspace-invite-role"
-          aria-label="invite role"
-          className="w-40 rounded-md bg-accent px-2 py-1.5 text-sm disabled:opacity-60"
-          value={role}
-          disabled={!canManage}
-          onChange={(event) => setRole(event.target.value as RedeemableRole)}
-        >
-          {ROLES.map((candidate) => (
-            <option key={candidate} value={candidate}>
-              {candidate}
-            </option>
-          ))}
-        </select>
+        <Select value={role} disabled={!canManage} onValueChange={(next) => setRole(next as RedeemableRole)}>
+          <SelectTrigger id="workspace-invite-role" className="w-40 disabled:opacity-60" aria-label="invite role">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {ROLES.map((candidate) => (
+              <SelectItem key={candidate} value={candidate}>
+                {candidate}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         {/* `owner` is absent rather than disabled: it is not a role an invite may carry at all (the
             relay answers 400), and a greyed-out entry would read as "ask someone with more
             authority" instead of "this is not a thing". See `RedeemableRole`. */}
