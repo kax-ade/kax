@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { SessionEvent, EventKind, DaemonEvent, OUT_OF_BAND_SEQ, SessionState, SessionSummary, Presence, PresenceViewer, SessionActivityState, StateUpdateData, StopReason, stateFromLegacyClass, takeoverKind } from "./events.js";
+import { SessionEvent, EventKind, DaemonEvent, OUT_OF_BAND_SEQ, SessionState, SessionSummary, Presence, PresenceViewer, SessionActivityState, SlashCommand, SlashCommandRefusal, StateUpdateData, StopReason, stateFromLegacyClass, takeoverKind } from "./events.js";
 import { openEnumMembers } from "./open-enum.js";
 
 describe("EventKind", () => {
@@ -312,5 +312,50 @@ describe("state_update", () => {
 
   it("knows v2's three states", () => {
     expect(openEnumMembers(SessionActivityState)).toEqual(["running", "requires_action", "idle"]);
+  });
+});
+
+describe("SessionCommands", () => {
+  const base = { type: "session.commands" as const, sessionId: "s1" };
+
+  it("carries CADRE and vendor commands through the union", () => {
+    const msg = {
+      ...base,
+      commands: [
+        { name: "goal", source: "cadre" },
+        { name: "compact", source: "vendor", description: "Compact the context", argumentHint: "" },
+      ],
+    };
+    expect(DaemonEvent.parse(msg)).toEqual(msg);
+  });
+
+  /**
+   * The two absences are the wire's shape decision (§5.1): a `cadre` command's label and hint come
+   * from the client's own catalogue, because a daemon-authored English sentence cannot be
+   * translated into the zh-CN this app also ships.
+   */
+  it("lets a cadre command carry no prose at all", () => {
+    expect(SlashCommand.parse({ name: "diff", source: "cadre" }))
+      .toEqual({ name: "diff", source: "cadre" });
+  });
+
+  /**
+   * A refusal is an enum the client localises, not a sentence — and an **open** one, so a daemon
+   * that learns a new reason does not break the client that has not.
+   */
+  it("degrades an unknown refusal rather than throwing", () => {
+    expect(openEnumMembers(SlashCommandRefusal)).toEqual(["vendorLacksCapability"]);
+    const parsed = SlashCommand.parse({ name: "model", source: "cadre", refusal: "somethingNewer" });
+    expect(parsed.refusal).toBe("somethingNewer");
+  });
+
+  it("requires a name and a known source", () => {
+    expect(SlashCommand.safeParse({ name: "", source: "cadre" }).success).toBe(false);
+    expect(SlashCommand.safeParse({ name: "goal", source: "plugin" }).success).toBe(false);
+  });
+
+  /** An empty list is meaningful — it is how a client's menu is told there is nothing left. */
+  it("accepts an empty list", () => {
+    expect(DaemonEvent.parse({ ...base, commands: [] })).toEqual({ ...base, commands: [] });
   });
 });

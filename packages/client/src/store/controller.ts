@@ -7,6 +7,7 @@ import type {
   MachineModelHarvest,
   MachineModelDefault,
   MachineModelVersion,
+  LoopSchedule,
   MachinePluginStateMsg,
   NodeRuntimeResolutionMsg,
   MachineProvider,
@@ -326,6 +327,25 @@ export interface Controller {
    * through the ordinary session-error channel the transcript already renders.
    */
   setLoopStatus(sessionId: string, status: "active" | "paused" | "cleared"): boolean;
+  /**
+   * Set the session's standing objective — what `/goal <condition>` produces.
+   *
+   * **The composer parses this and the daemon runs it; the vendor never sees the text.** Forwarding
+   * `/goal` would start the vendor's own continuation engine beside CADRE's, giving one session two
+   * loops with no idea of each other — the failure the goal/loop design §11 exists to prevent, and
+   * the one the GUI has been walking into since there was no client-side parse at all.
+   *
+   * Replaces whatever goal was set, which is what both vendor CLIs do: a session pursuing two
+   * conditions has no defined stopping point.
+   */
+  setGoal(sessionId: string, objective: string): boolean;
+  /** Pause, resume or clear the goal. States the target status, as {@link setLoopStatus} does. */
+  setGoalStatus(sessionId: string, status: "active" | "paused" | "cleared"): boolean;
+  /**
+   * Set the session's loop — `/loop <interval> <prompt>`, or `/loop <prompt>` to let the agent pace
+   * itself. Replaces any existing loop, and never reaches the vendor, for {@link setGoal}'s reasons.
+   */
+  setLoop(sessionId: string, prompt: string, schedule: LoopSchedule): boolean;
   attach(sessionId: string): void;
   detach(sessionId: string): void;
   /**
@@ -1224,6 +1244,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // that no longer exist anywhere — beside the composer draft this function has just restored,
     // i.e. the same text twice. Found by an independent review.
     store.getState().clearQueues();
+    /*
+      And the command advertisement, for a sharper version of the same reason. A stale queue shows
+      a message that no longer exists; a stale `cadre` command is one this client would *dispatch*,
+      against a daemon that has not said it can. There is no shadow copy to restore here and there
+      should not be: an advertisement is the daemon's word about its own capabilities, so the honest
+      state before it has spoken again is "nothing offered".
+    */
+    store.getState().clearCommands();
     for (const [sessionId, texts] of queuedShadow) {
       if (texts.length === 0) continue;
       store.getState().setSendFailure(sessionId, {
@@ -3276,6 +3304,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       );
       if (queuedShadow.get(event.sessionId)?.length === 0) queuedShadow.delete(event.sessionId);
     }
+
+    /*
+      What the composer's `/` menu may offer here. Replaced wholesale, empty list included — see
+      `SessionState.commands`, whose disconnect rule `returnQueuedDrafts` enforces beside the queue's.
+    */
+    if (event.type === "session.commands") {
+      store.getState().setCommands(event.sessionId, event.commands);
+    }
     /**
      * The binding's terminal size, which only a snapshot carries (§7.3).
      *
@@ -4022,6 +4058,52 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           failure: () => ({
             sessionId,
             what: translate("spawn.sendFailure.loopStatus"),
+          }),
+        },
+      );
+    },
+    /*
+      The three the `/` menu dispatches. Each is one line for the reason `setModel` is: the protocol
+      verbs were built for these commands and have been waiting for a caller — `session.goal.set`'s
+      own docstring names `/goal <condition>` as what produces it. What was missing was never the
+      daemon; it was anything in the GUI that could say it.
+
+      **`setGoal` and `setLoop` carry the reader's own words**, so unlike `setLoopStatus` they are
+      *not* textless: the objective and the prompt are text somebody typed and would have to retype,
+      which is exactly what the `draft` slot exists to preserve on a failed send.
+    */
+    setGoal(sessionId, objective) {
+      return send(
+        { type: "session.goal.set", sessionId, objective },
+        {
+          sessionId,
+          failure: () => ({
+            sessionId,
+            what: translate("spawn.sendFailure.goal"),
+            draft: objective,
+          }),
+        },
+      );
+    },
+    setGoalStatus(sessionId, status) {
+      return send(
+        { type: "session.goal.setStatus", sessionId, status },
+        // Textless, like `setLoopStatus`: `/goal clear` holds none of the user's writing.
+        {
+          sessionId,
+          failure: () => ({ sessionId, what: translate("spawn.sendFailure.goalStatus") }),
+        },
+      );
+    },
+    setLoop(sessionId, prompt, schedule) {
+      return send(
+        { type: "session.loop.set", sessionId, prompt, schedule },
+        {
+          sessionId,
+          failure: () => ({
+            sessionId,
+            what: translate("spawn.sendFailure.loop"),
+            draft: prompt,
           }),
         },
       );

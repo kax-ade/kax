@@ -153,6 +153,34 @@ export const session = {
     addingThisMachine: "正在添加本机…",
   },
 
+  commands: {
+    pickerAria: "运行命令",
+    pickerAvailable_one: "有 {{count}} 条命令可用",
+    pickerAvailable_other: "有 {{count}} 条命令可用",
+    vendorSection: "{{vendor}} 的命令",
+    label: {
+      goal: "持续运行直到满足某个条件",
+      loop: "按计划重复执行一段提示",
+      model: "更改下一条消息使用的模型",
+      diff: "查看改动",
+      review: "打开评审",
+      mcp: "查看 MCP 服务器",
+    },
+    hint: {
+      goal: "<条件> | clear | pause | resume",
+      loop: "[间隔] <提示> | clear | pause | resume",
+      model: "[模型 ID]",
+    },
+    refusal: {
+      vendorLacksCapability: "{{vendor}} 无法就地完成此操作。",
+    },
+    unavailable: "此会话中不可用。",
+    refusedOnSend: "此处无法使用 /{{name}}。",
+    unsupported: "此应用无法识别 /{{name}}。请更新应用，或在终端中运行该命令。",
+    needsArgument: "/{{name}} 后面需要补充内容。",
+    tooLong: "内容超过 {{limit}} 个字符。",
+  },
+
   mentions: {
     linkedTitle: "{{name}} —— 打开个人资料",
     departedTitle: "{{name}} 已不在此中继中 —— 打开个人资料",
@@ -164,6 +192,7 @@ export const session = {
     pickerAvailable_other: "有 {{count}} 个名字可选",
     pickerOnline: "在线",
     pickerOffline: "离线",
+    pickerYou: "（你）",
     draftUnavailable: "会话开始后才能提及他人。",
   },
   profile: {

@@ -11,7 +11,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, Vendor, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, Vendor, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -860,11 +860,17 @@ function seedActiveTranscript(
   // numbers from zero every time, so two calls against one session collide on every seq and the
   // store keeps whichever arrived first.
   transcript: SeedTranscriptEvent[] = transcriptSample(),
+  /** For the shots whose subject is a per-vendor difference — `vendor: "codex"` and the like. */
+  overrides: Partial<SessionSummary> = {},
 ): string {
   seedMachines(store, [MACHINES[0]]);
   seedSession(
     store,
-    claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: transcript.length - 1 }),
+    claudeSession(sessionId, "C:/work/cadre", {
+      machineId: "machine-studio",
+      lastSeq: transcript.length - 1,
+      ...overrides,
+    }),
     { active: true },
   );
   seedTranscript(store, sessionId, transcript);
@@ -897,14 +903,35 @@ function seedActiveTranscript(
  * translated and this file's fixtures are English-only.
  */
 /**
- * The composer with the `@`-menu open, mid-word.
+ * What a claude session's daemon advertises, as the two `/` shots use it.
  *
- * The menu only exists while somebody is typing a mention, so the shot has to type one. Driven
- * through the real field with real events -- setting `.value` would leave assistant-ui holding the
- * old string and the menu reading a value nothing else agrees with, which is the trap this whole
- * component is built around.
+ * CADRE's own six in the order `commands_registry.rs` emits them, then a vendor's — trimmed to
+ * three of the eighty-odd a real `initialize` reply carries, which is enough for the heading to
+ * have something to head.
  */
-function ScenarioMentionMenu({ sessionId }: { sessionId: string }) {
+const SLASH_ADVERTISEMENT: readonly SlashCommand[] = [
+  { name: "goal", source: "cadre" },
+  { name: "loop", source: "cadre" },
+  { name: "model", source: "cadre" },
+  { name: "diff", source: "cadre" },
+  { name: "review", source: "cadre" },
+  { name: "mcp", source: "cadre" },
+  { name: "compact", source: "vendor", description: "Clear history but keep a summary" },
+  { name: "review-changes", source: "vendor", description: "Review the working tree" },
+  { name: "rewind", source: "vendor", description: "Go back to a previous checkpoint" },
+];
+
+/**
+ * The composer with one of its typeahead menus open, mid-word.
+ *
+ * A menu only exists while somebody is typing, so the shot has to type. Driven through the real
+ * field with real events -- setting `.value` would leave assistant-ui holding the old string and the
+ * menu reading a value nothing else agrees with, which is the trap both menus are built around.
+ *
+ * Shared by the `@` and `/` shots: the two differ only in what is typed, and a second copy of this
+ * polling would be a second place for the `data-scenario-loading` handshake to go wrong.
+ */
+function ScenarioTypeaheadMenu({ sessionId, text }: { sessionId: string; text: string }) {
   const [typed, setTyped] = useState(false);
   const done = useRef(false);
 
@@ -917,10 +944,10 @@ function ScenarioMentionMenu({ sessionId }: { sessionId: string }) {
       if (box && !done.current) {
         done.current = true;
         const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-        setter?.call(box, "@b");
+        setter?.call(box, text);
         box.dispatchEvent(new Event("input", { bubbles: true }));
         box.focus();
-        box.setSelectionRange(2, 2);
+        box.setSelectionRange(text.length, text.length);
       }
       if (document.querySelector("[role='listbox']")) {
         setTyped(true);
@@ -930,7 +957,7 @@ function ScenarioMentionMenu({ sessionId }: { sessionId: string }) {
     };
     requestAnimationFrame(poll);
     return () => { cancelled = true; };
-  }, [typed]);
+  }, [typed, text]);
 
   return (
     <>
@@ -6192,7 +6219,110 @@ export const SCENARIOS: Scenario[] = [
         { userId: "gui-scenario", name: "You" },
         { userId: "user-bea", name: "Bea" },
       ]);
-      return renderComponent(store, controller, <ScenarioMentionMenu sessionId={sessionId} />);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioTypeaheadMenu sessionId={sessionId} text="@b" />,
+      );
+    },
+  },
+  {
+    /**
+     * **The reader's own name in the list, labelled.**
+     *
+     * Its own shot because the filtered one above cannot carry it — `@b` narrows to Bea — and
+     * because what the label marks is not cosmetic. Picking yourself makes a real mention, and the
+     * daemon's answer to one is particular: `may_be_mentioned` authorises it, `is_held` withholds
+     * the message from the agent until the next message names nobody, and `bump_pending` skips the
+     * sender so no badge is minted. That is a note to yourself in the conversation, which is worth
+     * offering and is *not* an ordinary message — so the row says `(You)` where every other row
+     * says online or offline, and sorts first.
+     */
+    id: "composer-mention-you",
+    title: "Composer - your own name in the @ menu",
+    description:
+      "The @ menu lists you as well as your colleagues, first and marked `(You)`. Naming yourself "
+      + "writes a note into the conversation that the agent is not shown; it badges nobody, and the "
+      + "next message that names no one carries it in.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", mentionTranscriptSample());
+      seedPresence(store, sessionId, [
+        { userId: "gui-scenario", name: "You" },
+        { userId: "user-bea", name: "Bea" },
+      ]);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioTypeaheadMenu sessionId={sessionId} text="@" />,
+      );
+    },
+  },
+  {
+    /**
+     * **The `/` menu, and the seam that is the whole feature.**
+     *
+     * Typing `/` at the start of the draft opens it; there is no button, and nothing opens inside a
+     * path, which is what `src/foo` would otherwise cost. The shot is the two halves — CADRE's own
+     * commands, which behave identically on claude, codex and gemini because CADRE implements them,
+     * above the vendor's own under a heading naming whose they are.
+     *
+     * **Filtered to `/re` rather than shot wide open**, and that is a decision about what a
+     * screenshot can carry rather than a limitation. The list scrolls past five rows — a vendor
+     * advertises upwards of eighty commands — so an unfiltered shot is a picture of CADRE's half
+     * with the heading below the fold, i.e. of everything except the point. Two letters put a
+     * command from each side on screen with the boundary between them.
+     */
+    id: "composer-slash-menu",
+    title: "Composer - the / menu, CADRE's commands above the vendor's",
+    description:
+      "Typing `/` at the start of a message opens the command list, narrowing as more is typed. "
+      + "CADRE's own commands come first and behave the same on every vendor; the vendor's own "
+      + "follow under a heading. Enter takes the highlighted one and does not send the message.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", mentionTranscriptSample());
+      store.getState().setCommands(sessionId, SLASH_ADVERTISEMENT);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioTypeaheadMenu sessionId={sessionId} text="/re" />,
+      );
+    },
+  },
+  {
+    /**
+     * **A command the vendor cannot run, shown and greyed rather than left out.**
+     *
+     * The session is Codex, where `can_set_model` is not registered, so the daemon advertises
+     * `/model` carrying `vendorLacksCapability`. Its own shot because it is the one thing the
+     * filtered list above cannot also show, and because it is the design's answer to a question a
+     * missing row answers badly: a reader has to be able to learn that the command exists and why
+     * it is not offered here, rather than concluding CADRE has no such thing.
+     */
+    id: "composer-slash-menu-refused",
+    title: "Composer - a command this vendor cannot run",
+    description:
+      "CADRE implements /model for every vendor, but only Claude can change model without "
+      + "restarting the agent. On the others the row is shown with the reason rather than hidden, "
+      + "so the command is discoverable even where it is unavailable.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(
+        store,
+        "session-codex",
+        mentionTranscriptSample(),
+        { vendor: "codex" },
+      );
+      store.getState().setCommands(sessionId, SLASH_ADVERTISEMENT.map((command) =>
+        command.name === "model"
+          ? { ...command, refusal: "vendorLacksCapability" as const }
+          : command));
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioTypeaheadMenu sessionId={sessionId} text="/mo" />,
+      );
     },
   },
   {

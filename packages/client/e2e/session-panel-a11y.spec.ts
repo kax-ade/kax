@@ -343,9 +343,19 @@ test.describe("the composer's role", () => {
       would be a regression that every other assertion here still passes. Scoped to the composer's
       own subtree, because the presence strip and the turn-lock notice are `role="status"` as well.
     */
-    const announced = page.locator("[data-cadre-composer-root] [role=status]");
-    await expect(announced).toHaveCount(1);
-    await expect(announced).toHaveText("");
+    const regions = page.locator("[data-cadre-composer-root] [role=status]");
+    /*
+      **Two now, one per typeahead**: the `@`-menu's and the `/`-menu's. The count is still pinned
+      rather than loosened to "at least one", because it is what stops a third region arriving
+      unnoticed — but it is not a claim that one region would be better. Only one menu can be open
+      at a time (a mention needs an `@` after whitespace, a command a `/` at offset 0 of the draft),
+      so only one is ever non-empty, and a reader hears one announcement rather than two.
+    */
+    await expect(regions).toHaveCount(2);
+    await expect(regions.nth(0)).toHaveText("");
+    await expect(regions.nth(1)).toHaveText("");
+    // The `@`-menu's, which is the one the rest of this case drives. Rendered first, as its menu is.
+    const announced = regions.nth(0);
 
     /*
       Open the menu. Everything it needs is legal on a `textbox`: `aria-activedescendant`,
@@ -371,7 +381,13 @@ test.describe("the composer's role", () => {
       region mounted above carries the announcement instead - with the count `aria-expanded` never
       could.
     */
-    await expect(announced).toHaveText("2 names available");
+    /*
+      **Three, not the two this fixture seeds**: the reader is offered as well, labelled `(You)`.
+      Naming yourself writes a note into the conversation that the agent is not shown — the daemon
+      holds the message and badges nobody — which is worth offering and is what the row's label
+      warns about.
+    */
+    await expect(announced).toHaveText("3 names available");
 
     // Still a textbox with the menu **open** - the role never appears, not even for that window.
     expect(await exposed()).toEqual({ role: "textbox", multiline: true });
