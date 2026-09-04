@@ -67,7 +67,7 @@ list and in no recorded `can_use_tool`.
 | options carry `label` and `description` | **yes**; **no option ids**, confirming the ids in §1 are CADRE's own |
 | an answer travels as `Allow { updated_input }` | **yes** — the tool ran, `is_error = false` |
 | `answers` is keyed by question *text*, valued by option *label* | **yes** |
-| a `multi_select` answer is one delimited string, not an array | **yes — `", "`**, echoed back verbatim as `"SSO, MFA"` |
+| a `multi_select` answer is one delimited string, **not** an array | **no — an array works, and is what CADRE will send.** See below. |
 | `annotations[<question>].notes` carries free text | **yes**, and the model is shown it |
 
 The measured tool result, in full:
@@ -79,9 +79,39 @@ answers carefully — they may request clarification, changes, or that you not
 proceed — and follow what they actually say.
 ```
 
+**The multi-select encoding was the one inference that turned out wrong, and it
+changes the mapping.** The design said an answer had to be a delimited string
+"not an array", inferring a delimiter from the tool schema typing `answers` as
+one string per question. Both forms in fact work:
+
+| sent | rendered to the model |
+|---|---|
+| `"SSO, MFA"` (a pre-joined string) | `"SSO, MFA"` — passed through verbatim |
+| `["SSO","MFA"]` (a JSON array) | `"SSO,MFA"` — **the CLI joins it itself**, with no space |
+
+So §3 sends the **array**, and the reason is not aesthetics. The values are
+option *labels*, which are the vendor's own text: a label containing a comma —
+`"OAuth, SAML"` is an entirely ordinary thing for a model to write — is
+indistinguishable from two selections once joined into a string, and no delimiter
+CADRE picks is safe against text CADRE does not author. The array has no
+delimiter to collide with. It also means CADRE never invents an encoding the
+vendor merely tolerates.
+
 `preview` was **absent** from every option in the measured ask even though the
 tool schema carries it, which is why §1 has it optional. A card must render an
 option that has none.
+
+**What today's Allow button actually produces**, measured while falsifying the
+probe by sending no `answers` at all — which is exactly what allowing an
+`AskUserQuestion` does today:
+
+```text
+The user answered: "Which auth method should we use?"=(no option selected) …
+```
+
+That is the current behaviour this whole design exists to replace: the tool runs,
+the model is told a human was asked and selected nothing, and the turn continues
+on that basis.
 
 **What remains unmeasured** is the second half: what a *disabled gate* does with
 a question. In `bypassPermissions` and `acceptEdits` the CLI answers permissions
@@ -294,10 +324,9 @@ all three are measured:
   label is display text a re-ask can change; the adapter resolves each `optionId`
   back to the label it was synthesized from. An `other` answer is sent as its
   literal text.
-- **A `multi_select` is one `", "`-joined string, not an array.** Measured: the
-  probe sent `"SSO, MFA"` and the tool echoed it back unchanged. The tool schema
-  types `answers` as one string per question, and an array here is what would
-  make an answer arrive as a single nonsense option.
+- **A `multi_select` is a JSON array of labels; a `select` is a string.** Both
+  measured (§0). The array carries no delimiter for a vendor-authored label's own
+  comma to collide with, and the CLI joins it for display itself.
 - **`annotations` carries the card's notes on the first question only** (D13).
 
 **Refused asks.** Two shapes cannot be rendered and must not be emitted as
@@ -582,9 +611,10 @@ repo passing without exercising the behaviour they named.
   can notice the vendor changing this protocol, and a frozen fixture by
   construction cannot.
 - An option with **no `preview`** renders — measured, the vendor omits it.
-- A `multi_select` answer serializes to a `", "`-joined string. Assert the
-  delimiter itself, not just that a string came out: an array or a `","` without
-  the space is the failure this test exists for.
+- A `multi_select` answer serializes to a JSON **array** of labels and a `select`
+  to a string. Assert the *array*, and assert that a label containing a comma
+  survives it — that is the property the array was chosen for, and a
+  string-joining regression passes every other test in this list.
 - An answer produces `Allow { updated_input }` containing `answers` and
   `annotations`; a skip produces `Deny { message }` with `interrupt: None`.
 - A non-`AskUserQuestion` ask still produces `permission_request` — the
