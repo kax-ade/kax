@@ -480,14 +480,19 @@ export const session = {
       review: "Open the review",
       mcp: "Show the MCP servers",
     },
-    /** The argument grammar, shown beside the name the way a vendor's `argumentHint` is. */
+    /**
+     * The argument grammar, shown beside the name the way a vendor's `argumentHint` is.
+     *
+     * **Only the commands that take an argument are here.** An empty string would fail the
+     * catalogue's own parity check — every English leaf must be a non-empty string with a Chinese
+     * counterpart — and rightly: a blank entry is indistinguishable from a translation somebody
+     * forgot. `COMMANDS_WITH_ARGUMENTS` is the list, and it is what the menu consults before asking
+     * for a key.
+     */
     hint: {
       goal: "<condition> | clear | pause | resume",
       loop: "[interval] <prompt> | clear | pause | resume",
       model: "[model id]",
-      diff: "",
-      review: "",
-      mcp: "",
     },
     /**
      * Why a command CADRE implements cannot run here.
