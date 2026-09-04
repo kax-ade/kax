@@ -68,7 +68,7 @@
 //! routed there at all; and if it could, `cadre_shell::authorize_shell` refuses any requester whose
 //! server-measured `local` is false, which every relay caller's is.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use cadre_daemon::SessionManager;
 use cadre_daemon_support::projects::{ProjectCommand, ProjectEvent, ProjectManager, Reply};
@@ -193,8 +193,11 @@ pub struct DaemonHost {
     /// harvest outcomes and the two have to be one reading of one moment — see
     /// [`crate::models::AdvertisedModels`].
     advertised_models: crate::models::AdvertisedModels,
-    /// Orders correlated plugin replies against roster broadcasts sent to other local windows.
-    plugin_revision: Arc<Mutex<i64>>,
+    /// The plugin system's shared half -- the roster revision, the studio settlement, the Node
+    /// runtime -- which every relay binding's `RelayPluginsHost` holds too, so a write on either
+    /// surface is one write. Built by `with_models` when nothing injected one (`with_plugins`), so
+    /// a host assembled for a test answers the roster exactly as the daemon's does.
+    plugins: Option<Arc<crate::plugins::PluginsShared>>,
 }
 
 impl std::fmt::Debug for DaemonHost {
@@ -242,7 +245,7 @@ impl DaemonHost {
             asset_studio: None,
             godot_ui_design: None,
             advertised_models: Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
-            plugin_revision: Arc::new(Mutex::new(0)),
+            plugins: None,
             refresh_models: None,
         }
     }
@@ -259,6 +262,22 @@ impl DaemonHost {
         store: Arc<crate::models::ModelsStore>,
         advertised: crate::models::AdvertisedModels,
     ) -> Self {
+        if self.plugins.is_none() {
+            // Built late, so whatever the earlier builders attached is carried across: a host
+            // assembled as `.with_node_runtime(..).with_models(..)` must answer `machine.node.*`
+            // exactly as one assembled the other way round.
+            let shared = crate::plugins::PluginsShared::new(store.state_dir(), self.manager.clone());
+            if let Some(studio) = &self.asset_studio {
+                shared.set_service(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio.clone()));
+            }
+            if let Some(godot) = &self.godot_ui_design {
+                shared.set_service(crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID, Arc::new(godot.clone()));
+            }
+            if let Some(node) = &self.node_runtime {
+                shared.set_node_runtime(Arc::clone(node));
+            }
+            self.plugins = Some(Arc::new(shared));
+        }
         self.models = Some(store);
         self.advertised_models = advertised;
         self
@@ -278,7 +297,32 @@ impl DaemonHost {
     /// Asset Studio supervisor resolves its Node from, so what Settings shows is what a spawn runs.
     #[must_use]
     pub fn with_node_runtime(mut self, store: Arc<crate::node_runtime::NodeRuntimeStore>) -> Self {
+        if let Some(shared) = &self.plugins {
+            shared.set_node_runtime(Arc::clone(&store));
+        }
         self.node_runtime = Some(store);
+        self
+    }
+
+    /// Share the plugin system's state with the relay chain. Call **before** `with_models`, which
+    /// otherwise builds a private one -- and a private one is exactly the two-counters defect
+    /// `PluginsShared` exists to prevent.
+    #[must_use]
+    pub fn with_plugins(mut self, shared: Arc<crate::plugins::PluginsShared>) -> Self {
+        // Adopts whatever the earlier builders attached, exactly as `with_models` does when it has
+        // to build one: a host assembled `.with_asset_studio(r).with_plugins(shared)` would
+        // otherwise route local calls through its own field while settling an empty registry, so a
+        // disable would leave that child running and its capabilities live.
+        if let Some(studio) = &self.asset_studio {
+            shared.set_service(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio.clone()));
+        }
+        if let Some(godot) = &self.godot_ui_design {
+            shared.set_service(crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID, Arc::new(godot.clone()));
+        }
+        if let Some(node) = &self.node_runtime {
+            shared.set_node_runtime(Arc::clone(node));
+        }
+        self.plugins = Some(shared);
         self
     }
 
@@ -350,12 +394,35 @@ impl DaemonHost {
     /// wherever a `machine.plugins.*` command was just answered — a read too, so a client that reads
     /// the roster after *somebody else* disabled a plugin also settles its service.
     pub fn settle_asset_studio(&self) {
+        // Through the shared registry when there is one -- the same settlement a relay binding
+        // performs, so a plugin disabled over one surface stops its child for both. Without one
+        // (a host built for a test with no models store) the fields are the whole roster.
+        if let Some(shared) = &self.plugins {
+            shared.settle_services();
+            return;
+        }
         if let Some(studio) = &self.asset_studio {
             studio.set_enabled(self.plugin_enabled(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID));
         }
         if let Some(godot) = &self.godot_ui_design {
             godot.set_enabled(self.plugin_enabled(crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID));
         }
+    }
+
+    /// The router for one service plugin, as the dispatch below needs to see it.
+    ///
+    /// Read from this host's own fields rather than from [`crate::plugins::PluginsShared`], because
+    /// a host may hold a router and no shared state at all -- `with_asset_studio` without
+    /// `with_models` is what half the tests in this file build -- and a lookup that missed there
+    /// would answer such a host's calls with silence instead of the refusal it gives today.
+    fn service_for(&self, plugin_id: &str) -> Option<Arc<dyn crate::plugins::ServicePlugin>> {
+        if plugin_id == crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID {
+            return self.asset_studio.clone().map(|router| Arc::new(router) as Arc<dyn crate::plugins::ServicePlugin>);
+        }
+        if plugin_id == crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID {
+            return self.godot_ui_design.clone().map(|router| Arc::new(router) as Arc<dyn crate::plugins::ServicePlugin>);
+        }
+        None
     }
 
     /// Read from `plugins.json` per call rather than cached, so turning a plugin off lands on the
@@ -368,6 +435,9 @@ impl DaemonHost {
     /// `_ => {}` and is never answered — same shape and hazard as [`Self::with_fs`].
     #[must_use]
     pub fn with_asset_studio(mut self, studio: crate::asset_studio::Router) -> Self {
+        if let Some(shared) = &self.plugins {
+            shared.set_service(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio.clone()));
+        }
         self.asset_studio = Some(studio);
         self.settle_asset_studio();
         self
@@ -376,6 +446,9 @@ impl DaemonHost {
     /// Answer a UI Studio `plugin.call`; see [`Self::with_asset_studio`].
     #[must_use]
     pub fn with_godot_ui_design(mut self, godot: crate::godot_ui_design::Router) -> Self {
+        if let Some(shared) = &self.plugins {
+            shared.set_service(crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID, Arc::new(godot.clone()));
+        }
         self.godot_ui_design = Some(godot);
         self.settle_asset_studio();
         self
@@ -650,49 +723,15 @@ impl SessionHost for DaemonHost {
             ClientCommand::MachineNodeReadCmd(_)
             | ClientCommand::MachineNodeWriteCmd(_)
             | ClientCommand::MachineNodeInstallCmd(_) => {
-                if let Some(store) = &self.node_runtime {
-                    let store = Arc::clone(store);
+                if let Some(shared) = self.plugins.as_ref().filter(|shared| shared.node_runtime().is_some()) {
+                    let shared = Arc::clone(shared);
                     let ctx = Arc::clone(ctx);
                     let now = Arc::clone(&self.now);
-                    let manager = self.manager.clone();
                     tokio::spawn(async move {
-                        let (event, changed) = match &command {
-                            ClientCommand::MachineNodeInstallCmd(cmd) => {
-                                let machine_id = cmd.machine_id.clone();
-                                let request_id = cmd.request_id.clone();
-                                match store.install().await {
-                                    Ok(_) => (crate::node_runtime::result(&store, &machine_id, request_id), true),
-                                    Err(err) => (
-                                        crate::models::refusal(
-                                            &format!("Node.js could not be installed: {err}"),
-                                            request_id,
-                                            &*now,
-                                        ),
-                                        false,
-                                    ),
-                                }
-                            }
-                            other => {
-                                let is_write = matches!(other, ClientCommand::MachineNodeWriteCmd(_));
-                                let store = Arc::clone(&store);
-                                let other = other.clone();
-                                let now = Arc::clone(&now);
-                                let answered = tokio::task::spawn_blocking(move || {
-                                    crate::node_runtime::answer(&store, true, &*now, &other)
-                                })
-                                .await
-                                .ok()
-                                .flatten();
-                                let Some(event) = answered else { return };
-                                (event, is_write)
-                            }
-                        };
-                        ctx.reply(&event);
-                        if changed {
-                            if let DaemonEvent::MachineNodeResult(mut broadcast) = event {
-                                broadcast.request_id = None;
-                                manager.broadcast(DaemonEvent::MachineNodeResult(broadcast));
-                            }
+                        // `answer_node` broadcasts a write's or install's result to every window
+                        // itself; only the correlated copy is this connection's to send.
+                        if let Some(answered) = shared.answer_node(true, &*now, &command).await {
+                            ctx.reply(&answered.event);
                         }
                     });
                     return;
@@ -729,36 +768,13 @@ impl SessionHost for DaemonHost {
             | ClientCommand::MachinePluginsSetEnabledCmd(_)
             | ClientCommand::MachinePluginsConfigReadCmd(_)
             | ClientCommand::MachinePluginsConfigWriteCmd(_) => {
-                if let Some(store) = &self.models {
-                    let plugins = crate::plugins::PluginsStore::new(store.state_dir());
-                    // A settings write is not a roster write: it bumps no revision and broadcasts
-                    // nothing, since the roster every window shows did not change.
-                    let is_write = matches!(command, ClientCommand::MachinePluginsSetEnabledCmd(_));
-                    let event = {
-                        let mut revision = self.plugin_revision.lock().expect("plugins poisoned");
-                        let Some(mut event) = crate::plugins::answer(&plugins, true, &*self.now, &command) else {
-                            return;
-                        };
-                        if let DaemonEvent::MachinePluginsResult(result) = &mut event {
-                            if is_write {
-                                *revision += 1;
-                            }
-                            result.revision = Some(*revision);
-                        }
-                        // After the write, of the same predicate that gates a call: a disable revokes
-                        // every live download token and stops the service now, not on the next call.
-                        self.settle_asset_studio();
-                        event
+                if let Some(shared) = &self.plugins {
+                    // The shared half owns the critical section, the settlement and the broadcast --
+                    // the same code a relay binding's `RelayPluginsHost` runs, under its role.
+                    let Some(answered) = shared.answer_roster(true, &*self.now, &command) else {
+                        return;
                     };
-                    ctx.reply(&event);
-                    // A write changes state every local window shows; the uncorrelated copy tells the
-                    // others to update (and, on disable, close their plugin pane). Reads are not broadcast.
-                    if is_write {
-                        if let DaemonEvent::MachinePluginsResult(mut changed) = event {
-                            changed.request_id = None;
-                            self.manager.broadcast(DaemonEvent::MachinePluginsResult(changed));
-                        }
-                    }
+                    ctx.reply(&answered.event);
                     return;
                 }
             }
@@ -861,54 +877,30 @@ impl SessionHost for DaemonHost {
         // or provider I/O. Gated on the plugin being enabled, read fresh, and the enable generation is
         // captured in this same synchronous stretch — a disable that lands between here and the
         // spawned task advances it, and the queued call is refused rather than borrowing the new one.
-        let command = if let (Some(studio), ClientCommand::PluginCall(call)) = (&self.asset_studio, &command) {
-            if call.plugin_id == crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID {
-                let studio_ctx = FsContext::of(ctx);
-                let generation = studio.generation();
-                if !self.plugin_enabled(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID) {
-                    crate::asset_studio::router::reply_unroutable(
-                        studio_ctx.as_ref(),
+        //
+        // **One block for every service plugin**, looked up by id (`service_for`). It was two
+        // identical ones, one per plugin, and the relay binding carried a third copy of the same
+        // decision -- which is exactly how the two surfaces came to disagree about what a call over
+        // a relay does. See `crate::plugins::ServicePlugin`.
+        if let ClientCommand::PluginCall(call) = &command {
+            if let Some(service) = self.service_for(&call.plugin_id) {
+                let service_ctx = FsContext::of(ctx);
+                let generation = service.generation();
+                if !self.plugin_enabled(&call.plugin_id) {
+                    service.refuse(
+                        service_ctx.as_ref(),
                         call,
-                        "Asset Studio is turned off on this machine.",
+                        &format!("{} is turned off on this machine.", crate::plugins::plugin_name(&call.plugin_id)),
                     );
                     return;
                 }
-                let studio = studio.clone();
                 let call = call.clone();
                 tokio::spawn(async move {
-                    studio.handle_authorized(call, studio_ctx, generation).await;
+                    service.handle_authorized(call, service_ctx, generation).await;
                 });
                 return;
             }
-            command
-        } else {
-            command
-        };
-        // UI Studio, the same way and for the same reasons: gated on the roster read fresh, the
-        // generation captured synchronously, the work spawned.
-        let command = if let (Some(godot), ClientCommand::PluginCall(call)) = (&self.godot_ui_design, &command) {
-            if call.plugin_id == crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID {
-                let godot_ctx = FsContext::of(ctx);
-                let generation = godot.generation();
-                if !self.plugin_enabled(crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID) {
-                    crate::godot_ui_design::reply_unroutable(
-                        godot_ctx.as_ref(),
-                        call,
-                        "UI Studio is turned off on this machine.",
-                    );
-                    return;
-                }
-                let godot = godot.clone();
-                let call = call.clone();
-                tokio::spawn(async move {
-                    godot.handle_authorized(call, godot_ctx, generation).await;
-                });
-                return;
-            }
-            command
-        } else {
-            command
-        };
+        }
         let command = if let Some(fs) = &self.fs {
             if let ClientCommand::RequestCancel(cancel) = &command {
                 // Registry-wide, not filesystem-specific — see the module header.
@@ -1036,6 +1028,7 @@ impl SessionHost for DaemonHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     use cadre_protocol::generated::{
         DaemonInfoResultStartedBy, DaemonShutdownCmd, MachinePluginsSetEnabledCmd, WorktreeRemoveCmd,
     };
@@ -1135,6 +1128,46 @@ mod tests {
             matches!(events.as_slice(), [DaemonEvent::DaemonInfoResult(_)]),
             "expected exactly one daemon.info.result, got {events:?}"
         );
+    }
+
+    /// The builders may run in either order. A host assembled `.with_node_runtime(..).with_models(..)`
+    /// used to answer `machine.node.read` with silence: `with_models` built the shared plugin state
+    /// late and did not carry the runtime store across. (Raised by an independent review.)
+    #[tokio::test]
+    async fn a_node_runtime_attached_before_the_models_store_still_answers() {
+        let state = tempfile::tempdir().expect("state dir");
+        let registry = Arc::new(crate::adapters::create_adapter_registry());
+        let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
+        let node = Arc::new(crate::node_runtime::NodeRuntimeStore::new(
+            state.path(),
+            Arc::new(crate::http::DaemonHttpTransport::new()),
+        ));
+        let host = DaemonHost::new(manager, None, Arc::new(info_stub), Arc::new(|| {}))
+            .with_node_runtime(node)
+            .with_models(
+                Arc::new(crate::models::ModelsStore::new(state.path())),
+                Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
+            );
+        let replies = Arc::new(Collector::default());
+        let ctx = Arc::new(ReplyContext::new("window-a".into(), true, Arc::clone(&replies) as Arc<dyn cadre_transport::ReplyChannel>));
+        host.handle(
+            ClientCommand::MachineNodeReadCmd(cadre_protocol::generated::MachineNodeReadCmd {
+                r#type: "machine.node.read".to_string(),
+                machine_id: "m-1".to_string(),
+                request_id: Some("n-1".to_string()),
+            }),
+            &ctx,
+        );
+        // Answered off the read loop; the probes take a moment.
+        for _ in 0..200 {
+            if !replies.events.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let events = replies.events.lock().unwrap();
+        let [DaemonEvent::MachineNodeResult(result)] = events.as_slice() else { panic!("expected one node result, got {events:?}") };
+        assert_eq!(result.request_id.as_deref(), Some("n-1"));
     }
 
     #[test]
