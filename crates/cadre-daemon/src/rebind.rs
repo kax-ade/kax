@@ -750,6 +750,16 @@ impl SessionManager {
                     by: rebind_actor(ctx),
                 }),
             );
+            /*
+              A T1 replaced the agent, so `can_set_model` is a fresh question — and it is the one
+              the `/` menu's `/model` refusal is computed from. Re-advertised here rather than left
+              to the next attach: a composer already open would otherwise keep offering (or keep
+              refusing) on the strength of a process that no longer exists.
+
+              Only on this path. A T0 changes the model in place without touching the adapter, so
+              nothing it does can move the answer.
+            */
+            state.emit_session_commands(session_id);
             state.rebinding.remove(session_id);
             None
         });

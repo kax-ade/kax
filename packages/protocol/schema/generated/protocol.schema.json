@@ -1318,6 +1318,9 @@
           "$ref": "#/$defs/QueueState"
         },
         {
+          "$ref": "#/$defs/SessionCommands"
+        },
+        {
           "$ref": "#/$defs/Turn"
         },
         {
@@ -7131,6 +7134,30 @@
       ],
       "additionalProperties": true
     },
+    "SessionCommands": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.commands"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SlashCommand"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "commands"
+      ],
+      "additionalProperties": true
+    },
     "SessionDetach": {
       "type": "object",
       "properties": {
@@ -8849,6 +8876,46 @@
         "sdp"
       ],
       "additionalProperties": true
+    },
+    "SlashCommand": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "$ref": "#/$defs/SlashCommandSource"
+        },
+        "description": {
+          "type": "string"
+        },
+        "argumentHint": {
+          "type": "string"
+        },
+        "refusal": {
+          "$ref": "#/$defs/SlashCommandRefusal"
+        }
+      },
+      "required": [
+        "name",
+        "source"
+      ],
+      "additionalProperties": true
+    },
+    "SlashCommandRefusal": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "vendorLacksCapability"
+      ]
+    },
+    "SlashCommandSource": {
+      "type": "string",
+      "enum": [
+        "cadre",
+        "vendor"
+      ]
     },
     "SpawnArgs": {
       "type": "object",

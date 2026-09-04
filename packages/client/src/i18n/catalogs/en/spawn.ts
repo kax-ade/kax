@@ -248,6 +248,13 @@ export const spawn = {
     markDone: 'Your "mark done" was not sent',
     notDone: 'Your "not done" was not sent',
     loopStatus: "Your change to the loop was not sent",
+    /**
+     * The three the `/` menu produces. Each names the command the reader typed rather than the
+     * protocol verb behind it — "your goal" is what they wrote, `session.goal.set` is our word.
+     */
+    goal: "Your goal was not sent",
+    goalStatus: "Your change to the goal was not sent",
+    loop: "Your loop was not sent",
     keystrokes: "Your keystrokes were not sent",
     terminalSwitch: "Your switch to the terminal was not sent",
     stop: "Your stop request was not sent",

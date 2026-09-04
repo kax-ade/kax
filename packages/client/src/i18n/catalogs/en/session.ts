@@ -455,6 +455,65 @@ export const session = {
   },
 
   /**
+   * The composer's `/` menu.
+   *
+   * **CADRE's own commands are named here rather than on the wire, and that is the wire's shape
+   * decision rather than an accident of where the strings ended up.** The daemon has no locale, so
+   * a label it wrote would arrive in one language and stay in it; a vendor's description, by
+   * contrast, is already localised by the vendor and is rendered exactly as it came.
+   *
+   * `label` and `hint` are keyed on the command name, so a name the daemon advertises and this
+   * build does not know has no entry — which is the same absence `parseSlashInput` answers with
+   * `unsupported`.
+   */
+  commands: {
+    pickerAria: "run a command",
+    pickerAvailable_one: "1 command available",
+    pickerAvailable_other: "{{count}} commands available",
+    /** The heading over the harvested half, so a reader can tell whose command they are running. */
+    vendorSection: "{{vendor}} commands",
+    label: {
+      goal: "Keep going until a condition is met",
+      loop: "Repeat a prompt on a schedule",
+      model: "Change the model for the next message",
+      diff: "Show what has changed",
+      review: "Open the review",
+      mcp: "Show the MCP servers",
+    },
+    /**
+     * The argument grammar, shown beside the name the way a vendor's `argumentHint` is.
+     *
+     * **Only the commands that take an argument are here.** An empty string would fail the
+     * catalogue's own parity check — every English leaf must be a non-empty string with a Chinese
+     * counterpart — and rightly: a blank entry is indistinguishable from a translation somebody
+     * forgot. `COMMANDS_WITH_ARGUMENTS` is the list, and it is what the menu consults before asking
+     * for a key.
+     */
+    hint: {
+      goal: "<condition> | clear | pause | resume",
+      loop: "[interval] <prompt> | clear | pause | resume",
+      model: "[model id]",
+    },
+    /**
+     * Why a command CADRE implements cannot run here.
+     *
+     * One sentence per {@link SlashCommandRefusal} member. An unknown reason falls back to
+     * {@link unavailable}, which says the true thing a client that cannot name the reason still
+     * knows — the reason open enums exist.
+     */
+    refusal: {
+      vendorLacksCapability: "{{vendor}} cannot do this in place.",
+    },
+    unavailable: "Not available in this session.",
+    /** Said at the send seam, where the reader insisted on a command the menu had greyed out. */
+    refusedOnSend: "/{{name}} is not available here.",
+    /** A command CADRE advertises and this build is too old to run. */
+    unsupported: "This app does not know /{{name}}. Update it, or run the command in the terminal.",
+    needsArgument: "/{{name}} needs something after it.",
+    tooLong: "That is longer than {{limit}} characters.",
+  },
+
+  /**
    * @-mentions: the three link states, the held-turn notice, and the profile pane behind a name.
    *
    * Top-level rather than under `chatList`, because these are read by the transcript, the composer
@@ -482,6 +541,14 @@ export const session = {
     pickerAvailable_other: "{{count}} names available",
     pickerOnline: "online",
     pickerOffline: "offline",
+    /**
+     * The reader's own row, where everybody else's says online or offline.
+     *
+     * Neither of those would be worth saying about yourself — you are trivially online — and what a
+     * reader needs to know on seeing their own name in a list of people to notify is that it is
+     * them. Parenthesised because it labels the name rather than replacing it.
+     */
+    pickerYou: "(You)",
     draftUnavailable: "You can mention people once the chat has started.",
   },
   profile: {
