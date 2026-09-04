@@ -482,6 +482,14 @@ export const session = {
     pickerAvailable_other: "{{count}} names available",
     pickerOnline: "online",
     pickerOffline: "offline",
+    /**
+     * The reader's own row, where everybody else's says online or offline.
+     *
+     * Neither of those would be worth saying about yourself — you are trivially online — and what a
+     * reader needs to know on seeing their own name in a list of people to notify is that it is
+     * them. Parenthesised because it labels the name rather than replacing it.
+     */
+    pickerYou: "(You)",
     draftUnavailable: "You can mention people once the chat has started.",
   },
   profile: {

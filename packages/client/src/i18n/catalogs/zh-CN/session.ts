@@ -164,6 +164,7 @@ export const session = {
     pickerAvailable_other: "有 {{count}} 个名字可选",
     pickerOnline: "在线",
     pickerOffline: "离线",
+    pickerYou: "（你）",
     draftUnavailable: "会话开始后才能提及他人。",
   },
   profile: {
