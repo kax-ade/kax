@@ -354,7 +354,7 @@ process.stdin.on("data", (chunk) => {
         if let Some(over) = std::env::var_os("CADRE_PLUGIN_NODE") {
             return PathBuf::from(over);
         }
-        crate::node_runtime::system_candidates(std::env::var_os("PATH").as_deref(), None)
+        crate::node_runtime::system_candidates(std::env::var_os("PATH").as_deref(), &crate::node_runtime::extra_dirs(None))
             .into_iter()
             .next()
             .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "node.exe" } else { "node" }))

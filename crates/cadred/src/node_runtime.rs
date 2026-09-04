@@ -142,7 +142,7 @@ fn acceptable(prober: &dyn Prober, path: &Path) -> Result<String, String> {
 /// These are the places a person's shell has on its `PATH` and a Finder- or Explorer-launched
 /// process does not: Homebrew's two prefixes, the system prefix, Volta, and nvm -- whose `node` is
 /// not on any `PATH` until a shell sources `nvm.sh`, so its newest installed version is scanned for.
-fn extra_dirs(home: Option<&Path>) -> Vec<PathBuf> {
+pub fn extra_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = vec![
         PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/usr/local/bin"),
@@ -173,8 +173,18 @@ fn extra_dirs(home: Option<&Path>) -> Vec<PathBuf> {
 }
 
 /// Every `node` executable the system lookup would try, in order, without probing any.
+///
+/// `extra` is the scan set beyond `PATH` -- [`extra_dirs`] in production. **A parameter rather than
+/// a call**, because those directories are absolute and a few of them exist on most Unix machines:
+/// a test that says "this machine has no Node" by handing over an empty `PATH` was still finding
+/// `/usr/bin/node` wherever one happened to be installed. It passed on Windows and on a CI runner
+/// with no system Node, and failed on the runner beside it -- a coin flip on which host in a
+/// self-hosted pool took the job, which is not a property a test may have.
 #[must_use]
-pub fn system_candidates(path_var: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<PathBuf> {
+pub fn system_candidates(
+    path_var: Option<&std::ffi::OsStr>,
+    extra: &[PathBuf],
+) -> Vec<PathBuf> {
     let names: &[&str] = if cfg!(windows) { &["node.exe", "node.cmd"] } else { &["node"] };
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
@@ -182,7 +192,7 @@ pub fn system_candidates(path_var: Option<&std::ffi::OsStr>, home: Option<&Path>
         .map(|value| std::env::split_paths(value).collect::<Vec<_>>())
         .unwrap_or_default()
         .into_iter()
-        .chain(extra_dirs(home));
+        .chain(extra.iter().cloned());
     for dir in dirs {
         if dir.as_os_str().is_empty() {
             continue;
@@ -239,6 +249,9 @@ impl Downloader for DaemonHttpTransport {
         self.download(url, DownloadLimits { max_bytes, timeout: DOWNLOAD_TIMEOUT }).await
     }
 }
+
+/// The scan set beyond `PATH`, asked per resolve. See [`NodeRuntimeStore::extra_dirs`].
+pub type ExtraDirs = Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
 
 /// One acceptable Node, and where it came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -297,7 +310,16 @@ pub struct NodeRuntimeStore {
     /// `PATH` and the home directory as this daemon sees them. Injected so a test can stage a
     /// directory of stand-ins without touching the process environment.
     path_var: Option<std::ffi::OsString>,
-    home: Option<PathBuf>,
+    /// Where else to look for `node` besides `PATH`, asked **per resolve**.
+    ///
+    /// A closure rather than a stored list, and the difference is not cosmetic: [`extra_dirs`] reads
+    /// nvm's version directory, so a Node installed under nvm while the daemon runs must be visible
+    /// without a restart. Snapshotting it at construction quietly took that away. (Raised by an
+    /// independent review.)
+    ///
+    /// Injectable because those directories are absolute and a few of them exist on most Unix
+    /// hosts -- see [`system_candidates`] for the test this cost.
+    extra_dirs: ExtraDirs,
     cache: Mutex<Option<(Instant, Resolution)>>,
     installing: AtomicBool,
     /// Serialises installs; a second click while one runs waits for it rather than racing it.
@@ -314,12 +336,13 @@ impl NodeRuntimeStore {
     /// The production store: real probes, the daemon's HTTP client, this process's environment.
     #[must_use]
     pub fn new(state_dir: &Path, http: Arc<DaemonHttpTransport>) -> Self {
+        let home = cadre_daemon_support::home::home_dir();
         Self::with_parts(
             state_dir,
             Arc::new(ProcessProber),
             http,
             std::env::var_os("PATH"),
-            Some(cadre_daemon_support::home::home_dir()),
+            Arc::new(move || extra_dirs(Some(&home))),
         )
     }
 
@@ -329,14 +352,14 @@ impl NodeRuntimeStore {
         prober: Arc<dyn Prober>,
         downloader: Arc<dyn Downloader>,
         path_var: Option<std::ffi::OsString>,
-        home: Option<PathBuf>,
+        extra_dirs: ExtraDirs,
     ) -> Self {
         Self {
             state_dir: state_dir.to_path_buf(),
             prober,
             downloader,
             path_var,
-            home,
+            extra_dirs,
             cache: Mutex::new(None),
             installing: AtomicBool::new(false),
             install_lock: tokio::sync::Mutex::new(()),
@@ -409,7 +432,7 @@ impl NodeRuntimeStore {
         // Every system candidate is tried until one is acceptable; the first failure is what is
         // reported when none is, because it is the one the person most likely meant.
         let mut first_error = None;
-        let candidates = system_candidates(self.path_var.as_deref(), self.home.as_deref());
+        let candidates = system_candidates(self.path_var.as_deref(), &(self.extra_dirs)());
         if candidates.is_empty() {
             first_error = Some("no `node` on PATH".to_string());
         }
@@ -710,7 +733,8 @@ mod tests {
     fn store(state: &Path, prober: Arc<dyn Prober>, downloader: Arc<dyn Downloader>, path_dirs: &[PathBuf]) -> NodeRuntimeStore {
         let path_var = std::env::join_paths(path_dirs).ok();
         // No home: the extra directories are not part of what these tests stage.
-        NodeRuntimeStore::with_parts(state, prober, downloader, path_var, None)
+        // No scan set beyond the `PATH` a case states: see `system_candidates`.
+        NodeRuntimeStore::with_parts(state, prober, downloader, path_var, Arc::new(Vec::new))
     }
 
     /// The real prober against the real machine: whatever `node` this test host has on PATH must be
@@ -718,7 +742,7 @@ mod tests {
     /// vacuously on a host with no Node -- and says so -- rather than pretending.
     #[test]
     fn the_process_prober_reads_a_real_node_and_refuses_a_text_file() {
-        let candidates = system_candidates(std::env::var_os("PATH").as_deref(), None);
+        let candidates = system_candidates(std::env::var_os("PATH").as_deref(), &extra_dirs(None));
         match candidates.first() {
             Some(node) => {
                 let version = ProcessProber.probe(node).unwrap_or_else(|err| panic!("{}: {err}", node.display()));
@@ -831,6 +855,78 @@ mod tests {
         assert_eq!(resolution.managed, None);
     }
 
+    /// The same machine, with a `node` in one of the directories the resolver scans **beyond**
+    /// `PATH` -- `/usr/bin` on a Unix host that has one installed.
+    ///
+    /// This is the case that made the test above a coin flip across a self-hosted runner pool: it
+    /// said "nothing anywhere" while the scan set still reached whatever the host had. Stated as a
+    /// case of its own, both readings are now facts rather than accidents of the machine: an empty
+    /// scan set finds nothing, and a populated one finds what is in it and reports why it is
+    /// unusable.
+    #[test]
+    fn a_node_in_a_scanned_directory_beyond_path_is_found_and_reported() {
+        let state = temp_dir("scanned-extra");
+        let extra = temp_dir("scanned-extra-bin");
+        let planted = extra.join(node_name());
+        touch(&planted);
+        // The prober knows nothing about it, exactly as it knows nothing of a host's own `node`.
+        let store = store(&state, ScriptedProber::new(vec![]), FakeDownloader::new(vec![]), &[]);
+        assert_eq!(store.resolve().system_error.as_deref(), Some("no `node` on PATH"), "an empty scan set");
+
+        let with_extra = NodeRuntimeStore::with_parts(
+            &state,
+            ScriptedProber::new(vec![]),
+            FakeDownloader::new(vec![]),
+            None,
+            Arc::new(move || vec![extra.clone()]),
+        );
+        assert_eq!(
+            with_extra.resolve().system_error.as_deref(),
+            Some(format!("{} could not run it", planted.display()).as_str()),
+        );
+        assert_eq!(with_extra.resolve().node, None, "found is not the same as usable");
+    }
+
+    /// The scan set is asked on **every** resolve, not snapshotted at construction.
+    ///
+    /// `extra_dirs` reads nvm's version directory, so a Node installed under nvm while the daemon
+    /// runs has to become visible without a restart. An earlier version of this seam stored the
+    /// list once and quietly took that away. (Raised by an independent review.)
+    #[test]
+    fn the_scan_set_beyond_path_is_asked_on_every_resolve() {
+        let state = temp_dir("scan-per-resolve");
+        let extra = temp_dir("scan-per-resolve-bin");
+        let planted = extra.join(node_name());
+        touch(&planted);
+        /*
+          The **set of directories** is what has to be asked again, not just their contents: what
+          changes under a running daemon is a new version directory appearing under
+          `~/.nvm/versions/node/`, which `extra_dirs` picks the newest of. So the closure answers
+          from a cell this case moves -- a store that asked once would keep the empty answer for
+          ever, however many times it re-scanned the directories it had.
+        */
+        let scan: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
+        let store = NodeRuntimeStore::with_parts(
+            &state,
+            ScriptedProber::new(vec![(planted.clone(), Ok("22.12.0".to_string()))]),
+            FakeDownloader::new(Vec::new()),
+            None,
+            Arc::new({
+                let scan = Arc::clone(&scan);
+                move || scan.lock().unwrap().clone()
+            }),
+        );
+        assert_eq!(store.resolve().node, None, "no directory to look in yet");
+
+        // The directory arrives while the store is alive, as an `nvm install` makes one.
+        scan.lock().unwrap().push(extra);
+        store.invalidate();
+        assert_eq!(
+            store.resolve().node.map(|node| (node.path, node.source)),
+            Some((planted, NodeRuntimeSource::System)),
+        );
+    }
+
     #[test]
     fn the_resolution_is_cached_until_a_write_invalidates_it() {
         let state = temp_dir("cache");
@@ -850,7 +946,7 @@ mod tests {
     #[test]
     fn a_broken_managed_install_is_swept_rather_than_kept() {
         let state = temp_dir("managed-broken");
-        let dir = match NodeRuntimeStore::with_parts(&state, ScriptedProber::new(vec![]), FakeDownloader::new(vec![]), None, None).managed_dir() {
+        let dir = match NodeRuntimeStore::with_parts(&state, ScriptedProber::new(vec![]), FakeDownloader::new(vec![]), None, Arc::new(Vec::new)).managed_dir() {
             Ok(dir) => dir,
             Err(_) => return, // no download for this target: nothing to sweep
         };
@@ -917,7 +1013,7 @@ mod tests {
                 }
             }
         }
-        let store = NodeRuntimeStore::with_parts(&state, Arc::new(SuffixProber), Arc::clone(&downloader) as Arc<dyn Downloader>, None, None);
+        let store = NodeRuntimeStore::with_parts(&state, Arc::new(SuffixProber), Arc::clone(&downloader) as Arc<dyn Downloader>, None, Arc::new(Vec::new));
 
         let located = store.install().await.unwrap();
         assert_eq!(located.path, binary);
@@ -946,7 +1042,7 @@ mod tests {
             (format!("{base}/SHASUMS256.txt"), format!("{}  {archive_name}\n", "0".repeat(64)).into_bytes()),
             (format!("{base}/{archive_name}"), archive),
         ]);
-        let store = NodeRuntimeStore::with_parts(&state, ScriptedProber::new(vec![]), downloader, None, None);
+        let store = NodeRuntimeStore::with_parts(&state, ScriptedProber::new(vec![]), downloader, None, Arc::new(Vec::new));
         let err = store.install().await.unwrap_err();
         assert!(err.to_string().contains("did not match its published SHA-256"), "{err}");
         assert!(!state.join("node").join(&dist).exists());
@@ -965,7 +1061,7 @@ mod tests {
             (format!("{base}/{archive_name}"), archive),
         ]);
         // Nothing is acceptable to this prober.
-        let store = NodeRuntimeStore::with_parts(&state, ScriptedProber::new(vec![]), downloader, None, None);
+        let store = NodeRuntimeStore::with_parts(&state, ScriptedProber::new(vec![]), downloader, None, Arc::new(Vec::new));
         let err = store.install().await.unwrap_err();
         assert!(err.to_string().contains("the downloaded Node could not run it"), "{err}");
         assert!(!state.join("node").join(&dist).exists());
