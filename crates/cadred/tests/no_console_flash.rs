@@ -85,6 +85,39 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// How many times this line calls `Command::new` — on `Command` itself, not on something whose
+/// name merely ends in it.
+///
+/// **A substring is not enough**, and the case that proved it is real: `cadre-acp` builds an ACP
+/// `AvailableCommand::new(..)`, which contains `Command::new(` and spawns nothing at all. The file
+/// was reported as an unguarded spawn site, and the only fixes available were to make the check
+/// right or to put a lie in `ALLOWED` — an entry there is a claim that a spawn may show a console,
+/// and a file with no spawn cannot make it.
+///
+/// A preceding identifier character disqualifies a match; `::`, whitespace and `(` do not, so
+/// `std::process::Command::new(`, `process::Command::new(` and a bare `Command::new(` all count.
+fn spawn_calls(line: &str) -> usize {
+    line.match_indices("Command::new(")
+        .filter(|(at, _)| {
+            line[..*at]
+                .chars()
+                .next_back()
+                .is_none_or(|previous| !previous.is_alphanumeric() && previous != '_')
+        })
+        .count()
+}
+
+#[test]
+fn the_scan_reads_a_real_spawn_and_not_a_type_whose_name_ends_in_command() {
+    assert_eq!(spawn_calls("let mut c = Command::new(\"git\");"), 1);
+    assert_eq!(spawn_calls("std::process::Command::new(\"git\")"), 1);
+    assert_eq!(spawn_calls("tokio::process::Command::new(\"git\")"), 1);
+    // The ACP type that prompted this, and its siblings.
+    assert_eq!(spawn_calls("AvailableCommand::new(name, description)"), 0);
+    assert_eq!(spawn_calls("let x = MyCommand::new();"), 0);
+    assert_eq!(spawn_calls("nothing here"), 0);
+}
+
 #[test]
 fn every_spawn_decides_about_the_console() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -114,7 +147,7 @@ fn every_spawn_decides_about_the_console() {
     for file in &files {
         let Ok(text) = fs::read_to_string(file) else { continue };
         // The doc-comment mention in `cadre-acp` is not a spawn; require the call shape.
-        if !text.contains("Command::new(") {
+        if !text.lines().any(|line| spawn_calls(line) > 0) {
             continue;
         }
         let relative = file
@@ -126,7 +159,7 @@ fn every_spawn_decides_about_the_console() {
         // A doc comment quoting `Command::new` is not a spawn site.
         let spawns = text
             .lines()
-            .filter(|line| line.contains("Command::new(") && !line.trim_start().starts_with("//!"))
+            .filter(|line| spawn_calls(line) > 0 && !line.trim_start().starts_with("//!"))
             .count();
         if spawns == 0 {
             continue;

@@ -1477,7 +1477,25 @@ impl State {
         // occurrence there) and false for every line of a conversation read off disk.
         let ts = event.occurred_at.as_deref().unwrap_or(now.as_str());
         let emitted = session.emit_event(event.kind, data, ts);
+        /*
+          **Has the agent learned its commands since we last said?**
+
+          An agent's own command list arrives *after* the spawn — claude's rides the `initialize`
+          answer that lands milliseconds later, an ACP agent's comes as a notification whenever it
+          likes — so the advertisement made at registration is complete only by luck, and the
+          composer of a client that spawned a chat and started typing would offer CADRE's commands
+          alone until it re-attached.
+
+          Checked here because this is the one place every agent, of every vendor, is heard from,
+          and because the check is an atomic load: `commands_changed` compares a revision, not a
+          list. The emit itself is rare — once per session for claude, once per re-advertisement for
+          ACP — so the cost is the load, not the broadcast.
+        */
+        let pending = session.commands_pending();
         self.on_emitted(session_id, emitted);
+        if pending {
+            self.emit_session_commands(session_id);
+        }
     }
 
     /// Emit a manager-authored event into a session's numbered stream.
@@ -1770,7 +1788,19 @@ impl State {
     /// can change `can_set_model` — a session restarted onto another adapter — and a menu left
     /// showing `/model` as refused would be exactly what this event exists to correct.
     pub fn emit_session_commands(&mut self, session_id: &str) {
-        let Some(event) = self.session_commands(session_id) else { return };
+        let Some((event, revision)) = self.session_commands(session_id) else { return };
+        /*
+          **Recorded here and not on the reply**, and the asymmetry is the point: this is the only
+          path that tells *everyone*. Recording on a reply would mark a list published because one
+          attaching client had been handed it, and the broadcast that would have reached every other
+          viewer would then be suppressed as old news.
+
+          The revision comes from the same snapshot as the list, so what is remembered describes
+          what was sent. See `Session::commands_pending`.
+        */
+        if let Some(session) = self.sessions.get_mut(session_id) {
+            session.commands_published(revision);
+        }
         self.emit(DaemonEvent::SessionCommands(event));
     }
 
@@ -1780,25 +1810,32 @@ impl State {
     /// question, and a client that received silence could not tell "nothing to offer" from a daemon
     /// too old to have an answer.
     pub fn reply_session_commands(&mut self, ctx: &ReplyContext, session_id: &str) {
-        let Some(event) = self.session_commands(session_id) else { return };
+        let Some((event, _revision)) = self.session_commands(session_id) else { return };
+        // The revision is **not** recorded: see `emit_session_commands`. This told one connection.
         self.reply(ctx, DaemonEvent::SessionCommands(event));
     }
 
-    fn session_commands(&self, session_id: &str) -> Option<SessionCommands> {
+    /// The advertisement, and the vendor revision it was built from.
+    fn session_commands(&self, session_id: &str) -> Option<(SessionCommands, u64)> {
         let session = self.sessions.get(session_id)?;
-        Some(SessionCommands {
+        let (vendor, revision) = session.agent.vendor_commands_snapshot();
+        Some((SessionCommands {
             r#type: SessionCommands::TYPE.to_string(),
             session_id: session_id.to_string(),
             /*
-              Asked of the **live agent** rather than remembered, so the answer cannot go stale
-              behind a rebind. `rebind.rs` reads `can_set_model` off the same handle for the same
-              reason: it is a property of the process running now, not of the conversation.
+              Both halves asked of the **live agent** rather than remembered, so neither can go
+              stale behind a rebind. `rebind.rs` reads `can_set_model` off the same handle for the
+              same reason: these are properties of the process running now, not of the conversation.
 
-              The vendor's own commands are not here. Harvesting them is PR2; until then a session
-              offers CADRE's, which are the ones whose behaviour this daemon can promise.
+              The vendor's list is empty until its agent has said — a handshake that has not landed,
+              an agent that advertises none — and the merge then yields CADRE's own, which are the
+              ones this daemon can promise the behaviour of anyway.
             */
-            commands: crate::commands_registry::cadre_commands(session.agent.can_set_model()),
-        })
+            commands: crate::commands_registry::merge(
+                crate::commands_registry::cadre_commands(session.agent.can_set_model()),
+                vendor,
+            ),
+        }, revision))
     }
 
     /// Whichever session object owns the stream now, matching [`Self::emit_in_stream`]'s order.

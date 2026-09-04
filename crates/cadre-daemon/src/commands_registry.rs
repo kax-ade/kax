@@ -64,9 +64,45 @@ pub(crate) fn cadre_commands(can_set_model: bool) -> Vec<SlashCommand> {
         .collect()
 }
 
+/// CADRE's commands, then the vendor's — with every name CADRE already claims removed.
+///
+/// **The shadowing rule, and it is not tidiness.** Claude advertises its own `goal`; letting it
+/// through would put a second continuation engine in one session, which is the failure the
+/// goal/loop design's §11 exists to prevent. The same reasoning covers `model`, `diff` and the
+/// rest: CADRE's version is the one whose behaviour CADRE can promise on all three vendors, and a
+/// menu offering both would make which one runs depend on the order they happened to be listed in.
+///
+/// A vendor name is compared **exactly**. Case-folding would be inventing a rule neither vendor
+/// follows, and a vendor that shipped `Goal` beside CADRE's `goal` is offering something else.
+pub(crate) fn merge(
+    cadre: Vec<SlashCommand>,
+    vendor: Vec<SlashCommand>,
+) -> Vec<SlashCommand> {
+    let ours: std::collections::BTreeSet<&str> =
+        cadre.iter().map(|command| command.name.as_str()).collect();
+    let kept: Vec<SlashCommand> = vendor
+        .iter()
+        .filter(|command| !ours.contains(command.name.as_str()))
+        .cloned()
+        .collect();
+    let mut out = cadre;
+    out.extend(kept);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn vendor(name: &str) -> SlashCommand {
+        SlashCommand {
+            name: name.to_string(),
+            source: SlashCommandSource::Vendor,
+            description: Some(format!("the vendor's {name}")),
+            argument_hint: None,
+            refusal: None,
+        }
+    }
 
     fn names(commands: &[SlashCommand]) -> Vec<&str> {
         commands.iter().map(|c| c.name.as_str()).collect()
@@ -112,6 +148,59 @@ mod tests {
             assert_eq!(command.description, None);
             assert_eq!(command.argument_hint, None);
         }
+    }
+
+    /// **CADRE's `/goal` shadows claude's**, which is the case the rule exists for: two
+    /// continuation engines in one session is the failure the goal/loop design's §11 prevents.
+    #[test]
+    fn a_vendor_never_shadows_a_command_cadre_implements() {
+        let merged = merge(
+            cadre_commands(true),
+            vec![vendor("goal"), vendor("compact"), vendor("model")],
+        );
+        let goal = merged.iter().find(|c| c.name == "goal").expect("advertised");
+        assert_eq!(goal.source, SlashCommandSource::Cadre);
+        assert_eq!(goal.description, None, "the vendor's prose reached a CADRE row");
+        assert_eq!(merged.iter().filter(|c| c.name == "goal").count(), 1);
+        assert_eq!(merged.iter().filter(|c| c.name == "model").count(), 1);
+    }
+
+    /// What is *not* CADRE's comes through untouched, prose and all — it is the vendor's to write.
+    #[test]
+    fn a_vendor_only_command_survives_the_merge() {
+        let merged = merge(cadre_commands(true), vec![vendor("compact"), vendor("rewind")]);
+        let compact = merged.iter().find(|c| c.name == "compact").expect("advertised");
+        assert_eq!(compact.source, SlashCommandSource::Vendor);
+        assert_eq!(compact.description.as_deref(), Some("the vendor's compact"));
+    }
+
+    /// **Every** CADRE row before **every** vendor row, so a client draws its section heading by
+    /// walking the list once rather than sorting it.
+    #[test]
+    fn cadre_comes_first() {
+        let merged = merge(cadre_commands(true), vec![vendor("compact"), vendor("rewind")]);
+        let sources: Vec<&SlashCommandSource> = merged.iter().map(|c| &c.source).collect();
+        let boundary = sources
+            .iter()
+            .position(|source| **source == SlashCommandSource::Vendor)
+            .expect("a vendor row");
+        assert!(sources[..boundary].iter().all(|s| **s == SlashCommandSource::Cadre));
+        assert!(sources[boundary..].iter().all(|s| **s == SlashCommandSource::Vendor));
+    }
+
+    /// A vendor that advertises nothing — or has not yet — leaves CADRE's own list exactly as it is.
+    #[test]
+    fn no_vendor_commands_changes_nothing() {
+        assert_eq!(merge(cadre_commands(true), Vec::new()), cadre_commands(true));
+    }
+
+    /// Exact comparison: a vendor's `Goal` is a different command from CADRE's `goal`, and folding
+    /// case would be inventing a rule neither vendor follows.
+    #[test]
+    fn shadowing_is_by_exact_name() {
+        let merged = merge(cadre_commands(true), vec![vendor("Goal")]);
+        assert!(merged.iter().any(|c| c.name == "Goal" && c.source == SlashCommandSource::Vendor));
+        assert!(merged.iter().any(|c| c.name == "goal" && c.source == SlashCommandSource::Cadre));
     }
 
     /// The two that would be uniform but have nowhere to go, and the one that would be worse
