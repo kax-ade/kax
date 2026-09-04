@@ -47,8 +47,22 @@ describe("findSlashQuery", () => {
   });
 
   it("closes when the caret leaves the run entirely", () => {
-    expect(findSlashQuery("/model arg", 0)).toEqual({ start: 0, query: "" });
     expect(findSlashQuery("/model\nsecond", 13)).toBeUndefined();
+  });
+
+  /**
+   * **The caret in front of the slash is not inside the run**, which this file originally asserted
+   * the other way round — an independent review caught it, and the failing scenario is worth
+   * keeping: with the caret at 0 the menu opened on `/go`, and choosing `goal` inserted ahead of
+   * the existing text to give `/goal /go`. The send seam disagreed, since `parseSlashInput` reads
+   * the whole draft, finds an unadvertised `/go`, and forwards it to the agent as text. A menu that
+   * offers a completion Enter will not perform is exactly what the two parsers exist to prevent.
+   *
+   * `findMentionQuery` scans backwards from `caret - 1` and so never had the hole.
+   */
+  it("does not open with the caret in front of the slash", () => {
+    expect(findSlashQuery("/go", 0)).toBeUndefined();
+    expect(findSlashQuery("/model arg", 0)).toBeUndefined();
   });
 
   it("refuses a caret outside the text", () => {

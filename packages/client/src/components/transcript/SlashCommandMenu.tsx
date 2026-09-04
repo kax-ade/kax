@@ -84,12 +84,22 @@ function refusalText(command: SlashCommand, vendorName: string, t: TFunction): s
 export function SlashCommandMenu({
   commands,
   vendorName,
+  localRefusal,
   disabled = false,
 }: {
   /** This session's advertisement, CADRE's commands already ahead of the vendor's. */
   commands: readonly SlashCommand[];
   /** The vendor as a person writes it, for the refusal sentence. Owned by the caller, which has it. */
   vendorName: string;
+  /**
+   * Why a command cannot run **in this pane**, as opposed to on this vendor — already localised.
+   *
+   * The daemon's `refusal` answers the vendor question and can answer no other: it knows nothing
+   * about worktrees or which pane a session is drawn in. This is the caller's half of the same
+   * question, and the caller reads the identical function when it dispatches — which is what stops
+   * a row being shown as available and then refused on send.
+   */
+  localRefusal?: (name: string) => string | undefined;
   disabled?: boolean;
 }) {
   const t = useT();
@@ -126,7 +136,11 @@ export function SlashCommandMenu({
         >
           {menu.matches.map((command, index) => {
             const { hint, description } = describe(command, t);
-            const refused = refusalText(command, vendorName, t);
+            /*
+              The daemon's reason wins where there is one: "this vendor cannot" is a fact about the
+              agent and outranks "this pane cannot", which the reader can fix by moving.
+            */
+            const refused = refusalText(command, vendorName, t) ?? localRefusal?.(command.name);
             return (
               <li
                 key={command.name}

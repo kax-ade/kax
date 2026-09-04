@@ -209,7 +209,18 @@ export function useComposerTypeahead<T>({
       const caret = node.selectionStart ?? 0;
       const found = specRef.current.find(node.value, caret);
       if (found === undefined) return;
-      const next = specRef.current.replace(node.value, found, caret, item);
+      /*
+        **The run ends where the selection does, not where it starts.**
+
+        Those are the same position for a collapsed caret, which is every ordinary keystroke — so
+        this changes nothing about typing and everything about the one case it was getting wrong.
+        Select the `go` of `/go` and choose `goal`, and slicing from `selectionStart` kept the
+        selected text: `/goal go`. A person who highlighted something and then picked a replacement
+        for it meant it to go. Raised by an independent review, which found it through the `/` menu;
+        the `@` menu has always had it too, and both are fixed here because both read this line.
+      */
+      const end = Math.max(caret, node.selectionEnd ?? caret);
+      const next = specRef.current.replace(node.value, found, end, item);
       if (next === undefined) {
         /*
           "Handled, write nothing." The run is still sitting in the field, so it has to be latched

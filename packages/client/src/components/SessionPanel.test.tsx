@@ -2255,6 +2255,33 @@ describe("SessionPanel: the / commands", () => {
     expect(controller.sendInput).not.toHaveBeenCalled();
   });
 
+  /**
+   * **The menu says what the send seam will do.**
+   *
+   * The daemon advertises `/review` for every session — it knows `can_set_model` and nothing about
+   * worktrees — so a pane with no worktree has to grey the row itself, using the very function it
+   * refuses with. An independent review found these disagreeing: the row read as available and the
+   * send then refused it, which is a completion that does not do what it offered, arriving from the
+   * other end.
+   */
+  it("greys in the menu exactly what it will refuse on send", async () => {
+    const store = createSessionStore();
+    seed(store, "alive");
+    advertise(store);
+    render(
+      <AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>,
+    );
+
+    const box = screen.getByLabelText<HTMLTextAreaElement>("Message");
+    fireEvent.change(box, { target: { value: "/review" } });
+    box.setSelectionRange(7, 7);
+    fireEvent.select(box);
+
+    const row = await screen.findByRole("option", { name: /\/review/ });
+    expect(row.textContent).toContain("/review is not available here.");
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+  });
+
   it("passes a vendor command to the agent unchanged", async () => {
     const controller = mount([
       ...CADRE_COMMANDS.map((name) => ({ name, source: "cadre" as const })),
