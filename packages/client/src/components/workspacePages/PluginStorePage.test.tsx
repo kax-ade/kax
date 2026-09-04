@@ -398,6 +398,29 @@ describe("PluginStorePage", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  /**
+   * Opening the store in a relay context before the pool has finished dialling: the read on mount is
+   * refused at once (`no connection to <machine> yet`, `machinePluginsReachable`), and the roster
+   * then arrives by the *background* subscription, which does not go through this page's `read`.
+   * Without clearing on that arrival the refusal stayed on screen as a full-page error over a
+   * catalog that works, and only "Try again" cleared it.
+   */
+  it("clears a read that failed before the machine was reachable when its roster arrives another way", async () => {
+    openPluginStore();
+    const store = seed({ remote: true });
+    const read = vi.fn(async () => { throw new Error("no connection to m-1 yet"); });
+    mount(store, controller({ readMachinePlugins: read }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("no connection to m-1 yet");
+
+    // The dial lands and the controller's own roster subscription writes the row.
+    act(() => store.getState().setMachinePlugins("m-1", [PLUGIN]));
+
+    expect(await screen.findByRole("button", { name: "View details for Asset Studio" })).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the cached catalog visible while the machine is offline", async () => {
     const activeController = mount(seed({ plugins: [enabled(true)], online: false, session: true }));
 

@@ -8,7 +8,7 @@ import type {
   SessionSummary,
 } from "@cadre/protocol";
 import { useState } from "react";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
@@ -363,6 +363,31 @@ describe("MachineSettingsPage - the rail", () => {
     expect(screen.getByLabelText("machine name")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Local folders" })).toBeTruthy();
     expect(screen.getByText("C:/work/cadre")).toBeTruthy();
+  });
+
+  /**
+   * Which Node a machine's daemon runs plugin services with belongs on **that machine's** page --
+   * and this box's belongs in Settings > Connection, which the name block above already points at.
+   * Two copies of one setting on one screen is the pair a reader edits in the wrong place.
+   */
+  it("puts a remote machine's Node runtime on its General page, and this box's nowhere near it", async () => {
+    // This box: the section is not here, because Settings > Connection is where it lives.
+    renderModal(seed({ projects: [project()] }), stubController());
+    expect(screen.queryByTestId("node-runtime-settings")).toBeNull();
+    cleanup();
+
+    // A machine the relay lists, which this viewer may manage: the section is on its own page.
+    const store = createSessionStore();
+    const server = { serverId: "https://relay.example#u-1", relayUrl: "https://relay.example", userId: "u-1", publicKey: "p", secretKey: "s", displayName: "Ada" };
+    store.getState().addServer(server);
+    store.getState().ensureContextForServer(server);
+    store.getState().setActiveScope({ contextId: server.serverId });
+    store.getState().setMachines([
+      { machineId: "m-1", name: "Studio", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" },
+    ], server.serverId);
+    store.getState().setMachineAccess([{ machineId: "m-1", permission: "write", manage: true }], server.serverId);
+    renderModal(store, stubController());
+    expect(await screen.findByTestId("node-runtime-settings")).toBeTruthy();
   });
 });
 

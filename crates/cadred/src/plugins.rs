@@ -769,16 +769,22 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
             // which is the gate the client's presence check defers to, and it distinguishes a read
             // verb from a write one -- which this layer could not.
             if let ClientCommand::PluginCall(call) = &command {
+                // The machine check first, and outside the router lookup: a call naming another
+                // machine is answered the same way whether or not this daemon happens to run that
+                // plugin, and one that fell through to the refusal below would have this daemon
+                // speaking about a machine it is not.
+                if (self.shared.service(&call.plugin_id).is_some() || is_bundled_service(&call.plugin_id))
+                    && call.context.machine_id != self.machine_id
+                {
+                    crate::asset_studio::router::reply_unroutable(
+                        crate::fs::RelayFsContext::of(caller).as_ref(),
+                        call,
+                        &format!("This call is for machine {}, and this is {}.", call.context.machine_id, self.machine_id),
+                    );
+                    return;
+                }
                 if let Some(service) = self.shared.service(&call.plugin_id) {
                     let ctx = crate::fs::RelayFsContext::of(caller);
-                    if call.context.machine_id != self.machine_id {
-                        service.refuse(
-                            ctx.as_ref(),
-                            call,
-                            &format!("This call is for machine {}, and this is {}.", call.context.machine_id, self.machine_id),
-                        );
-                        return;
-                    }
                     // Read fresh and the generation captured in the same stretch, as on the local
                     // socket: a disable that lands between here and the task is caught, not borrowed from.
                     let generation = service.generation();
@@ -812,10 +818,15 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
                     caller.reply(answered.event);
                     return;
                 }
+                // Claimed only when there is a store to answer from -- the filter the local socket
+                // applies for the same reason. Without it a daemon with no Node runtime would
+                // `return` here and then answer nothing at all, leaving the caller to its own
+                // deadline: the silence every host in this family exists to prevent.
                 if matches!(
                     command,
                     ClientCommand::MachineNodeReadCmd(_) | ClientCommand::MachineNodeWriteCmd(_) | ClientCommand::MachineNodeInstallCmd(_)
-                ) {
+                ) && self.shared.node_runtime().is_some()
+                {
                     // Spawned for the discovery command's reason: a read probes executables and an
                     // install downloads, neither of which the connection's other commands should wait on.
                     let shared = Arc::clone(&self.shared);
@@ -1366,6 +1377,90 @@ mod tests {
         (host, inner, shared)
     }
 
+    /// A `ServicePlugin` that records what it was asked to do and answers nothing.
+    ///
+    /// The right double for this host: routing is what `RelayPluginsHost` decides, and the router's
+    /// own authorization is `asset_studio::authz`'s business and tested there. Against a real router
+    /// every relay call in this file stops at `resolve`'s `no-role` -- which proves the call arrived
+    /// and *nothing* about the generation carried with it or the enable bit read before it.
+    #[derive(Default)]
+    struct Recorder {
+        generation: std::sync::atomic::AtomicU64,
+        /// Every `set_enabled`, in order: what a roster write settles.
+        enabled: std::sync::Mutex<Vec<bool>>,
+        /// Every routed call, as `(method, generation)`.
+        routed: std::sync::Mutex<Vec<(String, u64)>>,
+        /// Every refusal this host produced instead of routing.
+        refused: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl ServicePlugin for Arc<Recorder> {
+        fn generation(&self) -> u64 {
+            self.generation.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn set_enabled(&self, enabled: bool) {
+            self.enabled.lock().unwrap().push(enabled);
+        }
+
+        fn handle_authorized(
+            &self,
+            call: PluginCall,
+            _ctx: Arc<dyn cadre_fs::ReplyContext>,
+            generation: u64,
+        ) -> futures::future::BoxFuture<'static, ()> {
+            self.routed.lock().unwrap().push((call.method.clone(), generation));
+            Box::pin(async {})
+        }
+
+        fn refuse(&self, _ctx: &dyn cadre_fs::ReplyContext, _call: &PluginCall, message: &str) {
+            self.refused.lock().unwrap().push(message.to_string());
+        }
+    }
+
+    impl Recorder {
+        fn routed(&self) -> Vec<(String, u64)> {
+            self.routed.lock().unwrap().clone()
+        }
+
+        /// The routed calls once the spawned task has run. A routed call is deliberately *not*
+        /// awaited by `handle` -- that is the property the spawn exists for -- so reading the
+        /// recorder in the same breath would read it before the task exists.
+        async fn routed_settled(&self) -> Vec<(String, u64)> {
+            for _ in 0..50 {
+                if !self.routed.lock().unwrap().is_empty() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            self.routed()
+        }
+
+        fn refused(&self) -> Vec<String> {
+            self.refused.lock().unwrap().clone()
+        }
+
+        fn enabled(&self) -> Vec<bool> {
+            self.enabled.lock().unwrap().clone()
+        }
+    }
+
+    /// A machine with no Node and no way to fetch one -- see the case that uses it.
+    struct NoNode;
+
+    impl crate::node_runtime::Prober for NoNode {
+        fn probe(&self, _path: &Path) -> Result<String, String> {
+            Err("no node here".to_string())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::node_runtime::Downloader for NoNode {
+        async fn fetch(&self, url: &str, _max_bytes: usize) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other(format!("{url} is not reachable from this test")))
+        }
+    }
+
     /// A studio router over the echo supervisor, and a Godot router over its own -- what a daemon
     /// attaches, so a call routed here reaches a real router rather than a stand-in for one.
     fn routers(dir: &Path) -> (crate::asset_studio::Router, crate::godot_ui_design::Router) {
@@ -1567,5 +1662,205 @@ mod tests {
         host.handle(plugin_call("desktop-pet", "desktop-pet.widget", "pet.state"), &wire.caller("mate")).await;
         assert!(wire.events().is_empty());
         assert_eq!(inner.seen.lock().unwrap().as_slice(), ["plugin.call"]);
+    }
+
+    /// **The machine fence.** Every command here names the machine it is about, and this daemon
+    /// answers only for its own: a mislabelled one would have this box's state read or written and
+    /// then broadcast under a name that belongs to another machine, which every client would file
+    /// as that machine's.
+    ///
+    /// Covers all three legs -- a `machine.*` command, a call for a plugin this daemon runs, and a
+    /// call for one it does not -- because they refuse in three different places.
+    #[tokio::test]
+    async fn over_a_relay_anything_addressed_to_another_machine_is_refused_by_name() {
+        use cadre_forwarder::ForwarderHost as _;
+        let dir = temp_dir("relay-other-machine");
+        let recorder = Arc::new(Recorder::default());
+        let (host, inner, _) = relay_host(
+            &dir,
+            vec![(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(Arc::clone(&recorder)) as Arc<dyn ServicePlugin>)],
+        );
+
+        // A roster write for another machine, by this machine's owner: refused, and nothing written.
+        let ClientCommand::MachinePluginsSetEnabledCmd(mut cmd) = set_enabled("asset-studio", true, "w-1") else { panic!() };
+        cmd.machine_id = "m-other".to_string();
+        let wire = Arc::new(RelayWire::default());
+        host.handle(ClientCommand::MachinePluginsSetEnabledCmd(cmd), &wire.caller("owner")).await;
+        let events = wire.events();
+        let [refused] = events.as_slice() else { panic!("{events:?}") };
+        assert!(message_of(refused).contains("addressed to machine m-other"), "{}", message_of(refused));
+        assert!(!is_enabled(&dir, "asset-studio"), "this daemon's roster did not move under another machine's name");
+
+        // A Node read for another machine: the same refusal, from the same fence.
+        let wire = Arc::new(RelayWire::default());
+        host.handle(
+            ClientCommand::MachineNodeReadCmd(cadre_protocol::generated::MachineNodeReadCmd {
+                r#type: "machine.node.read".to_string(),
+                machine_id: "m-other".to_string(),
+                request_id: Some("n-1".to_string()),
+            }),
+            &wire.caller("owner"),
+        )
+        .await;
+        let events = wire.events();
+        let [refused] = events.as_slice() else { panic!("{events:?}") };
+        assert!(message_of(refused).contains("addressed to machine m-other"), "{}", message_of(refused));
+
+        // A call for a plugin this daemon *does* run, naming another machine: refused, not routed.
+        let ClientCommand::PluginCall(mut call) = studio_call("listProjects") else { panic!() };
+        call.context.machine_id = "m-other".to_string();
+        host.handle(ClientCommand::PluginCall(call), &wire.caller("mate")).await;
+        assert!(recorder.routed_settled().await.is_empty(), "a call for another machine never reaches a router");
+        assert!(
+            recorder.refused().is_empty(),
+            "and the fence answers before the router is consulted, so its own refusal is not used",
+        );
+
+        // And one for a bundled plugin this daemon runs *no* router for: refused by the same fence
+        // rather than by the "cannot run" arm, which would have this box speaking about m-other.
+        let ClientCommand::PluginCall(mut call) = plugin_call(
+            crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID,
+            crate::godot_ui_design::GODOT_UI_DESIGN_EDITOR_CONTRIBUTION,
+            "status",
+        ) else {
+            panic!()
+        };
+        call.context.machine_id = "m-other".to_string();
+        let wire = Arc::new(RelayWire::default());
+        host.handle(ClientCommand::PluginCall(call), &wire.caller("mate")).await;
+        let events = wire.events();
+        let [refused] = events.as_slice() else { panic!("{events:?}") };
+        assert!(message_of(refused).contains("for machine m-other"), "{}", message_of(refused));
+        assert!(inner.seen.lock().unwrap().is_empty(), "none of the four reached the inner host");
+    }
+
+    /// What the enable bit and the generation actually do to a routed call.
+    ///
+    /// Against a real router this cannot be seen: `Router::resolve` denies at the authorizer before
+    /// `Supervisor::admits` reads either, so a test that asserts "the router answered" proves the
+    /// call arrived and nothing more. The recorder is where the routing decision itself is visible.
+    #[tokio::test]
+    async fn over_a_relay_a_disabled_plugin_is_not_routed_and_an_enabled_one_carries_its_generation() {
+        use cadre_forwarder::ForwarderHost as _;
+        let dir = temp_dir("relay-routing-gate");
+        let recorder = Arc::new(Recorder::default());
+        let (host, _inner, shared) = relay_host(
+            &dir,
+            vec![(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(Arc::clone(&recorder)) as Arc<dyn ServicePlugin>)],
+        );
+
+        // Off: refused with the local socket's sentence, and the router never sees the call.
+        let wire = Arc::new(RelayWire::default());
+        host.handle(studio_call("listProjects"), &wire.caller("mate")).await;
+        assert_eq!(recorder.refused(), ["Asset Studio is turned off on this machine."]);
+        assert!(recorder.routed().is_empty());
+
+        // On: routed, carrying the generation read in the same stretch as the enabled check -- which
+        // is what lets a `disable` landing behind this call be caught rather than borrowed from.
+        recorder.generation.store(7, std::sync::atomic::Ordering::SeqCst);
+        shared.answer_roster(true, &now, &set_enabled("asset-studio", true, "w-1")).expect("enabled");
+        host.handle(studio_call("listProjects"), &wire.caller("mate")).await;
+        assert_eq!(recorder.routed_settled().await, [("listProjects".to_string(), 7)]);
+        assert_eq!(recorder.refused().len(), 1, "the enabled call was routed rather than refused");
+    }
+
+    /// A roster write settles **every** attached service, on whichever surface answered it.
+    ///
+    /// This is the reason `PluginsShared` exists: a disable that did not reach a router would leave
+    /// its child running and its capabilities live for a plugin the roster says is off. Nothing else
+    /// in the suite reads `set_enabled`, so without this the whole settlement could be deleted.
+    #[tokio::test]
+    async fn a_roster_write_settles_every_attached_service_whichever_surface_answered_it() {
+        use cadre_forwarder::ForwarderHost as _;
+        let dir = temp_dir("relay-settle");
+        let studio = Arc::new(Recorder::default());
+        let godot = Arc::new(Recorder::default());
+        let (host, _inner, shared) = relay_host(
+            &dir,
+            vec![
+                (crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(Arc::clone(&studio)) as Arc<dyn ServicePlugin>),
+                (crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID, Arc::new(Arc::clone(&godot)) as Arc<dyn ServicePlugin>),
+            ],
+        );
+        // Attaching settles the whole registry from the roster on disk, so the first router is
+        // settled again when the second arrives: both off, neither ever left unsettled.
+        assert_eq!((studio.enabled(), godot.enabled()), (vec![false, false], vec![false]));
+
+        // A write over the relay settles both -- the one that changed and the one that did not, so a
+        // plugin disabled by somebody else's window is stopped by this answer too.
+        let wire = Arc::new(RelayWire::default());
+        host.handle(set_enabled("asset-studio", true, "w-1"), &wire.caller("owner")).await;
+        assert_eq!(studio.enabled(), [false, false, true]);
+        assert_eq!(godot.enabled(), [false, false]);
+
+        // And a write over the local socket, through the same shared half, settles them again.
+        shared.answer_roster(true, &now, &set_enabled("asset-studio", false, "w-2")).expect("answered");
+        assert_eq!(studio.enabled(), [false, false, true, false]);
+        assert_eq!(godot.enabled(), [false, false, false]);
+    }
+
+    /// The Node runtime's role rule over a relay: **any role reads, `Owner` writes and installs.**
+    ///
+    /// The gate is one `may_write` argument threaded into `node_runtime::answer`; passing `true`
+    /// there -- which is what the local socket does one file over -- would let a read-only
+    /// collaborator point the owner's machine at any executable, which is what every plugin service
+    /// is then launched with.
+    #[tokio::test]
+    async fn over_a_relay_a_collaborator_reads_the_node_runtime_but_may_not_change_or_install_it() {
+        use cadre_forwarder::ForwarderHost as _;
+        let dir = temp_dir("relay-node-role");
+        let (host, _inner, shared) = relay_host(&dir, Vec::new());
+        // A store that finds no Node and can download none: this case is about *who may ask*, and a
+        // real prober would make the answer depend on the machine the suite runs on.
+        shared.set_node_runtime(Arc::new(crate::node_runtime::NodeRuntimeStore::with_parts(
+            &dir,
+            Arc::new(NoNode),
+            Arc::new(NoNode),
+            None,
+            None,
+        )));
+
+        let read = ClientCommand::MachineNodeReadCmd(cadre_protocol::generated::MachineNodeReadCmd {
+            r#type: "machine.node.read".to_string(),
+            machine_id: "m-1".to_string(),
+            request_id: Some("n-read".to_string()),
+        });
+        let write = |request_id: &str| {
+            ClientCommand::MachineNodeWriteCmd(cadre_protocol::generated::MachineNodeWriteCmd {
+                r#type: "machine.node.write".to_string(),
+                machine_id: "m-1".to_string(),
+                path: Some("/tmp/not-node".to_string()),
+                expected_version: None,
+                request_id: Some(request_id.to_string()),
+            })
+        };
+        let install = ClientCommand::MachineNodeInstallCmd(cadre_protocol::generated::MachineNodeInstallCmd {
+            r#type: "machine.node.install".to_string(),
+            machine_id: "m-1".to_string(),
+            request_id: Some("n-install".to_string()),
+        });
+
+        // A collaborator reads.
+        let wire = Arc::new(RelayWire::default());
+        host.handle(read, &wire.caller("mate")).await;
+        let answered = wire.settled().await;
+        assert!(matches!(answered.as_slice(), [DaemonEvent::MachineNodeResult(_)]), "{answered:?}");
+
+        // ...and is refused a write, and an install, with nothing stored either time.
+        for (command, request) in [(write("n-write"), "write"), (install, "install")] {
+            let wire = Arc::new(RelayWire::default());
+            host.handle(command, &wire.caller("mate")).await;
+            let answered = wire.settled().await;
+            let [refused] = answered.as_slice() else { panic!("{request}: {answered:?}") };
+            assert!(message_of(refused).contains("owner"), "{request}: {}", message_of(refused));
+            assert_eq!(crate::paths::read_node_path(&dir), None, "{request} stored nothing");
+        }
+
+        // The owner's write is taken.
+        let wire = Arc::new(RelayWire::default());
+        host.handle(write("n-owner"), &wire.caller("owner")).await;
+        let answered = wire.settled().await;
+        assert!(matches!(answered.as_slice(), [DaemonEvent::MachineNodeResult(_)]), "{answered:?}");
+        assert_eq!(crate::paths::read_node_path(&dir).as_deref(), Some("/tmp/not-node"));
     }
 }

@@ -421,6 +421,19 @@ export function PluginStorePage({
     };
   }, [read]);
 
+  /*
+    A roster that arrived by any route clears a failed read.
+
+    Opening this page in a relay context before the pool has finished dialling is the case: the read
+    on mount is refused at once (`no connection to <machine> yet`), and its message would otherwise
+    stand as a full-page error over a catalog that works, because the background roster subscription
+    -- which retries on the next store update -- populates the row seconds later without going
+    through `read`. The roster's arrival is the evidence the failure is stale.
+  */
+  useEffect(() => {
+    if (plugins !== undefined) setError(undefined);
+  }, [plugins]);
+
   async function setInstalled(pluginId: string, enabled: boolean) {
     if (!machineId) return;
     const current = store.getState();

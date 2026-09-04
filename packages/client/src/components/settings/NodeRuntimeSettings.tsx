@@ -58,7 +58,13 @@ export function NodeRuntimeSettings({ machineId: forMachine }: { machineId?: str
   const [notice, setNotice] = useState<"saved" | "downloaded" | undefined>(undefined);
   /** Which read, write or install is the live one -- see `DefaultMachineName` for why it moves. */
   const generation = useRef(0);
-  const daemonState = daemon.status?.state;
+  /*
+    Re-read when the *local* daemon restarts -- but only for this box's own runtime. A remote
+    machine's daemon is not this one, and including its state here made every local status
+    transition unmount the section (the effect clears the snapshot first) and ask the remote machine
+    again for a value its own daemon had not moved.
+  */
+  const daemonState = remote ? undefined : daemon.status?.state;
 
   const adopt = useCallback((next: MachineNodeSnapshot) => {
     setSnapshot(next);
