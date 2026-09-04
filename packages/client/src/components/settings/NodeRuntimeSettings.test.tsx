@@ -91,18 +91,41 @@ describe("the Node runtime section", () => {
     expect(screen.queryByLabelText("clear node path")).toBeNull();
   });
 
+  /*
+    **The evidence lines are awaited, like every other assertion in this file.**
+
+    They were `getByText`, and they were the only *synchronous* content assertions here after an
+    async read -- `status()`, `field()` and the `Saved.` check all use `findBy*`. That inconsistency
+    reddened `main`: the second case below failed the `node` job on 399cd44e with "Unable to find an
+    element with the text: The configured path ...", while the file passed alone every time, which is
+    the signature of a race rather than of a missing line.
+
+    Why the first assertion can pass while the next one fails is worth stating, because it is not
+    obvious: `status()` is a `findByTestId` and the section renders `null` until the read resolves,
+    so reaching it at all proves the resolved snapshot rendered *once*. It does not pin the DOM
+    still. The section re-renders whenever the store's own `nodeRuntime` row moves under it (see
+    `NodeRuntimeSettings`' second effect, which re-reads when the row and the snapshot disagree), and
+    a `getByText` that runs between the two commits sees a list that is momentarily rebuilt.
+
+    Awaiting removes the assumption instead of widening a timeout. It weakens nothing: a line that
+    never appears still fails the case, and fails it saying the same thing.
+  */
   it("says that nothing was found, and what the daemon saw on PATH", async () => {
     mount({ readMachineNode: vi.fn(async () => snapshot(NOTHING)) });
     expect((await status()).textContent).toBe("Node.js was not found on this machine.");
-    expect(screen.getByText("On PATH: no `node` on PATH")).toBeDefined();
+    expect(await screen.findByText("On PATH: no `node` on PATH")).toBeDefined();
   });
 
   it("names a configured path that cannot be used, and shows what runs instead", async () => {
     mount({ readMachineNode: vi.fn(async () => snapshot(BROKEN_CONFIGURED)) });
     expect((await status()).textContent).toBe("Using the system Node v22.12.0 at /opt/homebrew/bin/node");
-    expect(screen.getByText("The configured path /old/nvm/node cannot be used: is Node v18.20.4; v22 or newer is needed")).toBeDefined();
+    expect(
+      await screen.findByText(
+        "The configured path /old/nvm/node cannot be used: is Node v18.20.4; v22 or newer is needed",
+      ),
+    ).toBeDefined();
     expect((await field()).value).toBe("/old/nvm/node");
-    expect(screen.getByLabelText("clear node path")).toBeDefined();
+    expect(await screen.findByLabelText("clear node path")).toBeDefined();
   });
 
   it("saves the typed path with the token from the read, and spells an empty box as null", async () => {
