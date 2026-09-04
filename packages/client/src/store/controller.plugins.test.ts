@@ -120,17 +120,33 @@ describe("controller machine.plugins.config", () => {
 });
 
 describe("controller machine.plugins", () => {
-  it("rejects plugin settings in a relay context without touching the transport", async () => {
+  /**
+   * The plugin system's v1 fence was here: a relay context refused every plugin command before it
+   * reached the transport. The fence is down -- the daemon answers these under the caller's share
+   * role and the transport addresses them by machine -- so a relay context asks like a local one.
+   */
+  it("asks a remote machine for its roster and its settings in a relay context", async () => {
     const { controller, engine, store } = harness();
     store.getState().upsertContext(emptyContext("relay", "relay-1"));
     store.getState().setActiveScope({ contextId: "relay-1" });
     store.getState().setMachines([machineRow("m-1")]);
     store.getState().setConnection("connected");
 
-    await expect(controller.readMachinePlugins("m-1")).rejects.toThrow(/local machine/);
-    await expect(controller.setMachinePluginEnabled("m-1", "asset-studio", true)).rejects.toThrow(/local machine/);
-    expect(pluginReads(engine)).toHaveLength(0);
-    expect(engine.send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "machine.plugins.setEnabled" }));
+    // The roster subscription asked on its own the moment the machine was online and connected.
+    const automatic = pluginReads(engine);
+    expect(automatic.map((cmd) => cmd.machineId)).toEqual(["m-1"]);
+
+    const write = controller.setMachinePluginEnabled("m-1", "asset-studio", true);
+    const cmd = engine.send.mock.calls.map((call: unknown[]) => call[0] as any).find((c) => c.type === "machine.plugins.setEnabled");
+    expect(cmd).toMatchObject({ machineId: "m-1", pluginId: "asset-studio", enabled: true });
+    engine.emit({
+      type: "machine.plugins.result",
+      machineId: "m-1",
+      requestId: cmd.requestId,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }],
+    });
+    await expect(write).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }] });
+    expect(store.getState().machines.get("m-1")!.plugins).toEqual([{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }]);
   });
 
   it("reads a machine's plugin roster over the command and resolves on the matching result", async () => {

@@ -111,6 +111,10 @@ pub struct UplinkDeps {
     /// Answers `session.history`, shared with [`crate::host::DaemonHost`] for the reason `search`
     /// is: one mirror index, one set of ceilings, one answer per machine.
     pub history: Arc<crate::history::HistoryService>,
+    /// The plugin system's shared half -- roster revision, studio, Node runtime -- shared with
+    /// [`crate::host::DaemonHost`] so a plugin turned on over a binding is the same write the local
+    /// window sees, numbered by the same counter, and a disable settles the one studio.
+    pub plugins: Arc<crate::plugins::PluginsShared>,
     /// Which binding a session started over the **local socket** belongs to (issue #184), shared
     /// with [`crate::host::DaemonHost`] so a daemon that gains its *first* binding at runtime
     /// attributes later local spawns to it instead of to nothing.
@@ -392,6 +396,7 @@ impl BindingUplinks {
             Arc::clone(&self.deps.machine_name),
             Arc::clone(&self.deps.search),
             Arc::clone(&self.deps.history),
+            Arc::clone(&self.deps.plugins),
         );
         let options = crate::daemon::forwarder_options(
             binding,
@@ -624,6 +629,9 @@ mod tests {
         Arc::new(BindingUplinks::new(
             config_dir.to_path_buf(),
             UplinkDeps {
+                // A private one per test: nothing here drives a plugin command, and a shared one
+                // would leak a roster revision between tests.
+                plugins: Arc::new(crate::plugins::PluginsShared::new(config_dir, manager.clone())),
                 manager,
                 registry,
                 search,

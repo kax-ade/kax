@@ -2559,9 +2559,24 @@ function workbenchScenario(
      * "zero-theme-zero"` to actually paint in it; on its own it only makes the theme available.
      */
     zeroThemeEnabled?: boolean;
+    /**
+     * The session's machine is a **remote** one, reached over a relay: the store runs in a relay
+     * context, `machine-studio` is a machine that context lists (with this viewer allowed to write
+     * to and manage it), and there is no local machine at all. Everything a plugin does for the
+     * session -- the roster, the pane, the calls -- is then addressed to that machine.
+     */
+    remoteMachine?: boolean;
   },
 ): ReactElement {
   const { store, controller, mock } = createScenarioContext(options);
+  if (options.remoteMachine) {
+    // Before any seeding, so the machines, the session and the roster all land in the relay context.
+    activateServer(store);
+    store.getState().setMachineAccess(
+      [{ machineId: MACHINES[0].machineId, permission: "write", manage: true }],
+      RELAY_USER.serverId,
+    );
+  }
   if (options.chooseFile) answerBrowse(mock);
   if (options.openSearch) answerSessionSearch(mock, { partial: options.searchPartial === true });
   workspacePinned = false;
@@ -10398,6 +10413,23 @@ export const SCENARIOS: Scenario[] = [
         layoutMode: "buddy",
         openFile: true,
         pluginEnabled: true,
+      });
+    },
+  },
+  {
+    id: "buddy-plugin-pane-remote",
+    title: "Buddy - Asset Studio for a session on a remote machine",
+    description:
+      "The same as buddy-plugin-pane, over a relay: the session's machine is a remote one the relay lists, "
+      + "Asset Studio is enabled *there*, and opening it from the session header lands in the right group "
+      + "exactly as it does for a local session -- every call addressed to that machine.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        openFile: true,
+        pluginEnabled: true,
+        remoteMachine: true,
       });
     },
   },

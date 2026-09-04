@@ -17,6 +17,7 @@ import { useController, useSessionState } from "../../react/context.js";
 import { useLocalDaemonControls } from "../../daemon/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { useLocalMachineId } from "../../store/localMachine.js";
+import { useMachineManageable } from "../MachinePermissionIcon.js";
 import type { MachineNodeSnapshot } from "../../store/controller.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
@@ -28,11 +29,20 @@ const SOURCE_LABEL_KEYS = {
   managed: "settings.connection.nodeSourceManaged",
 } as const satisfies Record<NodeRuntimeSource, MessageKey>;
 
-export function NodeRuntimeSettings() {
+/**
+ * @param forMachine The machine whose runtime this is about. Absent, this box's -- Settings ›
+ *   Connection, where the section needs a local daemon to talk to. Given, that machine's, as its
+ *   Machine Settings page mounts it: the daemon over there answers `machine.node.*` under this
+ *   viewer's share role, so the controls are offered only to a viewer who may manage the machine.
+ */
+export function NodeRuntimeSettings({ machineId: forMachine }: { machineId?: string } = {}) {
   const t = useT();
   const controller = useController();
   const daemon = useLocalDaemonControls();
-  const machineId = useLocalMachineId();
+  const localMachineId = useLocalMachineId();
+  const machineId = forMachine ?? localMachineId;
+  const remote = forMachine !== undefined && forMachine !== localMachineId;
+  const manageable = useMachineManageable(machineId ?? "");
 
   /**
    * The resolution as the store holds it -- written by every `machine.node.result` the controller
@@ -48,7 +58,13 @@ export function NodeRuntimeSettings() {
   const [notice, setNotice] = useState<"saved" | "downloaded" | undefined>(undefined);
   /** Which read, write or install is the live one -- see `DefaultMachineName` for why it moves. */
   const generation = useRef(0);
-  const daemonState = daemon.status?.state;
+  /*
+    Re-read when the *local* daemon restarts -- but only for this box's own runtime. A remote
+    machine's daemon is not this one, and including its state here made every local status
+    transition unmount the section (the effect clears the snapshot first) and ask the remote machine
+    again for a value its own daemon had not moved.
+  */
+  const daemonState = remote ? undefined : daemon.status?.state;
 
   const adopt = useCallback((next: MachineNodeSnapshot) => {
     setSnapshot(next);
@@ -108,11 +124,17 @@ export function NodeRuntimeSettings() {
     [machineId, adopt],
   );
 
-  if (!daemon.available || machineId === undefined || snapshot === undefined) return null;
+  if (machineId === undefined || snapshot === undefined) return null;
+  // This box's runtime is configured through its local daemon; without one there is nothing to ask.
+  if (!remote && !daemon.available) return null;
 
   const { resolution } = snapshot;
   const trimmed = path.trim();
   const installing = busy === "install" || snapshot.installing;
+  // Writes and the install are the machine owner's (the daemon refuses anyone else); on a remote
+  // machine the relay's manage verdict is the honest UI for that, and this box is always its own.
+  const mayChange = remote ? manageable : true;
+  const locked = busy !== undefined || !mayChange;
 
   return (
     <div className="flex flex-col gap-2" data-testid="node-runtime-settings">
@@ -156,10 +178,10 @@ export function NodeRuntimeSettings() {
           aria-label={t("settings.connection.nodePathAria")}
           placeholder={t("settings.connection.nodePathPlaceholder")}
           value={path}
-          disabled={busy !== undefined}
+          disabled={locked}
           onChange={(event) => setPath(event.target.value)}
         />
-        <Button type="submit" variant="outline" aria-label={t("settings.connection.nodePathSaveAria")} disabled={busy !== undefined}>
+        <Button type="submit" variant="outline" aria-label={t("settings.connection.nodePathSaveAria")} disabled={locked}>
           {t("settings.connection.nodePathSave")}
         </Button>
         {resolution.configured ? (
@@ -167,7 +189,7 @@ export function NodeRuntimeSettings() {
             type="button"
             variant="ghost"
             aria-label={t("settings.connection.nodePathClearAria")}
-            disabled={busy !== undefined}
+            disabled={locked}
             onClick={() => void run("save", () => controller.writeMachineNode(machineId, null, snapshot.version), "saved")}
           >
             {t("settings.connection.nodePathClear")}
@@ -183,7 +205,7 @@ export function NodeRuntimeSettings() {
             type="button"
             variant="outline"
             aria-label={t("settings.connection.nodeDownloadAria")}
-            disabled={busy !== undefined || installing}
+            disabled={locked || installing}
             onClick={() => void run("install", () => controller.installMachineNode(machineId), "downloaded")}
           >
             {installing

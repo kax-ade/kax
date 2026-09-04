@@ -244,46 +244,51 @@ describe("MultiMachineTransport", () => {
     expect(clients.get("a")!.sent.some((c) => c.type === "session.search")).toBe(false);
   });
 
-  it("keeps plugin commands local instead of forwarding them through fan-out", async () => {
+  /**
+   * The plugin system is addressed by machine, like the models and the machine name: a plugin is
+   * turned on *for a machine*, its settings are that machine's, its service runs on that machine's
+   * Node, and a `plugin.call` is for a session on the machine its `context` names. Nothing here is
+   * broadcast -- a broadcast `setEnabled` would install a plugin on every machine in the pool --
+   * and nothing is dropped, which is what left a remote session with no Plugins menu at all.
+   */
+  it("routes plugin, plugin-settings, Node-runtime and plugin.call commands to the addressed machine only", async () => {
     const { transport, clients } = makeTransport();
     await transport.addMachine("a");
+    await transport.addMachine("b");
     clients.get("a")!.sent.length = 0;
+    clients.get("b")!.sent.length = 0;
 
-    expect(transport.send({ type: "machine.plugins.read", machineId: "a", requestId: "r-1" })).toBe(false);
-    expect(transport.send({
-      type: "machine.plugins.setEnabled",
-      machineId: "a",
-      pluginId: "asset-studio",
-      enabled: true,
-      requestId: "r-2",
-    })).toBe(false);
-    expect(transport.send({
-      type: "machine.plugins.config.read",
-      machineId: "a",
-      pluginId: "asset-studio",
-      requestId: "r-config-read",
-    })).toBe(false);
-    expect(transport.send({
-      type: "machine.plugins.config.write",
-      machineId: "a",
-      pluginId: "asset-studio",
-      values: { model: "gpt-image-1" },
-      requestId: "r-config-write",
-    })).toBe(false);
+    const commands: ClientCommandMsg[] = [
+      { type: "machine.plugins.read", machineId: "b", requestId: "r-1" },
+      { type: "machine.plugins.setEnabled", machineId: "b", pluginId: "asset-studio", enabled: true, requestId: "r-2" },
+      { type: "machine.plugins.config.read", machineId: "b", pluginId: "asset-studio", requestId: "r-3" },
+      { type: "machine.plugins.config.write", machineId: "b", pluginId: "asset-studio", values: { model: "gpt-image-1" }, requestId: "r-4" },
+      { type: "machine.node.read", machineId: "b", requestId: "r-5" },
+      { type: "machine.node.write", machineId: "b", path: "/usr/bin/node", requestId: "r-6" },
+      { type: "machine.node.install", machineId: "b", requestId: "r-7" },
+      {
+        type: "plugin.call",
+        context: { machineId: "b", sessionId: "s-never-heard-of" },
+        pluginId: "asset-studio",
+        contributionId: "asset-studio.editor",
+        method: "listProjects",
+        requestId: "r-8",
+      },
+    ];
+    for (const command of commands) expect(transport.send(command)).toBe(true);
+    expect(clients.get("b")!.sent.map((c) => c.type)).toEqual(commands.map((c) => c.type));
+    expect(clients.get("a")!.sent).toEqual([]);
+
+    // A machine the pool does not hold: reported unsent, not broadcast and not misrouted.
+    expect(transport.send({ type: "machine.plugins.read", machineId: "zz", requestId: "r-9" })).toBe(false);
     expect(transport.send({
       type: "plugin.call",
-      context: { machineId: "a", sessionId: "s-a" },
+      context: { machineId: "zz", sessionId: "s-1" },
       pluginId: "asset-studio",
       contributionId: "asset-studio.editor",
       method: "listProjects",
-      requestId: "r-3",
+      requestId: "r-10",
     })).toBe(false);
-    // The Node runtime the daemon runs a service with is a fact about *its* box, read and written
-    // over the local socket only, exactly as the roster is.
-    expect(transport.send({ type: "machine.node.read", machineId: "a", requestId: "r-node-read" })).toBe(false);
-    expect(transport.send({ type: "machine.node.write", machineId: "a", path: "/usr/bin/node", requestId: "r-node-write" })).toBe(false);
-    expect(transport.send({ type: "machine.node.install", machineId: "a", requestId: "r-node-install" })).toBe(false);
-    expect(clients.get("a")!.sent).toEqual([]);
   });
 
   it("tags events by source machine and uses that route for session commands", async () => {

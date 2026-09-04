@@ -439,6 +439,16 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         state_dir.clone(),
         Arc::clone(&node_runtime),
     );
+    // The plugin system's shared half, handed to the local host **and** every binding's relay host:
+    // one roster revision, one settlement per service plugin, one Node runtime. Built here, before
+    // either host, so neither builds a private one -- and holding both routers, so a `plugin.call`
+    // arriving over a relay reaches the same service the local socket would.
+    let plugins_shared = Arc::new(
+        crate::plugins::PluginsShared::new(state_dir.clone(), manager.clone())
+            .with_service(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(asset_studio.clone()))
+            .with_service(crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID, Arc::new(godot_ui_design.clone()))
+            .with_node_runtime(Arc::clone(&node_runtime)),
+    );
     let shells =
         Arc::new(crate::shell::create_shell_manager(&projects, &manager, &state_dir, timers));
 
@@ -540,6 +550,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 // cell nothing ever published.
                 search: Arc::clone(&search),
                 history: Arc::clone(&history),
+                plugins: Arc::clone(&plugins_shared),
                 default_binding: default_binding.clone(),
             },
         ))
@@ -656,6 +667,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 }
             }),
         )
+        // Before `with_models`, which would otherwise build a private one: the same shared plugin
+        // state every relay binding answers from.
+        .with_plugins(Arc::clone(&plugins_shared))
         // The same registry and the same store `daemon.info` reads, so `machine.models.read` and
         // `daemon.info.result.models` cannot answer differently.
         .with_models(Arc::clone(&models), {
@@ -1052,6 +1066,7 @@ pub(crate) fn binding_host(
     machine_name: Arc<crate::machine_name::MachineNameStore>,
     search: Arc<crate::search::SearchService>,
     history: Arc<crate::history::HistoryService>,
+    plugins: Arc<crate::plugins::PluginsShared>,
 ) -> Arc<dyn cadre_forwarder::ForwarderHost> {
     let advertising_models = Arc::clone(&models);
     let advertising_store = Arc::clone(&models);
@@ -1086,10 +1101,17 @@ pub(crate) fn binding_host(
     // And `RelayHistoryHost` beside it, for `session.history`. Same catch-all, same symptom: a
     // reader scrolling up on a shared machine would sit on a spinner that never resolves.
     let host = crate::history::RelayHistoryHost::new(Arc::new(host), history, manager);
-    // And `RelayAssetStudioHost` for an Asset Studio or UI Studio `plugin.call`: v1 is
-    // local-machine only, so a service plugin's call over a relay is refused outright rather than
-    // left to the catch-all's silence.
-    let host = crate::asset_studio::RelayAssetStudioHost::new(Arc::new(host));
+    // And `RelayPluginsHost` for the plugin system: the roster and its settings, the Node runtime,
+    // and a service plugin's `plugin.call` -- every one answered under the caller's share role from
+    // the same shared state the local socket answers from. It replaced `RelayAssetStudioHost`, which
+    // refused Asset Studio's and UI Studio's calls outright while the system was local-only.
+    let host = crate::plugins::RelayPluginsHost::new(
+        Arc::new(host),
+        plugins,
+        machine_id,
+        crate::projects::machine_role_resolver(manager),
+        cadre_daemon_support::projects::iso_clock(),
+    );
     // And `RelayModelsHost` for the `machine.models.*` pair. Without it they would reach
     // `SessionManager::handle`, whose `match` ends in `_ => {}` — so a client configuring a remote
     // machine's models would see nothing at all but its own deadline, which is exactly how
@@ -1298,6 +1320,7 @@ mod tests {
             test_machine_name(),
             test_search(&manager),
             test_history(&manager),
+            Arc::new(crate::plugins::PluginsShared::new(std::env::temp_dir(), manager.clone())),
         );
 
         let heard = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -1355,6 +1378,7 @@ mod tests {
             test_machine_name(),
             test_search(&manager),
             test_history(&manager),
+            Arc::new(crate::plugins::PluginsShared::new(std::env::temp_dir(), manager.clone())),
         );
 
         assert_eq!(manager.machine_role_for("u-owner"), None, "nobody holds a role yet");
@@ -1440,6 +1464,7 @@ mod tests {
             test_machine_name(),
             test_search(&manager),
             test_history(&manager),
+            Arc::new(crate::plugins::PluginsShared::new(std::env::temp_dir(), manager.clone())),
         );
 
         let heard = Arc::new(std::sync::Mutex::new(Vec::<cadre_protocol::generated::DaemonEvent>::new()));
