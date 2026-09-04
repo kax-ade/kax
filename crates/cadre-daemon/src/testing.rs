@@ -298,8 +298,8 @@ impl AgentSession for FakeSession {
         self.can_set_model
     }
 
-    fn vendor_commands(&self) -> Vec<cadre_protocol::generated::SlashCommand> {
-        self.vendor_commands.get()
+    fn vendor_commands_snapshot(&self) -> (Vec<cadre_protocol::generated::SlashCommand>, u64) {
+        self.vendor_commands.snapshot()
     }
 
     fn vendor_commands_revision(&self) -> u64 {
@@ -334,12 +334,17 @@ struct AdvertisedCommands {
 
 impl AdvertisedCommands {
     fn set(&self, commands: Vec<cadre_protocol::generated::SlashCommand>) {
-        *self.commands.lock().unwrap() = commands;
+        // Under the lock, as the production memo does, so a snapshot cannot see one without the
+        // other.
+        let mut held = self.commands.lock().unwrap();
+        *held = commands;
         self.revision.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
-    fn get(&self) -> Vec<cadre_protocol::generated::SlashCommand> {
-        self.commands.lock().unwrap().clone()
+    /// The pair, read together — the property the production memo exists to guarantee.
+    fn snapshot(&self) -> (Vec<cadre_protocol::generated::SlashCommand>, u64) {
+        let held = self.commands.lock().unwrap();
+        (held.clone(), self.revision.load(std::sync::atomic::Ordering::Acquire))
     }
 
     fn revision(&self) -> u64 {
@@ -409,10 +414,15 @@ pub struct FakeAdapter {
     /// sessions proves the first half; only the arguments prove the second, and a fence tested
     /// only by its refusals is a fence that could be refusing everything.
     starts: Mutex<Vec<SpawnOptions>>,
-    /// Shared with every session this adapter starts, so a test can advertise commands **after** a
-    /// session is running — which is the only timing worth exercising, because it is the one every
-    /// real vendor has. See [`Self::advertise_commands`].
-    vendor_commands: Arc<AdvertisedCommands>,
+    /// The list the **next** session this adapter starts begins with — normally empty, because a
+    /// real agent has not answered yet when its session registers.
+    ///
+    /// Each session then gets its **own** memo, which is what production does: claude builds one
+    /// per `start`, and an ACP session one per connection. Sharing a single memo across sessions
+    /// was the first shape here, and an independent review was right that it could hide a defect —
+    /// a rebind's replacement would have inherited the old agent's revision instead of starting
+    /// fresh, so a test could pass over a daemon that never re-advertised.
+    seed_commands: Mutex<Vec<cadre_protocol::generated::SlashCommand>>,
 }
 
 impl FakeAdapter {
@@ -424,28 +434,34 @@ impl FakeAdapter {
             live: Arc::new(Mutex::new(LiveAgents::default())),
             sessions: Mutex::new(Vec::new()),
             starts: Mutex::new(Vec::new()),
-            vendor_commands: Arc::new(AdvertisedCommands::default()),
+            seed_commands: Mutex::new(Vec::new()),
         })
     }
 
     /// Say what this agent's own slash commands are, as a vendor does once it has decided.
     ///
-    /// Deliberately *not* a spawn option: an advertisement that was already in place when the
-    /// session registered would let the daemon pass its tests by emitting once at registration,
-    /// which is exactly the behaviour that leaves a real composer offering CADRE's commands alone.
+    /// Writes to the **latest session's own** memo, so it lands where a real agent's answer lands.
+    /// Deliberately *not* a spawn option: an advertisement already in place when the session
+    /// registered would let the daemon pass by advertising once at registration, which is exactly
+    /// the behaviour that leaves a real composer offering CADRE's commands alone.
     pub fn advertise_commands(&self, names: &[&str]) {
-        self.vendor_commands.set(
-            names
-                .iter()
-                .map(|name| cadre_protocol::generated::SlashCommand {
-                    name: (*name).to_string(),
-                    source: cadre_protocol::generated::SlashCommandSource::Vendor,
-                    description: Some(format!("the vendor's {name}")),
-                    argument_hint: None,
-                    refusal: None,
-                })
-                .collect(),
-        );
+        let commands: Vec<cadre_protocol::generated::SlashCommand> = names
+            .iter()
+            .map(|name| cadre_protocol::generated::SlashCommand {
+                name: (*name).to_string(),
+                source: cadre_protocol::generated::SlashCommandSource::Vendor,
+                description: Some(format!("the vendor's {name}")),
+                argument_hint: None,
+                refusal: None,
+            })
+            .collect();
+        match self.last_session() {
+            Some(session) => session.vendor_commands.set(commands),
+            // Before any session exists this is the *seed* — what the next one starts holding,
+            // which is how a test reaches the "the agent answered before the daemon registered it"
+            // case that `Session::commands_revision` is seeded for.
+            None => *self.seed_commands.lock().unwrap() = commands,
+        }
     }
 
     /// Make the next `start` fail — or, with `None`, succeed again.
@@ -540,7 +556,16 @@ impl AgentAdapter for FakeAdapter {
             session_scoped_request_prefix: self.options.session_scoped_request_prefix.clone(),
             keep_open: self.options.keep_open,
             can_set_model: self.options.can_set_model,
-            vendor_commands: Arc::clone(&self.vendor_commands),
+            // Its **own** memo, as every real session has. Seeded only when a test said so before
+            // the session existed; otherwise empty, which is what a real agent has not yet answered.
+            vendor_commands: {
+                let memo = AdvertisedCommands::default();
+                let seed = self.seed_commands.lock().unwrap().clone();
+                if !seed.is_empty() {
+                    memo.set(seed);
+                }
+                Arc::new(memo)
+            },
             live: Arc::clone(&self.live),
             stopped: Mutex::new(false),
         });

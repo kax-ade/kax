@@ -542,8 +542,8 @@ impl AgentSession for ClaudeSdkSession {
 
     /// This claude's own commands — its built-ins plus whatever the project, the user and the
     /// installed plugins add, which is why the list belongs to the *session* and not the machine.
-    fn vendor_commands(&self) -> Vec<SlashCommand> {
-        self.commands.get()
+    fn vendor_commands_snapshot(&self) -> (Vec<SlashCommand>, u64) {
+        self.commands.snapshot()
     }
 
     /// `0` until the handshake lands, `1` thereafter. Claude advertises once and does not update.

@@ -190,7 +190,12 @@ pub trait AgentSession: Send + Sync {
     /// command list is a fact about the running agent that a client asks after, not a thing that
     /// happened in the conversation, and an event would file it in the archive.
     fn vendor_commands(&self) -> Vec<cadre_protocol::generated::SlashCommand> {
-        Vec::new()
+        self.vendor_commands_snapshot().0
+    }
+
+    /// The list **and the revision it is**, read together — what a publisher records against.
+    fn vendor_commands_snapshot(&self) -> (Vec<cadre_protocol::generated::SlashCommand>, u64) {
+        (Vec::new(), 0)
     }
 
     /// Bumped whenever [`Self::vendor_commands`] would answer differently. `0` means never learned.

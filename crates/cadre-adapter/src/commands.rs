@@ -44,7 +44,14 @@ impl VendorCommands {
     /// "changed in substance" could compare the lists; what the daemon wants is "worth re-reading",
     /// and an agent that re-advertised is worth re-reading.
     pub fn set(&self, commands: Vec<SlashCommand>) {
-        *self.commands.lock().expect("vendor commands poisoned") = commands;
+        /*
+          **The revision moves under the list's lock**, so [`Self::snapshot`] cannot observe one
+          without the other. Incrementing outside it left a window an independent review found: a
+          write landing between a caller's revision check and its list read produced a broadcast of
+          the *new* list stamped with the *old* revision, which the next event then sent again.
+        */
+        let mut held = self.commands.lock().expect("vendor commands poisoned");
+        *held = commands;
         self.revision.fetch_add(1, Ordering::Release);
     }
 
@@ -52,6 +59,17 @@ impl VendorCommands {
     #[must_use]
     pub fn get(&self) -> Vec<SlashCommand> {
         self.commands.lock().expect("vendor commands poisoned").clone()
+    }
+
+    /// The list **and the revision it is**, read together.
+    ///
+    /// What a publisher needs and [`Self::get`] cannot give: a caller that reads the two separately
+    /// can record a revision that does not describe what it sent, and will then either repeat a
+    /// list or believe it has already sent one it has not.
+    #[must_use]
+    pub fn snapshot(&self) -> (Vec<SlashCommand>, u64) {
+        let held = self.commands.lock().expect("vendor commands poisoned");
+        (held.clone(), self.revision.load(Ordering::Acquire))
     }
 
     /// How many times [`Self::set`] has been called. `0` means never — nothing has been learned.
