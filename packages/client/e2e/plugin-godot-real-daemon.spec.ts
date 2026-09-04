@@ -1,8 +1,8 @@
 /**
- * Godot Design's browser-to-real-daemon seam.
+ * UI Studio's browser-to-real-daemon seam.
  *
  * The scenario suite owns layout with deterministic in-page answers. This test owns the gap that
- * suite cannot: a click in the shipped Godot Design document goes through its MessageChannel
+ * suite cannot: a click in the shipped UI Studio document goes through its MessageChannel
  * bridge, the real Rust daemon, the supervised service child and the upstream package's own
  * project discovery on disk, then comes back as a rendered project picker in the iframe.
  *
@@ -25,7 +25,7 @@ import {
   type RunningDaemon,
 } from "../src/test-support/rust-daemon.js";
 
-const SESSION_NAME = "Godot Design real service";
+const SESSION_NAME = "UI Studio real service";
 const FIXTURE_PROJECT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "plugins", "godot-ui-design", "test-fixtures", "godot-project");
 
 let dist: DistServer;
@@ -90,15 +90,15 @@ async function boot(page: Page): Promise<void> {
   await chats.getByRole("button", { name: `open session ${SESSION_NAME}, running,`, exact: false }).click();
 }
 
-test("installs Godot Design and discovers the session's project through the real supervised service", async ({ page }) => {
+test("installs UI Studio and discovers the session's project through the real supervised service", async ({ page }) => {
   await boot(page);
 
   await page.getByRole("button", { name: "Plugin Store" }).click();
   const pluginStore = page.getByRole("region", { name: "Plugin Store" });
   await expect(pluginStore).toBeVisible();
-  await pluginStore.getByRole("button", { name: "Install Godot Design" }).click();
-  await expect(pluginStore.getByRole("button", { name: "Open Godot Design" })).toBeVisible();
-  await pluginStore.getByRole("button", { name: "Open Godot Design" }).click();
+  await pluginStore.getByRole("button", { name: "Install UI Studio" }).click();
+  await expect(pluginStore.getByRole("button", { name: "Open UI Studio" })).toBeVisible();
+  await pluginStore.getByRole("button", { name: "Open UI Studio" }).click();
 
   const frame = page.locator("[data-cadre-plugin-pane] iframe");
   await expect(frame).toHaveCount(1);
@@ -110,14 +110,14 @@ test("installs Godot Design and discovers the session's project through the real
   // `project.discover` ran against the real workspace: the fixture project is the one choice (an
   // `<option>`, never "visible" to Playwright, so its text is the assertion), the upstream view
   // selected it and `scene.list` filled the scene picker with the fixture's main scene.
-  await expect(view.locator("option").filter({ hasText: "Godot Design Fixture" })).toHaveCount(1, { timeout: 60_000 });
+  await expect(view.locator("option").filter({ hasText: "UI Studio Fixture" })).toHaveCount(1, { timeout: 60_000 });
   await expect(view.locator("option").filter({ hasText: "main.tscn" })).toHaveCount(1, { timeout: 60_000 });
   await expect(view.getByText("The Asset Canvas host is out of date")).toHaveCount(0);
 
   // Turning the plugin off closes its tab and stops its service; the project is left as it was.
   await page.getByRole("button", { name: "Plugin Store" }).click();
   await expect(pluginStore).toBeVisible();
-  await pluginStore.getByRole("button", { name: "Uninstall Godot Design" }).click();
-  await expect(pluginStore.getByRole("button", { name: "Install Godot Design" })).toBeVisible();
+  await pluginStore.getByRole("button", { name: "Uninstall UI Studio" }).click();
+  await expect(pluginStore.getByRole("button", { name: "Install UI Studio" })).toBeVisible();
   await expect(frame).toHaveCount(0);
 });

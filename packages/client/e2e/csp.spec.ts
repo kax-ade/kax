@@ -224,7 +224,7 @@ test("the policy forbids the things a webview compromise would need", () => {
   expect(directives.get("script-src")?.slice(0, 2)).toEqual(["'self'", "'wasm-unsafe-eval'"]);
   // The rest of `script-src` is the plugin frames' inline scripts as hashes, and only hashes: no
   // host, no scheme. Five today -- Asset Studio's host runtime and the upstream studio it loads,
-  // the Desktop Pet's one script, and Godot Design's host runtime and the upstream design client --
+  // the Desktop Pet's one script, and UI Studio's host runtime and the upstream design client --
   // and the count is asserted so a frame that grew a sixth inline script, or a build that lost one,
   // is a finding rather than a policy that quietly moved.
   expect(directives.get("script-src")?.slice(2)).toEqual([

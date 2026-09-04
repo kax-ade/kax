@@ -28,8 +28,8 @@ const PATCHES = {
     // `exportDesign`, `async (send) => …`: replacing a non-empty composer draft. The frame's draft is
     // always empty (`browser.tsx`), so this never opens; patched so the upstream check stays intact.
     {
-      from: /window\.confirm\("Replace the current unsent conversation draft with this Godot design task\?"\)/g,
-      to: '(await __cadreDialogs.confirm("Replace the current unsent conversation draft with this Godot design task?"))',
+      from: /window\.confirm\("Replace the current unsent conversation draft with this UI Studio task\?"\)/g,
+      to: '(await __cadreDialogs.confirm("Replace the current unsent conversation draft with this UI Studio task?"))',
       count: 1,
     },
   ],
