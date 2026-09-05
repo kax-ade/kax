@@ -141,6 +141,86 @@ function seed(
   });
 }
 
+/** One `agent_question` on the seeded session, in the shape the Claude adapter emits. */
+function askQuestion(store: ReturnType<typeof createSessionStore>) {
+  store.getState().applyEvent({
+    type: "session.event", sessionId: "s-1", seq: 1, ts: "2026-06-09T10:00:01Z",
+    event: {
+      kind: "agent_question",
+      data: {
+        requestId: "q-1",
+        vendorTool: "AskUserQuestion",
+        allowNotes: true,
+        questions: [{
+          id: "q0",
+          prompt: "Which auth method?",
+          kind: "select",
+          allowOther: false,
+          options: [{ id: "q0o0", label: "OAuth" }, { id: "q0o1", label: "JWT" }],
+        }],
+      },
+    },
+  });
+}
+
+/**
+ * The card has to be **answerable**, which is not the same as being on screen.
+ *
+ * This exists because it was not. `writable` is derived from `composerReason`, and folding "a
+ * question is open" into that reason made `writable` false for exactly the state the card exists to
+ * serve — so the card rendered, looked right in a screenshot, and had every control disabled with no
+ * way out of the session at all. A render assertion passes on that; only pressing something catches
+ * it.
+ */
+describe("SessionPanel with an agent question", () => {
+  it("offers working controls, and only disables Send until there is an answer", () => {
+    const store = createSessionStore(); seed(store, "alive"); askQuestion(store);
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+
+    const send = screen.getByRole("button", { name: "Send answer" });
+    // Inert until the card holds an answer - a click aimed at a question that has just been
+    // replaced must land on nothing.
+    expect((send as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole("radio", { name: /OAuth/ }));
+    // The assertion the defect failed: choosing an option must arm Send.
+    expect((send as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("sends the chosen option ids, not the labels", () => {
+    const store = createSessionStore(); seed(store, "alive"); askQuestion(store);
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+
+    fireEvent.click(screen.getByRole("radio", { name: /JWT/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+
+    expect(controller.answerQuestion).toHaveBeenCalledWith("s-1", "q-1", {
+      outcome: "answered",
+      // Ids, because a label is display text a re-ask can reword; the adapter resolves them back.
+      answers: [{ questionId: "q0", optionIds: ["q0o1"] }],
+    });
+  });
+
+  it("can always be skipped, which is a decision rather than an empty answer", () => {
+    const store = createSessionStore(); seed(store, "alive"); askQuestion(store);
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+
+    const skip = screen.getByRole("button", { name: "Skip" });
+    // Armed on a timer, so it cannot be pressed by a click already in flight when the question
+    // arrived - the mirror of the permission bar's guard on Allow.
+    expect((skip as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("keeps the composer inert, and says why", () => {
+    const store = createSessionStore(); seed(store, "alive"); askQuestion(store);
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Message").disabled).toBe(true);
+    expect(screen.getByText(/Answer or skip the question above/)).toBeDefined();
+  });
+});
+
 describe("SessionPanel", () => {
   it("renders the transcript and a writable input for a live session", () => {
     const store = createSessionStore(); seed(store, "alive");

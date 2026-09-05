@@ -103,15 +103,7 @@ function composerReason(args: {
   adoptionRefused: boolean;
   isObserver: boolean;
   vendorName: string;
-  /** A question is open, so the card above is the input surface until it is dealt with. */
-  questionOpen: boolean;
 }): string | undefined {
-  // **Ahead of every other reason, because it is the only temporary one.** The others describe what
-  // this session *is* — observed, occupied, not loaded — and a reader can do nothing about them
-  // from here. This one names a control that is on screen right now and tells them to use it, so
-  // burying it under "you are an observer" would answer a question they did not ask. An observer
-  // cannot answer either, but their card already says so.
-  if (args.questionOpen) return translate("session.question.composerBlocked");
   if (args.adoptionRefused) {
     return translate("session.sessionPanel.composerNoAdoption", { vendor: args.vendorName });
   }
@@ -867,9 +859,26 @@ export function SessionPanel({
     adoptionRefused,
     isObserver,
     vendorName,
-    questionOpen: question.blocking,
   });
+  /**
+   * **May this viewer write to this session at all** — a fact about their role and the session's
+   * state, and deliberately *not* about whether a question happens to be open right now.
+   *
+   * An open question was briefly folded into `composerReason`, which reads naturally and was
+   * wrong in a way a screenshot cannot show: `writable` gates the question card's own controls,
+   * so a pending question disabled the card that exists to answer it and the session had no way
+   * out at all. The composer's inertness is a *display* concern and is composed below; this stays
+   * the permission question it has always been.
+   */
   const writable = composerBlock === undefined;
+  /**
+   * What the composer says about itself. The question's note wins while one is open, because it is
+   * the only one of these a reader can act on from where they are standing — the others describe
+   * what the session *is*.
+   */
+  const composerNote = question.blocking
+    ? translate("session.question.composerBlocked")
+    : composerBlock;
   /**
    * Sending will **start an agent**, not just deliver a message — so it is said before the click
    * rather than discovered from a process appearing.
@@ -1656,8 +1665,10 @@ export function SessionPanel({
           answer, a skip, a withdrawal, an ended session. If the daemon *refuses* the answer (stale
           id, unauthorized, adapter error) no retiring event arrives, the question really is still
           open, and the correct state is exactly what this produces: still disabled, with the card
-          back to answerable and Skip still there. A latched flag that survived a refusal would
-          leave a composer disabled with nothing left to answer.
+          answerable again once its own send latch expires (`SEND_LATCH_MS`) and Skip still there.
+          A flag that latched here instead, or one in the card that never expired, would leave a
+          composer disabled with nothing left to answer — which is what the card did until an
+          outside review pointed it out.
         */
         disabled={!writable || question.blocking}
         attachments={attachments}
@@ -1974,7 +1985,7 @@ export function SessionPanel({
             enforceable elsewhere (`disabled` above), so this only has to *say* which one applies.
           */}
           <TranscriptComposer
-            reason={composerBlock}
+            reason={composerNote}
             problem={composerProblem}
             /*
               The model picker, on the composer's own footer row.
