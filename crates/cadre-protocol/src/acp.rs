@@ -713,7 +713,10 @@ mod tests {
         let members = artifact["$defs"]["EventKind"]["enum"]
             .as_array()
             .expect("EventKind is a string enum in the artifact");
-        assert_eq!(members.len(), 18, "the vocabulary changed; classify the new kinds");
+        // 20 since `agent_question` and `question_answered`, both classified `Excluded` above: a
+        // question is a *request*, so the argument that keeps `permission_request` out of a
+        // notification-shaped projection keeps this out too.
+        assert_eq!(members.len(), 20, "the vocabulary changed; classify the new kinds");
 
         let mut projected = Vec::new();
         let mut excluded = Vec::new();
@@ -758,6 +761,11 @@ mod tests {
                 "transcript_line",
                 "approval_resolved",
                 "permission_withdrawn",
+                // Beside the permission pair they sit next to in the vocabulary, and excluded for
+                // the same two reasons: a question is a request rather than a notification, and an
+                // answer names a person, which a 1:1 protocol has no way to be told about.
+                "agent_question",
+                "question_answered",
                 "binding_changed",
                 "state_update",
                 "goal",

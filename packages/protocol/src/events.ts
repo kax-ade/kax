@@ -765,15 +765,22 @@ export const AgentQuestionData = z.object({
 });
 export type AgentQuestionData = z.infer<typeof AgentQuestionData>;
 
-/** One question's answer. */
-export const QuestionAnswer = z.object({
+/**
+ * One question's answer, inside a {@link QuestionAnsweredData}.
+ *
+ * Named for what it is rather than `QuestionAnswer`, which is the *command* in `commands.ts`: one
+ * is a person's picks for a single question, the other is the whole message that carries them, and
+ * a barrel exporting both under one name is a build error rather than a subtle bug only because
+ * TypeScript happens to catch it.
+ */
+export const AnsweredQuestion = z.object({
   questionId: z.string(),
   /** Empty when the person answered with `other` or with notes alone. */
   optionIds: z.array(z.string()),
   /** A custom answer, when the question set `allowOther`. */
   other: z.string().optional(),
 });
-export type QuestionAnswer = z.infer<typeof QuestionAnswer>;
+export type AnsweredQuestion = z.infer<typeof AnsweredQuestion>;
 
 /**
  * The `data` of a `question_answered` — a person's answer, or their deliberate refusal to give one.
@@ -792,7 +799,7 @@ export const QuestionAnsweredData = z.object({
    */
   outcome: z.enum(["answered", "skipped"]),
   /** May be shorter than the ask's `questions`: a partial answer is accepted (see the design §4). */
-  answers: z.array(QuestionAnswer),
+  answers: z.array(AnsweredQuestion),
   notes: z.string().optional(),
 });
 export type QuestionAnsweredData = z.infer<typeof QuestionAnsweredData>;

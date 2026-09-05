@@ -194,5 +194,10 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     // rather than a compatibility one: `catch`-degrading an unknown mode to `ask` would have an
     // older client draw "every request goes to a person" over a session where that is false, so the
     // string is kept and `permission_mode_grants_all` is what refuses to act on it.
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 22);
+    // 23 since `AgentQuestionKind`, whose openness is the extension point for questions that are
+    // not choices: `text`, `number` and `boolean` — what an MCP `elicitation/create` form needs —
+    // become addable without a breaking change, and a client meeting one degrades to
+    // "answer in the notes, or skip" rather than discarding a question and leaving a session
+    // blocked with nothing on screen to explain why.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 23);
 }

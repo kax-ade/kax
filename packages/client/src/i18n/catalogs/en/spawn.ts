@@ -244,6 +244,9 @@ export const spawn = {
      */
     keyRefused: "{{machine}} has not released a key to you, so nothing sent to it arrives. Ask its owner to give you access.",
     message: "Your message was not sent",
+    /** The two question outcomes are separate strings: "answer" and "skip" are different acts. */
+    questionAnswer: "Your answer was not sent",
+    questionSkip: "Your skip was not sent",
     rename: "Your rename was not sent",
     markDone: 'Your "mark done" was not sent',
     notDone: 'Your "not done" was not sent',

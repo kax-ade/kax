@@ -1415,6 +1415,28 @@ export function eventsToMessages(
         break;
       }
 
+      case "question_answered": {
+        // The record the card leaves behind. The card is the live surface and disappears once the
+        // stack is empty, so without this a reader scrolling back would find the question and no
+        // trace of what anybody said to it.
+        //
+        // **`agent_question` itself renders no row.** A row for the ask plus a row for the answer
+        // would show every question twice, and the ask is already on screen as the card while it
+        // matters.
+        const who = str(d.name) || str(d.userId) || "?";
+        emitLog(
+          logRow(levelOf(kind, d), kind, [
+            line(
+              d.outcome === "skipped"
+                ? "session.transcript.log.questionSkipped"
+                : "session.transcript.log.questionAnswered",
+              { who, request: str(d.requestId) },
+            ),
+          ], { body: typeof d.notes === "string" && d.notes !== "" ? d.notes : undefined }),
+        );
+        break;
+      }
+
       case "permission_withdrawn": {
         // A line in the scrollback as well as the disappearance of the buttons. Somebody reading
         // back has to be able to see that the question was retired and on what grounds - the
@@ -1665,6 +1687,14 @@ export function eventsToMessages(
         // Session inventory, not scrollback, by the same reasoning as `goal`/`loop`: a replacement
         // roster that codex re-publishes as each server comes up. Folded by `mcpStatusOf` for the
         // strip above the composer and the MCP column in the right group.
+        break;
+      }
+
+      case "agent_question": {
+        // **No row, on purpose.** The card above the composer is the live surface for as long as
+        // the question is open, and `question_answered` leaves the record afterwards. A row here
+        // would show every question twice — once as the card and once as scrollback — and the copy
+        // in the scrollback would be the one nobody can answer.
         break;
       }
 
