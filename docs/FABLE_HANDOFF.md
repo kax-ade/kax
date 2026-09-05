@@ -169,7 +169,7 @@ Known gaps, deliberate:
 
 `plugins/3d-previewer/` hosts `pbr-render` as one read-only editor. The vendored
 `0.1.0-cadre.1` build extends upstream 0.1.0 with animation playback and exports its bundled
-assets for sandboxed hosts. The companion checkout lives at `gear-cadre-plugin/pbr-render`
+assets for sandboxed hosts. The companion checkout lives at `gear-cadre-plugin/3d-previewer`
 on `codex/gear-cadre-integration`; the vendor directory carries a readable source patch.
 The Cadre plugin is named `3d-previewer`; the upstream package keeps its `pbr-render` identity.
 
