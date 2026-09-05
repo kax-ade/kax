@@ -125,6 +125,43 @@ function registerConsume(): { taken: (number[] | undefined)[] } {
 }
 
 describe("PluginBridgeSession", () => {
+  it("accepts complete transferred inputs only with explicit method opt-in and live write authority", async () => {
+    const received: Uint8Array[] = [];
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "snapshot", {
+      inputBytesLimit: 1024 * 1024, requiresWrite: true,
+      handler: (_params, _identity, context) => { received.push(context.bytes!); return { saved: true }; },
+    });
+    const buffer = bytes(1024 * 1024, 7);
+    const envelope = request({ method: "snapshot", bytes: buffer });
+    const observer = new PluginBridgeSession(IDENTITY, () => false);
+    expect((await observer.handle(envelope))?.type).toBe("cadre-plugin-bridge.error");
+    const session = new PluginBridgeSession(IDENTITY, () => true);
+    expect((await session.handle({ ...envelope, sessionId: "someone-else" }))?.type).toBe("cadre-plugin-bridge.error");
+    expect(received).toHaveLength(0);
+    expect((await session.handle(envelope))?.type).toBe("cadre-plugin-bridge.result");
+    expect(received).toEqual([new Uint8Array(buffer)]);
+    expect((await session.handle(envelope))?.type).toBe("cadre-plugin-bridge.error");
+    session.dispose(); observer.dispose();
+  });
+
+  it("bounds binary input separately from metadata and rejects bytes on ordinary methods", async () => {
+    const handler = vi.fn(() => true);
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "snapshot", { inputBytesLimit: 8, handler });
+    registerGenerate(handler);
+    const session = new PluginBridgeSession(IDENTITY, () => true);
+    for (const [i, envelope] of [
+      request({ method: "snapshot", bytes: bytes(9, 1) }),
+      request({ method: "snapshot", bytes: new ArrayBuffer(0) }),
+      request({ method: "snapshot", bytes: new Uint8Array(1) as never }),
+      request({ method: "snapshot", bytes: bytes(1, 1), params: "x".repeat(PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES) }),
+      request({ bytes: bytes(1, 1) }),
+    ].entries()) {
+      expect((await session.handle({ ...envelope, nonce: String(i) }))?.type).toBe("cadre-plugin-bridge.error");
+    }
+    expect(handler).not.toHaveBeenCalled();
+    session.dispose();
+  });
+
   it("refuses a call naming no registered method, with the generic disabled/refused semantics", async () => {
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const response = await session.handle(request());
@@ -1183,6 +1220,104 @@ describe("attachPluginBridge", () => {
     port.postMessage(message, transfer);
     return reply;
   }
+
+  it.each([0, 100])("drains an already-posted snapshot before rebuilding after %d ms of blocked layout work", async (blockedMs) => {
+    alignArrayBufferRealm();
+    const retained: number[][] = [], ordinary = vi.fn(() => true), write = vi.fn(() => true);
+    const cleanup = vi.fn();
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "snapshot", {
+      inputBytesLimit: 8, retainOnReload: true,
+      handler: (_params, _identity, context) => { retained.push([...context.bytes!]); return true; },
+    });
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "ordinary", { handler: ordinary });
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "write", { inputBytesLimit: 8, retainOnReload: true, requiresWrite: true, handler: write });
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "warmup", { handler: (_params, _identity, context) => { context.registerCleanup(cleanup); return true; } });
+    const iframe = fakeIframe(), ports = collectPorts(iframe);
+    let atRebuild: number[][] = [];
+    let rebuilt!: () => void;
+    const rebuilding = new Promise<void>((resolve) => { rebuilt = resolve; });
+    const host = attachPluginBridge(iframe, IDENTITY, () => true, { onRevoked: () => { atRebuild = retained.slice(); rebuilt(); } });
+    iframe.dispatchEvent(new Event("load"));
+    const port = ports[0]!;
+    port.start();
+    await exchange(port, request({ method: "warmup", nonce: "warmup" }));
+    const replied = vi.fn(); port.onmessage = replied;
+    const buffer = bytes(4, 7);
+    port.postMessage(request({ method: "snapshot", bytes: buffer }), [buffer]);
+    port.postMessage(request({ method: "ordinary", nonce: "ordinary" }));
+    port.postMessage(request({ method: "write", nonce: "write", bytes: bytes(4, 1) }));
+    port.postMessage(request({ method: "snapshot", nonce: "forged", sessionId: "another-session", bytes: bytes(4, 1) }));
+    port.postMessage(request({ method: "snapshot", nonce: "oversize", bytes: bytes(9, 1) }));
+    port.postMessage(request({ method: "snapshot", bytes: bytes(4, 1) })); // replay
+    port.postMessage(request({ method: "cadre-plugin-bridge.end", nonce: "forged-end", instanceId: "another-frame" }));
+    port.postMessage(request({ method: "cadre-plugin-bridge.end", nonce: "document-end" }));
+    port.postMessage(request({ method: "snapshot", nonce: "after-end", bytes: bytes(4, 9) }));
+    // Synchronous load happens before the real MessageChannel dispatches its first queued event.
+    iframe.dispatchEvent(new Event("load"));
+    const busyUntil = performance.now() + blockedMs;
+    while (performance.now() < busyUntil) { /* Workbench layout can occupy this same task. */ }
+    expect(cleanup).toHaveBeenCalledOnce();
+    await rebuilding;
+    expect(atRebuild).toEqual([[7, 7, 7, 7]]);
+    expect(ordinary).not.toHaveBeenCalled(); expect(write).not.toHaveBeenCalled();
+    expect(replied).not.toHaveBeenCalled();
+    expect(ports).toHaveLength(1);
+    host.dispose(); port.close(); iframe.remove();
+  });
+
+  it("closes immediately on owner disposal even while a reload is draining local snapshots", async () => {
+    alignArrayBufferRealm();
+    const retained = vi.fn(), rebuilt = vi.fn();
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "snapshot", { inputBytesLimit: 8, retainOnReload: true, handler: retained });
+    const iframe = fakeIframe(), ports = collectPorts(iframe);
+    const host = attachPluginBridge(iframe, IDENTITY, () => true, { onRevoked: rebuilt });
+    iframe.dispatchEvent(new Event("load"));
+    const port = ports[0]!; port.start();
+    const closed = new Promise<void>((resolve) => port.addEventListener("close", () => resolve(), { once: true }));
+    const buffer = bytes(4, 7);
+    port.postMessage(request({ method: "snapshot", bytes: buffer }), [buffer]);
+    iframe.dispatchEvent(new Event("load"));
+    host.dispose(); // This is the explicit plugin-disable path.
+    await closed;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(retained).not.toHaveBeenCalled();
+    expect(rebuilt).not.toHaveBeenCalled();
+    port.close(); iframe.remove();
+  });
+
+  it("warns on a missing fence without discarding a late snapshot or declaring recovery complete", async () => {
+    alignArrayBufferRealm();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const retained = vi.fn(), blocked = vi.fn();
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "snapshot", { inputBytesLimit: 8, retainOnReload: true, handler: retained });
+    const iframe = fakeIframe(), ports = collectPorts(iframe);
+    let rebuilt!: () => void;
+    const rebuilding = new Promise<void>((resolve) => { rebuilt = resolve; });
+    const onRevoked = vi.fn(rebuilt);
+    const host = attachPluginBridge(iframe, IDENTITY, () => true, { onRevoked, onReloadBlocked: blocked });
+    iframe.dispatchEvent(new Event("load"));
+    iframe.dispatchEvent(new Event("load"));
+    vi.advanceTimersByTime(2500);
+    expect(blocked).toHaveBeenCalledOnce();
+    expect(onRevoked).not.toHaveBeenCalled();
+    ports[0]!.postMessage(request({ method: "snapshot", bytes: bytes(4, 7) }));
+    ports[0]!.postMessage(request({ method: "cadre-plugin-bridge.end", nonce: "late-end" }));
+    await rebuilding;
+    expect(retained).toHaveBeenCalledOnce();
+    expect(onRevoked).toHaveBeenCalledOnce();
+    host.dispose(); ports[0]!.close(); iframe.remove(); vi.useRealTimers();
+  });
+
+  it("never gives a mutating or nonbinary registration a reload drain", () => {
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "write", { inputBytesLimit: 8, retainOnReload: true, requiresWrite: true, handler: vi.fn() });
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "ordinary", { retainOnReload: true, handler: vi.fn() });
+    const iframe = fakeIframe(), rebuilt = vi.fn();
+    const host = attachPluginBridge(iframe, IDENTITY, () => true, { onRevoked: rebuilt });
+    iframe.dispatchEvent(new Event("load"));
+    iframe.dispatchEvent(new Event("load"));
+    expect(rebuilt).toHaveBeenCalledOnce();
+    host.dispose(); iframe.remove();
+  });
 
   it("carries a blob frame over the transferred port and acks it there", async () => {
     alignArrayBufferRealm();

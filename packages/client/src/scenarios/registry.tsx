@@ -34,6 +34,8 @@ import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { setMachinePlugins as mirrorMachinePlugins } from "../workbench/pluginRegistry.js";
 import { setPluginAssetOriginForTest, type PluginAssetOriginState } from "../workbench/pluginAssetOrigin.js";
 import { installAssetStudioFixture } from "./assetStudioFixture.js";
+import { installAsepriteFixture } from "./asepriteFixture.js";
+import asepriteManifest from "../../../../plugins/aseprite/manifest.json" with { type: "json" };
 import { installUiStudioFixture } from "./uiStudioFixture.js";
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
@@ -2599,6 +2601,7 @@ function workbenchScenario(
     uiStudioEnabled?: boolean;
     /** With `pluginEnabled`, turn 3d-previewer on too, answered by its in-page model fixture. */
     pbrEnabled?: boolean;
+    asepriteEnabled?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
      * "zero-theme-zero"` to actually paint in it; on its own it only makes the theme available.
@@ -2635,7 +2638,8 @@ function workbenchScenario(
         || (options.petEnabled === true && plugin.manifest.id === "desktop-pet")
         || (options.zeroThemeEnabled === true && plugin.manifest.id === "zero-theme")
         || (options.uiStudioEnabled === true && plugin.manifest.id === "ui-studio")
-        || (options.pbrEnabled === true && plugin.manifest.id === "3d-previewer"),
+        || (options.pbrEnabled === true && plugin.manifest.id === "3d-previewer")
+        || (options.asepriteEnabled === true && plugin.manifest.id === "aseprite"),
     }));
     store.getState().setMachinePlugins("machine-studio", enabled);
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
@@ -2651,6 +2655,7 @@ function workbenchScenario(
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
     if (options.uiStudioEnabled) installUiStudioFixture();
     if (options.pbrEnabled) installThreeDPreviewerFixture(store);
+    if (options.asepriteEnabled) installAsepriteFixture();
   }
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
@@ -2663,6 +2668,7 @@ function workbenchScenario(
       ...(options.longChatTitle
         ? { name: "Investigate why the relay reconnect handshake drops the first frame after a TURN credential refresh" }
         : {}),
+      ...(options.asepriteEnabled ? { name: "Moonlit Courier · pixel animation" } : {}),
     }),
     { active: true },
   );
@@ -2671,7 +2677,11 @@ function workbenchScenario(
     "session-editor",
     [
       ...(options.mcpRoster ? [{ kind: "mcp_status" as const, data: MCP_ROSTER_SAMPLE }] : []),
-      ...transcriptSample(),
+      ...(options.asepriteEnabled ? [
+        { kind: "user_message" as const, data: { text: "Let's create a tiny moonlit world: a fox courier on a hoverboard, a glowing skyline, and fireflies." }, ts: minutesAgo(2) },
+        { kind: "assistant_text" as const, data: { text: "The editable example is open in Pixel Studio.\n\n128 × 96 pixels · 8 animation frames · 5 layers.\n\nTry the timeline, draw on the Moon courier layer, or select a detail and choose Ask. Export the Aseprite project to keep every layer and frame, or a PNG sprite sheet for your game." }, ts: minutesAgo(1) },
+        { kind: "state_update" as const, data: { state: "idle", stopReason: "end_turn" }, ts: minutesAgo(1) },
+      ] : transcriptSample()),
       /*
         The parent's own delegations, as the two vendors write them: Claude's `Agent` call whose result
         names the child (`agentId`), and Codex's `spawn_agent` whose result carries the child's thread
@@ -3426,6 +3436,7 @@ const MACHINE_MODELS_FRESH: MachineModel[] = [
  * fixture in this file stands in for a daemon this scenario has none of.
  */
 const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
+  { manifest: asepriteManifest as MachinePluginStateMsg["manifest"], enabled: false },
   {
     manifest: {
       id: "asset-studio",
@@ -3515,6 +3526,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
 
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
+  aseprite: { action: "aseprite:aseprite.editor", title: "Pixel Studio" },
   "asset-studio": { action: "asset-studio:asset-studio.editor", title: "Asset Studio" },
   "3d-previewer": { action: "3d-previewer:3d-previewer.editor", title: "3d-previewer" },
   "ui-studio": { action: "ui-studio:ui-studio.editor", title: "UI Studio" },
@@ -10794,6 +10806,24 @@ export const SCENARIOS: Scenario[] = [
         openPlugin: "3d-previewer",
       });
     },
+  },
+  {
+    id: "buddy-aseprite-pane",
+    title: "Buddy - Pixel Studio available in the plugin menu",
+    description: "The real pixel editor can be opened beside the session from its plugins menu.",
+    render() { return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true, asepriteEnabled: true }); },
+  },
+  {
+    id: "buddy-aseprite-open",
+    title: "Buddy - Moonlit Courier in Pixel Studio",
+    description: "An editable eight-frame moonlit pixel animation, with layers, drawing tools, animation playback, export and session-bound ASK.",
+    render() { return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true, asepriteEnabled: true, openPlugin: "aseprite" }); },
+  },
+  {
+    id: "buddy-aseprite-dark",
+    title: "Buddy - Pixel Studio in the dark workbench",
+    description: "The same real editor in a dark Cadre workbench, with local draft recovery.",
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, asepriteEnabled: true, openPlugin: "aseprite" }); },
   },
   {
     id: "buddy-ui-studio-pane",

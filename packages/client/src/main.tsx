@@ -209,6 +209,8 @@ async function main(): Promise<void> {
     store,
     sendInput: (sessionId, text) => controller.sendInput(sessionId, text),
     fileSystemFor: machineFileSystem,
+    makeDir: (machineId, path) => controller.makeDir(machineId, path),
+    writeFile: (machineId, path, bytes, opts) => controller.writeFile(machineId, path, bytes, opts),
   });
 
   // Built-ins apply immediately; user themes merge in once disk read resolves.

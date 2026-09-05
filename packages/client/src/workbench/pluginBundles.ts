@@ -1,3 +1,4 @@
+import { ASEPRITE_PLUGIN_ID, ASEPRITE_EDITOR_CONTRIBUTION } from "@cadre/aseprite-plugin/contract";
 /**
  * Where a plugin editor contribution's code is loaded from -- **a URL this build chose, never one
  * a manifest supplied.**
@@ -55,8 +56,9 @@ export const UI_STUDIO_BUNDLE_URL = "/plugin-frames/ui-studio.html";
 /** Upstream PBRRender, hosted as a sandboxed editor and fed over the plugin byte bridge. */
 export const THREE_D_PREVIEWER_BUNDLE_URL = "/plugin-frames/3d-previewer.html";
 /** Every frame document this build ships; `pluginAssetOrigin.ts` fetches each once at boot. */
+export const ASEPRITE_BUNDLE_URL = "/plugin-frames/aseprite.html";
 export const PLUGIN_BUNDLE_URLS: readonly string[] = [
-  ASSET_STUDIO_BUNDLE_URL, DESKTOP_PET_BUNDLE_URL, UI_STUDIO_BUNDLE_URL, THREE_D_PREVIEWER_BUNDLE_URL,
+  ASSET_STUDIO_BUNDLE_URL, DESKTOP_PET_BUNDLE_URL, UI_STUDIO_BUNDLE_URL, THREE_D_PREVIEWER_BUNDLE_URL, ASEPRITE_BUNDLE_URL,
 ];
 
 /**
@@ -64,6 +66,7 @@ export const PLUGIN_BUNDLE_URLS: readonly string[] = [
  * values: nothing is computed, so there is no input to this table at all.
  */
 const BUNDLES = new Map<string, string>([
+  [`${ASEPRITE_PLUGIN_ID} ${ASEPRITE_EDITOR_CONTRIBUTION}`, ASEPRITE_BUNDLE_URL],
   [`${ASSET_STUDIO_PLUGIN_ID} ${ASSET_STUDIO_EDITOR_CONTRIBUTION}`, ASSET_STUDIO_BUNDLE_URL],
   [`${DESKTOP_PET_PLUGIN_ID} ${DESKTOP_PET_WIDGET_CONTRIBUTION}`, DESKTOP_PET_BUNDLE_URL],
   [`${UI_STUDIO_PLUGIN_ID} ${UI_STUDIO_EDITOR_CONTRIBUTION}`, UI_STUDIO_BUNDLE_URL],

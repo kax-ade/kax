@@ -154,9 +154,15 @@ function workbenchApi() {
   return {
     IEditorService: Symbol("IEditorService"),
     IEditorGroupsService: Symbol("IEditorGroupsService"),
+    IDialogService: Symbol("IDialogService"),
+    GroupsArrangement: { MAXIMIZE: 1 },
     getService: async (id: symbol) =>
       String(id).includes("Groups")
-        ? { groups: [], mainPart: { whenRestored: Promise.resolve() } }
+        ? {
+            groups: [], mainPart: { whenRestored: Promise.resolve() },
+            onDidAddGroup: () => ({ dispose() {} }),
+            onDidRemoveGroup: () => ({ dispose() {} }),
+          }
         : { activeEditor: undefined },
   };
 }

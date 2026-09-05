@@ -114,6 +114,11 @@ export default defineConfig(async (env) => {
   const output = Array.isArray(rollup.output) ? {} : (rollup.output ?? {});
   return {
     ...config,
+    // The sibling plugin checkout can preview edits without replacing the pinned release tarball.
+    resolve: process.env.CADRE_ASEPRITE_SOURCE ? {
+      ...config.resolve,
+      alias: { ...config.resolve?.alias, "dsh-aseprite/cadre": resolve(process.env.CADRE_ASEPRITE_SOURCE) },
+    } : config.resolve,
     plugins: [...(config.plugins ?? []).flat().filter((plugin) => plugin && (plugin as Plugin).name !== "cadre-plugin-frames"), singleFile],
     build: {
       ...config.build,

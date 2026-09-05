@@ -224,11 +224,12 @@ test("the policy forbids the things a webview compromise would need", () => {
   expect(POLICY).not.toContain("'unsafe-eval'");
   expect(directives.get("script-src")?.slice(0, 2)).toEqual(["'self'", "'wasm-unsafe-eval'"]);
   // The rest of `script-src` is the plugin frames' inline scripts as hashes, and only hashes: no
-  // host, no scheme. Eight today: Asset Studio's host and upstream scripts, Desktop Pet's one,
-  // UI Studio's host and upstream scripts, and 3d-previewer's adapter, engine and upstream client.
+  // host, no scheme. Nine today: Asset Studio's host and upstream scripts, Desktop Pet's one,
+  // UI Studio's host and upstream scripts, Pixel Studio’s editor, and 3d-previewer's adapter, engine and upstream client.
   // The count is asserted so a frame that grew another inline script, or a build that lost one, is
   // a finding rather than a policy that quietly moved.
   expect(directives.get("script-src")?.slice(2)).toEqual([
+    expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
     expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
     expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
     expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
