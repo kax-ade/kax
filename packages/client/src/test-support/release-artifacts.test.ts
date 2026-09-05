@@ -187,6 +187,35 @@ describe("the EdgeOne mirror carries only what EdgeOne accepts", () => {
     expect(feed.platforms["windows-x86_64"].url).toBe(`${SITE_BASE}/Gear.Cadre_0.1.9_x64-setup.exe`);
   });
 
+  /**
+   * **The 1.2 MB band between a decimal 25 MB and 25 MiB.**
+   *
+   * The ceiling was `25 * 1024 * 1024`, which reads as "25 MB" only if EdgeOne means mebibytes. A
+   * file in that band therefore passed our check and could still be refused by theirs — and v0.2.8
+   * landed exactly there: the Windows installer grew from 14.6 MB to 25,687,790 bytes when the
+   * bundled service plugins arrived, which is 24.5 MiB.
+   *
+   * The size below is that measurement rather than a round number, so this case is a record of what
+   * actually shipped and not a hypothetical. It fails against the old ceiling in the direction that
+   * matters: the file would be copied into the site and the feed would point the updater at a URL
+   * the CDN never accepted.
+   */
+  it("leaves a file in the mebibyte gap on GitHub, because 25 MB is decimal", () => {
+    const { downloads, feed, files } = buildSite(25_687_790);
+
+    expect(files).not.toContain("Gear.Cadre_0.1.9_amd64.AppImage");
+    const linux = downloads.platforms.find((p: { id: string }) => p.id === "linux-x86_64");
+    expect(linux.url).toBe(`${GITHUB_BASE}/Gear.Cadre_0.1.9_amd64.AppImage`);
+    expect(linux.offsite).toBe("GitHub");
+    expect(feed.platforms["linux-x86_64"].url).toBe(`${GITHUB_BASE}/Gear.Cadre_0.1.9_amd64.AppImage`);
+  });
+
+  /** And the boundary itself: `>=`, so a file of exactly the ceiling is not mirrored either. */
+  it("treats the ceiling itself as too large", () => {
+    const { files } = buildSite(25_000_000);
+    expect(files).not.toContain("Gear.Cadre_0.1.9_amd64.AppImage");
+  });
+
   it("mirrors an artifact that fits, and says so by omitting the offsite tag", () => {
     const { downloads, feed, files } = buildSite(1024);
 
