@@ -90,7 +90,9 @@ export const spawn = {
 
   sendFailure: {
     keyRefused: "{{machine}} 尚未向您下发密钥，因此发送给它的内容都无法送达。请让它的所有者授予您访问权限。",
-    message: "您的消息未发送",
+    message: "您的消息未发送",
+    questionAnswer: "您的答案未发送",
+    questionSkip: "您的跳过未发送",
     rename: "您的重命名未发送",
     markDone: "您的“标记为完成”未发送",
     notDone: "您的“取消完成”未发送",

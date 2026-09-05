@@ -31,6 +31,8 @@ import { lifecycleKnown, sessionActivity } from "./transcript/activity.js";
 import { createStagingAttachmentAdapter, placeable } from "./transcript/attachmentAdapter.js";
 import { PROMPT_SCOPE_ATTR, PermissionPrompt } from "./PermissionPrompt.js";
 import { permissionBarState } from "./permissionBar.js";
+import { AgentQuestionCard } from "./AgentQuestionCard.js";
+import { agentQuestionState } from "./agentQuestions.js";
 import { LeaseCountdown } from "./LeaseCountdown.js";
 import { SessionHeader } from "./SessionHeader.js";
 import { DiffSummary } from "./DiffSummary.js";
@@ -843,8 +845,40 @@ export function SessionPanel({
    * may not. One derivation, read by the field, the send gate and the model picker, so the three can
    * never disagree about it — see {@link composerReason}.
    */
-  const composerBlock = composerReason({ state: session?.state, adoptionRefused, isObserver, vendorName });
+  /**
+   * The question card's state, on the same terms and memoized on the same key.
+   *
+   * A second pass over the transcript rather than a merged one, because the two surfaces answer
+   * different questions and share only their retirement event. Merging them would put an
+   * `agent_question`'s options on the type the permission bar renders, which is how one surface
+   * ends up drawing the other's controls.
+   */
+  const question = useMemo(() => agentQuestionState(events), [events]);
+  const composerBlock = composerReason({
+    state: session?.state,
+    adoptionRefused,
+    isObserver,
+    vendorName,
+  });
+  /**
+   * **May this viewer write to this session at all** — a fact about their role and the session's
+   * state, and deliberately *not* about whether a question happens to be open right now.
+   *
+   * An open question was briefly folded into `composerReason`, which reads naturally and was
+   * wrong in a way a screenshot cannot show: `writable` gates the question card's own controls,
+   * so a pending question disabled the card that exists to answer it and the session had no way
+   * out at all. The composer's inertness is a *display* concern and is composed below; this stays
+   * the permission question it has always been.
+   */
   const writable = composerBlock === undefined;
+  /**
+   * What the composer says about itself. The question's note wins while one is open, because it is
+   * the only one of these a reader can act on from where they are standing — the others describe
+   * what the session *is*.
+   */
+  const composerNote = question.blocking
+    ? translate("session.question.composerBlocked")
+    : composerBlock;
   /**
    * Sending will **start an agent**, not just deliver a message — so it is said before the click
    * rather than discovered from a process appearing.
@@ -951,6 +985,7 @@ export function SessionPanel({
     () => permissionBarState(events),
     [events],
   );
+
 
   /**
    * Only attach a session the daemon has told us about.
@@ -1623,7 +1658,19 @@ export function SessionPanel({
         events={events}
         sessionId={sessionId}
         onSend={sendInput}
-        disabled={!writable}
+        /*
+          **Derived, never latched, and that is what keeps a failed answer from wedging the pane.**
+          `question.blocking` comes from the transcript alone — not from a local "I clicked Send" —
+          so every way out of a pending question re-enables the composer by the same mechanism: an
+          answer, a skip, a withdrawal, an ended session. If the daemon *refuses* the answer (stale
+          id, unauthorized, adapter error) no retiring event arrives, the question really is still
+          open, and the correct state is exactly what this produces: still disabled, with the card
+          answerable again once its own send latch expires (`SEND_LATCH_MS`) and Skip still there.
+          A flag that latched here instead, or one in the card that never expired, would leave a
+          composer disabled with nothing left to answer — which is what the card did until an
+          outside review pointed it out.
+        */
+        disabled={!writable || question.blocking}
         attachments={attachments}
         viewerUserId={userId}
         ownsUnattributed={ownsUnattributed}
@@ -1653,6 +1700,36 @@ export function SessionPanel({
           settled={roundSettled}
           activity={<ActivityLine sessionId={sessionId} events={events} canStop={canStop} />}
         />
+        {/*
+          The question card, above the permission bar for the same reason the bar sits here at all:
+          it is the thing being waited on, and it must not scroll away. Both can be present — an
+          agent can ask a question and then request a tool it needs regardless — and neither hides
+          the other, because they are answered through different commands and either one left
+          invisible is a session that looks stuck for no stated reason.
+        */}
+        {question.pending ? (
+          <AgentQuestionCard
+            state={question}
+            {...(question.blocking && writable && !occupied && status === "running" && !isObserver
+              ? {
+                  onAnswer: (answer) =>
+                    controller.answerQuestion(sessionId, question.requestId, answer),
+                }
+              : {
+                  // Ordered as `PermissionPrompt`'s arms are, and for the same reason: the reader
+                  // needs the *most specific* true statement. "The session ended" explains more
+                  // than "you are observing", which explains more than the generic read-only.
+                  readOnlyReason:
+                    status !== "running"
+                      ? t("session.sessionPanel.decisionSessionEnded")
+                      : occupied
+                        ? t("session.sessionPanel.decisionOccupied")
+                        : isObserver
+                          ? t("session.sessionPanel.decisionObserver")
+                          : undefined,
+                })}
+          />
+        ) : null}
         {pending?.event.kind === "permission_request" ? (
           resolution ? (
             <PermissionPrompt
@@ -1908,7 +1985,7 @@ export function SessionPanel({
             enforceable elsewhere (`disabled` above), so this only has to *say* which one applies.
           */}
           <TranscriptComposer
-            reason={composerBlock}
+            reason={composerNote}
             problem={composerProblem}
             /*
               The model picker, on the composer's own footer row.

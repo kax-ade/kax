@@ -690,6 +690,121 @@ export const PermissionWithdrawnData = z.object({
 export type PermissionWithdrawnData = z.infer<typeof PermissionWithdrawnData>;
 
 /* ------------------------------------------------------------------ *
+ * Questions: the agent asking its human something allow/deny cannot answer
+ *
+ * Design: `docs/superpowers/specs/2026-09-04-agent-questions-design.md`. Every vendor detail
+ * below was **measured** against a live `claude` rather than read off a schema —
+ * `crates/cadre-claude-sdk/tests/live_questions.rs` is what keeps it measured.
+ * ------------------------------------------------------------------ */
+
+/**
+ * How a question is answered. An {@link openEnum}, and that is the extension point.
+ *
+ * v1 renders choices only, which covers Claude's `AskUserQuestion` exactly and ACP's `options[]`
+ * exactly. `text`, `number` and `boolean` — what an MCP `elicitation/create` form needs — can be
+ * added later without a breaking change, and a client meeting a kind it cannot render degrades to
+ * "answer in notes, or skip" rather than rejecting the whole event. A closed enum here would cost
+ * what the permission translation matrix says closed enums cost: a peer that cannot read one value
+ * discards the event and goes on showing a control that answers nothing.
+ *
+ * `multi_select` is **not** deferrable. Claude ships `multiSelect: true`, so a v1 without it would
+ * mis-answer the first real ask that used one.
+ */
+export const AgentQuestionKind = openEnum(["select", "multi_select"]);
+export type AgentQuestionKind = z.infer<typeof AgentQuestionKind>;
+
+/** One thing a person may pick. */
+export const AgentQuestionOption = z.object({
+  /**
+   * **CADRE's own id, not the vendor's.** Claude's options carry no id at all (measured), so this
+   * is synthesized at the adapter and never leaves CADRE: an answer names ids, and the adapter
+   * resolves them back to labels on the way out. Ids rather than labels on the wire because a
+   * label is display text that a re-ask can change.
+   */
+  id: z.string(),
+  label: z.string(),
+  description: z.string().optional(),
+  /** Monospace content for comparing options side by side. Optional — measured absent throughout. */
+  preview: z.string().optional(),
+});
+export type AgentQuestionOption = z.infer<typeof AgentQuestionOption>;
+
+export const AgentQuestion = z.object({
+  /** Stable within this request; the answer refers to it. Synthesized, like an option's. */
+  id: z.string(),
+  prompt: z.string(),
+  /** A short chip label beside the prompt (Claude's `header`). Display only. */
+  header: z.string().optional(),
+  kind: AgentQuestionKind,
+  options: z.array(AgentQuestionOption),
+  /** Whether a custom answer outside `options` is accepted. */
+  allowOther: z.boolean(),
+});
+export type AgentQuestion = z.infer<typeof AgentQuestion>;
+
+/**
+ * The `data` of an `agent_question` — everything a card needs to render one ask.
+ *
+ * The `requestId` is the vendor's tool-call id, in the **same namespace** as a
+ * `permission_request`'s, because both are agent→client requests retired by the same
+ * `permission_withdrawn` and both make the session `requires_action`. One ledger, two kinds of
+ * question.
+ */
+export const AgentQuestionData = z.object({
+  requestId: RequestId,
+  /** What asked, for display and for the audit trail. Never branched on. */
+  vendorTool: z.string(),
+  /**
+   * Non-empty, and the constraint is load-bearing: an ask with no questions has nothing to render
+   * and nowhere for a card's notes to attach. An adapter receiving one refuses it rather than
+   * emitting an event whose only possible rendering is an empty box above a disabled composer.
+   */
+  questions: z.array(AgentQuestion).min(1),
+  /** Whether this vendor carries free text back alongside the selections. */
+  allowNotes: z.boolean(),
+});
+export type AgentQuestionData = z.infer<typeof AgentQuestionData>;
+
+/**
+ * One question's answer, inside a {@link QuestionAnsweredData}.
+ *
+ * Named for what it is rather than `QuestionAnswer`, which is the *command* in `commands.ts`: one
+ * is a person's picks for a single question, the other is the whole message that carries them, and
+ * a barrel exporting both under one name is a build error rather than a subtle bug only because
+ * TypeScript happens to catch it.
+ */
+export const AnsweredQuestion = z.object({
+  questionId: z.string(),
+  /** Empty when the person answered with `other` or with notes alone. */
+  optionIds: z.array(z.string()),
+  /** A custom answer, when the question set `allowOther`. */
+  other: z.string().optional(),
+});
+export type AnsweredQuestion = z.infer<typeof AnsweredQuestion>;
+
+/**
+ * The `data` of a `question_answered` — a person's answer, or their deliberate refusal to give one.
+ *
+ * **Always names a real person**, exactly as `approval_resolved` does and for the same reason. A
+ * question nobody answered is a `permission_withdrawn`, which carries no identity precisely so the
+ * two stay distinguishable forever.
+ */
+export const QuestionAnsweredData = z.object({
+  requestId: RequestId,
+  userId: UserId,
+  name: DisplayName,
+  /**
+   * `skipped` is a *decision*: the person chose to let the agent proceed without them, and the
+   * agent is told so. It is not the absence of an answer.
+   */
+  outcome: z.enum(["answered", "skipped"]),
+  /** May be shorter than the ask's `questions`: a partial answer is accepted (see the design §4). */
+  answers: z.array(AnsweredQuestion),
+  notes: z.string().optional(),
+});
+export type QuestionAnsweredData = z.infer<typeof QuestionAnsweredData>;
+
+/* ------------------------------------------------------------------ *
  * The agent-activity vocabulary adopted from ACP v1
  *
  * Four payloads and four taxonomies, reimplemented from `schema/v1/schema.json` (blob

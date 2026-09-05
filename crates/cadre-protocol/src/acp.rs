@@ -194,6 +194,26 @@ pub fn domain(kind: EventKind) -> Domain {
                   which is Spec C's direction, and needs the `options` list P0 established the \
                   event does not yet carry.",
         },
+        EventKind::AgentQuestion => Domain::Excluded {
+            reason: ExclusionReason::ElsewhereInAcp,
+            why: "A question is a **request**, not a notification, so the same argument that \
+                  excludes `permission_request` excludes this: projecting it onto a `SessionUpdate` \
+                  would emit something no peer can answer. ACP's nearest equivalent is v1 \
+                  `elicitation/*` — the method `claude-agent-acp` uses to surface this very tool — \
+                  and reaching it needs CADRE to speak that method, which the agent-questions \
+                  design lists as deferred. Note that this is *not* `session/request_permission`: \
+                  ACP's `options[]` there are permission options (`allow_once`, `allow_always`, \
+                  `reject_once`), and routing a preference through them would make an \
+                  authorization decision out of an answer.",
+        },
+        EventKind::QuestionAnswered => Domain::Excluded {
+            reason: ExclusionReason::CadreOnly,
+            why: "The audit record of an answer, carrying `userId` and `name`, and excluded for \
+                  exactly the reason `approval_resolved` is: in a 1:1 protocol the client *is* the \
+                  answerer, so 'a person answered' is not news anyone needs told. The multi-human \
+                  case it exists for — one of several writers answered, and the others must see \
+                  who — has no v1 shape at all.",
+        },
         EventKind::ApprovalResolved => Domain::Excluded {
             reason: ExclusionReason::CadreOnly,
             why: "The audit record of a decision, carrying `userId` and `name`. v1 has no \
@@ -605,6 +625,8 @@ pub fn project(seq: i64, kind: EventKind, data: &serde_json::Value) -> Option<Se
         // projected still has to be handled here — a catch-all would let it compile and
         // silently produce nothing.
         EventKind::PermissionRequest
+        | EventKind::AgentQuestion
+        | EventKind::QuestionAnswered
         | EventKind::Status
         | EventKind::StateUpdate
         | EventKind::Error
@@ -691,7 +713,10 @@ mod tests {
         let members = artifact["$defs"]["EventKind"]["enum"]
             .as_array()
             .expect("EventKind is a string enum in the artifact");
-        assert_eq!(members.len(), 18, "the vocabulary changed; classify the new kinds");
+        // 20 since `agent_question` and `question_answered`, both classified `Excluded` above: a
+        // question is a *request*, so the argument that keeps `permission_request` out of a
+        // notification-shaped projection keeps this out too.
+        assert_eq!(members.len(), 20, "the vocabulary changed; classify the new kinds");
 
         let mut projected = Vec::new();
         let mut excluded = Vec::new();
@@ -736,6 +761,11 @@ mod tests {
                 "transcript_line",
                 "approval_resolved",
                 "permission_withdrawn",
+                // Beside the permission pair they sit next to in the vocabulary, and excluded for
+                // the same two reasons: a question is a request rather than a notification, and an
+                // answer names a person, which a 1:1 protocol has no way to be told about.
+                "agent_question",
+                "question_answered",
                 "binding_changed",
                 "state_update",
                 "goal",

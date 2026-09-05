@@ -18,6 +18,98 @@
       ],
       "additionalProperties": false
     },
+    "AgentQuestion": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "header": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/AgentQuestionKind"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentQuestionOption"
+          }
+        },
+        "allowOther": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "prompt",
+        "kind",
+        "options",
+        "allowOther"
+      ],
+      "additionalProperties": true
+    },
+    "AgentQuestionData": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "vendorTool": {
+          "type": "string"
+        },
+        "questions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentQuestion"
+          },
+          "minItems": 1
+        },
+        "allowNotes": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "requestId",
+        "vendorTool",
+        "questions",
+        "allowNotes"
+      ],
+      "additionalProperties": true
+    },
+    "AgentQuestionKind": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "select",
+        "multi_select"
+      ]
+    },
+    "AgentQuestionOption": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "additionalProperties": true
+    },
     "AgentThoughtChunkData": {
       "type": "object",
       "properties": {
@@ -27,6 +119,28 @@
       },
       "required": [
         "text"
+      ],
+      "additionalProperties": true
+    },
+    "AnsweredQuestion": {
+      "type": "object",
+      "properties": {
+        "questionId": {
+          "type": "string"
+        },
+        "optionIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "other": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "questionId",
+        "optionIds"
       ],
       "additionalProperties": true
     },
@@ -1036,6 +1150,9 @@
           "$ref": "#/$defs/PermissionDecision"
         },
         {
+          "$ref": "#/$defs/QuestionAnswer"
+        },
+        {
           "$ref": "#/$defs/SessionList"
         },
         {
@@ -1998,6 +2115,8 @@
         "user_message",
         "approval_resolved",
         "permission_withdrawn",
+        "agent_question",
+        "question_answered",
         "binding_changed",
         "plan",
         "agent_thought_chunk",
@@ -6239,6 +6358,106 @@
           "$ref": "#/$defs/ShellPtyTarget"
         }
       ]
+    },
+    "QuestionAnswer": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "question.answer"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "answered",
+            "skipped"
+          ]
+        },
+        "answers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "questionId": {
+                "type": "string"
+              },
+              "optionIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              },
+              "other": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "questionId"
+            ],
+            "additionalProperties": true
+          },
+          "default": []
+        },
+        "notes": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "requestId",
+        "userId",
+        "outcome"
+      ],
+      "additionalProperties": true
+    },
+    "QuestionAnsweredData": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "name": {
+          "$ref": "#/$defs/DisplayName"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "answered",
+            "skipped"
+          ]
+        },
+        "answers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AnsweredQuestion"
+          }
+        },
+        "notes": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "userId",
+        "name",
+        "outcome",
+        "answers"
+      ],
+      "additionalProperties": true
     },
     "QueueEntry": {
       "type": "object",
