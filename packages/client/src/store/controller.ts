@@ -35,6 +35,18 @@ import type {
   WorkspaceMemberInfo,
   WorkspaceRole,
 } from "@cadre/protocol";
+/**
+ * What the question card hands the controller.
+ *
+ * Declared here rather than imported from `@cadre/protocol` so the card depends on the *action* and
+ * not on the wire: the command carries `sessionId` and `userId`, which the controller owns and a
+ * card must not be able to set.
+ */
+export interface QuestionAnswerInput {
+  outcome: "answered" | "skipped";
+  answers: { questionId: string; optionIds: string[]; other?: string }[];
+  notes?: string;
+}
 import { MultiMachineTransport, RelayTransportClient, createBrowserPeer } from "@cadre/transport/client";
 import type { KeyAccessFailure } from "@cadre/transport/client";
 import type { Engine } from "../engine/engine.js";
@@ -459,6 +471,18 @@ export interface Controller {
    */
   setPermissionMode(sessionId: string, mode: PermissionMode): void;
   decide(sessionId: string, requestId: string, decision: "allow" | "deny"): void;
+  /**
+   * Answer — or deliberately skip — an `agent_question`.
+   *
+   * Separate from {@link decide} rather than a richer decision, because the daemon's two handlers
+   * are separate for a reason a client must not paper over: an answer is not a permission, and it
+   * is authorized differently (`write`, without the turn lease).
+   *
+   * **Not optimistic.** The card waits for `question_answered`, as the permission bar waits for
+   * `approval_resolved`: a refused answer — stale id, unauthorized, adapter error — must leave the
+   * question answerable rather than showing a selection the agent never received.
+   */
+  answerQuestion(sessionId: string, requestId: string, answer: QuestionAnswerInput): void;
   /**
    * @param force proceed even though it takes an **unexpired** lease from somebody who has not
    * finished with it. Only ever passed from a confirmation the user actually gave — the daemon
@@ -4266,6 +4290,31 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       send(
         { type: "permission.decision", sessionId, requestId, userId, decision, scope: "once" },
         { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.decision", { decision }) }) },
+      );
+    },
+    answerQuestion(sessionId, requestId, answer) {
+      const { userId } = store.getState();
+      send(
+        {
+          type: "question.answer",
+          sessionId,
+          requestId,
+          userId,
+          outcome: answer.outcome,
+          answers: answer.answers,
+          ...(answer.notes === undefined ? {} : { notes: answer.notes }),
+        },
+        {
+          sessionId,
+          failure: () => ({
+            sessionId,
+            what: translate(
+              answer.outcome === "skipped"
+                ? "spawn.sendFailure.questionSkip"
+                : "spawn.sendFailure.questionAnswer",
+            ),
+          }),
+        },
       );
     },
     takeover(sessionId, force = false) {

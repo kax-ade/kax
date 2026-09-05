@@ -1185,3 +1185,45 @@ export function permissionRequestEvent(requestId: string, tool: string): SeedTra
   };
 }
 
+/**
+ * One `agent_question` as the Claude adapter emits it — the measured shape, both kinds.
+ *
+ * Two questions rather than one because `multi_select` is the half most likely to render wrongly
+ * and the half a screenshot has to show, and because a card with several questions is where the
+ * layout has to hold up.
+ */
+export function agentQuestionEvent(requestId: string): SeedTranscriptEvent {
+  return {
+    kind: "agent_question",
+    data: {
+      requestId,
+      vendorTool: "AskUserQuestion",
+      allowNotes: true,
+      questions: [
+        {
+          id: "q0",
+          prompt: "Which auth method should we use?",
+          header: "Auth method",
+          kind: "select",
+          allowOther: true,
+          options: [
+            { id: "q0o0", label: "OAuth", description: "Delegated authorization via a provider." },
+            { id: "q0o1", label: "JWT", description: "Self-issued signed tokens." },
+          ],
+        },
+        {
+          id: "q1",
+          prompt: "Which features should be enabled?",
+          header: "Features",
+          kind: "multi_select",
+          allowOther: true,
+          options: [
+            { id: "q1o0", label: "SSO", description: "Single sign-on." },
+            { id: "q1o1", label: "MFA", description: "A second factor at login." },
+            { id: "q1o2", label: "SCIM", description: "Automated provisioning." },
+          ],
+        },
+      ],
+    },
+  };
+}

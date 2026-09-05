@@ -31,6 +31,8 @@ import { lifecycleKnown, sessionActivity } from "./transcript/activity.js";
 import { createStagingAttachmentAdapter, placeable } from "./transcript/attachmentAdapter.js";
 import { PROMPT_SCOPE_ATTR, PermissionPrompt } from "./PermissionPrompt.js";
 import { permissionBarState } from "./permissionBar.js";
+import { AgentQuestionCard } from "./AgentQuestionCard.js";
+import { agentQuestionState } from "./agentQuestions.js";
 import { LeaseCountdown } from "./LeaseCountdown.js";
 import { SessionHeader } from "./SessionHeader.js";
 import { DiffSummary } from "./DiffSummary.js";
@@ -101,7 +103,15 @@ function composerReason(args: {
   adoptionRefused: boolean;
   isObserver: boolean;
   vendorName: string;
+  /** A question is open, so the card above is the input surface until it is dealt with. */
+  questionOpen: boolean;
 }): string | undefined {
+  // **Ahead of every other reason, because it is the only temporary one.** The others describe what
+  // this session *is* — observed, occupied, not loaded — and a reader can do nothing about them
+  // from here. This one names a control that is on screen right now and tells them to use it, so
+  // burying it under "you are an observer" would answer a question they did not ask. An observer
+  // cannot answer either, but their card already says so.
+  if (args.questionOpen) return translate("session.question.composerBlocked");
   if (args.adoptionRefused) {
     return translate("session.sessionPanel.composerNoAdoption", { vendor: args.vendorName });
   }
@@ -843,7 +853,22 @@ export function SessionPanel({
    * may not. One derivation, read by the field, the send gate and the model picker, so the three can
    * never disagree about it — see {@link composerReason}.
    */
-  const composerBlock = composerReason({ state: session?.state, adoptionRefused, isObserver, vendorName });
+  /**
+   * The question card's state, on the same terms and memoized on the same key.
+   *
+   * A second pass over the transcript rather than a merged one, because the two surfaces answer
+   * different questions and share only their retirement event. Merging them would put an
+   * `agent_question`'s options on the type the permission bar renders, which is how one surface
+   * ends up drawing the other's controls.
+   */
+  const question = useMemo(() => agentQuestionState(events), [events]);
+  const composerBlock = composerReason({
+    state: session?.state,
+    adoptionRefused,
+    isObserver,
+    vendorName,
+    questionOpen: question.blocking,
+  });
   const writable = composerBlock === undefined;
   /**
    * Sending will **start an agent**, not just deliver a message — so it is said before the click
@@ -951,6 +976,7 @@ export function SessionPanel({
     () => permissionBarState(events),
     [events],
   );
+
 
   /**
    * Only attach a session the daemon has told us about.
@@ -1623,7 +1649,17 @@ export function SessionPanel({
         events={events}
         sessionId={sessionId}
         onSend={sendInput}
-        disabled={!writable}
+        /*
+          **Derived, never latched, and that is what keeps a failed answer from wedging the pane.**
+          `question.blocking` comes from the transcript alone — not from a local "I clicked Send" —
+          so every way out of a pending question re-enables the composer by the same mechanism: an
+          answer, a skip, a withdrawal, an ended session. If the daemon *refuses* the answer (stale
+          id, unauthorized, adapter error) no retiring event arrives, the question really is still
+          open, and the correct state is exactly what this produces: still disabled, with the card
+          back to answerable and Skip still there. A latched flag that survived a refusal would
+          leave a composer disabled with nothing left to answer.
+        */
+        disabled={!writable || question.blocking}
         attachments={attachments}
         viewerUserId={userId}
         ownsUnattributed={ownsUnattributed}
@@ -1653,6 +1689,36 @@ export function SessionPanel({
           settled={roundSettled}
           activity={<ActivityLine sessionId={sessionId} events={events} canStop={canStop} />}
         />
+        {/*
+          The question card, above the permission bar for the same reason the bar sits here at all:
+          it is the thing being waited on, and it must not scroll away. Both can be present — an
+          agent can ask a question and then request a tool it needs regardless — and neither hides
+          the other, because they are answered through different commands and either one left
+          invisible is a session that looks stuck for no stated reason.
+        */}
+        {question.pending ? (
+          <AgentQuestionCard
+            state={question}
+            {...(question.blocking && writable && !occupied && status === "running" && !isObserver
+              ? {
+                  onAnswer: (answer) =>
+                    controller.answerQuestion(sessionId, question.requestId, answer),
+                }
+              : {
+                  // Ordered as `PermissionPrompt`'s arms are, and for the same reason: the reader
+                  // needs the *most specific* true statement. "The session ended" explains more
+                  // than "you are observing", which explains more than the generic read-only.
+                  readOnlyReason:
+                    status !== "running"
+                      ? t("session.sessionPanel.decisionSessionEnded")
+                      : occupied
+                        ? t("session.sessionPanel.decisionOccupied")
+                        : isObserver
+                          ? t("session.sessionPanel.decisionObserver")
+                          : undefined,
+                })}
+          />
+        ) : null}
         {pending?.event.kind === "permission_request" ? (
           resolution ? (
             <PermissionPrompt

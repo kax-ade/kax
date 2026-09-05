@@ -108,6 +108,10 @@ export function openEnumMembers(schema: unknown): readonly string[] | undefined 
  * reconstructed by grepping is a list nobody reviews.
  */
 export const OPEN_ENUM_EXPORTS = [
+  // The extension point for questions that are not choices: `text`, `number` and `boolean`
+  // become addable without a breaking change, and a client meeting one degrades to
+  // "answer in the notes, or skip" rather than discarding the question.
+  "AgentQuestionKind",
   "AutomationOrigin",
   "AutomationSource",
   "FsDenialReason",

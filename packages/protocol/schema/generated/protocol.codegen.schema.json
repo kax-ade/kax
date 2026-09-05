@@ -122,6 +122,28 @@
       ],
       "additionalProperties": false
     },
+    "AnsweredQuestion": {
+      "type": "object",
+      "properties": {
+        "questionId": {
+          "type": "string"
+        },
+        "optionIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "other": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "questionId",
+        "optionIds"
+      ],
+      "additionalProperties": false
+    },
     "ApprovalResolvedData": {
       "type": "object",
       "properties": {
@@ -1128,66 +1150,7 @@
           "$ref": "#/$defs/PermissionDecision"
         },
         {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "question.answer"
-            },
-            "sessionId": {
-              "$ref": "#/$defs/SessionId"
-            },
-            "requestId": {
-              "$ref": "#/$defs/RequestId"
-            },
-            "userId": {
-              "$ref": "#/$defs/UserId"
-            },
-            "outcome": {
-              "type": "string",
-              "enum": [
-                "answered",
-                "skipped"
-              ]
-            },
-            "answers": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "questionId": {
-                    "type": "string"
-                  },
-                  "optionIds": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "default": []
-                  },
-                  "other": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "questionId"
-                ],
-                "additionalProperties": false
-              },
-              "default": []
-            },
-            "notes": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "sessionId",
-            "requestId",
-            "userId",
-            "outcome"
-          ],
-          "additionalProperties": false
+          "$ref": "#/$defs/QuestionAnswer"
         },
         {
           "$ref": "#/$defs/SessionList"
@@ -6396,6 +6359,68 @@
         }
       ]
     },
+    "QuestionAnswer": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "question.answer"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "answered",
+            "skipped"
+          ]
+        },
+        "answers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "questionId": {
+                "type": "string"
+              },
+              "optionIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              },
+              "other": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "questionId"
+            ],
+            "additionalProperties": false
+          },
+          "default": []
+        },
+        "notes": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "requestId",
+        "userId",
+        "outcome"
+      ],
+      "additionalProperties": false
+    },
     "QuestionAnsweredData": {
       "type": "object",
       "properties": {
@@ -6418,26 +6443,7 @@
         "answers": {
           "type": "array",
           "items": {
-            "type": "object",
-            "properties": {
-              "questionId": {
-                "type": "string"
-              },
-              "optionIds": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              },
-              "other": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "questionId",
-              "optionIds"
-            ],
-            "additionalProperties": false
+            "$ref": "#/$defs/AnsweredQuestion"
           }
         },
         "notes": {

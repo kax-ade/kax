@@ -712,6 +712,34 @@ export const session = {
    * several need the object before the verb -- so the whole sentence is the unit, per the module
    * note above.
    */
+  /**
+   * The question card. Kept apart from `permissionPrompt` because the two surfaces mean different
+   * things and a translator handed one set of strings should not have to infer which.
+   */
+  question: {
+    /** `{{tool}}` is the vendor's own tool name (`AskUserQuestion`), which is never translated. */
+    title: "{{tool}} is asking you",
+    /** The label above a question's free-text alternative to the offered options. */
+    other: "Other (type your own answer)",
+    /** The card's single free-text box, for anything that qualifies the choices. */
+    notes: "Notes for the agent (optional)",
+    /**
+     * A question kind this build cannot render — the wire's `kind` is an open enum, so a newer
+     * agent can ask in a shape this client has never seen. Never a dropped event.
+     */
+    unknownKind: "CADRE cannot show this kind of question. Answer in the notes, or skip it.",
+    send: "Send answer",
+    sending: "Sending…",
+    /** Deliberately not "Ignore": it tells the agent to go on without you, which is an act. */
+    skip: "Skip",
+    /** As with an approval, the outcome and the person are one sentence. */
+    answeredBy: "Answered by {{name}}",
+    skippedBy: "Skipped by {{name}}",
+    /** Never phrased as an answer - nobody gave one. `{{reason}}` travels verbatim. */
+    withdrawn: "Withdrawn - {{reason}}",
+    /** Above the composer, which is inert until the question is dealt with. */
+    composerBlocked: "Answer or skip the question above before typing.",
+  },
   agent: {
     activityAria: "agent activity",
     reading: "Reading {{target}}…",
@@ -1147,6 +1175,9 @@ export const session = {
        */
       approvalAllowed: "{{who}} approved {{request}}",
       approvalDenied: "{{who}} denied {{request}}",
+      /** The scrollback record of a question, left after the card is gone. */
+      questionAnswered: "{{who}} answered {{request}}",
+      questionSkipped: "{{who}} skipped {{request}}",
       /**
        * A question that stopped being one without anybody answering it. Worded as a fact about the
        * *request* rather than about a person: the approval lines above name whoever decided, and

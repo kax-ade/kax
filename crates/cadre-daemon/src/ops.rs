@@ -2825,7 +2825,7 @@ impl SessionManager {
     /// "may not write to this session" means the same thing for both.
     pub(crate) async fn answer_question(
         &self,
-        command: &cadre_protocol::generated::ClientCommandQuestionAnswer,
+        command: &cadre_protocol::generated::QuestionAnswer,
         ctx: &ReplyContext,
     ) {
         self.inner.with_state(|state| {
@@ -2849,7 +2849,7 @@ impl SessionManager {
                 return;
             }
             let answered = command.outcome
-                == cadre_protocol::generated::ClientCommandQuestionAnswerOutcome::Answered;
+                == cadre_protocol::generated::QuestionAnswerOutcome::Answered;
             let answers: Vec<AnswerItem> = command
                 .answers
                 .iter()
