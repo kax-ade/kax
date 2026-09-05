@@ -387,10 +387,20 @@ impl AgentAdapter for ClaudeAdapter {
         // The pump. Owns the SDK event stream and the correlation table; the session object below
         // only ever *reads* the table, so there is one writer.
         let pending = Arc::new(Mutex::new(std::collections::HashMap::<String, String>::new()));
+        let questions = Arc::new(Mutex::new(std::collections::HashMap::<String, AskedQuestions>::new()));
         let session_mcp: Arc<BTreeSet<String>> = Arc::new(opts.mcp_servers.keys().cloned().collect());
-        tokio::spawn(pump(sdk_events, sink.clone(), Arc::clone(&pending), session_mcp));
+        tokio::spawn(pump(
+            sdk_events,
+            sink.clone(),
+            Arc::clone(&pending),
+            Arc::clone(&questions),
+            session_mcp,
+        ));
 
-        Ok((Box::new(ClaudeSdkSession { session, pending, commands, _sink: sink }), events))
+        Ok((
+            Box::new(ClaudeSdkSession { session, pending, questions, commands, _sink: sink }),
+            events,
+        ))
     }
 }
 
@@ -427,6 +437,7 @@ async fn pump(
     mut sdk_events: cadre_claude_sdk::Events,
     pump_sink: EventSink,
     pump_pending: Arc<Mutex<std::collections::HashMap<String, String>>>,
+    pump_questions: Arc<Mutex<std::collections::HashMap<String, AskedQuestions>>>,
     session_mcp: Arc<BTreeSet<String>>,
 ) {
     while let Some(event) = sdk_events.next().await {
@@ -442,12 +453,49 @@ async fn pump(
                 // as `toolUseID` and what the daemon's `trackPendingRequest` already keys
                 // on. The *control-frame* id is the second half of the answer key and is
                 // remembered here so the caller never has to know there are two.
-                pump_pending.lock().await.insert(tool_use_id, ask.request_id.clone());
-                pump_sink
-                    .emit(EventKind::PermissionRequest, permission_request_data(&ask));
+                pump_pending.lock().await.insert(tool_use_id.clone(), ask.request_id.clone());
+                // **A question, or a permission?** The one tool the vendor answers through this
+                // channel that is not asking for permission at all. Told apart by name rather
+                // than by `requires_user_interaction`, which is set on the ask but is a *hint*
+                // about the control rather than a statement of the payload's shape — a second
+                // tool could set it tomorrow and carry something this translation cannot read.
+                if ask.request.tool_name == ASK_USER_QUESTION {
+                    match asked_questions(&ask.request.input) {
+                        Ok(asked) => {
+                            let data = agent_question_data(&tool_use_id, &asked);
+                            pump_questions.lock().await.insert(tool_use_id, asked);
+                            pump_sink.emit(EventKind::AgentQuestion, data);
+                        }
+                        // **Says so, and still leaves something answerable.** An ask CADRE
+                        // cannot render as a card must not become an ask nobody can answer at
+                        // all: `pump` holds no session handle, so this arm cannot deny the CLI
+                        // itself, and emitting only an `error` left the tool call open forever
+                        // with no command in the protocol able to retire it — a wedged session
+                        // (found by an outside review). So it degrades to the ordinary
+                        // `permission_request` instead. The prompt carries
+                        // `requiresUserInteraction`, which is the vendor already saying allow/deny
+                        // is not the right control here, and **Deny** is the meaningful answer:
+                        // it refuses the tool call and lets the turn continue.
+                        Err(why) => {
+                            pump_sink.emit(
+                                EventKind::Error,
+                                json!({ "message": format!(
+                                    "this session asked a question CADRE cannot render ({why}), \
+                                     so it is offered as an ordinary permission request — denying \
+                                     it refuses the tool call"
+                                ) }),
+                            );
+                            pump_sink
+                                .emit(EventKind::PermissionRequest, permission_request_data(&ask));
+                        }
+                    }
+                } else {
+                    pump_sink.emit(EventKind::PermissionRequest, permission_request_data(&ask));
+                }
             }
             cadre_claude_sdk::Event::PermissionCancelled { tool_use_id, reason, .. } => {
                 pump_pending.lock().await.remove(&tool_use_id);
+                pump_questions.lock().await.remove(&tool_use_id);
                 // A `permission_withdrawn`, not a resolution: the audit log's value is that
                 // every row names a real person who really decided, and a synthetic
                 // approver spends it. Same reasoning as `pty::SessionApprovals`.
@@ -497,6 +545,169 @@ async fn pump(
     }
 }
 
+/// The vendor tool that asks a person something rather than asking to do something.
+const ASK_USER_QUESTION: &str = "AskUserQuestion";
+
+/// One question as the vendor asked it, kept so an answer can be translated back.
+///
+/// **The labels are why this is retained.** The vendor's `answers` map is keyed by question *text*
+/// and valued by option *label*, and CADRE's wire carries synthetic ids for both — so without the
+/// asked shape an answer is a list of ids with nothing to resolve them against. `permission_request`
+/// needs no equivalent because `allow`/`deny` carries no reference to anything in the ask.
+#[derive(Clone, Debug)]
+struct AskedQuestion {
+    /// CADRE's synthetic id, `q0`, `q1`, …
+    id: String,
+    /// The vendor's question text, which is the key its `answers` map uses.
+    text: String,
+    header: Option<String>,
+    multi: bool,
+    /// `(synthetic id, vendor label, description, preview)`.
+    options: Vec<AskedOption>,
+}
+
+#[derive(Clone, Debug)]
+struct AskedOption {
+    id: String,
+    label: String,
+    description: Option<String>,
+    preview: Option<String>,
+}
+
+/// One `AskUserQuestion` ask, parsed, **beside the input it was parsed from**.
+///
+/// The original is kept rather than reconstructed from the parsed form. An answer is delivered as
+/// the whole input with `answers` added, and rebuilding it from what this translation understood
+/// would silently drop any field the vendor adds that CADRE does not read yet — turning a forward-
+/// compatible payload into a lossy one at exactly the boundary that must not be.
+#[derive(Clone, Debug)]
+struct AskedQuestions {
+    input: serde_json::Value,
+    questions: Vec<AskedQuestion>,
+}
+
+/// Read one `AskUserQuestion` input, or say why it cannot be rendered.
+///
+/// Every field the mapping depends on is required here rather than defaulted. A defaulted read
+/// produces a card with an empty prompt or a question with no options — something a person is asked
+/// to answer and cannot — and the vendor renaming a field would reach a user as a blank box rather
+/// than as an error naming the field.
+///
+/// Measured shape (`crates/cadre-claude-sdk/tests/live_questions.rs`):
+///
+/// ```json
+/// { "questions": [ { "question": "Which auth method should we use?",
+///                    "header": "Auth method",
+///                    "multiSelect": false,
+///                    "options": [ { "label": "OAuth", "description": "…" } ] } ] }
+/// ```
+fn asked_questions(input: &serde_json::Value) -> Result<AskedQuestions, String> {
+    let questions = input
+        .get("questions")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "its input carries no `questions` array".to_string())?;
+    if questions.is_empty() {
+        return Err("its `questions` array is empty".into());
+    }
+    let mut out = Vec::with_capacity(questions.len());
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for (qi, question) in questions.iter().enumerate() {
+        let text = question
+            .get("question")
+            .and_then(serde_json::Value::as_str)
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| format!("question {qi} has no `question` text"))?;
+        // **Two questions with the same text cannot both be answered.** The vendor's `answers` map
+        // is keyed by that text, so one would silently overwrite the other and no encoding recovers
+        // it. Refusing is the only honest outcome.
+        if !seen.insert(text) {
+            return Err(format!("two of its questions have the same text ({text:?})"));
+        }
+        let options = question
+            .get("options")
+            .and_then(serde_json::Value::as_array)
+            .filter(|options| !options.is_empty())
+            .ok_or_else(|| format!("question {qi} offers no options"))?;
+        let mut parsed = Vec::with_capacity(options.len());
+        for (oi, option) in options.iter().enumerate() {
+            let label = option
+                .get("label")
+                .and_then(serde_json::Value::as_str)
+                .filter(|l| !l.is_empty())
+                .ok_or_else(|| format!("question {qi} option {oi} has no `label`"))?;
+            parsed.push(AskedOption {
+                id: format!("q{qi}o{oi}"),
+                label: label.to_string(),
+                description: string_field(option, "description"),
+                // Optional, and measured *absent* on every option of a real ask even though the
+                // tool schema carries it. A card must render an option that has none.
+                preview: string_field(option, "preview"),
+            });
+        }
+        out.push(AskedQuestion {
+            id: format!("q{qi}"),
+            text: text.to_string(),
+            header: string_field(question, "header"),
+            // Optional with a documented default of `false`, so absence is read rather than
+            // refused — unlike the fields above, a missing `multiSelect` has an unambiguous
+            // meaning.
+            multi: question.get("multiSelect").and_then(serde_json::Value::as_bool).unwrap_or(false),
+            options: parsed,
+        });
+    }
+    Ok(AskedQuestions { input: input.clone(), questions: out })
+}
+
+fn string_field(value: &serde_json::Value, key: &str) -> Option<String> {
+    value.get(key).and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// The `agent_question` payload for one parsed ask.
+fn agent_question_data(request_id: &str, asked: &AskedQuestions) -> serde_json::Value {
+    let questions: Vec<serde_json::Value> = asked
+        .questions
+        .iter()
+        .map(|question| {
+            let options: Vec<serde_json::Value> = question
+                .options
+                .iter()
+                .map(|option| {
+                    let mut out = serde_json::Map::new();
+                    out.insert("id".into(), json!(option.id));
+                    out.insert("label".into(), json!(option.label));
+                    if let Some(description) = &option.description {
+                        out.insert("description".into(), json!(description));
+                    }
+                    if let Some(preview) = &option.preview {
+                        out.insert("preview".into(), json!(preview));
+                    }
+                    serde_json::Value::Object(out)
+                })
+                .collect();
+            let mut out = serde_json::Map::new();
+            out.insert("id".into(), json!(question.id));
+            out.insert("prompt".into(), json!(question.text));
+            if let Some(header) = &question.header {
+                out.insert("header".into(), json!(header));
+            }
+            out.insert("kind".into(), json!(if question.multi { "multi_select" } else { "select" }));
+            out.insert("options".into(), json!(options));
+            // Always true for this vendor: the tool's own documentation states users can always
+            // choose "Other" and supply custom text, so an adapter that reported otherwise would
+            // remove a control the vendor guarantees.
+            out.insert("allowOther".into(), json!(true));
+            serde_json::Value::Object(out)
+        })
+        .collect();
+    json!({
+        "requestId": request_id,
+        "vendorTool": ASK_USER_QUESTION,
+        "questions": questions,
+        // The vendor carries free text per question in `annotations`; CADRE's card has one box.
+        "allowNotes": true,
+    })
+}
+
 /// The `permission_request` payload for one `can_use_tool` ask.
 ///
 /// `requiresUserInteraction` is carried because the vendor is saying, on that ask, that allow/deny
@@ -516,11 +727,88 @@ fn permission_request_data(ask: &cadre_claude_sdk::PermissionRequest) -> serde_j
     serde_json::Value::Object(data)
 }
 
+/// Build the vendor's `updated_input` for an answered question.
+///
+/// Every value here was measured against a live CLI rather than read off the tool schema; see
+/// `crates/cadre-claude-sdk/tests/live_questions.rs`.
+///
+/// - `answers` is keyed by question **text** and valued by option **label**. CADRE's synthetic ids
+///   never leave this function.
+/// - A `multi_select` answer is a JSON **array**. A pre-joined string also works and the CLI passes
+///   it through verbatim, but the values are the vendor's own labels: one containing a comma —
+///   `"OAuth, SAML"` is ordinary text for a model to write — is indistinguishable from two
+///   selections once joined, and no delimiter CADRE picks is safe against text CADRE does not
+///   author. The array has none to collide with, and the CLI joins it for display itself.
+/// - `notes` land on the **first** question's annotation, and the model is shown them inline with
+///   that question's answer, so this is a visible attribution rather than a neutral delivery
+///   detail. With the overwhelmingly common single-question ask it is exactly right.
+fn answered_input(
+    original: &serde_json::Value,
+    asked: &AskedQuestions,
+    answer: &crate::contract::QuestionAnswer<'_>,
+) -> serde_json::Value {
+    let mut answers = serde_json::Map::new();
+    for item in answer.answers {
+        let Some(question) = asked.questions.iter().find(|q| q.id == item.question_id)
+        else {
+            continue;
+        };
+        let mut labels: Vec<String> = item
+            .option_ids
+            .iter()
+            .filter_map(|id| question.options.iter().find(|o| o.id == *id))
+            .map(|option| option.label.clone())
+            .collect();
+        // A custom answer travels as its literal text, beside any picks rather than instead of
+        // them: "SSO, MFA and also SCIM-via-Okta" is a coherent thing to mean.
+        if let Some(other) = item.other.filter(|other| !other.is_empty()) {
+            labels.push(other.to_string());
+        }
+        if labels.is_empty() {
+            continue;
+        }
+        let value = if question.multi {
+            json!(labels)
+        } else {
+            // A single-select answered with several ids is not constructed here — the daemon
+            // rejects it before this point — so taking the first is a fallback rather than a
+            // silent narrowing.
+            json!(labels.remove(0))
+        };
+        answers.insert(question.text.clone(), value);
+    }
+
+    let mut updated = original.clone();
+    let Some(object) = updated.as_object_mut() else {
+        // The input was an object when it was parsed into `asked`, so this is unreachable. Return
+        // the original rather than inventing a shape: an answer that cannot be attached is better
+        // sent as the unmodified input, which the CLI reads as "no option selected", than as a
+        // structure the vendor has never seen.
+        return updated;
+    };
+    object.insert("answers".into(), serde_json::Value::Object(answers));
+    if let Some(notes) = answer.notes.filter(|notes| !notes.is_empty()) {
+        if let Some(first) = asked.questions.first() {
+            object.insert(
+                "annotations".into(),
+                json!({ first.text.clone(): { "notes": notes } }),
+            );
+        }
+    }
+    updated
+}
+
 #[derive(Debug)]
 struct ClaudeSdkSession {
     session: Arc<cadre_claude_sdk::Session>,
     /// `tool_use_id` -> control-frame `request_id`, filled by the pump.
     pending: Arc<Mutex<std::collections::HashMap<String, String>>>,
+    /// `tool_use_id` -> the questions as asked, filled by the pump.
+    ///
+    /// Separate from `pending` rather than a richer value in it: `pending` is the id correlation
+    /// every ask needs, and questions are a minority of asks. Merging them would put an `Option`
+    /// on every permission request to carry something only `AskUserQuestion` ever has.
+    questions: Arc<Mutex<std::collections::HashMap<String, AskedQuestions>>>,
     /// This claude's own slash commands, filled by the detached harvest when the handshake lands.
     ///
     /// Written there rather than read on demand, and that is what keeps the daemon's per-event poll
@@ -578,6 +866,55 @@ impl AgentSession for ClaudeSdkSession {
             ))
         };
         self.session.respond_permission(key, result)?;
+        Ok(())
+    }
+
+    /// Answer an `AskUserQuestion` through the same control round trip a permission uses.
+    ///
+    /// **An answer is an `Allow` carrying `updated_input`** — the vendor's "allow, but with this
+    /// changed" mechanism, which this crate has modelled and never used until now. A **skip** is a
+    /// `Deny` with a stated reason rather than an `Allow` with nothing in it: allowing an
+    /// unanswered `AskUserQuestion` is exactly what CADRE did before this existed, and the model is
+    /// then told `"…?"=(no option selected)` — a claim that a person considered the question and
+    /// chose nothing, which is false and unfalsifiable from the model's side.
+    async fn answer_question(
+        &self,
+        request_id: &str,
+        answer: &crate::contract::QuestionAnswer<'_>,
+    ) -> Result<(), AdapterError> {
+        // **Read, not removed — the entries are dropped only once the CLI has accepted the
+        // answer.** Removing first lost the question's shape and the control-frame id whenever
+        // `respond_permission` refused, so the daemon's own rollback had nothing left to retry
+        // against and the request became permanently unanswerable (found by an outside review).
+        let asked = self.questions.lock().await.get(request_id).cloned();
+        let Some(asked) = asked else {
+            return Err(AdapterError::Other(format!(
+                "no question {request_id} is awaiting an answer in this session"
+            )));
+        };
+        let key = match self.pending.lock().await.get(request_id).cloned() {
+            Some(frame_id) => cadre_claude_sdk::PermissionKey::request(frame_id),
+            None => cadre_claude_sdk::PermissionKey::tool_use(request_id),
+        };
+        let result = if answer.answered {
+            cadre_claude_sdk::PermissionResult::Allow {
+                updated_input: Some(answered_input(&asked.input, &asked, answer)),
+                updated_permissions: None,
+            }
+        } else {
+            // Phrased so the model proceeds rather than re-asking. A bare denial makes it try the
+            // same question again, which is how a skip turns into a loop.
+            cadre_claude_sdk::PermissionResult::deny(
+                "The user chose not to answer this question. Proceed using your own judgement and \
+                 do not ask it again."
+                    .to_string(),
+            )
+        };
+        self.session.respond_permission(key, result)?;
+        // Only now: the CLI has the answer, so a second one for this id would build a payload
+        // against an ask it has already closed.
+        self.questions.lock().await.remove(request_id);
+        self.pending.lock().await.remove(request_id);
         Ok(())
     }
 
@@ -1053,7 +1390,9 @@ mod tests {
     /// Asserting on `permission_request_data` directly would prove only that a helper the pump
     /// might not call does the right thing. The frame below is `05-permission-answered-70s-late`'s
     /// shape (see `cadre-claude-sdk/tests/fixtures`), with the field under test varied.
-    async fn prompt_for(ask: serde_json::Value) -> crate::types::NormalizedEvent {
+    async fn pump_over(
+        ask: serde_json::Value,
+    ) -> (cadre_claude_sdk::Session, crate::queue::Events) {
         let (session_stdin, cli_reader) = tokio::io::duplex(1 << 16);
         let (mut cli_writer, session_stdout) = tokio::io::duplex(1 << 16);
         drop(cli_reader);
@@ -1065,7 +1404,13 @@ mod tests {
             std::time::Duration::from_millis(50),
         );
         let (sink, mut events) = queue::channel();
-        tokio::spawn(pump(sdk_events, sink, Arc::new(Mutex::new(Default::default())), Arc::default()));
+        tokio::spawn(pump(
+            sdk_events,
+            sink,
+            Arc::new(Mutex::new(Default::default())),
+            Arc::new(Mutex::new(Default::default())),
+            Arc::default(),
+        ));
 
         let mut body = json!({
             "subtype": "can_use_tool",
@@ -1083,12 +1428,230 @@ mod tests {
             cli_writer.write_all(format!("{frame}\n").as_bytes()).await.unwrap();
             cli_writer.flush().await.unwrap();
         }
+        (session, events)
+    }
+
+    /// The single event one ask raises. The common case; see [`pump_over`] when an ask produces
+    /// more than one, which an unrenderable question deliberately does.
+    async fn prompt_for(ask: serde_json::Value) -> crate::types::NormalizedEvent {
+        let (session, mut events) = pump_over(ask).await;
         let raised = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
             .await
             .expect("the pump never raised a prompt")
             .expect("the event stream closed");
         drop(session);
         raised
+    }
+
+    /// The measured `AskUserQuestion` input, as one ask.
+    ///
+    /// Field-for-field what a live CLI sent on 2026-09-04 (see
+    /// `cadre-claude-sdk/tests/live_questions.rs`), including the absence of any `preview` — an
+    /// invented one here would make the translation look proven against a shape the vendor does not
+    /// actually send.
+    fn measured_ask() -> serde_json::Value {
+        json!({
+            "tool_name": "AskUserQuestion",
+            "requires_user_interaction": true,
+            "input": { "questions": [
+                {
+                    "header": "Auth method",
+                    "multiSelect": false,
+                    "question": "Which auth method should we use?",
+                    "options": [
+                        { "label": "OAuth", "description": "Delegated authorization." },
+                        { "label": "JWT", "description": "Self-issued signed tokens." },
+                    ],
+                },
+                {
+                    "header": "Features",
+                    "multiSelect": true,
+                    "question": "Which features should be enabled?",
+                    "options": [
+                        { "label": "SSO", "description": "Single sign-on." },
+                        { "label": "MFA", "description": "Second factor." },
+                        { "label": "SCIM", "description": "Provisioning." },
+                    ],
+                },
+            ] },
+        })
+    }
+
+    #[tokio::test]
+    async fn a_question_is_its_own_event_and_never_a_permission_prompt() {
+        let raised = prompt_for(measured_ask()).await;
+        // The whole point of the kind: before it, this arrived as a `permission_request` and the
+        // only controls on offer were Allow and Deny.
+        assert_eq!(raised.kind, EventKind::AgentQuestion);
+        assert_eq!(raised.data["requestId"], json!("toolu_1"));
+        assert_eq!(raised.data["vendorTool"], json!("AskUserQuestion"));
+        assert_eq!(raised.data["allowNotes"], json!(true));
+
+        let questions = raised.data["questions"].as_array().expect("questions");
+        assert_eq!(questions.len(), 2);
+        assert_eq!(questions[0]["id"], json!("q0"));
+        assert_eq!(questions[0]["prompt"], json!("Which auth method should we use?"));
+        assert_eq!(questions[0]["header"], json!("Auth method"));
+        assert_eq!(questions[0]["kind"], json!("select"));
+        // Always offered by this vendor: the tool documents that a user may always answer "Other".
+        assert_eq!(questions[0]["allowOther"], json!(true));
+        assert_eq!(questions[0]["options"][0]["id"], json!("q0o0"));
+        assert_eq!(questions[0]["options"][0]["label"], json!("OAuth"));
+        assert_eq!(questions[0]["options"][1]["id"], json!("q0o1"));
+        // Absent throughout the measured ask, so absent here — not defaulted to an empty string,
+        // which a card would render as a blank preview box.
+        assert!(questions[0]["options"][0].get("preview").is_none());
+
+        // `multiSelect: true` is the one field a v1 could not have deferred.
+        assert_eq!(questions[1]["kind"], json!("multi_select"));
+        assert_eq!(questions[1]["options"].as_array().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn an_ordinary_tool_still_produces_a_permission_prompt() {
+        // The regression that matters most: every existing approval runs through the branch the
+        // question mapping was added to.
+        let raised = prompt_for(json!({ "tool_name": "Write" })).await;
+        assert_eq!(raised.kind, EventKind::PermissionRequest);
+        assert_eq!(raised.data["tool"], json!("Write"));
+    }
+
+    #[tokio::test]
+    async fn a_question_that_cannot_be_rendered_is_refused_out_loud() {
+        // Three shapes, each of which would otherwise reach a person as a card they cannot answer.
+        for (input, expected) in [
+            (json!({ "questions": [] }), "empty"),
+            (json!({ "notquestions": 1 }), "no `questions` array"),
+            (
+                json!({ "questions": [
+                    { "question": "Pick", "options": [{ "label": "a" }] },
+                    { "question": "Pick", "options": [{ "label": "b" }] },
+                ] }),
+                "same text",
+            ),
+            (
+                json!({ "questions": [{ "question": "Pick", "options": [] }] }),
+                "offers no options",
+            ),
+        ] {
+            let raised =
+                prompt_for(json!({ "tool_name": "AskUserQuestion", "input": input })).await;
+            assert_eq!(
+                raised.kind,
+                EventKind::Error,
+                "an unrenderable ask must be reported, never emitted as a question: {raised:?}"
+            );
+            let message = raised.data["message"].as_str().unwrap_or_default();
+            assert!(
+                message.contains(expected),
+                "the error must name what is wrong; got {message:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unrenderable_question_still_leaves_something_to_answer() {
+        // **The wedge this closes.** Reporting the problem and stopping left the tool call open
+        // with nothing in the protocol able to retire it: `pump` holds no session handle, so it
+        // cannot deny the CLI itself, and no `agent_question` means no `question.answer` and no
+        // pending request for a human to refuse. The session hung until the CLI gave up.
+        //
+        // So it degrades to the ordinary permission prompt, where **Deny** refuses the tool call.
+        let (sink, mut events) = pump_over(json!({
+            "tool_name": "AskUserQuestion",
+            "requires_user_interaction": true,
+            "input": { "questions": [] },
+        }))
+        .await;
+        let first = events.recv().await.expect("an error");
+        assert_eq!(first.kind, EventKind::Error);
+        let second = events.recv().await.expect("a prompt to fall back to");
+        assert_eq!(second.kind, EventKind::PermissionRequest);
+        assert_eq!(second.data["requestId"], json!("toolu_1"));
+        // The vendor's own signal that allow/deny is not the right control travels with it, which
+        // is what the prompt reads to say so.
+        assert_eq!(second.data["requiresUserInteraction"], json!(true));
+        drop(sink);
+    }
+
+    /// Duplicate question text is refused because the *answer* cannot be encoded, not because the
+    /// card cannot draw it — so this documents the vendor constraint that forces it.
+    #[test]
+    fn an_answer_is_keyed_by_question_text_and_valued_by_label() {
+        let asked = asked_questions(&measured_ask()["input"]).expect("parses");
+        let items = [
+            crate::contract::QuestionAnswerItem {
+                question_id: "q0",
+                option_ids: &["q0o0"],
+                other: None,
+            },
+            crate::contract::QuestionAnswerItem {
+                question_id: "q1",
+                option_ids: &["q1o0", "q1o1"],
+                other: None,
+            },
+        ];
+        let answer = crate::contract::QuestionAnswer {
+            answered: true,
+            answers: &items,
+            notes: Some("prefer PKCE"),
+        };
+        let out = answered_input(&asked.input, &asked, &answer);
+
+        // Keyed by the vendor's question text. CADRE's synthetic ids never leave the adapter.
+        assert_eq!(out["answers"]["Which auth method should we use?"], json!("OAuth"));
+        // **An array, not a joined string.** Measured: both are accepted, and the array is chosen
+        // because a label containing a comma — the vendor's text, not CADRE's — is
+        // indistinguishable from two selections once joined.
+        assert_eq!(out["answers"]["Which features should be enabled?"], json!(["SSO", "MFA"]));
+        // Notes land on the first question, which is what the model is shown them beside.
+        assert_eq!(
+            out["annotations"]["Which auth method should we use?"]["notes"],
+            json!("prefer PKCE")
+        );
+        // The original input survives: the questions the vendor sent are still there, so a field
+        // this translation does not read is not dropped on the way back.
+        assert_eq!(out["questions"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_label_containing_a_comma_survives_the_answer() {
+        // The falsifying case for the array decision. Joined into a string this is indistinguishable
+        // from two selections, and the model would be told the user picked something they did not.
+        let input = json!({ "questions": [{
+            "question": "Which?",
+            "multiSelect": true,
+            "options": [{ "label": "OAuth, SAML" }, { "label": "JWT" }],
+        }] });
+        let asked = asked_questions(&input).expect("parses");
+        let items = [crate::contract::QuestionAnswerItem {
+            question_id: "q0",
+            option_ids: &["q0o0"],
+            other: None,
+        }];
+        let answer =
+            crate::contract::QuestionAnswer { answered: true, answers: &items, notes: None };
+        let out = answered_input(&asked.input, &asked, &answer);
+        assert_eq!(out["answers"]["Which?"], json!(["OAuth, SAML"]));
+    }
+
+    #[test]
+    fn a_custom_answer_travels_as_its_text_beside_any_picks() {
+        let input = json!({ "questions": [{
+            "question": "Which?",
+            "multiSelect": true,
+            "options": [{ "label": "SSO" }, { "label": "MFA" }],
+        }] });
+        let asked = asked_questions(&input).expect("parses");
+        let items = [crate::contract::QuestionAnswerItem {
+            question_id: "q0",
+            option_ids: &["q0o0"],
+            other: Some("and SCIM via Okta"),
+        }];
+        let answer =
+            crate::contract::QuestionAnswer { answered: true, answers: &items, notes: None };
+        let out = answered_input(&asked.input, &asked, &answer);
+        assert_eq!(out["answers"]["Which?"], json!(["SSO", "and SCIM via Okta"]));
     }
 
     #[tokio::test]
@@ -1142,7 +1705,13 @@ mod tests {
         );
         let (sink, mut events) = queue::channel();
         let ours: BTreeSet<String> = ["weather".to_string()].into_iter().collect();
-        tokio::spawn(pump(sdk_events, sink, Arc::new(Mutex::new(Default::default())), Arc::new(ours)));
+        tokio::spawn(pump(
+            sdk_events,
+            sink,
+            Arc::new(Mutex::new(Default::default())),
+            Arc::new(Mutex::new(Default::default())),
+            Arc::new(ours),
+        ));
 
         let frame = json!({
             "type": "system", "subtype": "init", "session_id": "s-1", "cwd": "/w",

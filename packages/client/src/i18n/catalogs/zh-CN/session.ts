@@ -313,6 +313,19 @@ export const session = {
     minutesLeft: "剩余 {{count}} 分钟",
   },
 
+  question: {
+    title: "{{tool}} 正在向你提问",
+    other: "其他（自行输入答案）",
+    notes: "给代理的备注（可选）",
+    unknownKind: "CADRE 无法显示这种提问。请在备注中作答，或跳过。",
+    send: "发送答案",
+    sending: "发送中…",
+    skip: "跳过",
+    answeredBy: "已由 {{name}} 回答",
+    skippedBy: "已由 {{name}} 跳过",
+    withdrawn: "已撤回——{{reason}}",
+    composerBlocked: "请先回答或跳过上面的提问，然后再输入。",
+  },
   agent: {
     activityAria: "代理活动",
     reading: "正在读取 {{target}}……",
@@ -502,7 +515,9 @@ export const session = {
       permissionRequest: "{{tool}} 请求授权",
       /** 用名字，绝不用「你」：共享机器上的记录是同一份字节，几个人各自在读。 */
       approvalAllowed: "{{who}} 批准了 {{request}}",
-      approvalDenied: "{{who}} 拒绝了 {{request}}",
+      approvalDenied: "{{who}} 拒绝了 {{request}}",
+      questionAnswered: "{{who}} 回答了 {{request}}",
+      questionSkipped: "{{who}} 跳过了 {{request}}",
       withdrawn: "请求 {{request}} 已撤回：{{reason}}",
       unknownKind: "无法识别的事件：{{kind}}",
       usage: "上下文 {{used}}/{{size}} tokens",

@@ -127,6 +127,7 @@ import {
   occupiedSession,
   mirrorTranscriptSample,
   multiHumanTranscriptSample,
+  agentQuestionEvent,
   permissionRequestEvent,
   seedMachines,
   seedPresence,
@@ -8410,6 +8411,23 @@ export const SCENARIOS: Scenario[] = [
           },
         },
       ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "agent-question",
+    title: "Agent Question",
+    description: "The agent is asking, and the composer is inert until it is answered or skipped.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = "session-question";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 6 }),
+        { active: true },
+      );
+      seedTranscript(store, sessionId, [...transcriptSample(), agentQuestionEvent("request-q1")]);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },

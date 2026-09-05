@@ -34,6 +34,30 @@ export const EventKind = z.enum([
    */
   "permission_withdrawn",
   /**
+   * The agent is asking its human a **question** — see {@link AgentQuestionData}.
+   *
+   * Its own kind rather than a `permission_request` carrying options, and the distinction is the
+   * one the audit trail rests on. `approval_resolved` means *a named person permitted something*,
+   * and every reader of it — a second viewer, the archive, forever — reads it that way. An answer
+   * to "which auth method?" is not a permission, and recording one as an approval makes that
+   * sentence less true for every other row.
+   *
+   * Measured, not inferred: Claude's `AskUserQuestion` arrives as an ordinary `can_use_tool` ask
+   * with `requires_user_interaction` set, which is the vendor saying allow/deny is not the control
+   * this needs. Before this kind existed CADRE showed **Allow / Deny** for it, and allowing ran the
+   * tool with no answers in it — the model was told `"…?"=(no option selected)` and carried on.
+   */
+  "agent_question",
+  /**
+   * A person answered — or deliberately skipped — an {@link AgentQuestionData}. See
+   * {@link QuestionAnsweredData}.
+   *
+   * A **skip is this event**, not a `permission_withdrawn`: somebody chose it, and it must stay
+   * distinguishable from nobody answering. That is the same line the existing pair draws between
+   * `approval_resolved` and `permission_withdrawn`, applied to questions.
+   */
+  "question_answered",
+  /**
    * The conversation's binding changed (§4.2). In the *normalized log* rather than only on the
    * wire, so a rebind survives archival and replay-on-attach: a T1 restart must be visible to
    * someone reading the conversation later, not just to whoever had a view open at the time.

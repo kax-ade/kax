@@ -32,7 +32,7 @@ pub const OPEN_ENUM_DEFS: &[&str] = &["PathStyleField"];
 /// an enum with an `Unknown(String)` arm that round-trips. Derived from the
 /// artifact's `x-open-enum` marker, not transcribed. Contrast [`OPEN_ENUM_DEFS`],
 /// where an unrecognised value degrades to `None` instead.
-pub const PRESERVING_ENUM_DEFS: &[&str] = &["AutomationOrigin", "AutomationSource", "FsDenialReason", "GoalStatus", "InjectedSpanKind", "LoopStatus", "McpServerOrigin", "McpServerStatus", "ModeRefusalReason", "ModelHarvestOutcome", "PermissionMode", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "ProviderAuthMode", "SearchAuthor", "SearchHas", "SessionActivityState", "SlashCommandRefusal", "StopReason", "ToolCallStatus", "ToolKind"];
+pub const PRESERVING_ENUM_DEFS: &[&str] = &["AgentQuestionKind", "AutomationOrigin", "AutomationSource", "FsDenialReason", "GoalStatus", "InjectedSpanKind", "LoopStatus", "McpServerOrigin", "McpServerStatus", "ModeRefusalReason", "ModelHarvestOutcome", "PermissionMode", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "ProviderAuthMode", "SearchAuthor", "SearchHas", "SessionActivityState", "SlashCommandRefusal", "StopReason", "ToolCallStatus", "ToolKind"];
 
 /// `#/$defs/AgentPtyTarget`
 ///
@@ -51,12 +51,151 @@ impl AgentPtyTarget {
     pub const KIND: &'static str = "agent";
 }
 
+/// `#/$defs/AgentQuestion`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AgentQuestion {
+    #[serde(rename = "allowOther")]
+    pub allow_other: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub header: Option<String>,
+    pub id: String,
+    pub kind: AgentQuestionKind,
+    pub options: Vec<AgentQuestionOption>,
+    pub prompt: String,
+}
+
+/// `#/$defs/AgentQuestionData`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AgentQuestionData {
+    #[serde(rename = "allowNotes")]
+    pub allow_notes: bool,
+    pub questions: Vec<AgentQuestion>,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "vendorTool")]
+    pub vendor_tool: String,
+}
+
+/// `#/$defs/AgentQuestionKind`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AgentQuestionKind {
+    /// `select`
+    Select,
+    /// `multi_select`
+    MultiSelect,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl AgentQuestionKind {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["select", "multi_select"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Select => "select",
+            Self::MultiSelect => "multi_select",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for AgentQuestionKind {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "select" => Self::Select,
+            "multi_select" => Self::MultiSelect,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for AgentQuestionKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for AgentQuestionKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for AgentQuestionKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/AgentQuestionOption`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AgentQuestionOption {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub description: Option<String>,
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub preview: Option<String>,
+}
+
 /// `#/$defs/AgentThoughtChunkData`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AgentThoughtChunkData {
     pub text: String,
+}
+
+/// `#/$defs/AnsweredQuestion`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AnsweredQuestion {
+    #[serde(rename = "optionIds")]
+    pub option_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub other: Option<String>,
+    #[serde(rename = "questionId")]
+    pub question_id: String,
 }
 
 /// `#/$defs/ApprovalResolvedData`
@@ -862,6 +1001,8 @@ pub enum ClientCommand {
     SessionQueueFlush(SessionQueueFlush),
     /// `type`: `permission.decision`
     PermissionDecision(PermissionDecision),
+    /// `type`: `question.answer`
+    QuestionAnswer(QuestionAnswer),
     /// `type`: `session.list`
     SessionList(SessionList),
     /// `type`: `session.attach`
@@ -1049,6 +1190,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("permission.decision") => serde_json::from_value(value)
                 .map(Self::PermissionDecision)
+                .map_err(D::Error::custom),
+            Some("question.answer") => serde_json::from_value(value)
+                .map(Self::QuestionAnswer)
                 .map_err(D::Error::custom),
             Some("session.list") => serde_json::from_value(value)
                 .map(Self::SessionList)
@@ -1971,6 +2115,10 @@ pub enum EventKind {
     ApprovalResolved,
     #[serde(rename = "permission_withdrawn")]
     PermissionWithdrawn,
+    #[serde(rename = "agent_question")]
+    AgentQuestion,
+    #[serde(rename = "question_answered")]
+    QuestionAnswered,
     #[serde(rename = "binding_changed")]
     BindingChanged,
     #[serde(rename = "plan")]
@@ -5917,6 +6065,77 @@ impl<'de> serde::Deserialize<'de> for PtyTarget {
     }
 }
 
+/// `#/$defs/QuestionAnswer`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct QuestionAnswer {
+    #[serde(default = "default_question_answer_answers")]
+    pub answers: Vec<QuestionAnswerAnswersItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub notes: Option<String>,
+    pub outcome: QuestionAnswerOutcome,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+impl QuestionAnswer {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "question.answer";
+}
+
+/// `QuestionAnswer.answers[]`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct QuestionAnswerAnswersItem {
+    #[serde(rename = "optionIds", default = "default_question_answer_answers_item_option_ids")]
+    pub option_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub other: Option<String>,
+    #[serde(rename = "questionId")]
+    pub question_id: String,
+}
+
+/// `QuestionAnswer.outcome`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum QuestionAnswerOutcome {
+    #[serde(rename = "answered")]
+    Answered,
+    #[serde(rename = "skipped")]
+    Skipped,
+}
+
+/// `#/$defs/QuestionAnsweredData`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct QuestionAnsweredData {
+    pub answers: Vec<AnsweredQuestion>,
+    pub name: DisplayName,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub notes: Option<String>,
+    pub outcome: QuestionAnsweredDataOutcome,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+/// `QuestionAnsweredData.outcome`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum QuestionAnsweredDataOutcome {
+    #[serde(rename = "answered")]
+    Answered,
+    #[serde(rename = "skipped")]
+    Skipped,
+}
+
 /// `#/$defs/QueueEntry`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -9508,6 +9727,16 @@ fn default_pty_snapshot_truncated() -> bool {
     serde_json::from_str("false").expect("artifact default parses as its own field type")
 }
 
+/// `QuestionAnswer.answers`'s `default` in the artifact: `[]`.
+fn default_question_answer_answers() -> Vec<QuestionAnswerAnswersItem> {
+    serde_json::from_str("[]").expect("artifact default parses as its own field type")
+}
+
+/// `QuestionAnswer.answers[].optionIds`'s `default` in the artifact: `[]`.
+fn default_question_answer_answers_item_option_ids() -> Vec<String> {
+    serde_json::from_str("[]").expect("artifact default parses as its own field type")
+}
+
 /// `RecoveryProvisionRequest.deviceWraps`'s `default` in the artifact: `[]`.
 fn default_recovery_provision_request_device_wraps() -> Vec<RecoveryWrapEntry> {
     serde_json::from_str("[]").expect("artifact default parses as its own field type")
@@ -9602,6 +9831,8 @@ mod default_selfcheck {
         let _ = super::default_provider_profile_models();
         let _ = super::default_provider_settings_file_paths();
         let _ = super::default_pty_snapshot_truncated();
+        let _ = super::default_question_answer_answers();
+        let _ = super::default_question_answer_answers_item_option_ids();
         let _ = super::default_recovery_provision_request_device_wraps();
         let _ = super::default_registry_session_state();
         let _ = super::default_session_attach_from_seq();
