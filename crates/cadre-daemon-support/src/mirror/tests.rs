@@ -1028,9 +1028,17 @@ async fn dates_a_mirror_from_its_transcript_mtime_and_advances_it_as_the_file_gr
     append(&path, r#"{"type":"user","cwd":"/x","sessionId":"mtime-1"}"#);
     set_mtime(&path, a_minute_ago);
     f.discovery.scan_once().await;
-    assert_eq!(
-        f.manager.calls().last().unwrap(),
-        &format!("modified:mtime-1:{}", iso_8601(a_minute_ago))
+    // `contains` rather than `last`, and the difference is a consequence of registering the status
+    // from the mtime instead of hardcoding `running`. This transcript was an hour stale when it was
+    // adopted, so it entered the roster ended; the append above is the first growth anybody has
+    // seen, so a `running:` flip legitimately follows the re-dating and is now the last call. What
+    // this test is about is the *date*, and that assertion is unchanged.
+    assert!(
+        f.manager
+            .calls()
+            .contains(&format!("modified:mtime-1:{}", iso_8601(a_minute_ago))),
+        "{:?}",
+        f.manager.calls()
     );
 
     // A rewrite that does not grow the file is still work…
@@ -1095,9 +1103,26 @@ async fn ends_a_mirror_whose_transcript_was_last_written_before_the_idle_window(
     f.discovery.scan_once().await;
     f.discovery.check_idle();
 
+    // **The assertion is the answer, not the call that used to carry it.** This used to look for
+    // an `ended:stale-1` flip, because registration hardcoded `running` and the sweep was the only
+    // thing that could correct it. Now `visit` reads the same mtime and registers the row ended, so
+    // there is no flip left to observe — `check_idle` skips an entry that is already ended, by
+    // design, and asserting on the flip would be asserting that the bug is still there.
+    //
+    // So this pins the outcome from both ends: the roster says ended, and nothing ever said running.
+    let registered = f.manager.registered.lock().unwrap();
+    let mirror = registered
+        .iter()
+        .find(|m| m.session_id == "stale-1")
+        .expect("the transcript was adopted");
+    assert_eq!(
+        mirror.status,
+        MirrorStatus::Ended,
+        "a transcript nobody had touched for 20 h was listed as running"
+    );
     assert!(
-        f.manager.calls().contains(&"ended:stale-1".to_string()),
-        "a transcript nobody had touched for 20 h was left running: {:?}",
+        !f.manager.calls().contains(&"running:stale-1".to_string()),
+        "the row was published live at some point: {:?}",
         f.manager.calls()
     );
 }
@@ -2525,4 +2550,122 @@ async fn a_deleted_transcript_loses_its_remembered_answer() {
     let remaining = manager.cached_paths();
     assert_eq!(remaining.len(), 1, "the deleted transcript's row went with it: {remaining:?}");
     assert!(remaining[0].ends_with("kept.jsonl"), "{remaining:?}");
+}
+
+/// **new.** A cold boot must not publish a page of green dots.
+///
+/// `ends_a_mirror_whose_transcript_was_last_written_before_the_idle_window` already pins the
+/// *sweep*: a transcript nobody has touched for 20 h is flipped to ended once `check_idle` runs.
+/// This pins the moment before it, which had no answer of its own — registration hardcoded
+/// `running` and left the correction to a sweep up to `rescan` away.
+///
+/// That gap is invisible on a warm daemon and is the whole bug on a cold one. A boot adopts the
+/// whole corpus at once, so every conversation the machine has ever had goes out as running and is
+/// then walked back one sweep later; the roster a person sees in the first seconds after starting
+/// the engine says every long-finished conversation is live.
+///
+/// Deliberately **no `check_idle()` call**: the assertion is that the row was right when it was
+/// registered, not that something later repaired it.
+#[tokio::test]
+async fn registers_a_long_finished_transcript_as_ended_without_waiting_for_a_sweep() {
+    let base = (now_ms() / 1000) * 1000;
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "cold-1", "/x");
+    set_mtime(&path, base - 20 * 60 * 60 * 1000);
+
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        Some(fixed_clock(base)),
+    );
+    f.discovery.scan_once().await;
+
+    let registered = f.manager.registered.lock().unwrap();
+    let mirror = registered
+        .iter()
+        .find(|m| m.session_id == "cold-1")
+        .expect("the transcript was adopted");
+    assert_eq!(
+        mirror.status,
+        MirrorStatus::Ended,
+        "a transcript untouched for 20 h was registered as running, so the roster shows it live \
+         until the first idle sweep"
+    );
+}
+
+/// **new.** Ended-at-birth must not be a one-way door.
+///
+/// Raised by the independent review of the change above: registering a stale transcript as ended
+/// puts it in a state `check_idle` deliberately skips (it only considers entries that are
+/// *running*), so if nothing else could move it back, a conversation the user resumed would stay
+/// grey for ever. Growth is what moves it, and this is the test that says so — without it the only
+/// coverage of the path is incidental, in a test about dating rows.
+#[tokio::test]
+async fn returns_a_stale_mirror_to_running_when_its_transcript_grows_again() {
+    let base = (now_ms() / 1000) * 1000;
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "woken-1", "/x");
+    set_mtime(&path, base - 20 * 60 * 60 * 1000);
+
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        Some(fixed_clock(base)),
+    );
+    f.discovery.scan_once().await;
+    assert_eq!(
+        f.manager
+            .registered
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|m| m.session_id == "woken-1")
+            .expect("adopted")
+            .status,
+        MirrorStatus::Ended,
+        "precondition: the row starts ended, or this test proves nothing"
+    );
+
+    // Somebody picks the conversation back up.
+    append(&path, r#"{"type":"user","cwd":"/x","sessionId":"woken-1"}"#);
+    set_mtime(&path, base);
+    f.discovery.scan_once().await;
+
+    assert!(
+        f.manager.calls().contains(&"running:woken-1".to_string()),
+        "a conversation that was resumed stayed grey: {:?}",
+        f.manager.calls()
+    );
+}
+
+/// The other half of the same rule, and what keeps the fix from being "always ended": a transcript
+/// written *within* the idle window is somebody's live conversation, and a cold boot must still
+/// say so.
+#[tokio::test]
+async fn registers_a_freshly_written_transcript_as_running() {
+    let base = (now_ms() / 1000) * 1000;
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "warm-1", "/x");
+    set_mtime(&path, base - 1000);
+
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        Some(fixed_clock(base)),
+    );
+    f.discovery.scan_once().await;
+
+    let registered = f.manager.registered.lock().unwrap();
+    let mirror = registered
+        .iter()
+        .find(|m| m.session_id == "warm-1")
+        .expect("the transcript was adopted");
+    assert_eq!(
+        mirror.status,
+        MirrorStatus::Running,
+        "a transcript written a second ago was registered as ended"
+    );
 }

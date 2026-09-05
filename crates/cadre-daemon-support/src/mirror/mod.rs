@@ -358,6 +358,20 @@ pub struct DeferredMirror<Tail> {
     pub binding_id: Option<String>,
     /// The transcript file's mtime, as an ISO-8601 instant.
     pub modified_at: String,
+    /// Whether this conversation is still being written, **decided at registration** rather than
+    /// left to the first [`MirrorDiscovery::check_idle`] sweep.
+    ///
+    /// It used to be neither carried nor asked: the manager hardcoded `running` for every
+    /// discovered row and the sweep corrected it up to a `rescan` later. That is invisible on a
+    /// warm daemon and glaring on a cold one — a boot adopts the whole corpus at once, so *every*
+    /// conversation the machine has ever had was published as running and then walked back, and
+    /// the roster a person sees in the first seconds after starting the engine is a page of green
+    /// dots on conversations that finished days ago.
+    ///
+    /// The mtime already answers it. `ends_a_mirror_whose_transcript_was_last_written_before_the_idle_window`
+    /// pins the same rule for the sweep; this carries it one step earlier, to the only moment that
+    /// has no previous answer to fall back on.
+    pub status: MirrorStatus,
     /// When the session really began, as an ISO-8601 instant, where the filesystem records the
     /// transcript's creation time. `None` leaves the manager to fall back — the daemon's own
     /// notion of "now" is the only other candidate, and it is the moment of *discovery*, which
@@ -1155,6 +1169,30 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         }
     }
 
+    /// How long a transcript may stay quiet before it stops counting as live.
+    ///
+    /// One accessor rather than the same `try_from` at each site, so [`Self::check_idle`] and
+    /// [`Self::initial_status`] cannot come to disagree about the window — they are two askings of
+    /// one question, at two moments.
+    fn idle_ms(&self) -> i64 {
+        i64::try_from(self.opts.tuning.idle.as_millis()).unwrap_or(i64::MAX)
+    }
+
+    /// The status a transcript **enters the roster with**. See [`DeferredMirror::status`].
+    ///
+    /// This is [`Self::check_idle`]'s `untouched` arm with its first conjunct already discharged:
+    /// nothing has been observed growing at adoption, so `!seen_growth` holds by construction and
+    /// the file's own mtime is the only witness there is. Which is the point — it is a witness the
+    /// daemon has *before* it publishes, and publishing a guess it will retract a sweep later is
+    /// what put a page of green dots on a cold boot.
+    fn initial_status(&self, now: i64, modified_ms: i64) -> MirrorStatus {
+        if now - modified_ms > self.idle_ms() {
+            MirrorStatus::Ended
+        } else {
+            MirrorStatus::Running
+        }
+    }
+
     /// Flip mirrors with no growth within `idle` to ended.
     ///
     /// Phase-2 tradeoff: flipping a mirror to ended deliberately does **not** stop its tailer, so
@@ -1162,9 +1200,14 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     /// exists for a mirror someone attached to, and the manager evicts the least-recently-attached
     /// one when `maxLiveMirrors` is reached, so idle polling is bounded by that cap rather than by
     /// the freshness window.
+    ///
+    /// **It no longer sees every stale mirror**, and that is the point rather than a gap: a
+    /// transcript that was already quiet when it was adopted is registered ended by
+    /// [`Self::initial_status`], and the loop below skips anything not currently running. What
+    /// reaches here is what this was always for — a mirror that was live and then stopped.
     pub fn check_idle(&self) {
         let now = (self.now_ms)();
-        let idle_ms = i64::try_from(self.opts.tuning.idle.as_millis()).unwrap_or(i64::MAX);
+        let idle_ms = self.idle_ms();
         let mut ended = Vec::new();
         {
             let mut state = self.state.lock().expect("mirror state");
@@ -1452,7 +1495,18 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     // Nothing has tailed this yet, so there is no progress to compare against.
                     tail_offset: None,
                     stall_strikes: 0,
-                    status: MirrorStatus::Running,
+                    // **Decided here, not left to the first sweep.** This was hardcoded
+                    // `Running`, on the reasoning that `check_idle` would correct it within a
+                    // `rescan`. It does — and on a warm daemon adopting one new transcript that
+                    // is invisible. On a cold one it is the whole roster: a boot adopts every
+                    // transcript on the machine at once, so every conversation the user has ever
+                    // had is published as live and then walked back a sweep later.
+                    //
+                    // The same question `check_idle`'s `untouched` arm asks, asked at the one
+                    // moment there is no previous answer to keep. `seen_growth` is false by
+                    // construction here (nothing has been observed yet), so this is that arm with
+                    // its first conjunct already discharged.
+                    status: self.initial_status(now, modified_ms),
                     listed: false,
                     titled_size: None,
                     cwd: loc.cwd.clone(),
@@ -1496,7 +1550,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     }
 
     fn list(&self, source: &MirrorSource<Tail>, path: &Path, loc: &MirrorLocation) {
-        let (modified_ms, created_ms) = {
+        let (modified_ms, created_ms, status) = {
             let mut state = self.state.lock().expect("mirror state");
             let Some(entry) = state.tracked.get_mut(path) else {
                 return;
@@ -1507,7 +1561,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             // and `relist` brought back would otherwise keep the folder name for good, because the
             // entry still remembers having been titled while the row it was titled on is gone.
             entry.titled_size = None;
-            (entry.modified_ms, entry.created_ms)
+            (entry.modified_ms, entry.created_ms, entry.status)
         };
 
         // Deferred: the tailer is built on the first `session.attach`, never at discovery. This
@@ -1543,6 +1597,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             // [`MirrorDiscoveryOptions::publish_scope`] for why that asymmetry is the whole point.
             binding_id: self.publishable(&loc.cwd).then(|| self.opts.binding_id.clone()).flatten(),
             modified_at: iso_8601(modified_ms),
+            status,
             // Clamped to the mtime, because a creation time can legitimately be *later*: copying
             // or restoring a transcript stamps the new file with today's birth time while
             // preserving the old mtime, and Windows does this on every copy. Unclamped that would

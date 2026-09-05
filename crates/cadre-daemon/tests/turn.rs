@@ -14,6 +14,7 @@ use cadre_protocol::generated::{
     TurnAcquire, TurnRelease, Vendor,
 };
 use common::{ctx, quiet_ctx, Harness, HarnessOptions, Sink, T};
+use cadre_protocol::generated::SessionStatus;
 
 const OWNER: (&str, &str) = ("u-owner", "Owner");
 
@@ -252,6 +253,7 @@ async fn occupied_with_probe(deferred: bool) -> (Harness, Arc<FixedProbe>) {
             None,
             None,
             None,
+            SessionStatus::Running,
         );
     } else {
         use cadre_daemon::AgentAdapter;

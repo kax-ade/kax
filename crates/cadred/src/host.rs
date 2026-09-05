@@ -1292,7 +1292,7 @@ mod tests {
     /// question under test is which sessions an uplink owns, not what runs them.
     #[tokio::test]
     async fn only_a_bound_session_is_advertised_by_that_bindings_uplink() {
-        use cadre_protocol::generated::Vendor;
+        use cadre_protocol::generated::{SessionStatus, Vendor};
 
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
@@ -1311,6 +1311,7 @@ mod tests {
             None,
             None,
             None,
+            SessionStatus::Running,
         );
         manager.register_deferred_mirror(
             "s-unbound",
@@ -1324,6 +1325,7 @@ mod tests {
             None,
             None,
             None,
+            SessionStatus::Running,
         );
 
         let listed: Vec<String> = manager

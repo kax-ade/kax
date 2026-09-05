@@ -569,8 +569,18 @@ impl SessionManager {
                 state.mirror_resume_ids.insert(session_id.to_string(), resume_id.clone());
             }
             state.origins.insert(session_id.to_string(), Origin::Discovered);
-            let mut summary =
-                discovered_summary(session_id, machine_id, vendor, cwd, None, None, now);
+            // `Running`, and unlike the discovery path this one is not a guess: `adopt` is handed
+            // a live `StartedAgent`, so something is executing this transcript by construction.
+            let mut summary = discovered_summary(
+                session_id,
+                machine_id,
+                vendor,
+                cwd,
+                None,
+                None,
+                now,
+                SessionStatus::Running,
+            );
             state.apply_session_meta(&mut summary);
             state.register(session_id, summary, started, binding_id, None);
         });
@@ -598,6 +608,7 @@ impl SessionManager {
         modified_at: Option<String>,
         started_at: Option<String>,
         parent: Option<MirrorParent>,
+        status: SessionStatus,
     ) {
         let now = (self.inner.deps.now)();
         self.inner.with_state(|state| {
@@ -609,8 +620,9 @@ impl SessionManager {
                 state.mirror_resume_ids.insert(session_id.to_string(), resume_id.clone());
             }
             state.origins.insert(session_id.to_string(), Origin::Discovered);
-            let mut summary =
-                discovered_summary(session_id, machine_id, vendor, cwd, modified_at, started_at, now);
+            let mut summary = discovered_summary(
+                session_id, machine_id, vendor, cwd, modified_at, started_at, now, status,
+            );
             if let Some(parent) = &parent {
                 // The native id, as the transcript named it. `publishable` resolves it to a session
                 // id on every emit, so the answer follows the roster rather than this moment's.
