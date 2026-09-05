@@ -165,6 +165,43 @@ Known gaps, deliberate:
   `$TMPDIR/ui-studio-*` may be left for the upstream's own watcher to remove next time.
 - The frame does not know the host's theme; the view paints its light palette.
 
+## 3d-previewer (fifth bundled plugin, 2026-09-05)
+
+`plugins/3d-previewer/` hosts `pbr-render` as one read-only editor. The vendored
+`0.1.0-cadre.1` build extends upstream 0.1.0 with animation playback and exports its bundled
+assets for sandboxed hosts. The companion checkout lives at `gear-cadre-plugin/3d-previewer`
+on `codex/gear-cadre-integration`; the vendor directory carries a readable source patch.
+The Cadre plugin is named `3d-previewer`; the upstream package keeps its `pbr-render` identity.
+
+- **Animation.** GLB/glTF and FBX clips run through Three's AnimationMixer. The first valid clip
+  loops at 1×; pause/resume, clip selection and 0.25×–2× speed are available when clips exist.
+  Changing clips preserves pause/speed and resets time; changing models resets playback. Animated
+  subjects keep a fixed camera by default, while static models retain the turntable. Cleanup stops
+  the mixer, releases model resources and cancels a viewer whose model is still loading.
+- **Review gallery.** `buddy-3d-previewer-open` includes three original offline GLBs under
+  `assets/examples/`: Orbital Engine, Neon Bot and Prismatic Bloom. Each has multiple named
+  animation clips and PBR materials. The existing textured static GLB/glTF fixtures remain in the
+  list for regression checks. These examples belong to the scenario harness, not user workspaces.
+
+- **Frame.** `browser.ts` installs the upstream module loader, then the build appends three scripts
+  in order: adapter, engine, upstream client. Two counted source patches reuse the preloaded engine
+  and accept CADRE's synthetic model URL; a changed upstream release fails the build if either site
+  moves. The opaque `srcdoc` frame remains `sandbox="allow-scripts"` and refuses every fetch except
+  a model/resource URL it minted or one of the five known HDR paths.
+- **Filesystem boundary.** `pbr.list` scans only the active session cwd, to depth 6 / 5,000 entries /
+  300 models, skipping dot directories, `node_modules`, `target`, `dist` and `build`. Each file is
+  capped at the bridge's 32 MiB binary limit and one model plus resources at 128 MiB. glTF external
+  buffers/textures must be named by the document; FBX, which has no cheap manifest pass, may read
+  only allowlisted texture extensions below its own directory. Every path is normalized and fenced
+  again by cadred's granted roots.
+- **Build cost.** Five HDR files add 7.38 MiB and the self-contained renderer frame adds 0.86 MiB;
+  the desktop bundle measures 27.45 MiB, so `bundle-budget.mjs` moves from 17.5 to 28.0 MiB. All six
+  files stay off first paint and are requested only after an enabled 3d-previewer tab opens.
+- **Tests.** `threeDPreviewerBridge.test.ts` covers scan/resource/size/path fences and bundled HDR reads;
+  `plugin-3d-previewer.spec.ts` draws both an embedded-texture GLB and an external-resource glTF with
+  upstream material/environment controls; `csp.spec.ts` runs adapter, engine and upstream client
+  under the shipped policy. Scenario `buddy-3d-previewer-open` is the visual review surface.
+
 ## Deferred (v1)
 
 MCP tools, remote marketplace,

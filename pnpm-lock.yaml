@@ -49,6 +49,9 @@ importers:
       '@cadre/desktop-pet-plugin':
         specifier: workspace:*
         version: link:../../plugins/desktop-pet
+      '@cadre/3d-previewer-plugin':
+        specifier: workspace:*
+        version: link:../../plugins/3d-previewer
       '@cadre/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../../plugins/frame-runtime
@@ -452,6 +455,15 @@ importers:
   plugins/desktop-pet: {}
 
   plugins/frame-runtime: {}
+
+  plugins/3d-previewer:
+    dependencies:
+      '@cadre/plugin-frame-runtime':
+        specifier: workspace:*
+        version: link:../frame-runtime
+      pbr-render:
+        specifier: file:vendor/pbr-render-0.1.0-cadre.1.tgz
+        version: file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.1.tgz
 
   plugins/ui-studio:
     dependencies:
@@ -3510,6 +3522,10 @@ packages:
   pathval@1.1.1:
     resolution: {integrity: sha512-Dp6zGqpTdETdR63lehJYPeIOqpiNBNtc7BpWSLrOje7UaIsE5aY92r/AunQA7rsXvet3lrJ3JnZX29UPTKXyKQ==}
 
+  pbr-render@file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.1.tgz:
+    resolution: {integrity: sha512-Z+VuNDQHWCVK5Gpclde5pKTJqUiDx6/jqXvfrJiDtR45iECnY4t3TgH6s70MJW86sN5v3jYhZMWdkRZxgGQ7xQ==, tarball: file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.1.tgz}
+    version: 0.1.0-cadre.1
+
   picocolors@1.1.1:
     resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
 
@@ -3941,6 +3957,9 @@ packages:
 
   thenify@3.3.1:
     resolution: {integrity: sha512-RVZSIV5IG10Hk3enotrhvz0T9em6cyHBLkH/YAZuKqd8hRkKhSfCGIcP2KUY0EPxndzANBmNllzWPwak+bheSw==}
+
+  three@0.185.1:
+    resolution: {integrity: sha512-5aojFCXKwnjBRZvUnt3WFfEcvUJgkN5LlijRFN95hMy8WVkG4I0QNcJE+OuWvuJ0bOdStrbfXn0pkd6/QyiAlg==}
 
   tinybench@2.9.0:
     resolution: {integrity: sha512-0+DUvqWMValLmha6lr4kD8iAMK1HzV0/aKnCtWb9v9641TnP/MFb7Pc2bxoxQjTXAErryXVgUOfv2YqNllqGeg==}
@@ -7386,6 +7405,11 @@ snapshots:
 
   pathval@1.1.1: {}
 
+  pbr-render@file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.1.tgz:
+    dependencies:
+      fflate: 0.8.3
+      three: 0.185.1
+
   picocolors@1.1.1: {}
 
   picomatch@2.3.2: {}
@@ -7970,6 +7994,8 @@ snapshots:
   thenify@3.3.1:
     dependencies:
       any-promise: 1.3.0
+
+  three@0.185.1: {}
 
   tinybench@2.9.0: {}
 
