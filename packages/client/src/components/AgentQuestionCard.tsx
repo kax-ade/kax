@@ -16,6 +16,22 @@ import type { AgentQuestionState, AgentQuestionView } from "./agentQuestions.js"
  */
 const SKIP_ARM_MS = 400;
 
+/**
+ * How long the card stays inert after a send before it offers to try again.
+ *
+ * The card disables itself between the click and the `question_answered` that acknowledges it, so a
+ * slow link cannot produce two answers. But **a refused answer produces no event at all** — a stale
+ * id, an unauthorized sender, an adapter that could not deliver — and a latch cleared only by the
+ * acknowledgement would then disable every control on a question that is still open, with the
+ * composer disabled behind it and no way out of the session. (The card's own comment claimed a
+ * refusal left it answerable; an outside review pointed out that it did not.)
+ *
+ * So the latch expires. Long enough that a normal round trip resolves first and nobody sees it,
+ * short enough that a person is not stuck staring at a dead card. The refusal itself arrives in the
+ * transcript as an `error`, which is where the reason is.
+ */
+const SEND_LATCH_MS = 10_000;
+
 /** The user's in-progress answer, per question. */
 interface Draft {
   /** `questionId` → chosen option ids. */
@@ -122,6 +138,16 @@ export function AgentQuestionCard({ state, onAnswer, readOnlyReason }: AgentQues
   }, [draft]);
 
   const dispatched = sentFor === requestId;
+
+  /**
+   * Re-arm if the acknowledgement never comes. Keyed on `sentFor` so the timer starts at the click
+   * and is cleared by any resolution — which unmounts these controls anyway.
+   */
+  useEffect(() => {
+    if (sentFor === null) return undefined;
+    const timer = setTimeout(() => setSentFor(null), SEND_LATCH_MS);
+    return () => clearTimeout(timer);
+  }, [sentFor]);
 
   const toggle = (question: AgentQuestionView, optionId: string): void => {
     setDraft((current) => {

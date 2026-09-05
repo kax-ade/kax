@@ -466,21 +466,27 @@ async fn pump(
                             pump_questions.lock().await.insert(tool_use_id, asked);
                             pump_sink.emit(EventKind::AgentQuestion, data);
                         }
-                        // **Refused out loud, never emitted.** An ask CADRE cannot render is one
-                        // no human can answer, so emitting it would put a card on screen with
-                        // nothing in it above a composer nobody can type into. Saying so and
-                        // leaving the request pending is worse than saying so and letting the
-                        // gate's ordinary machinery retire it, but this arm cannot answer the
-                        // CLI — `pump` holds no session handle — so the error is the signal and
-                        // the request stays visible as an unanswerable one.
+                        // **Says so, and still leaves something answerable.** An ask CADRE
+                        // cannot render as a card must not become an ask nobody can answer at
+                        // all: `pump` holds no session handle, so this arm cannot deny the CLI
+                        // itself, and emitting only an `error` left the tool call open forever
+                        // with no command in the protocol able to retire it — a wedged session
+                        // (found by an outside review). So it degrades to the ordinary
+                        // `permission_request` instead. The prompt carries
+                        // `requiresUserInteraction`, which is the vendor already saying allow/deny
+                        // is not the right control here, and **Deny** is the meaningful answer:
+                        // it refuses the tool call and lets the turn continue.
                         Err(why) => {
                             pump_sink.emit(
                                 EventKind::Error,
                                 json!({ "message": format!(
                                     "this session asked a question CADRE cannot render ({why}), \
-                                     so it cannot be answered here"
+                                     so it is offered as an ordinary permission request — denying \
+                                     it refuses the tool call"
                                 ) }),
                             );
+                            pump_sink
+                                .emit(EventKind::PermissionRequest, permission_request_data(&ask));
                         }
                     }
                 } else {
@@ -876,16 +882,17 @@ impl AgentSession for ClaudeSdkSession {
         request_id: &str,
         answer: &crate::contract::QuestionAnswer<'_>,
     ) -> Result<(), AdapterError> {
-        // Removed, not read: an answered question is finished here, and leaving the entry would let
-        // a second answer for the same id build a second `updated_input` against an ask the CLI has
-        // already closed.
-        let asked = self.questions.lock().await.remove(request_id);
+        // **Read, not removed — the entries are dropped only once the CLI has accepted the
+        // answer.** Removing first lost the question's shape and the control-frame id whenever
+        // `respond_permission` refused, so the daemon's own rollback had nothing left to retry
+        // against and the request became permanently unanswerable (found by an outside review).
+        let asked = self.questions.lock().await.get(request_id).cloned();
         let Some(asked) = asked else {
             return Err(AdapterError::Other(format!(
                 "no question {request_id} is awaiting an answer in this session"
             )));
         };
-        let key = match self.pending.lock().await.remove(request_id) {
+        let key = match self.pending.lock().await.get(request_id).cloned() {
             Some(frame_id) => cadre_claude_sdk::PermissionKey::request(frame_id),
             None => cadre_claude_sdk::PermissionKey::tool_use(request_id),
         };
@@ -904,6 +911,10 @@ impl AgentSession for ClaudeSdkSession {
             )
         };
         self.session.respond_permission(key, result)?;
+        // Only now: the CLI has the answer, so a second one for this id would build a payload
+        // against an ask it has already closed.
+        self.questions.lock().await.remove(request_id);
+        self.pending.lock().await.remove(request_id);
         Ok(())
     }
 
@@ -1379,7 +1390,9 @@ mod tests {
     /// Asserting on `permission_request_data` directly would prove only that a helper the pump
     /// might not call does the right thing. The frame below is `05-permission-answered-70s-late`'s
     /// shape (see `cadre-claude-sdk/tests/fixtures`), with the field under test varied.
-    async fn prompt_for(ask: serde_json::Value) -> crate::types::NormalizedEvent {
+    async fn pump_over(
+        ask: serde_json::Value,
+    ) -> (cadre_claude_sdk::Session, crate::queue::Events) {
         let (session_stdin, cli_reader) = tokio::io::duplex(1 << 16);
         let (mut cli_writer, session_stdout) = tokio::io::duplex(1 << 16);
         drop(cli_reader);
@@ -1415,6 +1428,13 @@ mod tests {
             cli_writer.write_all(format!("{frame}\n").as_bytes()).await.unwrap();
             cli_writer.flush().await.unwrap();
         }
+        (session, events)
+    }
+
+    /// The single event one ask raises. The common case; see [`pump_over`] when an ask produces
+    /// more than one, which an unrenderable question deliberately does.
+    async fn prompt_for(ask: serde_json::Value) -> crate::types::NormalizedEvent {
+        let (session, mut events) = pump_over(ask).await;
         let raised = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
             .await
             .expect("the pump never raised a prompt")
@@ -1527,6 +1547,31 @@ mod tests {
                 "the error must name what is wrong; got {message:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn an_unrenderable_question_still_leaves_something_to_answer() {
+        // **The wedge this closes.** Reporting the problem and stopping left the tool call open
+        // with nothing in the protocol able to retire it: `pump` holds no session handle, so it
+        // cannot deny the CLI itself, and no `agent_question` means no `question.answer` and no
+        // pending request for a human to refuse. The session hung until the CLI gave up.
+        //
+        // So it degrades to the ordinary permission prompt, where **Deny** refuses the tool call.
+        let (sink, mut events) = pump_over(json!({
+            "tool_name": "AskUserQuestion",
+            "requires_user_interaction": true,
+            "input": { "questions": [] },
+        }))
+        .await;
+        let first = events.recv().await.expect("an error");
+        assert_eq!(first.kind, EventKind::Error);
+        let second = events.recv().await.expect("a prompt to fall back to");
+        assert_eq!(second.kind, EventKind::PermissionRequest);
+        assert_eq!(second.data["requestId"], json!("toolu_1"));
+        // The vendor's own signal that allow/deny is not the right control travels with it, which
+        // is what the prompt reads to say so.
+        assert_eq!(second.data["requiresUserInteraction"], json!(true));
+        drop(sink);
     }
 
     /// Duplicate question text is refused because the *answer* cannot be encoded, not because the

@@ -298,10 +298,19 @@ impl AskedShape {
         if notes.is_some_and(|n| !n.is_empty()) && !self.allow_notes {
             return Some("this question does not carry notes".into());
         }
+        let mut answered_ids: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         for item in answers {
             let Some(question) = self.questions.iter().find(|q| q.id == item.question_id) else {
                 return Some(format!("no question {} was asked", item.question_id));
             };
+            // **One entry per question.** Two entries for one question each pass every rule below
+            // on their own, and the adapter keys its payload by question *text*, so the second
+            // silently overwrites the first: the audit event would record both answers and the
+            // vendor would receive one. It also smuggles two options past the single-select rule,
+            // one per entry.
+            if !answered_ids.insert(item.question_id.as_str()) {
+                return Some(format!("question {} is answered twice", question.id));
+            }
             if item.option_ids.len() > 1 && !question.multi {
                 return Some(format!(
                     "question {} takes one option, not {}",
@@ -321,14 +330,36 @@ impl AskedShape {
                     return Some(format!("option {option_id} is selected twice"));
                 }
             }
-            if item.other.as_deref().is_some_and(|o| !o.is_empty()) && !question.allow_other {
+            let has_other = item.other.as_deref().is_some_and(|o| !o.is_empty());
+            if has_other && !question.allow_other {
                 return Some(format!("question {} does not accept a custom answer", question.id));
+            }
+            // **A single-select takes one answer, and a custom answer is one.** Allowing both left
+            // the adapter to send the option and drop the custom text while the audit event
+            // recorded both — the vendor and the record disagreeing about what a person said.
+            if !question.multi && has_other && !item.option_ids.is_empty() {
+                return Some(format!(
+                    "question {} takes one answer: an option or a custom answer, not both",
+                    question.id
+                ));
             }
         }
         // **A skip needs no content and an answer does.** Without this an empty `answered` reaches
         // the vendor as an allow with nothing in it, which the model reads as a person having
         // considered the question and chosen nothing — the exact false claim this whole feature
         // exists to stop. Somebody who wants to answer nothing is skipping, and says so.
+        // **A skip carries nothing, because nothing it carried would be delivered.** The adapter
+        // sends a bare denial for a skip, so answers or notes attached to one would be recorded in
+        // `question_answered` under a person's name having never reached the agent — a record of
+        // something that did not happen.
+        if !answered {
+            if !answers.is_empty() {
+                return Some("a skipped question carries no answers".into());
+            }
+            if notes.is_some_and(|n| !n.is_empty()) {
+                return Some("a skipped question carries no notes".into());
+            }
+        }
         if answered {
             let empty = answers.iter().all(|item| {
                 item.option_ids.is_empty() && item.other.as_deref().unwrap_or("").is_empty()
@@ -2266,6 +2297,10 @@ impl State {
             });
             self.emit_in_stream(session_id, EventKind::PermissionWithdrawn, data);
         }
+        // The session's whole shape table, not just the entries the loop above retired. This runs
+        // on every teardown and rebind path, so it is where a session stops costing anything;
+        // leaving the (now empty) map behind leaked one entry per session for the daemon's life.
+        self.asked_questions.remove(session_id);
     }
 
     /// Emit into whichever session object owns the stream now — including one `stop` has already
@@ -2403,6 +2438,15 @@ impl State {
         if per_session.contains_key(request_id) {
             return false;
         }
+        // Captured **before** the retire below drops it, so a delivery the agent refuses can be
+        // rolled back into a state a retry can actually use. Without it the rollback restored the
+        // pending id and left no shape to validate against, so every retry was refused with
+        // "no question is awaiting an answer" (found by an outside review).
+        let shape = self
+            .asked_questions
+            .get(session_id)
+            .and_then(|asked| asked.get(request_id))
+            .cloned();
         let ts = (self.deps.now)();
         per_session.insert(
             request_id.to_string(),
@@ -2422,6 +2466,7 @@ impl State {
             answered,
             answers.clone(),
             notes.clone(),
+            shape,
             agent,
             epoch,
         );
@@ -2462,6 +2507,8 @@ impl State {
         answered: bool,
         answers: Vec<AnswerItem>,
         notes: Option<String>,
+        // The ask this answers, restored on failure so a retry has something to validate against.
+        shape: Option<AskedShape>,
         agent: Arc<dyn AgentSession>,
         epoch: u64,
     ) {
@@ -2496,6 +2543,17 @@ impl State {
             // The same retraction an unaccepted decision gets, and for the same reason: the event
             // above already told every viewer this answer reached the agent.
             inner.with_state(|state| {
+                // The shape goes back first. `unrecord_decision` restores the *pending* id, and a
+                // pending question with no shape is one `answer_question` refuses outright — so
+                // without this the retraction would produce a question that is open and
+                // permanently unanswerable, which is worse than the stale record it undoes.
+                if let Some(shape) = shape {
+                    state
+                        .asked_questions
+                        .entry(session_id.clone())
+                        .or_default()
+                        .insert(request_id.clone(), shape);
+                }
                 state.unrecord_decision(&session_id, &request_id, &err.to_string(), epoch);
             });
         });
@@ -3032,5 +3090,117 @@ pub(crate) fn spawned_summary(
         done: None,
         parent_session_id: None,
         parent_tool_call_id: None,
+    }
+}
+
+#[cfg(test)]
+mod asked_shape_tests {
+    use super::{AnswerItem, AskedShape};
+    use serde_json::json;
+
+    /// The measured ask: one single-select and one multi-select, as the adapter emits it.
+    fn shape() -> AskedShape {
+        AskedShape::from_event(&json!({
+            "requestId": "r1",
+            "vendorTool": "AskUserQuestion",
+            "allowNotes": true,
+            "questions": [
+                {
+                    "id": "q0", "prompt": "Which auth method?", "kind": "select",
+                    "allowOther": true,
+                    "options": [{ "id": "q0o0", "label": "OAuth" }, { "id": "q0o1", "label": "JWT" }],
+                },
+                {
+                    "id": "q1", "prompt": "Which features?", "kind": "multi_select",
+                    "allowOther": false,
+                    "options": [{ "id": "q1o0", "label": "SSO" }, { "id": "q1o1", "label": "MFA" }],
+                },
+            ],
+        }))
+        .expect("a well-formed agent_question")
+    }
+
+    fn item(question: &str, options: &[&str], other: Option<&str>) -> AnswerItem {
+        AnswerItem {
+            question_id: question.to_string(),
+            option_ids: options.iter().map(|o| (*o).to_string()).collect(),
+            other: other.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn an_ordinary_answer_is_accepted() {
+        let shape = shape();
+        assert_eq!(shape.refuse(true, &[item("q0", &["q0o0"], None)], None), None);
+        assert_eq!(shape.refuse(true, &[item("q1", &["q1o0", "q1o1"], None)], None), None);
+        // Partial: answering one of two questions is allowed, because one unanswerable question
+        // must not block the ones a person can answer.
+        assert_eq!(shape.refuse(true, &[item("q1", &["q1o0"], None)], Some("note")), None);
+        // Notes alone, with nothing selected -- "none of these is right, here is what I want".
+        assert_eq!(shape.refuse(true, &[], Some("use Entra ID")), None);
+    }
+
+    #[test]
+    fn a_question_that_was_never_asked_is_refused() {
+        assert!(shape().refuse(true, &[item("q9", &[], None)], None).is_some());
+    }
+
+    #[test]
+    fn an_option_that_was_never_offered_is_refused() {
+        assert!(shape().refuse(true, &[item("q0", &["q1o0"], None)], None).is_some());
+    }
+
+    #[test]
+    fn a_single_select_takes_one_option() {
+        assert!(shape().refuse(true, &[item("q0", &["q0o0", "q0o1"], None)], None).is_some());
+    }
+
+    #[test]
+    fn one_question_cannot_be_answered_twice() {
+        // Two entries each pass every other rule alone. The adapter keys its payload by question
+        // *text*, so the second would overwrite the first: the audit event would record both and
+        // the vendor would receive one. It also smuggles two options past the rule above.
+        let answers = [item("q0", &["q0o0"], None), item("q0", &["q0o1"], None)];
+        assert!(shape().refuse(true, &answers, None).is_some());
+    }
+
+    #[test]
+    fn a_single_select_will_not_take_an_option_and_a_custom_answer() {
+        // The adapter can send only one of them, so accepting both would record something the
+        // vendor never saw.
+        assert!(shape().refuse(true, &[item("q0", &["q0o0"], Some("Entra"))], None).is_some());
+        // Either alone is fine.
+        assert_eq!(shape().refuse(true, &[item("q0", &[], Some("Entra"))], None), None);
+    }
+
+    #[test]
+    fn a_custom_answer_needs_the_question_to_offer_one() {
+        assert!(shape().refuse(true, &[item("q1", &[], Some("SCIM"))], None).is_some());
+    }
+
+    #[test]
+    fn an_empty_answer_is_a_skip_and_must_say_so() {
+        // An allow with nothing in it reaches the model as "(no option selected)" -- a claim that
+        // somebody considered the question and chose nothing.
+        assert!(shape().refuse(true, &[], None).is_some());
+    }
+
+    #[test]
+    fn a_skip_carries_nothing_at_all() {
+        // Only the denial reaches the agent, so anything attached here would be recorded under a
+        // person's name having never been delivered.
+        assert_eq!(shape().refuse(false, &[], None), None);
+        assert!(shape().refuse(false, &[item("q0", &["q0o0"], None)], None).is_some());
+        assert!(shape().refuse(false, &[], Some("because")).is_some());
+    }
+
+    #[test]
+    fn notes_need_the_ask_to_carry_them() {
+        let shape = AskedShape::from_event(&json!({
+            "allowNotes": false,
+            "questions": [{ "id": "q0", "kind": "select", "allowOther": false, "options": [] }],
+        }))
+        .expect("parses");
+        assert!(shape.refuse(true, &[], Some("hello")).is_some());
     }
 }
