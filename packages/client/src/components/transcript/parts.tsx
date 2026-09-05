@@ -220,18 +220,90 @@ function parseArgs(argsText: string): unknown {
 }
 
 /**
- * A collapsible payload. `list-none` so the row reads as a line, not as an OS disclosure widget.
+ * A collapsible payload.
  *
  * Omitting `open` leaves the `<details>` **uncontrolled**, and that is load-bearing rather than a
  * convenience: React only rewrites the attribute when the prop it rendered last changes, so a block
  * whose `open` is computed from content that grows (a run of thinking, a streaming result) would
  * snap shut under a reader who had opened it, at whatever token crossed the threshold. With no prop
  * there is nothing to re-apply.
+ *
+ * `marker` is where the ▸ goes, and it exists because the browser's own marker sits **before** the
+ * text and so indents the row by its own width. Down a column that is the ragged left edge
+ * `ToolRun`'s header note describes: a log row with a payload began 12px right of one without, and
+ * the raggedness encoded "this one can be opened" — which the glyph already says. `trailing` puts it
+ * at the far end of the row instead, which is where `TranscriptToolCall` has always drawn it, so the
+ * text of every machinery row starts in one place. The default stays `leading` for the one caller
+ * that is not in that column: the full-input block under a human turn.
  */
-function Disclosure({ summary, body, open }: { summary: ReactNode; body: string; open?: boolean }) {
+function Disclosure({
+  summary,
+  body,
+  open,
+  marker = "leading",
+}: {
+  summary: ReactNode;
+  body: string;
+  open?: boolean;
+  marker?: "leading" | "trailing";
+}) {
+  const trailing = marker === "trailing";
+  // Names the summary from its own text and nothing else — see the `aria-labelledby` below.
+  const labelId = useId();
   return (
-    <details open={open} className="min-w-0">
-      <summary className="cursor-pointer break-words">{summary}</summary>
+    // `group` is what lets the summary's `::after` below read the `<details>`'s own `[open]` without
+    // this becoming a controlled component — see above for why `open` is not a prop we can compute.
+    <details open={open} className={cn("min-w-0", trailing ? "group" : undefined)}>
+      <summary
+        /*
+          **The glyph is generated content, so the accessible name has to be pinned to the text.**
+
+          A `<summary>`'s name is computed from its contents, and Chrome puts CSS generated content
+          in that computation — so without this the row announces as "[warn] Vendor reply shape
+          changed, black right-pointing small triangle", which is the arrow saying out loud what
+          `aria-expanded` already says silently and correctly. A pseudo-element cannot be given
+          `aria-hidden`, so the fix is from the other end: name the element after the span that
+          holds the words, and the `::after` falls outside the name by construction.
+
+          Only in the trailing form. The leading one keeps the browser's own marker, which is UA
+          chrome and was never in the name to begin with.
+        */
+        {...(trailing ? { "aria-labelledby": labelId } : {})}
+        className={cn(
+          "cursor-pointer break-words",
+          // **Two declarations because two engines**, not because either is a guess. A `<summary>` is
+          // `display: list-item`, so `list-style: none` is what suppresses its marker in Firefox and
+          // in current Chromium; older WebKit draws the triangle through a `::-webkit-details-marker`
+          // pseudo-element instead, which `list-style` does not reach. Dropping either one leaves a
+          // native leading marker beside the trailing one on the engine it covered.
+          //
+          // The replacement is drawn in `::after` rather than in a span, and that is not a style
+          // preference. The glyph has to change with the element's own `open` state, which an
+          // uncontrolled `<details>` will not tell React — so a span means rendering *both* and
+          // hiding one in CSS, and jsdom does not apply CSS: the row's `textContent` becomes
+          // `[warn] …▸▾`, which is what a copied transcript and every text assertion would then say.
+          // A pseudo-element is out of the text tree entirely, which is the property wanted.
+          //
+          // The glyphs are written literally rather than as `\25B8` escapes, and that is the whole
+          // of why this works: Tailwind extracts class names from the **source text**, so the string
+          // it reads has to be the string the browser gets. A `'\\25B8'` in the JSX is `\25B8` at
+          // runtime and `\\25B8` on disk — two different class names, and the one Tailwind emits is
+          // not the one on the element. It fails silently as `content: ""`, which looks exactly like
+          // a marker that was never wanted.
+          trailing
+            ? "flex list-none items-start gap-1.5 [&::-webkit-details-marker]:hidden"
+              + " after:shrink-0 after:opacity-60 after:content-['▸'] group-open:after:content-['▾']"
+            : undefined,
+        )}
+      >
+        {trailing ? (
+          <span id={labelId} className="min-w-0 flex-1">
+            {summary}
+          </span>
+        ) : (
+          summary
+        )}
+      </summary>
       <pre className="mt-1 whitespace-pre-wrap break-words rounded bg-muted p-2 text-left font-mono text-xs leading-relaxed text-foreground">
         {body}
       </pre>
@@ -835,22 +907,27 @@ function ToolLine({
  * A quiet aside between turns: small, muted, and in a centred column, so it is legible but never
  * mistaken for something a participant said.
  *
- * `justify` is the *text* alignment inside that column, and it is not cosmetic. A bare marker
- * ("[status] session started") reads as an aside when it is centred; a status carrying a model's
- * thinking, or a raw tail line, is several lines of prose, and centre-justified prose is markedly
- * harder to read than the flat log it replaced. So content sets `justify="left"` and markers keep
- * the default.
+ * **What is left here is the time separator, and that is the whole list.** This used to draw every
+ * machinery row — the `[level]` log rows, the plan, the unregistered-part fallback — and it drew
+ * them in a `max-w-[min(75ch,92%)]` box centred in the pane, which on a 1024px scenario put them
+ * between 283px and 491px from the left edge while every tool row began at 61px. That is the "too
+ * much space on the left" the change this comment accompanies is about, and it is why those callers
+ * moved to {@link MachineryRow}. A rule across the middle of the page is what centring is *for*, and
+ * a separator between two days is the one thing here that is one.
+ *
+ * So the `mono` and `justify` switches are **gone rather than defaulted**: with one caller passing
+ * neither, they were two configuration points describing a choice nobody makes any more, and an
+ * option no call site exercises is an option nothing tests. The reason `justify` existed is recorded
+ * where the decision now lives — a bare marker reads as an aside when it is centred and several
+ * lines of prose do not — so a future row that needs the choice can find the argument for it in
+ * `MachineryRow` rather than inherit an untested branch.
  */
 function Meta({
   className,
-  mono = false,
-  justify = "center",
   marker,
   children,
 }: {
   className?: string;
-  mono?: boolean;
-  justify?: "center" | "left";
   /**
    * A `data-*` attribute name to hang on the row, for the one aside whose text cannot be predicted.
    *
@@ -866,14 +943,75 @@ function Meta({
       <div
         {...(marker === undefined ? {} : { [marker]: "" })}
         className={cn(
-          "min-w-0 max-w-[min(75ch,92%)] whitespace-pre-wrap break-words text-xs leading-relaxed",
-          justify === "left" ? "w-full text-left" : "text-center",
-          mono ? "font-mono" : undefined,
+          "min-w-0 max-w-[min(75ch,92%)] whitespace-pre-wrap break-words text-center text-xs leading-relaxed",
           className ?? "text-muted-foreground",
         )}
       >
         {children}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Everything in the transcript that is machinery rather than speech, in the tool block's own column.
+ *
+ * # One left edge, because a ragged one encodes nothing
+ *
+ * A reader scans the left edge of a transcript for "what happened next". Before this there were four
+ * indents down that edge: a tool row at `ml-2`, a centred `[info]` line at whatever width its own
+ * text happened to be, a left-justified `[warn]` inside a centred 75ch box, and a `[plan]` block
+ * somewhere else again. None of that raggedness carried information — a log row and a plan and a
+ * tool call are the same *kind* of thing, and the marker in front of each already says which — so it
+ * was a quarter of the pane of empty grey charged for nothing. This is `TranscriptToolCall`'s
+ * geometry, borrowed verbatim: `ml-2` under the agent's column, {@link INDENTED_MEASURE} so the row
+ * ends flush with the speech it belongs to, monospace at `text-xs`.
+ *
+ * # Aligned with the tool rows, never folded in among them
+ *
+ * The indent is all that is borrowed. None of these rows is a tool call, and none of them belongs
+ * inside a {@link ToolRun}: a reader collapsing a run's calls would otherwise take the session's own
+ * errors and warnings down with them. `e2e/log-row-alignment.spec.ts` holds both halves, and it has
+ * to be an e2e spec — jsdom reports every box as 0×0, so a unit test can only assert that a class
+ * name is in a list, which is exactly what the old centring hid behind.
+ *
+ * `kind` lands in `data-machinery-row` and is the handle those specs select on: the log's level, the
+ * literal `plan`, or an unregistered part's name. All three are untranslated, so it is stable across
+ * locales in a way the row's words are not.
+ *
+ * # No `min-w-0`, and that is checked rather than assumed
+ *
+ * `Meta` carried one and this does not, which an outside review read as a dropped guard against a
+ * long unbroken payload — a URL, a base64 blob, a single-token stack frame — forcing the row wider
+ * than the column. It does not: the automatic minimum size that `min-width: auto` stands for applies
+ * to a flex item's **main** axis, and the parent here is a *column*, so the horizontal minimum is
+ * zero already. The width is set outright (`w-full`, capped by `INDENTED_MEASURE`) and
+ * `overflow-wrap: break-word` breaks the token to fit it.
+ *
+ * Measured rather than reasoned, because that argument is one `flex-direction` away from being
+ * wrong: a 400-character unbroken token leaves the row at the column's edges with
+ * `scrollWidth === clientWidth` and adds no horizontal scroll to the viewport. `e2e/log-row-
+ * alignment.spec.ts` reproduces it, so the day this parent becomes a row the test says so.
+ */
+function MachineryRow({
+  kind,
+  className,
+  children,
+}: {
+  kind: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      data-machinery-row={kind}
+      className={cn(
+        INDENTED_MEASURE,
+        "ml-2 whitespace-pre-wrap break-words font-mono text-xs leading-relaxed",
+        className ?? "text-muted-foreground",
+      )}
+    >
+      {children}
     </div>
   );
 }
@@ -955,9 +1093,17 @@ const LEVEL_CLASS: Readonly<Record<LogLevel, string>> = {
  * whole point of the row (#93). Both are decided in the converter, so this component has no
  * exceptions in it.
  *
- * `justify="left"` whenever there is a body, for the reason `Meta`'s own header gives: a centred
- * disclosure that opens into several lines of prose is markedly harder to read than the flat log it
- * replaced.
+ * # In the tool column, and no longer in a centred one of its own
+ *
+ * These rows went through `Meta`; they go through {@link MachineryRow} now, which is where the
+ * argument for that lives. What is decided *here* is the part of it that is specific to a log row:
+ * **monospace is unconditional**, where it used to be reserved for a phase this build has no
+ * sentence for. A `[warn]` in the page's face beside a `[debug]` in the mono one is the same
+ * raggedness the indent had, one dimension over, and the marker is a logger's token either way.
+ *
+ * The disclosure's ▸ moved with it, to the end of the row — see {@link Disclosure}'s `marker`. The
+ * browser draws that glyph *before* the summary, so a row with a payload began 12px right of one
+ * without, which is a ragged edge that says only what the glyph already said.
  */
 const LogPart: DataMessagePartComponent<CadreLogData> = (props) => {
   const t = useT();
@@ -982,29 +1128,16 @@ const LogPart: DataMessagePartComponent<CadreLogData> = (props) => {
   const bare = text === "" ? data.phase ?? data.kind : undefined;
   const head = `${marker} ${bare ?? text}`;
   const body = data.body;
-  // A `note` is the emitter's own sentence and belongs on the line - see `CadreLogData.note`. It is
-  // several words of prose, so the row is left-justified when one is present for the reason `Meta`'s
-  // header gives: centre-justified prose is markedly harder to read than the flat log it replaced.
+  // A `note` is the emitter's own sentence and belongs on the line - see `CadreLogData.note`.
   const note = data.note;
   const prose = note === undefined ? head : `${head} ${note}`;
-  if (body === undefined) {
-    return (
-      <Meta
-        justify={note === undefined ? "center" : "left"}
-        mono={bare !== undefined && note === undefined}
-        className={LEVEL_CLASS[data.level]}
-      >
-        {prose}
-      </Meta>
-    );
-  }
   return (
-    <Meta justify="left" mono={bare !== undefined && note === undefined} className={LEVEL_CLASS[data.level]}>
+    <MachineryRow kind={data.level} className={LEVEL_CLASS[data.level]}>
       {/* Always collapsed, never `open`: `Disclosure` documents why an `open` computed from content
           is a trap, and here there is a second reason - a row that unfolds itself is the wall of
           payload this whole change removes, arriving one indent to the right. */}
-      <Disclosure summary={prose} body={body} />
-    </Meta>
+      {body === undefined ? prose : <Disclosure marker="trailing" summary={prose} body={body} />}
+    </MachineryRow>
   );
 };
 
@@ -1092,8 +1225,10 @@ const ThinkingPart: DataMessagePartComponent<CadreThinkingData> = ({ data }) => 
  *
  * A monospace list rather than the `Disclosure`-over-JSON that `binding_changed` and a long status
  * detail get, because a plan is the one `data-*` payload a reader *scans*: the marks have to align
- * down the left edge, and `{"entries":[{"content":…` does not. Left-justified for the reason in
- * `Meta`'s header - several lines of prose, centred, are harder to read than the log they replaced.
+ * down the left edge, and `{"entries":[{"content":…` does not. In {@link MachineryRow} for the same
+ * reason one step out: the checklist's own left edge is worth nothing if the block holding it floats
+ * in the middle of the pane, which is where `Meta` used to put it - measured at 371px in on a
+ * 1024px scenario, with the tool rows it sits between starting at 61px.
  *
  * `1/3` rather than a phase word: the question a plan row answers at a glance is how far along the
  * agent is, and the entries underneath say the rest.
@@ -1120,7 +1255,7 @@ const PlanPart: DataMessagePartComponent<CadrePlanData> = (props) => {
   // changed, so it says so rather than drawing a headless `0/0` over nothing.
   const summary = total === 0 ? "[plan] cleared" : `[plan] ${done}/${total}`;
   return (
-    <Meta mono justify="left">
+    <MachineryRow kind="plan">
       <div className="font-medium">{summary}</div>
       {entries.map((entry, index) => (
         <div
@@ -1133,7 +1268,7 @@ const PlanPart: DataMessagePartComponent<CadrePlanData> = (props) => {
           {`[${PLAN_MARK[entry.status] ?? "?"}] ${entry.content}${entry.priority === "high" ? " (high)" : ""}`}
         </div>
       ))}
-    </Meta>
+    </MachineryRow>
   );
 };
 
@@ -1236,8 +1371,15 @@ export const DATA_COMPONENTS: Record<string, DataMessagePartComponent> = {
   [partName(DATA_PART.plan)]: PlanPart as DataMessagePartComponent,
 };
 
-/** A part type we emit but forgot to register would otherwise render nothing; say so instead. */
-const DataFallback: DataMessagePartComponent = ({ name }) => <Meta mono>{`[${name}]`}</Meta>;
+/**
+ * A part type we emit but forgot to register would otherwise render nothing; say so instead.
+ *
+ * In the machinery column with the rest of them: it is a `[bracket]` row in the same vocabulary, and
+ * the one row whose text nobody chose is the last one that should be given an indent of its own.
+ */
+const DataFallback: DataMessagePartComponent = ({ name }) => (
+  <MachineryRow kind={name}>{`[${name}]`}</MachineryRow>
+);
 
 /*
   ## Rendering a part directly, and why this file owns the switch
