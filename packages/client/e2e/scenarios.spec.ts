@@ -927,12 +927,23 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   // What changed with the log ladder is where the payload sits. `compacting` has no label, so the
   // row draws the vendor's own phase under an `[info]` marker, and the detail is behind a collapsed
   // disclosure rather than inline - which is the mechanism that used to put a vendor's raw marker
-  // text in a human conversation. So: the row is visible and centred, the payload is in the tree and
-  // hidden, and one click brings it out.
+  // text in a human conversation. So: the row is on screen in the machinery column, the payload is
+  // in the tree and hidden, and one click brings it out.
+  //
+  // **Its left edge, where this used to assert its centre.** The row was drawn centred in the pane
+  // until the machinery rows moved into the tool column - see `e2e/log-row-alignment.spec.ts`. The
+  // centre reading survived the move almost intact (measured 658 against a column centre of 654,
+  // the four pixels being half the `ml-2`), which is exactly why it is the wrong thing to measure:
+  // a row spanning the column has a centre near the column's whether or not it is centred *on* it.
+  //
+  // Against the tool *run*, not the call inside it: a call sits one further `ml-2` in, under its
+  // run's header, so comparing with it would pin the row eight pixels to the right of the edge it
+  // is supposed to share.
   const status = viewport.locator("summary").filter({ hasText: "[info] compacting" });
   await expect(status).toBeVisible();
   const statusBox = (await status.boundingBox())!;
-  expect(statusBox.x + statusBox.width / 2).toBeCloseTo(centre, 0);
+  const runBox = (await page.locator("[data-tool-run]").first().boundingBox())!;
+  expect(statusBox.x).toBeCloseTo(runBox.x, 0);
 
   const detail = viewport.getByText(/Dropped 12 tool results/);
   await expect(detail).toBeHidden();

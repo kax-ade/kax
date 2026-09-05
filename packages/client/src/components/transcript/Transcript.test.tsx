@@ -392,7 +392,7 @@ describe("transcript rendering", () => {
    * the same filter. The *payload* is still gone - a marker naming a severity is not the JSON block
    * this row was cut down from.
    */
-  it("draws a model switch as one centred grey line with no payload", () => {
+  it("draws a model switch as one grey machinery row with no payload", () => {
     const { container } = mount([
       evt(0, "binding_changed", {
         tier: "T0",
@@ -403,7 +403,11 @@ describe("transcript rendering", () => {
       }),
     ]);
     const line = screen.getByText("[info] Switched model to opus");
-    expect(line.className).toContain("text-center");
+    // `text-center` until the machinery rows moved into the tool column; the *indent* is what this
+    // can still check here, and only that — jsdom reports every box as 0×0, so where the row
+    // actually lands is `e2e/log-row-alignment.spec.ts`'s business rather than this file's.
+    expect(line.dataset["machineryRow"]).toBe("info");
+    expect(line.className).toContain("ml-2");
     expect(line.className).toContain("text-muted-foreground");
     // Nothing to unfold: the pair it moved between is not on screen in any form.
     expect(container.querySelector("details")).toBeNull();
@@ -431,7 +435,7 @@ describe("transcript rendering", () => {
       }),
     ]);
     const line = screen.getByText("[info] Ada switched the model to opus");
-    expect(line.className).toContain("text-center");
+    expect(line.dataset["machineryRow"]).toBe("info");
     expect(line.className).toContain("text-muted-foreground");
     // The id is the daemon's business, not the reader's.
     expect(document.body.textContent).not.toContain("u-ada");
