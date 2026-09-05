@@ -12,7 +12,7 @@
   ],
   "dependencies": {
     "@cadre/plugin-frame-runtime": "workspace:*",
-    "dsh-aseprite": "file:vendor/dsh-aseprite-0.3.1-cadre.5.tgz"
+    "dsh-aseprite": "file:vendor/dsh-aseprite-0.3.1-cadre.6.tgz"
   },
   "peerDependencies": {
     "react": "^18.3.0",

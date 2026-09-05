@@ -11,6 +11,8 @@ trim/outline workflow. In a narrow window, maximize the editor group to give the
 more room; the workbench's restore control brings the conversation back.
 
 Projects autosave privately in the host's IndexedDB, scoped by machine and session.
+Replacing a project also replaces that saved draft, so New, Open, Load example, and
+workflow replacement require confirmation even after autosave succeeds.
 Export `.aseprite` to keep an independent editable file. PNG exports include the current
 frame and a horizontal sprite sheet. Aseprite import supports RGBA sprites with normal
 image layers; unsupported groups, tilemaps, and blend modes produce a visible error.
@@ -28,7 +30,7 @@ Production builds resolve the pinned archive with no source override.
 ![The editable Moonlit Courier animation in Pixel Studio](./example.png)
 
 The editable source is in `gear-cadre-plugin/aseprite`, adapted from upstream
-`e6804fe`; the pinned npm version is `0.3.1-cadre.5`.
+`e6804fe`; the pinned npm version is `0.3.1-cadre.6`.
 
 Validation lives in `packages/client/e2e/plugin-aseprite-*.spec.ts`, the host bridge/save
 tests, and the upstream adaptation's `npm test`. The scenario routes are

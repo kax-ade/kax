@@ -20,6 +20,46 @@ test.describe("Pixel Studio real editing", () => {
     await expect.poll(() => canvasPixels(canvas)).toEqual(after);
   });
 
+  test("saved and restored drafts require confirmation before replacement", async ({ page }) => {
+    const studio = await openPixelStudio(page);
+    const canvas = studio.getByLabel("Pixel canvas", { exact: true });
+    const original = await canvasPixels(canvas);
+    await studio.getByRole("button", { name: "Select layer Fireflies", exact: true }).click();
+    await studio.getByLabel("Brush color", { exact: true }).fill("#ff007f");
+    await drawPixel(canvas, 4, 4);
+    const edited = await canvasPixels(canvas);
+    await expect(studio.getByRole("status")).toHaveText("Draft saved to Cadre");
+    await expect(studio.locator(".px-dot.dirty")).toHaveCount(0);
+
+    const confirmation = studio.getByRole("dialog", { name: "Replace this project?", exact: true });
+    for (const name of ["✦ Load example", "New", "Open"]) {
+      await studio.getByRole("button", { name, exact: true }).click();
+      await expect(confirmation).toContainText("also replaces its saved Cadre draft");
+      await confirmation.getByRole("button", { name: "Keep editing", exact: true }).click();
+      expect(await canvasPixels(canvas)).toEqual(edited);
+    }
+    await studio.getByRole("button", { name: "◇ Workflow", exact: true }).click();
+    const workflow = studio.getByRole("dialog", { name: "Pixel workflow", exact: true });
+    await workflow.getByRole("button", { name: "Run workflow", exact: true }).click();
+    await workflow.getByRole("button", { name: "Open as new sprite", exact: true }).click();
+    await expect(confirmation).toBeVisible();
+    await confirmation.getByRole("button", { name: "Keep editing", exact: true }).click();
+    expect(await canvasPixels(canvas)).toEqual(edited);
+
+    await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
+    await expect(page.locator('iframe[title="Pixel Studio"]')).toHaveCount(0);
+    await page.getByRole("button", { name: "Plugins", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Pixel Studio", exact: true }).click();
+    await expect.poll(() => canvasPixels(canvas)).toEqual(edited);
+    await studio.getByRole("button", { name: "✦ Load example", exact: true }).click();
+    await expect(confirmation).toBeVisible();
+    await confirmation.getByRole("button", { name: "Keep editing", exact: true }).click();
+    expect(await canvasPixels(canvas)).toEqual(edited);
+    await studio.getByRole("button", { name: "✦ Load example", exact: true }).click();
+    await confirmation.getByRole("button", { name: "Replace project", exact: true }).click();
+    await expect.poll(() => canvasPixels(canvas)).toEqual(original);
+  });
+
   test("hotkeys during a stroke cannot switch its frame or drawing tool", async ({ page }) => {
     const studio = await openPixelStudio(page);
     const canvas = studio.getByLabel("Pixel canvas", { exact: true });

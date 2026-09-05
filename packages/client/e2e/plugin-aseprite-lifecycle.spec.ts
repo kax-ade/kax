@@ -91,9 +91,14 @@ test.describe("Pixel Studio draft durability", () => {
     expect(await canvasPixels(restored.getByLabel("Pixel canvas", { exact: true }))).toEqual(expected);
     // Closing the host tab has its own durability decision; requesting a browser download must
     // not clear that guard merely because an <a download> click was dispatched.
-    await page.evaluate(() => { void window.__cadreWorkbench!.closeActiveEditor(); });
-    await expect(page.getByText("This Pixel Studio draft has not been saved.", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Keep editing", exact: true }).click();
+    const confirmation = page.waitForEvent("dialog");
+    const closing = page.getByRole("tab", { name: /^Pixel Studio(?:,|$)/ }).getByRole("button", { name: /^Close/ }).click();
+    const prompt = await confirmation;
+    expect(prompt.type()).toBe("confirm");
+    expect(prompt.message()).toContain("This Pixel Studio draft has not been saved.");
+    expect(prompt.message()).toContain("A browser download cannot confirm that a file was saved.");
+    await prompt.dismiss(); // Keep editing in the browser's native host confirmation.
+    await closing;
     await expect(restored.getByLabel("Pixel canvas", { exact: true })).toBeVisible();
     expect(await canvasPixels(restored.getByLabel("Pixel canvas", { exact: true }))).toEqual(expected);
   });

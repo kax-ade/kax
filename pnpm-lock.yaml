@@ -40,6 +40,9 @@ importers:
       '@assistant-ui/react':
         specifier: 0.15.8
         version: 0.15.8(@types/react-dom@18.3.7(@types/react@18.3.31))(@types/react@18.3.31)(ioredis@5.11.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(use-sync-external-store@1.6.0(react@18.3.1))
+      '@cadre/3d-previewer-plugin':
+        specifier: workspace:*
+        version: link:../../plugins/3d-previewer
       '@cadre/aseprite-plugin':
         specifier: workspace:*
         version: link:../../plugins/aseprite
@@ -52,9 +55,6 @@ importers:
       '@cadre/desktop-pet-plugin':
         specifier: workspace:*
         version: link:../../plugins/desktop-pet
-      '@cadre/3d-previewer-plugin':
-        specifier: workspace:*
-        version: link:../../plugins/3d-previewer
       '@cadre/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../../plugins/frame-runtime
@@ -433,14 +433,23 @@ importers:
         specifier: ^5
         version: 5.4.21(@types/node@22.20.1)
 
+  plugins/3d-previewer:
+    dependencies:
+      '@cadre/plugin-frame-runtime':
+        specifier: workspace:*
+        version: link:../frame-runtime
+      pbr-render:
+        specifier: file:vendor/pbr-render-0.1.0-cadre.1.tgz
+        version: file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.1.tgz
+
   plugins/aseprite:
     dependencies:
       '@cadre/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
       dsh-aseprite:
-        specifier: file:vendor/dsh-aseprite-0.3.1-cadre.5.tgz
-        version: file:plugins/aseprite/vendor/dsh-aseprite-0.3.1-cadre.5.tgz(react@18.3.1)
+        specifier: file:vendor/dsh-aseprite-0.3.1-cadre.6.tgz
+        version: file:plugins/aseprite/vendor/dsh-aseprite-0.3.1-cadre.6.tgz(react@18.3.1)
       react:
         specifier: ^18.3.0
         version: 18.3.1
@@ -480,15 +489,6 @@ importers:
   plugins/desktop-pet: {}
 
   plugins/frame-runtime: {}
-
-  plugins/3d-previewer:
-    dependencies:
-      '@cadre/plugin-frame-runtime':
-        specifier: workspace:*
-        version: link:../frame-runtime
-      pbr-render:
-        specifier: file:vendor/pbr-render-0.1.0-cadre.1.tgz
-        version: file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.1.tgz
 
   plugins/ui-studio:
     dependencies:
@@ -2830,9 +2830,9 @@ packages:
   dompurify@3.4.12:
     resolution: {integrity: sha512-zQvGet8Z2sWbQhCmfFz/T5QWH2oBmjnqK3qvOjaqaNLrLEF912WamU+ohnTp0TCep/MFVHpdJuCZEdFOdTnEFg==}
 
-  dsh-aseprite@file:plugins/aseprite/vendor/dsh-aseprite-0.3.1-cadre.5.tgz:
-    resolution: {integrity: sha512-PkgTo+GTWIsgW1OIvxBtu+KM0j+0+5DlR39vC4/JPNiX+Le1j72ggARTFtaHdQWT6Xcy69rGEz/zeS0DwScABQ==, tarball: file:plugins/aseprite/vendor/dsh-aseprite-0.3.1-cadre.5.tgz}
-    version: 0.3.1-cadre.5
+  dsh-aseprite@file:plugins/aseprite/vendor/dsh-aseprite-0.3.1-cadre.6.tgz:
+    resolution: {integrity: sha512-+4kSuV3pest57SpXJnvefWtLy6vjagCjCOhM/adlTqk/V2Wwzxrxp2UHLqyXCS/mwKlrppuNLmm+FEug5UqHlg==, tarball: file:plugins/aseprite/vendor/dsh-aseprite-0.3.1-cadre.6.tgz}
+    version: 0.3.1-cadre.6
     peerDependencies:
       '@deepseek-ai/cordis': ^4.0.1
       react: ^18.0.0 || ^19.0.0
@@ -6450,7 +6450,7 @@ snapshots:
     optionalDependencies:
       '@types/trusted-types': 2.0.7
 
-  dsh-aseprite@file:plugins/aseprite/vendor/dsh-aseprite-0.3.1-cadre.5.tgz(react@18.3.1):
+  dsh-aseprite@file:plugins/aseprite/vendor/dsh-aseprite-0.3.1-cadre.6.tgz(react@18.3.1):
     dependencies:
       react: 18.3.1
 
