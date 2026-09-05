@@ -8,9 +8,13 @@
 //!
 //! 1. **Grants are roots, never paths.** A project, a checkout, a worktree, a session cwd. There is
 //!    no way to grant `/etc/passwd` and no way to grant `**`.
-//! 2. **Deny by default.** A path under no granted root is refused — including when no policy is
-//!    configured at all, which is why [`crate::FsManager`] without an authorizer answers every
-//!    root-scoped operation with `no-policy` rather than serving it.
+//! 2. **Deny by default, with one stated exception.** A path under no granted root is refused —
+//!    including when no policy is configured at all, which is why [`crate::FsManager`] without an
+//!    authorizer answers every root-scoped operation with `no-policy` rather than serving it. The
+//!    exception is an **owner reading** such a path, and only where the daemon has asked for it
+//!    with [`FsAuthorizer::with_unscoped_owner_reads`], so that a file named in a conversation can
+//!    be opened wherever it is; see [`unscoped_read`] for what bounds that, what it costs, and why
+//!    it is temporary. Writes and non-owner roles are unaffected, and the flag is off by default.
 //! 3. **Roles decide read versus write**, and they are the roles that already exist. `observer`
 //!    (the relay's `viewer`) reads; `collaborator` and `owner` (`member` and above) write. No
 //!    second ACL: a filesystem-specific permission list would be a second permission system to
@@ -209,6 +213,80 @@ pub fn can_write(role: Option<Role>) -> bool {
     matches!(role, Some(Role::Owner | Role::Collaborator))
 }
 
+/// The id every out-of-root read is attributed to, so a log can tell them apart from a grant.
+pub const UNSCOPED_ROOT_ID: &str = "unscoped";
+
+/// A path under no root: allowed for an **owner's read** when the daemon asked for that, refused
+/// for everything else.
+///
+/// # Why this exists, and what it costs
+///
+/// A file named in a chat is opened by clicking it (`packages/client/src/components/openFilePath.ts`),
+/// and agents name files outside the project constantly — a scratch file under the temp directory, a
+/// config in the home directory, a sibling checkout nobody registered. Every one of those was
+/// refused before this, and the refusal reached the reader as a broken link with no way forward
+/// short of registering the folder as a project.
+///
+/// So root-scoping is relaxed, **deliberately and as a stopgap**, along three axes that bound what
+/// it gives away:
+///
+/// 1. **Off unless asked for.** [`FsAuthorizer::with_unscoped_owner_reads`] defaults to `false`, so
+///    every other embedding of this crate — and every test in it that is not about this rule — keeps
+///    deny-by-default untouched.
+/// 2. **`owner` only.** `collaborator` and `observer` keep the old rule exactly. Sharing a machine
+///    read-only shares the *project*, and it must not silently become a share of the disk — which is
+///    the one property a relaxation like this could spend without anyone noticing.
+/// 3. **Reads only.** A write outside every root is still `outside-roots`. Opening a file to look at
+///    it is what the feature needs; a webview that can write anywhere on the machine is a much
+///    larger hole than one that can read, and nothing in the feature asks for it.
+///
+/// # What it does cost, stated rather than discovered later
+///
+/// For an owner's read, the containment machinery above stops applying, because there is no root
+/// left to be contained by: `..` traversal, prefix evasion and symlink escape are all *moot* rather
+/// than *checked*. That is the actual size of this decision — not "files outside the project can be
+/// opened" but "for an owner's read, path containment is no longer enforced at all" — and it is why
+/// the flag exists rather than the branch being unconditional.
+///
+/// The two refusals above this in [`FsAuthorizer::authorize`] are untouched and apply to an owner
+/// as much as to anyone: a **relative** path is still refused (resolving one against the daemon's
+/// own working directory is the hole the Rust port closed on purpose), and a **Windows reserved
+/// device name** is still refused (`std::fs` reports success writing to `C:\project\NUL` and
+/// discards the bytes). Neither is about scoping, so neither is relaxed here.
+///
+/// The client says which side of the line a file is on rather than hiding it: a path outside the
+/// project draws with a mark naming the folder and the machine
+/// (`packages/client/src/components/transcript/fileLinks.tsx`).
+///
+/// **This is not the end state.** A real grant model for out-of-project reads is tracked in the
+/// follow-up issue linked from `docs/superpowers/specs/2026-09-06-clickable-file-mentions-design.md`
+/// §6; until it lands, this function is the whole of the policy and the place to change it.
+fn unscoped_read(
+    authorizer: &FsAuthorizer,
+    role: Role,
+    access: FsAccess,
+    absolute: &str,
+) -> FsDecision {
+    if !authorizer.unscoped_owner_reads || role != Role::Owner || access != FsAccess::Read {
+        return FsDecision::denied(FsDenialReason::OutsideRoots);
+    }
+    // Held back *before* the exception, and answered with the ordinary refusal so that a probe
+    // cannot tell "this is protected" from "this is outside every root" - the same reason the
+    // module header gives for making a refusal indistinguishable from an absence.
+    for protected in &authorizer.unscoped_protected {
+        let root = paths::lexical_resolve(authorizer.flavor, protected);
+        if paths::is_under_root(&root, absolute) {
+            return FsDecision::denied(FsDenialReason::OutsideRoots);
+        }
+    }
+    FsDecision::Allowed {
+        // The file's own path as the grant. Not its directory: a grant is what the decision was
+        // made about, and widening it to a folder here would report a scope that was never checked.
+        root: FsRootGrant::new(UNSCOPED_ROOT_ID, FsRootKind::Other, absolute.to_string()),
+        path: absolute.to_string(),
+    }
+}
+
 /// A connection that arrived over a relay uplink.
 ///
 /// The `relay:` prefix is the same one `RelayForwarder.replyContextFor` mints; it cannot be
@@ -347,6 +425,8 @@ pub struct FsAuthorizer {
     resolve_symlinks: bool,
     probe: Arc<dyn PathProbe>,
     flavor: Flavor,
+    unscoped_owner_reads: bool,
+    unscoped_protected: Vec<String>,
 }
 
 impl std::fmt::Debug for FsAuthorizer {
@@ -372,7 +452,32 @@ impl FsAuthorizer {
             resolve_symlinks: true,
             probe: Arc::new(HostPathProbe),
             flavor: Flavor::host(),
+            unscoped_owner_reads: false,
+            unscoped_protected: Vec::new(),
         }
+    }
+
+    /// Let an **owner read** a path under no granted root, except under `protected`. Off unless
+    /// called.
+    ///
+    /// Off by default for the reason stated over `new`: a security decision made by omission is one
+    /// some composition root gets without stating it. `cadred` turns it on
+    /// (`crates/cadred/src/fs.rs`); every other caller — and every test that is not about this
+    /// exception — keeps deny-by-default and therefore keeps every containment property this module
+    /// has.
+    ///
+    /// `protected` are roots the exception must **not** reach, and they are refused ahead of it:
+    /// `cadred` passes its own state directory, which holds the machine's auth key rather than any
+    /// file a conversation would name. Passing an empty list is a way of saying "nothing is held
+    /// back", and is meant to read as the deliberate choice it is.
+    ///
+    /// See [`unscoped_read`] for what this does and does not give away, and why it is a stopgap
+    /// rather than the end state.
+    #[must_use]
+    pub fn with_unscoped_owner_reads(mut self, protected: Vec<String>) -> Self {
+        self.unscoped_owner_reads = true;
+        self.unscoped_protected = protected;
+        self
     }
 
     /// Follow links before deciding. Default **true**.
@@ -459,14 +564,12 @@ impl FsAuthorizer {
         }
 
         let roots = (self.roots_of)();
-        if roots.is_empty() {
-            return FsDecision::denied(FsDenialReason::OutsideRoots);
-        }
-        let Some(matched) = roots.into_iter().find(|root| {
+        let matched = roots.into_iter().find(|root| {
             self.resolved_root(root)
                 .is_some_and(|root| paths::is_under_root(&root, &absolute))
-        }) else {
-            return FsDecision::denied(FsDenialReason::OutsideRoots);
+        });
+        let Some(matched) = matched else {
+            return unscoped_read(self, role, access, &absolute);
         };
 
         if self.resolve_symlinks && !self.real_contains(&matched, &absolute).await {
@@ -730,6 +833,103 @@ mod tests {
                 .authorize(&local(), "/srv/project/inside.txt", FsAccess::Read)
                 .await,
             FsDecision::denied(FsDenialReason::OutsideRoots)
+        );
+    }
+
+    // ---------------------------------------------------------------- //
+    // Rule 2, the stated exception: an owner's read outside every root
+    // ---------------------------------------------------------------- //
+
+    /// The same authorizer with the exception turned on, which is how `cadred` builds it.
+    fn unscoped(grants: Vec<FsRootGrant>, role: Option<Role>) -> FsAuthorizer {
+        authorizer(grants, role).with_unscoped_owner_reads(Vec::new())
+    }
+
+    #[tokio::test]
+    async fn an_owner_reads_a_path_outside_every_root_when_the_daemon_asked_for_that() {
+        let authz = unscoped(vec![project()], Some(Role::Owner)).with_symlink_resolution(false);
+        let decision = authz
+            .authorize(&local(), "/tmp/scratch/report.md", FsAccess::Read)
+            .await;
+        assert_eq!(
+            decision,
+            FsDecision::Allowed {
+                root: FsRootGrant::new(UNSCOPED_ROOT_ID, FsRootKind::Other, "/tmp/scratch/report.md"),
+                path: "/tmp/scratch/report.md".to_string(),
+            }
+        );
+    }
+
+    /// The flag is the whole difference: identical request, default authorizer, old answer. This is
+    /// what keeps every other test in this file meaningful.
+    #[tokio::test]
+    async fn the_same_read_is_refused_by_default() {
+        let authz = authorizer(vec![project()], Some(Role::Owner));
+        assert_eq!(
+            authz
+                .authorize(&local(), "/tmp/scratch/report.md", FsAccess::Read)
+                .await,
+            FsDecision::denied(FsDenialReason::OutsideRoots)
+        );
+    }
+
+    /// Sharing a machine shares the project, never the disk — the property the `owner` scoping
+    /// exists to keep. A `collaborator` may write inside a root, so this is not about write access.
+    #[tokio::test]
+    async fn a_collaborator_and_an_observer_are_still_refused_outside_the_roots() {
+        for role in [Role::Collaborator, Role::Observer] {
+            let authz = unscoped(vec![project()], Some(role));
+            assert_eq!(
+                authz
+                    .authorize(&remote(), "/tmp/scratch/report.md", FsAccess::Read)
+                    .await,
+                FsDecision::denied(FsDenialReason::OutsideRoots),
+                "{role:?} read outside every root"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_owner_still_may_not_write_outside_every_root() {
+        let authz = unscoped(vec![project()], Some(Role::Owner));
+        assert_eq!(
+            authz
+                .authorize(&local(), "/tmp/scratch/report.md", FsAccess::Write)
+                .await,
+            FsDecision::denied(FsDenialReason::OutsideRoots)
+        );
+    }
+
+    /// The two refusals that are correctness rather than scoping survive the exception. A relative
+    /// path would otherwise be resolved against the daemon's own working directory, and a Windows
+    /// device name is a sink that reports success and discards the bytes.
+    #[tokio::test]
+    async fn the_exception_does_not_reach_a_relative_path_or_a_device_name() {
+        let posix = unscoped(vec![project()], Some(Role::Owner));
+        assert_eq!(
+            posix.authorize(&local(), "sub/file.txt", FsAccess::Read).await,
+            FsDecision::denied(FsDenialReason::OutsideRoots)
+        );
+
+        let windows = FsAuthorizer::new(roots_of(vec![project()]), role_of(Some(Role::Owner)))
+            .with_flavor(Flavor::Windows)
+            .with_unscoped_owner_reads(Vec::new());
+        assert_eq!(
+            windows.authorize(&local(), r"C:\elsewhere\NUL", FsAccess::Read).await,
+            FsDecision::denied(FsDenialReason::OutsideRoots)
+        );
+    }
+
+    /// A caller with no role learns nothing, exception or not — the ordering rule at the top of
+    /// `authorize`.
+    #[tokio::test]
+    async fn the_exception_does_not_give_a_roleless_caller_anything() {
+        let authz = unscoped(vec![project()], None);
+        assert_eq!(
+            authz
+                .authorize(&remote(), "/tmp/scratch/report.md", FsAccess::Read)
+                .await,
+            FsDecision::denied(FsDenialReason::NoRole)
         );
     }
 

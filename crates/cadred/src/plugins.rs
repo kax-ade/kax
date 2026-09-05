@@ -1516,7 +1516,7 @@ mod tests {
         let authorizer = || {
             crate::asset_studio::StudioAuthorizer::new(
                 Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
-                crate::fs::create_fs_authorizer(&projects, &manager),
+                crate::fs::create_fs_authorizer(&projects, &manager, dir),
             )
         };
         (

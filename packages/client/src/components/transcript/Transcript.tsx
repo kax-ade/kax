@@ -54,6 +54,7 @@ import {
 import { captureContentAnchor, contentAnchorDrift, type ContentAnchor } from "./scroll-anchor.js";
 import { ToolRun } from "./ToolRun.js";
 import { ViewerProvider } from "./viewer.js";
+import { FileLinkProvider } from "./fileLinks.js";
 
 /**
  * The transcript, mounted on assistant-ui (spec §8).
@@ -563,7 +564,10 @@ export function TranscriptRuntimeProvider({
           ownsUnattributed={ownsUnattributed}
           unattributedAuthor={unattributedAuthor}
         >
-          {children}
+          {/* Resolves this conversation's machine once for every file path rendered below it. A
+              session the store does not know - an archive, read with no daemon behind it - yields
+              no host, and the paths in it render as prose. See `fileLinks.tsx`. */}
+          <FileLinkProvider sessionId={sessionId}>{children}</FileLinkProvider>
         </ViewerProvider>
       </WindowContext.Provider>
     </AssistantRuntimeProvider>

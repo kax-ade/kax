@@ -122,12 +122,27 @@ A failure surfaces inline on the link — a title and a muted state — never a 
 `crates/cadre-fs/src/authorizer.rs` denies by default and grants **roots**, never paths: projects,
 worktrees, checkouts, session cwds. A path outside all of them is refused before any syscall.
 
-That refusal is relaxed here, and the relaxation is scoped:
+That refusal is relaxed here, and the relaxation is scoped three ways:
 
-- **`owner`** — when no root matches, the path is allowed. This covers the person driving the
-  machine, including when they reach it over a relay.
-- **`collaborator` and `observer`** — unchanged. Sharing a machine read-only shares the project, not
-  the disk, and that is the one property this change must not quietly spend.
+- **Off unless asked for.** `FsAuthorizer::with_unscoped_owner_reads` defaults to `false`; `cadred`
+  is the single caller that turns it on. Every other embedding of `cadre-fs` keeps deny-by-default,
+  and so does every test in it that is not about this rule — which is what keeps the crate's
+  traversal, prefix-evasion and symlink-escape tests as strong as they were.
+- **`owner` only.** When no root matches, the path is allowed for the machine's owner — the person
+  driving it, including over a relay. `collaborator` and `observer` are unchanged: sharing a machine
+  read-only shares the project, not the disk, and that is the one property this must not quietly
+  spend.
+- **Reads only.** A write outside every root is still refused. Opening a file to look at it is what
+  the feature needs; a webview that can write anywhere on the machine is a far larger hole, and
+  nothing here asks for it. The consequence is that an out-of-project file opens read-only and a
+  save is refused — accepted, and named in the follow-up issue.
+
+**What it costs, stated rather than discovered later.** For an owner's read there is no root left to
+be contained by, so `..` traversal, prefix evasion and symlink escape stop being *checked* — they
+become moot. The honest size of this decision is not "files outside the project can be opened" but
+"for an owner's read, path containment is no longer enforced". That is why it is a flag set at one
+composition root rather than a branch in the policy, and why the follow-up issue is filed rather
+than merely intended.
 
 Two refusals **stay** for every role, because they are correctness rather than scoping:
 

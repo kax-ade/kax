@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode, type RefObject } from "react";
 import { useAuiState } from "@assistant-ui/react";
 import type {
   DataMessagePartComponent,
@@ -11,7 +11,9 @@ import type { TFunction } from "i18next";
 import { cn } from "../../lib/utils.js";
 import { MarkdownContent } from "../markdown/Markdown.js";
 import { HeldNotice, MentionedText } from "./MentionedText.js";
-import { outputLines, resultText, toolHeadline } from "./tool-line.js";
+import { FileLink, LinkedPaths } from "./fileLinks.js";
+import { parseFileRef } from "./filePaths.js";
+import { outputLines, resultText, toolFilePath, toolHeadline } from "./tool-line.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
 import { useViewer } from "./viewer.js";
 import {
@@ -717,6 +719,15 @@ export function TranscriptToolCall({
   */
   const lines = open || orphan ? outputLines(output) : [];
   const headline = toolHeadline(toolName, args);
+  /*
+    The file this call names, if it names one. `toolFilePath` reads the vendor's own `file_path`
+    rather than inspecting the headline, so the link points at the whole path while the label stays
+    clipped to the row - see `tool-line.ts`.
+  */
+  const fileTarget = useMemo(() => {
+    const path = toolFilePath(toolName, args);
+    return path === undefined ? undefined : parseFileRef(path);
+  }, [toolName, args]);
   const status = running
     ? t("session.transcript.toolRunning")
     : failed
@@ -725,29 +736,62 @@ export function TranscriptToolCall({
 
   const header = (
     <>
-      {/* The dot is the status, as Claude Code draws it. It is `aria-hidden` and followed by the
-          same word in text, because colour on its own is exactly the cue a reader who cannot see
-          it does not get — which is why the row it replaced said `[ok]` in words. */}
-      <span
-        aria-hidden
-        className={cn(
-          "mt-[0.4em] h-1.5 w-1.5 shrink-0 rounded-full",
-          running
-            ? "animate-pulse bg-muted-foreground motion-reduce:animate-none"
-            : failed
-              ? "bg-destructive"
-              : "bg-ok",
-        )}
-      />
-      <span className="sr-only">{status}</span>
+      {/*
+        The disclosure, and **only as far as the tool's name**.
+
+        It used to wrap the whole row, which was the better click target and is why the change is
+        recorded here rather than left to be rediscovered: the argument beside the name is now a
+        link to the file (see the span below), and a control inside a control is not a shape HTML
+        has. A button containing a button is invalid, and a keyboard reaching the inner one has no
+        way to say which of the two it meant. So the row is a plain box and the two affordances sit
+        side by side in it — the name folds the call, the path opens the file.
+
+        The dot travels *inside* the button rather than beside it, so the target is a word and a
+        marker rather than a word alone. It is `aria-hidden` and followed by the same word in text,
+        because colour on its own is exactly the cue a reader who cannot see it does not get — which
+        is why the row it replaced said `[ok]` in words.
+      */}
+      <Toggle
+        enabled={hasBody}
+        open={open}
+        bodyId={bodyId}
+        buttonRef={anchor.ref}
+        onToggle={() => anchor.hold(() => setOpen((was) => !was))}
+      >
+        <span
+          aria-hidden
+          className={cn(
+            "mt-[0.4em] h-1.5 w-1.5 shrink-0 rounded-full",
+            running
+              ? "animate-pulse bg-muted-foreground motion-reduce:animate-none"
+              : failed
+                ? "bg-destructive"
+                : "bg-ok",
+          )}
+        />
+        <span className="sr-only">{status}</span>
+        <span className="text-foreground">{toolName}</span>
+      </Toggle>
       {/* The header is one line by nature — a name and the argument that identifies the call — so it
           is cut rather than wrapped while the block is closed. A long path is the ordinary case, and
           wrapping it pushed the result two rows down for no gain. Opened, it wraps with everything
           else, because then the reader wants the whole path. */}
-      <span className={cn("min-w-0 flex-1 text-foreground", open ? "break-words" : "truncate")}>
-        {toolName}
-        {headline === undefined ? null : (
-          <span className="text-muted-foreground">{`(${headline})`}</span>
+      <span
+        className={cn(
+          "min-w-0 flex-1 text-muted-foreground",
+          open ? "break-words" : "truncate",
+        )}
+      >
+        {headline === undefined ? null : fileTarget === undefined ? (
+          `(${headline})`
+        ) : (
+          // The argument *is* the file, so the argument is the link. `fileTarget` carries the whole
+          // path while `headline` is the clipped label — see `toolFilePath`.
+          <>
+            {"("}
+            <FileLink target={fileTarget}>{headline}</FileLink>
+            {")"}
+          </>
         )}
       </span>
       {/*
@@ -794,29 +838,13 @@ export function TranscriptToolCall({
         "ml-2 overflow-hidden font-mono text-xs leading-relaxed",
       )}
     >
-      {orphan ? null : hasBody ? (
-        <button
-          type="button"
-          aria-expanded={open}
-          /*
-            **Only while the body exists**, for the reason `ToolRun` records: the body is now
-            unmounted when closed, and `aria-controls` naming an absent id is a dangling reference.
-            `aria-expanded` alone is complete for a closed disclosure. This was correct until the
-            change that stopped rendering the body, which is exactly the kind of regression a diff
-            hides — the attribute did not move, its referent did.
-          */
-          {...(open ? { "aria-controls": bodyId } : {})}
-          ref={anchor.ref}
-          className="flex w-full items-start gap-1.5 text-left hover:opacity-80"
-          onClick={() => anchor.hold(() => setOpen((was) => !was))}
-        >
-          {header}
-        </button>
-      ) : (
-        // Nothing to open — a call still running, or one whose result was empty. A button that
-        // toggles nothing announces an affordance that is not there.
-        <div className="flex w-full items-start gap-1.5">{header}</div>
-      )}
+      {/*
+        One shape whether or not there is a body, because the disclosure moved inside `header` (see
+        there). What used to distinguish the two branches — a button around everything, or a div —
+        is now the `enabled` flag on {@link Toggle}, which is the same rule stated where it applies:
+        a button that toggles nothing announces an affordance that is not there.
+      */}
+      {orphan ? null : <div className="flex w-full items-start gap-1.5">{header}</div>}
       {/*
         Unmounted rather than emptied when closed, which is what makes the one-line rule pay for
         itself: a closed call costs one row of DOM instead of a `<div>` holding nothing. It is also
@@ -838,12 +866,61 @@ export function TranscriptToolCall({
               key={index}
               corner={index === 0 && input === undefined}
             >
-              {line}
+              {/* Grep hits, glob listings, an `ls` — a tool's output is where most of the paths in
+                  a transcript are, and `LinkedPaths` is the same grammar the prose uses. */}
+              <LinkedPaths text={line} />
             </ToolLine>
           ))}
         </div>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The tool row's disclosure: a button when there is something to open, and the same markup without
+ * one when there is not.
+ *
+ * A component rather than two branches at the call site because the *contents* are identical and
+ * the difference is one element — written twice, the dot and the status word would be two places to
+ * keep in step, and the version inside the button is the one a diff would forget.
+ */
+function Toggle({
+  enabled,
+  open,
+  bodyId,
+  buttonRef,
+  onToggle,
+  children,
+}: {
+  enabled: boolean;
+  open: boolean;
+  bodyId: string;
+  buttonRef: RefObject<HTMLButtonElement>;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  if (!enabled) {
+    return <span className="flex shrink-0 items-start gap-1.5">{children}</span>;
+  }
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      /*
+        **Only while the body exists**, for the reason `ToolRun` records: the body is unmounted when
+        closed, and `aria-controls` naming an absent id is a dangling reference. `aria-expanded`
+        alone is complete for a closed disclosure. This was correct until the change that stopped
+        rendering the body, which is exactly the kind of regression a diff hides — the attribute did
+        not move, its referent did.
+      */
+      {...(open ? { "aria-controls": bodyId } : {})}
+      ref={buttonRef}
+      className="flex shrink-0 items-start gap-1.5 text-left hover:opacity-80"
+      onClick={onToggle}
+    >
+      {children}
+    </button>
   );
 }
 

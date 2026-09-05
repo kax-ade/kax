@@ -882,17 +882,32 @@ async function persistWorkbenchStateOnHide(): Promise<void> {
  * Open a file in the editor part.
  *
  * The way in, now that there is no file tree to browse from (`views.tsx`): the
- * scenarios drive it, and it is what a "open this path" affordance would call. The
+ * scenarios drive it, the previewer's picker calls it, and it is what the "open
+ * this path" affordance in a transcript calls (`components/openFilePath.ts`). The
  * root must already be registered, or the provider refuses the read as
  * `NoPermissions`.
+ *
+ * `position` is 1-based in both axes, which is what a `file.ts:42:7` written in a
+ * transcript means and what VS Code's `selection` wants - so there is no
+ * conversion here, and the absence of one is deliberate rather than overlooked. A
+ * position with no column lands at the start of the line.
  */
-export async function openFileEditor(machineId: string, path: string): Promise<void> {
+export async function openFileEditor(
+  machineId: string,
+  path: string,
+  position?: { line: number; column?: number },
+): Promise<void> {
   await workbenchReady();
   const { getService, IEditorService } = await import("@codingame/monaco-vscode-api");
   const editorService = await getService(IEditorService);
   await editorService.openEditor({
     resource: toCadreUri(machineId, path, { windows: machineWindows(machineId, path) }),
-    options: { pinned: true },
+    options: {
+      pinned: true,
+      ...(position === undefined
+        ? {}
+        : { selection: { startLineNumber: position.line, startColumn: position.column ?? 1 } }),
+    },
   });
 }
 

@@ -11,11 +11,19 @@
  * and "what is its type" - so a two-field shape is both honest and enough.
  */
 
-/** As much of an mdast node as either plugin looks at. */
+/** As much of an mdast node as any plugin here looks at. */
 interface MdNode {
   type: string;
   value?: string;
   children?: MdNode[];
+  /** `link.url` — read and rewritten by {@link remarkFilePaths}, ignored by the other two. */
+  url?: string;
+  /**
+   * mdast's escape hatch into hast. {@link remarkFilePaths} sets `hName`/`hProperties` on a node
+   * of its own invention, which is what turns it into a `<cadre-file>` element the component map
+   * can claim — see the note there about why this is not done with a URL scheme.
+   */
+  data?: { hName?: string; hProperties?: Record<string, string> };
   /**
    * Where the node came from in the source. Neither plugin reads it, but
    * {@link remarkHtmlAsText} must **carry it across** the node it replaces: `lineMap.ts` stamps
@@ -125,3 +133,104 @@ export const remarkSoftBreaks: MdPlugin = () => (tree) => {
   };
   walk(tree);
 };
+
+/** The element name a path becomes, claimed by the component map in `Markdown.tsx`. */
+export const FILE_PATH_TAG = "cadre-file";
+
+/** Where the path is carried across into hast. A `data-*` name, because hast lower-cases the rest. */
+export const FILE_PATH_ATTRIBUTE = "data-cadre-path";
+
+/** The one thing this plugin needs to know, injected so `plugins.ts` stays free of the grammar. */
+export type FilePathMatcher = (text: string) => { start: number; end: number }[];
+
+/**
+ * Mark file paths in prose, so `Markdown.tsx` can draw them as links.
+ *
+ * ## Why a custom element and not a link with a scheme
+ *
+ * The obvious shape is to emit an mdast `link` whose url is `cadre-file:…` and to dispatch on it in
+ * the `a` component. It was rejected: `react-markdown` sanitizes hrefs with `defaultUrlTransform`,
+ * so the scheme would have to be allowed through — and allowing it means an **agent** can write
+ * `[README.md](cadre-file:/somewhere/else)` in its own output and have this renderer draw a link
+ * whose label denies where it goes. A node type that exists only after this plugin has run cannot
+ * be authored in markdown at all, which is the property worth having in a renderer whose input is
+ * model output.
+ *
+ * ## What it walks
+ *
+ * `text` nodes are split. A whole `inlineCode` node is converted when *all* of it is a path, which
+ * is how agents write them (`` `src/App.tsx` ``); a code span with prose in it is left alone rather
+ * than cut up, because splitting a code span changes what it says.
+ *
+ * `link` subtrees are **not** descended into — a link inside a link is not a tree the renderer can
+ * draw. A link that this app cannot open (a relative one, which `Markdown.tsx` renders as dead
+ * text) is converted whole instead when its url is a path, which is what makes
+ * `[the spec](docs/design.md)` clickable rather than inert.
+ *
+ * `code` (a fence) is skipped by construction: it carries its text in `value` and has no children,
+ * so the walk never reaches into it.
+ */
+export const remarkFilePaths =
+  (match: FilePathMatcher): MdPlugin =>
+  () =>
+  (tree) => {
+    const mark = (text: string): MdNode => ({
+      type: "cadreFilePath",
+      data: { hName: FILE_PATH_TAG, hProperties: { [FILE_PATH_ATTRIBUTE]: text } },
+      children: [{ type: "text", value: text }],
+    });
+
+    const walk = (node: MdNode): void => {
+      const children = node.children;
+      if (!children) return;
+      // Backwards, because a splice below replaces one child with several — `remarkSoftBreaks`
+      // records the same reason for the same shape.
+      for (let index = children.length - 1; index >= 0; index -= 1) {
+        const child = children[index]!;
+        if (child.type === "link") {
+          const url = child.url ?? "";
+          if (match(url).some((span) => span.start === 0 && span.end === url.length)) {
+            children[index] = {
+              type: "cadreFilePath",
+              data: { hName: FILE_PATH_TAG, hProperties: { [FILE_PATH_ATTRIBUTE]: url } },
+              children: child.children ?? [],
+            };
+          }
+          continue;
+        }
+        if (child.type === "inlineCode") {
+          const value = child.value ?? "";
+          if (match(value).some((span) => span.start === 0 && span.end === value.length)) {
+            // **Wrapped, not replaced.** A code span keeps its monospace chip and becomes
+            // clickable; converting it to plain text would have taken the chip away from every
+            // `` `src/App.tsx` `` an agent writes, which is most of the paths in a transcript.
+            children[index] = {
+              type: "cadreFilePath",
+              data: { hName: FILE_PATH_TAG, hProperties: { [FILE_PATH_ATTRIBUTE]: value } },
+              children: [child],
+            };
+          }
+          continue;
+        }
+        if (child.type !== "text") {
+          walk(child);
+          continue;
+        }
+        const value = child.value ?? "";
+        const spans = match(value);
+        if (spans.length === 0) continue;
+        const pieces: MdNode[] = [];
+        let cursor = 0;
+        for (const span of spans) {
+          if (span.start > cursor) {
+            pieces.push({ type: "text", value: value.slice(cursor, span.start) });
+          }
+          pieces.push(mark(value.slice(span.start, span.end)));
+          cursor = span.end;
+        }
+        if (cursor < value.length) pieces.push({ type: "text", value: value.slice(cursor) });
+        children.splice(index, 1, ...pieces);
+      }
+    };
+    walk(tree);
+  };

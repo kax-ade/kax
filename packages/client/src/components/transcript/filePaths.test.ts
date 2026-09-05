@@ -1,0 +1,158 @@
+import { describe, expect, it } from "vitest";
+import { hasFilePath, parseFileRef, segmentPaths } from "./filePaths.js";
+
+/** The link text of every path segment, in order — what a reader would see underlined. */
+function linked(text: string): string[] {
+  return segmentPaths(text)
+    .filter((segment) => segment.kind === "path")
+    .map((segment) => segment.text);
+}
+
+describe("parseFileRef", () => {
+  it("takes a path with a separator", () => {
+    expect(parseFileRef("packages/client/src/App.tsx")?.path).toBe("packages/client/src/App.tsx");
+  });
+
+  it("takes a bare filename with a known extension", () => {
+    expect(parseFileRef("App.tsx")?.path).toBe("App.tsx");
+    expect(parseFileRef("mod.rs")?.path).toBe("mod.rs");
+  });
+
+  it("takes a bare filename with no extension when the whole name is known", () => {
+    expect(parseFileRef("Makefile")?.path).toBe("Makefile");
+    expect(parseFileRef("Cargo.toml")?.path).toBe("Cargo.toml");
+  });
+
+  it("takes an absolute posix path with no extension", () => {
+    expect(parseFileRef("/etc/hosts")?.path).toBe("/etc/hosts");
+  });
+
+  it("takes a windows path, and does not read the drive as a url scheme", () => {
+    expect(parseFileRef("C:/work/cadre/notes.md")?.path).toBe("C:/work/cadre/notes.md");
+    expect(parseFileRef("C:\\work\\out.log")?.path).toBe("C:\\work\\out.log");
+  });
+
+  it("reads a line, and a line with a column", () => {
+    expect(parseFileRef("src/App.tsx:42")).toEqual({ path: "src/App.tsx", line: 42 });
+    expect(parseFileRef("src/App.tsx:42:7")).toEqual({ path: "src/App.tsx", line: 42, column: 7 });
+  });
+
+  it("reads github's #L form", () => {
+    expect(parseFileRef("docs/design.md#L9")).toEqual({ path: "docs/design.md", line: 9 });
+  });
+
+  it("drops the punctuation a sentence puts around a path", () => {
+    expect(parseFileRef("(src/App.tsx)")?.path).toBe("src/App.tsx");
+    expect(parseFileRef("src/App.tsx.")?.path).toBe("src/App.tsx");
+    expect(parseFileRef("src/App.tsx,")?.path).toBe("src/App.tsx");
+    expect(parseFileRef("src/App.tsx:")?.path).toBe("src/App.tsx");
+  });
+
+  /* The two rejections the feature lives or dies by — see the module header. */
+
+  it("rejects a bare word", () => {
+    expect(parseFileRef("design")).toBeUndefined();
+    expect(parseFileRef("main")).toBeUndefined();
+  });
+
+  it("rejects a dotted hostname", () => {
+    expect(parseFileRef("relay.example.com")).toBeUndefined();
+    expect(parseFileRef("api.alayalab.ai")).toBeUndefined();
+  });
+
+  it("rejects a separator used as English", () => {
+    expect(parseFileRef("and/or")).toBeUndefined();
+    expect(parseFileRef("read/write")).toBeUndefined();
+    expect(parseFileRef("n/a")).toBeUndefined();
+    expect(parseFileRef("24/7")).toBeUndefined();
+  });
+
+  it("rejects a url", () => {
+    expect(parseFileRef("https://example.com/a/b.ts")).toBeUndefined();
+    expect(parseFileRef("mailto:someone@example.com")).toBeUndefined();
+    expect(parseFileRef("cadre://join?relay=x")).toBeUndefined();
+  });
+
+  it("rejects a home-relative path, which nothing here can resolve", () => {
+    expect(parseFileRef("~/.cadre/gui")).toBeUndefined();
+    expect(parseFileRef("~/notes.md")).toBeUndefined();
+  });
+
+  it("rejects a run of separators", () => {
+    expect(parseFileRef("/")).toBeUndefined();
+    expect(parseFileRef("...")).toBeUndefined();
+    expect(parseFileRef("./")).toBeUndefined();
+  });
+
+  it("rejects a zero line number rather than reading it as a position", () => {
+    expect(parseFileRef("src/App.tsx:0")?.line).toBeUndefined();
+  });
+});
+
+describe("segmentPaths", () => {
+  it("leaves a run with no path as one text segment", () => {
+    expect(segmentPaths("nothing to see here")).toEqual([
+      { kind: "text", text: "nothing to see here" },
+    ]);
+  });
+
+  it("splits a path out of a sentence and keeps the sentence intact", () => {
+    const segments = segmentPaths("I fixed the guard in src/App.tsx:42 and moved on.");
+    expect(segments.map((s) => s.text).join("")).toBe(
+      "I fixed the guard in src/App.tsx:42 and moved on.",
+    );
+    expect(linked("I fixed the guard in src/App.tsx:42 and moved on.")).toEqual([
+      "src/App.tsx:42",
+    ]);
+  });
+
+  it("leaves the full stop after a path as prose", () => {
+    const segments = segmentPaths("see src/App.tsx.");
+    expect(segments).toEqual([
+      { kind: "text", text: "see " },
+      { kind: "path", text: "src/App.tsx", ref: { path: "src/App.tsx" } },
+      { kind: "text", text: "." },
+    ]);
+  });
+
+  it("finds several paths in one run", () => {
+    expect(linked("touched App.tsx, mod.rs and Cargo.toml")).toEqual([
+      "App.tsx",
+      "mod.rs",
+      "Cargo.toml",
+    ]);
+  });
+
+  it("finds the leading path of a grep line and reads its position", () => {
+    const line = "packages/client/src/workbench/services.ts:889:  export async function openFileEditor(";
+    const segments = segmentPaths(line);
+    const first = segments.find((segment) => segment.kind === "path");
+    expect(first?.kind === "path" ? first.ref : undefined).toEqual({
+      path: "packages/client/src/workbench/services.ts",
+      line: 889,
+    });
+  });
+
+  it("does not linkify a sentence about a relay host", () => {
+    expect(linked("the relay at relay.example.com is up")).toEqual([]);
+  });
+
+  it("reassembles to the original text whatever it found", () => {
+    const samples = [
+      "see src/App.tsx:42:7, then docs/design.md#L9.",
+      "and/or read/write n/a",
+      "(packages/client/src/App.tsx) [Cargo.toml]",
+      "",
+    ];
+    for (const sample of samples) {
+      expect(segmentPaths(sample).map((segment) => segment.text).join("")).toBe(sample);
+    }
+  });
+});
+
+describe("hasFilePath", () => {
+  it("answers for a run with and without one", () => {
+    expect(hasFilePath("open src/App.tsx")).toBe(true);
+    expect(hasFilePath("open the file")).toBe(false);
+  });
+});

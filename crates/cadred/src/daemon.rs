@@ -404,7 +404,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // The two subsystems `lib.rs` used to name as absent. Both are constructed unconditionally: an
     // `fs.*` or `shell.*` command reaching a daemon that has neither is not refused, it is
     // *unanswered*, and a client waits forever for a reply nothing will send.
-    let fs = crate::fs::create_fs_manager(&projects, &manager);
+    let fs = crate::fs::create_fs_manager(&projects, &manager, &state_dir);
     // The Asset Studio's session -> workspace -> role chain is the filesystem's, shared rather than
     // rebuilt: `create_fs_authorizer` is the one policy object and the studio only puts the session
     // table in front of it. The service child is not started here: the supervisor spawns it on the
@@ -420,7 +420,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     let asset_studio = crate::asset_studio::Router::new(
         crate::asset_studio::StudioAuthorizer::new(
             Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
-            crate::fs::create_fs_authorizer(&projects, &manager),
+            crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
         ),
         state_dir.clone(),
         Arc::clone(&node_runtime),
@@ -434,7 +434,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     let ui_studio = crate::ui_studio::Router::new(
         crate::asset_studio::StudioAuthorizer::new(
             Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
-            crate::fs::create_fs_authorizer(&projects, &manager),
+            crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
         ),
         state_dir.clone(),
         Arc::clone(&node_runtime),

@@ -15,7 +15,15 @@ import { usePlatform } from "../../platform/context.js";
 import { reportWorkbenchProblem } from "../../workbench/problems.js";
 import { cn } from "../../lib/utils.js";
 import { FOCUS_RING_ALWAYS } from "../ui/focus.js";
-import { remarkHtmlAsText, remarkSoftBreaks } from "./plugins.js";
+import {
+  FILE_PATH_ATTRIBUTE,
+  FILE_PATH_TAG,
+  remarkFilePaths,
+  remarkHtmlAsText,
+  remarkSoftBreaks,
+} from "./plugins.js";
+import { filePathSpans, parseFileRef } from "../transcript/filePaths.js";
+import { FileLink } from "../transcript/fileLinks.js";
 import { remarkSourceLines, sourceLineProps, type SourceLineProps } from "./lineMap.js";
 import { tokenizeFence } from "./tokenize.js";
 import { classifyImage, fetchRemoteImage, toDataUrl, type MarkdownImageLoader } from "./images.js";
@@ -721,7 +729,28 @@ function componentsFor(variant: MarkdownVariant): Components {
       type === "checkbox" ? (
         <input type="checkbox" checked={checked ?? false} disabled readOnly className="mr-1 align-middle" />
       ) : null,
-  };
+    /**
+     * A file path, put here by `remarkFilePaths` and drawn by `FileLink`.
+     *
+     * The cast is the price of a component keyed on an element name that is not HTML.
+     * `react-markdown`'s `Components` is keyed on the tags hast can produce, and this one is
+     * produced by our own plugin - which is exactly the property that makes it un-authorable in
+     * markdown and therefore safe. See the note over `remarkFilePaths`.
+     *
+     * A path that no longer parses renders as its label. That is not dead code: the attribute
+     * survives a round trip through hast, and a renderer that threw on an unexpected one would
+     * take the whole message down with it.
+     */
+    [FILE_PATH_TAG]: (props: { children?: ReactNode; [key: string]: unknown }) => {
+      const raw = typeof props[FILE_PATH_ATTRIBUTE] === "string" ? props[FILE_PATH_ATTRIBUTE] : "";
+      const target = parseFileRef(raw);
+      return target === undefined ? (
+        <>{props.children}</>
+      ) : (
+        <FileLink target={target}>{props.children}</FileLink>
+      );
+    },
+  } as Components;
 }
 
 const COMPONENTS: Record<MarkdownVariant, Components> = {
@@ -732,8 +761,13 @@ const COMPONENTS: Record<MarkdownVariant, Components> = {
 /**
  * Plugin order matters: HTML is neutralised **before** soft breaks run, so a stretch of raw markup
  * that spans lines keeps its line structure once it has become text.
+ *
+ * `remarkFilePaths` runs **last**, and after `remarkSoftBreaks` in particular: a run of text is
+ * split at its newlines first, so a path can never be matched across a line break it does not
+ * actually cross. **Chat only** — a `.md` document is not a conversation, and a reader editing one
+ * has the editor's own go-to-file rather than a link the renderer invented.
  */
-const CHAT_PLUGINS = [remarkGfm, remarkHtmlAsText, remarkSoftBreaks];
+const CHAT_PLUGINS = [remarkGfm, remarkHtmlAsText, remarkSoftBreaks, remarkFilePaths(filePathSpans)];
 /**
  * `remarkSourceLines` runs **last**, so it stamps the tree the renderer will actually walk - in
  * particular the paragraph `remarkHtmlAsText` puts where a raw-HTML block was.

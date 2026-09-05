@@ -935,6 +935,18 @@ export const session = {
     toolOk: "succeeded",
     toolFailed: "failed",
     toolRunning: "running",
+    /**
+     * The four things a file link can say, and each is a different fact.
+     *
+     * `fileOutside` is the one that carries weight: opening files from a chat is not scoped to the
+     * project (see the spec's deferred permission decision), so a file that is somewhere else has to
+     * *say* it is somewhere else. Naming the folder and the machine is the whole point - "outside
+     * this project" alone would leave the reader knowing less than the path already told them.
+     */
+    fileOpen: "Open {{path}}",
+    fileOutside: "Outside this project - {{folder}} on {{machine}}",
+    fileMissing: "Not found on {{machine}}",
+    fileOpenFailed: "Could not open this file: {{reason}}",
     agentSpeaker: "Agent",
     /**
      * A human turn with no identity behind it — and the **only** thing said about one, which is why
