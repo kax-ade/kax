@@ -366,6 +366,39 @@ impl dm::AgentSession for BridgedSession {
             .map_err(|e| agent_error(&e))
     }
 
+    /// Convert the daemon's answer into the adapter's twin.
+    ///
+    /// The two structs are field-for-field identical and are deliberately kept apart: `cadre-daemon`
+    /// does not depend on `cadre-adapter`, and this bridge is the one place that knows both. Same
+    /// arrangement as [`dm::Decision`] and [`dm::ApprovalDecider`] above.
+    ///
+    /// The two `Vec`s are bound to locals rather than built inline because both structs borrow: an
+    /// inline `&[…]` would be dropped at the end of the statement that created it.
+    async fn answer_question(
+        &self,
+        request_id: &str,
+        answer: &dm::QuestionAnswer<'_>,
+    ) -> Result<(), dm::AgentError> {
+        let option_ids: Vec<Vec<&str>> =
+            answer.answers.iter().map(|item| item.option_ids.to_vec()).collect();
+        let items: Vec<ad::contract::QuestionAnswerItem<'_>> = answer
+            .answers
+            .iter()
+            .zip(option_ids.iter())
+            .map(|(item, option_ids)| ad::contract::QuestionAnswerItem {
+                question_id: item.question_id,
+                option_ids: option_ids.as_slice(),
+                other: item.other,
+            })
+            .collect();
+        let translated = ad::contract::QuestionAnswer {
+            answered: answer.answered,
+            answers: &items,
+            notes: answer.notes,
+        };
+        self.inner.answer_question(request_id, &translated).await.map_err(|e| agent_error(&e))
+    }
+
     async fn stop(&self) -> Result<(), dm::AgentError> {
         self.inner.stop().await.map_err(|e| agent_error(&e))
     }

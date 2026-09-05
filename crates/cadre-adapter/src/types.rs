@@ -317,6 +317,29 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
         by: Option<&ApprovalDecider>,
     ) -> Result<(), AdapterError>;
 
+    /// Answer — or deliberately skip — a pending `agent_question`.
+    ///
+    /// **Defaults to a refusal, and the default is the capability advertisement.** This module's
+    /// standing rule is that a capability is expressed by the presence of the thing that performs
+    /// it, "because a separate advertisement is a thing that can disagree with the running
+    /// process". Codex has no question method in its app-server protocol at all, so its session
+    /// inherits this `Err` and the daemon turns it into a *reported* refusal — never a silent
+    /// nothing, and never a fabricated answer.
+    ///
+    /// A driver that overrides this must treat `skipped` as its vendor's "the human declined to
+    /// answer, proceed on your own judgement", **not** as an empty answer: an empty answer tells
+    /// the model a person chose nothing, which is a different and false claim.
+    async fn answer_question(
+        &self,
+        request_id: &str,
+        answer: &crate::contract::QuestionAnswer<'_>,
+    ) -> Result<(), AdapterError> {
+        let _ = (request_id, answer);
+        Err(AdapterError::Other(
+            "this agent has no way to be asked a question, so an answer has nowhere to go".into(),
+        ))
+    }
+
     /// Is this session able to honour `capability`? See [`crate::contract`] for the split this
     /// belongs to.
     ///
@@ -369,6 +392,9 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
                 scope,
                 by,
             } => self.respond_permission(request_id, allow, scope, by).await,
+            crate::contract::AgentOperation::AnswerQuestion { request_id, answer } => {
+                self.answer_question(request_id, answer).await
+            }
             crate::contract::AgentOperation::Interrupt => self.interrupt().await,
             crate::contract::AgentOperation::SetModel { model } => self.set_model(model).await,
             crate::contract::AgentOperation::Stop => self.stop().await,

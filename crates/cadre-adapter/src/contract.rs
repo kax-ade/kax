@@ -97,6 +97,34 @@ use cadre_protocol::lifecycle;
 
 use crate::types::{AdapterError, ApprovalDecider, ApprovalScope};
 
+/// What a person answered, in the vocabulary the adapter translates *from*.
+///
+/// Borrowed throughout, like [`AgentOperation`] itself: the daemon builds one from the command it
+/// is already holding and nothing stores it.
+///
+/// **Option ids, not labels.** The ids are CADRE's own — Claude's options carry none, so the
+/// adapter synthesized them and the adapter is what resolves them back. Sending labels here would
+/// put display text on the wire between the daemon and the adapter, where a re-ask that reworded an
+/// option would silently answer the wrong thing.
+#[derive(Clone, Copy, Debug)]
+pub struct QuestionAnswer<'a> {
+    /// `false` means the person deliberately skipped: the agent is told to proceed on its own
+    /// judgement. It is never an empty answer — see [`crate::types::AgentSession::answer_question`].
+    pub answered: bool,
+    pub answers: &'a [QuestionAnswerItem<'a>],
+    /// Free text for the card as a whole. Where it lands is the adapter's business.
+    pub notes: Option<&'a str>,
+}
+
+/// One question's picks.
+#[derive(Clone, Copy, Debug)]
+pub struct QuestionAnswerItem<'a> {
+    pub question_id: &'a str,
+    pub option_ids: &'a [&'a str],
+    /// A custom answer, when the question allowed one.
+    pub other: Option<&'a str>,
+}
+
 /// One thing the daemon asks an agent to do. Client → agent, always.
 ///
 /// A closed enum rather than an open trait, for the reason [`crate::types`]'s header gives
@@ -120,6 +148,11 @@ pub enum AgentOperation<'a> {
         /// Who decided, for an adapter that can put it somewhere the vendor sees. Untrusted
         /// display text; see [`ApprovalDecider`].
         by: Option<&'a ApprovalDecider>,
+    },
+    /// Answer a pending `agent_question`. Correlated, like `RespondPermission`.
+    AnswerQuestion {
+        request_id: &'a str,
+        answer: &'a QuestionAnswer<'a>,
     },
     /// Stop the turn in progress without ending the session.
     Interrupt,
@@ -237,6 +270,15 @@ impl<'a> AgentOperation<'a> {
                     ApprovalScope::Once => None,
                 },
             },
+            Self::AnswerQuestion { .. } => OperationSpec {
+                name: "answer_question",
+                correlation: OperationCorrelation::Request,
+                // **Ungated on purpose.** There is no `SessionCapability` for this: the presence
+                // of an `answer_question` override *is* the advertisement, and a session that
+                // cannot answer refuses with the trait default. Adding a capability would create
+                // exactly the second thing-that-can-disagree that `types.rs`'s rule forbids.
+                capability: None,
+            },
             Self::Interrupt => OperationSpec {
                 name: "interrupt",
                 correlation: OperationCorrelation::Turn,
@@ -280,6 +322,13 @@ impl<'a> AgentOperation<'a> {
             // The only evidence a turn was submitted that does not depend on the agent answering.
             Self::Send { .. } => lifecycle::Operation::Send,
             Self::RespondPermission { request_id, .. } => {
+                lifecycle::Operation::RespondPermission { request_id }
+            }
+            // Retires a pending request, exactly as answering a permission does — the two share
+            // one pending set, so they share one lifecycle operation. A second variant meaning
+            // "retire this id" would be a second way to spell the same transition, and the two
+            // could then disagree about whether an answered question unblocks a session.
+            Self::AnswerQuestion { request_id, .. } => {
                 lifecycle::Operation::RespondPermission { request_id }
             }
             Self::Interrupt => lifecycle::Operation::Interrupt,

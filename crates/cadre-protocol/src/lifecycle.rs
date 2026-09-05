@@ -566,6 +566,26 @@ impl Lifecycle {
                 Some(request_id) => (self.retire(&request_id), None),
                 None => (Trigger::Ignore, None),
             },
+            // A question blocks exactly as a permission request does, and shares its pending set.
+            // `requires_action` has meant "a `permission_request` is outstanding" until now; it
+            // means "somebody is being waited on" and this is the second way that happens. Sharing
+            // the set is what lets one `permission_withdrawn` retire either kind.
+            EventKind::AgentQuestion => match string_at(data, "requestId") {
+                Some(request_id) => {
+                    self.pending.insert(request_id);
+                    (Trigger::Block, None)
+                }
+                // Unanswerable, and blocking on it would be permanent. Same rule as an
+                // unidentifiable `permission_request`.
+                None => (Trigger::Ignore, None),
+            },
+            // Answered *or* skipped: both are a person deciding, and both unblock. A skip is not a
+            // withdrawal, so it never settles the turn — the agent was told to carry on without an
+            // answer and is doing exactly that.
+            EventKind::QuestionAnswered => match string_at(data, "requestId") {
+                Some(request_id) => (self.retire(&request_id), None),
+                None => (Trigger::Ignore, None),
+            },
             EventKind::PermissionWithdrawn => {
                 // **A withdrawal is news about one request, so it is read only while we hold that
                 // request.** A `pty` gate withdraws asynchronously on its way down, so a

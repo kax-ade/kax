@@ -181,7 +181,7 @@ pub use ops::MirrorParent;
 pub use adapter::{
     AdapterAvailability, AdapterCapabilities, AgentAdapter, AgentError, AgentSession, ApprovalScope,
     Decision, EventStream, NormalizedEvent, PtyChannel, PtyDataListener, PtySubscription,
-    SpawnOptions, StartedAgent,
+    QuestionAnswer, QuestionAnswerItem, SpawnOptions, StartedAgent,
 };
 pub use archive::{
     ArchiveEnvironment, ArchiveForkRestorer, ForkContext, ForkRestoreDeps, ForkRestorer,

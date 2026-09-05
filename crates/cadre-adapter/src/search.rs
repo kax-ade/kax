@@ -1208,6 +1208,14 @@ pub fn author_of(kind: EventKind) -> SearchAuthor {
             SearchAuthor::Agent
         }
         EventKind::ToolCall | EventKind::ToolResult => SearchAuthor::Tool,
+        // **Not `system`, unlike the permission pair beside it, and the difference is the prose.**
+        // A `permission_request` carries a tool name and its input — machine material, which is why
+        // it is `system`. A question carries a sentence the agent *composed* for a person to read,
+        // and an answer carries the words that person typed back (`other`, `notes`). Filing either
+        // under `system` would put a real exchange between a human and an agent outside every
+        // `from:` filter that exists to find exactly that.
+        EventKind::AgentQuestion => SearchAuthor::Agent,
+        EventKind::QuestionAnswered => SearchAuthor::User,
         EventKind::PermissionRequest
         | EventKind::Status
         | EventKind::Error
@@ -1301,6 +1309,44 @@ fn searchable_text(event: &NormalizedEvent) -> (String, bool) {
             }
         }
         EventKind::Loop => str_field(data, "prompt").unwrap_or_default(),
+        // The prompts and the option labels, for the same reason `Goal` is indexed: this is prose,
+        // and *"which session asked me about auth?"* is a question someone asks. Descriptions are
+        // included because an option's description is often where the distinguishing word is —
+        // "SCIM" may not be memorable, "automated deprovisioning" is.
+        EventKind::AgentQuestion => data
+            .get("questions")
+            .and_then(Value::as_array)
+            .map(|questions| {
+                questions
+                    .iter()
+                    .flat_map(|q| {
+                        let mut parts = vec![str_field(q, "prompt"), str_field(q, "header")];
+                        if let Some(options) = q.get("options").and_then(Value::as_array) {
+                            for option in options {
+                                parts.push(str_field(option, "label"));
+                                parts.push(str_field(option, "description"));
+                            }
+                        }
+                        parts
+                    })
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default(),
+        // **The person's own words only**, not the option ids they picked. An id is CADRE's
+        // synthetic handle (`q0o1`) and matching it would be the `toolCallId` problem this function
+        // exists to avoid; the labels behind those ids are already indexed on the question itself.
+        // What is here and nowhere else is `other` and `notes` — text a human typed.
+        EventKind::QuestionAnswered => {
+            let mut parts: Vec<String> = data
+                .get("answers")
+                .and_then(Value::as_array)
+                .map(|answers| answers.iter().filter_map(|a| str_field(a, "other")).collect())
+                .unwrap_or_default();
+            parts.extend(str_field(data, "notes"));
+            parts.join("\n")
+        }
         // Server names and failure messages — *"which session had the perforce server fail?"* is
         // a question someone asks, and the vendor's error text is the only place the answer is.
         // Statuses are not indexed: `connected` would match every session on the machine.
