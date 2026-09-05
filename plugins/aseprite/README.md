@@ -25,6 +25,8 @@ regression tests, license, and editable example assets. For local source develop
 `gear-cadre-plugin/scripts/preview.mjs` sets `CADRE_ASEPRITE_SOURCE` to `src/cadre.jsx`.
 Production builds resolve the pinned archive with no source override.
 
+![The editable Moonlit Courier animation in Pixel Studio](./example.png)
+
 The editable source is in `gear-cadre-plugin/aseprite`, adapted from upstream
 `e6804fe`; the pinned npm version is `0.3.1-cadre.5`.
 
