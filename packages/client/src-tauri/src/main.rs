@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod argv;
+mod aseprite_export;
 mod browser;
 mod config;
 mod credentials;
@@ -315,6 +316,7 @@ fn main() {
             reveal_path,
             open_external_url,
             save_recovery_kit,
+            aseprite_export::save_aseprite_export,
             update::cadre_update_check,
             update::cadre_update_install
         ])

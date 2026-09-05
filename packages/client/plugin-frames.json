@@ -17,5 +17,8 @@
     "upstream": "pbr-render/client",
     "bootstrap": ["pbr-render/assets/three.js"],
     "package": "@cadre/3d-previewer-plugin"
+  },
+  "aseprite": {
+    "entry": "aseprite.html"
   }
 }

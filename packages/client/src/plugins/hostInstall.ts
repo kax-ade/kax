@@ -10,6 +10,8 @@ import type { SessionState } from "../store/store.js";
 import { registerAssetStudioBridge } from "./assetStudioBridge.js";
 import { registerThreeDPreviewerBridge } from "./threeDPreviewerBridge.js";
 import { registerUiStudioBridge } from "./uiStudioBridge.js";
+import { registerAsepriteBridge } from "./asepriteBridge.js";
+import { createStagingAttachmentAdapter, placeable, type AttachmentStagingDeps } from "../components/transcript/attachmentAdapter.js";
 import {
   AssetStudioTransfers,
   type AssetStudioDownloadResult,
@@ -88,6 +90,9 @@ export interface PluginHostDeps {
   sendInput(sessionId: string, text: string): void;
   /** The same per-machine filesystem seam the Explorer uses. */
   fileSystemFor(machineId: string): FileSystem | undefined;
+  /** Reuse the composer's filesystem staging path for a plugin's PNG attachment. */
+  makeDir?: AttachmentStagingDeps["makeDir"];
+  writeFile?: AttachmentStagingDeps["writeFile"];
 }
 
 /** The live objects an installed host owns, handed back so a test can assert against them. */
@@ -114,7 +119,7 @@ export interface InstalledPluginHost {
  * and `assetStudioBridge.ts` decided *what* it means, so a second opinion here would be a third
  * place for the three to drift apart.
  */
-export function installPluginHost({ engine, store, sendInput, fileSystemFor }: PluginHostDeps): InstalledPluginHost {
+export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile }: PluginHostDeps): InstalledPluginHost {
   const client = new PluginClient(engine);
   const transfers = new AssetStudioTransfers(
     engine,
@@ -145,6 +150,26 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor }: P
       sendInput(identity.sessionId, text);
       return true;
     },
+    ...(makeDir && writeFile ? {
+      async sendImage(identity: PluginIdentity, text: string, image: { fileName: string; bytes: Uint8Array }): Promise<boolean> {
+        const sessionId = identity.sessionId;
+        if (!sessionId || !pluginSessionWritable(store.getState(), sessionId)) return false;
+        const cwd = pluginSessionWorkspace(store.getState(), identity.machineId, sessionId);
+        if (!cwd || !placeable(cwd)) return false;
+        const adapter = createStagingAttachmentAdapter({ machineId: identity.machineId, cwd, makeDir, writeFile });
+        const pending = await adapter.add({ file: new File([new Uint8Array(image.bytes)], image.fileName, { type: "image/png" }) });
+        // The library permits streamed attachment adapters; this one always returns a promise.
+        if (Symbol.asyncIterator in pending) throw new Error("Unexpected streaming attachment adapter.");
+        const complete = await adapter.send(pending);
+        // A disconnect, role change or session move while staging must not send a path into a
+        // different workspace, nor enqueue a prompt after this viewer became an observer.
+        if (pluginSessionWorkspace(store.getState(), identity.machineId, sessionId) !== cwd
+          || !pluginSessionWritable(store.getState(), sessionId)) return false;
+        const paths = complete.content.flatMap((part) => part.type === "text" ? [part.text] : []);
+        sendInput(sessionId, `${text}\n\n${paths.join("\n")}`);
+        return true;
+      },
+    } : {}),
   };
 
   const uninstall = setPluginHostRuntime(runtime);
@@ -155,10 +180,12 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor }: P
     workspaceFor: (machineId, sessionId) => pluginSessionWorkspace(store.getState(), machineId, sessionId),
     fileSystemFor,
   });
+  const unregisterAseprite = registerAsepriteBridge();
   const unregister = () => {
     unregisterStudio();
     unregisterUiStudio();
     unregisterPbr();
+    unregisterAseprite();
   };
   let disposed = false;
 

@@ -15,6 +15,8 @@ export interface PluginBridgeIdentity {
  * re-derive, and the staged bytes it may consume.
  */
 export interface PluginBridgeCallContext {
+  /** A complete transferred input, only for methods that explicitly declare an input byte limit. */
+  readonly bytes?: Uint8Array;
   /**
    * Whether this viewer may mutate, as of the instant this call was dispatched -- the same read
    * `requiresWrite` was gated on. Passed through so a handler that is *partly* mutating (one method
@@ -48,6 +50,10 @@ export type PluginBridgeMethodHandler = (
 
 export interface PluginBridgeMethodRegistration {
   handler: PluginBridgeMethodHandler;
+  /** Opt in to atomic binary input; still capped by the bridge's 32 MiB ceiling. */
+  inputBytesLimit?: number;
+  /** Drain an already-posted local snapshot on reload. Never valid for a mutating/nonbinary method. */
+  retainOnReload?: boolean;
   /** Refused for a viewer who can only read the machine. Absent means every viewer may call it. */
   requiresWrite?: boolean;
 }
@@ -55,6 +61,8 @@ export interface PluginBridgeMethodRegistration {
 /** One call the iframe side sends down the transferred port. */
 export interface PluginBridgeCallRequest {
   type: "cadre-plugin-bridge.call";
+  /** Transferred separately from the bounded JSON metadata. Requires explicit method opt-in. */
+  bytes?: ArrayBuffer;
   /** Single-use: a repeat is refused rather than re-dispatched. See {@link PluginBridgeSession}. */
   nonce: string;
   /** `Date.now()` at the moment the iframe sent this, checked against {@link PLUGIN_BRIDGE_REQUEST_TTL_MS}. */
@@ -456,6 +464,11 @@ function getPluginBridgeMethod(
   return methodRegistry.get(methodKey(pluginId, contributionId, method));
 }
 
+function retainsLocalSnapshot(registration: PluginBridgeMethodRegistration): boolean {
+  return registration.retainOnReload === true && !registration.requiresWrite
+    && Number.isFinite(registration.inputBytesLimit) && (registration.inputBytesLimit ?? 0) > 0;
+}
+
 /** Test hook: drop every registered handler, so one case cannot leak into the next. */
 export function resetPluginBridgeMethods(): void {
   methodRegistry.clear();
@@ -468,6 +481,7 @@ export function resetPluginBridgeMethods(): void {
  */
 export class PluginBridgeSession {
   private disposed = false;
+  private reloading = false;
   /**
    * Every accepted nonce, mapped to the instant after which a replay of it could no longer pass
    * the freshness checks anyway. Pruning is by that expiry rather than by insertion count, so a
@@ -516,6 +530,28 @@ export class PluginBridgeSession {
     this.disposed = true;
     this.seenNonces.clear();
     this.blobs.clear();
+    this.runCleanups();
+  }
+
+  /** Revoke every ordinary capability immediately; only opted-in complete local snapshots can drain. */
+  beginReloadDrain(): boolean {
+    if (this.disposed) return false;
+    const prefix = methodKey(this.identity.pluginId, this.identity.contributionId, "");
+    if (![...methodRegistry].some(([key, registration]) => key.startsWith(prefix) && retainsLocalSnapshot(registration))) return false;
+    this.reloading = true;
+    this.blobs.clear();
+    this.runCleanups();
+    return true;
+  }
+
+  /** A terminal pagehide message shares the SAVE queue, so accepting it proves prior delivery. */
+  acceptDocumentEnd(raw: unknown): boolean {
+    if (this.disposed || !isCallRequest(raw) || raw.method !== "cadre-plugin-bridge.end" || raw.bytes !== undefined) return false;
+    const size = jsonByteLength(raw);
+    return size !== undefined && size <= PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES && !this.guard(raw);
+  }
+
+  private runCleanups(): void {
     const pending = [...this.cleanups];
     this.cleanups.clear();
     for (const cleanup of pending) {
@@ -554,7 +590,7 @@ export class PluginBridgeSession {
 
     // The whole envelope, not `params` alone: every field on the wire is attacker-chosen, so a
     // bound that only covered `params` would be walked around by a 10 MB `method` name.
-    const requestBytes = jsonByteLength(request);
+    const requestBytes = jsonByteLength({ ...request, bytes: undefined });
     if (requestBytes === undefined || requestBytes > PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES) {
       return this.boundedReject(request, requestBytes === undefined ? "request could not be measured" : "request too large");
     }
@@ -563,6 +599,12 @@ export class PluginBridgeSession {
 
     const registration = getPluginBridgeMethod(request.pluginId, request.contributionId, request.method);
     if (!registration) return this.reject(request, `no handler registered for "${request.method}"`);
+    if (this.reloading && (!retainsLocalSnapshot(registration) || request.bytes === undefined)) return undefined;
+    if (request.bytes !== undefined && (!(request.bytes instanceof ArrayBuffer)
+      || !registration.inputBytesLimit || request.bytes.byteLength === 0
+      || request.bytes.byteLength > Math.min(registration.inputBytesLimit, PLUGIN_BRIDGE_MAX_BLOB_BYTES))) {
+      return this.reject(request, "binary input is not permitted or exceeds the method limit");
+    }
     /*
       Read here, at dispatch, and read once -- so the gate and the handler cannot disagree. This is
       the live authorization: `canWrite` reaches through `plugins/hostRuntime.ts` into the current
@@ -570,13 +612,14 @@ export class PluginBridgeSession {
       and a collaborator is served even if this tab was restored from a layout written before any
       role was known.
     */
-    const canWrite = this.canWrite();
+    const canWrite = !this.reloading && this.canWrite();
     if (registration.requiresWrite && !canWrite) return this.reject(request, "this machine is read-only for you");
 
     let result: unknown;
     try {
       result = await registration.handler(request.params, this.identity, {
         canWrite,
+        bytes: request.bytes === undefined ? undefined : new Uint8Array(request.bytes),
         takeBlob: (blobId) => this.takeBlob(blobId),
         registerCleanup: (cleanup) => this.registerCleanup(cleanup),
       });
@@ -590,7 +633,7 @@ export class PluginBridgeSession {
 
     // Disposed mid-flight (the pane closed, or the frame reloaded onto a fresh session): the
     // authority this call was answered under is gone, so the answer goes nowhere.
-    if (this.disposed) return undefined;
+    if (this.disposed || this.reloading) return undefined;
 
     const outcome: PluginBridgeCallResult = {
       type: "cadre-plugin-bridge.result",
@@ -629,7 +672,7 @@ export class PluginBridgeSession {
    * Validate and stage one blob frame.
    */
   handleBlob(raw: unknown): PluginBridgeBlobAck | PluginBridgeCallError | undefined {
-    if (this.disposed) return undefined;
+    if (this.disposed || this.reloading) return undefined;
     if (!isBlobFrame(raw)) return undefined;
     const frame = raw;
 
@@ -836,7 +879,12 @@ export interface PluginBridgeHostOptions {
    * one, which is guaranteed to load the trusted document. See `PluginFrameController`.
    */
   onRevoked?: () => void;
+  /** Missing terminal fence: show recovery guidance while continuing to accept queued snapshots. */
+  onReloadBlocked?: () => void;
 }
+
+/** A warning deadline, never evidence of a drained queue and never a reason to discard it. */
+const PLUGIN_BRIDGE_RELOAD_WARNING_MS = 2000;
 
 /**
  * Wire one {@link PluginBridgeSession} to one iframe: build the `MessageChannel` after its first
@@ -854,8 +902,11 @@ export function attachPluginBridge(
   let disposed = false;
   let admittedDocument = false;
   let revoked = false;
+  let reloadTimer: ReturnType<typeof setTimeout> | undefined;
 
   const closeChannel = (): void => {
+    clearTimeout(reloadTimer);
+    reloadTimer = undefined;
     session?.dispose();
     session = undefined;
     if (port) {
@@ -864,22 +915,28 @@ export function attachPluginBridge(
       port = undefined;
     }
   };
+  const finishReload = () => { closeChannel(); if (!disposed) options.onRevoked?.(); };
 
   iframe.dataset.cadrePluginDocument = "loading";
   const onLoad = (): void => {
     if (disposed) return;
-    closeChannel();
     if (admittedDocument) {
       iframe.dataset.cadrePluginDocument = "revoked";
-      // Every grant is gone before the owner hears of it, so whatever it does next -- including
-      // nothing -- the replaced document holds no port. Told once per host: a document that keeps
-      // reloading after the owner declined to rebuild is not news.
       if (!revoked) {
         revoked = true;
-        options.onRevoked?.();
+        // A posted MessagePort event can still be queued when DOM reparenting loads the iframe.
+        // Drain only explicitly local binary snapshots, with no replies or fresh document grant.
+        // Only its terminal pagehide message proves the queue drained. A timer cannot: layout
+        // may block this task until a timer expires before the first port event can dispatch.
+        if (session?.beginReloadDrain()) reloadTimer = setTimeout(() => {
+          reloadTimer = undefined;
+          if (!disposed) options.onReloadBlocked?.();
+        }, PLUGIN_BRIDGE_RELOAD_WARNING_MS);
+        else finishReload();
       }
       return;
     }
+    closeChannel();
     admittedDocument = true;
     const channel = new MessageChannel();
     // Captured in locals as well as in the mutable slots: a handler still awaiting when a later
@@ -897,15 +954,22 @@ export function attachPluginBridge(
         already refused it, or stalls for a round trip per 256 KiB.
       */
       const raw: unknown = event.data;
+      if (boundSession.acceptDocumentEnd(raw)) {
+        // FIFO on this exact port places all earlier snapshots before pagehide. Close now, even
+        // when pagehide beats the new document's load, and never accept anything past the fence.
+        if (revoked) finishReload();
+        else closeChannel();
+        return;
+      }
       if (typeof raw === "object" && raw !== null && (raw as { type?: unknown }).type === "cadre-plugin-bridge.blob") {
         const ack = boundSession.handleBlob(raw);
-        if (ack !== undefined && port === boundPort) postPluginBridgeOutcome(boundPort, ack);
+        if (ack !== undefined && !revoked && port === boundPort) postPluginBridgeOutcome(boundPort, ack);
         return;
       }
       void boundSession.handle(raw).then((response) => {
         // Posted through the helper rather than directly, so a binary result's buffer is *moved*
         // and its `transfer` key never reaches the frame. See `postPluginBridgeOutcome`.
-        if (response !== undefined && port === boundPort) postPluginBridgeOutcome(boundPort, response);
+        if (response !== undefined && !revoked && port === boundPort) postPluginBridgeOutcome(boundPort, response);
       });
     };
     boundPort.start();
