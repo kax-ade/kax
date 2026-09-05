@@ -275,6 +275,48 @@ export const PermissionDecision = z.object({
 });
 export type PermissionDecisionMsg = z.infer<typeof PermissionDecision>;
 
+/**
+ * Answer — or deliberately skip — an `agent_question`.
+ *
+ * **Not a `permission.decision` with extra fields**, for the reason `agent_question` is its own
+ * event kind: an answer is not a permission, and the two must not share an audit row.
+ *
+ * # Two things it does differently from an approval, both deliberate
+ *
+ * **Authorization is `write`, and the turn lease is *not* required.** An approval needs the lease
+ * because it decides what runs; a question decides what the agent *chooses*, and a writable
+ * colleague watching a question sit unanswered is worse than a bystander answering one. This is a
+ * second authorization rule rather than a reuse of the first, and it is written down here so it
+ * does not later read as an oversight. An observer is still refused.
+ *
+ * **First answer wins, and the daemon claims rather than checks.** With no lease serialising the
+ * answerers, two people answering at the same instant is ordinary rather than freak; the loser is
+ * refused before anything reaches the vendor, so one question can never produce two
+ * `question_answered` rows naming two different people.
+ */
+export const QuestionAnswer = z.object({
+  type: z.literal("question.answer"),
+  sessionId: SessionId,
+  requestId: RequestId,
+  userId: UserId,
+  /** `skipped` sends the agent a stated reason to proceed; it never sends an empty answer. */
+  outcome: z.enum(["answered", "skipped"]),
+  /**
+   * May answer a subset of the ask's questions. Rejected rather than sanitised when it names a
+   * question that was not asked, picks an option that was not offered, gives several options to a
+   * single-select, or carries `other` where the question did not allow one — a malformed answer
+   * that reached the vendor would either produce nonsense tool input or silently answer a different
+   * question than the one asked.
+   */
+  answers: z.array(z.object({
+    questionId: z.string(),
+    optionIds: z.array(z.string()).default([]),
+    other: z.string().optional(),
+  })).default([]),
+  notes: z.string().optional(),
+});
+export type QuestionAnswerMsg = z.infer<typeof QuestionAnswer>;
+
 export const SessionList = z.object({
   type: z.literal("session.list"),
 });
@@ -848,6 +890,10 @@ export const ClientCommand = z.discriminatedUnion("type", [
   SessionQueueClear,
   SessionQueueFlush,
   PermissionDecision,
+  // Additive: a daemon that predates it drops what it cannot parse, and a client whose answer is
+  // never acknowledged by a `question_answered` learns this machine cannot answer questions —
+  // which is the safe way round, because the question simply stays open.
+  QuestionAnswer,
   SessionList,
   SessionAttach,
   SessionTakeover,

@@ -235,6 +235,124 @@ pub(crate) struct ResolvedEntry {
     pub ts: String,
 }
 
+/// What one `agent_question` offered, in the only detail validating an answer needs.
+///
+/// Read off the event the adapter emitted rather than from the adapter itself: the event is what
+/// every client saw, so validating against it means the daemon accepts exactly what a correct card
+/// could have produced from what it was shown.
+#[derive(Clone, Debug)]
+pub struct AskedShape {
+    pub allow_notes: bool,
+    pub questions: Vec<AskedQuestionShape>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AskedQuestionShape {
+    pub id: String,
+    /// `false` for `select` — including for a `kind` this build cannot read, which is the
+    /// conservative direction: accepting one option where several were meant is recoverable, and
+    /// accepting several where one was meant sends the vendor an answer it cannot represent.
+    pub multi: bool,
+    pub allow_other: bool,
+    pub option_ids: Vec<String>,
+}
+
+impl AskedShape {
+    /// Read the shape out of an `agent_question` payload, or `None` if it is not one.
+    pub fn from_event(data: &Value) -> Option<Self> {
+        let questions = data.get("questions")?.as_array()?;
+        let mut out = Vec::with_capacity(questions.len());
+        for question in questions {
+            let id = question.get("id")?.as_str()?.to_string();
+            let option_ids = question
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|options| {
+                    options
+                        .iter()
+                        .filter_map(|o| o.get("id").and_then(Value::as_str).map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            out.push(AskedQuestionShape {
+                id,
+                multi: question.get("kind").and_then(Value::as_str) == Some("multi_select"),
+                allow_other: question
+                    .get("allowOther")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                option_ids,
+            });
+        }
+        Some(Self {
+            allow_notes: data.get("allowNotes").and_then(Value::as_bool).unwrap_or(false),
+            questions: out,
+        })
+    }
+
+    /// Why this answer cannot be delivered, or `None` when it can.
+    ///
+    /// Every rule refuses rather than sanitises. A sanitised answer is one the person did not give,
+    /// delivered under their name.
+    pub fn refuse(&self, answered: bool, answers: &[AnswerItem], notes: Option<&str>) -> Option<String> {
+        if notes.is_some_and(|n| !n.is_empty()) && !self.allow_notes {
+            return Some("this question does not carry notes".into());
+        }
+        for item in answers {
+            let Some(question) = self.questions.iter().find(|q| q.id == item.question_id) else {
+                return Some(format!("no question {} was asked", item.question_id));
+            };
+            if item.option_ids.len() > 1 && !question.multi {
+                return Some(format!(
+                    "question {} takes one option, not {}",
+                    question.id,
+                    item.option_ids.len()
+                ));
+            }
+            let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+            for option_id in &item.option_ids {
+                if !question.option_ids.iter().any(|id| id == option_id) {
+                    return Some(format!(
+                        "question {} does not offer option {option_id}",
+                        question.id
+                    ));
+                }
+                if !seen.insert(option_id.as_str()) {
+                    return Some(format!("option {option_id} is selected twice"));
+                }
+            }
+            if item.other.as_deref().is_some_and(|o| !o.is_empty()) && !question.allow_other {
+                return Some(format!("question {} does not accept a custom answer", question.id));
+            }
+        }
+        // **A skip needs no content and an answer does.** Without this an empty `answered` reaches
+        // the vendor as an allow with nothing in it, which the model reads as a person having
+        // considered the question and chosen nothing — the exact false claim this whole feature
+        // exists to stop. Somebody who wants to answer nothing is skipping, and says so.
+        if answered {
+            let empty = answers.iter().all(|item| {
+                item.option_ids.is_empty() && item.other.as_deref().unwrap_or("").is_empty()
+            }) && notes.unwrap_or("").is_empty();
+            if empty {
+                return Some(
+                    "an answer must select something, write a custom answer, or carry notes; to \
+                     answer nothing, skip instead"
+                        .into(),
+                );
+            }
+        }
+        None
+    }
+}
+
+/// One question's answer, owned, as the daemon carries it between validation and delivery.
+#[derive(Clone, Debug)]
+pub struct AnswerItem {
+    pub question_id: String,
+    pub option_ids: Vec<String>,
+    pub other: Option<String>,
+}
+
 pub(crate) struct Escalation {
     pub session_id: String,
     pub cancel_timer: crate::manager::Cancel,
@@ -414,6 +532,18 @@ pub(crate) struct State {
     /// id at all, including one the agent never raised. A `Vec` rather than a set because withdrawal
     /// emits one event per open id and their order is the order they were asked in.
     pub pending_requests: HashMap<String, Vec<String>>,
+    /// sessionId → requestId → what an `agent_question` actually offered.
+    ///
+    /// **Kept so an answer can be validated against the ask.** The adapter holds the vendor's own
+    /// copy, but validation belongs on this side: an answer naming a question that was never asked,
+    /// picking an option that was never offered, or giving several options to a single-select must
+    /// be refused *before* it reaches a vendor, where it would either produce nonsense tool input or
+    /// silently answer a different question. The card cannot construct any of those; a relay peer or
+    /// an older client can.
+    ///
+    /// Beside `pending_requests` rather than inside it because only questions have a shape, and the
+    /// ledger is shared with permissions, which have none.
+    pub asked_questions: HashMap<String, HashMap<String, AskedShape>>,
     /// sessionId → **who switched the approval gate off**, for as long as it is off.
     ///
     /// Not on the binding, which is a wire type and reaches every viewer: this is the daemon's own
@@ -634,6 +764,7 @@ impl State {
             claimed_native_ids: HashSet::new(),
             resolved: HashMap::new(),
             pending_requests: HashMap::new(),
+            asked_questions: HashMap::new(),
             permission_mode_by: HashMap::new(),
             escalations: HashMap::new(),
             automation: HashMap::new(),
@@ -1657,6 +1788,45 @@ impl State {
                     }
                 }
             }
+            // **Tracked exactly like a permission request, and deliberately never auto-answered.**
+            // The ledger is shared, so one `permission_withdrawn` retires either kind and the
+            // `requires_action` state means the same thing for both. What is *not* shared is the
+            // `auto_allow` above: a permissive `permissionMode` says "run tools without asking me",
+            // which is a statement about permissions and not an instruction to answer questions on
+            // somebody's behalf. Auto-answering here would send the vendor an allow with no
+            // selections — measured to reach the model as `"…?"=(no option selected)` — which is a
+            // claim that a person considered the question and chose nothing. So a permissive
+            // session still stops and asks, which is the whole point of the kind existing.
+            EventKind::AgentQuestion if alive => {
+                if let Some(request_id) = request_id {
+                    self.track_pending_request(session_id, &request_id);
+                    if let Some(shape) =
+                        event.event.data.as_ref().and_then(AskedShape::from_event)
+                    {
+                        self.asked_questions
+                            .entry(session_id.to_string())
+                            .or_default()
+                            .insert(request_id.clone(), shape);
+                    }
+                    // An escalation is exactly as appropriate here as for an approval: somebody has
+                    // to be told the agent is waiting on them.
+                    if self.deps.contact_channel.is_some() {
+                        let tool = event
+                            .event
+                            .data
+                            .as_ref()
+                            .and_then(|d| d.get("vendorTool"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        let (cwd, vendor) = self
+                            .summaries
+                            .get(session_id)
+                            .map(|s| (s.cwd.clone(), vendor_name(s.vendor).to_string()))
+                            .unwrap_or_default();
+                        self.schedule_escalation(session_id, &request_id, tool, cwd, vendor);
+                    }
+                }
+            }
             // The other end of the same ledger. An agent that withdraws a question has to be able to
             // *retire* the id, or the two halves disagree: the ledger would keep accepting a decision
             // for a request nothing can answer, and an escalation would still go out to a human's
@@ -2048,6 +2218,12 @@ impl State {
         if let Some(open) = self.pending_requests.get_mut(session_id) {
             open.retain(|id| id != request_id);
         }
+        // The asked shape goes with the id it describes. Left behind it would accumulate for the
+        // life of the session, and — worse — would let a late answer validate cleanly against a
+        // question the ledger has already retired.
+        if let Some(asked) = self.asked_questions.get_mut(session_id) {
+            asked.remove(request_id);
+        }
         self.cancel_escalation(session_id, request_id);
     }
 
@@ -2188,6 +2364,137 @@ impl State {
                 .await;
             let Err(err) = result else { return };
             let Some(inner) = me.upgrade() else { return };
+            inner.with_state(|state| {
+                state.unrecord_decision(&session_id, &request_id, &err.to_string(), epoch);
+            });
+        });
+    }
+
+    /// Answer or skip a pending `agent_question`, claiming it first.
+    ///
+    /// **The claim is the whole point, and it is why this is one function rather than a check
+    /// followed by a send.** Everything here runs under `with_state`'s lock, so the id leaves the
+    /// pending ledger and enters the settled map before anything is awaited. Questions need this
+    /// more than approvals do: an approval requires the turn lease, which serialises the
+    /// answerers, and `question.answer` deliberately does not — so two people answering at the same
+    /// instant is ordinary rather than freak, and a checked-then-acted sequence would let both
+    /// through and write two `question_answered` rows naming two different people as the answerer
+    /// of one question.
+    ///
+    /// Shares the `resolved` map with approvals on purpose: it is the settled-set, not the audit
+    /// record — the audit record is the emitted event — and one set is what makes an answer racing
+    /// a withdrawal resolve exactly one way.
+    pub fn resolve_question(
+        &mut self,
+        session_id: &str,
+        request_id: &str,
+        answered: bool,
+        answers: Vec<AnswerItem>,
+        notes: Option<String>,
+        by: Viewer,
+    ) -> bool {
+        let Some(session) = self.sessions.get(session_id) else { return false };
+        let agent = Arc::clone(&session.agent);
+        let epoch = session.epoch;
+        if !self.is_pending(session_id, request_id) {
+            return false;
+        }
+        let per_session = self.resolved.entry(session_id.to_string()).or_default();
+        if per_session.contains_key(request_id) {
+            return false;
+        }
+        let ts = (self.deps.now)();
+        per_session.insert(
+            request_id.to_string(),
+            ResolvedEntry {
+                by: by.clone(),
+                // The settled-set's marker, not a claim that anybody permitted anything: a skip is
+                // recorded as `Deny` because that is what reaches the vendor. Nothing reads this
+                // field for a question — `question_answered` below is the record.
+                decision: if answered { Decision::Allow } else { Decision::Deny },
+                ts,
+            },
+        );
+        self.retire_pending_request(session_id, request_id);
+        self.spawn_question_delivery(
+            session_id,
+            request_id,
+            answered,
+            answers.clone(),
+            notes.clone(),
+            agent,
+            epoch,
+        );
+        let mut data = serde_json::Map::new();
+        data.insert("requestId".into(), json!(request_id));
+        data.insert("userId".into(), json!(by.user_id));
+        data.insert("name".into(), json!(by.name));
+        data.insert("outcome".into(), json!(if answered { "answered" } else { "skipped" }));
+        data.insert(
+            "answers".into(),
+            Value::Array(
+                answers
+                    .iter()
+                    .map(|item| {
+                        let mut out = serde_json::Map::new();
+                        out.insert("questionId".into(), json!(item.question_id));
+                        out.insert("optionIds".into(), json!(item.option_ids));
+                        if let Some(other) = &item.other {
+                            out.insert("other".into(), json!(other));
+                        }
+                        Value::Object(out)
+                    })
+                    .collect(),
+            ),
+        );
+        if let Some(notes) = notes.filter(|n| !n.is_empty()) {
+            data.insert("notes".into(), json!(notes));
+        }
+        self.emit_session_event(session_id, EventKind::QuestionAnswered, Value::Object(data));
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_question_delivery(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        answered: bool,
+        answers: Vec<AnswerItem>,
+        notes: Option<String>,
+        agent: Arc<dyn AgentSession>,
+        epoch: u64,
+    ) {
+        let me = self.me.clone();
+        let session_id = session_id.to_string();
+        let request_id = request_id.to_string();
+        tokio::spawn(async move {
+            // Borrowed views built inside the task, because `contract::QuestionAnswer` borrows and
+            // the owned data has to outlive the call. The two-step is what lets the wire type stay
+            // borrow-only, which is the boundary's rule rather than this call site's preference.
+            let option_ids: Vec<Vec<&str>> = answers
+                .iter()
+                .map(|item| item.option_ids.iter().map(String::as_str).collect())
+                .collect();
+            let items: Vec<crate::adapter::QuestionAnswerItem<'_>> = answers
+                .iter()
+                .zip(option_ids.iter())
+                .map(|(item, option_ids)| crate::adapter::QuestionAnswerItem {
+                    question_id: item.question_id.as_str(),
+                    option_ids: option_ids.as_slice(),
+                    other: item.other.as_deref(),
+                })
+                .collect();
+            let answer = crate::adapter::QuestionAnswer {
+                answered,
+                answers: &items,
+                notes: notes.as_deref(),
+            };
+            let result = agent.answer_question(&request_id, &answer).await;
+            let Err(err) = result else { return };
+            let Some(inner) = me.upgrade() else { return };
+            // The same retraction an unaccepted decision gets, and for the same reason: the event
+            // above already told every viewer this answer reached the agent.
             inner.with_state(|state| {
                 state.unrecord_decision(&session_id, &request_id, &err.to_string(), epoch);
             });

@@ -849,6 +849,7 @@ impl SessionManager {
             ClientCommand::SessionQueueClear(cmd) => self.queue_clear(cmd, ctx),
             ClientCommand::SessionQueueFlush(cmd) => self.queue_flush(cmd, ctx).await,
             ClientCommand::PermissionDecision(cmd) => self.decision(&cmd, ctx),
+            ClientCommand::QuestionAnswer(cmd) => self.answer_question(&cmd, ctx).await,
             ClientCommand::SessionList(_) => {
                 let sessions = self.inner.with_state(State::publishable_all);
                 self.inner.with_state(|state| {

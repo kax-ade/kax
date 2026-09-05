@@ -26,7 +26,7 @@ use crate::adapter::{AgentAdapter, AgentError, SpawnOptions, StartedAgent};
 use crate::manager::{ReplyContext, SessionManager};
 use crate::state::{
     apply_binding, basename, discovered_summary, identity_of, redact_binding, spawned_summary,
-    Connection, DeferredMirror, LiveConversation, LiveMirror, MirrorFactory, Origin,
+    AnswerItem, Connection, DeferredMirror, LiveConversation, LiveMirror, MirrorFactory, Origin,
 };
 
 /// Ingredients for `startManaged`: everything a spawn, a fork or an awakening has in common.
@@ -2805,6 +2805,116 @@ impl SessionManager {
                     "no permission request {} is awaiting a decision",
                     command.request_id
                 );
+                state.reply_error(ctx, &command.session_id, &message, None);
+            }
+        });
+    }
+
+    /// Answer — or deliberately skip — a pending `agent_question`.
+    ///
+    /// # Why this is not `decision` with a payload
+    ///
+    /// **The turn lease is not required, and that is a deliberate second authorization rule.** An
+    /// approval decides what *runs*, so it needs the lease that says who is driving. A question
+    /// decides what the agent *chooses*, and in a shared session a writable colleague watching a
+    /// question sit unanswered is a worse outcome than a bystander answering one. Written as its
+    /// own check rather than a flag on a shared helper: a shared helper with a mode parameter is
+    /// how two rules end up looking like one rule with a bug.
+    ///
+    /// An observer is still refused — `refuse_observer` is the same gate approvals use, because
+    /// "may not write to this session" means the same thing for both.
+    pub(crate) async fn answer_question(
+        &self,
+        command: &cadre_protocol::generated::ClientCommandQuestionAnswer,
+        ctx: &ReplyContext,
+    ) {
+        self.inner.with_state(|state| {
+            // Same order as `decision`: a conversation somebody else is executing cannot have its
+            // questions answered here, and an unknown session says so rather than failing silently.
+            if state.state_of(&command.session_id) == SessionState::Occupied {
+                let message = state.occupied_refusal(&command.session_id);
+                state.emit_error(&command.session_id, &message, None);
+                return;
+            }
+            if !state.sessions.contains_key(&command.session_id) {
+                state.emit_error(
+                    &command.session_id,
+                    &format!("unknown session {}", command.session_id),
+                    None,
+                );
+                return;
+            }
+            let who = identity_of(ctx, Some(&command.user_id));
+            if state.refuse_observer(ctx, &command.session_id, &who.user_id, None) {
+                return;
+            }
+            let answered = command.outcome
+                == cadre_protocol::generated::ClientCommandQuestionAnswerOutcome::Answered;
+            let answers: Vec<AnswerItem> = command
+                .answers
+                .iter()
+                .map(|item| AnswerItem {
+                    question_id: item.question_id.clone(),
+                    option_ids: item.option_ids.clone(),
+                    other: item.other.clone(),
+                })
+                .collect();
+            let notes = command.notes.clone();
+
+            // Validated against what the ask actually offered, **before** the claim: a refusal must
+            // leave the question answerable, and claiming it first would retire an id on an answer
+            // that was never delivered.
+            let shape = state
+                .asked_questions
+                .get(&command.session_id)
+                .and_then(|asked| asked.get(&command.request_id))
+                .cloned();
+            match shape {
+                Some(shape) => {
+                    if let Some(why) = shape.refuse(answered, &answers, notes.as_deref()) {
+                        state.reply_error(
+                            ctx,
+                            &command.session_id,
+                            &format!("this answer does not fit the question asked: {why}"),
+                            None,
+                        );
+                        return;
+                    }
+                }
+                // **No shape, so no answer.** Either the id is not a question at all — a
+                // `permission_request`, which `permission.decision` answers — or it has already
+                // been retired. Guessing would send an unvalidated answer to a vendor.
+                None => {
+                    state.reply_error(
+                        ctx,
+                        &command.session_id,
+                        &format!(
+                            "no question {} is awaiting an answer (a permission request is \
+                             answered with permission.decision)",
+                            command.request_id
+                        ),
+                        None,
+                    );
+                    return;
+                }
+            }
+
+            if state.resolve_question(
+                &command.session_id,
+                &command.request_id,
+                answered,
+                answers,
+                notes,
+                who,
+            ) {
+                return;
+            }
+            // Refused by the claim. A repeat of an already-answered id stays silent — that is the
+            // idempotent double-click, and the caller already saw the `question_answered` it is
+            // repeating. Anything else has to say so, or a second answerer watches theirs vanish.
+            if !state.is_resolved(&command.session_id, &command.request_id) {
+                let message =
+                    format!("no question {} is awaiting an answer", command.request_id);
                 state.reply_error(ctx, &command.session_id, &message, None);
             }
         });

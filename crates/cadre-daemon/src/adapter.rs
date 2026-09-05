@@ -31,6 +31,34 @@ pub use cadre_protocol::generated::PermissionDecisionDecision as Decision;
 /// *capability* question rather than a value the daemon may simply pass along.
 pub use cadre_protocol::generated::PermissionDecisionScope as ApprovalScope;
 
+/// A person's answer to an `agent_question`, as this crate's boundary carries it.
+///
+/// **Declared here rather than imported from `cadre-adapter`, because this crate does not depend on
+/// that one and must not start.** The daemon owns policy and the adapter owns vendors; `cadred` is
+/// the only thing that knows both, and it converts these into the adapter's twin the same way it
+/// already converts [`Decision`] and [`ApprovalDecider`]. A shared type here would be a dependency
+/// edge bought for a struct copy.
+///
+/// **Option ids, not labels.** The ids are CADRE's own — the vendor's options carry none, so the
+/// adapter synthesized them and the adapter resolves them back. Labels here would be display text
+/// crossing a boundary where a reworded option silently answers the wrong thing.
+#[derive(Clone, Copy, Debug)]
+pub struct QuestionAnswer<'a> {
+    /// `false` means the person deliberately skipped: the agent is told to proceed on its own
+    /// judgement. Never an empty answer, which would claim they chose nothing.
+    pub answered: bool,
+    pub answers: &'a [QuestionAnswerItem<'a>],
+    pub notes: Option<&'a str>,
+}
+
+/// One question's picks.
+#[derive(Clone, Copy, Debug)]
+pub struct QuestionAnswerItem<'a> {
+    pub question_id: &'a str,
+    pub option_ids: &'a [&'a str],
+    pub other: Option<&'a str>,
+}
+
 /// One event as an adapter reports it, before the manager stamps a seq and a timestamp on it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NormalizedEvent {
@@ -146,6 +174,24 @@ pub trait AgentSession: Send + Sync {
         scope: ApprovalScope,
         by: Option<ApprovalDecider>,
     ) -> Result<(), AgentError>;
+
+    /// Answer — or deliberately skip — a pending `agent_question`.
+    ///
+    /// **Defaults to a refusal**, which is also the capability advertisement: an agent with no
+    /// question protocol (Codex has none) inherits this and the daemon reports the refusal rather
+    /// than inventing an answer. See `cadre_adapter::types::AgentSession::answer_question` for the
+    /// rule this mirrors — a separate boolean advertisement would be a second thing that can
+    /// disagree with the running process.
+    async fn answer_question(
+        &self,
+        request_id: &str,
+        answer: &QuestionAnswer<'_>,
+    ) -> Result<(), AgentError> {
+        let _ = (request_id, answer);
+        Err(AgentError(
+            "this agent has no way to be asked a question, so an answer has nowhere to go".into(),
+        ))
+    }
 
     async fn stop(&self) -> Result<(), AgentError>;
 
