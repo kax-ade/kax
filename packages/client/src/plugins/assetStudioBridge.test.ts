@@ -96,7 +96,7 @@ type RuntimeSpies = {
  * not a spy whose `.mock.calls[0]` has a `[1]` in it. Annotating the rest parameter is what pins
  * the tuple, and it costs nothing at runtime -- every default here ignores its arguments anyway.
  */
-type SeamArgs<K extends keyof PluginHostRuntime> = Parameters<PluginHostRuntime[K]>;
+type SeamArgs<K extends keyof PluginHostRuntime> = Parameters<NonNullable<PluginHostRuntime[K]>>;
 
 /**
  * One seam method's return type, spelled on each spy below for the same reason {@link SeamArgs} is.
@@ -104,7 +104,7 @@ type SeamArgs<K extends keyof PluginHostRuntime> = Parameters<PluginHostRuntime[
  * `Mock` is invariant in it -- `mockImplementation` takes a `TReturns` -- so a `call` spy inferred
  * as `Promise<{ ok: boolean }>` is not a `call` spy at all, however happily it resolves at runtime.
  */
-type SeamReturn<K extends keyof PluginHostRuntime> = ReturnType<PluginHostRuntime[K]>;
+type SeamReturn<K extends keyof PluginHostRuntime> = ReturnType<NonNullable<PluginHostRuntime[K]>>;
 
 /** Every method on {@link PluginHostRuntime}, as a spy, with sane defaults for the happy path. */
 function fakeRuntime(over: Partial<RuntimeSpies> = {}): RuntimeSpies {

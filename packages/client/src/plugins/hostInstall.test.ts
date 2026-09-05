@@ -4,6 +4,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { File as NodeFile } from "node:buffer";
 import type {
   ClientCommandMsg,
   DaemonEventMsg,
@@ -292,6 +293,56 @@ const TOKEN: DownloadTokenMsg = {
   byteLength: 3,
   expiresAt: "2026-09-02T00:00:00.000Z",
 };
+
+describe("Pixel Studio image delivery", () => {
+  afterEach(() => { resetPluginBridgeMethods(); resetPluginHostRuntime(); vi.unstubAllGlobals(); });
+
+  it("uploads the exact image to the session workspace before sending its path", async () => {
+    vi.stubGlobal("File", NodeFile);
+    const writes: { machineId: string; path: string; bytes: Uint8Array; overwrite?: boolean }[] = [];
+    const typed: [string, string][] = [];
+    const state = writeState({});
+    const host = installPluginHost({ engine: createFakeEngine().engine, store: { getState: () => state },
+      fileSystemFor: () => undefined,
+      makeDir: async () => {},
+      writeFile: async (machineId, path, bytes, options) => { writes.push({ machineId, path, bytes, overwrite: options?.overwrite }); },
+      sendInput: (sessionId, text) => typed.push([sessionId, text]),
+    });
+    const image = { fileName: "hero.png", bytes: new Uint8Array([137, 80, 78, 71]) };
+    try {
+      expect(await host.runtime.sendImage!(IDENTITY, "Improve this sprite", image)).toBe(true);
+      expect(writes).toHaveLength(2);
+      expect(writes[1]).toMatchObject({ machineId: MACHINE, bytes: image.bytes, overwrite: false });
+      expect(writes[1]!.path).toMatch(/^\/workspace\/game\/\.cadre\/attachments\/.+-hero\.png$/);
+      expect(typed).toEqual([[SESSION, `Improve this sprite\n\n${writes[1]!.path}`]]);
+      expect(await host.runtime.sendImage!({ ...IDENTITY, machineId: "other" }, "wrong machine", image)).toBe(false);
+      expect(typed).toHaveLength(1);
+    } finally { host.dispose(); }
+  });
+
+  it("keeps the message unsent when the upload fails or the session moves while uploading", async () => {
+    vi.stubGlobal("File", NodeFile);
+    for (const failure of ["write", "move"] as const) {
+      const state = writeState({});
+      const sendInput = vi.fn();
+      const host = installPluginHost({ engine: createFakeEngine().engine, store: { getState: () => state }, sendInput,
+        fileSystemFor: () => undefined,
+        makeDir: async () => {},
+        writeFile: async (_machine, path) => {
+          if (path.endsWith(".gitignore")) return;
+          if (failure === "write") throw new Error("offline");
+          state.sessions.set(SESSION, { ...state.sessions.get(SESSION)!, cwd: "/workspace/different" });
+        },
+      });
+      try {
+        const pending = host.runtime.sendImage!(IDENTITY, "Improve", { fileName: "hero.png", bytes: new Uint8Array([1]) });
+        if (failure === "write") await expect(pending).rejects.toThrow("offline");
+        else expect(await pending).toBe(false);
+        expect(sendInput).not.toHaveBeenCalled();
+      } finally { host.dispose(); }
+    }
+  });
+});
 
 describe("installPluginHost", () => {
   afterEach(() => {

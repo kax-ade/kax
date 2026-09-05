@@ -11,6 +11,8 @@ import { pluginBundleUrl, pluginFrameSandbox } from "./pluginBundles.js";
 import { pluginAssetOriginState, whenPluginAssetOriginResolved } from "./pluginAssetOrigin.js";
 import { onMachinePluginsChanged, pluginContributionStatus } from "./pluginRegistry.js";
 import { pluginHostRuntime } from "../plugins/hostRuntime.js";
+import { pluginSaveDirty, onPluginSaveChanged, confirmPluginClose, guardPluginNavigation } from "./pluginSaves.js";
+import { forgetAsepriteDraft } from "../plugins/asepriteDrafts.js";
 
 export const PLUGIN_PANE_SCHEME = "cadre-plugin";
 export const PLUGIN_EDITOR_TYPE_ID = "cadre.pluginEditor";
@@ -83,7 +85,8 @@ export interface PluginFrameTarget extends PluginPaneRef {
  * **May this viewer mutate this session right now?** Read live, on every mutating bridge call.
  */
 function canWriteNow(target: PluginFrameTarget): boolean {
-  return pluginHostRuntime()?.canWrite(target.machineId, target.sessionId) ?? false;
+  return pluginContributionStatus(target.machineId, target.pluginId, target.contributionId) === "enabled"
+    && (pluginHostRuntime()?.canWrite(target.machineId, target.sessionId) ?? false);
 }
 
 /** Everything a frame must name to close **itself**, and nothing that would let it close another. */
@@ -164,6 +167,7 @@ export class PluginFrameController {
   private target: PluginFrameTarget | undefined;
   private iframe: HTMLIFrameElement | undefined;
   private bridge: PluginBridgeHost | undefined;
+  private reloadNotice: HTMLElement | undefined;
   private unregisterClose: (() => void) | undefined;
   private unsubscribe: (() => void) | undefined;
   private disposed = false;
@@ -226,9 +230,11 @@ export class PluginFrameController {
     const target = this.target;
     if (!target) return;
     const status = pluginContributionStatus(target.machineId, target.pluginId, target.contributionId);
-    // Pending is not a refusal, so the tab stays. It is also not a grant: if the roster became
-    // unknown because its connection disappeared, revoke the old frame and bridge immediately.
+    // A private Pixel Studio draft needs no machine connection. Preserve an already-admitted
+    // editor while its roster reconnects; canWriteNow denies all session writes until it returns.
+    // Unknown still grants no new frame. Other plugins retain their existing revocation behavior.
     if (status === "unknown") {
+      if (target.pluginId === "aseprite" && target.contributionId === "aseprite.editor" && this.iframe) return;
       this.teardownFrame();
       return;
     }
@@ -304,6 +310,16 @@ export class PluginFrameController {
     */
     this.bridge = attachPluginBridge(iframe, identity, () => canWriteNow(target), {
       onRevoked: () => this.replaceRevokedFrame(iframe),
+      onReloadBlocked: () => {
+        if (this.disposed || this.iframe !== iframe || !this.host || this.reloadNotice) return;
+        const notice = document.createElement("div");
+        notice.setAttribute("role", "alert");
+        notice.style.cssText = "position:absolute;inset:0;padding:24px;background:var(--vscode-editor-background);color:var(--vscode-editor-foreground);font:14px/1.5 system-ui;z-index:1";
+        notice.textContent = "The editor is waiting to recover changes from its previous frame. Keep this tab open to finish recovery. If it does not recover, close and reopen it to use the last saved draft.";
+        this.host.style.position = "relative";
+        this.host.appendChild(notice);
+        this.reloadNotice = notice;
+      },
     });
     /*
       Published now, alongside the bridge, and withdrawn with it in `teardownFrame`. The pairing is
@@ -339,6 +355,8 @@ export class PluginFrameController {
   }
 
   private teardownFrame(): void {
+    this.reloadNotice?.remove();
+    this.reloadNotice = undefined;
     // The close registration goes first: after this line no frame can ask to close this tab, which
     // is what makes a stale instance id a lookup miss rather than a race against the teardown.
     this.unregisterClose?.();
@@ -378,10 +396,11 @@ let registration: Promise<PluginEditorApi> | undefined;
 export function registerPluginEditor(): Promise<PluginEditorApi> {
   if (!isWorkbenchStarted()) return Promise.resolve(INERT);
   registration ??= (async (): Promise<PluginEditorApi> => {
-    const { EditorPane, SimpleEditorInput, registerEditorPane } = await import(
+    const { EditorPane, SimpleEditorInput, registerEditorPane, ConfirmResult } = await import(
       "@codingame/monaco-vscode-views-service-override"
     );
-    const { getService, IEditorService, IEditorGroupsService } = await import("@codingame/monaco-vscode-api");
+    const { getService, IEditorService, IEditorGroupsService, GroupsArrangement } = await import("@codingame/monaco-vscode-api");
+    const { IDialogService } = await import("@codingame/monaco-vscode-api/services");
 
     class PluginEditorInput extends SimpleEditorInput {
       static readonly ID = PLUGIN_EDITOR_TYPE_ID;
@@ -397,6 +416,28 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         this.sessionId = ref.sessionId;
         this.machineId = ref.machineId;
         this.setName(ref.title);
+        const refresh = () => this.setDirty(pluginSaveDirty(this));
+        this._register({ dispose: onPluginSaveChanged(refresh) });
+        refresh();
+        this.closeHandler = {
+          showConfirm: () => this.isDirty(),
+          confirm: async () => {
+            // Disabling a plugin revokes its authority immediately, regardless of a pending draft.
+            if (pluginContributionStatus(this.machineId, this.pluginId, this.contributionId) === "disabled") return ConfirmResult.DONT_SAVE;
+            const canClose = await confirmPluginClose(this, async () => {
+              const dialog = await getService(IDialogService);
+              const result = await dialog.confirm({
+                type: "warning",
+                message: "This Pixel Studio draft has not been saved.",
+                detail: "Keep editing to retry saving or export a copy. Closing without saving may lose your latest changes. A browser download cannot confirm that a file was saved.",
+                primaryButton: "Close without saving", cancelButton: "Keep editing",
+              });
+              if (result.confirmed) forgetAsepriteDraft(this);
+              return result.confirmed;
+            });
+            return canClose ? ConfirmResult.DONT_SAVE : ConfirmResult.CANCEL;
+          },
+        };
       }
 
       get typeId(): string {
@@ -488,6 +529,18 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
     const groupsService = await getService(IEditorGroupsService);
     await groupsService.mainPart.whenRestored;
 
+    const navigationGuards = new Map<(typeof groupsService.groups)[number], () => void>();
+    const guardGroup = (group: (typeof groupsService.groups)[number]) => {
+      if (!navigationGuards.has(group)) navigationGuards.set(group, guardPluginNavigation(group,
+        (input) => input instanceof PluginEditorInput ? input : undefined));
+    };
+    for (const group of groupsService.groups) guardGroup(group);
+    registrations.push(
+      groupsService.onDidAddGroup(guardGroup),
+      groupsService.onDidRemoveGroup((group) => { navigationGuards.get(group)?.(); navigationGuards.delete(group); }),
+      { dispose: () => { for (const dispose of navigationGuards.values()) dispose(); navigationGuards.clear(); } },
+    );
+
     function findInput(ref: PluginPaneRef): PluginEditorInput | undefined {
       for (const group of groupsService.groups) {
         for (const editor of group.editors) {
@@ -546,7 +599,10 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         // .ts`'s `describe()` -- so it is a "reference" by the same default every file and preview
         // pane already gets) into the right column, making it if it does not exist. See
         // `previewPane.tsx`'s `open` for the same reasoning.
-        await editorService.openEditor(input as never, { pinned: true } as never);
+        const opened = await editorService.openEditor(input as never, { pinned: true } as never);
+        if (opened && ref.pluginId === "aseprite" && window.innerWidth <= 800) {
+          groupsService.arrangeGroups(GroupsArrangement.MAXIMIZE, opened.group);
+        }
       },
       dispose() {
         for (const entry of registrations) entry.dispose();

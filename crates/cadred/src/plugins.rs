@@ -30,7 +30,7 @@ use crate::host::VCS_SESSION_ID;
 
 /// Every plugin this build ships, regardless of whether it is enabled on any machine.
 ///
-/// Five today. Each manifest is the versioned package's own `manifest.json`, embedded at build
+/// Six today. Each manifest is the versioned package's own `manifest.json`, embedded at build
 /// time so the daemon and the bundle it ships beside cannot describe the plugin differently. The
 /// Desktop Pet contributes only a `widget`, the Zero theme only a `theme`, and 3d-previewer one
 /// read-only editor fed through the client's filesystem seam. None sends a `plugin.call`, so their
@@ -38,7 +38,7 @@ use crate::host::VCS_SESSION_ID;
 /// proves, at `cargo test` time, that the manifest deserialises into the generated
 /// `PluginContributionTheme`. Asset Studio and UI Studio each contribute an `editor` and a
 /// `service`, and each has a router (`crate::asset_studio`, `crate::ui_studio`) that answers its
-/// `plugin.call`s.
+/// `plugin.call`s. Pixel Studio keeps its private drafts in the client and needs only a roster entry.
 #[must_use]
 pub fn bundled_manifests() -> Vec<PluginManifest> {
     vec![
@@ -47,6 +47,7 @@ pub fn bundled_manifests() -> Vec<PluginManifest> {
         zero_theme_manifest(),
         three_d_previewer_manifest(),
         ui_studio_manifest(),
+        aseprite_manifest(),
     ]
 }
 
@@ -55,6 +56,11 @@ const DESKTOP_PET_MANIFEST: &str = include_str!("../../../plugins/desktop-pet/ma
 const ZERO_THEME_MANIFEST: &str = include_str!("../../../plugins/zero-theme/manifest.json");
 const UI_STUDIO_MANIFEST: &str = include_str!("../../../plugins/ui-studio/manifest.json");
 const THREE_D_PREVIEWER_MANIFEST: &str = include_str!("../../../plugins/3d-previewer/manifest.json");
+
+fn aseprite_manifest() -> PluginManifest {
+    serde_json::from_str(include_str!("../../../plugins/aseprite/manifest.json"))
+        .expect("plugins/aseprite/manifest.json is a PluginManifest")
+}
 
 fn asset_studio_manifest() -> PluginManifest {
     serde_json::from_str(ASSET_STUDIO_MANIFEST).expect("plugins/asset-studio/manifest.json is a PluginManifest")
@@ -1168,7 +1174,7 @@ mod tests {
     #[test]
     fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
         let manifests = bundled_manifests();
-        assert_eq!(manifests.len(), 5, "asset-studio, desktop-pet, zero-theme, ui-studio and 3d-previewer");
+        assert_eq!(manifests.len(), 6, "asset-studio, desktop-pet, zero-theme, ui-studio, 3d-previewer and aseprite");
         let store = PluginsStore::new(temp_dir("zero-theme-bundled"));
         let zero = store
             .list()

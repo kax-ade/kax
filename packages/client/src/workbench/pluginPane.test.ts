@@ -355,6 +355,32 @@ describe("PluginFrameController", () => {
     controller.dispose();
   });
 
+  it("keeps an admitted Pixel Studio draft through an unknown roster but denies session writes", async () => {
+    setPluginAssetOriginForTest({ kind: "ready", srcdoc: FRAME_DOC }, "/plugin-frames/aseprite.html");
+    const target = { ...TARGET, pluginId: "aseprite", contributionId: "aseprite.editor" };
+    const pixel = { ...assetStudio(true, ["aseprite.editor"]), manifest: { ...assetStudio(true, ["aseprite.editor"]).manifest, id: "aseprite" } };
+    const { controller, rejected, frames } = mountInDocument();
+    controller.setTarget(target);
+    expect(frames()).toHaveLength(0);
+    setMachinePlugins("m-1", [pixel]);
+    const first = controller.frame!;
+    const frame = await loadFrame(first);
+    installRuntime(() => true);
+    const generate = vi.fn(() => "allowed");
+    registerPluginBridgeMethod("aseprite", "aseprite.editor", "generate", { requiresWrite: true, handler: generate });
+    expect(await call(frame, "enabled")).toMatchObject({ type: "cadre-plugin-bridge.result" });
+    clearMachinePlugins("m-1");
+    expect(controller.frame).toBe(first);
+    expect(await call(frame, "disconnected")).toMatchObject({ type: "cadre-plugin-bridge.error" });
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(rejected).toEqual([]);
+    setMachinePlugins("m-1", [{ ...pixel, enabled: false }]);
+    expect(frames()).toHaveLength(0);
+    expect(rejected).toEqual([target]);
+    frame.port.close();
+    controller.dispose();
+  });
+
   it("points the frame at the bundled document this build ships, root-relative", () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     const { controller, frames } = mount();

@@ -59,6 +59,8 @@ export interface PluginHostRuntime {
   download(identity: PluginIdentity, token: DownloadTokenMsg): Promise<AssetStudioDownloadResult>;
   /** Type `text` into the session this identity is bound to. `false` when there is no session to type into. */
   sendInput(identity: PluginIdentity, text: string): boolean;
+  /** Stage a PNG on this exact session's machine before sending its path with the prompt. */
+  sendImage?(identity: PluginIdentity, text: string, image: { fileName: string; bytes: Uint8Array }): Promise<boolean>;
 }
 
 let runtime: PluginHostRuntime | undefined;
