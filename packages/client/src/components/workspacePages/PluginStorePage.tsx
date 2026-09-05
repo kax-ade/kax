@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AppWindow,
+  Box,
   Cat,
   Check,
   Cog,
@@ -306,7 +307,7 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
  *
  * A manifest carries no artwork -- `PluginManifest` has no icon field, and inventing one would put
  * a manifest-supplied URL into an `<img>` on this page, which `pluginBundles.ts`'s header explains
- * this build never does. So the three plugins this build bundles get a hand-picked glyph, and any
+ * this build never does. So the bundled plugins below get hand-picked glyphs, and any
  * later manifest falls back to the glyph for its first contribution's kind, coloured by a hash of
  * its id so two unknown plugins are still told apart at a glance.
  */
@@ -314,6 +315,7 @@ const KNOWN_ICONS: Readonly<Record<string, LucideIcon>> = {
   "asset-studio": Palette,
   "desktop-pet": Cat,
   "zero-theme": Sparkles,
+  "3d-previewer": Box,
 };
 const KIND_ICONS: Record<Contribution["kind"], LucideIcon> = {
   editor: LayoutPanelLeft,
@@ -332,6 +334,7 @@ const KNOWN_TONES: Readonly<Record<string, string>> = {
   "asset-studio": TILE_TONES[0]!,
   "desktop-pet": TILE_TONES[1]!,
   "zero-theme": TILE_TONES[2]!,
+  "3d-previewer": TILE_TONES[3]!,
 };
 
 function toneOf(pluginId: string): string {

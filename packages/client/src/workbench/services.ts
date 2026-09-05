@@ -117,6 +117,11 @@ export function setWorkbenchFileSystems(factory: MachineFileSystemFactory): void
   fileSystemFor = factory;
 }
 
+/** The filesystem seam for one machine, shared with read-only plugin bridges. */
+export function workbenchFileSystem(machineId: string): FileSystem | undefined {
+  return fileSystemFor(machineId);
+}
+
 /**
  * How a machine spells its paths, from the roster the store holds (`MachineInfo.pathStyle`).
  *

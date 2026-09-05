@@ -623,6 +623,18 @@ export const session = {
     hide: "Hide the pet",
   },
 
+  threeDPreviewer: {
+    title: "PBR models",
+    empty: "No .glb, .gltf or .fbx files in this workspace.",
+    refresh: "Refresh",
+    loading: "Loading…",
+    truncated: "The scan stopped early; some files may be missing.",
+    tooLarge: "This model is larger than the viewer will load (32 MiB per file).",
+    unsupported: "This model needs a decoder the viewer does not ship",
+    noWorkspace: "This session has no live workspace to read models from.",
+    unreadable: "The workspace could not be listed.",
+  },
+
   archivedSessionView: {
     failureNoServer:
       "This archive lives on a server you are not on. Join it from the corner of the rail, then open this again.",

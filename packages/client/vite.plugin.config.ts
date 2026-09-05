@@ -12,10 +12,12 @@
  * chunk inlined (`inlineDynamicImports`), the stylesheet inlined, every asset a `data:` URL, nothing
  * left to fetch.
  *
- * The upstream Asset Studio client is a side-effect script that registers itself through
+ * Upstream clients are side-effect scripts that register themselves through
  * `window.__ModuleLoader__` as it runs, so it cannot be bundled: inlining a dynamic `import()` of it
  * hoists it to run before the loader exists. It is appended verbatim as a second inline module
- * script, after the one that installs the loader (module scripts run in document order).
+ * script, after the one that installs the loader (module scripts run in document order). A frame
+ * may also name bootstrap scripts, such as PBRRender's prebuilt three.js engine, which are inserted
+ * immediately before its upstream client.
  */
 import { readFileSync } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
@@ -34,7 +36,12 @@ const __dirname = fileURLToPath(new URL(".", import.meta.url));
  * and emitting) and `scripts/build-plugin-frames.mjs` (building) read too. Keys are the document
  * names under `dist-plugin/` and `/plugin-frames/`.
  */
-const PLUGIN_FRAMES = JSON.parse(readFileSync(resolve(__dirname, "plugin-frames.json"), "utf8")) as Record<string, { entry: string; upstream?: string; package?: string }>;
+const PLUGIN_FRAMES = JSON.parse(readFileSync(resolve(__dirname, "plugin-frames.json"), "utf8")) as Record<string, {
+  entry: string;
+  upstream?: string;
+  bootstrap?: string[];
+  package?: string;
+}>;
 
 const FRAME = process.env.CADRE_PLUGIN_FRAME ?? "asset-studio";
 const spec = PLUGIN_FRAMES[FRAME];
@@ -69,16 +76,28 @@ const singleFile: Plugin = {
       html = html.replace(match[0], () => `<style>${css}</style>`);
     }
     html = html.replace(/[ \t]*<link\b[^>]*\brel="modulepreload"[^>]*>\n?/g, "");
-    if (spec.upstream !== undefined) {
+    if (spec.upstream !== undefined || spec.bootstrap !== undefined) {
       if (spec.package === undefined) throw new Error(`plugin frame ${FRAME} names an upstream script but no package to resolve it from`);
-      // Verbatim but for one patch: its `window.prompt`/`window.confirm` calls, which no sandboxed
-      // frame and no wry WebKit view can answer (see `scripts/plugin-frame-upstream.mjs`). Resolved
-      // from the plugin's own package, which is the one place the upstream tarball is a dependency.
-      const upstream = patchUpstream(FRAME, await readFile(
-        createRequire(resolve(__dirname, `node_modules/${spec.package}/package.json`)).resolve(spec.upstream),
-        "utf8",
-      ));
-      html = html.replace(/<\/script>/, () => `</script>\n<script type="module">${upstream.replace(/<\/script/gi, "<\\/script")}</script>`);
+      const packageRequire = createRequire(resolve(__dirname, `node_modules/${spec.package}/package.json`));
+      const bootstrapOverride = process.env.CADRE_PLUGIN_BOOTSTRAP_PATH;
+      if (bootstrapOverride !== undefined && (spec.bootstrap?.length ?? 0) !== 1) {
+        throw new Error("CADRE_PLUGIN_BOOTSTRAP_PATH requires a frame with exactly one bootstrap script");
+      }
+      const scripts = await Promise.all((spec.bootstrap ?? []).map(async (entry) => {
+        const path = bootstrapOverride === undefined ? packageRequire.resolve(entry) : resolve(bootstrapOverride);
+        if (bootstrapOverride !== undefined) console.log(`[cadre] ${FRAME} frame uses local bootstrap ${path}`);
+        return (await readFile(path, "utf8")).replace(/<\/script/gi, "<\\/script");
+      }));
+      if (spec.upstream !== undefined) {
+        // Counted source patches adapt APIs that cannot work in an opaque frame; a changed upstream
+        // release fails the build instead of silently leaving a dead dialog or network path.
+        const override = process.env.CADRE_PLUGIN_UPSTREAM_PATH;
+        const upstreamPath = override === undefined ? packageRequire.resolve(spec.upstream) : resolve(override);
+        if (override !== undefined) console.log(`[cadre] ${FRAME} frame uses local upstream ${upstreamPath}`);
+        const upstream = patchUpstream(FRAME, await readFile(upstreamPath, "utf8"));
+        scripts.push(upstream.replace(/<\/script/gi, "<\\/script"));
+      }
+      html = html.replace(/<\/script>/, () => `</script>\n${scripts.map((script) => `<script type="module">${script}</script>`).join("\n")}`);
     }
     if (/<(script|link)\b[^>]*\b(src|href)="\/assets\//.test(html)) throw new Error("plugin frame still references /assets/ after inlining");
     if (/url\((["']?)\/assets\//.test(html)) throw new Error("plugin frame still references an /assets/ file from CSS or JS after inlining");

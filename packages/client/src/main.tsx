@@ -179,6 +179,19 @@ async function main(): Promise<void> {
     onKeyAccessLog: (line) => { console.warn(`[cadre] ${line}`); },
   });
 
+  /** One daemon-backed filesystem per machine, shared by the workbench and read-only plugins. */
+  const fsClient = createDaemonFsClient(engine);
+  const machineFileSystems = new Map<string, ReturnType<typeof createDaemonFileSystem>>();
+  const machineFileSystem = (machineId: string) => {
+    const key = machineId.toLowerCase();
+    let fs = machineFileSystems.get(key);
+    if (!fs) {
+      fs = createDaemonFileSystem(fsClient, machineId);
+      machineFileSystems.set(key, fs);
+    }
+    return fs;
+  };
+
   /**
    * The one seam a sandboxed plugin frame reaches the app through, installed for the page.
    *
@@ -191,7 +204,12 @@ async function main(): Promise<void> {
    * The disposer is deliberately dropped. See that module's header: the engine, the store and the
    * controller beside it have no teardown either, and `pagehide` is not one.
    */
-  installPluginHost({ engine, store, sendInput: (sessionId, text) => controller.sendInput(sessionId, text) });
+  installPluginHost({
+    engine,
+    store,
+    sendInput: (sessionId, text) => controller.sendInput(sessionId, text),
+    fileSystemFor: machineFileSystem,
+  });
 
   // Built-ins apply immediately; user themes merge in once disk read resolves.
   bootstrapPlatformThemes(store, platform);
@@ -341,9 +359,6 @@ async function main(): Promise<void> {
    * `services.ts`. There is no Tauri filesystem left to fall back to, which is the point: the
    * capability in `src-tauri/capabilities/default.json` no longer grants the webview the disk.
    */
-  const fsClient = createDaemonFsClient(engine);
-  const machineFileSystems = new Map<string, ReturnType<typeof createDaemonFileSystem>>();
-
   /**
    * The `.monaco-workbench` host, built **imperatively before React**.
    *
@@ -377,15 +392,7 @@ async function main(): Promise<void> {
       // Read through on every call, not captured: a roster row can arrive (or be upgraded) long
       // after the workbench started, and the provider must pick that up without re-registering.
       services.setWorkbenchPathStyles((machineId) => machinePathStyles()(machineId));
-      services.setWorkbenchFileSystems((machineId) => {
-        const key = machineId.toLowerCase();
-        let fs = machineFileSystems.get(key);
-        if (!fs) {
-          fs = createDaemonFileSystem(fsClient, machineId);
-          machineFileSystems.set(key, fs);
-        }
-        return fs;
-      });
+      services.setWorkbenchFileSystems(machineFileSystem);
       await services.initWorkbench(host);
       return services;
     });
