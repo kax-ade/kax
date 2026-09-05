@@ -225,7 +225,7 @@ test("the policy forbids the things a webview compromise would need", () => {
   expect(directives.get("script-src")?.slice(0, 2)).toEqual(["'self'", "'wasm-unsafe-eval'"]);
   // The rest of `script-src` is the plugin frames' inline scripts as hashes, and only hashes: no
   // host, no scheme. Eight today: Asset Studio's host and upstream scripts, Desktop Pet's one,
-  // UI Studio's host and upstream scripts, and PBR Render's adapter, engine and upstream client.
+  // UI Studio's host and upstream scripts, and 3d-previewer's adapter, engine and upstream client.
   // The count is asserted so a frame that grew another inline script, or a build that lost one, is
   // a finding rather than a policy that quietly moved.
   expect(directives.get("script-src")?.slice(2)).toEqual([
@@ -505,7 +505,7 @@ test.describe("the Asset Studio plugin frame as a srcdoc document under the ship
   });
 });
 
-test("the PBR Render adapter, engine and upstream client all run under the shipped policy", async ({ page }) => {
+test("the 3d-previewer adapter, engine and upstream client all run under the shipped policy", async ({ page }) => {
   const server = await serveDist(POLICY);
   const refusals: string[] = [];
   page.on("console", (message) => {
@@ -524,12 +524,12 @@ test("the PBR Render adapter, engine and upstream client all run under the shipp
         });
       });
     });
-    await gotoScenario(page, "buddy-pbr-render", { base: server.base });
+    await gotoScenario(page, "buddy-3d-previewer", { base: server.base });
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    await openPluginEditor(page, "PBR Render");
+    await openPluginEditor(page, "3d-previewer");
     const iframe = page.locator("[data-cadre-plugin-pane] iframe");
     await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
-    const viewer = iframe.contentFrame().getByTestId("pbr-render");
+    const viewer = iframe.contentFrame().getByTestId("3d-previewer");
     await expect(viewer).toHaveAttribute("data-pbr-ready", "1");
     await expect(viewer.locator("canvas")).toBeVisible();
     const studio = viewer.locator('[data-env="studio"]');

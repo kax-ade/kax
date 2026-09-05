@@ -6,7 +6,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { PBR_ANIMATION_EXAMPLES, pbrAnimationExampleFiles } from "./pbrAnimationExamples.js";
 
 // Test with the exact Three loader shipped by the renderer, without adding Three to the host bundle.
-const pluginRequire = createRequire(new URL("../../../../plugins/pbr-render/package.json", import.meta.url));
+const pluginRequire = createRequire(new URL("../../../../plugins/3d-previewer/package.json", import.meta.url));
 const rendererRequire = createRequire(pluginRequire.resolve("pbr-render/package.json"));
 let three: any;
 let loader: any;

@@ -6,7 +6,7 @@ import { patchUpstream } from "../../scripts/plugin-frame-upstream.mjs";
 
 // Execute the exact client and THREE engine shipped in the plugin tarball. Only the GPU,
 // environment and model I/O are substituted; tracks, bindings and AnimationMixer stay real.
-const requirePlugin = createRequire(createRequire(import.meta.url).resolve("@cadre/pbr-render-plugin/browser"));
+const requirePlugin = createRequire(createRequire(import.meta.url).resolve("@cadre/3d-previewer-plugin/browser"));
 const clientSource = readFileSync(requirePlugin.resolve("pbr-render/client"), "utf8");
 const engineSource = readFileSync(requirePlugin.resolve("pbr-render/assets/three.js"), "utf8");
 type Disposable = { dispose(): void };
@@ -75,7 +75,7 @@ function harness(format = "glb", animated = true, pending?: Promise<Model>) {
   };
   let client!: Client;
   browser.__ModuleLoader__ = { load: ({ factory }) => { client = factory(() => undefined); } };
-  new Function("window", patchUpstream("pbr-render", clientSource))(browser);
+  new Function("window", patchUpstream("3d-previewer", clientSource))(browser);
   const container = document.createElement("div") as Viewer;
   document.body.appendChild(container);
   viewers.push(container);

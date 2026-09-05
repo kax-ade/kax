@@ -315,7 +315,7 @@ const KNOWN_ICONS: Readonly<Record<string, LucideIcon>> = {
   "asset-studio": Palette,
   "desktop-pet": Cat,
   "zero-theme": Sparkles,
-  "pbr-render": Box,
+  "3d-previewer": Box,
 };
 const KIND_ICONS: Record<Contribution["kind"], LucideIcon> = {
   editor: LayoutPanelLeft,
@@ -334,7 +334,7 @@ const KNOWN_TONES: Readonly<Record<string, string>> = {
   "asset-studio": TILE_TONES[0]!,
   "desktop-pet": TILE_TONES[1]!,
   "zero-theme": TILE_TONES[2]!,
-  "pbr-render": TILE_TONES[3]!,
+  "3d-previewer": TILE_TONES[3]!,
 };
 
 function toneOf(pluginId: string): string {

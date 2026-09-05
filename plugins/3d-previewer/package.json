@@ -1,5 +1,5 @@
 {
-  "name": "@cadre/pbr-render-plugin",
+  "name": "@cadre/3d-previewer-plugin",
   "version": "0.1.0",
   "private": true,
   "type": "module",

@@ -8,7 +8,7 @@ import type { FileSystem } from "../fs/types.js";
 import { selectViewerUserId } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
 import { registerAssetStudioBridge } from "./assetStudioBridge.js";
-import { registerPbrRenderBridge } from "./pbrRenderBridge.js";
+import { registerThreeDPreviewerBridge } from "./threeDPreviewerBridge.js";
 import { registerUiStudioBridge } from "./uiStudioBridge.js";
 import {
   AssetStudioTransfers,
@@ -151,7 +151,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor }: P
   // Every bundled plugin registers against the one seam, keyed by plugin and contribution.
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterUiStudio = registerUiStudioBridge();
-  const unregisterPbr = registerPbrRenderBridge({
+  const unregisterPbr = registerThreeDPreviewerBridge({
     workspaceFor: (machineId, sessionId) => pluginSessionWorkspace(store.getState(), machineId, sessionId),
     fileSystemFor,
   });

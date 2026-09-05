@@ -35,7 +35,7 @@ import { setMachinePlugins as mirrorMachinePlugins } from "../workbench/pluginRe
 import { setPluginAssetOriginForTest, type PluginAssetOriginState } from "../workbench/pluginAssetOrigin.js";
 import { installAssetStudioFixture } from "./assetStudioFixture.js";
 import { installUiStudioFixture } from "./uiStudioFixture.js";
-import { installPbrRenderFixture, pbrRenderFixtureFiles } from "./pbrRenderFixture.js";
+import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { MachineSettingsPage } from "../components/workspacePages/MachineSettingsPage.js";
@@ -2166,13 +2166,13 @@ function WorkbenchBoot({
         ) {
           return;
         }
-        if (target.action === "pbr-render:pbr-render.editor") {
+        if (target.action === "3d-previewer:3d-previewer.editor") {
           if (
             !(await settleWhen(
               marker,
               () => unless(
-                (window.__cadrePbrRenderFixture?.rendered.length ?? 0) > 0,
-                "PBR Render to finish its first model",
+                (window.__cadreThreeDPreviewerFixture?.rendered.length ?? 0) > 0,
+                "3d-previewer to finish its first model",
               ),
               alive,
             ))
@@ -2597,7 +2597,7 @@ function workbenchScenario(
     petEnabled?: boolean;
     /** With `pluginEnabled`, turn UI Studio on too, answered by its in-page fixture. */
     uiStudioEnabled?: boolean;
-    /** With `pluginEnabled`, turn PBR Render on too, answered by its in-page model fixture. */
+    /** With `pluginEnabled`, turn 3d-previewer on too, answered by its in-page model fixture. */
     pbrEnabled?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
@@ -2635,7 +2635,7 @@ function workbenchScenario(
         || (options.petEnabled === true && plugin.manifest.id === "desktop-pet")
         || (options.zeroThemeEnabled === true && plugin.manifest.id === "zero-theme")
         || (options.uiStudioEnabled === true && plugin.manifest.id === "ui-studio")
-        || (options.pbrEnabled === true && plugin.manifest.id === "pbr-render"),
+        || (options.pbrEnabled === true && plugin.manifest.id === "3d-previewer"),
     }));
     store.getState().setMachinePlugins("machine-studio", enabled);
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
@@ -2650,7 +2650,7 @@ function workbenchScenario(
     installAssetStudioFixture();
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
     if (options.uiStudioEnabled) installUiStudioFixture();
-    if (options.pbrEnabled) installPbrRenderFixture(store);
+    if (options.pbrEnabled) installThreeDPreviewerFixture(store);
   }
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
@@ -2824,7 +2824,7 @@ function workbenchScenario(
     // string the fixture happened to be able to hold.
     {
       [EDITOR_MARKDOWN_IMAGE_PATH]: markdownFixturePng(),
-      ...(options.pbrEnabled ? pbrRenderFixtureFiles(EDITOR_CWD) : {}),
+      ...(options.pbrEnabled ? threeDPreviewerFixtureFiles(EDITOR_CWD) : {}),
     },
   );
   return (
@@ -3482,13 +3482,13 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
   },
   {
     manifest: {
-      id: "pbr-render",
-      name: "PBR Render",
+      id: "3d-previewer",
+      name: "3d-previewer",
       version: "0.1.0",
       description: "Upstream PBRRender model viewer for GLB, glTF and FBX assets, hosted as an isolated read-only CADRE plugin.",
       permissions: [],
       contributions: [
-        { kind: "editor", id: "pbr-render.editor", title: "PBR Render", entry: "pbr-render.html" },
+        { kind: "editor", id: "3d-previewer.editor", title: "3d-previewer", entry: "3d-previewer.html" },
       ],
     },
     enabled: false,
@@ -3516,7 +3516,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
   "asset-studio": { action: "asset-studio:asset-studio.editor", title: "Asset Studio" },
-  "pbr-render": { action: "pbr-render:pbr-render.editor", title: "PBR Render" },
+  "3d-previewer": { action: "3d-previewer:3d-previewer.editor", title: "3d-previewer" },
   "ui-studio": { action: "ui-studio:ui-studio.editor", title: "UI Studio" },
 } as const;
 type PluginOpenTarget = keyof typeof PLUGIN_OPEN_TARGETS;
@@ -10767,9 +10767,9 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "buddy-pbr-render",
-    title: "Buddy - PBR Render enabled",
-    description: "PBR Render is enabled for the session's machine and offered in the plugins menu beside an open file.",
+    id: "buddy-3d-previewer",
+    title: "Buddy - 3d-previewer enabled",
+    description: "3d-previewer is enabled for the session's machine and offered in the plugins menu beside an open file.",
     render() {
       return workbenchScenario({
         themeMode: "dark",
@@ -10781,8 +10781,8 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "buddy-pbr-render-open",
-    title: "Buddy - PBR Render animation gallery",
+    id: "buddy-3d-previewer-open",
+    title: "Buddy - 3d-previewer animation gallery",
     description: "Three original animated models: an orbital engine, neon robot, and prismatic mechanical flower, with clip selection and playback controls.",
     render() {
       return workbenchScenario({
@@ -10791,7 +10791,7 @@ export const SCENARIOS: Scenario[] = [
         openFile: true,
         pluginEnabled: true,
         pbrEnabled: true,
-        openPlugin: "pbr-render",
+        openPlugin: "3d-previewer",
       });
     },
   },

@@ -29,7 +29,7 @@
     "@cadre/asset-studio-plugin": "workspace:*",
     "@cadre/crypto": "workspace:*",
     "@cadre/desktop-pet-plugin": "workspace:*",
-    "@cadre/pbr-render-plugin": "workspace:*",
+    "@cadre/3d-previewer-plugin": "workspace:*",
     "@cadre/ui-studio-plugin": "workspace:*",
     "@cadre/plugin-frame-runtime": "workspace:*",
     "@cadre/protocol": "workspace:*",

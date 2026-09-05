@@ -12,10 +12,10 @@
     "upstream": "ui-studio/client",
     "package": "@cadre/ui-studio-plugin"
   },
-  "pbr-render": {
-    "entry": "pbr-render.html",
+  "3d-previewer": {
+    "entry": "3d-previewer.html",
     "upstream": "pbr-render/client",
     "bootstrap": ["pbr-render/assets/three.js"],
-    "package": "@cadre/pbr-render-plugin"
+    "package": "@cadre/3d-previewer-plugin"
   }
 }

@@ -1,5 +1,5 @@
 /**
- * What the PBR Render frame and its host agree on: the plugin's ids, the bridge methods, the
+ * What the 3d-previewer frame and its host agree on: the plugin's ids, the bridge methods, the
  * limits both sides enforce, the payload shapes, and the pure glTF helpers both sides use to find a
  * model's external resources. Nothing here touches the DOM or the filesystem, so the client's tests
  * import it directly.
@@ -18,8 +18,8 @@
  * one generic string on purpose, so a message meant for a person has to be an ordinary answer.
  */
 
-export const PBR_RENDER_PLUGIN_ID = "pbr-render";
-export const PBR_RENDER_EDITOR_CONTRIBUTION = "pbr-render.editor";
+export const THREE_D_PREVIEWER_PLUGIN_ID = "3d-previewer";
+export const THREE_D_PREVIEWER_EDITOR_CONTRIBUTION = "3d-previewer.editor";
 
 /** Scan the session's workspace for models. Answers a {@link ViewerList} or a refusal. */
 export const PBR_LIST = "pbr.list";

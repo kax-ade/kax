@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { pbrRenderFixtureFiles, buildCubeGlb, buildCubeGltfSet, fixturePng } from "./pbrRenderFixture.js";
+import { threeDPreviewerFixtureFiles, buildCubeGlb, buildCubeGltfSet, fixturePng } from "./threeDPreviewerFixture.js";
 
 interface Doc {
   buffers: { byteLength: number; uri?: string }[];
@@ -94,7 +94,7 @@ function expectOutwardCube(json: Doc, bin: Uint8Array): void {
   }
 }
 
-describe("the PBR Render fixture", () => {
+describe("the 3d-previewer fixture", () => {
   it("builds a GLB whose container describes its bytes and whose geometry is an outward-facing textured cube", () => {
     const glb = buildCubeGlb();
     const { json, bin } = unpackGlb(glb);
@@ -123,7 +123,7 @@ describe("the PBR Render fixture", () => {
   });
 
   it("lays the models, their resources and the decoys out under the root", () => {
-    const files = pbrRenderFixtureFiles("C:/work/cadre");
+    const files = threeDPreviewerFixtureFiles("C:/work/cadre");
     expect(Object.keys(files).sort()).toEqual([
       "C:/work/cadre/.git/objects/skip.glb",
       "C:/work/cadre/assets/examples/01-orbital-engine.glb",

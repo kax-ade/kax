@@ -183,7 +183,7 @@ type ActiveModel = {
 };
 
 class Viewer {
-  private readonly bridge = new CadreBridge({ label: "PBR Render", callTimeoutMs: CALL_TIMEOUT_MS });
+  private readonly bridge = new CadreBridge({ label: "3d-previewer", callTimeoutMs: CALL_TIMEOUT_MS });
   private readonly root: HTMLDivElement;
   private readonly list: HTMLUListElement;
   private readonly note: HTMLDivElement;
@@ -212,7 +212,7 @@ class Viewer {
 
     this.root = document.createElement("div");
     this.root.className = "pbr-shell";
-    this.root.dataset.testid = "pbr-render";
+    this.root.dataset.testid = "3d-previewer";
     const side = document.createElement("aside");
     side.className = "pbr-side";
     const head = document.createElement("div");
@@ -414,7 +414,7 @@ class Viewer {
 }
 
 /** Mount the upstream PBR viewer and its CADRE byte bridge. */
-export function mountPbrRender(root: HTMLElement): () => void {
+export function mountThreeDPreviewer(root: HTMLElement): () => void {
   const viewer = new Viewer(root);
   void viewer.start();
   return () => viewer.dispose();

@@ -623,7 +623,7 @@ export const session = {
     hide: "Hide the pet",
   },
 
-  pbrRender: {
+  threeDPreviewer: {
     title: "PBR models",
     empty: "No .glb, .gltf or .fbx files in this workspace.",
     refresh: "Refresh",

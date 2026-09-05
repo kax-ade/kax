@@ -34,7 +34,7 @@ const PATCHES = {
     },
   ],
   // `pbr-render/client`: the engine and every fetch are supplied by CADRE's byte bridge.
-  "pbr-render": [
+  "3d-previewer": [
     {
       from: /function loadThree\(\) \{\n      const url =/g,
       to: "function loadThree() {\n      if (window.__PBRRenderAssets__?.THREE) return Promise.resolve(window.__PBRRenderAssets__);\n      const url =",

@@ -242,7 +242,7 @@ export const session = {
     hide: "隐藏宠物",
   },
 
-  pbrRender: {
+  threeDPreviewer: {
     title: "PBR 模型",
     empty: "此工作区中没有 .glb、.gltf 或 .fbx 文件。",
     refresh: "刷新",

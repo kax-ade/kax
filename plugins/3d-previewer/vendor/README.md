@@ -11,12 +11,12 @@ To reproduce in a clean upstream checkout:
 
 ```sh
 git checkout 8931eb3
-git apply /path/to/gear-cadre/plugins/pbr-render/vendor/cadre-animation.patch
+git apply /path/to/gear-cadre/plugins/3d-previewer/vendor/cadre-animation.patch
 pnpm install --frozen-lockfile
 pnpm build
-pnpm pack --pack-destination /path/to/gear-cadre/plugins/pbr-render/vendor
+pnpm pack --pack-destination /path/to/gear-cadre/plugins/3d-previewer/vendor
 ```
 
-Run `pnpm --filter @cadre/pbr-render-plugin update pbr-render` in Cadre after
+Run `pnpm --filter @cadre/3d-previewer-plugin update pbr-render` in Cadre after
 repacking so pnpm refreshes the local tarball integrity and installed source.
 The upstream MIT license and HDR assets remain in the tarball.

@@ -1,4 +1,4 @@
-/** PBR Render through the product plugin frame, filesystem bridge, and upstream renderer. */
+/** 3d-previewer through the product plugin frame, filesystem bridge, and upstream renderer. */
 import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "./_fixtures.js";
 import { openPluginEditor } from "./_plugin-menu.js";
@@ -20,16 +20,16 @@ async function openViewer(page: Page): Promise<{ viewer: Locator; violations: st
       violations.push(message.text());
     }
   });
-  await gotoScenario(page, "buddy-pbr-render");
+  await gotoScenario(page, "buddy-3d-previewer");
   await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-  await openPluginEditor(page, "PBR Render");
+  await openPluginEditor(page, "3d-previewer");
   await expect(frame(page)).toHaveCount(1);
-  const viewer = frame(page).contentFrame().getByTestId("pbr-render");
+  const viewer = frame(page).contentFrame().getByTestId("3d-previewer");
   await expect(viewer).toHaveAttribute("data-pbr-ready", "1");
   return { viewer, violations };
 }
 
-test.describe("PBR Render plugin", () => {
+test.describe("3d-previewer plugin", () => {
   test("opens in a scripts-only frame and lists models without entering ignored directories", async ({ page }) => {
     const { viewer, violations } = await openViewer(page);
     await expect(frame(page)).toHaveAttribute("sandbox", "allow-scripts");
@@ -77,7 +77,7 @@ test.describe("PBR Render plugin", () => {
       await expect(viewer).toHaveAttribute("data-pbr-resources", "2");
       await expect(viewer.locator("canvas")).toBeVisible();
       await expect(frame(page).contentFrame().getByRole("listbox").getByRole("option", { selected: true })).toContainText(ROBOT);
-      expect(await page.evaluate(() => window.__cadrePbrRenderFixture?.rendered.map((report) => [report.model, report.ok]))).toEqual([
+      expect(await page.evaluate(() => window.__cadreThreeDPreviewerFixture?.rendered.map((report) => [report.model, report.ok]))).toEqual([
         [ORBIT, true],
         [ROBOT, true],
       ]);

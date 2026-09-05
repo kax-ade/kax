@@ -1,5 +1,5 @@
 /**
- * The host side of PBR Render: the `pbr.*` bridge methods, answered in this page from the
+ * The host side of 3d-previewer: the `pbr.*` bridge methods, answered in this page from the
  * daemon's filesystem seam. Nothing here is a `plugin.call` -- the daemon knows this plugin only as
  * a manifest -- and nothing here writes.
  *
@@ -22,8 +22,8 @@
  */
 
 import {
-  PBR_RENDER_EDITOR_CONTRIBUTION,
-  PBR_RENDER_PLUGIN_ID,
+  THREE_D_PREVIEWER_EDITOR_CONTRIBUTION,
+  THREE_D_PREVIEWER_PLUGIN_ID,
   LIST_JSON_BUDGET_BYTES,
   LIST_MAX_FILES,
   MAX_MODEL_BYTES,
@@ -51,7 +51,7 @@ import {
   type ViewerRefusal,
   type ViewerRendered,
   type ViewerStrings,
-} from "@cadre/pbr-render-plugin/contract";
+} from "@cadre/3d-previewer-plugin/contract";
 import { isUnderRoot, normalize } from "../fs/sandbox.js";
 import type { FileSystem } from "../fs/types.js";
 import { t } from "../i18n/index.js";
@@ -62,14 +62,14 @@ import {
   type PluginBridgeIdentity,
 } from "../workbench/pluginBridge.js";
 
-export const PBR_RENDER_BAD_PARAMS = "the parameters for this method are malformed";
-export const PBR_RENDER_OUTSIDE_WORKSPACE = "the path is not inside this session's workspace";
-export const PBR_RENDER_NOT_A_MODEL = "the path is not a model or one of a model's resources";
-export const PBR_RENDER_NOT_REFERENCED = "the model does not reference that resource";
-export const PBR_RENDER_NO_BYTES = "this machine's filesystem cannot read bytes";
+export const THREE_D_PREVIEWER_BAD_PARAMS = "the parameters for this method are malformed";
+export const THREE_D_PREVIEWER_OUTSIDE_WORKSPACE = "the path is not inside this session's workspace";
+export const THREE_D_PREVIEWER_NOT_A_MODEL = "the path is not a model or one of a model's resources";
+export const THREE_D_PREVIEWER_NOT_REFERENCED = "the model does not reference that resource";
+export const THREE_D_PREVIEWER_NO_BYTES = "this machine's filesystem cannot read bytes";
 
 /** What the bridge needs from the page: the session's workspace and the machine's filesystem, read on every call. */
-export interface PbrRenderBridgeDeps {
+export interface ThreeDPreviewerBridgeDeps {
   /** The absolute workspace of this exact machine/session pair, or `undefined` if it is not live. */
   workspaceFor(machineId: string, sessionId: string): string | undefined;
   /** The filesystem seam for a machine, or `undefined` for one the page cannot read. */
@@ -176,26 +176,26 @@ export function fitListToBudget(list: ViewerList, budget: number = LIST_JSON_BUD
  * its generic refusal: a frame probing the fence learns nothing about the machine from the answer.
  */
 export function fenceViewerPath(root: string, requested: unknown): string {
-  if (typeof requested !== "string" || requested.trim().length === 0) throw new Error(PBR_RENDER_BAD_PARAMS);
+  if (typeof requested !== "string" || requested.trim().length === 0) throw new Error(THREE_D_PREVIEWER_BAD_PARAMS);
   const base = normalize(root);
   // Joined, never trusted as absolute: `/etc/passwd` becomes `<root>/etc/passwd`, and `C:/x` is
   // refused by the drive-letter check below rather than resolving to another volume.
-  if (/^[a-zA-Z]:/.test(requested)) throw new Error(PBR_RENDER_OUTSIDE_WORKSPACE);
+  if (/^[a-zA-Z]:/.test(requested)) throw new Error(THREE_D_PREVIEWER_OUTSIDE_WORKSPACE);
   const path = normalize(`${base}/${requested}`);
-  if (path === base || !isUnderRoot(base, path)) throw new Error(PBR_RENDER_OUTSIDE_WORKSPACE);
+  if (path === base || !isUnderRoot(base, path)) throw new Error(THREE_D_PREVIEWER_OUTSIDE_WORKSPACE);
   return path;
 }
 
 /** The frame's catalogue, from this page's own. */
 export function viewerStrings(): ViewerStrings {
   return {
-    title: t("session.pbrRender.title"),
-    empty: t("session.pbrRender.empty"),
-    refresh: t("session.pbrRender.refresh"),
-    loading: t("session.pbrRender.loading"),
-    truncated: t("session.pbrRender.truncated"),
-    tooLarge: t("session.pbrRender.tooLarge"),
-    unsupported: t("session.pbrRender.unsupported"),
+    title: t("session.threeDPreviewer.title"),
+    empty: t("session.threeDPreviewer.empty"),
+    refresh: t("session.threeDPreviewer.refresh"),
+    loading: t("session.threeDPreviewer.loading"),
+    truncated: t("session.threeDPreviewer.truncated"),
+    tooLarge: t("session.threeDPreviewer.tooLarge"),
+    unsupported: t("session.threeDPreviewer.unsupported"),
   };
 }
 
@@ -213,11 +213,11 @@ type Refusal = "noWorkspace" | "tooLarge" | "unreadable";
  * Register the viewer's methods on the editor contribution's bridge; one disposer for the lot.
  * Idempotent: `registerPluginBridgeMethod` keys on (plugin, contribution, method) and replaces.
  */
-export function registerPbrRenderBridge(deps: PbrRenderBridgeDeps): () => void {
+export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): () => void {
   const isDark = deps.isDark ?? documentIsDark;
   const disposers: (() => void)[] = [];
   const register = (method: string, handler: Parameters<typeof registerPluginBridgeMethod>[3]["handler"]) =>
-    disposers.push(registerPluginBridgeMethod(PBR_RENDER_PLUGIN_ID, PBR_RENDER_EDITOR_CONTRIBUTION, method, { handler }));
+    disposers.push(registerPluginBridgeMethod(THREE_D_PREVIEWER_PLUGIN_ID, THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, method, { handler }));
 
   /**
    * The `uri`s each model read through this bridge references, keyed by machine, session and
@@ -270,7 +270,7 @@ export function registerPbrRenderBridge(deps: PbrRenderBridgeDeps): () => void {
     const fs = deps.fileSystemFor(machineId);
     return root === undefined || fs === undefined ? undefined : { root, fs };
   };
-  const refuse = (key: Refusal): ViewerRefusal => ({ error: t(`session.pbrRender.${key}`) });
+  const refuse = (key: Refusal): ViewerRefusal => ({ error: t(`session.threeDPreviewer.${key}`) });
 
   /**
    * One fenced file's bytes, or a readable refusal. `path` is already inside the root. Discriminated
@@ -282,11 +282,11 @@ export function registerPbrRenderBridge(deps: PbrRenderBridgeDeps): () => void {
     path: string,
     maxBytes: number = MAX_MODEL_BYTES,
   ): Promise<{ bytes: Uint8Array; accountedBytes: number } | ViewerRefusal> => {
-    if (live.fs.readFileBytes === undefined) throw new Error(PBR_RENDER_NO_BYTES);
+    if (live.fs.readFileBytes === undefined) throw new Error(THREE_D_PREVIEWER_NO_BYTES);
     // Sized before it is read: the bridge would refuse the transfer anyway, and a refusal costs a
     // `stat` rather than pulling 60 MiB off the machine to learn the same thing.
     const stat = await live.fs.stat(path);
-    if (stat.isDir) throw new Error(PBR_RENDER_NOT_A_MODEL);
+    if (stat.isDir) throw new Error(THREE_D_PREVIEWER_NOT_A_MODEL);
     const limit = Math.min(MAX_MODEL_BYTES, maxBytes);
     if (stat.size > limit) return refuse("tooLarge");
     const bytes = await live.fs.readFileBytes(path);
@@ -304,7 +304,7 @@ export function registerPbrRenderBridge(deps: PbrRenderBridgeDeps): () => void {
   };
 
   const readAsset = deps.readAsset ?? (async (name: PbrEnvironment): Promise<Uint8Array> => {
-    const { PBR_ENV_ASSET_URLS } = await import("@cadre/pbr-render-plugin/assets");
+    const { PBR_ENV_ASSET_URLS } = await import("@cadre/3d-previewer-plugin/assets");
     const response = await fetch(PBR_ENV_ASSET_URLS[name]);
     if (!response.ok) throw new Error(`could not load bundled PBR environment ${name}`);
     return new Uint8Array(await response.arrayBuffer());
@@ -328,7 +328,7 @@ export function registerPbrRenderBridge(deps: PbrRenderBridgeDeps): () => void {
     if (live === undefined) return refuse("noWorkspace");
     const relative = (params as { path?: unknown } | null)?.path;
     const path = fenceViewerPath(live.root, relative);
-    if (isModelPath(path) === undefined) throw new Error(PBR_RENDER_NOT_A_MODEL);
+    if (isModelPath(path) === undefined) throw new Error(THREE_D_PREVIEWER_NOT_A_MODEL);
     const key = referenceKey(identity, path);
     let access = models.get(key);
     if (access === undefined) {
@@ -358,23 +358,23 @@ export function registerPbrRenderBridge(deps: PbrRenderBridgeDeps): () => void {
     const live = resolve(identity.machineId, identity.sessionId);
     if (live === undefined) return refuse("noWorkspace");
     const { model, uri } = (params ?? {}) as { model?: unknown; uri?: unknown };
-    if (typeof uri !== "string" || uri.length === 0) throw new Error(PBR_RENDER_BAD_PARAMS);
+    if (typeof uri !== "string" || uri.length === 0) throw new Error(THREE_D_PREVIEWER_BAD_PARAMS);
     const modelPath = fenceViewerPath(live.root, model);
     const kind = isModelPath(modelPath);
-    if (kind === undefined) throw new Error(PBR_RENDER_NOT_A_MODEL);
+    if (kind === undefined) throw new Error(THREE_D_PREVIEWER_NOT_A_MODEL);
     // What the model names, from the bytes this bridge read for it. Requiring that first read keeps
     // an FBX request tied to a real model and gives concurrent glTF resources one shared budget.
     const key = referenceKey(identity, modelPath);
     const access = models.get(key);
-    if (access === undefined) throw new Error(PBR_RENDER_NOT_REFERENCED);
+    if (access === undefined) throw new Error(THREE_D_PREVIEWER_NOT_REFERENCED);
     const relative = resolveGltfSibling(model as string, uri);
-    if (relative === undefined) throw new Error(PBR_RENDER_OUTSIDE_WORKSPACE);
+    if (relative === undefined) throw new Error(THREE_D_PREVIEWER_OUTSIDE_WORKSPACE);
     const path = fenceViewerPath(live.root, relative);
-    if (kind === "fbx" ? !isFbxTexturePath(path) : !isSiblingPath(path)) throw new Error(PBR_RENDER_NOT_A_MODEL);
+    if (kind === "fbx" ? !isFbxTexturePath(path) : !isSiblingPath(path)) throw new Error(THREE_D_PREVIEWER_NOT_A_MODEL);
     return withModel(access, async () => {
-      if (!access.ready) throw new Error(PBR_RENDER_NOT_REFERENCED);
+      if (!access.ready) throw new Error(THREE_D_PREVIEWER_NOT_REFERENCED);
       if (kind !== "fbx" && (!access.references.has(uri) || access.references.size > MAX_MODEL_RESOURCES)) {
-        throw new Error(PBR_RENDER_NOT_REFERENCED);
+        throw new Error(THREE_D_PREVIEWER_NOT_REFERENCED);
       }
       const read = await readFenced(live, path, MAX_MODEL_TOTAL_BYTES - access.totalBytes);
       if (isViewerRefusal(read)) return read;
@@ -385,7 +385,7 @@ export function registerPbrRenderBridge(deps: PbrRenderBridgeDeps): () => void {
 
   register(PBR_ASSET, async (params): Promise<PluginBridgeBinaryResult> => {
     const name = (params as { name?: unknown } | null)?.name;
-    if (!isPbrEnvironment(name)) throw new Error(PBR_RENDER_BAD_PARAMS);
+    if (!isPbrEnvironment(name)) throw new Error(THREE_D_PREVIEWER_BAD_PARAMS);
     let bytes = assets.get(name);
     if (!bytes) {
       bytes = await readAsset(name);
@@ -397,7 +397,7 @@ export function registerPbrRenderBridge(deps: PbrRenderBridgeDeps): () => void {
 
   register(PBR_RENDERED, (params, identity): true => {
     const report = (params ?? {}) as Partial<ViewerRendered>;
-    if (typeof report.model !== "string" || typeof report.ok !== "boolean") throw new Error(PBR_RENDER_BAD_PARAMS);
+    if (typeof report.model !== "string" || typeof report.ok !== "boolean") throw new Error(THREE_D_PREVIEWER_BAD_PARAMS);
     deps.onRendered?.(identity, {
       model: report.model,
       ok: report.ok,

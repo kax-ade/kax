@@ -1,11 +1,11 @@
 /**
- * A deterministic workspace of models for the PBR Render scenarios.
+ * A deterministic workspace of models for the 3d-previewer scenarios.
  *
  * The viewer's frame is the product document: it asks the host for the workspace's models over the
  * bridge and draws them with three.js. A scenario that enabled the plugin and nothing else would
  * grant a frame whose sidebar says the workspace holds no models, which is a picture of the tab
  * existing and not of the viewer working. So this file installs the **real** method table
- * (`registerPbrRenderBridge`) over the scenario's own in-memory filesystem, and puts three animated
+ * (`registerThreeDPreviewerBridge`) over the scenario's own in-memory filesystem, and puts three animated
  * gallery examples and two textured static models in it -- a GLB with its PNG embedded in the
  * binary chunk, and a `.gltf` with an external
  * `.bin` and an external `.png` -- plus two decoys under directories the scan must never enter. The
@@ -16,9 +16,9 @@
  * and generating it is what lets the `.gltf`/`.bin` pair and the GLB be provably the same geometry.
  */
 
-import type { ViewerRendered } from "@cadre/pbr-render-plugin/contract";
+import type { ViewerRendered } from "@cadre/3d-previewer-plugin/contract";
 import { pluginSessionWorkspace, type PluginWriteState } from "../plugins/hostInstall.js";
-import { registerPbrRenderBridge } from "../plugins/pbrRenderBridge.js";
+import { registerThreeDPreviewerBridge } from "../plugins/threeDPreviewerBridge.js";
 import { workbenchFileSystem } from "../workbench/services.js";
 import { MARKDOWN_DOCUMENT_PNG_B64 } from "./seed.js";
 import { pbrAnimationExampleFiles } from "./pbrAnimationExamples.js";
@@ -34,12 +34,12 @@ const ARRAY_BUFFER = 34962;
 const ELEMENT_ARRAY_BUFFER = 34963;
 
 /** The relative paths the fixture puts under the workspace root. Exported so a spec asserts them by name. */
-export const PBR_RENDER_FIXTURE_GLB = "assets/models/crate.glb";
-export const PBR_RENDER_FIXTURE_GLTF = "assets/models/robot/robot.gltf";
-export const PBR_RENDER_FIXTURE_BIN = "assets/models/robot/robot.bin";
-export const PBR_RENDER_FIXTURE_PNG = "assets/models/robot/robot.png";
+export const THREE_D_PREVIEWER_FIXTURE_GLB = "assets/models/crate.glb";
+export const THREE_D_PREVIEWER_FIXTURE_GLTF = "assets/models/robot/robot.gltf";
+export const THREE_D_PREVIEWER_FIXTURE_BIN = "assets/models/robot/robot.bin";
+export const THREE_D_PREVIEWER_FIXTURE_PNG = "assets/models/robot/robot.png";
 /** A model the scan must not list: under `node_modules`. */
-export const PBR_RENDER_FIXTURE_DECOY = "node_modules/pkg/skip.glb";
+export const THREE_D_PREVIEWER_FIXTURE_DECOY = "node_modules/pkg/skip.glb";
 
 /** The 48x48 four-band PNG the markdown scenarios paint, as bytes: the fixture's one texture. */
 export function fixturePng(): Uint8Array {
@@ -202,28 +202,28 @@ export function buildCubeGltfSet(
  * `root`. The `.gltf` is text, but it travels as bytes: the viewer reads through `readFileBytes`,
  * and a fixture that let it read the document as a string would prove nothing about that path.
  */
-export function pbrRenderFixtureFiles(root: string): Record<string, Uint8Array> {
+export function threeDPreviewerFixtureFiles(root: string): Record<string, Uint8Array> {
   const robot = buildCubeGltfSet("robot.bin", "robot.png");
   return {
     ...pbrAnimationExampleFiles(root),
-    [`${root}/${PBR_RENDER_FIXTURE_GLB}`]: buildCubeGlb(),
-    [`${root}/${PBR_RENDER_FIXTURE_GLTF}`]: new TextEncoder().encode(robot.gltf),
-    [`${root}/${PBR_RENDER_FIXTURE_BIN}`]: robot.bin,
-    [`${root}/${PBR_RENDER_FIXTURE_PNG}`]: robot.image,
-    [`${root}/${PBR_RENDER_FIXTURE_DECOY}`]: buildCubeGlb("skip"),
+    [`${root}/${THREE_D_PREVIEWER_FIXTURE_GLB}`]: buildCubeGlb(),
+    [`${root}/${THREE_D_PREVIEWER_FIXTURE_GLTF}`]: new TextEncoder().encode(robot.gltf),
+    [`${root}/${THREE_D_PREVIEWER_FIXTURE_BIN}`]: robot.bin,
+    [`${root}/${THREE_D_PREVIEWER_FIXTURE_PNG}`]: robot.image,
+    [`${root}/${THREE_D_PREVIEWER_FIXTURE_DECOY}`]: buildCubeGlb("skip"),
     [`${root}/.git/objects/skip.glb`]: buildCubeGlb("skip"),
   };
 }
 
 /** What a scenario or spec may read about what the frame did: every `pbr.rendered` report, in order. */
-export interface PbrRenderFixtureHandle {
+export interface ThreeDPreviewerFixtureHandle {
   readonly rendered: readonly ViewerRendered[];
 }
 
 declare global {
   interface Window {
-    /** Published by {@link installPbrRenderFixture}; absent in every scenario that does not. */
-    __cadrePbrRenderFixture?: PbrRenderFixtureHandle;
+    /** Published by {@link installThreeDPreviewerFixture}; absent in every scenario that does not. */
+    __cadreThreeDPreviewerFixture?: ThreeDPreviewerFixtureHandle;
   }
 }
 
@@ -237,22 +237,22 @@ let installed: (() => void) | undefined;
  * The filesystem is the one `installMemoryFileSystem` installed, read through `workbenchFileSystem`
  * on every call -- exactly the seam the production host reads through.
  */
-export function installPbrRenderFixture(store: { getState(): PluginWriteState }): () => void {
+export function installThreeDPreviewerFixture(store: { getState(): PluginWriteState }): () => void {
   if (installed !== undefined) return installed;
   const rendered: ViewerRendered[] = [];
-  const unregister = registerPbrRenderBridge({
+  const unregister = registerThreeDPreviewerBridge({
     workspaceFor: (machineId, sessionId) => pluginSessionWorkspace(store.getState(), machineId, sessionId),
     fileSystemFor: workbenchFileSystem,
     onRendered: (_identity, report) => { rendered.push(report); },
   });
-  window.__cadrePbrRenderFixture = Object.freeze({
+  window.__cadreThreeDPreviewerFixture = Object.freeze({
     get rendered(): readonly ViewerRendered[] {
       return [...rendered];
     },
   });
   installed = () => {
     unregister();
-    if (window.__cadrePbrRenderFixture !== undefined) delete window.__cadrePbrRenderFixture;
+    if (window.__cadreThreeDPreviewerFixture !== undefined) delete window.__cadreThreeDPreviewerFixture;
     installed = undefined;
   };
   return installed;

@@ -17,10 +17,10 @@ import {
   type DownloadTokenMsg,
 } from "./assetStudioContract.js";
 import {
-  PBR_RENDER_EDITOR_CONTRIBUTION,
-  PBR_RENDER_PLUGIN_ID,
+  THREE_D_PREVIEWER_EDITOR_CONTRIBUTION,
+  THREE_D_PREVIEWER_PLUGIN_ID,
   PBR_LIST,
-} from "@cadre/pbr-render-plugin/contract";
+} from "@cadre/3d-previewer-plugin/contract";
 import type { Engine, EngineBinaryFrame, EngineStatus } from "../engine/engine.js";
 import { emptyContext, type ContextId, type JoinedServer, type RelayContext } from "../store/context.js";
 import {
@@ -510,11 +510,11 @@ describe("installPluginHost", () => {
     expect(fake.sent).toHaveLength(1);
   });
 
-  it("registers PBR Render's read-only bridge, and dispose unregisters it", async () => {
+  it("registers 3d-previewer's read-only bridge, and dispose unregisters it", async () => {
     const { host } = install();
     const identity = {
-      pluginId: PBR_RENDER_PLUGIN_ID,
-      contributionId: PBR_RENDER_EDITOR_CONTRIBUTION,
+      pluginId: THREE_D_PREVIEWER_PLUGIN_ID,
+      contributionId: THREE_D_PREVIEWER_EDITOR_CONTRIBUTION,
       instanceId: INSTANCE,
       machineId: MACHINE,
       sessionId: SESSION,

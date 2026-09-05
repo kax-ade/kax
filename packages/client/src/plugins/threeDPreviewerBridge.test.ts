@@ -1,5 +1,5 @@
 /**
- * The host side of PBR Render, driven through the real `PluginBridgeSession` so what is checked
+ * The host side of 3d-previewer, driven through the real `PluginBridgeSession` so what is checked
  * is what a frame's message becomes: a bounded scan of the workspace, one model's bytes as a
  * transferred buffer, a model's own resources and no others, and a refusal -- readable or generic,
  * as the contract says -- for everything the frame must not have.
@@ -27,7 +27,7 @@ import {
   type ViewerList,
   type ViewerRefusal,
   type ViewerRendered,
-} from "@cadre/pbr-render-plugin/contract";
+} from "@cadre/3d-previewer-plugin/contract";
 import type { DirEntry, FileSystem } from "../fs/types.js";
 import {
   PLUGIN_BRIDGE_GENERIC_FAILURE,
@@ -40,11 +40,11 @@ import {
   type PluginBridgeCallResult,
   type PluginBridgeIdentity,
 } from "../workbench/pluginBridge.js";
-import { fenceViewerPath, fitListToBudget, registerPbrRenderBridge, scanModelFiles, viewerStrings } from "./pbrRenderBridge.js";
+import { fenceViewerPath, fitListToBudget, registerThreeDPreviewerBridge, scanModelFiles, viewerStrings } from "./threeDPreviewerBridge.js";
 
 const IDENTITY = {
-  pluginId: "pbr-render",
-  contributionId: "pbr-render.editor",
+  pluginId: "3d-previewer",
+  contributionId: "3d-previewer.editor",
   instanceId: "instance-1",
   machineId: "m-1",
   sessionId: "s-1",
@@ -105,7 +105,7 @@ interface SessionOptions {
 
 function viewerSession(fs: FileSystem | undefined, options: SessionOptions = {}): PluginBridgeSession {
   const root = "root" in options ? options.root : ROOT;
-  registerPbrRenderBridge({
+  registerThreeDPreviewerBridge({
     workspaceFor: (machineId, sessionId) => (machineId === IDENTITY.machineId && sessionId === IDENTITY.sessionId ? root : undefined),
     fileSystemFor: (machineId) => (machineId === IDENTITY.machineId ? fs : undefined),
     isDark: () => options.dark === true,
