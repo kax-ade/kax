@@ -1041,13 +1041,21 @@ async fn dates_a_mirror_from_its_transcript_mtime_and_advances_it_as_the_file_gr
         f.manager.calls()
     );
 
-    // A rewrite that does not grow the file is still work…
+    // A rewrite that *changes* the file is still work even when it makes it smaller — a
+    // compaction moved real content, and the row should follow it. What is no longer work is a
+    // touch that moves no bytes at all; that has its own case, in
+    // `a_touch_that_adds_no_content_does_not_re_date_a_conversation`, and this assertion used to
+    // claim the opposite.
     let half_a_minute_ago = seconds_ago(30);
+    std::fs::write(&path, "{\"type\":\"user\",\"cwd\":\"/x\",\"sessionId\":\"mtime-1\"}\n").unwrap();
     set_mtime(&path, half_a_minute_ago);
     f.discovery.scan_once().await;
-    assert_eq!(
-        f.manager.calls().last().unwrap(),
-        &format!("modified:mtime-1:{}", iso_8601(half_a_minute_ago))
+    assert!(
+        f.manager
+            .calls()
+            .contains(&format!("modified:mtime-1:{}", iso_8601(half_a_minute_ago))),
+        "a compaction that shrank the transcript did not re-date the row: {:?}",
+        f.manager.calls()
     );
 
     // …and a timestamp that goes backwards (a restore, a clock correction) must not walk the row
@@ -1056,6 +1064,50 @@ async fn dates_a_mirror_from_its_transcript_mtime_and_advances_it_as_the_file_gr
     set_mtime(&path, seconds_ago(60 * 10));
     f.discovery.scan_once().await;
     assert_eq!(f.manager.calls(), before, "an mtime went backwards");
+}
+
+/// **new.** An mtime that moves with no content behind it is not work.
+///
+/// A `claude` process that is alive but idle rewrites its transcript on an **hourly timer,
+/// adding nothing**. Measured on the machine this was reported from: pid 127664, alive 10.22 h,
+/// its transcript's mtime is exactly `creation + 10 h`; pid 163056, alive 9.31 h, exactly
+/// `creation + 9 h`; 23 of 1,337 transcripts sit within a second of a whole-hour offset where
+/// chance predicts 0.74, and the sub-second drift grows linearly with the offset — a timer, not a
+/// coincidence. For the conversation in the report the newest *record* is 15:41:31Z while the file
+/// was stamped 20:00:18Z, four hours and nineteen minutes later.
+///
+/// The mtime is therefore not a witness for "when was this last worked on". Taking it as one
+/// re-dated a conversation that had been finished for hours to "5 minutes ago" and, because
+/// `check_idle`'s `untouched` arm reads the same field, brought its dot back to green for five
+/// minutes out of every hour.
+///
+/// The file's **size** is the witness that survives contact with this: the touch changes the
+/// timestamp and nothing else.
+#[tokio::test]
+async fn a_touch_that_adds_no_content_does_not_re_date_a_conversation() {
+    let base = (now_ms() / 1000) * 1000;
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "touched-1", "/x");
+    set_mtime(&path, base - 20 * 60 * 60 * 1000);
+
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        Some(fixed_clock(base)),
+    );
+    f.discovery.scan_once().await;
+    let before = f.manager.calls();
+
+    // Exactly what the hourly rewrite does: the timestamp moves, the bytes do not.
+    set_mtime(&path, base);
+    f.discovery.scan_once().await;
+
+    assert_eq!(
+        f.manager.calls(),
+        before,
+        "a transcript nobody had written to was re-dated by a bare mtime bump"
+    );
 }
 
 #[tokio::test]
