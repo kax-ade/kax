@@ -167,11 +167,20 @@ Known gaps, deliberate:
 
 ## PBR Render (fifth bundled plugin, 2026-09-05)
 
-`plugins/pbr-render/` hosts upstream `pbr-render` 0.1.0 as one read-only editor. The vendored
-tarball contains the unchanged renderer, prebuilt three.js engine and five CC0 HDR environments;
-CADRE adds only the frame adapter, bridge contract and manifest. The companion checkout lives at
-`gear-cadre-plugin/pbr-render` on `codex/gear-cadre-integration`; its sole package change exports
-the bundled assets so a sandboxed host can transport them itself.
+`plugins/pbr-render/` hosts `pbr-render` as one read-only editor. The vendored
+`0.1.0-cadre.1` build extends upstream 0.1.0 with animation playback and exports its bundled
+assets for sandboxed hosts. The companion checkout lives at `gear-cadre-plugin/pbr-render`
+on `codex/gear-cadre-integration`; the vendor directory carries a readable source patch.
+
+- **Animation.** GLB/glTF and FBX clips run through Three's AnimationMixer. The first valid clip
+  loops at 1×; pause/resume, clip selection and 0.25×–2× speed are available when clips exist.
+  Changing clips preserves pause/speed and resets time; changing models resets playback. Animated
+  subjects keep a fixed camera by default, while static models retain the turntable. Cleanup stops
+  the mixer, releases model resources and cancels a viewer whose model is still loading.
+- **Review gallery.** `buddy-pbr-render-open` includes three original offline GLBs under
+  `assets/examples/`: Orbital Engine, Neon Bot and Prismatic Bloom. Each has multiple named
+  animation clips and PBR materials. The existing textured static GLB/glTF fixtures remain in the
+  list for regression checks. These examples belong to the scenario harness, not user workspaces.
 
 - **Frame.** `browser.ts` installs the upstream module loader, then the build appends three scripts
   in order: adapter, engine, upstream client. Two counted source patches reuse the preloaded engine

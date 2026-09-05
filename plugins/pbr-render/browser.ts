@@ -333,7 +333,6 @@ class Viewer {
       if (this.disposed || ticket !== this.loadCounter) return;
       await client.renderFence(this.stage, {
         model: modelPath,
-        autoRotate: true,
         env: "studio",
         exposure: 1,
         label: file.relative,

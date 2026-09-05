@@ -126,6 +126,9 @@ describe("the PBR Render fixture", () => {
     const files = pbrRenderFixtureFiles("C:/work/cadre");
     expect(Object.keys(files).sort()).toEqual([
       "C:/work/cadre/.git/objects/skip.glb",
+      "C:/work/cadre/assets/examples/01-orbital-engine.glb",
+      "C:/work/cadre/assets/examples/02-neon-bot.glb",
+      "C:/work/cadre/assets/examples/03-prismatic-bloom.glb",
       "C:/work/cadre/assets/models/crate.glb",
       "C:/work/cadre/assets/models/robot/robot.bin",
       "C:/work/cadre/assets/models/robot/robot.gltf",

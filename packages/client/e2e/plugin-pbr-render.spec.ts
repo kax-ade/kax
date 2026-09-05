@@ -6,6 +6,7 @@ import { gotoScenario } from "./_ready.js";
 
 const FRAME = "[data-cadre-plugin-pane] iframe";
 const CRATE = "assets/models/crate.glb";
+const ORBIT = "assets/examples/01-orbital-engine.glb";
 const ROBOT = "assets/models/robot/robot.gltf";
 
 function frame(page: Page): Locator {
@@ -34,18 +35,19 @@ test.describe("PBR Render plugin", () => {
     await expect(frame(page)).toHaveAttribute("sandbox", "allow-scripts");
     expect(await frame(page).getAttribute("src")).toBeNull();
 
-    await expect(viewer).toHaveAttribute("data-pbr-files", "2");
-    const items = frame(page).contentFrame().getByRole("option");
-    await expect(items).toHaveCount(2);
-    await expect(items.nth(0)).toContainText(CRATE);
-    await expect(items.nth(1)).toContainText(ROBOT);
+    await expect(viewer).toHaveAttribute("data-pbr-files", "5");
+    const items = frame(page).contentFrame().getByRole("listbox").getByRole("option");
+    await expect(items).toHaveCount(5);
+    await expect(items.nth(0)).toContainText(ORBIT);
+    await expect(items.nth(3)).toContainText(CRATE);
+    await expect(items.nth(4)).toContainText(ROBOT);
     await expect(frame(page).contentFrame().getByText("skip.glb")).toHaveCount(0);
     expect(violations).toEqual([]);
   });
 
   test("draws the first model with upstream PBR controls and a bridged HDR environment", async ({ page }) => {
     const { viewer, violations } = await openViewer(page);
-    await expect(viewer).toHaveAttribute("data-pbr-model", CRATE);
+    await expect(viewer).toHaveAttribute("data-pbr-model", ORBIT);
     await expect(viewer.locator("canvas")).toBeVisible();
     await expect(viewer.locator(".pbr-render-modes [data-mode]")).toHaveCount(8);
     await expect(viewer.locator(".pbr-render-envs [data-env]")).toHaveCount(6);
@@ -74,9 +76,9 @@ test.describe("PBR Render plugin", () => {
       await expect(viewer).not.toHaveAttribute("data-pbr-error", /.+/);
       await expect(viewer).toHaveAttribute("data-pbr-resources", "2");
       await expect(viewer.locator("canvas")).toBeVisible();
-      await expect(frame(page).contentFrame().getByRole("option", { selected: true })).toContainText(ROBOT);
+      await expect(frame(page).contentFrame().getByRole("listbox").getByRole("option", { selected: true })).toContainText(ROBOT);
       expect(await page.evaluate(() => window.__cadrePbrRenderFixture?.rendered.map((report) => [report.model, report.ok]))).toEqual([
-        [CRATE, true],
+        [ORBIT, true],
         [ROBOT, true],
       ]);
       expect(violations).toEqual([]);

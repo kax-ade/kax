@@ -5,8 +5,9 @@
  * bridge and draws them with three.js. A scenario that enabled the plugin and nothing else would
  * grant a frame whose sidebar says the workspace holds no models, which is a picture of the tab
  * existing and not of the viewer working. So this file installs the **real** method table
- * (`registerPbrRenderBridge`) over the scenario's own in-memory filesystem, and puts two textured
- * models in it -- a GLB with its PNG embedded in the binary chunk, and a `.gltf` with an external
+ * (`registerPbrRenderBridge`) over the scenario's own in-memory filesystem, and puts three animated
+ * gallery examples and two textured static models in it -- a GLB with its PNG embedded in the
+ * binary chunk, and a `.gltf` with an external
  * `.bin` and an external `.png` -- plus two decoys under directories the scan must never enter. The
  * two texture routes are the two the frame has: an embedded image becomes a `blob:` the loader
  * mints, an external one a `data:` URL the frame builds from bridge bytes.
@@ -20,6 +21,7 @@ import { pluginSessionWorkspace, type PluginWriteState } from "../plugins/hostIn
 import { registerPbrRenderBridge } from "../plugins/pbrRenderBridge.js";
 import { workbenchFileSystem } from "../workbench/services.js";
 import { MARKDOWN_DOCUMENT_PNG_B64 } from "./seed.js";
+import { pbrAnimationExampleFiles } from "./pbrAnimationExamples.js";
 
 const GLB_MAGIC = 0x46546c67;
 const GLB_VERSION = 2;
@@ -203,6 +205,7 @@ export function buildCubeGltfSet(
 export function pbrRenderFixtureFiles(root: string): Record<string, Uint8Array> {
   const robot = buildCubeGltfSet("robot.bin", "robot.png");
   return {
+    ...pbrAnimationExampleFiles(root),
     [`${root}/${PBR_RENDER_FIXTURE_GLB}`]: buildCubeGlb(),
     [`${root}/${PBR_RENDER_FIXTURE_GLTF}`]: new TextEncoder().encode(robot.gltf),
     [`${root}/${PBR_RENDER_FIXTURE_BIN}`]: robot.bin,

@@ -10782,8 +10782,8 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "buddy-pbr-render-open",
-    title: "Buddy - PBR Render showing a textured GLB",
-    description: "The upstream PBRRender client draws a model whose bytes and HDR environment cross CADRE's read-only plugin bridge.",
+    title: "Buddy - PBR Render animation gallery",
+    description: "Three original animated models: an orbital engine, neon robot, and prismatic mechanical flower, with clip selection and playback controls.",
     render() {
       return workbenchScenario({
         themeMode: "dark",
