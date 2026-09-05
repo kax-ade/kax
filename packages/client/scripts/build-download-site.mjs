@@ -15,11 +15,17 @@
 //
 // # Why only *some* artifacts
 //
-// **EdgeOne Pages refuses any file over 25 MB.** That fits the Windows installer, the `.dmg` and
-// the macOS updater tarball, and does not fit the 91 MB AppImage. Rather than fail the deploy —
-// or, worse, silently publish a site missing a platform — every artifact is measured and the
-// oversized ones keep their GitHub URL. The page labels those rows, and this script prints the
-// split, so "why is Linux slower" has an answer that is written down.
+// **EdgeOne Pages refuses any file of 25 MB or more.** It used to fit everything but the AppImage;
+// as of 0.2.8 it fits none of the installers, because bundling the service plugins and their
+// `node_modules` took Windows from 14.6 MB to 25.7 MB, the `.dmg` from 18.9 MB to 33.5 MB and the
+// AppImage from 95 MB to 117 MB. Rather than fail the deploy — or, worse, silently publish a site
+// missing a platform — every artifact is measured and the oversized ones keep their GitHub URL. The
+// page labels those rows, and this script prints the split, so "why is this slower" has an answer
+// that is written down.
+//
+// That the mirror currently carries *nothing* is worth saying out loud rather than discovering from
+// an empty upload: until the bundles shrink, EdgeOne serves the page and GitHub serves every byte
+// anyone downloads.
 //
 // A hard cap check would turn a Windows installer that grows past 25 MB into a broken release. A
 // per-file decision turns it into a slower download and a line in the log, which is the right
@@ -46,8 +52,21 @@ const githubBase = arg("github-base").replace(/\/$/, "");
 /** The versioned manifest `update-manifest.mjs` already produced. Rewritten, never recomposed. */
 const feedPath = arg("feed");
 
-/** EdgeOne Pages' per-file ceiling. Not a tunable: it is the platform's, not ours. */
-const MAX_MIRRORED_BYTES = 25 * 1024 * 1024;
+/**
+ * EdgeOne Pages' per-file ceiling. Not a tunable: it is the platform's, not ours.
+ *
+ * **Decimal megabytes, and `>=` rather than `>`.** It was `25 * 1024 * 1024` — 26,214,400 bytes —
+ * which reads as "25 MB" only if the platform means mebibytes, and there is no reason to assume it
+ * does. That left a 1.2 MB band in which a file passed our check and could still be refused by
+ * theirs, and v0.2.8 landed in it: the Windows installer went from 14.6 MB to 25.7 MB when the
+ * bundled service plugins arrived, which is 24.5 MiB — under the old ceiling, over a decimal 25 MB.
+ *
+ * The two directions are not symmetric, which is what settles the units. Too small costs one file a
+ * slower download from GitHub; too large costs the whole deploy, and the deploy is the thing that
+ * takes the download page and the mirror down with it. So the conservative reading is the correct
+ * one until somebody measures the platform's real answer.
+ */
+const MAX_MIRRORED_BYTES = 25 * 1000 * 1000;
 
 /**
  * **Copy nothing; link everything to GitHub Releases.**
@@ -133,8 +152,10 @@ for (const path of artifacts) {
   // file. Reporting a 12 MB installer as "over 25 MB" because Pages does not mirror would be a
   // sentence that is simply untrue.
   if (noMirror) continue;
-  if (size > MAX_MIRRORED_BYTES) {
-    skipped.push(`${name} (${(size / 1048576).toFixed(1)} MB)`);
+  if (size >= MAX_MIRRORED_BYTES) {
+    // Reported in the same units the ceiling is expressed in, so a line saying "25.7 MB" against a
+    // 25 MB ceiling reads as the reason it was skipped rather than as a rounding puzzle.
+    skipped.push(`${name} (${(size / 1e6).toFixed(1)} MB)`);
     continue;
   }
   copyFileSync(path, join(out, name));
