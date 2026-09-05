@@ -1303,12 +1303,29 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     .insert(path.to_path_buf());
                 return;
             }
-            // Outside the growth branch below, and monotonic. Growth is what says a session is
-            // *live* (and drives the idle flip), but "when was it last written" is a question the
-            // mtime answers on its own — a rewrite that does not grow the file is still work. Kept
-            // on the entry as well as on the summary because an unlisted mirror has no summary to
-            // hold it.
-            if info.modified_ms > existing.modified_ms {
+            // Outside the growth branch below, and monotonic. Kept on the entry as well as on the
+            // summary because an unlisted mirror has no summary to hold it.
+            //
+            // **A changed size is required, and that condition is a correction.** This used to ask
+            // the mtime alone, reasoning that "a rewrite that does not grow the file is still
+            // work". The premise is false against a real vendor: a `claude` process that is alive
+            // but idle rewrites its transcript on an hourly timer and adds *nothing*. Measured —
+            // pid 127664, alive 10.22 h, mtime exactly `creation + 10 h`; pid 163056, alive
+            // 9.31 h, exactly `+ 9 h`; 23 of 1,337 transcripts within a second of a whole-hour
+            // offset against 0.74 expected by chance, sub-second drift growing linearly with the
+            // offset. For the conversation that prompted this the newest *record* is 15:41:31Z and
+            // the file is stamped 20:00:18Z — four hours and nineteen minutes of nothing.
+            //
+            // So the roster dated a finished conversation to "5 minutes ago", and because
+            // `check_idle`'s `untouched` arm reads this same field, the dot went green again for
+            // five minutes out of every hour, for ever.
+            //
+            // `!=` rather than `>`: growth is not the claim being made here. A rewrite that
+            // *shrinks* the file — a compaction — moved real content and should re-date the row;
+            // what must not re-date it is a touch that moved no bytes at all. The one thing this
+            // cannot see is a rewrite that lands on exactly the same byte count, which costs a
+            // stale timestamp until the next real write and is the cheaper of the two errors.
+            if info.modified_ms > existing.modified_ms && info.size != existing.last_size {
                 if let Some(entry) = self
                     .state
                     .lock()
@@ -1317,6 +1334,14 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     .get_mut(path)
                 {
                     entry.modified_ms = info.modified_ms;
+                    // **Recorded here too, not only in the growth branch below.** That branch
+                    // advances `last_size` on growth alone, so before this a transcript that
+                    // *shrank* left a stale, larger `last_size` behind — and the size test above
+                    // would then compare every later stat against a number the file has not had
+                    // for hours, read a difference that is not a change, and re-date the row on
+                    // exactly the bare touches this condition exists to ignore. `last_size` has to
+                    // mean "the size when it was last seen to change" for that test to be sound.
+                    entry.last_size = info.size;
                 }
                 self.opts
                     .manager
