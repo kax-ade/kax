@@ -153,6 +153,13 @@ impl MirrorManager<Tail> for ManagerMirrors {
                 native_id: native,
                 tool_call_id: mirror.parent_tool_call_id,
             }),
+            // Discovery decided this from the transcript's mtime before the row was built — see
+            // `DeferredMirror::status`. Widening the two-variant seam to the three-variant wire
+            // enum is the same total mapping `mark_status` makes above.
+            match mirror.status {
+                MirrorStatus::Running => SessionStatus::Running,
+                MirrorStatus::Ended => SessionStatus::Ended,
+            },
         );
     }
 
