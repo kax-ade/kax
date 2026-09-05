@@ -30,6 +30,7 @@ use cadre_protocol::generated::{
     ClientCommand, DaemonEvent, SessionRename, SessionSummary, Vendor,
 };
 use common::{quiet_ctx, Harness, HarnessOptions};
+use cadre_protocol::generated::SessionStatus;
 
 const ALICE: (&str, &str) = ("u-a", "Alice");
 
@@ -71,6 +72,7 @@ fn discovered(h: &Harness, session_id: &str) {
         None,
         None,
         None,
+        SessionStatus::Running,
     );
 }
 
@@ -335,6 +337,7 @@ fn discovered_in(h: &Harness, session_id: &str, cwd: &str) {
         None,
         None,
         None,
+        SessionStatus::Running,
     );
 }
 

@@ -18,6 +18,7 @@ use cadre_protocol::generated::{
 use common::{ctx, quiet_ctx, Harness, HarnessOptions, Sink};
 use serde_json::{json, Value};
 use std::sync::Arc;
+use cadre_protocol::generated::SessionStatus;
 
 /// Every `state_update` the daemon put on the wire, as `(seq, state, stopReason)`.
 fn states(out: &Sink) -> Vec<(i64, String, Option<String>)> {
@@ -479,6 +480,7 @@ async fn a_mirrored_conversation_publishes_no_activity_state() {
         None,
         None,
         None,
+        SessionStatus::Running,
     );
     h.manager.handle(attach("mirror-1"), &quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
     let queue = h.adapter.last_session().expect("a tailer").queue();
@@ -668,6 +670,7 @@ async fn an_interrupt_is_refused_for_a_session_another_process_is_running() {
         None,
         None,
         None,
+        SessionStatus::Running,
     );
 
     let replies = Sink::new();
@@ -705,6 +708,7 @@ async fn an_interrupt_of_a_dead_conversation_refuses_rather_than_awakening_it() 
         None,
         None,
         None,
+        SessionStatus::Running,
     );
 
     let replies = Sink::new();

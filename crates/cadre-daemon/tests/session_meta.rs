@@ -172,6 +172,7 @@ fn register_mirror(h: &Harness, session_id: &str, cwd: &str) {
         None,
         None,
         None,
+        SessionStatus::Running,
     );
 }
 

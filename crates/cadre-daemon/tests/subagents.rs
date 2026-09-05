@@ -14,6 +14,7 @@ use cadre_protocol::generated::{
     SessionTakeover, Vendor,
 };
 use common::{ctx, Harness, HarnessOptions};
+use cadre_protocol::generated::SessionStatus;
 
 const ALICE: (&str, &str) = ("u-a", "Alice");
 
@@ -39,6 +40,7 @@ fn register(h: &Harness, session_id: &str, vendor: Vendor, parent: Option<Mirror
         None,
         None,
         parent,
+        SessionStatus::Running,
     );
 }
 
@@ -160,6 +162,7 @@ async fn a_codex_child_of_a_cadre_spawned_parent_resolves_to_the_parents_session
         None,
         None,
         Some(MirrorParent { native_id: "019ed046-2634-79a1-b736-265fc47c7168".into(), tool_call_id: None }),
+        SessionStatus::Running,
     );
 
     let child = manager
@@ -211,6 +214,7 @@ async fn a_child_adopted_before_its_parent_is_re_filed_when_the_parent_registers
         "t-child", "local", Vendor::Codex, "/repo", mirror_factory(adapter.clone()),
         Some("t-child".to_string()), None, None, None,
         Some(MirrorParent { native_id: "t-parent".into(), tool_call_id: None }),
+        SessionStatus::Running,
     );
     let child = |m: &SessionManager| m.list_session_summaries().into_iter().find(|s| s.session_id == "t-child").unwrap();
     assert_eq!(child(&manager).parent_session_id.as_deref(), Some("t-parent"));

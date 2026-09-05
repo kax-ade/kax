@@ -383,7 +383,7 @@ impl ForwarderHost for RelayProjectHost {
 mod tests {
     use super::*;
     use cadre_protocol::generated::{
-        BinaryFrameHeader, ProjectAddCmd, ProjectListCmd, ProjectLifecycleChange,
+        BinaryFrameHeader, ProjectAddCmd, ProjectListCmd, ProjectLifecycleChange, SessionStatus,
     };
     use std::sync::Mutex;
 
@@ -795,6 +795,7 @@ mod tests {
             Some("2026-06-11T08:00:00.000Z".to_owned()),
             Some("2026-06-10T08:00:00.000Z".to_owned()),
             None,
+            SessionStatus::Running,
         );
 
         // Asked *after* the registration through a probe built *before* it: the source is re-read

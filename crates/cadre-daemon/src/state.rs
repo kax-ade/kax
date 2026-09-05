@@ -2593,6 +2593,7 @@ pub(crate) fn identity_of(ctx: &ReplyContext, asserted_user_id: Option<&str>) ->
 /// It deliberately asserts no state: `state` is derived at the boundary, because whether anything is
 /// executing this transcript is a question about a process, and the answer changes without anybody
 /// registering anything.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn discovered_summary(
     session_id: &str,
     machine_id: &str,
@@ -2601,13 +2602,20 @@ pub(crate) fn discovered_summary(
     modified_at: Option<String>,
     discovered_started_at: Option<String>,
     now: String,
+    status: SessionStatus,
 ) -> SessionSummary {
     SessionSummary {
         session_id: session_id.to_string(),
         machine_id: machine_id.to_string(),
         vendor,
         cwd: cwd.to_string(),
-        status: SessionStatus::Running,
+        // **Supplied by the caller, and it used to be hardcoded `Running`.** Discovery knows the
+        // transcript's mtime and the idle window, so it can answer this before the row is ever
+        // published; hardcoding meant every discovered conversation went out live and was walked
+        // back by the first idle sweep. On a warm daemon adopting one transcript that is
+        // invisible. On a cold boot, which adopts the whole corpus at once, it is a roster of
+        // green dots on conversations that finished days ago — the bug this parameter closes.
+        status,
         // No binding of ours executes a discovered conversation, so there is no gate here to be in
         // any state -- `None` is "not applicable", the same reading `mode` has on this row.
         permission_mode: None,
