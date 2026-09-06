@@ -52,7 +52,58 @@ pub fn ensure_state_dir(dir: &Path) -> std::io::Result<()> {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
+    write_agent_notices(dir);
     Ok(())
+}
+
+/// What the notice files in the state directory say.
+///
+/// **Short on purpose.** A sidecar worktree lives at `<state dir>/worktrees/<name>`, and an agent
+/// started there walks *up* for instructions — measured, not assumed: a `CLAUDE.md` two levels above
+/// a worktree that is its own git repository is picked up. So this text is loaded into the context
+/// of every worktree session CADRE runs, and every line is paid for on every one of them.
+///
+/// It names no individual file. An agent that wanted to look can list the directory anyway, so the
+/// disclosure is marginal either way — but there is no reason to write out a map of where the
+/// credentials are in a file this widely read.
+const AGENT_NOTICE: &str = "\
+# CADRE's state directory
+
+This folder is CADRE's own storage: machine identity, credentials, and the databases behind the
+app. It is not part of any project and nothing here is meant to be read or edited by an agent.
+
+**Do not read, write, or delete anything in this folder.** If you were asked to work on a project,
+its checkout is somewhere else; `worktrees/` below this folder is the exception, and a session's
+own working directory is always the right place to work.
+
+This file is a notice, not a control: the daemon refuses access to this folder over its file API
+whatever any instructions say.
+";
+
+/// Leave a notice for agents in the three names they look for.
+///
+/// **Write-if-absent.** A user who edits or empties one has said something, and rewriting it every
+/// start would be this process arguing with them. The cost is that a stale notice survives an
+/// upgrade, which is the lesser problem for a file whose whole content is "do not touch this".
+///
+/// Failures are ignored rather than propagated. This is advisory: a read-only home directory or a
+/// racing daemon is not a reason to refuse to start, and `ensure_state_dir`'s own error is reserved
+/// for the directory itself, which everything else needs.
+///
+/// **`create_new`, not `exists()` then `write`.** `Path::exists` follows links and answers `false`
+/// for a *dangling* one, after which `fs::write` follows it and creates or truncates whatever it
+/// names — so a planted `CLAUDE.md -> ../../something` would have this process write through it.
+/// `create_new` is `O_EXCL`: it fails on anything already at the name, link or not, and it closes
+/// the check-then-write race with the same stroke.
+fn write_agent_notices(dir: &Path) {
+    use std::io::Write as _;
+    for name in ["CLAUDE.md", "AGENTS.md", "README.md"] {
+        if let Ok(mut file) =
+            std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(name))
+        {
+            let _ = file.write_all(AGENT_NOTICE.as_bytes());
+        }
+    }
 }
 
 #[must_use]
@@ -2305,6 +2356,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
+    }
+
+    /// The notice lands under all three names an agent looks for.
+    ///
+    /// `CLAUDE.md` is the one that is actually *loaded*: a worktree lives at
+    /// `<state dir>/worktrees/<name>` and an agent started there walks up for instructions, so this
+    /// file reaches every worktree session. The other two are for the conventions that do not, and
+    /// for a person who opens the folder.
+    #[test]
+    fn the_state_directory_carries_a_notice_for_agents() {
+        let dir = temp_dir("notice");
+        ensure_state_dir(&dir).expect("state dir");
+        for name in ["CLAUDE.md", "AGENTS.md", "README.md"] {
+            let body = std::fs::read_to_string(dir.join(name)).expect(name);
+            assert!(body.contains("Do not read, write, or delete"), "{name}: {body}");
+            // It must say it is advisory. A notice that reads as the control would leave the next
+            // person believing the folder is protected *by this file*, which it is not.
+            assert!(body.contains("a notice, not a control"), "{name} does not say what it is");
+        }
+    }
+
+    /// A notice the user edited stays edited: rewriting it on every start would be arguing with them.
+    #[test]
+    fn an_existing_notice_is_left_alone() {
+        let dir = temp_dir("notice-kept");
+        ensure_state_dir(&dir).expect("state dir");
+        std::fs::write(dir.join("CLAUDE.md"), "mine").expect("overwrite");
+        ensure_state_dir(&dir).expect("second start");
+        assert_eq!(std::fs::read_to_string(dir.join("CLAUDE.md")).expect("read"), "mine");
     }
 
     #[test]

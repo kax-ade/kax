@@ -29,6 +29,111 @@ use crate::state::{
     AnswerItem, Connection, DeferredMirror, LiveConversation, LiveMirror, MirrorFactory, Origin,
 };
 
+/// Which refused directory this `cwd` is inside, if any.
+///
+/// **A usability guard, not the boundary.** `cadre_fs::FsAuthorizer::with_protected_roots` is what
+/// actually stops the UI reading these paths, and it does so above the grants and with a `realpath`
+/// pass. This one exists so the refusal arrives when the session is started rather than later, as
+/// files that will not open — so it is deliberately the cheap comparison, and a link into a refused
+/// directory getting a session started here costs nothing that the authorizer does not still refuse.
+///
+/// Case-folded on Windows, where two spellings of a path are one directory. Both sides are
+/// separator-normalised and `.`/`..` are collapsed first, so `…/worktrees/..` is recognised as the
+/// state directory it resolves to.
+///
+/// **What it therefore misses, stated so nobody widens it by accident**: a cwd that reaches the
+/// protected directory through a symlink, and a UNC path whose share root this `..` handling would
+/// happily pop past. Both mean a session starts and its files then will not open — the exact
+/// outcome this guard softens rather than the one it prevents. Making it exact means resolving
+/// paths here too, which is the authorizer's job and is already done there; duplicating it would be
+/// a second copy of a security decision, which is worse than an approximate hint in front of an
+/// exact rule.
+fn refused_cwd(
+    refused: &[std::path::PathBuf],
+    except: &[std::path::PathBuf],
+    cwd: &str,
+) -> Option<String> {
+    if refused.is_empty() {
+        return None;
+    }
+    let normalize = |path: &str| {
+        let slashed = path.replace('\\', "/");
+        let cased = if cfg!(windows) { slashed.to_lowercase() } else { slashed };
+        let mut out: Vec<&str> = Vec::new();
+        for segment in cased.split('/') {
+            match segment {
+                "." | "" => {}
+                ".." => {
+                    out.pop();
+                }
+                name => out.push(name),
+            }
+        }
+        out.join("/")
+    };
+    let under = |root: &str, path: &str| path == root || path.starts_with(&format!("{root}/"));
+
+    let target = normalize(cwd);
+    // The exemption first: a worktree is inside the state directory and is the ordinary case.
+    if except.iter().any(|ok| under(&normalize(&ok.to_string_lossy()), &target)) {
+        return None;
+    }
+    refused.iter().find_map(|root| {
+        let root = normalize(&root.to_string_lossy());
+        under(&root, &target).then_some(root)
+    })
+}
+
+#[cfg(test)]
+mod refused_cwd_tests {
+    use super::refused_cwd;
+    use std::path::PathBuf;
+
+    fn state() -> (Vec<PathBuf>, Vec<PathBuf>) {
+        (
+            vec![PathBuf::from("/home/me/.cadre")],
+            vec![PathBuf::from("/home/me/.cadre/worktrees")],
+        )
+    }
+
+    /// The mistake this exists to name: a session's cwd becomes an `fs.*` grant, so one started
+    /// here handed the UI the whole state directory.
+    #[test]
+    fn a_session_in_the_state_directory_is_refused() {
+        let (under, except) = state();
+        assert!(refused_cwd(&under, &except, "/home/me/.cadre").is_some());
+        assert!(refused_cwd(&under, &except, "/home/me/.cadre/accounts").is_some());
+    }
+
+    /// And the exemption, without which most of CADRE's own sessions would be refused.
+    #[test]
+    fn a_session_in_a_worktree_is_allowed() {
+        let (under, except) = state();
+        assert!(refused_cwd(&under, &except, "/home/me/.cadre/worktrees/feat-a").is_none());
+        assert!(refused_cwd(&under, &except, "/home/me/.cadre/worktrees/feat-a/packages").is_none());
+    }
+
+    /// `..` is collapsed before the comparison, so the exemption is not a way back up.
+    #[test]
+    fn climbing_out_of_the_exemption_is_refused() {
+        let (under, except) = state();
+        assert!(refused_cwd(&under, &except, "/home/me/.cadre/worktrees/../accounts").is_some());
+    }
+
+    /// A sibling that merely shares the prefix as a string is a different directory.
+    #[test]
+    fn a_prefix_neighbour_is_not_the_state_directory() {
+        let (under, except) = state();
+        assert!(refused_cwd(&under, &except, "/home/me/.cadre-notes").is_none());
+    }
+
+    /// Nothing is refused unless the composition root asked for it.
+    #[test]
+    fn an_empty_list_refuses_nothing() {
+        assert!(refused_cwd(&[], &[], "/home/me/.cadre").is_none());
+    }
+}
+
 /// Ingredients for `startManaged`: everything a spawn, a fork or an awakening has in common.
 pub(crate) struct StartParams {
     pub machine_id: String,
@@ -290,6 +395,31 @@ impl SessionManager {
         let Some(cwd) = cwd.filter(|c| !c.is_empty()) else {
             self.inner
                 .with_state(|state| state.emit_error(&session_id, "spawn requires cwd or target", None));
+            return;
+        };
+
+        /*
+            A session's cwd becomes an `fs.*` grant, so starting one inside the daemon's own state
+            directory used to hand the UI everything in it - the user's signing key included, and
+            writable. `cadre_fs`'s authorizer refuses those reads on its own now, above the grants;
+            this refusal is here so the mistake is reported *when it is made* rather than as a
+            session whose files inexplicably will not open. See `Deps::refuse_cwd_under`.
+        */
+        if let Some(refused) = refused_cwd(
+            &self.inner.deps.refuse_cwd_under,
+            &self.inner.deps.refuse_cwd_except,
+            &cwd,
+        ) {
+            self.inner.with_state(|state| {
+                state.emit_error(
+                    &session_id,
+                    &format!(
+                        "a session cannot run in {refused}: it is CADRE's own state directory. \
+                         Pick a project folder, or a worktree under it."
+                    ),
+                    None,
+                )
+            });
             return;
         };
 

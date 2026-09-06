@@ -192,9 +192,30 @@ pub fn create_fs_authorizer(
         that could read it could read the machine's identity out of it. Everything else the
         exception reaches is a file the owner could open in any editor; this is not.
     */
+    /*
+        **The state directory is off limits to every caller, whatever the grants say.**
+
+        `~/.cadre` holds `user.json` (the user's signing key, in the clear), the account and binding
+        records, and any provider token. None of it is a file a conversation would name, and all of
+        it was reachable: grants come from projects, worktrees and **session working directories**,
+        and nothing validates those paths - so a session spawned with `cwd` here, or this directory
+        added as a project, made the whole of it readable *and writable* over `fs.*`, relay
+        included. `with_protected_roots` is checked before the grants for exactly that reason.
+
+        Worktrees are carved back out. They live *inside* the state directory by default
+        (`~/.cadre/worktrees`), and a checkout is precisely what a session is meant to read and
+        write - protecting the parent without this would make every sidecar worktree unopenable.
+
+        **This governs `fs.*`, which is the UI's route to the disk. It is not a sandbox around the
+        agent**, which runs as this same OS user and reads files with its own tools without ever
+        entering this crate. See the threat model in `cadre_fs`'s module header.
+    */
+    let protected = cadre_fs::FsProtectedRoot::new(state_dir.to_string_lossy().into_owned())
+        .except(state_dir.join("worktrees").to_string_lossy().into_owned());
     Arc::new(
         FsAuthorizer::new(roots, role_for)
-            .with_unscoped_owner_reads(vec![state_dir.to_string_lossy().into_owned()]),
+            .with_protected_roots(vec![protected])
+            .with_unscoped_owner_reads(true),
     )
 }
 

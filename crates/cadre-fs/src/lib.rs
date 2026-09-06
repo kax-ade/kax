@@ -50,8 +50,8 @@ pub mod requests;
 
 pub use authorizer::{
     can_write, is_relay_connection, local_owner_role_resolver, CallerIdentity, FsAccess,
-    FsAuthorizer, FsDecision, FsRequester, FsRoleResolver, FsRootGrant, FsRootKind, FsRootSources,
-    FsRootsSource, HostPathProbe, PathProbe, RootSource,
+    FsAuthorizer, FsDecision, FsProtectedRoot, FsRequester, FsRoleResolver, FsRootGrant, FsRootKind,
+    FsRootSources, FsRootsSource, HostPathProbe, PathProbe, RootSource,
 };
 pub use error::{denial, errno, flatten, fs_denial, fs_error_from, FsDenialReason};
 pub use manager::{

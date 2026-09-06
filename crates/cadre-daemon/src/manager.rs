@@ -194,6 +194,27 @@ pub struct Deps {
     /// on `ProjectManager` here would pull a VCS, a filesystem watcher and a JSON store into the
     /// arbitration core to answer it.
     pub resolve_target: Option<Arc<dyn SpawnTargetResolver>>,
+    /// Directories a session may not be started in. Empty unless the composition root says
+    /// otherwise.
+    ///
+    /// `cadred` passes its own state directory, less the worktree root inside it. A session's `cwd`
+    /// becomes an **`fs.*` grant** (`FsRootSources::sessions`), so a session started in `~/.cadre`
+    /// used to hand the UI the whole of it — the user's signing key included, writable. The
+    /// authorizer refuses those reads on its own now (`cadre_fs::FsAuthorizer::with_protected_roots`
+    /// is a floor above the grants), so this is **not** what makes it safe: it is what makes it
+    /// *legible*, refusing at the moment of the mistake instead of leaving a session whose files
+    /// mysteriously will not open.
+    ///
+    /// Compared lexically after `..` is collapsed. It is a usability guard in front of an enforced
+    /// boundary, not the boundary, so it does not need the authorizer's `realpath` pass.
+    pub refuse_cwd_under: Vec<std::path::PathBuf>,
+    /// Subtrees of [`Self::refuse_cwd_under`] that are fine after all.
+    ///
+    /// Sidecar worktrees live under `~/.cadre/worktrees` and running a session in one is the normal
+    /// case — refusing the parent without this would refuse most of CADRE's own work. Mirrors the
+    /// `except` list on `cadre_fs::FsProtectedRoot`, and the two are set from the same pair of paths
+    /// so they cannot disagree about which directory is which.
+    pub refuse_cwd_except: Vec<std::path::PathBuf>,
 
     // -------------------------------------------------------------- archiving
 
@@ -314,6 +335,8 @@ impl Deps {
             timers: Arc::new(TokioTimers),
             contact_channel: None,
             liveness: None,
+            refuse_cwd_under: Vec::new(),
+            refuse_cwd_except: Vec::new(),
             turn_timeout_ms: 60_000,
             escalation_grace_ms: 30_000,
             channel_timeout_ms: 15 * 60_000,
