@@ -1194,42 +1194,71 @@ test("a stopped daemon offers Start in the panel's actions seam", async ({ page 
 });
 
 /**
- * The first half of the request this shipped for: a daemonless launch lands in Settings, not in a
- * terminal. Nothing is clicked to reach this state - the scenario only renders the app.
+ * What the request this shipped for became (design 2026-09-06 D1): a daemonless launch **starts a
+ * daemon**, rather than opening Settings so the reader can press Start themselves.
  *
- * The second half is the guard. `daemonNeedsSettings` is re-derived on every 10 s probe and on
- * every Retry, so without the once-per-session ref the dialog would reappear over a user who
- * closed it - which is why closing it and then pressing Retry is part of this test rather than a
- * separate one.
+ * Nothing is clicked to reach this state - the scenario only renders the app. The scenario's `start`
+ * never resolves, which is what holds the window in the state being asserted; the call itself is
+ * recorded, so "it started one by itself" is checked rather than inferred from the copy.
  */
-test("a daemonless launch opens settings once, and does not reopen it", async ({ page }) => {
+test("a daemonless launch starts a daemon by itself and says so", async ({ page }) => {
   await gotoScenario(page, "daemon-opens-settings");
 
-  const dialog = page.getByRole("dialog");
-  await expect(dialog).toBeVisible();
-  // On Connection, where the local daemon lives - not on the dialog's own default section.
-  await expect(dialog.getByLabel("local daemon")).toBeVisible();
-  await expect(dialog.getByLabel("daemon state")).toContainText("nothing is listening");
-  await expect(dialog.getByLabel("start daemon")).toBeVisible();
-
-  await page.getByLabel("close settings").click();
-  await expect(dialog).toHaveCount(0);
-
-  const panel = page.getByLabel("daemon unavailable");
+  const panel = page.getByLabel("engine starting");
   await expect(panel).toBeVisible();
-  await page.getByLabel("retry daemon connection").click();
+  await expect(panel).toContainText("Starting the engine");
+  // The explanation the old panel never gave: what the engine is, and why it outlives the window.
+  await expect(panel).toContainText("keeps running after you close this window");
+  await expect(panel).toContainText("ws://127.0.0.1:7878");
+
+  // The start really happened, and exactly once.
+  const calls = await page.evaluate(() => window.__cadreDaemonCalls ?? []);
+  expect(calls.filter((call) => call === "start")).toHaveLength(1);
+
+  // And no Settings dialog over the top of it: the app no longer sends the reader somewhere to
+  // press a button it has already pressed.
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  // Closed stays closed, and the way back is the button - not the app deciding again.
-  await expect(panel.getByLabel("open daemon settings")).toBeVisible();
+  // Nor the sidebar notice, which would announce the same thing a second time with its own button.
+  await expect(page.getByText("The engine on this machine isn't running")).toHaveCount(0);
 });
 
-test("a start in flight disables the button and says so", async ({ page }) => {
+/**
+ * The sidebar goes quiet while the engine is down (design 2026-09-06 §D6).
+ *
+ * All four rows open a page that needs a daemon to answer, so with none running they are four ways
+ * to get lost. Refused *reachably* - `aria-disabled` with the reason on the title - rather than
+ * removed from the focus order.
+ */
+test("the workspace nav is inert while no engine is running", async ({ page }) => {
+  await gotoScenario(page, "daemon-stopped");
+
+  const search = page.getByRole("button", { name: "Search", exact: true });
+  await expect(search).toHaveAttribute("aria-disabled", "true");
+  await expect(search).toHaveAttribute("title", "Not available until the engine is running");
+  await search.click({ force: true });
+  await expect(page.locator("[data-cadre-workspace-page='search']")).toHaveCount(0);
+
+  // The way to change the daemon URL stays open: that is the one thing a failed start needs.
+  await expect(page.getByLabel("open settings")).toBeVisible();
+});
+
+/**
+ * A start in flight replaces the failure panel rather than sitting inside it (design 2026-09-06
+ * §5.1).
+ *
+ * The scenario presses Start and the start never settles. What used to be asserted here was the
+ * *button* going disabled and reading "Starting…" - which it still does in Settings › Connection,
+ * where `DaemonControls` keeps it and its own unit suite covers it. Over the editor area the whole
+ * panel changes instead, because "no daemon reachable" is a description of the previous moment once
+ * one is being started.
+ */
+test("a start in flight replaces the failure panel with one that says so", async ({ page }) => {
   await gotoScenario(page, "daemon-starting");
 
-  const start = page.getByLabel("start daemon");
-  await expect(start).toBeVisible();
-  await expect(start).toBeDisabled();
-  await expect(start).toHaveText(/Starting/);
+  await expect(page.getByLabel("engine starting")).toBeVisible();
+  await expect(page.getByLabel("daemon unavailable")).toHaveCount(0);
+  // No second invitation to do the thing already happening.
+  await expect(page.getByLabel("start daemon")).toHaveCount(0);
 });
 
 test("a start with no Node reports the engine's reason and hint, and offers no start", async ({ page }) => {

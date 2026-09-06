@@ -102,13 +102,19 @@ export const connection = {
     dismiss: "稍后",
   },
 
+  engineStarting: {
+    sectionAria: "引擎正在启动",
+    title: "正在启动引擎",
+    body: "CADRE 通过本机上的引擎驱动智能体。它会监视你的文件夹，并在这个窗口关闭后继续运行 —— 所以应用没打开时，你的工作也会继续。",
+  },
+
   daemonUnavailable: {
     sectionAria: "守护进程不可用",
     titleNoDaemon: "找不到可用的守护进程",
     titleFailed: "无法连接到守护进程",
-    noDaemonBody: "CADRE 通过本机上的 <mono>cadred</mono> 守护进程驱动智能体。以下地址没有任何响应：",
+    noDaemonBody: "CADRE 通过本机上的引擎驱动智能体 —— 一个 <mono>cadred</mono> 守护进程，它监视你的文件夹，并在这个窗口关闭后继续运行。以下地址没有任何响应：",
     failedLead: "尝试连接的地址：",
-    manageHint: "本应用可以替你运行一个。在下方启动它，或在“设置”的“连接”中管理。",
+    manageHint: "应用会在可行时自动启动一个。请在下方启动它，或在“设置”的“连接”中修改它查找的地址。",
     terminalHint: "在终端中启动一个：",
     retryAria: "重试守护进程连接",
     retry: "重试",

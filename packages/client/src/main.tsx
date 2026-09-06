@@ -550,7 +550,16 @@ async function main(): Promise<void> {
                 surface can start a second one (bundled-daemon 7.2). `platform.localDaemon` is `null` on
                 the web build, which makes the whole thing inert.
               */}
-              <LocalDaemonProvider daemon={platform.localDaemon} onRunning={() => void controller.connect()}>
+              {/*
+                `autoStart` is set here and nowhere else (2026-09-06 D1): this is the one mount that
+                is a real app in front of a real person, so it is the only one entitled to spawn a
+                process. Tests and the scenario page share the provider and must not.
+              */}
+              <LocalDaemonProvider
+                daemon={platform.localDaemon}
+                autoStart
+                onRunning={() => void controller.connect()}
+              >
                 <App key={appGeneration} />
               </LocalDaemonProvider>
             </AppProvider>

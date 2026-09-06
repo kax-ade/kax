@@ -28,8 +28,86 @@ export const workspace = {
     plugins: "Plugin Store",
     settings: "Settings",
     members: "Members",
+    /**
+     * Why all four rows are inert while the engine is down (design 2026-09-06 §D6). Every one of
+     * them needs a daemon to answer, so this is a reason rather than a refusal.
+     */
+    needsEngine: "Not available until the engine is running",
+  },
+  /**
+   * The local workspace's home page — the setup checklist while things are outstanding, the hub for
+   * this machine once they are not. See `components/workspacePages/LocalHomePage.tsx`.
+   */
+  home: {
+    setupTitle: "Set up this machine",
+    setupLead: "Three things, in order. Only the next one is available.",
+    readyTitle: "This machine",
+    readyLead: "Everything is set up. Start a chat, or change how this machine is configured.",
+
+    engineTitle: "Engine",
+    engineRunning: "Running.",
+    engineStarting: "Starting…",
+    /** Nothing has answered the probe yet. Milliseconds, but it must not read as "stopped". */
+    engineChecking: "Checking…",
+    engineStopped: "Not running. CADRE runs your agents through it, watches your folders, and keeps going after you close this window.",
+    /**
+     * Not running and not startable from here — a port held by something else, a start the engine
+     * refused, or a build with no host to start one on. The failure panel carries the engine's own
+     * words for each, so this points there rather than paraphrasing a diagnosis it does not have.
+     */
+    engineBlocked: "Not running, and it can't be started from here. The message on screen says why.",
+    startEngine: "Start the engine",
+    startEngineAria: "start the engine on this machine",
+
+    agentTitle: "Agent",
+    agentLead: "CADRE drives an agent you have installed. It never signs in for you.",
+    agentDone: "Ready.",
+    agentWaiting: "Waiting for the engine.",
+    /** The roster has not answered yet, so every agent's state is unknown - said, not left blank. */
+    agentChecking: "Asking this machine what it can run…",
+    /** Never composed: `reason` is the daemon's own sentence about why it cannot launch the vendor. */
+    agentMissing: "{{vendor}} is not installed — {{reason}}",
+    /**
+     * "No sign-in", not "not signed in as anybody" — and the positive form below is **"configured"**
+     * rather than "signed in".
+     *
+     * One word has to cover both vendors, and what CADRE reads is not the same fact for each: for
+     * Claude it is an OAuth account's email, for Codex the selected provider and its base URL, which
+     * says a provider is configured and nothing about a credential behind it. So the weaker word is
+     * the only true one. It is the same honesty the page's header owes §D10 - configured, never
+     * verified.
+     */
+    agentSignedOut: "{{vendor}} is installed, but CADRE found no sign-in for it.",
+    agentReady: "{{vendor}} is configured.",
+    install: "Install {{vendor}}",
+    installAria: "open the {{vendor}} install instructions",
+    copyCommandAria: "copy the {{vendor}} sign-in command",
+    copy: "Copy",
+    copied: "Copied",
+
+    folderTitle: "Folder",
+    folderLead: "Pick a folder to work in. You can add more later.",
+    folderWaiting: "Waiting for an agent.",
+    folderDone_one: "{{count}} folder.",
+    folderDone_other: "{{count}} folders.",
+    addFolder: "Choose a folder",
+    addFolderAria: "add a folder on this machine",
+
+    newChat: "New chat",
+    newChatAria: "start a new chat on this machine",
+    /** One line of what is set up. `vendors` is a joined list, so it stays a single substitution. */
+    summary_one: "{{vendors}} ready · {{count}} folder",
+    summary_other: "{{vendors}} ready · {{count}} folders",
+
+    linksHeading: "Settings",
+    linksAria: "settings for this machine",
+    appSettings: "App settings",
+    /** The fallback name when the roster has not said what this box is called. */
+    thisMachine: "This machine",
   },
   page: {
+    /** The home page's chrome title. It has no back button; see `WorkspacePageHost`'s `backOf`. */
+    homeTitle: "This machine",
     searchTitle: "Search all chats",
     pluginsTitle: "Plugin Store",
     settingsTitle: "Workspace settings",

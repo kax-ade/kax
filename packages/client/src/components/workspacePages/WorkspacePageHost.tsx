@@ -46,13 +46,15 @@ import {
   type PlainWorkspacePageId,
   type WorkspaceRoute,
 } from "./route.js";
+import { LocalHomePage } from "./LocalHomePage.js";
 import { MachineSettingsPage } from "./MachineSettingsPage.js";
 import { MembersPage } from "./MembersPage.js";
 import { PluginStorePage } from "./PluginStorePage.js";
 import { SearchPage } from "./SearchPage.js";
 import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage.js";
 
-const TITLES: Record<PlainWorkspacePageId, MessageKey> = {
+const TITLES: Record<PlainWorkspacePageId | "home", MessageKey> = {
+  home: "workspace.page.homeTitle",
   search: "workspace.page.searchTitle",
   plugins: "workspace.page.pluginsTitle",
   settings: "workspace.page.settingsTitle",
@@ -170,20 +172,28 @@ export function WorkspacePageHost({
           The label names the *destination* rather than the page being left, because a bare `<` cannot
           say which of the two backs this is - the machine page opened from Machines goes up to the
           settings page, and every other route in goes to the conversation.
+
+          **Absent on home**, which is the one page with nowhere underneath it: a local workspace with
+          no session open has home *as* its empty editor, so dismissing it would land on a blank pane
+          and the effect that opens it would put it straight back. A `<` that visibly does nothing is
+          worse than no `<`. See {@link backOf}.
         */}
-        <button
-          type="button"
-          aria-label={t(back.labelKey)}
-          className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-          onClick={back.go}
-        >
-          <ChevronLeft className="h-4 w-4" aria-hidden />
-        </button>
+        {back === null ? null : (
+          <button
+            type="button"
+            aria-label={t(back.labelKey)}
+            className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+            onClick={back.go}
+          >
+            <ChevronLeft className="h-4 w-4" aria-hidden />
+          </button>
+        )}
         <h1 className="min-w-0 flex-1 truncate text-sm font-medium">{title}</h1>
       </div>
       {/* `min-h-0` so the body, not the column, is what scrolls - without it a long roster grows
           the flex item and pushes the header off the top of the panel. */}
       <div className="min-h-0 flex-1 overflow-hidden">
+        {route.page === "home" ? <LocalHomePage onOpenSettings={onOpenSettings} /> : null}
         {route.page === "search" ? <SearchPage /> : null}
         {route.page === "plugins" ? <PluginStorePage preferredMachineId={route.machineId} onOpenSettings={onOpenSettings} /> : null}
         {route.page === "settings" ? (
@@ -232,7 +242,11 @@ function titleOf(route: WorkspaceRoute, t: ReturnType<typeof useT>): string {
  * A pair rather than two functions, so the label and the action cannot disagree: a `<` that says
  * "back to workspace settings" and lands on the chat is worse than either.
  */
-function backOf(route: WorkspaceRoute): { labelKey: MessageKey; go: () => void } {
+function backOf(route: WorkspaceRoute): { labelKey: MessageKey; go: () => void } | null {
+  // Home has nowhere to go back *to*: it is the empty editor for a local workspace, so closing it
+  // reveals nothing and `AppShell` reopens it on the next render. `null` rather than a no-op handler,
+  // so the header can leave the control out entirely instead of drawing a dead one.
+  if (route.page === "home") return null;
   if (route.page === "machine" && route.returnTo !== undefined) {
     const { returnTo } = route;
     return {
@@ -243,7 +257,7 @@ function backOf(route: WorkspaceRoute): { labelKey: MessageKey; go: () => void }
   return { labelKey: "workspace.page.backAria", go: () => closeWorkspacePage() };
 }
 
-/** The back gesture itself, for the keyboard route in. */
+/** The back gesture itself, for the keyboard route in. A page with no back ignores Escape. */
 function goBack(route: WorkspaceRoute): void {
-  backOf(route).go();
+  backOf(route)?.go();
 }

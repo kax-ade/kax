@@ -1003,6 +1003,30 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
     */
     const listed = matched.length > 0
       || paths.length > 0
+      /*
+        **And this box, always, in a local workspace** (design 2026-09-06 D7).
+
+        The three arms above all ask "is there work here", and on a fresh install the answer is no
+        to all of them - so the one machine a local workspace has had no row, and machine settings
+        was *unreachable*: the only route in is this row's name (`MachineSection`), and there was no
+        row to press. That is the reported defect, not a cosmetic gap.
+
+        Three clauses, and the middle one is the one that took a test to find. `contextKind`
+        **defaults to `local`**, so the kind alone is not evidence: every caller that omits it would
+        have been handed a row per idle machine, and the relay-shaped cases in this file's own suite
+        are exactly those callers.
+
+        `index === undefined` is the belt. An org tree is a relay artefact - a local workspace never
+        has one - so it excludes those callers whatever they pass, and it says what is meant rather
+        than standing in for it. An earlier attempt used `machines.length === 1` instead, on the
+        grounds that a local roster holds exactly one row; an independent review pointed out that
+        cardinality is not the property being tested, since a relay workspace can perfectly well have
+        one machine.
+
+        `group.known` keeps it to the roster: a synthetic group invented by a session naming an
+        unreachable machine has nothing to configure and no id worth opening.
+      */
+      || (contextKind === "local" && index === undefined && group.known)
       || (activeEntry?.orgProject !== undefined
         && group.known
         && machineForWorkspace(group.machine, index?.activeWorkspaceId));
