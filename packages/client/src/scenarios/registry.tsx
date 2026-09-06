@@ -9998,7 +9998,7 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "settings-connection-node-runtime",
-    title: "Settings - Connection, the Node runtime",
+    title: "Settings - This machine > Node.js, a system runtime",
     description:
       "Which Node.js the local daemon runs plugin services with. Here the daemon found one on PATH, so "
       + "the section names it, offers the path field for a different one, and the download as a spare.",
@@ -10023,14 +10023,14 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         scenarioController,
-        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        <SettingsModal open initialSection="node" onClose={() => {}} />,
         scenarioDaemon(daemonRunning("app", true)),
       );
     },
   },
   {
     id: "settings-connection-node-missing",
-    title: "Settings - Connection, no Node.js found",
+    title: "Settings - This machine > Node.js, none found",
     description:
       "The daemon found no acceptable Node: a configured path that is too old is named with why, PATH "
       + "had nothing, and the download is the fix on offer.",
@@ -10062,7 +10062,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         scenarioController,
-        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        <SettingsModal open initialSection="node" onClose={() => {}} />,
         scenarioDaemon(daemonRunning("app", true)),
       );
     },
@@ -12184,12 +12184,32 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "local-relay-ui-absent",
-    title: "Local Connection Settings",
-    description: "Connection settings in local mode: daemon URL and display name, no relay-only toggle.",
+    title: "Settings - This machine > Engine, in local mode",
+    description:
+      "The page a caller asking for `connection` still lands on (design 2026-09-06 §3): the daemon "
+      + "URL, this machine's name and the running daemon, with no relay-only toggle because there is "
+      + "no server to apply it to. No display-name field: it set an identity nobody reads.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);
-      return renderComponent(store, controller, <SettingsModal open initialSection="connection" onClose={() => {}} />);
+      const scenarioController: Controller = {
+        ...controller,
+        async readMachineName() {
+          return { name: null, hostname: "DESKTOP-4K7QH2", version: "v1" };
+        },
+      };
+      /*
+        With a daemon, unlike before. The machine-name field and the whole running-daemon block are
+        gated on one being reachable, so a scenario without one photographed a page holding a URL and
+        a status line - which was most of this page's content before Node.js left, and is a third of
+        it now.
+      */
+      return renderComponent(
+        store,
+        scenarioController,
+        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        scenarioDaemon(daemonRunning("app", true)),
+      );
     },
   },
   {

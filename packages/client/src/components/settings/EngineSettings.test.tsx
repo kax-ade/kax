@@ -1,0 +1,97 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent } from "@testing-library/react";
+import { EngineSettings } from "./EngineSettings.js";
+import { AppProvider } from "../../react/context.js";
+import { createSessionStore } from "../../store/store.js";
+import { selectActiveServer, type JoinedServer } from "../../store/context.js";
+import type { Controller } from "../../store/controller.js";
+
+const noop = () => ({}) as unknown as Controller;
+
+function activateRelayServer(store: ReturnType<typeof createSessionStore>, server: JoinedServer) {
+  store.getState().addServer(server);
+  store.getState().ensureContextForServer(server);
+  store.getState().setActiveScope({ contextId: server.serverId });
+}
+
+const SERVER: JoinedServer = {
+  serverId: "http://relay.test#u",
+  relayUrl: "http://relay.test",
+  userId: "u",
+  publicKey: "p",
+  secretKey: "s",
+  displayName: "U",
+};
+
+/**
+ * `ConnectionSettings`' suite, carried over when that page became Settings › This machine › Engine
+ * (design 2026-09-06). The display-name assertions are gone with the field they covered; everything
+ * else it owned still applies to this page, because those parts did not move.
+ */
+describe("EngineSettings", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("edits the daemon URL through the store", () => {
+    const store = createSessionStore();
+    render(<AppProvider value={{ store, controller: noop() }}><EngineSettings /></AppProvider>);
+    fireEvent.change(screen.getByLabelText("daemon url"), { target: { value: "ws://10.0.0.2:7878" } });
+    expect(store.getState().daemonUrl).toBe("ws://10.0.0.2:7878");
+  });
+
+  /**
+   * The person's display name is **deleted** (§D4): it wrote `state.name`, the identity a local
+   * `client.hello` carries, and on a relay the username is what identifies you — so the field
+   * appeared to set your name and did not.
+   *
+   * The stored value is deliberately untouched, which is the half worth asserting: nothing here
+   * cleared it, so `client.hello` still has something to send and the `gui-<random6>` default still
+   * applies.
+   */
+  it("offers no display-name field, and leaves the stored identity alone", () => {
+    const store = createSessionStore();
+    const before = store.getState().name;
+    render(<AppProvider value={{ store, controller: noop() }}><EngineSettings /></AppProvider>);
+
+    expect(screen.queryByLabelText("display name")).toBeNull();
+    expect(store.getState().name).toBe(before);
+    expect(before).not.toBe("");
+  });
+
+  // The switch itself is `RelayOnlySwitch`, which owns the reconnect-on-enable rule and is tested
+  // there. What this surface owns is whether it renders at all, and that it is wired to the store.
+  it("shows relay-only switch only when enrolled and writes through the store", () => {
+    const store = createSessionStore();
+    const { rerender } = render(<AppProvider value={{ store, controller: noop() }}><EngineSettings /></AppProvider>);
+    expect(screen.queryByLabelText(/relay-only/i)).toBeNull();
+    activateRelayServer(store, SERVER);
+    rerender(<AppProvider value={{ store, controller: noop() }}><EngineSettings /></AppProvider>);
+    fireEvent.click(screen.getByLabelText("relay-only (hide IP from peers)"));
+    expect(selectActiveServer(store.getState())?.relayOnly).toBe(true);
+  });
+
+  // §4.3: local mode keeps its own settings; the relay sub-block has nothing to mutate.
+  it("keeps the daemon url but hides the relay block in a local context", () => {
+    const store = createSessionStore();
+    activateRelayServer(store, SERVER);
+    store.getState().setActiveScope({ contextId: "local" });
+
+    render(<AppProvider value={{ store, controller: noop() }}><EngineSettings /></AppProvider>);
+
+    expect(screen.getByLabelText("daemon url")).toBeDefined();
+    expect(screen.queryByLabelText(/relay-only/i)).toBeNull();
+  });
+
+  /**
+   * Node.js is **not** here any more: it is a page of its own in the rail.
+   *
+   * Asserted because the split is the point of the change, and because a section that quietly stayed
+   * behind would leave the same setting on two pages — which is the duplication this reorganisation
+   * exists to remove.
+   */
+  it("does not carry the Node runtime any more", () => {
+    const store = createSessionStore();
+    render(<AppProvider value={{ store, controller: noop() }}><EngineSettings /></AppProvider>);
+    expect(screen.queryByTestId("node-runtime-settings")).toBeNull();
+  });
+});
