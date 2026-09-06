@@ -135,9 +135,18 @@ function splitPosition(candidate: string): FileRef {
   if (!match) return { path: candidate };
   const path = candidate.slice(0, match.index);
   const line = Number(match[1] ?? match[3]);
+  if (!positional(line)) return { path: candidate };
+  // **The column is checked as strictly as the line**, which it was not: `file.ts:42:0` and a
+  // column of twenty digits (`Number` gives `1e20`, or `Infinity`) both reached the editor as a
+  // `startColumn`. A suffix that is not a position is not a reason to throw the *path* away, so an
+  // unusable column is dropped and the line kept.
   const column = match[2] === undefined ? undefined : Number(match[2]);
-  if (!Number.isSafeInteger(line) || line <= 0) return { path: candidate };
-  return column === undefined ? { path, line } : { path, line, column };
+  return column === undefined || !positional(column) ? { path, line } : { path, line, column };
+}
+
+/** A 1-based line or column: a positive integer small enough to mean something. */
+function positional(value: number): boolean {
+  return Number.isSafeInteger(value) && value > 0;
 }
 
 /**
@@ -151,6 +160,28 @@ export function parseFileRef(candidate: string): FileRef | undefined {
   if (trimmed.length === 0) return undefined;
   const ref = splitPosition(trimmed);
   return qualifies(ref.path) ? ref : undefined;
+}
+
+/**
+ * A path the vendor's own tool schema named, rather than one found in prose.
+ *
+ * The grammar above exists to decide whether a *word* is a file, and it is deliberately
+ * conservative — `Read(scripts/build)` has no known extension and no explicit root, so
+ * {@link parseFileRef} rejects it. That is the right answer for a sentence and the wrong one here:
+ * `tool-line.ts` read this value out of a `file_path` field, so it is a file by declaration and
+ * there is nothing left to infer.
+ *
+ * The two refusals that survive are the ones that are not about *whether* it is a file but about
+ * whether this client could open it: a URL is not a path, and `~` cannot be resolved without the
+ * machine's home directory (see {@link qualifies}).
+ */
+export function trustedFileRef(path: string): FileRef | undefined {
+  const trimmed = path.trim();
+  if (trimmed.length === 0) return undefined;
+  if (URL_LIKE.test(trimmed) || OPAQUE_SCHEME.test(trimmed) || trimmed.startsWith("~")) {
+    return undefined;
+  }
+  return splitPosition(trimmed);
 }
 
 /** Where a path sits in a run of text, half-open as `String.prototype.slice` takes it. */

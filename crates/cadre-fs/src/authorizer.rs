@@ -261,29 +261,71 @@ pub const UNSCOPED_ROOT_ID: &str = "unscoped";
 /// **This is not the end state.** A real grant model for out-of-project reads is tracked in the
 /// follow-up issue linked from `docs/superpowers/specs/2026-09-06-clickable-file-mentions-design.md`
 /// §6; until it lands, this function is the whole of the policy and the place to change it.
-fn unscoped_read(
-    authorizer: &FsAuthorizer,
-    role: Role,
-    access: FsAccess,
-    absolute: &str,
-) -> FsDecision {
-    if !authorizer.unscoped_owner_reads || role != Role::Owner || access != FsAccess::Read {
-        return FsDecision::denied(FsDenialReason::OutsideRoots);
-    }
-    // Held back *before* the exception, and answered with the ordinary refusal so that a probe
-    // cannot tell "this is protected" from "this is outside every root" - the same reason the
-    // module header gives for making a refusal indistinguishable from an absence.
-    for protected in &authorizer.unscoped_protected {
-        let root = paths::lexical_resolve(authorizer.flavor, protected);
-        if paths::is_under_root(&root, absolute) {
+impl FsAuthorizer {
+    async fn unscoped_read(&self, role: Role, access: FsAccess, absolute: &str) -> FsDecision {
+        if !self.unscoped_owner_reads || role != Role::Owner || access != FsAccess::Read {
             return FsDecision::denied(FsDenialReason::OutsideRoots);
         }
+        if self.is_protected(absolute).await {
+            // Answered with the ordinary refusal, so a probe cannot tell "this is protected" from
+            // "this is outside every root" - the same reason the module header gives for making a
+            // refusal indistinguishable from an absence.
+            return FsDecision::denied(FsDenialReason::OutsideRoots);
+        }
+        FsDecision::Allowed {
+            // The file's own path as the grant. Not its directory: a grant is what the decision was
+            // made about, and widening it to a folder would report a scope that was never checked.
+            root: FsRootGrant::new(UNSCOPED_ROOT_ID, FsRootKind::Other, absolute.to_string()),
+            path: absolute.to_string(),
+        }
     }
-    FsDecision::Allowed {
-        // The file's own path as the grant. Not its directory: a grant is what the decision was
-        // made about, and widening it to a folder here would report a scope that was never checked.
-        root: FsRootGrant::new(UNSCOPED_ROOT_ID, FsRootKind::Other, absolute.to_string()),
-        path: absolute.to_string(),
+
+    /// Is this path inside somewhere the exception may not reach?
+    ///
+    /// Two checks, and the second is the one that makes this a boundary rather than a hint.
+    ///
+    /// **Lexically, case-folded on Windows.** The rest of this module is case-sensitive and gets
+    /// away with it because a grant is confirmed a second time against `realpath`. Left
+    /// case-sensitive here, `c:/users/admin/.cadre/state.json` would simply not match
+    /// `C:\Users\ADMIN\.cadre` and would be allowed - the exclusion bypassed by typing a path in
+    /// lower case.
+    ///
+    /// **Then again on the resolved paths.** A lexical prefix test alone is defeated by a symlink
+    /// or a Windows junction pointing into the protected directory: `C:\Users\ADMIN\notcadre`
+    /// shares no prefix with `C:\Users\ADMIN\.cadre` and would read straight through it. The
+    /// general out-of-root relaxation gives up containment deliberately (see [`unscoped_read`]) -
+    /// this exclusion cannot, because what is behind it is the machine's own auth key, so it pays
+    /// for the same `realpath` pass a granted path takes.
+    ///
+    /// Fails **closed**: a target that exists and will not resolve is treated as protected.
+    async fn is_protected(&self, absolute: &str) -> bool {
+        if self.unscoped_protected.is_empty() {
+            return false;
+        }
+        let fold = |path: &str| match self.flavor {
+            Flavor::Windows => path.to_lowercase(),
+            Flavor::Posix => path.to_string(),
+        };
+        let lexical = fold(&paths::lexical_resolve(self.flavor, absolute));
+        let real = self.real_or_ancestor(absolute).await;
+        for protected in &self.unscoped_protected {
+            let root = paths::lexical_resolve(self.flavor, protected);
+            if paths::is_under_root(&fold(&root), &lexical) {
+                return true;
+            }
+            let Some(real) = real.as_deref() else {
+                // The target exists and will not resolve. Nothing can be established about where it
+                // really points, so it is held back rather than waved through.
+                return true;
+            };
+            let Some(real_root) = self.real_or_ancestor(&root).await else {
+                return true;
+            };
+            if paths::is_under_root(&fold(&real_root), &fold(real)) {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -569,7 +611,7 @@ impl FsAuthorizer {
                 .is_some_and(|root| paths::is_under_root(&root, &absolute))
         });
         let Some(matched) = matched else {
-            return unscoped_read(self, role, access, &absolute);
+            return self.unscoped_read(role, access, &absolute).await;
         };
 
         if self.resolve_symlinks && !self.real_contains(&matched, &absolute).await {
@@ -916,6 +958,59 @@ mod tests {
             .with_unscoped_owner_reads(Vec::new());
         assert_eq!(
             windows.authorize(&local(), r"C:\elsewhere\NUL", FsAccess::Read).await,
+            FsDecision::denied(FsDenialReason::OutsideRoots)
+        );
+    }
+
+    /// The daemon's own state directory is held back from the exception, and **case does not get
+    /// past it**.
+    ///
+    /// The lower-case spelling is the case that matters: every other comparison in this module is
+    /// case-sensitive, so without folding here the exclusion is bypassed by typing the path in a
+    /// different case — and what is behind it is the machine's auth key.
+    #[tokio::test]
+    async fn a_protected_prefix_holds_however_it_is_spelled() {
+        let authz = FsAuthorizer::new(roots_of(vec![project()]), role_of(Some(Role::Owner)))
+            .with_flavor(Flavor::Windows)
+            .with_symlink_resolution(false)
+            .with_unscoped_owner_reads(vec![r"C:\Users\ADMIN\.cadre".to_string()]);
+        for path in [
+            r"C:\Users\ADMIN\.cadre\state.json",
+            r"c:\users\admin\.cadre\state.json",
+            "C:/Users/ADMIN/.cadre/state.json",
+            r"C:\Users\ADMIN\.cadre\sub\..\state.json",
+        ] {
+            assert_eq!(
+                authz.authorize(&local(), path, FsAccess::Read).await,
+                FsDecision::denied(FsDenialReason::OutsideRoots),
+                "{path} reached the state directory"
+            );
+        }
+        // A sibling that merely shares the prefix as a string is *not* protected - the exclusion is
+        // a directory, not a `starts_with`.
+        assert!(authz
+            .authorize(&local(), r"C:\Users\ADMIN\.cadre-notes\report.md", FsAccess::Read)
+            .await
+            .is_allowed());
+    }
+
+    /// A link into the protected directory does not get past it either.
+    ///
+    /// A lexical prefix test alone is defeated by one junction: `C:\Users\ADMIN\notcadre` shares no
+    /// prefix with `C:\Users\ADMIN\.cadre`, so without the `realpath` pass an owner reads the
+    /// machine's auth key through it. Windows junctions are exactly the shape an attacker on this
+    /// platform can create without privileges, which is why this is probed rather than assumed.
+    #[tokio::test]
+    async fn a_link_into_the_protected_directory_is_still_refused() {
+        let probe = MapProbe::new().link(r"C:\Users\ADMIN\notcadre", r"C:\Users\ADMIN\.cadre");
+        let authz = FsAuthorizer::new(roots_of(vec![project()]), role_of(Some(Role::Owner)))
+            .with_flavor(Flavor::Windows)
+            .with_probe(Arc::new(probe))
+            .with_unscoped_owner_reads(vec![r"C:\Users\ADMIN\.cadre".to_string()]);
+        assert_eq!(
+            authz
+                .authorize(&local(), r"C:\Users\ADMIN\notcadre\state.json", FsAccess::Read)
+                .await,
             FsDecision::denied(FsDenialReason::OutsideRoots)
         );
     }

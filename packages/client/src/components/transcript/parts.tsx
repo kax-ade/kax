@@ -12,7 +12,7 @@ import { cn } from "../../lib/utils.js";
 import { MarkdownContent } from "../markdown/Markdown.js";
 import { HeldNotice, MentionedText } from "./MentionedText.js";
 import { FileLink, LinkedPaths } from "./fileLinks.js";
-import { parseFileRef } from "./filePaths.js";
+import { trustedFileRef } from "./filePaths.js";
 import { outputLines, resultText, toolFilePath, toolHeadline } from "./tool-line.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
 import { useViewer } from "./viewer.js";
@@ -726,7 +726,7 @@ export function TranscriptToolCall({
   */
   const fileTarget = useMemo(() => {
     const path = toolFilePath(toolName, args);
-    return path === undefined ? undefined : parseFileRef(path);
+    return path === undefined ? undefined : trustedFileRef(path);
   }, [toolName, args]);
   const status = running
     ? t("session.transcript.toolRunning")

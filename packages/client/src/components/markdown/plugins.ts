@@ -150,11 +150,18 @@ export type FilePathMatcher = (text: string) => { start: number; end: number }[]
  *
  * The obvious shape is to emit an mdast `link` whose url is `cadre-file:…` and to dispatch on it in
  * the `a` component. It was rejected: `react-markdown` sanitizes hrefs with `defaultUrlTransform`,
- * so the scheme would have to be allowed through — and allowing it means an **agent** can write
- * `[README.md](cadre-file:/somewhere/else)` in its own output and have this renderer draw a link
- * whose label denies where it goes. A node type that exists only after this plugin has run cannot
- * be authored in markdown at all, which is the property worth having in a renderer whose input is
- * model output.
+ * so the scheme would have to be allowed through — and widening that sanitizer in a renderer whose
+ * input is model output is a bigger change than a node type nobody can author. A `cadreFilePath`
+ * node exists only *after* this plugin has run, so no markdown an agent writes produces one
+ * directly.
+ *
+ * **That is not, by itself, protection against a link whose label denies its target**, and it would
+ * be a comfortable place to stop and be wrong. The `link` branch below deliberately converts a
+ * relative link — that is what makes `[the spec](docs/design.md)` work — so an agent writing
+ * `[README.md](secrets/other.ts)` gets a `cadreFilePath` whose label says one file and whose target
+ * is another. What answers that is the renderer, which shows the real destination beside a label
+ * that differs from it; see the `cadre-file` entry in `Markdown.tsx`. Both halves are needed, and
+ * neither is sufficient.
  *
  * ## What it walks
  *

@@ -734,8 +734,16 @@ function componentsFor(variant: MarkdownVariant): Components {
      *
      * The cast is the price of a component keyed on an element name that is not HTML.
      * `react-markdown`'s `Components` is keyed on the tags hast can produce, and this one is
-     * produced by our own plugin - which is exactly the property that makes it un-authorable in
-     * markdown and therefore safe. See the note over `remarkFilePaths`.
+     * produced by our own plugin - which is why an agent cannot write one directly.
+     *
+     * ## The label is checked against the target, and this is not belt and braces
+     *
+     * An agent *can* write `[README.md](secrets/other.ts)`, and `remarkFilePaths` converts such a
+     * link so that `[the spec](docs/design.md)` works at all. Without the check below that is a
+     * link whose label denies where it goes - the exact deception `concealedDestination` exists to
+     * stop for `http` links, arriving by a different door. So the same answer is given: **show the
+     * real destination beside the label** rather than make the link inert, because an inert link
+     * leaves the false claim on screen and a reader who copies what they see copies the lie.
      *
      * A path that no longer parses renders as its label. That is not dead code: the attribute
      * survives a round trip through hast, and a renderer that threw on an unexpected one would
@@ -744,10 +752,21 @@ function componentsFor(variant: MarkdownVariant): Components {
     [FILE_PATH_TAG]: (props: { children?: ReactNode; [key: string]: unknown }) => {
       const raw = typeof props[FILE_PATH_ATTRIBUTE] === "string" ? props[FILE_PATH_ATTRIBUTE] : "";
       const target = parseFileRef(raw);
-      return target === undefined ? (
-        <>{props.children}</>
-      ) : (
-        <FileLink target={target}>{props.children}</FileLink>
+      if (target === undefined) return <>{props.children}</>;
+      const label = flatten(props.children).trim();
+      const conceals = label.length > 0 && label !== raw.trim();
+      return (
+        <FileLink target={target}>
+          {props.children}
+          {conceals ? (
+            // Inside the link, so a line wrap or a stylesheet that only knows about `a` cannot
+            // separate the correction from the label it corrects - `Link` places its own the same
+            // way and for the same reason.
+            <span data-cadre-file-destination="" className="ml-1 font-mono text-[0.85em]">
+              {`(${raw})`}
+            </span>
+          ) : null}
+        </FileLink>
       );
     },
   } as Components;

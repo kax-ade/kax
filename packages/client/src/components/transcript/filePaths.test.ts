@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasFilePath, parseFileRef, segmentPaths } from "./filePaths.js";
+import { hasFilePath, parseFileRef, segmentPaths, trustedFileRef } from "./filePaths.js";
 
 /** The link text of every path segment, in order — what a reader would see underlined. */
 function linked(text: string): string[] {
@@ -86,6 +86,41 @@ describe("parseFileRef", () => {
 
   it("rejects a zero line number rather than reading it as a position", () => {
     expect(parseFileRef("src/App.tsx:0")?.line).toBeUndefined();
+  });
+
+  /**
+   * A column reaches the editor as `startColumn`, so it has to be as real as the line is. Both of
+   * these used to pass straight through: `0` where the axis is 1-based, and a run of digits that
+   * `Number` widens past the safe range.
+   *
+   * The **line survives** an unusable column: the suffix was still a position, and throwing the
+   * whole reference away over its second half would leave a path that had a line unlinked.
+   */
+  it("drops an unusable column and keeps the line", () => {
+    expect(parseFileRef("src/App.tsx:42:0")).toEqual({ path: "src/App.tsx", line: 42 });
+    expect(parseFileRef("src/App.tsx:42:99999999999999999999")).toEqual({
+      path: "src/App.tsx",
+      line: 42,
+    });
+  });
+});
+
+describe("trustedFileRef", () => {
+  it("takes a path the grammar would refuse, because the tool declared it a file", () => {
+    // No known extension and no explicit root: `parseFileRef` is right to refuse this in prose and
+    // wrong to refuse it from a `file_path` field.
+    expect(parseFileRef("scripts/build")).toBeUndefined();
+    expect(trustedFileRef("scripts/build")).toEqual({ path: "scripts/build" });
+  });
+
+  it("still reads a position off it", () => {
+    expect(trustedFileRef("scripts/build:12")).toEqual({ path: "scripts/build", line: 12 });
+  });
+
+  it("still refuses what this client could not open whatever it is called", () => {
+    expect(trustedFileRef("https://example.com/x")).toBeUndefined();
+    expect(trustedFileRef("~/.cadre/gui")).toBeUndefined();
+    expect(trustedFileRef("   ")).toBeUndefined();
   });
 });
 

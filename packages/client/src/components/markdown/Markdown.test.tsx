@@ -373,6 +373,26 @@ describe("markdown links", () => {
   });
 
   /**
+   * **A label that names a different file than the link opens shows the real one.**
+   *
+   * The renderer draws model output, and converting a relative link is what makes
+   * `[the spec](docs/design.md)` work — so an agent writing `[README.md](secrets/other.ts)` gets a
+   * link whose label denies where it goes. Same answer as `concealedDestination` gives for `http`
+   * links, and for the same reason: an inert link would leave the false claim on screen, so the
+   * real destination is shown beside it instead.
+   */
+  it("shows the real path when a link's label names a different file", () => {
+    const { container } = mount("[README.md](secrets/other.ts)");
+    const shown = container.querySelector("[data-cadre-file-destination]");
+    expect(shown?.textContent).toBe("(secrets/other.ts)");
+  });
+
+  it("shows nothing extra when the label is the path", () => {
+    const { container } = mount("[docs/design.md](docs/design.md)");
+    expect(container.querySelector("[data-cadre-file-destination]")).toBeNull();
+  });
+
+  /**
    * The denylist, enumerated.
    *
    * The allowlist (`http`, `https`, `mailto`, `tel`) is what actually decides, so in principle
