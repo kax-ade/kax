@@ -1543,13 +1543,23 @@ test.describe("transcript markdown", () => {
       await gotoScenario(page, "markdown-transcript");
       const transcript = page.getByLabel("transcript");
 
-      // `javascript:`, a relative path and a fragment: three targets this app cannot open, none
-      // of which may leave an `href` in the DOM for a bypassed handler to follow.
-      for (const label of ["run this", "the local notes", "further up"]) {
+      // `javascript:` and a fragment: two targets this app cannot open, neither of which may leave
+      // an `href` in the DOM for a bypassed handler to follow.
+      //
+      // **The relative path is no longer among them.** `./notes.md` names a file, and a file is
+      // something this app *can* open now - in the editor rather than in a browser (see
+      // `e2e/file-links.spec.ts`). So it moved from this list to the assertion below rather than
+      // being dropped: the rule here is "no unopenable target keeps an href", and that still holds.
+      for (const label of ["run this", "further up"]) {
         const inert = transcript.locator("[data-markdown-link=inert]", { hasText: label });
         await expect(inert).toHaveCount(1);
         await inert.click();
       }
+      const file = transcript.locator("[data-cadre-file-link]", { hasText: "the local notes" });
+      await expect(file).toHaveCount(1);
+      // Its label names no file, so the real destination is on screen beside it - the same rule the
+      // concealed-destination case above asserts for `http` links, and for the same reason.
+      await expect(file.locator("[data-cadre-file-destination]")).toHaveText("(./notes.md)");
       await expect(transcript.locator("a[href^='javascript:']")).toHaveCount(0);
       await expect(transcript.locator("a[href='./notes.md']")).toHaveCount(0);
       await expect(transcript.locator("a[href='#what-i-found']")).toHaveCount(0);
