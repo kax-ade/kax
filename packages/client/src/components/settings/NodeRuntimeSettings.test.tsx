@@ -81,14 +81,19 @@ function mount(overrides: Partial<Controller> = {}, daemon: LocalDaemon | null =
 
 const status = async () => screen.findByTestId("node-runtime-status");
 const field = async () => (await screen.findByLabelText("node path")) as HTMLInputElement;
+/** One source row's radio — the picker replaced a bare path field (design 2026-09-06 §4). */
+const radio = (source: "system" | "custom" | "bundled") =>
+  document.querySelector(`[data-node-source="${source}"] input[type=radio]`) as HTMLInputElement;
 
 describe("the Node runtime section", () => {
   it("says which Node is in use and where it came from", async () => {
     mount();
     expect((await status()).textContent).toBe("Using the system Node v22.12.0 at /opt/homebrew/bin/node");
-    // A system Node in use: the download is a spare, still offered; nothing to clear.
+    // Nothing configured, so System is the selected row (design 2026-09-06 §4.1).
+    await waitFor(() => { expect(radio("system").checked).toBe(true); });
+    // Bundled is not downloaded, so it cannot be chosen and the download is offered on its row.
+    expect(radio("bundled").disabled).toBe(true);
     expect((await screen.findByLabelText("download node runtime")).textContent).toBe("Download Node v22.12.0 (about 30 MB)");
-    expect(screen.queryByLabelText("clear node path")).toBeNull();
   });
 
   /*
@@ -110,25 +115,33 @@ describe("the Node runtime section", () => {
     Awaiting removes the assumption instead of widening a timeout. It weakens nothing: a line that
     never appears still fails the case, and fails it saying the same thing.
   */
-  it("says that nothing was found, and what the daemon saw on PATH", async () => {
+  it("says that nothing was found, and puts the daemon's reason on the System row", async () => {
     mount({ readMachineNode: vi.fn(async () => snapshot(NOTHING)) });
     expect((await status()).textContent).toBe("Node.js was not found on this machine.");
-    expect(await screen.findByText("On PATH: no `node` on PATH")).toBeDefined();
+    // The resolver's own sentence, verbatim and on the row it is about — not a sentence composed
+    // here, and no longer buried in a list of evidence below the field.
+    expect(await screen.findByText("no `node` on PATH")).toBeDefined();
+    await waitFor(() => { expect(radio("system").disabled).toBe(true); });
   });
 
-  it("names a configured path that cannot be used, and shows what runs instead", async () => {
+  it("names a configured path that cannot be used, keeps Custom selected, and shows what runs instead", async () => {
     mount({ readMachineNode: vi.fn(async () => snapshot(BROKEN_CONFIGURED)) });
     expect((await status()).textContent).toBe("Using the system Node v22.12.0 at /opt/homebrew/bin/node");
-    expect(
-      await screen.findByText(
-        "The configured path /old/nvm/node cannot be used: is Node v18.20.4; v22 or newer is needed",
-      ),
-    ).toBeDefined();
+    expect(await screen.findByText("is Node v18.20.4; v22 or newer is needed")).toBeDefined();
     expect((await field()).value).toBe("/old/nvm/node");
-    expect(await screen.findByLabelText("clear node path")).toBeDefined();
+    /*
+      Selection follows what the machine is **set to**, not what it is running. The daemon fell back
+      to the system Node, and a picker that followed that would move the reader's selection to a row
+      they never chose — and the next Save would make the accident permanent.
+
+      Custom also stays *selectable* while broken: a reader has to be able to see and correct their
+      own bad path.
+    */
+    await waitFor(() => { expect(radio("custom").checked).toBe(true); });
+    expect(radio("custom").disabled).toBe(false);
   });
 
-  it("saves the typed path with the token from the read, and spells an empty box as null", async () => {
+  it("saves the typed path with the token from the read", async () => {
     const user = userEvent.setup();
     const controller = mount();
     await user.type(await field(), "/usr/local/bin/node");
@@ -136,11 +149,140 @@ describe("the Node runtime section", () => {
     await user.click(screen.getByLabelText("save node path"));
     expect(controller.writeMachineNode).toHaveBeenCalledWith("local", "/usr/local/bin/node", "v1");
     expect(await screen.findByText("Saved.")).toBeDefined();
+  });
 
-    // The answer's token is the one the next edit carries.
-    await user.clear(await field());
-    await user.click(screen.getByLabelText("save node path"));
-    expect(controller.writeMachineNode).toHaveBeenLastCalledWith("local", null, "v2");
+  /**
+   * **Clearing is choosing System now**, not emptying the box.
+   *
+   * The field used to spell an empty box as `null` on the wire. That reads badly beside a radio: the
+   * reader would blank a text input to change which of three rows applies, and the row they were
+   * moving *to* was never named. Selecting System writes the same `null` and says what it means.
+   */
+  it("writes null when System is chosen, carrying the token from the last answer", async () => {
+    const user = userEvent.setup();
+    const controller = mount({ readMachineNode: vi.fn(async () => snapshot(BROKEN_CONFIGURED)) });
+    await waitFor(() => { expect(radio("custom").checked).toBe(true); });
+    await user.click(radio("system"));
+    expect(controller.writeMachineNode).toHaveBeenLastCalledWith("local", null, "v1");
+  });
+
+  /**
+   * **Choosing Bundled writes the managed binary's own path** (§D6).
+   *
+   * This is the whole reason the redesign needed no protocol change. `cadred` resolves configured →
+   * system → managed, so clearing can never *reach* the bundled runtime while a system Node exists;
+   * pointing the configured path at it is what selects it, and `selectedNodeSource` reads that back.
+   */
+  it("writes the managed path when Bundled is chosen", async () => {
+    const user = userEvent.setup();
+    const withBoth = { ...SYSTEM, managed: MANAGED.managed };
+    const controller = mount({ readMachineNode: vi.fn(async () => snapshot(withBoth)) });
+    await waitFor(() => { expect(radio("bundled").disabled).toBe(false); });
+    await user.click(radio("bundled"));
+    expect(controller.writeMachineNode).toHaveBeenLastCalledWith(
+      "local",
+      "/home/me/.cadre/node/node-v22.12.0-linux-x64/bin/node",
+      "v1",
+    );
+  });
+
+  /**
+   * The Custom box holds a **custom** path.
+   *
+   * Under a Bundled selection the configured path is CADRE's own downloaded binary; prefilling the
+   * box with it presented that file as something the reader had typed, and left a Save that would
+   * rewrite the identical value.
+   */
+  it("leaves the Custom box empty when the configured path is the bundled one", async () => {
+    const withBoth = {
+      ...SYSTEM,
+      configured: { path: MANAGED.managed!.path, version: "22.12.0", error: null },
+      managed: MANAGED.managed,
+    };
+    mount({ readMachineNode: vi.fn(async () => snapshot(withBoth)) });
+    await waitFor(() => { expect(radio("bundled").checked).toBe(true); });
+    expect((await field()).value).toBe("");
+  });
+
+  /**
+   * **The clicked row is checked immediately**, not when the write comes back.
+   *
+   * `selected` is derived from the snapshot, which does not move until the round trip finishes — so
+   * without a pending selection React re-rendered the *previous* row as checked while the group sat
+   * disabled. Against a machine reached over the relay that reads as the click having been ignored.
+   * Raised by an independent review.
+   */
+  it("checks the clicked row while its write is still in the air", async () => {
+    const user = userEvent.setup();
+    let settle: ((value: MachineNodeSnapshot) => void) | undefined;
+    const withBoth = { ...SYSTEM, managed: MANAGED.managed };
+    mount({
+      readMachineNode: vi.fn(async () => snapshot(withBoth)),
+      writeMachineNode: vi.fn(() => new Promise<MachineNodeSnapshot>((resolve) => { settle = resolve; })),
+    });
+    await waitFor(() => { expect(radio("system").checked).toBe(true); });
+
+    await user.click(radio("bundled"));
+    // Still in flight — the snapshot has not moved, and the row the reader pressed is the one shown.
+    expect(radio("bundled").checked).toBe(true);
+    expect(radio("system").checked).toBe(false);
+
+    await act(async () => {
+      settle?.(snapshot({ ...withBoth, configured: { path: MANAGED.managed!.path, version: "22.12.0", error: null } }, "v2"));
+    });
+    await waitFor(() => { expect(radio("bundled").checked).toBe(true); });
+  });
+
+  /** And a write that fails puts the selection back where the machine actually has it. */
+  it("returns the selection to the machine's own state when a write fails", async () => {
+    const user = userEvent.setup();
+    const withBoth = { ...SYSTEM, managed: MANAGED.managed };
+    mount({
+      readMachineNode: vi.fn(async () => snapshot(withBoth)),
+      writeMachineNode: vi.fn(async () => { throw new Error("the daemon refused"); }),
+    });
+    await waitFor(() => { expect(radio("system").checked).toBe(true); });
+
+    await user.click(radio("bundled"));
+    await waitFor(() => { expect(screen.getByLabelText("node runtime error").textContent).toBe("the daemon refused"); });
+    // Snapped back beside the error, rather than leaving a radio claiming a state nobody has.
+    expect(radio("system").checked).toBe(true);
+    expect(radio("bundled").checked).toBe(false);
+  });
+
+  /**
+   * The bundled runtime can be **updated**, not only installed.
+   *
+   * The old page offered Download whenever the managed runtime was not what was running, which kept
+   * a re-download reachable by accident; gating it on "nothing installed" removed the only route to
+   * a newer bundled Node once an older one was on disk.
+   */
+  it("offers an update when the installed bundled Node is not the version CADRE ships", async () => {
+    mount({
+      readMachineNode: vi.fn(async () =>
+        snapshot({ ...SYSTEM, managed: MANAGED.managed, managedVersion: "22.20.0" })),
+    });
+    expect((await screen.findByLabelText("download node runtime")).textContent).toBe("Update to Node v22.20.0");
+  });
+
+  it("offers nothing on the Bundled row once it holds the version CADRE ships", async () => {
+    mount({ readMachineNode: vi.fn(async () => snapshot({ ...SYSTEM, managed: MANAGED.managed })) });
+    // Await the resolved section first: the rows do not exist until the read lands, so a `waitFor`
+    // on the radio itself dereferences `null` rather than waiting for it.
+    await status();
+    await waitFor(() => { expect(radio("bundled")?.disabled).toBe(false); });
+    expect(screen.queryByLabelText("download node runtime")).toBeNull();
+  });
+
+  /** The file explorer the field never had: it fills the box and commits nothing by itself. */
+  it("browses this machine for a Node, and leaves saving to the reader", async () => {
+    const user = userEvent.setup();
+    const controller = mount();
+    await user.click(await screen.findByLabelText("browse this machine for a Node.js executable"));
+    // `PathPicker` browses the machine over the protocol; its own suite owns the tree. What this
+    // owns is that the button opens it and that opening it changed nothing.
+    expect(await screen.findByRole("dialog")).toBeDefined();
+    expect(controller.writeMachineNode).not.toHaveBeenCalled();
   });
 
   it("downloads on request, then shows the managed Node in use and offers no second download", async () => {
