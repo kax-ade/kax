@@ -20,5 +20,8 @@
   },
   "aseprite": {
     "entry": "aseprite.html"
+  },
+  "godot-play": {
+    "entry": "godot-play.html"
   }
 }

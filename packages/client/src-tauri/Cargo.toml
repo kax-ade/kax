@@ -6,10 +6,19 @@ name = "cadre-desktop"
 version = "0.2.0"
 edition = "2021"
 
+[features]
+# Opt-in AppKit input fixtures for isolated developer probes.
+godot-embed-probe = []
+
+[[example]]
+name = "godot_embed_probe"
+required-features = ["godot-embed-probe"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 # `build.rs` reads `bundle.externalBin` out of tauri.conf.json rather than repeating those paths.
 serde_json = "1"
+cc = "1"
 
 [dependencies]
 tauri = { version = "2", features = [] }
@@ -31,6 +40,12 @@ tauri-plugin-dialog = "2"
 # `plugin:updater|check` or `|download_and_install` itself. The page gets two app commands
 # (`cadre_update_check`, `cadre_update_install`) and nothing else. See `update.rs`.
 tauri-plugin-updater = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cadre-transport = { path = "../../../crates/cadre-transport" }
+cadre-protocol = { path = "../../../crates/cadre-protocol" }
+tokio = { version = "1", features = ["full"] }
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 # The bundler's own `bundle.resources` resolver, so `paths.rs` can prove where the packaged engine

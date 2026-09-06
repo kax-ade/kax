@@ -411,11 +411,14 @@ impl DaemonHost {
 
     /// The router for one service plugin, as the dispatch below needs to see it.
     ///
-    /// Read from this host's own fields rather than from [`crate::plugins::PluginsShared`], because
+    /// Prefer the shared registry, retaining the field fallback because
     /// a host may hold a router and no shared state at all -- `with_asset_studio` without
     /// `with_models` is what half the tests in this file build -- and a lookup that missed there
     /// would answer such a host's calls with silence instead of the refusal it gives today.
     fn service_for(&self, plugin_id: &str) -> Option<Arc<dyn crate::plugins::ServicePlugin>> {
+        if let Some(service) = self.plugins.as_ref().and_then(|shared| shared.service(plugin_id)) {
+            return Some(service);
+        }
         if plugin_id == crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID {
             return self.asset_studio.clone().map(|router| Arc::new(router) as Arc<dyn crate::plugins::ServicePlugin>);
         }
@@ -428,6 +431,7 @@ impl DaemonHost {
     /// Read from `plugins.json` per call rather than cached, so turning a plugin off lands on the
     /// next call rather than the next daemon. No models store means no state directory: **false**.
     fn plugin_enabled(&self, plugin_id: &str) -> bool {
+        if let Some(shared) = &self.plugins { return shared.plugin_enabled(plugin_id); }
         self.models.as_ref().is_some_and(|store| crate::plugins::is_enabled(store.state_dir(), plugin_id))
     }
 
@@ -895,9 +899,9 @@ impl SessionHost for DaemonHost {
                     return;
                 }
                 let call = call.clone();
-                tokio::spawn(async move {
-                    service.handle_authorized(call, service_ctx, generation).await;
-                });
+                // Admit synchronously: disconnect must see even work not yet polled.
+                let work = service.handle_authorized(call, service_ctx, generation);
+                tokio::spawn(work);
                 return;
             }
         }
@@ -1008,6 +1012,9 @@ impl SessionHost for DaemonHost {
 
     fn on_disconnect(&self, connection_id: &str) {
         self.manager.on_disconnect(connection_id);
+        if let Some(plugins) = &self.plugins {
+            plugins.on_disconnect(connection_id);
+        }
         // A closed connection cancels everything it was waiting for — nothing will read the
         // replies — and abandons every half-finished upload.
         if let Some(fs) = &self.fs {
@@ -1089,6 +1096,63 @@ mod tests {
             Arc::new(info_stub),
             Arc::new(move || *shutdowns.lock().unwrap() += 1),
         )
+    }
+
+    #[tokio::test]
+    async fn a_registered_native_service_receives_local_calls_and_disconnects() {
+        struct NativeService {
+            calls: tokio::sync::mpsc::UnboundedSender<(cadre_protocol::generated::PluginCall, String, u64)>,
+            disconnected: Arc<Mutex<Vec<String>>>,
+        }
+        impl crate::plugins::ServicePlugin for NativeService {
+            fn generation(&self) -> u64 { 7 }
+            fn set_enabled(&self, _: bool) {}
+            fn on_disconnect(&self, id: &str) { self.disconnected.lock().unwrap().push(id.into()); }
+            fn handle_authorized(&self, call: cadre_protocol::generated::PluginCall, ctx: Arc<dyn cadre_fs::ReplyContext>, generation: u64) -> futures::future::BoxFuture<'static, ()> {
+                self.calls.send((call, ctx.connection_id().to_owned(), generation)).unwrap();
+                Box::pin(async {})
+            }
+            fn refuse(&self, _: &dyn cadre_fs::ReplyContext, _: &cadre_protocol::generated::PluginCall, message: &str) {
+                panic!("enabled local service was refused: {message}");
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let disconnected = Arc::new(Mutex::new(Vec::new()));
+        let (calls, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let service: Arc<dyn crate::plugins::ServicePlugin> = Arc::new(NativeService {
+            calls,
+            disconnected: Arc::clone(&disconnected),
+        });
+        let host = host_with(Arc::new(Mutex::new(0)));
+        let shared = Arc::new(crate::plugins::PluginsShared::new(dir.path(), host.manager.clone())
+            .with_service("godot-play", service));
+        let host = host.with_plugins(shared);
+        crate::plugins::PluginsStore::new(dir.path()).set_enabled("godot-play", true).unwrap();
+        assert!(host.plugin_enabled("godot-play"));
+        let call = cadre_protocol::generated::PluginCall {
+            r#type: "plugin.call".to_owned(),
+            context: cadre_protocol::generated::PluginContextRef {
+                machine_id: "local".to_owned(),
+                session_id: Some("session-native".to_owned()),
+                workspace_path: None,
+            },
+            plugin_id: "godot-play".to_owned(),
+            contribution_id: "godot-play.service".to_owned(),
+            instance_id: Some("tab-native".to_owned()),
+            method: "run.surface".to_owned(),
+            params: Some(serde_json::json!({"runId": "run-native"})),
+            request_id: Some("request-native".to_owned()),
+        };
+        let replies = Arc::new(Collector::default());
+        let ctx = Arc::new(ReplyContext::new("native-run-view".to_owned(), true, replies as Arc<dyn cadre_transport::ReplyChannel>));
+        host.handle(ClientCommand::PluginCall(call.clone()), &ctx);
+        let (routed, connection, generation) = received.try_recv()
+            .expect("service admission must happen before its asynchronous work is spawned");
+        assert_eq!(serde_json::to_value(routed).unwrap(), serde_json::to_value(call).unwrap());
+        assert_eq!(connection, "native-run-view");
+        assert_eq!(generation, 7);
+        host.on_disconnect("native-run-view");
+        assert_eq!(*disconnected.lock().unwrap(), ["native-run-view"]);
     }
 
     /// **A bulk path nobody is told about is a bulk path that never runs.**

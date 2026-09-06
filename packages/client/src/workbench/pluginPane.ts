@@ -14,6 +14,7 @@ import { onMachinePluginsChanged, pluginContributionStatus } from "./pluginRegis
 import { pluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginSaveDirty, onPluginSaveChanged, confirmPluginClose, guardPluginNavigation } from "./pluginSaves.js";
 import { forgetAsepriteDraft } from "../plugins/asepriteDrafts.js";
+import { registerGodotPlayFrame, type GodotPlayFrame } from "../plugins/godotPlayNative.js";
 
 export const PLUGIN_PANE_SCHEME = "cadre-plugin";
 export const PLUGIN_EDITOR_TYPE_ID = "cadre.pluginEditor";
@@ -182,6 +183,8 @@ export class PluginFrameController {
   private target: PluginFrameTarget | undefined;
   private iframe: HTMLIFrameElement | undefined;
   private bridge: PluginBridgeHost | undefined;
+  private nativeFrame: GodotPlayFrame | undefined;
+  private visible = true;
   private reloadNotice: HTMLElement | undefined;
   private unregisterClose: (() => void) | undefined;
   private unsubscribe: (() => void) | undefined;
@@ -238,6 +241,11 @@ export class PluginFrameController {
   /** The live sandboxed frame, or `undefined` while pending, rejected or empty. */
   get frame(): HTMLIFrameElement | undefined {
     return this.iframe;
+  }
+
+  setVisible(visible: boolean): void {
+    this.visible = visible;
+    this.nativeFrame?.setVisible(visible);
   }
 
   private reconcile(): void {
@@ -329,6 +337,8 @@ export class PluginFrameController {
       scheduling, and setting `src` before insertion is also what stops the browser committing an
       `about:blank` document first and firing a load for it.
     */
+    this.nativeFrame = registerGodotPlayFrame(iframe, this.host!, identity);
+    this.nativeFrame?.setVisible(this.visible);
     this.bridge = attachPluginBridge(iframe, identity, () => canWriteNow(target), {
       onRevoked: () => this.replaceRevokedFrame(iframe),
       isCurrent: () => target.contextId === undefined || target.contextId === pluginHostRuntime()?.currentContextId?.(),
@@ -377,6 +387,8 @@ export class PluginFrameController {
   }
 
   private teardownFrame(): void {
+    this.nativeFrame?.dispose();
+    this.nativeFrame = undefined;
     this.reloadNotice?.remove();
     this.reloadNotice = undefined;
     // The close registration goes first: after this line no frame can ask to close this tab, which
@@ -480,6 +492,10 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
 
     class PluginEditorPane extends EditorPane {
       private host: HTMLElement | undefined;
+      private godotParent: HTMLElement | undefined;
+      private readonly godotFrames = new Map<PluginEditorInput, { container: HTMLElement; frames: PluginFrameController; close: Disposable }>();
+      private activeGodot: PluginEditorInput | undefined;
+      private editorVisible = true;
       private contextLabel: HTMLElement | undefined;
       /**
        * Owns the iframe, the bridge and this pane's roster subscription -- everything that decides
@@ -492,6 +508,9 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
 
       constructor(group: ConstructorParameters<typeof EditorPane>[1]) {
         super(PLUGIN_EDITOR_TYPE_ID, group);
+        this._register(group.onDidCloseEditor(event => {
+          if (event.editor instanceof PluginEditorInput) this.disposeGodot(event.editor);
+        }));
       }
 
       protected createEditor(parent: HTMLElement): void {
@@ -512,6 +531,10 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         this.contextLabel = contextLabel;
         this.host = host;
         this.frames.attachTo(host);
+        // EditorPanes removes its .editor-instance on a switch to a file editor. Godot's iframe
+        // must remain connected to keep its MessagePort and lease alive, so retain it beside that
+        // removable container, inside the same editor group's stable content area.
+        this.godotParent = parent.parentElement!;
       }
 
       override async setInput(
@@ -522,28 +545,81 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       ): Promise<void> {
         await super.setInput(input, options, context, token);
         if (!(input instanceof PluginEditorInput)) return;
+        for (const retained of this.godotFrames.values()) {
+          retained.frames.setVisible(false);
+          retained.container.style.display = "none";
+        }
+        this.activeGodot = undefined;
         if (this.contextLabel) {
           this.contextLabel.hidden = input.workspacePath === undefined;
           this.contextLabel.textContent = input.getDescription() ?? "";
           this.contextLabel.title = input.getDescription() ?? "";
         }
-        // Nothing is built here. The controller reads the roster and decides: enabled loads now,
-        // pending loads when the roster lands, disabled closes this tab instead.
-        this.frames.setTarget({
-          pluginId: input.pluginId,
-          contributionId: input.contributionId,
-          sessionId: input.sessionId,
-          workspacePath: input.workspacePath,
-          contextId: input.contextId,
-          machineId: input.machineId,
-          title: input.getName(),
-        });
+        const target = {
+          pluginId: input.pluginId, contributionId: input.contributionId, sessionId: input.sessionId,
+          workspacePath: input.workspacePath, contextId: input.contextId,
+          machineId: input.machineId, title: input.getName(),
+        };
+        if (input.pluginId === "godot-play" && input.contributionId === "godot-play.editor") {
+          this.frames.clear();
+          let retained = this.godotFrames.get(input);
+          if (!retained) {
+            const container = document.createElement("div");
+            container.style.cssText = "position:absolute;inset:0;overflow:hidden;display:none;flex-direction:column";
+            // Keep the project label in the retained column so it cannot sit beneath the game.
+            container.appendChild(this.contextLabel!.cloneNode(true));
+            const pane = document.createElement("div");
+            pane.style.cssText = "flex:1;min-height:0;overflow:hidden";
+            pane.setAttribute("data-cadre-plugin-pane", "");
+            container.appendChild(pane);
+            if (getComputedStyle(this.godotParent!).position === "static") this.godotParent!.style.position = "relative";
+            this.godotParent!.appendChild(container);
+            const frames = new PluginFrameController(target => { void closePluginTab(target); });
+            frames.setVisible(false);
+            frames.attachTo(pane);
+            retained = { container, frames, close: input.onWillDispose(() => this.disposeGodot(input)) };
+            this.godotFrames.set(input, retained);
+            frames.setTarget(target);
+          }
+          this.contextLabel!.hidden = true;
+          this.activeGodot = input;
+          retained.container.style.display = this.editorVisible ? "flex" : "none";
+          retained.frames.setVisible(this.editorVisible);
+          return;
+        }
+        this.frames.setTarget(target);
       }
 
       override clearInput(): void {
         this.frames.clear();
+        for (const retained of this.godotFrames.values()) {
+          retained.frames.setVisible(false);
+          retained.container.style.display = "none";
+        }
+        this.activeGodot = undefined;
         if (this.contextLabel) { this.contextLabel.hidden = true; this.contextLabel.textContent = ""; }
         super.clearInput();
+      }
+
+      protected override setEditorVisible(visible: boolean): void {
+        super.setEditorVisible(visible);
+        this.editorVisible = visible;
+        this.frames?.setVisible(visible);
+        const retained = this.activeGodot && this.godotFrames.get(this.activeGodot);
+        if (retained) {
+          retained.frames.setVisible(visible);
+          retained.container.style.display = visible ? "flex" : "none";
+        }
+      }
+
+      private disposeGodot(input: PluginEditorInput): void {
+        const retained = this.godotFrames.get(input);
+        if (!retained) return;
+        this.godotFrames.delete(input);
+        retained.close.dispose();
+        retained.frames.dispose();
+        retained.container.remove();
+        if (this.activeGodot === input) this.activeGodot = undefined;
       }
 
       override layout(dimension: { width: number; height: number }): void {
@@ -553,6 +629,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       }
 
       override dispose(): void {
+        for (const input of this.godotFrames.keys()) this.disposeGodot(input);
         this.frames.dispose();
         super.dispose();
       }

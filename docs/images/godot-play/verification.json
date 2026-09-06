@@ -1,0 +1,188 @@
+{
+  "passed": true,
+  "verificationMethod": "One complete project-sidebar run without any agent session or fake vendor adapter",
+  "gitHead": "302e856d66c40ec0a4ac43563c142e8d2aabe050",
+  "upstreamIntegration": "e9eccf4c (#619 project scope)",
+  "officialGodot": "4.7.stable.official.5b4e0cb0f",
+  "appBinarySha256": "f5349e2ffc0d7cd22bd6ed48c57fb126e9945f72aec844041558e47f7710a34d",
+  "sidecar": {
+    "path": "/private/tmp/gear-cadre-godot-integrated/packages/client/src-tauri/binaries/cadre-aarch64-apple-darwin",
+    "sha256": "22e8943dbce8b97c2b944c391ffe505a248e19431af037cbc1d83a13c8d96d85",
+    "bytes": 17429792,
+    "modifiedAt": "2026-09-06T18:05:18.353053+00:00",
+    "gitHead": "302e856d66c40ec0a4ac43563c142e8d2aabe050",
+    "upstreamIntegration": "e9eccf4c",
+    "standardReleaseBuild": true,
+    "sourcesNewerThanSidecar": []
+  },
+  "checks": {
+    "3d": {
+      "runId": "1d2c907c-4a1b-44b9-93dc-47d373a5dcdd",
+      "contextId": 659706288,
+      "input": "EVIDENCE_AUTOMATED_INPUT PASS keys=5 clicks=1 cube_x=0.86629873514175 right_held=false captured=true mouse_mode=0",
+      "nativePointer": {
+        "points_x": 400.0,
+        "points_y": 252.5,
+        "pixels_x": 800.0,
+        "pixels_y": 505.0,
+        "width": 908.0,
+        "height": 505.0,
+        "scale": 2.0
+      },
+      "gameViewportPointer": [
+        396.4758,
+        250.0
+      ],
+      "gameScreenPointer": [
+        799.9999,
+        504.9999
+      ],
+      "windowPixels": [
+        1816.0,
+        1010.0
+      ]
+    },
+    "2d": {
+      "runId": "f213c8fd-8459-474e-b6b8-a63f4a45a821",
+      "contextId": 1007857659,
+      "input": "EVIDENCE_AUTOMATED_INPUT PASS keys=5 clicks=1 square_x=349.172386666666 right_held=false captured=true mouse_mode=0",
+      "nativePointer": {
+        "points_x": 400.0,
+        "points_y": 232.5,
+        "pixels_x": 800.0,
+        "pixels_y": 465.0,
+        "width": 828.0,
+        "height": 465.0,
+        "scale": 2.0
+      },
+      "gameViewportPointer": [
+        434.7826,
+        250.0
+      ],
+      "gameScreenPointer": [
+        800.0,
+        465.0
+      ],
+      "windowPixels": [
+        1656.0,
+        930.0
+      ]
+    }
+  },
+  "scopeLogs": [
+    [
+      "1d2c907c-4a1b-44b9-93dc-47d373a5dcdd",
+      "None",
+      "/private/tmp/cadre-godot-play-evidence/packaged/games"
+    ],
+    [
+      "f213c8fd-8459-474e-b6b8-a63f4a45a821",
+      "None",
+      "/private/tmp/cadre-godot-play-evidence/packaged/games"
+    ]
+  ],
+  "backgroundDurationMs": 13210,
+  "backgroundRunIdUnchanged": "1d2c907c-4a1b-44b9-93dc-47d373a5dcdd",
+  "menuNativeHidden": true,
+  "restoredSessionPanes": [],
+  "testAppIdentifier": "dev.cadre.godot-project-integration",
+  "webviewSafeTopPoints": 32,
+  "nativeStages": {
+    "3d-frame": {
+      "hidden": 0.0,
+      "x": 366.0,
+      "y": 242.0,
+      "width": 908.0,
+      "height": 505.0,
+      "scale": 2.0,
+      "focus": 0.0,
+      "context": 659706288.0
+    },
+    "3d-running": {
+      "hidden": 0.0,
+      "x": 366.0,
+      "y": 242.0,
+      "width": 908.0,
+      "height": 505.0,
+      "scale": 2.0,
+      "focus": 0.0,
+      "context": 659706288.0
+    },
+    "menu-open": {
+      "hidden": 1.0,
+      "x": 366.0,
+      "y": 242.0,
+      "width": 908.0,
+      "height": 505.0,
+      "scale": 2.0,
+      "focus": 0.0,
+      "context": 659706288.0
+    },
+    "tab-hidden": {
+      "hidden": 1.0,
+      "x": 366.0,
+      "y": 242.0,
+      "width": 908.0,
+      "height": 505.0,
+      "scale": 2.0,
+      "focus": 0.0,
+      "context": 659706288.0
+    },
+    "tab-restored": {
+      "hidden": 0.0,
+      "x": 366.0,
+      "y": 242.0,
+      "width": 908.0,
+      "height": 505.0,
+      "scale": 2.0,
+      "focus": 0.0,
+      "context": 659706288.0
+    },
+    "move-resize": {
+      "hidden": 0.0,
+      "x": 366.0,
+      "y": 242.0,
+      "width": 908.0,
+      "height": 505.0,
+      "scale": 2.0,
+      "focus": 0.0,
+      "context": 659706288.0
+    },
+    "2d-running": {
+      "hidden": 0.0,
+      "x": 366.0,
+      "y": 242.0,
+      "width": 828.0,
+      "height": 465.0,
+      "scale": 2.0,
+      "focus": 0.0,
+      "context": 1007857659.0
+    }
+  },
+  "stageTimes": {
+    "restored-layout": 1788718738584,
+    "plugin-open": 1788718739086,
+    "run-started": 1788718771013,
+    "3d-frame": 1788718750784,
+    "3d-running": 1788718750784,
+    "menu-open": 1788718752588,
+    "tab-hidden": 1788718755292,
+    "tab-restored": 1788718768502,
+    "move-resize": 1788718769004,
+    "2d-running": 1788718781146
+  },
+  "audio": "EVIDENCE_AUDIO PASS driver=CoreAudio peak_db=-30.0000019073486",
+  "limitations": [
+    "Audio is an output-driver/mixer check, not human hearing confirmation."
+  ],
+  "inputMethod": "Fixed source AppKit NSEvents in a default-off feature; no OS-wide input injection",
+  "sourceState": {
+    "baseCommit": "302e856d66c40ec0a4ac43563c142e8d2aabe050",
+    "note": "Production source matches baseCommit. These engineering-only files had uncommitted changes during the successful packaged run; their tested contents are committed with this evidence.",
+    "engineeringFilesSha256": {
+      "packages/client/src-tauri/examples/godot_packaged_probe.js": "f7d79ae98fa62234b468aba9eeaa6deda94aaf01a7ca4b41462f4c1eea713746",
+      "packages/client/src-tauri/examples/godot_packaged_setup.mjs": "e501e7026cd4d3641f6dc069ec86f94ea6a5b8d685a0736bfa622442b1a6fa76",
+      "packages/client/src-tauri/src/godot_play/packaged_probe.rs": "352e6c381a2f1bf67a71c66cfaa87ed279e9681c0b292a0d74e0a0956c9670d3"
+    }
+  }
+}

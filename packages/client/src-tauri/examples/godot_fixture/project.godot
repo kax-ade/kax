@@ -1,0 +1,11 @@
+config_version=5
+[application]
+config/name="CADRE Metal 3D Embed Evidence"
+run/main_scene="res://main.tscn"
+[display]
+window/size/viewport_width=900
+window/size/viewport_height=500
+window/stretch/mode="canvas_items"
+[rendering]
+renderer/rendering_method="forward_plus"
+rendering_device/driver="metal"

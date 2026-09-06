@@ -1,0 +1,38 @@
+[gd_scene load_steps=6 format=3]
+[ext_resource type="Script" path="res://main.gd" id="1"]
+[sub_resource type="StandardMaterial3D" id="material"]
+albedo_color = Color(0.15, 0.6, 1, 1)
+metallic = 0.25
+roughness = 0.3
+[sub_resource type="BoxMesh" id="cube"]
+material = SubResource("material")
+[sub_resource type="PlaneMesh" id="plane"]
+size = Vector2(12, 12)
+[sub_resource type="Environment" id="environment"]
+background_mode = 1
+background_color = Color(0.04, 0.08, 0.14, 1)
+ambient_light_source = 3
+ambient_light_color = Color(0.7, 0.8, 1, 1)
+ambient_light_energy = 0.5
+[node name="Main" type="Node3D"]
+script = ExtResource("1")
+[node name="Cube" type="MeshInstance3D" parent="."]
+position = Vector3(-1.2, 0, 0)
+mesh = SubResource("cube")
+[node name="Ground" type="MeshInstance3D" parent="."]
+position = Vector3(0, -0.8, 0)
+mesh = SubResource("plane")
+[node name="Camera" type="Camera3D" parent="."]
+position = Vector3(0, 2.3, 6)
+rotation = Vector3(-0.3, 0, 0)
+current = true
+[node name="Light" type="DirectionalLight3D" parent="."]
+rotation = Vector3(-0.7, -0.6, 0)
+shadow_enabled = true
+[node name="World" type="WorldEnvironment" parent="."]
+environment = SubResource("environment")
+[node name="CanvasLayer" type="CanvasLayer" parent="."]
+[node name="Label" type="Label" parent="CanvasLayer"]
+offset_left = 30.0
+offset_top = 28.0
+theme_override_font_sizes/font_size = 23
