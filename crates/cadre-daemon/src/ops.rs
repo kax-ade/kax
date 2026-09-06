@@ -40,6 +40,14 @@ use crate::state::{
 /// Case-folded on Windows, where two spellings of a path are one directory. Both sides are
 /// separator-normalised and `.`/`..` are collapsed first, so `…/worktrees/..` is recognised as the
 /// state directory it resolves to.
+///
+/// **What it therefore misses, stated so nobody widens it by accident**: a cwd that reaches the
+/// protected directory through a symlink, and a UNC path whose share root this `..` handling would
+/// happily pop past. Both mean a session starts and its files then will not open — the exact
+/// outcome this guard softens rather than the one it prevents. Making it exact means resolving
+/// paths here too, which is the authorizer's job and is already done there; duplicating it would be
+/// a second copy of a security decision, which is worse than an approximate hint in front of an
+/// exact rule.
 fn refused_cwd(
     refused: &[std::path::PathBuf],
     except: &[std::path::PathBuf],

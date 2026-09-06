@@ -54,6 +54,26 @@
 //! keeps a refusal distinguishable from a miss in the other direction — a denial carries `EACCES`
 //! plus a `denied` reason, never `ENOENT`.
 //!
+//! ## Known limit: containment is by name, not by filesystem object
+//!
+//! Every test here compares **strings**, resolved through `realpath` but strings all the same, and
+//! two names can be one file:
+//!
+//! - **Namespace aliases.** On Windows `C:\Users\me\.cadre` and `\\localhost\C$\Users\me\.cadre`
+//!   name the same directory and canonicalize into different namespaces, so a containment test
+//!   comparing them reports no relationship. Mapped drives and volume paths are the same shape of
+//!   problem. This is a property of the whole module, not of the protected floor: a grant is
+//!   matched the same way.
+//! - **Hard links.** `realpath` resolves symbolic links and cannot see that two names share an
+//!   inode, so a hard link inside an exempt subtree pointing at a protected file reads as exempt.
+//!   Not reachable through this surface — `fs.*` has no operation that creates a link — but it is
+//!   reachable by anything else running as this user, which is the same adversary the section above
+//!   says this cannot constrain anyway.
+//!
+//! Closing either properly means identifying files by device and inode (or by
+//! `GetFileInformationByHandle`) rather than by path, and doing it on an open handle rather than a
+//! name. That is the same change the check-then-use limit below needs, and it is worth doing once.
+//!
 //! ## Known limit: check-then-use
 //!
 //! The decision resolves a *path* and the operation then reopens it. Between the two, someone who
@@ -380,22 +400,34 @@ impl FsAuthorizer {
             Flavor::Windows => path.to_lowercase(),
             Flavor::Posix => path.to_string(),
         };
-        let lexical = fold(&paths::lexical_resolve(self.flavor, absolute));
+        let lexical = paths::lexical_resolve(self.flavor, absolute);
+        /*
+            **Where the request really is** is the authority, not where it is spelled. Deciding on
+            the spelling alone is defeated by a junction *into* the directory; deciding on the
+            spelling for the exemption is defeated by a junction *out* of it, and refuses a
+            worktree's own symlink to somewhere harmless into the bargain.
+
+            `None` is "exists and will not resolve", and the fallback is the lexical path: fail
+            closed for a name inside the protected root, without over-blocking every unresolvable
+            path on the machine.
+
+            Deliberately **not** gated on `resolve_symlinks`. That flag is an embedder's performance
+            choice about containment; this is a boundary, and an embedder saving two syscalls must
+            not thereby switch off the one thing standing in front of the machine's auth key. The
+            cost is one resolution per root-scoped `fs.*` call, beside the two `real_contains`
+            already spends on a granted path.
+        */
         let real = self.real_or_ancestor(absolute).await;
+        let target = fold(real.as_deref().unwrap_or(&lexical));
+
         for protected in &self.protected {
             let root = paths::lexical_resolve(self.flavor, &protected.path);
-            let mut inside = paths::is_under_root(&fold(&root), &lexical);
-            if !inside {
-                // Resolved, so a link *into* the directory is caught. `None` is "exists and will
-                // not resolve", which is held back rather than waved through.
-                let Some(real) = real.as_deref() else { return true };
-                let Some(real_root) = self.real_or_ancestor(&root).await else { return true };
-                inside = paths::is_under_root(&fold(&real_root), &fold(real));
-            }
-            if !inside {
+            let real_root = self.real_or_ancestor(&root).await;
+            let root = fold(real_root.as_deref().unwrap_or(&root));
+            if !paths::is_under_root(&root, &target) {
                 continue;
             }
-            if self.is_exempt(protected, &lexical, real.as_deref(), &fold).await {
+            if self.exempts(protected, &target, &fold).await {
                 continue;
             }
             return true;
@@ -403,32 +435,60 @@ impl FsAuthorizer {
         false
     }
 
-    /// Is this protected path inside a subtree the protection does not cover?
+    /// Does one of this root's carve-outs cover `target`?
     ///
-    /// Resolved as well as lexical, for the reason above: an exemption tested only lexically would
-    /// be escapable by a link *out* of the exempt subtree and back into the protected one.
-    async fn is_exempt(
+    /// `target` is already resolved, so a link out of the exemption has been followed before it
+    /// gets here and cannot smuggle a protected file through.
+    async fn exempts(
         &self,
         protected: &FsProtectedRoot,
-        lexical: &str,
-        real: Option<&str>,
+        target: &str,
         fold: &impl Fn(&str) -> String,
     ) -> bool {
         for except in &protected.except {
-            let root = paths::lexical_resolve(self.flavor, except);
-            if !paths::is_under_root(&fold(&root), lexical) {
-                continue;
-            }
-            // Lexically inside the exemption. It only counts if it is really there too, or the
-            // exemption becomes the loophole the protection exists to close.
-            let (Some(real), Some(real_root)) = (real, self.real_or_ancestor(&root).await) else {
+            let Some(root) = self.trusted_exemption(protected, except, fold).await else {
                 continue;
             };
-            if paths::is_under_root(&fold(&real_root), &fold(real)) {
+            if paths::is_under_root(&root, target) {
                 return true;
             }
         }
         false
+    }
+
+    /// An exemption's resolved root — **only when resolving it did not move it**.
+    ///
+    /// # The bypass this exists to close
+    ///
+    /// An exemption that is trusted wherever it resolves is not an exemption, it is a way in.
+    /// Make `~/.cadre/worktrees` a junction to `~/.cadre` and every file in the state directory is
+    /// "really inside the exemption"; point it at `~/.cadre/accounts` and that subtree is. Either
+    /// way a worktree grant then reads the thing the protection exists to keep.
+    ///
+    /// So the exemption has to land where it says it does: resolved, it must be the resolved
+    /// protected root plus the same trailing segments it had before. That still allows a whole
+    /// tree to be redirected consistently — a state directory under macOS's `/var` symlink resolves
+    /// to `/private/var` on both sides and matches — while refusing a carve-out that has been
+    /// singled out and re-aimed.
+    ///
+    /// # And it enforces what `except` claims
+    ///
+    /// `strip_prefix` requires a **strict descendant**, so `.except("/")`, `.except(<the root
+    /// itself>)` and an unrelated path all yield `None` rather than quietly disabling the
+    /// protection they were attached to.
+    async fn trusted_exemption(
+        &self,
+        protected: &FsProtectedRoot,
+        except: &str,
+        fold: &impl Fn(&str) -> String,
+    ) -> Option<String> {
+        let root = paths::lexical_resolve(self.flavor, &protected.path);
+        let except = paths::lexical_resolve(self.flavor, except);
+        let suffix = fold(&except).strip_prefix(&format!("{}/", fold(&root)))?.to_string();
+        let real_root = self.real_or_ancestor(&root).await?;
+        let real_except = self.real_or_ancestor(&except).await?;
+        let expected = format!("{}/{suffix}", fold(&real_root));
+        (fold(&real_except) == expected).then_some(expected)
     }
 }
 
@@ -1261,6 +1321,81 @@ mod tests {
                 .await,
             FsDecision::denied(FsDenialReason::OutsideRoots)
         );
+    }
+
+    /// **Re-aiming the exemption does not open the protected root.**
+    ///
+    /// Reported by an independent review of the first version of this floor, which trusted the
+    /// exemption wherever it resolved: make `worktrees` a junction to the state directory and every
+    /// file in it is "really inside the exemption", so a worktree grant reads the signing key. The
+    /// second spelling is the subtler one — the exemption re-aimed at a *sibling* subtree, which is
+    /// still a strict descendant of the protected root and so passes any containment test.
+    #[tokio::test]
+    async fn an_exemption_pointed_back_into_the_protected_root_is_not_trusted() {
+        for aimed_at in ["/home/me/.cadre", "/home/me/.cadre/accounts"] {
+            let probe = MapProbe::new().link("/home/me/.cadre/worktrees", aimed_at);
+            let authz = authorizer(
+                vec![FsRootGrant::new("w1", FsRootKind::Worktree, "/home/me/.cadre/worktrees")],
+                Some(Role::Owner),
+            )
+            .with_probe(Arc::new(probe))
+            .with_protected_roots(vec![state_dir()]);
+            assert_eq!(
+                authz
+                    .authorize(&local(), "/home/me/.cadre/worktrees/user.json", FsAccess::Read)
+                    .await,
+                FsDecision::denied(FsDenialReason::OutsideRoots),
+                "exemption aimed at {aimed_at}"
+            );
+        }
+    }
+
+    /// A worktree's own symlink **out** to somewhere harmless is not the floor's business.
+    ///
+    /// The same review caught this on the other side: judging the exemption on the spelling alone
+    /// made `worktrees/feat/vendor -> /opt/vendor` *protected*, because its resolved target is not
+    /// under the exemption root — even though it is not in the state directory at all. Deciding on
+    /// where the request really is answers both cases with one rule.
+    ///
+    /// Asserted through the out-of-root read, because that is the state this is about: the path is
+    /// under no grant (a link out of a granted root is refused as a `SymlinkEscape`, which is
+    /// pre-existing and correct), so what is being checked is that **the floor does not claim it**
+    /// before the ordinary rules get their turn.
+    #[tokio::test]
+    async fn a_worktree_link_out_to_an_unprotected_place_is_not_protected() {
+        let probe = MapProbe::new().link("/home/me/.cadre/worktrees/feat-a/vendor", "/opt/vendor");
+        let authz = authorizer(vec![project()], Some(Role::Owner))
+            .with_probe(Arc::new(probe))
+            .with_protected_roots(vec![state_dir()])
+            .with_unscoped_owner_reads(true);
+        assert!(authz
+            .authorize(&local(), "/home/me/.cadre/worktrees/feat-a/vendor/lib.rs", FsAccess::Read)
+            .await
+            .is_allowed());
+        // And the state directory beside it is still refused, so this is not the protection simply
+        // having stopped working.
+        assert_eq!(
+            authz.authorize(&local(), "/home/me/.cadre/user.json", FsAccess::Read).await,
+            FsDecision::denied(FsDenialReason::OutsideRoots)
+        );
+    }
+
+    /// An exemption that is not a strict descendant is ignored rather than obeyed.
+    ///
+    /// `.except("/")` or `.except(<the root itself>)` would otherwise disable the protection it was
+    /// attached to — an API footgun the same review named.
+    #[tokio::test]
+    async fn an_exemption_that_is_not_inside_the_root_disables_nothing() {
+        for useless in ["/", "/home/me/.cadre", "/somewhere/else"] {
+            let authz = protecting(vec![project()], Some(Role::Owner)).with_protected_roots(vec![
+                FsProtectedRoot::new("/home/me/.cadre").except(useless),
+            ]);
+            assert_eq!(
+                authz.authorize(&local(), "/home/me/.cadre/user.json", FsAccess::Read).await,
+                FsDecision::denied(FsDenialReason::OutsideRoots),
+                "except({useless}) disabled the protection"
+            );
+        }
     }
 
     /// A caller with no role learns nothing, exception or not — the ordering rule at the top of

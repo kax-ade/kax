@@ -89,13 +89,20 @@ whatever any instructions say.
 /// Failures are ignored rather than propagated. This is advisory: a read-only home directory or a
 /// racing daemon is not a reason to refuse to start, and `ensure_state_dir`'s own error is reserved
 /// for the directory itself, which everything else needs.
+///
+/// **`create_new`, not `exists()` then `write`.** `Path::exists` follows links and answers `false`
+/// for a *dangling* one, after which `fs::write` follows it and creates or truncates whatever it
+/// names — so a planted `CLAUDE.md -> ../../something` would have this process write through it.
+/// `create_new` is `O_EXCL`: it fails on anything already at the name, link or not, and it closes
+/// the check-then-write race with the same stroke.
 fn write_agent_notices(dir: &Path) {
+    use std::io::Write as _;
     for name in ["CLAUDE.md", "AGENTS.md", "README.md"] {
-        let path = dir.join(name);
-        if path.exists() {
-            continue;
+        if let Ok(mut file) =
+            std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(name))
+        {
+            let _ = file.write_all(AGENT_NOTICE.as_bytes());
         }
-        let _ = std::fs::write(&path, AGENT_NOTICE);
     }
 }
 
