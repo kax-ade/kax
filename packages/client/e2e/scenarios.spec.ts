@@ -1163,11 +1163,18 @@ test("the rail's add button opens the workspace dialog with a way forward", asyn
  * asserting a code path this application no longer has.
  */
 
-test("local connection settings keep local fields and drop the relay toggle", async ({ page }) => {
+test("the Engine page keeps the local fields and drops the relay toggle", async ({ page }) => {
   await gotoScenario(page, "local-relay-ui-absent");
 
+  // A caller asking for the retired `connection` still lands here — the alias `normalizeSection`
+  // keeps (design 2026-09-06 §3), asserted through the scenario that passes it.
+  await expect(page.locator("[aria-label='settings sections'] [aria-current=page]")).toHaveText("Engine");
   await expect(page.getByLabel("daemon url")).toBeVisible();
-  await expect(page.getByLabel("display name")).toBeVisible();
+  // The machine's name, which moved up beside the daemon it belongs to. `exact`, because the Save
+  // button beside it is "save default machine name" and a substring match resolves to both.
+  await expect(page.getByLabel("default machine name", { exact: true })).toBeVisible();
+  // And the person's name is gone: it wrote an identity that nothing reads (§D4).
+  await expect(page.getByLabel("display name")).toHaveCount(0);
   await expect(page.getByLabel("relay-only (hide IP from peers)")).toHaveCount(0);
 });
 

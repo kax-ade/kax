@@ -23,13 +23,15 @@ vi.mock("./components/settings/AppearanceSettings.js", async (importOriginal) =>
   };
 });
 
-vi.mock("./components/settings/ConnectionSettings.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./components/settings/ConnectionSettings.js")>();
+vi.mock("./components/settings/EngineSettings.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./components/settings/EngineSettings.js")>();
   const { createElement, useEffect } = await import("react");
   return {
-    ConnectionSettings: () => {
+    EngineSettings: () => {
+      // Still filed under "connection": what this records is *which page mounted first*, and the
+      // callers that ask for it still spell the request `connection` (design 2026-09-06 §3).
       useEffect(() => { sectionsMounted.push("connection"); }, []);
-      return createElement(actual.ConnectionSettings);
+      return createElement(actual.EngineSettings);
     },
   };
 });

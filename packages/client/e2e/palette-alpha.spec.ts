@@ -501,7 +501,10 @@ for (const mode of MODES) {
     );
     expect(marked.contrast).toBeGreaterThanOrEqual(MIN_ACCENT_CONTRAST);
 
-    const other = nav.getByRole("button", { name: "Connection" });
+    // Any row that is *not* the open one. `settings-appearance` opens on Appearance, so Engine is
+    // unselected — and it is inside the "This machine" group, which is the nesting this rail gained
+    // (design 2026-09-06 §3) and which must wash on hover exactly as a top-level row does.
+    const other = nav.getByRole("button", { name: "Engine" });
     expect((await paintOf(other)).alpha, "an unselected section paints nothing at rest").toBe(0);
     await hoverToAccent(page, other);
     const wash = await washOverSurface(other);
