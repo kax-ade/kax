@@ -267,13 +267,19 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
       // (§2.4): it names the call, and the call is the row's key in both maps.
       const notice = taskNotificationOf(dataOf(event));
       if (!notice) continue;
-      const child =
-        (notice.toolUseId === undefined ? undefined : byId.get(notice.toolUseId)) ??
-        (notice.taskId === undefined ? undefined : subagents.find((row) => row.agentId === notice.taskId));
-      if (child && child.status === "running") closeOnNotification(child, notice.status, event.ts);
-      const shell =
-        (notice.toolUseId === undefined ? undefined : shellById.get(notice.toolUseId)) ??
-        (notice.taskId === undefined ? undefined : shells.find((row) => row.taskId === notice.taskId));
+      // By the call when the notification names one - and then *only* by the call, since a
+      // notification for a call this board never saw must not close some other row that happens
+      // to share an id. By the task id only when there is no call to go by. One notification ends
+      // one row: a child matched is a child, and the shells are not consulted. (Second-pass review.)
+      const byCall = notice.toolUseId !== undefined;
+      const child = byCall
+        ? byId.get(notice.toolUseId!)
+        : subagents.find((row) => row.agentId !== undefined && row.agentId === notice.taskId);
+      if (child) {
+        if (child.status === "running") closeOnNotification(child, notice.status, event.ts);
+        continue;
+      }
+      const shell = byCall ? shellById.get(notice.toolUseId!) : shells.find((row) => row.taskId === notice.taskId);
       if (shell && shell.status === "running") {
         closeOnNotification(shell, notice.status, event.ts);
         const exitCode = exitCodeOf(notice.summary);

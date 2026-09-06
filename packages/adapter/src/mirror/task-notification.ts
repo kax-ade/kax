@@ -30,8 +30,8 @@ const TAGS: readonly [tag: string, key: keyof TaskNotificationFields][] = [
  * stops at the first `<result>`.
  */
 export function taskNotificationFields(detail: string): TaskNotificationFields | undefined {
-  const cut = detail.indexOf("<result>");
-  const own = cut < 0 ? detail : detail.slice(0, cut);
+  const cut = resultStart(detail);
+  const own = cut === undefined ? detail : detail.slice(0, cut);
   const out: TaskNotificationFields = {};
   let any = false;
   for (const [tag, key] of TAGS) {
@@ -41,6 +41,19 @@ export function taskNotificationFields(detail: string): TaskNotificationFields |
     any = true;
   }
   return any ? out : undefined;
+}
+
+/**
+ * Where the notification's own `<result>` element starts: the first `<result>` that opens a line,
+ * which is how Claude writes it. A `<result>` inside a summary's text sits mid-line and is not it.
+ */
+function resultStart(text: string): number | undefined {
+  let at = text.indexOf("<result>");
+  while (at >= 0) {
+    if (at === 0 || text[at - 1] === "\n") return at;
+    at = text.indexOf("<result>", at + 1);
+  }
+  return undefined;
 }
 
 /** The trimmed text between the first `<tag>` and the `</tag>` after it. */

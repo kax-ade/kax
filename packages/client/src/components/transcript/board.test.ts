@@ -183,6 +183,16 @@ describe("agentBoard", () => {
     expect(board.subagents).toMatchObject([{ status: "done", endedAt: "2026-08-21T10:00:03Z" }]);
   });
 
+  /** A notification that names a call this board never saw closes nothing, whatever else it says. */
+  it("does not fall back to the task id when the notification names an unknown call", () => {
+    const board = agentBoard([
+      evt(1, "tool_call", { toolCallId: "toolu_01", name: "Agent", input: { description: "Survey" } }),
+      evt(2, "tool_result", { toolCallId: "toolu_01", output: "launched", agentId: "a1", async: true }),
+      evt(3, "status", { phase: "task_notification", detail: "…", task: { taskId: "a1", toolUseId: "toolu_someone_else", status: "completed" } }),
+    ]);
+    expect(board.subagents).toMatchObject([{ status: "running" }]);
+  });
+
   it("carries a running row over a new turn, and still drops a finished one", () => {
     // A child (or shell) that is still running when the person types is still running; what the
     // boundary forgets is finished work, which the scrollback already holds.

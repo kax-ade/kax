@@ -187,9 +187,24 @@ pub fn read_window(
         }
         Err(err) => return Err(unreadable(err)),
     };
-    let size = file.metadata().map_err(unreadable)?.len();
+    let opened = file.metadata().map_err(unreadable)?;
+    // The check above and the open are two operations, and a path component swapped for a link in
+    // between would be followed by the open. The handle's identity closes that: the file opened
+    // must be the one inspected. Unix only - stable Rust exposes no file identity on Windows, where
+    // the temp directory is per-user and a link there is the user's own. (Raised by an independent
+    // review.)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) {
+            return Err(TaskOutputError::Escaped);
+        }
+    }
+    let size = opened.len();
     let mut start = offset.unwrap_or_else(|| size.saturating_sub(TAIL_BYTES)).min(size);
-    let budget = max_bytes.clamp(1, MAX_BYTES);
+    // Never below four bytes: a budget smaller than the next character would hold `keep` at zero
+    // and the offset in place for ever, however many complete characters the file held.
+    let budget = max_bytes.clamp(4, MAX_BYTES);
     let want = usize::try_from((size - start).min(budget)).unwrap_or(usize::MAX);
 
     file.seek(SeekFrom::Start(start)).map_err(unreadable)?;
@@ -205,14 +220,17 @@ pub fn read_window(
     }
     buf.truncate(filled);
 
-    // Never *start* mid-character either: a tail computed in bytes, or an offset a caller made up,
-    // can land on a continuation byte, and the character it belongs to cannot be reconstructed
-    // from here. Skipping up to three of them lands on the next boundary. (Raised by an independent
-    // review.)
-    let skip = buf.iter().take(3).take_while(|b| (**b & 0b1100_0000) == 0b1000_0000).count();
-    if skip > 0 {
-        buf.drain(..skip);
-        start += skip as u64;
+    // Never *start* mid-character either: a tail computed in bytes can land on a continuation
+    // byte, and the character it belongs to cannot be reconstructed from here, so up to three of
+    // them are skipped to reach the next boundary. Only for the tail: an offset a caller passes
+    // back is one this function issued, on a boundary, and a continuation byte *there* is malformed
+    // content that should be shown replaced, not dropped. (Raised by an independent review.)
+    if offset.is_none() && start > 0 {
+        let skip = buf.iter().take(3).take_while(|b| (**b & 0b1100_0000) == 0b1000_0000).count();
+        if skip > 0 {
+            buf.drain(..skip);
+            start += skip as u64;
+        }
     }
 
     // Never end mid-character. A window that stops inside a multibyte sequence — at the budget or
@@ -417,14 +435,42 @@ mod tests {
 
     /// A tail computed in bytes can land inside a character; the read starts at the next boundary
     /// rather than showing a replacement character for a fragment. (Raised by an independent
-    /// review.) Exercised through a caller-supplied offset, which lands the same way.
+    /// review.) `é` then exactly `TAIL_BYTES - 1` more bytes puts the tail start on `é`'s second byte.
     #[test]
-    fn a_read_never_starts_inside_a_multibyte_character() {
+    fn a_tail_never_starts_inside_a_multibyte_character() {
         let root = tempdir("start");
-        let path = output_file(&root, "t.output", "\u{e9}x".as_bytes()); // c3 a9 78
-        let window = read_window(&root, &path, Some(1), MAX_BYTES_DEFAULT).unwrap();
-        assert_eq!(window.text, "x", "the continuation byte at offset 1 is skipped");
-        assert_eq!(window.offset, 3);
+        let mut bytes = "\u{e9}".as_bytes().to_vec(); // c3 a9
+        bytes.extend(std::iter::repeat_n(b'x', usize::try_from(TAIL_BYTES).unwrap() - 1));
+        let path = output_file(&root, "t.output", &bytes);
+        let window = read_window(&root, &path, None, MAX_BYTES_DEFAULT).unwrap();
+        assert!(window.text.chars().all(|c| c == 'x'), "no replacement character for the fragment");
+        assert_eq!(window.text.len() as u64, TAIL_BYTES - 1);
+        assert_eq!(window.offset, window.size);
+    }
+
+    /// A stray continuation byte at an offset this function issued is malformed content, shown
+    /// replaced - not skipped, which would lose it for good. (Second-pass review.)
+    #[test]
+    fn a_stray_continuation_byte_at_a_boundary_is_replaced_not_dropped() {
+        let root = tempdir("stray");
+        let path = output_file(&root, "t.output", &[0x80, b'a']);
+        let window = read_window(&root, &path, Some(0), MAX_BYTES_DEFAULT).unwrap();
+        assert_eq!(window.text, "\u{fffd}a");
+        assert_eq!(window.offset, 2);
+    }
+
+    /// A budget smaller than the next character must still make progress, or a reader asking for
+    /// one byte at a time sits on `é` for ever. (Second-pass review.)
+    #[test]
+    fn a_budget_smaller_than_a_character_still_advances() {
+        let root = tempdir("tiny");
+        let path = output_file(&root, "t.output", "\u{e9}\u{e9}\u{e9}".as_bytes());
+        // The floor is four bytes, so a one-byte budget reads two of the three.
+        let a = read_window(&root, &path, Some(0), 1).unwrap();
+        assert_eq!(a.text, "\u{e9}\u{e9}");
+        assert_eq!(a.offset, 4);
+        let b = read_window(&root, &path, Some(a.offset), 1).unwrap();
+        assert_eq!((b.text.as_str(), b.offset), ("\u{e9}", 6));
     }
 
     #[test]

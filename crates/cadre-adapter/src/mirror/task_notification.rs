@@ -32,7 +32,7 @@ use serde_json::{json, Value};
 /// borrowed from the payload. (Raised by an independent review.)
 #[must_use]
 pub fn task_notification_fields(detail: &str) -> Option<Value> {
-    let own = detail.find("<result>").map_or(detail, |at| &detail[..at]);
+    let own = result_start(detail).map_or(detail, |at| &detail[..at]);
     let mut out = serde_json::Map::new();
     for (tag, key) in [
         ("task-id", "taskId"),
@@ -49,6 +49,14 @@ pub fn task_notification_fields(detail: &str) -> Option<Value> {
     } else {
         Some(Value::Object(out))
     }
+}
+
+/// Where the notification's own `<result>` element starts: the first `<result>` that opens a line,
+/// which is how Claude writes it. A `<result>` inside a summary's text sits mid-line and is not it.
+fn result_start(text: &str) -> Option<usize> {
+    text.match_indices("<result>")
+        .map(|(at, _)| at)
+        .find(|&at| at == 0 || text.as_bytes()[at - 1] == b'\n')
 }
 
 /// The trimmed text between the first `<tag>` and the `</tag>` that follows it, if both exist and
@@ -97,10 +105,19 @@ mod tests {
         assert_eq!(fields["status"], json!("completed"));
 
         let borrowed = task_notification_fields(
-            "<task-id>a</task-id><result>see <status>failed</status> and <summary>x</summary></result>",
+            "<task-id>a</task-id>\n<result>see <status>failed</status> and <summary>x</summary></result>",
         )
         .expect("fields");
         assert_eq!(borrowed, json!({ "taskId": "a" }));
+
+        // The literal `<result>` inside a summary's text is not the result element; the tags after
+        // it are still the notification's own. (Second-pass review.)
+        let literal = task_notification_fields(
+            "<task-id>a</task-id>\n<summary>Agent \"print <result> tags\" finished</summary>\n<status>completed</status>\n<result>body</result>",
+        )
+        .expect("fields");
+        assert_eq!(literal["summary"], json!("Agent \"print <result> tags\" finished"));
+        assert_eq!(literal["status"], json!("completed"));
     }
 
     #[test]

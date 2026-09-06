@@ -282,9 +282,14 @@ describe("normalizeClaudeTranscriptLine", () => {
       expect(bare!.data).toEqual({ phase: "task_notification", detail: "<task-notification>done</task-notification>" });
       // A tag inside the quoted `<result>` is the child's text, never borrowed as the task's own.
       const [quoted] = normalizeClaudeTranscriptLine(
-        line({ type: "user", message: { role: "user", content: "<task-notification><task-id>a</task-id><result>see <status>failed</status></result></task-notification>" } }),
+        line({ type: "user", message: { role: "user", content: "<task-notification>\n<task-id>a</task-id>\n<result>see <status>failed</status></result>\n</task-notification>" } }),
       );
       expect((quoted!.data as { task: unknown }).task).toEqual({ taskId: "a" });
+      // The literal `<result>` inside a summary is not the result element; the tags after it are the notification's own.
+      const [literal] = normalizeClaudeTranscriptLine(
+        line({ type: "user", message: { role: "user", content: "<task-notification>\n<task-id>a</task-id>\n<summary>Agent \"print <result> tags\" finished</summary>\n<status>completed</status>\n<result>body</result>\n</task-notification>" } }),
+      );
+      expect((literal!.data as { task: unknown }).task).toEqual({ taskId: "a", summary: 'Agent "print <result> tags" finished', status: "completed" });
     });
 
     it("demotes an interruption marker to a status aside", () => {
