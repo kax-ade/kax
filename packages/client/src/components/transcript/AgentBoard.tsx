@@ -1,28 +1,31 @@
 import { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Terminal } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
 import { subagentsOf } from "../../store/subagents.js";
-import { openSubagent } from "../openSubagent.js";
-import { agentBoard, attachSubagentSessions, planProgress, PLAN_MARK, type SubagentRow } from "./board.js";
+import { openShell, openSubagent } from "../openSubagent.js";
+import { agentBoard, attachSubagentSessions, planProgress, PLAN_MARK, type ShellRow, type SubagentRow } from "./board.js";
 
 /**
- * The plan and the sub-agents, in one collapsible strip above the activity line.
+ * The plan, the sub-agents and the background shells, in one collapsible strip above the activity
+ * line.
  *
- * Collapsed to a single line by default — `▸ Plan 3/7 · 2 agents running` — because the common
- * session has no plan at all and the ones that do are usually being watched, not studied. Expanding
- * shows the checklist and then one row per delegation.
+ * Collapsed to a single line by default — `▸ Plan 3/7 · 2 agents running · 1 shell running` —
+ * because the common session has no plan at all and the ones that do are usually being watched, not
+ * studied. Expanding shows the checklist, then one row per delegation, then one per shell.
  *
- * Renders `null` with no plan **and** no sub-agents, so an ordinary session gains no chrome, and it
- * stays up once the session goes idle: a finished checklist is the summary of what just happened,
- * which is the most useful thing the strip can hold when nothing is moving.
+ * Renders `null` with no plan, no sub-agents **and** no shells, so an ordinary session gains no
+ * chrome, and it stays up once the session goes idle: a finished checklist is the summary of what
+ * just happened, which is the most useful thing the strip can hold when nothing is moving.
  *
  * A delegation whose child discovery has adopted as a session of its own is a **button**: it opens
  * the child's transcript beside this chat (`docs/superpowers/specs/2026-09-03-native-subagents-
  * design.md` §2.5). The join is `attachSubagentSessions`, keyed on the child's agent id; a row for a
  * child the roster does not hold - the mirror case before discovery has caught up - stays a line.
+ * A **shell** row is always a button: its output is a file the daemon can read by `(sessionId,
+ * taskId)`, so there is nothing to wait for (`2026-09-07-claude-shells-design.md` §2.6).
  *
  * Collapse state is component state keyed by nothing but this instance's lifetime. Not persisted:
  * a board that reopens collapsed after a reload is a much smaller surprise than a settings
@@ -33,10 +36,12 @@ export function AgentBoard({
   sessionId,
   events,
   onOpen = openSubagent,
+  onOpenShell = openShell,
 }: {
   sessionId: string;
   events: readonly SessionEventMsg[];
   onOpen?: (sessionId: string) => void | Promise<void>;
+  onOpenShell?: (sessionId: string, taskId: string) => void | Promise<void>;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -44,10 +49,12 @@ export function AgentBoard({
   const board = useMemo(() => agentBoard(events), [events]);
   const children = useSessionState(useShallow((s) => subagentsOf(s.sessions.values(), sessionId)));
   const rows = useMemo(() => attachSubagentSessions(board.subagents, children), [board, children]);
+  const shells = board.shells;
 
   const plan = board.plan;
   const running = rows.filter((row) => row.status === "running").length;
-  if (plan === undefined && rows.length === 0) return null;
+  const shellsRunning = shells.filter((row) => row.status === "running").length;
+  if (plan === undefined && rows.length === 0 && shells.length === 0) return null;
 
   const progress = plan === undefined ? undefined : planProgress(plan);
   const summary = [
@@ -61,6 +68,11 @@ export function AgentBoard({
       : running > 0
         ? t("session.agent.boardAgentsRunning", { count: running })
         : t("session.agent.boardAgentsDone", { count: rows.length }),
+    shells.length === 0
+      ? undefined
+      : shellsRunning > 0
+        ? t("session.shells.boardRunning", { count: shellsRunning })
+        : t("session.shells.boardDone", { count: shells.length }),
   ]
     .filter((part) => part !== undefined)
     .join(" · ");
@@ -109,6 +121,13 @@ export function AgentBoard({
               ))}
             </ul>
           ) : null}
+          {shells.length > 0 ? (
+            <ul role="list" className={(plan && plan.length > 0) || rows.length > 0 ? "mt-1 border-t border-border pt-1" : undefined}>
+              {shells.map((row) => (
+                <ShellLine key={row.toolCallId} sessionId={sessionId} row={row} onOpen={onOpenShell} />
+              ))}
+            </ul>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -149,6 +168,44 @@ function SubagentLine({ row, onOpen }: { row: SubagentRow; onOpen: (sessionId: s
         className="flex w-full items-center gap-2 py-0.5 text-left hover:text-foreground"
       >
         {body}
+      </button>
+    </li>
+  );
+}
+
+/** The status word a shell row ends in, shared with the strip and the pane so the three agree. */
+export function shellStatusLabel(t: ReturnType<typeof useT>, row: ShellRow): string {
+  if (row.status === "running") return t("session.shells.statusRunning");
+  const word = row.status === "failed" ? t("session.shells.statusFailed") : t("session.shells.statusDone");
+  return row.exitCode === undefined ? word : `${word} · ${t("session.shells.exitCode", { code: row.exitCode })}`;
+}
+
+function ShellLine({
+  sessionId,
+  row,
+  onOpen,
+}: {
+  sessionId: string;
+  row: ShellRow;
+  onOpen: (sessionId: string, taskId: string) => void | Promise<void>;
+}) {
+  const t = useT();
+  return (
+    <li>
+      <button
+        type="button"
+        data-testid="agent-board-shell"
+        data-task-id={row.taskId}
+        title={t("session.shells.open", { title: row.label })}
+        onClick={() => void onOpen(sessionId, row.taskId)}
+        className="flex w-full items-center gap-2 py-0.5 text-left hover:text-foreground"
+      >
+        <Terminal aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        {/* `input.description`, else the command's first line — model output, rendered as text. */}
+        <span className="truncate">{row.label}</span>
+        <span className={`ml-auto shrink-0 ${row.status === "failed" ? "text-destructive" : "text-muted-foreground"}`}>
+          {shellStatusLabel(t, row)}
+        </span>
       </button>
     </li>
   );

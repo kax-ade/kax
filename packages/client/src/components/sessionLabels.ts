@@ -16,15 +16,21 @@
  */
 
 import type { StoreApi } from "zustand";
+import type { SessionEventMsg } from "@cadre/protocol";
 
 import type { SessionState } from "../store/store.js";
 import type { LabelSource } from "../workbench/panes.js";
+import type { ShellLabelSource } from "../workbench/shellPane.js";
 import { draftPaneMachineId } from "../workbench/draftPane.js";
 import { t } from "../i18n/index.js";
 import { sessionTitle } from "./session-list.js";
+import { agentBoard, type AgentBoard } from "./transcript/board.js";
 
 /** Only the two halves of the store this needs, so a test can pass a real store. */
 type LabelStore = Pick<StoreApi<SessionState>, "getState" | "subscribe">;
+
+/** Boards by transcript array, for the shell label source. Weak, so a replaced array is forgotten. */
+const boards = new WeakMap<readonly SessionEventMsg[], AgentBoard>();
 
 /**
  * The two maps a tab title is derived from.
@@ -53,7 +59,24 @@ export function watchSessionLabels(
   store: LabelStore,
   install: (source: LabelSource) => void,
   refresh: () => void,
+  /** `setShellLabelSource`: a shell tab is titled from its row in the parent's transcript. */
+  installShell?: (source: ShellLabelSource) => void,
 ): () => void {
+  installShell?.((ref) => {
+    const state = store.getState();
+    const events = state.transcripts.get(ref.sessionId);
+    if (events === undefined) return undefined;
+    // The board is derived once per transcript array and remembered by identity: the store hands
+    // out a new array per event, so this is at most one pass per event per open shell tab, and
+    // zero when only some other session changed.
+    let board = boards.get(events);
+    if (board === undefined) {
+      board = agentBoard(events);
+      boards.set(events, board);
+    }
+    const row = board.shells.find((candidate) => candidate.taskId === ref.taskId);
+    return row === undefined ? undefined : t("session.shells.paneTitle", { title: row.label });
+  });
   install((sessionId) => {
     // Read at call time, not captured. See the module comment: a snapshot here is
     // what forced a re-push - and therefore a full label refresh - per notification.

@@ -32,6 +32,7 @@ import { MCP_PANE_TYPE_ID } from "./mcpColumn.js";
 import { PREVIEW_PLACEHOLDER_TYPE_ID, planPreviewToggle } from "./previewColumn.js";
 import { registerPreviewPane } from "./previewPane.js";
 import { installPreviewSplit } from "./splitGuard.js";
+import { shellRefFromResource } from "./shellPane.js";
 import { subagentRefFromResource } from "./subagentPane.js";
 
 interface Disposable {
@@ -72,15 +73,21 @@ export interface BuddyLayoutDeps {
 }
 
 /**
- * The `exists` answer for a remembered reference: the store for a subagent, the file service for
- * everything else. Split out so the one rule this file adds is a unit test rather than a workbench.
+ * The `exists` answer for a remembered reference: the store for a subagent or a shell, the file
+ * service for everything else. Split out so the one rule this file adds is a unit test rather than
+ * a workbench.
+ *
+ * A shell (`cadre-shell:/<sessionId>/<taskId>`, `shellPane.tsx`) exists while its *session* does:
+ * the row is read off that session's transcript, and a tab whose row has scrolled out of the held
+ * window still opens and explains itself, which beats dropping it on every session switch.
  */
 export function subagentExists(
   resource: string,
   deps: { sessionExists(sessionId: string): boolean },
   parse: (resource: string) => URI,
 ): boolean | undefined {
-  const ref = subagentRefFromResource(parse(resource));
+  const uri = parse(resource);
+  const ref = subagentRefFromResource(uri) ?? shellRefFromResource(uri);
   return ref === undefined ? undefined : deps.sessionExists(ref.sessionId);
 }
 
