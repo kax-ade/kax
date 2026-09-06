@@ -169,6 +169,20 @@ describe("agentBoard", () => {
     expect(done.subagents[0]!.endedAt).toBe("2026-08-21T10:00:03Z");
   });
 
+  /**
+   * The corpus holds Agent notifications with no `<tool-use-id>` at all - `<task-id>`, `<status>`,
+   * `<summary>` and nothing else. The task id of an agent *is* its agent id, which the launch result
+   * named, so the row still closes. (Raised by an independent review.)
+   */
+  it("closes an async Agent on a notification that names only the task, by its agent id", () => {
+    const board = agentBoard([
+      evt(1, "tool_call", { toolCallId: "toolu_01", name: "Agent", input: { description: "Survey" } }),
+      evt(2, "tool_result", { toolCallId: "toolu_01", output: "Async agent launched successfully.", agentId: "a451b4f420b11d83b", async: true }),
+      evt(3, "status", { phase: "task_notification", detail: "…", task: { taskId: "a451b4f420b11d83b", status: "completed", summary: 'Agent "Survey" finished' } }),
+    ]);
+    expect(board.subagents).toMatchObject([{ status: "done", endedAt: "2026-08-21T10:00:03Z" }]);
+  });
+
   it("carries a running row over a new turn, and still drops a finished one", () => {
     // A child (or shell) that is still running when the person types is still running; what the
     // boundary forgets is finished work, which the scrollback already holds.

@@ -142,7 +142,15 @@ accounts for it. An `error` is a reply, never a dropped frame (`history.ts`'s ru
   the same variables Node's `os.tmpdir()` does (`TMPDIR`; `TEMP`/`TMP` on Windows). `taskId` must
   match `^[A-Za-z0-9_-]{1,64}$`; anything else is refused before a path is built. This is the
   security boundary: a caller can read exactly the output files of the session it names, and
-  nothing else — no `fs.*` root is consulted and none is needed.
+  nothing else — no `fs.*` root is consulted and none is needed. The boundary holds on disk as
+  well as in the name: the file is refused if it is a symlink, or if it *resolves* (through a link
+  on any component) to anywhere outside `<tmpdir>/claude` — a local user who can plant a link under
+  the temp tree must not be able to hand a relay observer a file the daemon can read. A negative
+  `offset` is refused rather than read as "the tail".
+- The window never starts or ends inside a UTF-8 character: leading continuation bytes (a tail
+  computed in bytes can land on one) are skipped, and an incomplete trailing sequence is held back
+  for the next read even at EOF, since the writer may be mid-character. An outright invalid byte
+  is decoded lossily — the file will never become valid there.
 - The read runs under `spawn_blocking`; a panic becomes an answered failure (`history.rs:132`).
 - Dispatch on both surfaces, as history is: a `with_task_output` branch in `DaemonHost` (`host.rs`)
   and a `RelayTaskOutputHost` decorator refusing a caller with no machine role.

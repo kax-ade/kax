@@ -127,11 +127,24 @@ impl HistoryService {
             Ok(path) => path,
             Err(err) => return task_output_failed(cmd, &err.to_string()),
         };
-        let offset = cmd.offset.and_then(|o| u64::try_from(o).ok());
+        // A negative offset is refused, not read as "no offset": the wire's zod schema forbids it,
+        // but a frame built by hand reaches this `i64` directly, and "the tail" is a different
+        // request from the one made. (Raised by an independent review.)
+        let offset = match cmd.offset {
+            None => None,
+            Some(o) => match u64::try_from(o) {
+                Ok(o) => Some(o),
+                Err(_) => {
+                    return task_output_failed(cmd, &task_output::TaskOutputError::InvalidOffset.to_string())
+                }
+            },
+        };
         let max_bytes = clamp_u64(cmd.max_bytes, task_output::MAX_BYTES, task_output::MAX_BYTES_DEFAULT);
-        let outcome =
-            tokio::task::spawn_blocking(move || task_output::read_window(&path, offset, max_bytes))
-                .await;
+        let root = self.task_output_root.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            task_output::read_window(&root, &path, offset, max_bytes)
+        })
+        .await;
         match outcome {
             Ok(Ok(window)) => SessionTaskOutputResult {
                 error: None,
@@ -737,6 +750,11 @@ mod tests {
         let unknown = service.task_output(&task_cmd("s-nowhere", "bn0zrmlgx", None)).await;
         assert!(unknown.error.is_some());
         assert_eq!(unknown.request_id, "r1", "a refusal must correlate, or it never settles");
+
+        // A negative offset names no position and is not read as "the tail" (which `None` means).
+        let negative = service.task_output(&task_cmd("s-mirrored", "bn0zrmlgx", Some(-1))).await;
+        assert!(negative.error.is_some(), "{negative:?}");
+        assert!(negative.text.is_empty());
     }
 
     /* -------------------------------------------------------------- *

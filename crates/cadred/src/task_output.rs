@@ -50,6 +50,12 @@ pub enum TaskOutputError {
     /// The output file is not on this machine — a different `TMPDIR`, a cleaned temp directory, or
     /// a session mirrored from elsewhere.
     NotFound,
+    /// The path resolves, through a link somewhere along it, to a place outside Claude's temp
+    /// tree. A local user who can plant a link under the temp directory must not be able to hand a
+    /// relay observer a file the daemon can read. (Raised by an independent review.)
+    Escaped,
+    /// A caller-supplied offset that names no position: negative.
+    InvalidOffset,
     Unreadable(String),
 }
 
@@ -61,6 +67,8 @@ impl std::fmt::Display for TaskOutputError {
                 f.write_str("the session's transcript is not where Claude files one")
             }
             Self::NotFound => f.write_str("not found"),
+            Self::Escaped => f.write_str("the output file is not where Claude writes one"),
+            Self::InvalidOffset => f.write_str("that is not an offset"),
             Self::Unreadable(reason) => write!(f, "the output could not be read: {reason}"),
         }
     }
@@ -136,21 +144,51 @@ fn session_directory(transcript: &Path) -> Result<(String, String), TaskOutputEr
 /// `offset: None` starts [`TAIL_BYTES`] before EOF. An offset past the end is *caught up*, not an
 /// error — the file Claude writes is only ever appended to, so a reader ahead of it is a reader
 /// whose file was replaced, and the honest answer is "nothing new here".
+///
+/// `temp_root` is the tree the path was built under ([`output_path`]). The file is opened only
+/// if it *resolves* to a place inside `<temp_root>/claude` — links are followed to check, and a
+/// link is what fails the check. [`output_path`] already forbids a traversal in the *name*; this
+/// forbids one on *disk*, which a lexical check cannot see.
 pub fn read_window(
+    temp_root: &Path,
     path: &Path,
     offset: Option<u64>,
     max_bytes: u64,
 ) -> Result<Window, TaskOutputError> {
-    let mut file = match std::fs::File::open(path) {
+    let unreadable = |err: std::io::Error| TaskOutputError::Unreadable(err.to_string());
+    // The file itself must not be a link, and where it resolves must stay under the tree. Both
+    // checks are on the path before it is opened; `File::open` would follow a link without a word.
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(TaskOutputError::NotFound)
+        }
+        Err(err) => return Err(unreadable(err)),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(TaskOutputError::Escaped);
+    }
+    let tree = temp_root.join("claude");
+    let (resolved, resolved_tree) = match (path.canonicalize(), tree.canonicalize()) {
+        (Ok(resolved), Ok(resolved_tree)) => (resolved, resolved_tree),
+        (Err(err), _) | (_, Err(err)) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(TaskOutputError::NotFound)
+        }
+        (Err(err), _) | (_, Err(err)) => return Err(unreadable(err)),
+    };
+    if !resolved.starts_with(&resolved_tree) {
+        return Err(TaskOutputError::Escaped);
+    }
+
+    let mut file = match std::fs::File::open(&resolved) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Err(TaskOutputError::NotFound)
         }
-        Err(err) => return Err(TaskOutputError::Unreadable(err.to_string())),
+        Err(err) => return Err(unreadable(err)),
     };
-    let unreadable = |err: std::io::Error| TaskOutputError::Unreadable(err.to_string());
     let size = file.metadata().map_err(unreadable)?.len();
-    let start = offset.unwrap_or_else(|| size.saturating_sub(TAIL_BYTES)).min(size);
+    let mut start = offset.unwrap_or_else(|| size.saturating_sub(TAIL_BYTES)).min(size);
     let budget = max_bytes.clamp(1, MAX_BYTES);
     let want = usize::try_from((size - start).min(budget)).unwrap_or(usize::MAX);
 
@@ -167,12 +205,22 @@ pub fn read_window(
     }
     buf.truncate(filled);
 
-    // Never end mid-character. A window that stops short of the file's end may have cut a
-    // multibyte sequence; the incomplete tail is left for the next read, which starts *at* it. A
-    // window that reached EOF is decoded as it is — a torn final character there is a torn write
-    // in progress, and lossy decoding shows it rather than holding the whole line back.
-    let at_end = start + filled as u64 >= size;
-    let keep = if at_end { filled } else { complete_utf8_len(&buf) };
+    // Never *start* mid-character either: a tail computed in bytes, or an offset a caller made up,
+    // can land on a continuation byte, and the character it belongs to cannot be reconstructed
+    // from here. Skipping up to three of them lands on the next boundary. (Raised by an independent
+    // review.)
+    let skip = buf.iter().take(3).take_while(|b| (**b & 0b1100_0000) == 0b1000_0000).count();
+    if skip > 0 {
+        buf.drain(..skip);
+        start += skip as u64;
+    }
+
+    // Never end mid-character. A window that stops inside a multibyte sequence — at the budget or
+    // at EOF while the writer is mid-character — leaves the incomplete tail for the next read,
+    // which starts *at* it. Decoding it lossily and moving past it would corrupt the character for
+    // good once its remaining bytes arrived. An outright *invalid* byte is different (see
+    // `complete_utf8_len`): the file will never become valid there, so it is shown, replaced.
+    let keep = complete_utf8_len(&buf);
     buf.truncate(keep);
     let text = String::from_utf8_lossy(&buf).into_owned();
     Ok(Window { text, offset: start + keep as u64, size })
@@ -271,18 +319,26 @@ mod tests {
      * The read
      * -------------------------------------------------------------- */
 
+    /// A file where Claude would put it, under a scratch root: `<root>/claude/<slug>/<sid>/tasks/`.
+    fn output_file(root: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+        let tasks = root.join("claude").join("C--repo").join("0195-sess").join("tasks");
+        std::fs::create_dir_all(&tasks).unwrap();
+        let path = tasks.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
     #[test]
     fn a_first_read_returns_the_tail_and_is_caught_up() {
-        let dir = tempdir("tail");
-        let path = dir.join("t.output");
-        std::fs::write(&path, "line 1\nline 2\n").unwrap();
-        let window = read_window(&path, None, MAX_BYTES_DEFAULT).unwrap();
+        let root = tempdir("tail");
+        let path = output_file(&root, "t.output", b"line 1\nline 2\n");
+        let window = read_window(&root, &path, None, MAX_BYTES_DEFAULT).unwrap();
         assert_eq!(window, Window { text: "line 1\nline 2\n".to_owned(), offset: 14, size: 14 });
 
         // A file longer than the tail window: the newest bytes win.
         let long: String = (0..2000).map(|i| format!("row {i:06}\n")).collect();
         std::fs::write(&path, &long).unwrap();
-        let window = read_window(&path, None, MAX_BYTES_DEFAULT).unwrap();
+        let window = read_window(&root, &path, None, MAX_BYTES_DEFAULT).unwrap();
         assert_eq!(window.size, long.len() as u64);
         assert_eq!(window.offset, window.size, "a first read lands at the end");
         assert_eq!(window.text.len() as u64, TAIL_BYTES.min(long.len() as u64));
@@ -291,31 +347,29 @@ mod tests {
 
     #[test]
     fn a_read_from_an_offset_returns_only_what_was_appended() {
-        let dir = tempdir("append");
-        let path = dir.join("t.output");
-        std::fs::write(&path, "first\n").unwrap();
-        let first = read_window(&path, None, MAX_BYTES_DEFAULT).unwrap();
+        let root = tempdir("append");
+        let path = output_file(&root, "t.output", b"first\n");
+        let first = read_window(&root, &path, None, MAX_BYTES_DEFAULT).unwrap();
         assert_eq!(first.offset, 6);
 
-        let nothing = read_window(&path, Some(first.offset), MAX_BYTES_DEFAULT).unwrap();
+        let nothing = read_window(&root, &path, Some(first.offset), MAX_BYTES_DEFAULT).unwrap();
         assert_eq!(nothing, Window { text: String::new(), offset: 6, size: 6 }, "nothing new is an empty window, not an error");
 
         std::fs::write(&path, "first\nsecond\n").unwrap();
-        let more = read_window(&path, Some(first.offset), MAX_BYTES_DEFAULT).unwrap();
+        let more = read_window(&root, &path, Some(first.offset), MAX_BYTES_DEFAULT).unwrap();
         assert_eq!(more, Window { text: "second\n".to_owned(), offset: 13, size: 13 });
     }
 
     /// The budget bounds one window and the next read continues where it stopped.
     #[test]
     fn the_budget_pages_a_long_file_forward() {
-        let dir = tempdir("budget");
-        let path = dir.join("t.output");
-        std::fs::write(&path, "abcdefghij").unwrap();
-        let a = read_window(&path, Some(0), 4).unwrap();
+        let root = tempdir("budget");
+        let path = output_file(&root, "t.output", b"abcdefghij");
+        let a = read_window(&root, &path, Some(0), 4).unwrap();
         assert_eq!((a.text.as_str(), a.offset, a.size), ("abcd", 4, 10));
-        let b = read_window(&path, Some(a.offset), 4).unwrap();
+        let b = read_window(&root, &path, Some(a.offset), 4).unwrap();
         assert_eq!((b.text.as_str(), b.offset), ("efgh", 8));
-        let c = read_window(&path, Some(b.offset), 4).unwrap();
+        let c = read_window(&root, &path, Some(b.offset), 4).unwrap();
         assert_eq!((c.text.as_str(), c.offset), ("ij", 10));
     }
 
@@ -323,53 +377,113 @@ mod tests {
     /// for the next read. Drop the back-off and `é` arrives as two replacement characters.
     #[test]
     fn a_window_never_ends_inside_a_multibyte_character() {
-        let dir = tempdir("utf8");
-        let path = dir.join("t.output");
-        std::fs::write(&path, "caf\u{e9} au lait".as_bytes()).unwrap(); // é is 2 bytes: c3 a9
-        let a = read_window(&path, Some(0), 4).unwrap();
+        let root = tempdir("utf8");
+        let path = output_file(&root, "t.output", "caf\u{e9} au lait".as_bytes()); // é: c3 a9
+        let a = read_window(&root, &path, Some(0), 4).unwrap();
         assert_eq!(a.text, "caf", "the first byte of é is held back");
         assert_eq!(a.offset, 3);
-        let b = read_window(&path, Some(a.offset), 4).unwrap();
+        let b = read_window(&root, &path, Some(a.offset), 4).unwrap();
         assert_eq!(b.text, "\u{e9} a");
         assert_eq!(b.offset, 3 + 4);
     }
 
-    /// At EOF a torn character is a write in progress; it is shown lossily rather than withheld.
+    /// **A torn character at EOF is held back, not consumed.** The writer is mid-character; decode
+    /// it lossily and move past it, and when its remaining byte lands the next read starts *after*
+    /// the first one — the character is corrupted for good. (Raised by an independent review.)
     #[test]
-    fn a_torn_character_at_the_end_of_the_file_is_not_held_back() {
-        let dir = tempdir("torn");
-        let path = dir.join("t.output");
-        std::fs::write(&path, [b'o', b'k', 0xC3]).unwrap();
-        let window = read_window(&path, None, MAX_BYTES_DEFAULT).unwrap();
-        assert_eq!(window.text, "ok\u{fffd}");
-        assert_eq!(window.offset, 3, "the reader stays at the end, not one byte behind it forever");
+    fn a_torn_character_at_the_end_of_the_file_waits_for_its_remaining_bytes() {
+        let root = tempdir("torn");
+        let path = output_file(&root, "t.output", &[b'o', b'k', 0xC3]);
+        let window = read_window(&root, &path, None, MAX_BYTES_DEFAULT).unwrap();
+        assert_eq!(window.text, "ok");
+        assert_eq!(window.offset, 2, "the reader stops before the torn byte");
+        // The rest of `é` arrives.
+        std::fs::write(&path, [b'o', b'k', 0xC3, 0xA9, b'!']).unwrap();
+        let next = read_window(&root, &path, Some(window.offset), MAX_BYTES_DEFAULT).unwrap();
+        assert_eq!(next.text, "\u{e9}!");
+        assert_eq!(next.offset, 5);
+    }
+
+    /// An outright invalid byte is not a torn write and will never become valid: it is shown,
+    /// replaced, rather than holding the read at that byte forever.
+    #[test]
+    fn an_invalid_byte_is_replaced_not_waited_for() {
+        let root = tempdir("invalid");
+        let path = output_file(&root, "t.output", &[b'a', 0xFF, b'b']);
+        let window = read_window(&root, &path, None, MAX_BYTES_DEFAULT).unwrap();
+        assert_eq!(window.text, "a\u{fffd}b");
+        assert_eq!(window.offset, 3);
+    }
+
+    /// A tail computed in bytes can land inside a character; the read starts at the next boundary
+    /// rather than showing a replacement character for a fragment. (Raised by an independent
+    /// review.) Exercised through a caller-supplied offset, which lands the same way.
+    #[test]
+    fn a_read_never_starts_inside_a_multibyte_character() {
+        let root = tempdir("start");
+        let path = output_file(&root, "t.output", "\u{e9}x".as_bytes()); // c3 a9 78
+        let window = read_window(&root, &path, Some(1), MAX_BYTES_DEFAULT).unwrap();
+        assert_eq!(window.text, "x", "the continuation byte at offset 1 is skipped");
+        assert_eq!(window.offset, 3);
     }
 
     #[test]
     fn an_offset_past_the_end_is_caught_up_not_an_error() {
-        let dir = tempdir("past");
-        let path = dir.join("t.output");
-        std::fs::write(&path, "short").unwrap();
-        let window = read_window(&path, Some(999), MAX_BYTES_DEFAULT).unwrap();
+        let root = tempdir("past");
+        let path = output_file(&root, "t.output", b"short");
+        let window = read_window(&root, &path, Some(999), MAX_BYTES_DEFAULT).unwrap();
         assert_eq!(window, Window { text: String::new(), offset: 5, size: 5 });
     }
 
     #[test]
     fn a_missing_file_is_not_found() {
-        let dir = tempdir("missing");
+        let root = tempdir("missing");
+        let inside = output_file(&root, "other.output", b"");
+        let missing = inside.with_file_name("nope.output");
+        assert_eq!(read_window(&root, &missing, None, MAX_BYTES_DEFAULT), Err(TaskOutputError::NotFound));
+        // No `claude/` tree at all is the same answer.
+        let bare = tempdir("bare");
         assert_eq!(
-            read_window(&dir.join("nope.output"), None, MAX_BYTES_DEFAULT),
+            read_window(&bare, &bare.join("claude").join("x").join("y").join("tasks").join("t.output"), None, MAX_BYTES_DEFAULT),
             Err(TaskOutputError::NotFound)
         );
     }
 
+    /// **The on-disk half of the security boundary.** `output_path` forbids a traversal in the
+    /// name; this forbids one a local user planted as a link. A relay observer asking for a task
+    /// id whose `.output` is a symlink to the daemon user's files gets a refusal, not the file.
+    /// (Raised by an independent review.) Unix only: creating a symlink on Windows needs a
+    /// privilege the test runner does not have.
+    #[cfg(unix)]
+    #[test]
+    fn an_output_file_that_is_a_link_out_of_the_tree_is_refused() {
+        let root = tempdir("escape");
+        let secret = root.join("secret.txt");
+        std::fs::write(&secret, "the daemon user's private file").unwrap();
+        let path = output_file(&root, "real.output", b"fine");
+        let link = path.with_file_name("evil.output");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        assert_eq!(read_window(&root, &link, None, MAX_BYTES_DEFAULT), Err(TaskOutputError::Escaped));
+
+        // A link on a *directory* of the path escapes the same way and is caught by resolution.
+        let other_root = tempdir("escape-dir");
+        let tasks = other_root.join("claude").join("C--repo").join("0195-sess").join("tasks");
+        std::fs::create_dir_all(tasks.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(root.join("claude").join("C--repo").join("0195-sess").join("tasks"), &tasks).unwrap();
+        assert_eq!(
+            read_window(&other_root, &tasks.join("real.output"), None, MAX_BYTES_DEFAULT),
+            Err(TaskOutputError::Escaped)
+        );
+        // And the real file under its own root still reads.
+        assert_eq!(read_window(&root, &path, None, MAX_BYTES_DEFAULT).unwrap().text, "fine");
+    }
+
     #[test]
     fn the_budget_is_clamped_to_the_protocols_ceiling() {
-        let dir = tempdir("clamp");
-        let path = dir.join("t.output");
-        std::fs::write(&path, "x").unwrap();
+        let root = tempdir("clamp");
+        let path = output_file(&root, "t.output", b"x");
         // Zero and absurd budgets both land on something legal rather than panicking.
-        assert_eq!(read_window(&path, Some(0), 0).unwrap().text, "x");
-        assert_eq!(read_window(&path, Some(0), u64::MAX).unwrap().text, "x");
+        assert_eq!(read_window(&root, &path, Some(0), 0).unwrap().text, "x");
+        assert_eq!(read_window(&root, &path, Some(0), u64::MAX).unwrap().text, "x");
     }
 }

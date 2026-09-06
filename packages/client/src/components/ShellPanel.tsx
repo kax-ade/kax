@@ -47,7 +47,16 @@ export function ShellPanel({
 }) {
   const t = useT();
   const controller = useController();
-  const read: ReadTaskOutput = readOutput ?? ((s, k, o) => controller.readTaskOutput(s, k, o));
+  /*
+    Stable across renders, and that is load-bearing: `read` is a dependency of the polling effect
+    below, so a closure rebuilt per render restarted the effect on every `setLog` and read again at
+    once - measured at 1,322 requests in 200 ms against a 60 ms interval. (Raised by an independent
+    review.)
+  */
+  const read = useMemo<ReadTaskOutput>(
+    () => readOutput ?? ((s, k, o) => controller.readTaskOutput(s, k, o)),
+    [readOutput, controller],
+  );
 
   const session = useSessionState((s) => s.sessions.get(sessionId));
   const parentTitle = useSessionState((s) => {

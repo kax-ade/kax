@@ -93,6 +93,36 @@ describe("ShellPanel", () => {
     expect(file.read.mock.calls.length).toBe(calls);
   });
 
+  /**
+   * **The production path must poll at `pollMs`, not per render.** With the controller's own
+   * `readTaskOutput` (no injected reader), every `setLog` re-renders the pane; if the read callback
+   * is rebuilt per render the effect restarts and reads again at once, stacking requests and
+   * polling as fast as replies arrive. (Raised by an independent review.)
+   */
+  it("polls once per interval through the controller, however often it re-renders", async () => {
+    let content = "tick\n";
+    const readTaskOutput = vi.fn(async (_s: string, _t: string, offset?: number) => {
+      const from = offset ?? 0;
+      // Every read returns something new, so every read causes a re-render.
+      content += "more\n";
+      return { text: content.slice(from), offset: content.length, size: content.length };
+    });
+    const live = { ...controller, readTaskOutput } as unknown as Controller;
+    const s = store(START);
+    render(
+      <AppProvider value={{ store: s, controller: live }}>
+        <ShellPanel sessionId="s-parent" taskId="bn0zrmlgx" pollMs={60} />
+      </AppProvider>,
+    );
+    await waitFor(() => expect(readTaskOutput).toHaveBeenCalledTimes(1));
+    // A parent transcript event re-renders the pane too.
+    act(() => s.getState().applyEvent(evt(9, "assistant_text", { text: "meanwhile" })));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    // ~200 ms at 60 ms per poll is at most four reads (plus the first); a per-render loop makes dozens.
+    expect(readTaskOutput.mock.calls.length).toBeLessThanOrEqual(5);
+    expect(readTaskOutput.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
   it("says when the machine cannot read the file, and keeps the header", async () => {
     const read = vi.fn(async () => { throw new Error("not found"); });
     render(

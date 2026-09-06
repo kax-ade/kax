@@ -177,18 +177,24 @@ function codexSpawnOutput(data: Record<string, unknown>): { agent_id?: unknown }
 
 /**
  * The notification's parsed tags, when this `status` event is one. The adapter parses them once
- * (`task_notification.rs`); here they are only read, and only a non-empty `toolUseId` is useful,
- * because that is the join to the row.
+ * (`task_notification.rs`); here they are only read. The join to a row is `toolUseId` when the
+ * notification carries one, else `taskId` — the corpus holds Agent notifications with only a
+ * `<task-id>`, and an agent's task id is its agent id, which the launch result named.
  */
-function taskNotificationOf(data: Record<string, unknown>): { toolUseId: string; status?: string; summary?: string } | undefined {
+function taskNotificationOf(
+  data: Record<string, unknown>,
+): { toolUseId?: string; taskId?: string; status?: string; summary?: string } | undefined {
   if (data.phase !== NOTIFICATION_PHASE) return undefined;
   const task = typeof data.task === "object" && data.task !== null ? (data.task as Record<string, unknown>) : undefined;
-  const toolUseId = task?.toolUseId;
-  if (typeof toolUseId !== "string" || toolUseId === "") return undefined;
+  if (!task) return undefined;
+  const toolUseId = typeof task.toolUseId === "string" && task.toolUseId !== "" ? task.toolUseId : undefined;
+  const taskId = typeof task.taskId === "string" && task.taskId !== "" ? task.taskId : undefined;
+  if (toolUseId === undefined && taskId === undefined) return undefined;
   return {
-    toolUseId,
-    ...(typeof task?.status === "string" ? { status: task.status } : {}),
-    ...(typeof task?.summary === "string" ? { summary: task.summary } : {}),
+    ...(toolUseId === undefined ? {} : { toolUseId }),
+    ...(taskId === undefined ? {} : { taskId }),
+    ...(typeof task.status === "string" ? { status: task.status } : {}),
+    ...(typeof task.summary === "string" ? { summary: task.summary } : {}),
   };
 }
 
@@ -261,9 +267,13 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
       // (§2.4): it names the call, and the call is the row's key in both maps.
       const notice = taskNotificationOf(dataOf(event));
       if (!notice) continue;
-      const child = byId.get(notice.toolUseId);
+      const child =
+        (notice.toolUseId === undefined ? undefined : byId.get(notice.toolUseId)) ??
+        (notice.taskId === undefined ? undefined : subagents.find((row) => row.agentId === notice.taskId));
       if (child && child.status === "running") closeOnNotification(child, notice.status, event.ts);
-      const shell = shellById.get(notice.toolUseId);
+      const shell =
+        (notice.toolUseId === undefined ? undefined : shellById.get(notice.toolUseId)) ??
+        (notice.taskId === undefined ? undefined : shells.find((row) => row.taskId === notice.taskId));
       if (shell && shell.status === "running") {
         closeOnNotification(shell, notice.status, event.ts);
         const exitCode = exitCodeOf(notice.summary);

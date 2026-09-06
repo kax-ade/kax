@@ -22,12 +22,20 @@ const TAGS: readonly [tag: string, key: keyof TaskNotificationFields][] = [
   ["summary", "summary"],
 ];
 
-/** Each field present when its tag is; `undefined` when no tag is. */
+/**
+ * Each field present when its tag is; `undefined` when no tag is.
+ *
+ * Only the notification's own tags are read: Claude writes them before the `<result>` that quotes
+ * the child's output, and a `<status>` inside that output is not the task's status. The search
+ * stops at the first `<result>`.
+ */
 export function taskNotificationFields(detail: string): TaskNotificationFields | undefined {
+  const cut = detail.indexOf("<result>");
+  const own = cut < 0 ? detail : detail.slice(0, cut);
   const out: TaskNotificationFields = {};
   let any = false;
   for (const [tag, key] of TAGS) {
-    const body = tagBody(detail, tag);
+    const body = tagBody(own, tag);
     if (body === undefined) continue;
     out[key] = body;
     any = true;
@@ -35,10 +43,7 @@ export function taskNotificationFields(detail: string): TaskNotificationFields |
   return any ? out : undefined;
 }
 
-/**
- * The trimmed text between the first `<tag>` and the `</tag>` after it. First occurrence wins,
- * which is the notification's own: Claude writes its tags before any quoted `<result>`.
- */
+/** The trimmed text between the first `<tag>` and the `</tag>` after it. */
 function tagBody(text: string, tag: string): string | undefined {
   const open = `<${tag}>`;
   const close = `</${tag}>`;

@@ -25,11 +25,14 @@ use serde_json::{json, Value};
 
 /// `{taskId, toolUseId, status, summary}`, each present when its tag is; `None` when no tag is.
 ///
-/// A tag's body is taken verbatim, trimmed. Tags are matched by their exact name so a `<summary>`
-/// quoted *inside* a result cannot be mistaken for the notification's own — the first occurrence
-/// wins, which is the notification's, because Claude writes its own tags before any `<result>`.
+/// A tag's body is taken verbatim, trimmed. Only the notification's **own** tags are read: Claude
+/// writes them before the `<result>` that quotes the child's or the command's output, and that
+/// output is arbitrary text — a `<status>` inside it is not the task's status. So the search
+/// stops at the first `<result>`, and a tag the notification lacks stays absent rather than being
+/// borrowed from the payload. (Raised by an independent review.)
 #[must_use]
 pub fn task_notification_fields(detail: &str) -> Option<Value> {
+    let own = detail.find("<result>").map_or(detail, |at| &detail[..at]);
     let mut out = serde_json::Map::new();
     for (tag, key) in [
         ("task-id", "taskId"),
@@ -37,7 +40,7 @@ pub fn task_notification_fields(detail: &str) -> Option<Value> {
         ("status", "status"),
         ("summary", "summary"),
     ] {
-        if let Some(body) = tag_body(detail, tag) {
+        if let Some(body) = tag_body(own, tag) {
             out.insert(key.to_owned(), json!(body));
         }
     }
@@ -82,16 +85,22 @@ mod tests {
         assert_eq!(task_notification_fields(""), None);
     }
 
-    /// `<status>` inside an agent's `<result>` must not be read as the notification's status when
-    /// the notification has none of its own — the first `<status>` in the text is the one taken,
-    /// and Claude writes the notification's tags before the result.
+    /// A `<status>` inside the quoted `<result>` is the child's text, not the task's status — whether
+    /// or not the notification has a status of its own. Drop the cut at `<result>` and the second
+    /// case reads the child's words as the lifecycle.
     #[test]
-    fn the_first_occurrence_wins() {
+    fn tags_inside_the_result_are_never_the_notifications_own() {
         let fields = task_notification_fields(
             "<status>completed</status><result>the child said <status>failed</status></result>",
         )
         .expect("fields");
         assert_eq!(fields["status"], json!("completed"));
+
+        let borrowed = task_notification_fields(
+            "<task-id>a</task-id><result>see <status>failed</status> and <summary>x</summary></result>",
+        )
+        .expect("fields");
+        assert_eq!(borrowed, json!({ "taskId": "a" }));
     }
 
     #[test]
