@@ -205,6 +205,20 @@ function userRecord(rec: Record<string, any>, opts: TranscriptNormalizeOptions):
   if (text !== undefined) return rec.isMeta === true ? [] : userMessage(text);
   if (!Array.isArray(content)) return [];
 
+  // Record-level facts about the result that only the transcript carries (the live SDK stream's
+  // `tool_result` block has none of them): the child an `Agent` call started, the task a background
+  // `Bash` call became, and whether an `Agent` result is a launch rather than a completion. See
+  // `docs/superpowers/specs/2026-09-07-claude-shells-design.md` §2.3.
+  const result: Record<string, unknown> =
+    typeof rec.toolUseResult === "object" && rec.toolUseResult !== null ? (rec.toolUseResult as Record<string, unknown>) : {};
+  const recordString = (key: string): string | undefined => {
+    const value = result[key];
+    return typeof value === "string" && value.length > 0 ? value : undefined;
+  };
+  const agentId = recordString("agentId");
+  const backgroundTaskId = recordString("backgroundTaskId");
+  const isAsync = result.isAsync === true;
+
   return content.flatMap((block): NormalizedEvent[] => {
     switch (block?.type) {
       case "tool_result":
@@ -215,6 +229,9 @@ function userRecord(rec: Record<string, any>, opts: TranscriptNormalizeOptions):
               toolCallId: block.tool_use_id,
               output: typeof block.content === "string" ? block.content : safeJson(block.content),
               isError: block.is_error === true,
+              ...(agentId === undefined ? {} : { agentId }),
+              ...(backgroundTaskId === undefined ? {} : { backgroundTaskId }),
+              ...(isAsync ? { async: true } : {}),
             },
           },
         ];

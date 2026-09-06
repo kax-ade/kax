@@ -1,4 +1,5 @@
 import type { HumanInput } from "./human-input.js";
+import { taskNotificationFields } from "./task-notification.js";
 import type { NormalizedEvent } from "../types.js";
 
 /**
@@ -78,7 +79,11 @@ export function humanTurn(full: string, extract: (full: string) => HumanInput): 
     // `injected_input` is unreachable today — an emptied payload always matched a rule — but the
     // fallback is the difference between an unforeseen vendor form becoming an unnamed aside and
     // it vanishing off the wire entirely.
-    return [{ kind: "status", data: { phase: injected[0]?.kind ?? "injected_input", detail: full } }];
+    const phase = injected[0]?.kind ?? "injected_input";
+    // A task notification is the end of a background shell's or an async subagent's life, and the
+    // one record naming the call it closes. Parsed here, once, so no client re-reads the XML.
+    const task = phase === "task_notification" ? taskNotificationFields(full) : undefined;
+    return [{ kind: "status", data: task === undefined ? { phase, detail: full } : { phase, detail: full, task } }];
   }
   // `text === full` rather than an empty `injected`: a slash command is *rewritten* to the line the
   // human typed without any of it being injected context, and the markup it replaced still has to

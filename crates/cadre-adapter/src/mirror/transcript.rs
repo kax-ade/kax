@@ -26,7 +26,7 @@ use std::sync::Mutex;
 use cadre_protocol::generated::EventKind;
 use serde_json::{json, Value};
 
-use super::human_input::HumanInput;
+use super::human_input::{HumanInput, InjectionKind};
 use crate::types::NormalizedEvent;
 
 /// Called for every dropped record or block, with its type.
@@ -97,10 +97,17 @@ pub fn human_turn(full: &str, extract: impl Fn(&str) -> HumanInput) -> Vec<Norma
         // the fallback is the difference between an unforeseen vendor form becoming an unnamed
         // aside and it vanishing off the wire entirely.
         let phase = injected.first().map_or("injected_input", |s| s.kind.as_str());
-        return vec![NormalizedEvent::new(
-            EventKind::Status,
-            json!({ "phase": phase, "detail": full }),
-        )];
+        let mut data = json!({ "phase": phase, "detail": full });
+        // A task notification is the end of a background shell's or an async subagent's life, and
+        // the one record naming the call it closes. Parsed here, once, so no client re-reads the
+        // XML (`super::task_notification`). Only for that phase: a `<status>` tag inside some other
+        // injection is not a task's status.
+        if phase == InjectionKind::TaskNotification.as_str() {
+            if let Some(task) = super::task_notification::task_notification_fields(full) {
+                data["task"] = task;
+            }
+        }
+        return vec![NormalizedEvent::new(EventKind::Status, data)];
     }
     // `text == full` rather than an empty `injected`: a slash command is *rewritten* to the line
     // the human typed without any of it being injected context, and the markup it replaced still
@@ -253,6 +260,36 @@ mod tests {
         assert_eq!(events[0].kind, EventKind::Status);
         assert_eq!(events[0].data["phase"], json!("task_notification"));
         assert_eq!(events[0].data["detail"], json!(full));
+        // A notification with none of the tags names no task; the field is absent, not `{}`.
+        assert!(events[0].data.get("task").is_none(), "{:?}", events[0].data);
+    }
+
+    /// The notification is the end of two lifecycles — a background shell's and an async
+    /// subagent's — so its tags are parsed once here rather than by every client that draws a row.
+    /// The shape is Claude Code's, verbatim from a real transcript.
+    #[test]
+    fn a_task_notification_status_carries_its_fields() {
+        let full = "<task-notification>\n<task-id>bn0zrmlgx</task-id>\n<tool-use-id>toolu_013GK</tool-use-id>\n\
+                    <output-file>C:\\tmp\\bn0zrmlgx.output</output-file>\n<status>completed</status>\n\
+                    <summary>Background command \"Watch the CI run\" completed (exit code 0)</summary>\n</task-notification>";
+        let events = human_turn(full, extract_claude_human_input);
+        assert_eq!(events[0].kind, EventKind::Status);
+        assert_eq!(
+            events[0].data["task"],
+            json!({
+                "taskId": "bn0zrmlgx",
+                "toolUseId": "toolu_013GK",
+                "status": "completed",
+                "summary": "Background command \"Watch the CI run\" completed (exit code 0)",
+            })
+        );
+    }
+
+    #[test]
+    fn a_notification_missing_a_tag_omits_that_field() {
+        let full = "<task-notification><task-id>a1</task-id><status>killed</status></task-notification>";
+        let events = human_turn(full, extract_claude_human_input);
+        assert_eq!(events[0].data["task"], json!({ "taskId": "a1", "status": "killed" }));
     }
 
     #[test]
