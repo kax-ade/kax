@@ -55,12 +55,14 @@ use cadre_daemon::SessionManager;
 use cadre_forwarder::host::{BoxFuture, ForwarderHost};
 use cadre_forwarder::Caller;
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, SessionHistoryCmd, SessionHistoryResult, Vendor,
+    ClientCommand, DaemonEvent, SessionHistoryCmd, SessionHistoryResult, SessionTaskOutputCmd,
+    SessionTaskOutputResult, Vendor,
 };
 use cadre_transport::{EventHandler, Subscription};
 
 use crate::projects::{machine_role_resolver, ProjectRoleResolver};
 use crate::search::MirrorIndex;
+use crate::task_output;
 
 /* ------------------------------------------------------------------ *
  * The service
@@ -75,6 +77,9 @@ pub struct HistoryService {
     manager: SessionManager,
     locate: Arc<dyn LocateTranscript>,
     index: Arc<MirrorIndex>,
+    /// Where Claude's `claude/<slug>/<sessionId>/tasks/` tree is rooted — the machine's temp
+    /// directory in production, a scratch directory in tests. See [`crate::task_output`].
+    task_output_root: PathBuf,
 }
 
 impl std::fmt::Debug for HistoryService {
@@ -90,7 +95,62 @@ impl HistoryService {
         locate: Arc<dyn LocateTranscript>,
         index: Arc<MirrorIndex>,
     ) -> Arc<Self> {
-        Arc::new(Self { index, locate, manager })
+        Self::with_task_output_root(manager, locate, index, std::env::temp_dir())
+    }
+
+    /// [`Self::new`] with Claude's task-output tree rooted somewhere other than the machine's temp
+    /// directory. Tests use it; production has exactly one root, the one Claude writes to.
+    #[must_use]
+    pub fn with_task_output_root(
+        manager: SessionManager,
+        locate: Arc<dyn LocateTranscript>,
+        index: Arc<MirrorIndex>,
+        task_output_root: PathBuf,
+    ) -> Arc<Self> {
+        Arc::new(Self { index, locate, manager, task_output_root })
+    }
+
+    /// Read one window of a background shell's output (`session.taskOutput`).
+    ///
+    /// Answered here beside `session.history` because the first question is the same — where is
+    /// this session's transcript — and the path to the output file is derived from that answer
+    /// ([`crate::task_output::output_path`]). Only Claude writes such files; another vendor's
+    /// session is refused with a reason rather than searched for one.
+    pub async fn task_output(&self, cmd: &SessionTaskOutputCmd) -> SessionTaskOutputResult {
+        let Some((transcript, vendor)) = self.target(&cmd.session_id).await else {
+            return task_output_failed(cmd, "no transcript on this machine for that session");
+        };
+        if vendor != Vendor::Claude {
+            return task_output_failed(cmd, "only a Claude session has background shells");
+        }
+        let path = match task_output::output_path(&self.task_output_root, &transcript, &cmd.task_id) {
+            Ok(path) => path,
+            Err(err) => return task_output_failed(cmd, &err.to_string()),
+        };
+        let offset = cmd.offset.and_then(|o| u64::try_from(o).ok());
+        let max_bytes = clamp_u64(cmd.max_bytes, task_output::MAX_BYTES, task_output::MAX_BYTES_DEFAULT);
+        let outcome =
+            tokio::task::spawn_blocking(move || task_output::read_window(&path, offset, max_bytes))
+                .await;
+        match outcome {
+            Ok(Ok(window)) => SessionTaskOutputResult {
+                error: None,
+                machine_id: cmd.machine_id.clone(),
+                offset: i64::try_from(window.offset).unwrap_or(i64::MAX),
+                request_id: cmd.request_id.clone(),
+                session_id: cmd.session_id.clone(),
+                size: i64::try_from(window.size).unwrap_or(i64::MAX),
+                task_id: cmd.task_id.clone(),
+                text: window.text,
+                r#type: SessionTaskOutputResult::TYPE.to_owned(),
+            },
+            Ok(Err(err)) => task_output_failed(cmd, &err.to_string()),
+            Err(err) => {
+                // Answered rather than dropped, for the reason `history` gives above.
+                eprintln!("[cadre] the task output read panicked: {err}");
+                task_output_failed(cmd, &task_output::TaskOutputError::Unreadable("panic".into()).to_string())
+            }
+        }
     }
 
     /// Read one window.
@@ -224,6 +284,37 @@ pub fn history_refusal(cmd: &SessionHistoryCmd) -> SessionHistoryResult {
     failed(cmd, "this machine is not shared with you")
 }
 
+/// The `session.taskOutput` command, if this is one.
+#[must_use]
+pub fn task_output_command(command: &ClientCommand) -> Option<&SessionTaskOutputCmd> {
+    match command {
+        ClientCommand::SessionTaskOutputCmd(cmd) => Some(cmd),
+        _ => None,
+    }
+}
+
+/// A `session.taskOutput` reply carrying a reason instead of a window. `offset`/`size` are zero so
+/// a client that ignores `error` reads "nothing here" rather than a position to resume from.
+fn task_output_failed(cmd: &SessionTaskOutputCmd, reason: &str) -> SessionTaskOutputResult {
+    SessionTaskOutputResult {
+        error: Some(reason.to_owned()),
+        machine_id: cmd.machine_id.clone(),
+        offset: 0,
+        request_id: cmd.request_id.clone(),
+        session_id: cmd.session_id.clone(),
+        size: 0,
+        task_id: cmd.task_id.clone(),
+        text: String::new(),
+        r#type: SessionTaskOutputResult::TYPE.to_owned(),
+    }
+}
+
+/// The `session.taskOutput` reply a caller who may not read this machine gets.
+#[must_use]
+pub fn task_output_refusal(cmd: &SessionTaskOutputCmd) -> SessionTaskOutputResult {
+    task_output_failed(cmd, "this machine is not shared with you")
+}
+
 /* ------------------------------------------------------------------ *
  * The relay decorator
  * ------------------------------------------------------------------ */
@@ -265,6 +356,16 @@ impl ForwarderHost for RelayHistoryHost {
 
     fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            // `session.taskOutput` rides the same decorator: same transcript, same gate.
+            if let Some(cmd) = task_output_command(&command) {
+                if (self.role_for)(caller).is_none() {
+                    caller.reply(DaemonEvent::SessionTaskOutputResult(task_output_refusal(cmd)));
+                    return;
+                }
+                let result = self.history.task_output(cmd).await;
+                caller.reply(DaemonEvent::SessionTaskOutputResult(result));
+                return;
+            }
             let Some(cmd) = history_command(&command) else {
                 self.inner.handle(command, caller).await;
                 return;
@@ -529,6 +630,116 @@ mod tests {
     }
 
     /* -------------------------------------------------------------- *
+     * session.taskOutput
+     * -------------------------------------------------------------- */
+
+    /// A Claude layout under a scratch root: the transcript at `projects/<slug>/<sessionId>.jsonl`
+    /// and the shell's output at `<root>/claude/<slug>/<sessionId>/tasks/<taskId>.output`.
+    fn claude_layout(dir: &std::path::Path, output: Option<&str>) -> (PathBuf, PathBuf) {
+        let transcript_dir = dir.join("projects").join("C--repo");
+        std::fs::create_dir_all(&transcript_dir).unwrap();
+        let transcript = transcript_dir.join("0195-sess.jsonl");
+        std::fs::write(&transcript, "").unwrap();
+        let root = dir.join("tmp");
+        if let Some(text) = output {
+            let tasks = root.join("claude").join("C--repo").join("0195-sess").join("tasks");
+            std::fs::create_dir_all(&tasks).unwrap();
+            std::fs::write(tasks.join("bn0zrmlgx.output"), text).unwrap();
+        }
+        (transcript, root)
+    }
+
+    fn task_service(
+        manager: &SessionManager,
+        transcript: PathBuf,
+        vendor: Vendor,
+        root: PathBuf,
+    ) -> Arc<HistoryService> {
+        let index = MirrorIndex::new();
+        index.set(Arc::new(move || {
+            vec![TrackedTranscript {
+                listed: true,
+                modified_ms: 1_755_000_000_000,
+                path: transcript.clone(),
+                session_id: "s-mirrored".to_owned(),
+                vendor,
+            }]
+        }));
+        HistoryService::with_task_output_root(
+            manager.clone(),
+            Arc::new(crate::transcripts::VendorTranscripts),
+            index,
+            root,
+        )
+    }
+
+    fn task_cmd(session_id: &str, task_id: &str, offset: Option<i64>) -> SessionTaskOutputCmd {
+        SessionTaskOutputCmd {
+            machine_id: "m1".to_owned(),
+            max_bytes: None,
+            offset,
+            request_id: "r1".to_owned(),
+            session_id: session_id.to_owned(),
+            task_id: task_id.to_owned(),
+            r#type: SessionTaskOutputCmd::TYPE.to_owned(),
+        }
+    }
+
+    /// **The whole point: the output file is found from the transcript, never from a path the
+    /// client sent.** Two reads — the tail, then what was appended after it.
+    #[tokio::test]
+    async fn a_task_output_read_finds_the_file_beside_the_transcript() {
+        let dir = tempdir("task-output");
+        let manager = manager();
+        let (transcript, root) = claude_layout(&dir, Some("building...\n"));
+        let service = task_service(&manager, transcript, Vendor::Claude, root.clone());
+
+        let first = service.task_output(&task_cmd("s-mirrored", "bn0zrmlgx", None)).await;
+        assert_eq!(first.error, None, "{first:?}");
+        assert_eq!(first.text, "building...\n");
+        assert_eq!((first.offset, first.size), (12, 12));
+        assert_eq!((first.request_id.as_str(), first.machine_id.as_str(), first.task_id.as_str()), ("r1", "m1", "bn0zrmlgx"));
+
+        let file = root.join("claude").join("C--repo").join("0195-sess").join("tasks").join("bn0zrmlgx.output");
+        std::fs::write(&file, "building...\ndone\n").unwrap();
+        let more = service.task_output(&task_cmd("s-mirrored", "bn0zrmlgx", Some(first.offset))).await;
+        assert_eq!(more.text, "done\n");
+        assert_eq!((more.offset, more.size), (17, 17));
+    }
+
+    /// The reason a client sees when the file is not on this machine (a different `TMPDIR`, a
+    /// cleaned temp directory) — a reply, not a silence, and not a window either.
+    #[tokio::test]
+    async fn a_task_output_read_of_a_missing_file_is_answered_not_found() {
+        let dir = tempdir("task-missing");
+        let manager = manager();
+        let (transcript, root) = claude_layout(&dir, None);
+        let service = task_service(&manager, transcript, Vendor::Claude, root);
+        let result = service.task_output(&task_cmd("s-mirrored", "bn0zrmlgx", None)).await;
+        assert_eq!(result.error.as_deref(), Some("not found"), "{result:?}");
+        assert_eq!((result.offset, result.size), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_malformed_task_id_and_a_codex_session_are_refused() {
+        let dir = tempdir("task-refused");
+        let manager = manager();
+        let (transcript, root) = claude_layout(&dir, Some("x"));
+        let service = task_service(&manager, transcript.clone(), Vendor::Claude, root.clone());
+        let result = service.task_output(&task_cmd("s-mirrored", "../../etc/passwd", None)).await;
+        assert!(result.error.is_some(), "{result:?}");
+        assert!(result.text.is_empty());
+
+        let codex = task_service(&manager, transcript, Vendor::Codex, root);
+        let result = codex.task_output(&task_cmd("s-mirrored", "bn0zrmlgx", None)).await;
+        assert!(result.error.as_deref().unwrap_or_default().contains("Claude"), "{result:?}");
+
+        let unknown = service.task_output(&task_cmd("s-nowhere", "bn0zrmlgx", None)).await;
+        assert!(unknown.error.is_some());
+        assert_eq!(unknown.request_id, "r1", "a refusal must correlate, or it never settles");
+    }
+
+    /* -------------------------------------------------------------- *
      * The relay surface
      * -------------------------------------------------------------- */
 
@@ -604,6 +815,49 @@ mod tests {
         assert_eq!(results[0].request_id, "r1");
         assert!(results[0].error.is_some(), "{:?}", results[0]);
         assert!(results[0].events.is_empty(), "a refused read leaks no history");
+    }
+
+    /// The same gate, for the same reason, on `session.taskOutput`: a stranger's read of a shell's
+    /// output is a reply with a reason and no text, and a sharee's is the text.
+    #[tokio::test]
+    async fn task_output_over_the_relay_is_gated_by_the_machine_role() {
+        let dir = tempdir("task-relay");
+        let manager = manager();
+        manager.set_default_role("guest", Role::Observer);
+        let (transcript, root) = claude_layout(&dir, Some("hi\n"));
+        let host = RelayHistoryHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            task_service(&manager, transcript, Vendor::Claude, root),
+            &manager,
+        );
+
+        let wire = Arc::new(Wire::default());
+        host.handle(
+            ClientCommand::SessionTaskOutputCmd(task_cmd("s-mirrored", "bn0zrmlgx", None)),
+            &wire.relay_caller("stranger"),
+        )
+        .await;
+        host.handle(
+            ClientCommand::SessionTaskOutputCmd(task_cmd("s-mirrored", "bn0zrmlgx", None)),
+            &wire.relay_caller("guest"),
+        )
+        .await;
+
+        let results: Vec<SessionTaskOutputResult> = wire
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                DaemonEvent::SessionTaskOutputResult(r) => Some(r.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results.len(), 2, "both answered, neither dropped: {results:?}");
+        assert!(results[0].error.is_some(), "the stranger is refused: {:?}", results[0]);
+        assert!(results[0].text.is_empty(), "a refused read leaks no output");
+        assert_eq!(results[1].error, None, "the sharee reads: {:?}", results[1]);
+        assert_eq!(results[1].text, "hi\n");
     }
 
     /// A relay caller the machine *is* shared with reads it, and so does the owner.
@@ -722,5 +976,53 @@ mod tests {
         assert_eq!(reply.request_id, "r1");
         assert!(reply.error.is_none(), "{reply:?}");
         assert!(!reply.events.is_empty(), "the same reader answers on both surfaces: {reply:?}");
+    }
+
+    /// The same silent failure mode for `session.taskOutput`: drop the dispatch branch in
+    /// `DaemonHost` and this runs to its deadline.
+    #[tokio::test]
+    async fn the_local_socket_answers_a_task_output_read_rather_than_dropping_it() {
+        use cadre_transport::SessionHost;
+
+        let dir = tempdir("local-task-output");
+        let manager = manager();
+        let (transcript, root) = claude_layout(&dir, Some("from the socket\n"));
+        let host = crate::host::DaemonHost::new(
+            manager.clone(),
+            None,
+            Arc::new(|| unreachable!("daemon.info is not asked for here")),
+            Arc::new(|| {}),
+        )
+        .with_history(task_service(&manager, transcript, Vendor::Claude, root));
+
+        let channel = Arc::new(Collector::default());
+        let ctx = Arc::new(cadre_transport::ReplyContext::new(
+            "c1".to_owned(),
+            true,
+            Arc::clone(&channel) as Arc<dyn cadre_transport::ReplyChannel>,
+        ));
+        host.handle(
+            ClientCommand::SessionTaskOutputCmd(task_cmd("s-mirrored", "bn0zrmlgx", None)),
+            &ctx,
+        );
+
+        let reply = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let found = channel.events.lock().unwrap().iter().find_map(|event| match event {
+                    DaemonEvent::SessionTaskOutputResult(r) => Some(r.clone()),
+                    _ => None,
+                });
+                if let Some(found) = found {
+                    return found;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the local socket must answer session.taskOutput; a dropped command reads as a timeout");
+
+        assert_eq!(reply.request_id, "r1");
+        assert_eq!(reply.error, None, "{reply:?}");
+        assert_eq!(reply.text, "from the socket\n");
     }
 }
