@@ -35,7 +35,8 @@ pub struct ServiceFacts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TokenCaller {
     pub connection_id: String,
-    pub session_id: String,
+    pub session_id: Option<String>,
+    pub workspace: String,
     pub plugin_id: String,
     pub contribution_id: String,
     pub instance_id: Option<String>,
@@ -209,7 +210,7 @@ impl DownloadTokens {
 /// Hold the caps, dropping the earliest-expiring (least recently re-minted) record first.
 fn evict(records: &mut HashMap<String, DownloadRecord>, caller: &TokenCaller, per_caller: usize, total: usize) {
     let same = |r: &DownloadRecord| {
-        r.caller.connection_id == caller.connection_id && r.caller.session_id == caller.session_id
+        r.caller.connection_id == caller.connection_id && r.caller.session_id == caller.session_id && r.caller.workspace == caller.workspace
     };
     let oldest = |records: &HashMap<String, DownloadRecord>, mine: bool| {
         records
@@ -246,7 +247,8 @@ mod tests {
     fn caller(connection: &str) -> TokenCaller {
         TokenCaller {
             connection_id: connection.into(),
-            session_id: "s1".into(),
+            session_id: Some("s1".into()),
+            workspace: "/ws".into(),
             plugin_id: "asset-studio".into(),
             contribution_id: "asset-studio.editor".into(),
             instance_id: Some("tab".into()),
@@ -279,6 +281,22 @@ mod tests {
         assert!(tokens.redeem("nope", &caller("c1"), 500).is_err(), "malformed");
         assert!(tokens.redeem(&issued.token, &caller("c1"), 1_000).is_err(), "expired");
         assert_eq!(tokens.live(), 0);
+    }
+
+    #[test]
+    fn project_tokens_cannot_be_redeemed_in_another_workspace_or_session() {
+        let tokens = DownloadTokens::with_limits(1_000, 8, 8);
+        let mut project = caller("c1");
+        project.session_id = None;
+        project.workspace = "/game-a".into();
+        let token = tokens.issue(&project, "/game-a", &facts("v1"), 100, 0).unwrap();
+        let mut other = project.clone();
+        other.workspace = "/game-b".into();
+        assert!(tokens.redeem(&token.token, &other, 100).is_err());
+        other = project.clone();
+        other.session_id = Some("s1".into());
+        assert!(tokens.redeem(&token.token, &other, 100).is_err());
+        assert!(tokens.redeem(&token.token, &project, 100).is_ok());
     }
 
     #[test]

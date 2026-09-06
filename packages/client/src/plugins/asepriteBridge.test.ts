@@ -52,7 +52,7 @@ describe("Pixel Studio through the frame bridge", () => {
     vi.mocked(readAsepriteDraft).mockResolvedValue({ name: "hero.ase", bytes });
     const { session } = setup(false);
     const state = await session.handle(request("editor.state")) as PluginBridgeCallResult;
-    expect(readAsepriteDraft).toHaveBeenCalledWith(identity);
+    expect(readAsepriteDraft).toHaveBeenCalledWith(identity, expect.any(Function));
     expect(state.result).toMatchObject({ name: "hero.ase", canAsk: false, empty: false });
     expect(new Uint8Array((state.result as { bytes: ArrayBuffer }).bytes)).toEqual(bytes);
     expect((await save(session, "hero.ase", bytes)).result).toEqual({ saved: true });
@@ -150,7 +150,7 @@ describe("Pixel Studio through the frame bridge", () => {
     const bytes = png(), blobId = await stage(session, bytes);
     const result = await session.handle(request("editor.ask", { prompt: "Refine the outline", fileName: "hero.png", blobId, selection: { x: 3, y: 4, width: 1, height: 1 } })) as PluginBridgeCallResult;
     expect(result.result).toEqual({ sent: true });
-    expect(sendImage).toHaveBeenCalledWith(identity, "Refine the outline\n\nPixel Studio selection: x=3, y=4, width=1, height=1.", { fileName: "hero.png", bytes });
+    expect(sendImage).toHaveBeenCalledWith(identity, "Refine the outline\n\nPixel Studio selection: x=3, y=4, width=1, height=1.", { fileName: "hero.png", bytes }, expect.any(AbortSignal));
     const forged = await session.handle(request("editor.ask", {}, { sessionId: "someone-else" }));
     expect(forged?.type).toBe("cadre-plugin-bridge.error");
     expect(sendImage).toHaveBeenCalledTimes(1);

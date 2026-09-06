@@ -1,3 +1,4 @@
+import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { emptyConfigStore } from "../store/configStore.js";
 import { emptyCredentialStore } from "../store/credentials.js";
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
@@ -2254,7 +2255,7 @@ function WorkbenchBoot({
         setMachinePluginEnabled(pluginId: string, enabled: boolean) {
           const current = store.getState().machines.get(machineId)?.plugins ?? [];
           const next = current.map((plugin) => (plugin.manifest.id === pluginId ? { ...plugin, enabled } : plugin));
-          store.getState().setMachinePlugins(machineId, next);
+          store.getState().setMachinePlugins(machineId, next, store.getState().machines.get(machineId)?.supportsProjectContext);
           // Both writes `Controller.settlePlugins` would make -- see the note where the plugin
           // roster is first seeded in `workbenchScenario`.
           mirrorMachinePlugins(machineId, next);
@@ -2615,6 +2616,8 @@ function workbenchScenario(
      * the seed is the read.
      */
     pluginEnabled?: boolean;
+    noSession?: boolean;
+    extraPluginProject?: boolean;
     /** With `pluginEnabled`, open an editor plugin before marking the screenshot ready: `true` is Asset Studio. */
     openPlugin?: boolean | PluginOpenTarget;
     /** With `pluginEnabled`, turn the Desktop Pet on too, so its widget floats over the workbench. */
@@ -2663,7 +2666,7 @@ function workbenchScenario(
         || (options.pbrEnabled === true && plugin.manifest.id === "3d-previewer")
         || (options.asepriteEnabled === true && plugin.manifest.id === "aseprite"),
     }));
-    store.getState().setMachinePlugins("machine-studio", enabled);
+    store.getState().setMachinePlugins("machine-studio", enabled, true);
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
     // paths read this, never the store -- see `pluginRegistry.ts`'s header). A real boot keeps the
     // two in step through `Controller.settlePlugins`; this scenario has no controller round trip
@@ -2678,11 +2681,13 @@ function workbenchScenario(
     if (options.uiStudioEnabled) installUiStudioFixture();
     if (options.pbrEnabled) installThreeDPreviewerFixture(store);
     if (options.asepriteEnabled) installAsepriteFixture();
+    setPluginHostRuntime({ ...requirePluginHostRuntime(), currentContextId: () => store.getState().active.contextId });
   }
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
   // to read, so a shell with sessions and no project can open no file at all.
-  store.getState().applyEvent({ type: "project.list.result", projects: [WORKBENCH_PROJECT] });
+  store.getState().applyEvent({ type: "project.list.result", projects: [WORKBENCH_PROJECT, ...(options.extraPluginProject ? [{ ...WORKBENCH_PROJECT, projectId: "project-other", name: "Other Game", path: "C:/work/other-game" }] : [])] });
+  if (!options.noSession) {
   seedSession(
     store,
     claudeSession("session-editor", EDITOR_CWD, {
@@ -2728,6 +2733,7 @@ function workbenchScenario(
         : []),
     ],
   );
+  }
   if (options.presence) {
     seedPresence(store, "session-editor", [
       { userId: "gui-scenario", name: "Scenario User", role: "owner", verified: true },
@@ -6046,6 +6052,20 @@ function TitleStorm({ store, count, burst }: { store: StoreApi<SessionState>; co
 }
 
 export const SCENARIOS: Scenario[] = [
+  {
+    id: "plugin-sidebar-isolation",
+    title: "Plugin checkout isolation",
+    description: "Private editor tabs survive chat and project switches with separate drafts.",
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true,
+      asepriteEnabled: true, secondSession: true, extraPluginProject: true }); },
+  },
+  {
+    id: "plugin-sidebar-standalone",
+    title: "Independent project plugins",
+    description: "Four enabled editor plugins, one project and no conversations.",
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true,
+      asepriteEnabled: true, uiStudioEnabled: true, pbrEnabled: true, noSession: true }); },
+  },
   {
     id: "unknown-states",
     title: "States that do not know",

@@ -17,7 +17,7 @@
  */
 
 import type { ViewerRendered } from "@cadre/3d-previewer-plugin/contract";
-import { pluginSessionWorkspace, type PluginWriteState } from "../plugins/hostInstall.js";
+import { pluginWorkspace, type PluginWriteState } from "../plugins/hostInstall.js";
 import { registerThreeDPreviewerBridge } from "../plugins/threeDPreviewerBridge.js";
 import { workbenchFileSystem } from "../workbench/services.js";
 import { MARKDOWN_DOCUMENT_PNG_B64 } from "./seed.js";
@@ -241,7 +241,7 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
   if (installed !== undefined) return installed;
   const rendered: ViewerRendered[] = [];
   const unregister = registerThreeDPreviewerBridge({
-    workspaceFor: (machineId, sessionId) => pluginSessionWorkspace(store.getState(), machineId, sessionId),
+    workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId, pluginId: "3d-previewer", contributionId: "3d-previewer.editor" }),
     fileSystemFor: workbenchFileSystem,
     onRendered: (_identity, report) => { rendered.push(report); },
   });
