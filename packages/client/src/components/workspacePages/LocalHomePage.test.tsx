@@ -1,0 +1,417 @@
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { MachineProvider, Vendor } from "@cadre/protocol";
+import { LocalDaemonContext } from "../../daemon/context.js";
+import { INERT_LOCAL_DAEMON, type LocalDaemonControls } from "../../daemon/useLocalDaemon.js";
+import type { DaemonStatus } from "../../platform/localDaemon.js";
+import { PlatformProvider } from "../../platform/context.js";
+import { emptyCredentialStore } from "../../store/credentials.js";
+import { createLocalConfigStore } from "../../store/configStore.js";
+import type { Platform } from "../../platform/types.js";
+import { AppProvider } from "../../react/context.js";
+import type { Controller, MachineProvidersSnapshot } from "../../store/controller.js";
+import { createSessionStore, LOCAL_CONTEXT_ID } from "../../store/store.js";
+import { getWorkspaceRoute, resetWorkspacePage } from "./route.js";
+import { LocalHomePage } from "./LocalHomePage.js";
+
+beforeEach(() => {
+  resetWorkspacePage();
+  localStorage.clear();
+});
+
+const opened: string[] = [];
+
+/** Tauri, because this page only ever renders in a local context on a box with an engine. */
+function desktopPlatform(): Platform {
+  return {
+    kind: "tauri",
+    hasLocalDaemon: true,
+    localDaemon: null,
+    credentials: emptyCredentialStore,
+    config: createLocalConfigStore(),
+    async getAppVersion() { return "test"; },
+    themeReader() { return null; },
+    async exportTheme() {},
+    async openExternal(url: string) { opened.push(url); },
+  };
+}
+
+function daemonAt(state: DaemonStatus["state"] | null, over: Partial<LocalDaemonControls> = {}): LocalDaemonControls {
+  return {
+    ...INERT_LOCAL_DAEMON,
+    available: true,
+    status: state === null ? null : { state, url: "ws://127.0.0.1:7878", ...(state === "stopped" ? { canStart: true } : {}) },
+    ...over,
+  };
+}
+
+function signedIn(vendor: Vendor): MachineProvider {
+  return {
+    vendor,
+    mode: "cli",
+    profiles: [],
+    reference: { entries: [{ key: "account.email", value: "dev@example.test" }] },
+  } as unknown as MachineProvider;
+}
+
+function signedOut(vendor: Vendor): MachineProvider {
+  return { vendor, mode: "cli", profiles: [], reference: { entries: [] } } as unknown as MachineProvider;
+}
+
+function snapshot(providers: MachineProvider[]): MachineProvidersSnapshot {
+  return {
+    providers,
+    models: [],
+    harvest: undefined,
+    modelVersions: undefined,
+    providerVersions: undefined,
+    modelDefaults: undefined,
+  };
+}
+
+/**
+ * A store shaped like a connected local workspace: one roster machine, and whatever folders the
+ * case wants.
+ */
+function localStore(options: {
+  capabilities?: Vendor[];
+  unavailable?: { vendor: Vendor; reason: string }[];
+  projects?: number;
+  /**
+   * The engine step reads the **connection** rather than the local process probe — see
+   * `SetupInput.connected`. Connected by default, which is what every case about a later step wants.
+   */
+  connected?: boolean;
+} = {}) {
+  const store = createSessionStore();
+  store.getState().setConnection(options.connected === false ? "error" : "connected");
+  store.getState().setMachines(
+    [
+      {
+        machineId: "local",
+        name: "This machine",
+        online: true,
+        capabilities: options.capabilities ?? [],
+        lastSeenAt: "2026-09-06T09:00:00.000Z",
+        ...(options.unavailable === undefined ? {} : { unavailable: options.unavailable }),
+      },
+    ] as never,
+    LOCAL_CONTEXT_ID,
+  );
+  const count = options.projects ?? 0;
+  if (count > 0) {
+    store.getState().applyEvent({
+      type: "project.list.result",
+      projects: Array.from({ length: count }, (_, index) => ({
+        projectId: `p-${index}`,
+        machineId: "local",
+        name: `project ${index}`,
+        path: `C:/work/p${index}`,
+        vcs: "git",
+        createdAt: "2026-09-06T09:00:00.000Z",
+      })),
+    } as never);
+  }
+  return store;
+}
+
+function mount(options: {
+  daemon?: LocalDaemonControls;
+  store?: ReturnType<typeof localStore>;
+  providers?: MachineProvider[];
+} = {}) {
+  const readMachineProviders = vi.fn(async () => snapshot(options.providers ?? []));
+  const controller = { readMachineProviders } as unknown as Controller;
+  render(
+    <PlatformProvider value={desktopPlatform()}>
+      <AppProvider value={{ store: options.store ?? localStore(), controller }}>
+        <LocalDaemonContext.Provider value={options.daemon ?? daemonAt("running")}>
+          <LocalHomePage onOpenSettings={vi.fn()} />
+        </LocalDaemonContext.Provider>
+      </AppProvider>
+    </PlatformProvider>,
+  );
+  return { readMachineProviders };
+}
+
+/** Which step the page is offering, read the way a screen reader would. */
+function offered(): string | null {
+  return document.querySelector('[aria-current="step"]')?.getAttribute("data-step") ?? null;
+}
+
+/** Every enabled button inside the checklist, which is what the one-action rule is about. */
+function stepButtons(): string[] {
+  return [...document.querySelectorAll("li[data-step] button")]
+    .filter((node) => !(node as HTMLButtonElement).disabled)
+    .map((node) => node.textContent ?? "");
+}
+
+describe("LocalHomePage", () => {
+  it("offers the engine and nothing else while it is down", async () => {
+    const start = vi.fn();
+    mount({ daemon: daemonAt("stopped", { start }), store: localStore({ projects: 2, connected: false }) });
+
+    await waitFor(() => expect(offered()).toBe("engine"));
+    expect(stepButtons()).toEqual(["Start the engine"]);
+
+    await userEvent.setup().click(screen.getByLabelText("start the engine on this machine"));
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it("says the engine is starting, and offers nothing while it is", async () => {
+    mount({ daemon: daemonAt("stopped", { busy: "start" }), store: localStore({ connected: false }) });
+    await waitFor(() => expect(screen.getByText("Starting…")).toBeDefined());
+    // A Start button during a start would be a second attempt at the thing already happening.
+    expect(stepButtons()).toEqual([]);
+  });
+
+  it("offers an install for an agent the machine cannot launch, and names the daemon's reason", async () => {
+    mount({
+      store: localStore({ unavailable: [{ vendor: "claude", reason: "claude: not found on PATH" }] }),
+    });
+
+    await waitFor(() => expect(offered()).toBe("agent"));
+    expect(screen.getByText(/claude: not found on PATH/)).toBeDefined();
+
+    opened.length = 0;
+    await userEvent.setup().click(screen.getByLabelText("open the Claude install instructions"));
+    await waitFor(() => expect(opened).toEqual(["https://docs.claude.com/en/docs/claude-code/setup"]));
+  });
+
+  it("hands over the sign-in command for an agent that is installed but signed out", async () => {
+    /*
+      The two failures this page exists to tell apart. An installed-but-signed-out vendor gets the
+      command rather than an install page — sending somebody to reinstall a CLI they already have is
+      the wrong instruction, and it is the one a page that could not tell them apart would give.
+    */
+    mount({ store: localStore({ capabilities: ["claude"] }), providers: [signedOut("claude")] });
+
+    await waitFor(() => expect(screen.getByText("claude auth login")).toBeDefined());
+    expect(screen.queryByLabelText("open the Claude install instructions")).toBeNull();
+    expect(offered()).toBe("agent");
+  });
+
+  it("offers a folder once an agent is ready", async () => {
+    mount({ store: localStore({ capabilities: ["claude"] }), providers: [signedIn("claude")] });
+
+    await waitFor(() => expect(offered()).toBe("folder"));
+    expect(stepButtons()).toEqual(["Choose a folder"]);
+  });
+
+  it("offers one agent even when two are in trouble", async () => {
+    /*
+      The defect the first screenshot of this page showed: Claude signed out beside an absent Codex
+      rendered "Copy" *and* "Install Codex". Both vendors are still reported - hiding Codex would
+      leave a reader wondering whether CADRE had noticed - but only one carries a control.
+    */
+    mount({
+      store: localStore({
+        capabilities: ["claude"],
+        unavailable: [{ vendor: "codex", reason: "codex: not found on PATH" }],
+      }),
+      providers: [signedOut("claude")],
+    });
+
+    await waitFor(() => expect(offered()).toBe("agent"));
+    expect(stepButtons()).toEqual(["Copy"]);
+    expect(screen.getByText(/codex: not found on PATH/)).toBeDefined();
+    expect(screen.queryByLabelText("open the Codex install instructions")).toBeNull();
+  });
+
+  it("keeps exactly one control live whatever is outstanding", async () => {
+    // The rule the whole page exists for, asserted on the DOM rather than on `setupSteps` — a
+    // correct step list rendered with two live buttons would still lose the reader.
+    mount({
+      store: localStore({ capabilities: ["claude"], projects: 2 }),
+      providers: [signedOut("claude")],
+    });
+
+    await waitFor(() => expect(offered()).toBe("agent"));
+    // The folder step is `done` here and must offer nothing, and the agent rows for the vendors that
+    // are not this machine's problem must offer nothing either.
+    expect(stepButtons()).toEqual(["Copy"]);
+  });
+
+  it("becomes the hub once everything is set up", async () => {
+    mount({
+      store: localStore({ capabilities: ["claude"], projects: 2 }),
+      providers: [signedIn("claude")],
+    });
+
+    await waitFor(() => expect(screen.getByLabelText("start a new chat on this machine")).toBeDefined());
+    // No checklist left: a set-up machine is not shown three ticks for ever.
+    expect(document.querySelectorAll("li[data-step]")).toHaveLength(0);
+    expect(screen.getByText(/Claude ready · 2 folders/)).toBeDefined();
+  });
+
+  it("routes into this machine's settings from the hub", async () => {
+    // The reachability half of the reported defect: machine settings has to be gettable from a
+    // machine with nothing running on it.
+    mount({
+      store: localStore({ capabilities: ["claude"], projects: 1 }),
+      providers: [signedIn("claude")],
+    });
+
+    await waitFor(() => expect(screen.getByLabelText("settings for this machine")).toBeDefined());
+    await userEvent.setup().click(screen.getByRole("button", { name: "Providers" }));
+
+    expect(getWorkspaceRoute()).toMatchObject({ page: "machine", machineId: "local", section: "providers" });
+  });
+
+  /**
+   * **The whole page, not just the checklist, keeps to one action.**
+   *
+   * The four machine-settings links used to render on both faces, on the argument that a link
+   * navigates rather than changes anything. An independent review called that a violation and was
+   * right: an engine-down page carried "Start the engine" plus five underlined links. It is also
+   * wrong on its own terms — all four of those pages read the machine, so with no engine they open
+   * onto nothing.
+   *
+   * The exception is App settings, which is where the daemon URL is and is therefore the one route
+   * that is useful in exactly the state the others are not.
+   */
+  it("keeps the machine's settings links out of the setup faces, but not the way to the daemon URL", async () => {
+    mount({ daemon: daemonAt("stopped"), store: localStore({ connected: false }) });
+
+    await waitFor(() => expect(offered()).toBe("engine"));
+    expect(screen.queryByLabelText("settings for this machine")).toBeNull();
+    for (const name of ["General", "Providers", "Permissions", "View"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    expect(screen.getByRole("button", { name: "App settings" })).toBeDefined();
+  });
+
+  /**
+   * Start is offered on exactly the states the daemon controls offer it on.
+   *
+   * A probe in flight, a refused start and a port held by a stranger all leave the engine step
+   * outstanding, and a Start button on any of them would either race the probe that was about to
+   * find a daemon or press something the daemon controls deliberately refuse. Raised by an
+   * independent review.
+   */
+  it("withholds Start where the daemon controls would refuse it", async () => {
+    for (const daemon of [
+      daemonAt(null),
+      daemonAt("failed"),
+      { ...daemonAt("stopped"), status: { state: "stopped" as const, url: "ws://127.0.0.1:7878", canStart: false } },
+    ]) {
+      const view = render(
+        <PlatformProvider value={desktopPlatform()}>
+          <AppProvider
+            value={{
+              store: localStore({ connected: false }),
+              controller: { readMachineProviders: vi.fn(async () => snapshot([])) } as unknown as Controller,
+            }}
+          >
+            <LocalDaemonContext.Provider value={daemon}>
+              <LocalHomePage />
+            </LocalDaemonContext.Provider>
+          </AppProvider>
+        </PlatformProvider>,
+      );
+      await waitFor(() => expect(offered()).toBe("engine"));
+      expect(stepButtons()).toEqual([]);
+      view.unmount();
+    }
+  });
+
+  /**
+   * The offered step always has something under it, even when nothing is known.
+   *
+   * Engine up, roster not yet arrived: every agent is `unknown`, every `AgentRow` draws nothing, and
+   * the page had a step marked current with a blank space beneath it. Raised by an independent
+   * review; the honest answer is to say what is being waited for.
+   */
+  it("says what it is waiting for rather than showing an empty offered step", async () => {
+    mount({ store: localStore() });
+    await waitFor(() => expect(offered()).toBe("agent"));
+    expect(screen.getByText("Asking this machine what it can run…")).toBeDefined();
+  });
+
+  it("asks again while an agent is outstanding, and stops once one is ready", async () => {
+    vi.useFakeTimers();
+    try {
+      const { readMachineProviders } = mount({
+        store: localStore({ capabilities: ["claude"] }),
+        providers: [signedOut("claude")],
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(readMachineProviders).toHaveBeenCalledTimes(1);
+
+      /*
+        The sign-in happens in a terminal this app cannot see and nothing on the wire announces it,
+        so without this the reader who did exactly what they were told would be looking at a page
+        insisting they had not.
+      */
+      await act(async () => { await vi.advanceTimersByTimeAsync(11_000); });
+      expect(readMachineProviders.mock.calls.length).toBeGreaterThan(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * A read slower than the interval must still land.
+   *
+   * Every tick used to bump the generation guard, so a read taking longer than five seconds was
+   * superseded by the tick that followed it and its answer thrown away — for ever, against a
+   * consistently slow daemon, while a new request piled up every five seconds. Raised by an
+   * independent review; the fix is an in-flight latch, and this is what would have caught it.
+   */
+  it("does not stack or starve reads that outlive the poll interval", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveRead: ((value: MachineProvidersSnapshot) => void) | undefined;
+      const readMachineProviders = vi.fn(
+        () => new Promise<MachineProvidersSnapshot>((resolve) => { resolveRead = resolve; }),
+      );
+      render(
+        <PlatformProvider value={desktopPlatform()}>
+          <AppProvider
+            value={{
+              store: localStore({ capabilities: ["claude"] }),
+              controller: { readMachineProviders } as unknown as Controller,
+            }}
+          >
+            <LocalDaemonContext.Provider value={daemonAt("running")}>
+              <LocalHomePage />
+            </LocalDaemonContext.Provider>
+          </AppProvider>
+        </PlatformProvider>,
+      );
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(readMachineProviders).toHaveBeenCalledTimes(1);
+
+      // Four intervals go by with the first read still in the air. No second request is made.
+      await act(async () => { await vi.advanceTimersByTimeAsync(21_000); });
+      expect(readMachineProviders).toHaveBeenCalledTimes(1);
+
+      // And when it finally answers, the answer is used rather than discarded as stale. Asserted
+      // straight after the flush rather than through `waitFor`, which polls on real timers and would
+      // simply hang while these are mocked.
+      await act(async () => {
+        resolveRead?.(snapshot([signedOut("claude")]));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByText("claude auth login")).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks once and never again on a machine that is set up", async () => {
+    vi.useFakeTimers();
+    try {
+      const { readMachineProviders } = mount({
+        store: localStore({ capabilities: ["claude"], projects: 1 }),
+        providers: [signedIn("claude")],
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(readMachineProviders).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -65,7 +65,10 @@ function fakeDaemon(overrides: Partial<LocalDaemon> = {}): LocalDaemon {
 }
 
 /** Renders the hook and exposes its latest value, so a test can drive the real React lifecycle. */
-function mountHook(daemon: LocalDaemon | null, options: { onRunning?: () => void } = {}) {
+function mountHook(
+  daemon: LocalDaemon | null,
+  options: { onRunning?: () => void; autoStart?: boolean; pollIntervalMs?: number } = {},
+) {
   const seen: { current: LocalDaemonControls | null } = { current: null };
   function Probe() {
     seen.current = useLocalDaemon({ daemon, url: URL, ...options });
@@ -527,6 +530,102 @@ describe("useLocalDaemon", () => {
       expect(seen.current?.actionError).toBeNull();
       held.resolve(runningStatus());
       await flush();
+    });
+  });
+
+  describe("the automatic start (2026-09-06 D1)", () => {
+    it("starts a daemon by itself when the first probe finds nothing listening", async () => {
+      const daemon = fakeDaemon();
+      const onRunning = vi.fn();
+      const { seen } = mountHook(daemon, { autoStart: true, onRunning });
+      await flush();
+
+      expect(daemon.start).toHaveBeenCalledTimes(1);
+      expect(seen.current?.status?.state).toBe("running");
+      // The same reconnect a manual start drives. Without it the app would hold a running daemon and
+      // a dead socket, which reads to the user as the start having failed.
+      expect(onRunning).toHaveBeenCalledTimes(1);
+    });
+
+    it("does nothing at all when it is not asked to", async () => {
+      // The default, and what every scenario and every other unit test depends on: rendering this
+      // hook must not spawn a process.
+      const daemon = fakeDaemon();
+      mountHook(daemon);
+      await flush();
+      expect(daemon.start).not.toHaveBeenCalled();
+    });
+
+    it("leaves a port held by something else alone", async () => {
+      /*
+        7.7's rule, inherited rather than reinterpreted: a conflict is reported, never answered by
+        spawning a second daemon onto the same port.
+      */
+      const conflict: DaemonStatus = {
+        state: "stopped",
+        url: URL,
+        canStart: false,
+        error: { kind: "port-in-use", message: "port 7878 is in use by another process" },
+      };
+      const daemon = fakeDaemon({ status: vi.fn(async () => conflict) });
+      mountHook(daemon, { autoStart: true });
+      await flush();
+      expect(daemon.start).not.toHaveBeenCalled();
+    });
+
+    it("leaves a daemon that failed to start alone", async () => {
+      const failed: DaemonStatus = {
+        state: "failed",
+        url: URL,
+        error: { kind: "node-missing", message: "Node.js was not found" },
+      };
+      const daemon = fakeDaemon({ status: vi.fn(async () => failed) });
+      mountHook(daemon, { autoStart: true });
+      await flush();
+      expect(daemon.start).not.toHaveBeenCalled();
+    });
+
+    it("does not try a second time after its own start failed", async () => {
+      /*
+        The whole of why this is not a supervisor. The start fails, the next poll reports `stopped`,
+        and the condition that fired the first attempt is true again - so without the latch this is a
+        crash loop nobody can see, which is precisely what 7.8 refused.
+      */
+      const daemon = fakeDaemon({
+        start: vi.fn(async () => {
+          throw new Error("the engine exited immediately");
+        }),
+      });
+      const { seen } = mountHook(daemon, { autoStart: true, pollIntervalMs: 5 });
+      await flush();
+      expect(daemon.start).toHaveBeenCalledTimes(1);
+
+      // Several further poll ticks, each producing the very state that triggered the first attempt.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      });
+      await flush();
+      expect(daemon.start).toHaveBeenCalledTimes(1);
+      // And the reader is left looking at the failure, with the manual Start still on offer.
+      expect(seen.current?.status?.state).not.toBe("running");
+    });
+
+    it("does not start a second daemon when one dies while the app is open", async () => {
+      // Running at boot, gone by a later poll. 7.8 says report it and stop there; the latch is what
+      // keeps the automatic start from overriding that.
+      let answer: DaemonStatus = runningStatus();
+      const daemon = fakeDaemon({ status: vi.fn(async () => answer) });
+      const { seen } = mountHook(daemon, { autoStart: true, pollIntervalMs: 5 });
+      await flush();
+      expect(daemon.start).not.toHaveBeenCalled();
+
+      answer = STOPPED;
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      });
+      await flush();
+      expect(daemon.start).not.toHaveBeenCalled();
+      expect(seen.current?.status?.state).toBe("stopped");
     });
   });
 });

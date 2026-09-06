@@ -40,6 +40,7 @@ import { installUiStudioFixture } from "./uiStudioFixture.js";
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
+import { LocalHomePage } from "../components/workspacePages/LocalHomePage.js";
 import { MachineSettingsPage } from "../components/workspacePages/MachineSettingsPage.js";
 import { PluginStorePage } from "../components/workspacePages/PluginStorePage.js";
 import type { MachineSettingsRoute, MachineSettingsSection } from "../components/workspacePages/route.js";
@@ -789,11 +790,20 @@ function withDaemon(
   { store, controller }: { store: StoreApi<SessionState>; controller: Controller },
   daemon: LocalDaemon | null,
   children: ReactNode,
+  /**
+   * Opt in to the automatic start (design 2026-09-06 D1).
+   *
+   * **Off for every scenario but the one that is about it**, which is the same rule the app entry
+   * follows from the other side: a page whose point is a stopped daemon must not have that daemon
+   * start underneath the screenshot. One scenario turns it on deliberately.
+   */
+  autoStart = false,
 ): ReactElement {
   return (
     <AppProvider value={{ store, controller }}>
       <LocalDaemonProvider
         daemon={daemon}
+        autoStart={autoStart}
         onRunning={() => { window.__cadreDaemonReconnects = (window.__cadreDaemonReconnects ?? 0) + 1; }}
       >
         {children}
@@ -806,6 +816,7 @@ export function renderApp(
   store: StoreApi<SessionState>,
   controller: Controller,
   daemon: LocalDaemon | null = null,
+  options: { autoStart?: boolean } = {},
 ): ReactElement {
   return withDaemon(
     { store, controller },
@@ -813,6 +824,7 @@ export function renderApp(
     <Suspense fallback={<div data-scenario-loading className="h-screen bg-background text-foreground" />}>
       <App />
     </Suspense>,
+    options.autoStart ?? false,
   );
 }
 
@@ -4633,6 +4645,88 @@ function daemonPanelContext(): ScenarioContext {
   const context = createScenarioContext({ connection: "connected", themeMode: "light" });
   context.store.getState().setConnection("error");
   return context;
+}
+
+/** One vendor's row as `machine.providers.read` answers it: signed in, or looked at and empty. */
+function scenarioProvider(vendor: Vendor, signedIn: boolean): MachineProvider {
+  return {
+    vendor,
+    mode: "cli",
+    profiles: [],
+    reference: {
+      entries: signedIn ? [{ key: "account.email", value: "dev@example.test" }] : [],
+    },
+  } as unknown as MachineProvider;
+}
+
+/**
+ * The local home page in one stated condition (design 2026-09-06 §4).
+ *
+ * Renders the page rather than the shell, and seeds the four things it reads: the daemon's state,
+ * the roster row's capabilities and `unavailable` list, the provider snapshot, and how many folders
+ * are registered. `AppShell` deciding to *open* it is a different claim, covered by a unit test and
+ * by the cold-start e2e walk.
+ */
+function homeScenario(
+  store: StoreApi<SessionState>,
+  controller: Controller,
+  setup: {
+    /**
+     * `stopped` seeds a **disconnected** store as well as a stopped probe, because the engine step
+     * reads the connection and the Start button reads the probe. A scenario that moved only one of
+     * them would be a state the app cannot actually be in.
+     */
+    daemonState: "running" | "stopped";
+    capabilities: Vendor[];
+    unavailable?: { vendor: Vendor; reason: string }[];
+    providers?: MachineProvider[];
+    projects?: number;
+  },
+): ReactElement {
+  store.getState().setConnection(setup.daemonState === "running" ? "connected" : "error");
+  seedMachines(store, [
+    {
+      machineId: "local",
+      name: "This machine",
+      online: true,
+      capabilities: setup.capabilities,
+      lastSeenAt: "2026-09-06T09:00:00.000Z",
+      ...(setup.unavailable === undefined ? {} : { unavailable: setup.unavailable }),
+    },
+  ]);
+  const projects = setup.projects ?? 0;
+  if (projects > 0) {
+    store.getState().applyEvent({
+      type: "project.list.result",
+      projects: Array.from({ length: projects }, (_, index) => ({
+        projectId: `p-${index}`,
+        machineId: "local",
+        name: `project-${index}`,
+        path: `C:/work/project-${index}`,
+        vcs: "git",
+        createdAt: "2026-09-06T09:00:00.000Z",
+      })),
+    } as never);
+  }
+  const scenarioController: Controller = {
+    ...controller,
+    async readMachineProviders() {
+      return {
+        providers: setup.providers ?? [],
+        models: [],
+        harvest: undefined,
+        modelVersions: undefined,
+        providerVersions: undefined,
+        modelDefaults: undefined,
+      };
+    },
+  };
+  const daemon = scenarioDaemon(
+    setup.daemonState === "running"
+      ? daemonRunning("app", true)
+      : { state: "stopped", url: DAEMON_URL, canStart: true },
+  );
+  return renderComponent(store, scenarioController, <LocalHomePage />, daemon);
 }
 
 function recoveryDeviceOptions(prefix: string, count: number): RecoveryDeviceOption[] {
@@ -11237,39 +11331,46 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "daemon-opens-settings",
-    title: "Daemon Missing - Settings opens itself",
+    title: "Daemon Missing - the app starts one",
     description:
-      "The launch a user actually meets with no daemon running: the app opens Settings on "
-      + "Connection by itself, where the daemon on this machine is started and managed. Nothing was "
-      + "clicked to get here.",
+      "The launch a user actually meets with no daemon running (design 2026-09-06 D1). The app "
+      + "starts one by itself and says so; it no longer opens Settings, which used to arrive over a "
+      + "problem that was already solving itself. Nothing was clicked to get here.",
     render() {
       const { store, controller } = daemonPanelContext();
       const daemon = scenarioDaemon({ state: "stopped", url: DAEMON_URL, canStart: true }, {
         start: async () => {
           window.__cadreDaemonCalls = [...(window.__cadreDaemonCalls ?? []), "start"];
-          return daemonRunning("app", true);
+          /*
+            Never resolves, which is what holds the shot: the panel this scenario is *of* exists
+            only while a start is in flight, and a start that answered would take it away before
+            anything could be photographed or asserted. The call itself is recorded above, so the
+            "it started one by itself" claim is still checkable.
+          */
+          return new Promise<DaemonStatus>(() => {});
         },
       });
-      // Retry is part of what this scenario is for - it re-derives the condition that opened the
-      // dialog, which is what the once-per-session guard has to survive - so the dial is counted
-      // and swallowed, leaving the store in `error` and the panel on screen. A real connect would
-      // move the store to `connecting` and take the panel away mid-assertion.
+      // The dial is counted and swallowed, leaving the store in `error`: a real connect would move
+      // it to `connecting` and take the overlay away mid-assertion.
       const scenarioController: Controller = {
         ...controller,
         async connect() {
           window.__cadreConnectCalls = (window.__cadreConnectCalls ?? 0) + 1;
         },
       };
-      return renderApp(store, scenarioController, daemon);
+      // The one scenario that opts in - see `withDaemon`. Every other page keeps its daemon exactly
+      // as it was written.
+      return renderApp(store, scenarioController, daemon, { autoStart: true });
     },
   },
   {
     id: "daemon-stopped",
     title: "Daemon Stopped (Start button)",
     description:
-      "The panel behind the Settings dialog the app opened itself - dismissed here, which is the "
-      + "one gesture between a user and this screen. No `cadre up`: this app owns a daemon it can "
-      + "start, so the seam's Start button and a route back into Settings are the whole answer.",
+      "A daemon this app can start, with the app's own automatic start off - a `cadre up` the user "
+      + "stopped, say. No `cadre up` hint: this app owns a daemon it can start, so the seam's Start "
+      + "button and a route back into Settings are the whole answer. The workspace nav beside it is "
+      + "inert, because every page it opens needs a daemon to answer.",
     render() {
       const { store, controller } = daemonPanelContext();
       // Start succeeds, so the interaction test can also prove the reconnect that follows it.
@@ -11279,27 +11380,31 @@ export const SCENARIOS: Scenario[] = [
           return daemonRunning("app", true);
         },
       });
-      return (
-        <AutoClickByLabel label="close settings">{renderApp(store, controller, daemon)}</AutoClickByLabel>
-      );
+      /*
+        No `close settings` wrapper any more. The app used to open Settings on a daemonless launch
+        and this scenario dismissed it to reach the panel underneath; it starts a daemon instead
+        (D1), so there is no dialog to dismiss and waiting for one hangs the page.
+      */
+      return renderApp(store, controller, daemon);
     },
   },
   {
     id: "daemon-starting",
     title: "Daemon Starting",
-    description: "A start in flight: the button is disabled and busy while the detached spawn is probed.",
+    description:
+      "A start in flight. The failure panel yields to one headed 'Starting the engine' - the app "
+      + "has already done the thing the failure panel would have invited, so reporting a failure "
+      + "over it would be describing the previous moment.",
     render() {
       const { store, controller } = daemonPanelContext();
       const daemon = scenarioDaemon({ state: "stopped", url: DAEMON_URL, canStart: true }, {
         // A start that never settles, which is exactly what the in-flight state looks like.
         start: () => new Promise<DaemonStatus>(() => {}),
       });
-      // Settings first: the app opens it on a daemonless launch, and this scenario is about the
-      // panel's button, which would otherwise be one of two identically labelled ones on screen.
+      // Straight to the panel's Start button: there is no Settings dialog in front of it now, so
+      // the label is unambiguous without dismissing anything first.
       return (
-        <AutoClickByLabel label={["close settings", "start daemon"]}>
-          {renderApp(store, controller, daemon)}
-        </AutoClickByLabel>
+        <AutoClickByLabel label="start daemon">{renderApp(store, controller, daemon)}</AutoClickByLabel>
       );
     },
   },
@@ -11318,10 +11423,10 @@ export const SCENARIOS: Scenario[] = [
           });
         },
       });
+      // No `close settings` step: the app starts a daemon on a daemonless launch rather than
+      // opening Settings (D1), so waiting for a dialog to dismiss hangs the page.
       return (
-        <AutoClickByLabel label={["close settings", "start daemon"]}>
-          {renderApp(store, controller, daemon)}
-        </AutoClickByLabel>
+        <AutoClickByLabel label="start daemon">{renderApp(store, controller, daemon)}</AutoClickByLabel>
       );
     },
   },
@@ -11386,10 +11491,10 @@ export const SCENARIOS: Scenario[] = [
           });
         },
       });
+      // No `close settings` step: the app starts a daemon on a daemonless launch rather than
+      // opening Settings (D1), so waiting for a dialog to dismiss hangs the page.
       return (
-        <AutoClickByLabel label={["close settings", "start daemon"]}>
-          {renderApp(store, controller, daemon)}
-        </AutoClickByLabel>
+        <AutoClickByLabel label="start daemon">{renderApp(store, controller, daemon)}</AutoClickByLabel>
       );
     },
   },
@@ -12021,6 +12126,60 @@ export const SCENARIOS: Scenario[] = [
           },
         }),
       );
+    },
+  },
+  /*
+    The three faces of the local workspace's home page (design 2026-09-06 §4).
+
+    Rendered as the page rather than through the whole app, for the reason `MachineSettingsPage`'s
+    own scenarios give: the shell would need a running daemon and a live provider read to reach any
+    of these states, and what is being photographed is the page. `AppShell` opening it is covered by
+    a unit test and by the e2e walk instead.
+  */
+  {
+    id: "local-home-engine",
+    title: "Local Home - the engine is down",
+    description:
+      "A fresh install with nothing running. Three steps, and exactly one enabled control: Start "
+      + "the engine. The two behind it say what they are waiting for rather than hiding.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return homeScenario(store, controller, {
+        daemonState: "stopped",
+        capabilities: [],
+      });
+    },
+  },
+  {
+    id: "local-home-agent",
+    title: "Local Home - an agent to sign in",
+    description:
+      "The engine is up and Claude is installed but signed out, while Codex is not installed at "
+      + "all. The two failures get different answers: a command to copy, and an install page.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude"],
+        unavailable: [{ vendor: "codex", reason: "codex: not found on PATH" }],
+        providers: [scenarioProvider("claude", false)],
+      });
+    },
+  },
+  {
+    id: "local-home-ready",
+    title: "Local Home - the hub",
+    description:
+      "Everything set up, which is what a local workspace shows between chats: New chat, a line "
+      + "reporting what is ready, and the routes into this machine's settings.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude", "codex"],
+        providers: [scenarioProvider("claude", true), scenarioProvider("codex", true)],
+        projects: 2,
+      });
     },
   },
   {

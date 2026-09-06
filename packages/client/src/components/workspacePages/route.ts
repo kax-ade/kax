@@ -35,10 +35,17 @@
 import { useSyncExternalStore } from "react";
 import type { Vendor } from "@cadre/protocol";
 
-export type WorkspacePageId = "search" | "plugins" | "settings" | "members" | "machine";
+export type WorkspacePageId = "search" | "plugins" | "settings" | "members" | "machine" | "home";
 
-/** The four that are opened by name alone, which is every page the workspace nav lists. */
-export type PlainWorkspacePageId = Exclude<WorkspacePageId, "machine">;
+/**
+ * The four that are opened by name alone, which is every page the workspace nav lists.
+ *
+ * `home` is excluded along with `machine`, and for the mirror-image reason: it is not a destination
+ * anybody navigates *to*. It is what a local workspace shows when nothing is open, opened by
+ * `AppShell` rather than by a row, so a nav entry for it would be a button that means "stop looking
+ * at what you are looking at". See {@link openLocalHome}.
+ */
+export type PlainWorkspacePageId = Exclude<WorkspacePageId, "machine" | "home">;
 
 /** A heading on the settings page a caller can ask to be scrolled to. */
 export type WorkspaceSettingsAnchor = "general" | "invite" | "connection" | "machines";
@@ -93,6 +100,7 @@ export interface MachineSettingsRoute extends RouteCommon {
 }
 
 export type WorkspaceRoute =
+  | (RouteCommon & { readonly page: "home" })
   | (RouteCommon & { readonly page: "search" })
   | (RouteCommon & { readonly page: "plugins"; readonly machineId?: string })
   | (RouteCommon & { readonly page: "members" })
@@ -181,6 +189,26 @@ export function openMachineSettings(options: {
 export function closeWorkspacePage(): void {
   if (route === undefined) return;
   route = undefined;
+  emit();
+}
+
+/**
+ * Show the local workspace's home page (design 2026-09-06 §4.1).
+ *
+ * Its own function rather than an id passed to {@link openWorkspacePage}, and **idempotent** rather
+ * than nonce-bumping, which is the difference that matters: every other page is opened by a person
+ * pressing something, so a second press is a second request and the nonce is what carries it. This
+ * one is opened by a *condition* -- a local context with no session and no page -- which is
+ * re-evaluated on every render of the effect that watches it. Bumping the nonce there would hand
+ * `useSyncExternalStore` a new object on every pass and re-render every subscriber for ever.
+ *
+ * So a home route that is already open is left exactly as it is, and the function answers whether it
+ * did anything only in the sense that the store is unchanged.
+ */
+export function openLocalHome(): void {
+  if (route?.page === "home") return;
+  nonce += 1;
+  route = { page: "home", nonce };
   emit();
 }
 

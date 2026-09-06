@@ -45,7 +45,11 @@ describe("DaemonUnavailable", () => {
     );
 
     expect(screen.queryByText("cadre up")).toBeNull();
-    expect(screen.getByText(/Settings under/)).toBeDefined();
+    // The hint names both moves the reader has here, and leads with the fact that the app already
+    // tried (design 2026-09-06 §5.1): a panel that says "start it below" without saying an
+    // automatic start had failed reads as though nothing had been attempted.
+    expect(screen.getByText(/starts one by itself/)).toBeDefined();
+    expect(screen.getByText(/under Connection/)).toBeDefined();
     fireEvent.click(screen.getByLabelText("open daemon settings"));
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
     // Still the same panel: the URL that was tried, and Retry.

@@ -337,6 +337,45 @@ describe("buildChatListModel with an org tree", () => {
   });
 
   /**
+   * The row a fresh local install must have (design 2026-09-06 D7).
+   *
+   * Nothing has run here, nothing is registered, and the roster's one machine still gets a row —
+   * because that row's *name* is the only route into machine settings (`MachineSection`), so
+   * without it the whole surface was unreachable on the machine that most needs it.
+   */
+  it("lists the one machine of a local workspace even with nothing running on it", () => {
+    const model = buildChatListModel({
+      machines: [machine("local", "This machine")],
+      sessions: [],
+      projects: [],
+      transcripts: new Map(),
+    });
+
+    expect(model.hosts.map((host) => host.machineId)).toEqual(["local"]);
+    expect(model.hosts[0]!.sessions).toEqual([]);
+    // `known`, so the row's `+` and its settings route are both offered rather than refused.
+    expect(model.hosts[0]!.known).toBe(true);
+  });
+
+  it("does not invent a row for a machine only a session named", () => {
+    /*
+      The synthetic group `groupSessionsByMachine` appends for an id the roster does not carry. It
+      has nothing to configure and no `+` that could work, so the local arm must not pick it up —
+      and the roster arm must still list the real machine beside it.
+    */
+    const model = buildChatListModel({
+      machines: [machine("local", "This machine")],
+      sessions: [session("s-1", { machineId: "ghost", cwd: "C:/elsewhere" })],
+      projects: [],
+      transcripts: new Map(),
+    });
+
+    const ghost = model.hosts.find((host) => host.machineId === "ghost");
+    expect(ghost?.known).not.toBe(true);
+    expect(model.hosts.find((host) => host.machineId === "local")?.known).toBe(true);
+  });
+
+  /**
    * A machine scoped to another workspace is not a place this project can run, so it gets no row and
    * no `+`. `machineForWorkspace` is the filter, and the reason is that offering the row would be
    * offering a spawn the relay would refuse.

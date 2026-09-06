@@ -20,6 +20,15 @@
  * Reconnection is *not* invented here. A start that reports `running` calls back into the caller's
  * existing connect path (`controller.connect()`, which claims a generation of its own), and a poll
  * that merely notices a daemon never dials - that stays the user's Retry.
+ *
+ * # {@link UseLocalDaemonOptions.autoStart} is a boot action, not a supervisor
+ *
+ * The open-box design (2026-09-06 D1) has the app start a daemon rather than describe a terminal
+ * command. That does **not** reopen 7.8: the start fires at most once per hook instance, only from
+ * the state {@link canOfferStart} accepts, and a failure is left exactly where a failed manual start
+ * leaves it. Nothing retries. A daemon that dies an hour later is still reported and still not
+ * resurrected, which is the whole of what invariant 3's neighbour was protecting - a crash loop
+ * reappearing silently is worse than one the user can see.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -32,6 +41,7 @@ import type {
 } from "../platform/localDaemon.js";
 import {
   DAEMON_POLL_INTERVAL_MS,
+  canOfferStart,
   canOfferStop,
   daemonPortFromUrl,
   daemonStatusFromError,
@@ -120,10 +130,18 @@ export interface UseLocalDaemonOptions {
   /** Called after a start *this hook made* reports `running`. Drive the existing connect path. */
   onRunning?: () => void;
   pollIntervalMs?: number;
+  /**
+   * Start a daemon by ourselves when the first settled probe finds nothing listening.
+   *
+   * **Off by default**, which is not timidity: every unit test and every scenario renders this hook,
+   * and a default-on option would have all of them spawning processes. The desktop entry opts in;
+   * see the header note on why this is not the supervisor 7.8 refused.
+   */
+  autoStart?: boolean;
 }
 
 export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonControls {
-  const { daemon, url, onRunning, pollIntervalMs = DAEMON_POLL_INTERVAL_MS } = options;
+  const { daemon, url, onRunning, pollIntervalMs = DAEMON_POLL_INTERVAL_MS, autoStart = false } = options;
   const port = daemonPortFromUrl(url);
 
   const [status, setStatus] = useState<DaemonStatus | null>(null);
@@ -303,6 +321,34 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
   const start = useCallback(() => {
     void runAction("start", (daemonRef) => daemonRef.start(port));
   }, [port, runAction]);
+
+  /**
+   * The one automatic start (2026-09-06 D1): a fresh install should not have to be told to open a
+   * terminal, or even to press a button, for the process the app owns.
+   *
+   * **The chance is spent on the first settled probe, whatever that probe said**, which is what
+   * makes this a boot action rather than a supervisor. A latch that only counted *attempts* is not
+   * enough and the difference is not theoretical: a daemon that is running at launch and dies an
+   * hour later would still satisfy "nothing listening, never attempted", so the app would silently
+   * resurrect it — the crash loop 7.8 refused, arrived at by a different route. Its own test in
+   * `useLocalDaemon.test.tsx` fences that, and caught exactly this.
+   *
+   * So `chanceSpent` is set for a `running` first probe too. From then on nothing here fires again:
+   * a daemon that dies is reported by the poll and left alone, and the manual Start button — which
+   * is on screen in precisely that state — is the way back.
+   *
+   * `canOfferStart` is the same predicate the button is gated on, so "nothing is listening" is the
+   * only state a start actually happens in. A port held by a stranger, a `node-missing` diagnosis
+   * and a previous failure all report themselves and are all left for the reader. And nothing
+   * happens while `status` is `null`, so this never races the probe that would have found a daemon.
+   */
+  const chanceSpent = useRef(false);
+  useEffect(() => {
+    if (!autoStart || chanceSpent.current || status === null) return;
+    chanceSpent.current = true;
+    if (busyRef.current !== null || !canOfferStart(status)) return;
+    start();
+  }, [autoStart, start, status]);
 
   /*
    * No gate, and that is the change. `cadre daemon stop` has always stopped any daemon whose token it

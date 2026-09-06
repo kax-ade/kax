@@ -171,6 +171,17 @@ export const connection = {
     dismiss: "Later",
   },
 
+  /**
+   * The engine is coming up, which is what a cold launch shows now that the app starts one by
+   * itself (design 2026-09-06 §5.1). Its own block rather than a third `daemonUnavailable` variant,
+   * because this is not a failure - see `EngineStarting`.
+   */
+  engineStarting: {
+    sectionAria: "engine starting",
+    title: "Starting the engine",
+    body: "CADRE runs your agents through an engine on this machine. It watches your folders, and it keeps running after you close this window - so your work carries on when the app is not open.",
+  },
+
   daemonUnavailable: {
     sectionAria: "daemon unavailable",
     titleNoDaemon: "No daemon reachable",
@@ -180,10 +191,22 @@ export const connection = {
      * than two half-sentences either side of it: where that word falls is a property of the
      * language, and splitting it would hand a translator "CADRE drives agents through a" alone.
      * Rendered through `<Trans>`, which is why this value carries markup and no other does.
+     *
+     * It says what the engine *does* rather than only naming it. The old text - "CADRE drives
+     * agents through a cadred daemon on this machine" - named a process and left the reader to
+     * guess why they should want one, on the first screen a new install shows.
      */
-    noDaemonBody: "CADRE drives agents through a <mono>cadred</mono> daemon on this machine. Nothing answered at:",
+    noDaemonBody: "CADRE runs your agents through an engine on this machine - a <mono>cadred</mono> daemon that watches your folders and keeps running after you close this window. Nothing answered at:",
     failedLead: "Tried to connect to:",
-    manageHint: "This app can run one for you. Start it below, or manage it in Settings under Connection.",
+    /**
+     * Says what the app *does*, never that it just tried and failed.
+     *
+     * "This time it couldn't" is a claim about one attempt, and this panel is shown in states where
+     * no attempt was made: a daemon that was running at launch and died an hour later gets no
+     * automatic start at all (that is the supervisor rule, deliberately), and so does any caller
+     * with the automatic start switched off. Raised by an independent review.
+     */
+    manageHint: "The app starts one by itself when it can. Start it below, or change where it looks in Settings, under Connection.",
     terminalHint: "Start one in a terminal:",
     retryAria: "retry daemon connection",
     retry: "Retry",
