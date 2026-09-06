@@ -100,7 +100,7 @@ impl StudioConfig {
 #[derive(Clone, Debug)]
 pub struct Caller {
     pub workspace: Workspace,
-    pub session_id: String,
+    pub session_id: Option<String>,
     pub connection_id: String,
     /// The enable generation the caller was admitted under — carried, never re-read.
     pub generation: u64,
@@ -244,14 +244,9 @@ impl Router {
         if !CONTRIBUTIONS.contains(&call.contribution_id.as_str()) {
             return Err(StudioError::denied("no-policy", "The Asset Studio has no such contribution."));
         }
-        let Some(session_id) = call.context.session_id.clone().filter(|id| !id.is_empty()) else {
-            return Err(StudioError {
-                denial: Some("session-unknown".into()),
-                ..StudioError::recoverable("WORKSPACE_REQUIRED", "An Asset Studio call has to name the session it is for.")
-            });
-        };
+        let session_id = call.context.session_id.clone();
         let requester = cadre_fs::requester_of(ctx);
-        let workspace = self.inner.authorizer.resolve(&session_id, &requester, access_of(&call.method)).await?;
+        let workspace = self.inner.authorizer.resolve_context(&call.context, &requester, access_of(&call.method)).await?;
         Ok(Caller { workspace, session_id, connection_id: ctx.connection_id().to_string(), generation })
     }
 
@@ -292,6 +287,7 @@ impl Router {
         TokenCaller {
             connection_id: caller.connection_id.clone(),
             session_id: caller.session_id.clone(),
+            workspace: caller.workspace.root.clone(),
             plugin_id: call.plugin_id.clone(),
             contribution_id: call.contribution_id.clone(),
             instance_id: call.instance_id.clone(),
@@ -489,7 +485,7 @@ mod tests {
     fn call(method: &str) -> PluginCall {
         PluginCall {
             r#type: PluginCall::TYPE.to_string(),
-            context: PluginContextRef { machine_id: "m1".into(), session_id: Some("s1".into()) },
+            context: PluginContextRef { workspace_path: None, machine_id: "m1".into(), session_id: Some("s1".into()) },
             plugin_id: ASSET_STUDIO_PLUGIN_ID.into(),
             contribution_id: ASSET_STUDIO_EDITOR_CONTRIBUTION.into(),
             instance_id: Some("tab-1".into()),

@@ -360,6 +360,7 @@ fn config_result(
 
 fn result(store: &PluginsStore, machine_id: String, request_id: Option<String>) -> DaemonEvent {
     DaemonEvent::MachinePluginsResult(MachinePluginsResult {
+        supports_project_context: Some(true),
         r#type: MachinePluginsResult::TYPE.to_string(),
         machine_id: Some(machine_id),
         request_id,
@@ -1554,7 +1555,7 @@ mod tests {
     fn plugin_call(plugin_id: &str, contribution_id: &str, method: &str) -> ClientCommand {
         ClientCommand::PluginCall(cadre_protocol::generated::PluginCall {
             r#type: "plugin.call".to_string(),
-            context: cadre_protocol::generated::PluginContextRef { machine_id: "m-1".to_string(), session_id: Some("sess-a".to_string()) },
+            context: cadre_protocol::generated::PluginContextRef { workspace_path: None, machine_id: "m-1".to_string(), session_id: Some("sess-a".to_string()) },
             plugin_id: plugin_id.to_string(),
             contribution_id: contribution_id.to_string(),
             instance_id: Some("tab-1".to_string()),

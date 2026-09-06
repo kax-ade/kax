@@ -1,0 +1,104 @@
+import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, it, vi } from "vitest";
+import { createSessionStore } from "../store/store.js";
+import type { Controller } from "../store/controller.js";
+import { AppProvider } from "../react/context.js";
+import { PluginSidebar } from "./PluginSidebar.js";
+import { resetWorkspacePage } from "./workspacePages/route.js";
+import manifest from "../../../../plugins/aseprite/manifest.json";
+import { MachinePluginState } from "@cadre/protocol";
+
+const open = vi.fn(async () => {});
+const register = vi.hoisted(() => vi.fn());
+vi.mock("../workbench/pluginPane.js", () => ({ registerPluginEditor: register }));
+const project = { projectId: "p1", machineId: "m1", name: "Game", path: "/game", health: "ok" as const,
+  vcs: { kind: "none", config: {}, capabilities: { isolation: "none" as const, branches: false, aheadBehind: false,
+    merge: false, fileStatus: false, stage: false, needsConnection: false }, refKind: "none" as const } };
+const plugin = MachinePluginState.parse({ manifest, enabled: true });
+function mount(extraMachine = false) {
+  const store = createSessionStore();
+  store.getState().setMachines([{ machineId: "m1", name: "Mac", online: true, capabilities: [], lastSeenAt: "" },
+    ...(extraMachine ? [{ machineId: "m2", name: "PC", online: true, capabilities: [], lastSeenAt: "" }] : [])]);
+  store.getState().applyEvent({ type: "project.list.result", projects: [project] });
+  store.getState().setMachinePlugins("m1", [plugin], true);
+  if (extraMachine) {
+    store.getState().applyEvent({ type: "project.list.result", projects: [{ ...project, projectId: "p2", machineId: "m2", path: "/pc/game" }] });
+    store.getState().setOrgTree({ workspaces: [{ workspaceId: "w1", name: "Games", role: "owner", createdAt: "", projects: [{
+      projectId: "op1", workspaceId: "w1", name: "Game", createdAt: "", checkouts: [
+        { checkoutId: "c1", projectId: "op1", machineId: "m1", path: "/game", daemonProjectId: "p1", createdAt: "" },
+        { checkoutId: "c2", projectId: "op1", machineId: "m2", path: "/pc/game", daemonProjectId: "p2", createdAt: "" },
+      ],
+    }] }] });
+  }
+  const controller = { readMachinePlugins: vi.fn() } as unknown as Controller;
+  render(<AppProvider value={{ store, controller }}><PluginSidebar /></AppProvider>);
+  return { store, controller };
+}
+beforeEach(() => { register.mockReset(); open.mockClear(); register.mockResolvedValue({ open }); resetWorkspacePage(); });
+it("opens an enabled editor for a project with no chats", async () => {
+  const { store } = mount();
+  expect(store.getState().sessions.size).toBe(0);
+  await userEvent.click(screen.getByRole("button", { name: "Open Pixel Studio" }));
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({ workspacePath: "/game", contextId: "local" }), "m1", "Pixel Studio");
+});
+it("reflects disable and exposes the store when empty", async () => {
+  const { store } = mount();
+  act(() => store.getState().setMachinePlugins("m1", [{ ...plugin, enabled: false }], true));
+  expect(screen.queryByRole("button", { name: "Open Pixel Studio" })).toBeNull();
+  expect(screen.getByRole("link", { name: "Browse Plugin Store" })).toBeTruthy();
+});
+it("explains an old daemon instead of opening an empty editor", async () => {
+  const { store } = mount();
+  act(() => store.getState().setMachinePlugins("m1", [plugin]));
+  expect(screen.getByRole("button", { name: "Open Pixel Studio" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByText(/Update this machine/)).toBeTruthy();
+});
+it("does not open after the chosen project changes during registration", async () => {
+  let finish!: (api: { open: typeof open }) => void;
+  register.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  const { store } = mount();
+  await userEvent.click(screen.getByRole("button", { name: "Open Pixel Studio" }));
+  act(() => store.getState().setActiveProjectKey("another-project"));
+  await act(async () => finish({ open }));
+  expect(open).not.toHaveBeenCalled();
+});
+it("collapses and expands with a keyboard accessible button", async () => {
+  mount();
+  await userEvent.click(screen.getByRole("button", { name: "Toggle plugin shortcuts", expanded: true }));
+  expect(screen.queryByRole("button", { name: "Open Pixel Studio" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Toggle plugin shortcuts", expanded: false }));
+  expect(screen.getByRole("button", { name: "Open Pixel Studio" })).toBeTruthy();
+});
+
+it("asks for a machine and directory and restores keyboard focus on cancel", async () => {
+  const { store } = mount(true);
+  act(() => store.getState().setMachinePlugins("m2", [plugin], true));
+  const button = screen.getByRole("button", { name: "Open Pixel Studio" });
+  await userEvent.click(button);
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(open).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Escape}");
+  expect(document.activeElement).toBe(button);
+  await userEvent.click(button);
+  await userEvent.click(screen.getByRole("button", { name: "PC /pc/game" }));
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({ workspacePath: "/pc/game" }), "m2", "Pixel Studio");
+});
+it("explains a missing project, offline machine and a failed roster", () => {
+  const { store } = mount();
+  act(() => store.getState().setMachinePluginsError("m1", "unavailable"));
+  expect(screen.getByText(/Could not load plugins/)).toBeTruthy();
+  act(() => store.getState().setMachines([{ ...store.getState().machines.get("m1")!, online: false }]));
+  expect(screen.getByText(/machines are offline/)).toBeTruthy();
+  act(() => store.getState().applyEvent({ type: "project.lifecycle", change: "removed", project }));
+  expect(screen.getByText(/Select a project/)).toBeTruthy();
+});
+it("does not open a directory removed while registration was in flight", async () => {
+  let finish!: (api: { open: typeof open }) => void;
+  register.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  const { store } = mount();
+  await userEvent.click(screen.getByRole("button", { name: "Open Pixel Studio" }));
+  act(() => store.getState().applyEvent({ type: "project.lifecycle", change: "removed", project }));
+  await act(async () => finish({ open }));
+  expect(open).not.toHaveBeenCalled();
+});

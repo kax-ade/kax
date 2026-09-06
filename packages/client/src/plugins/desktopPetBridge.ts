@@ -58,7 +58,7 @@ export function registerDesktopPetBridge(source: { getState(): DesktopPetStateSo
     disposers.push(registerPluginBridgeMethod(DESKTOP_PET_PLUGIN_ID, DESKTOP_PET_WIDGET_CONTRIBUTION, method, { handler }));
 
   register(PET_STATE, (_params, identity) =>
-    petStateFor(source.getState(), identity.machineId, identity.sessionId, document.documentElement.classList.contains("dark")));
+    petStateFor(source.getState(), identity.machineId, identity.sessionId ?? "", document.documentElement.classList.contains("dark")));
   register(PET_MOVE, (params, identity) => {
     const { dx, dy } = (params ?? {}) as { dx?: unknown; dy?: unknown };
     const step = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? Math.max(-MAX_STEP_PX, Math.min(MAX_STEP_PX, value)) : 0);

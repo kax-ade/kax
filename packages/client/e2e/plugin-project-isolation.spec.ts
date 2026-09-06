@@ -1,0 +1,74 @@
+import { test, expect } from "./_fixtures.js";
+import { gotoScenario } from "./_ready.js";
+import { canvasPixels, drawPixel } from "./_aseprite.js";
+
+test("chat and project switches preserve the tab and keep each project's saved pixels separate", async ({ page }) => {
+  await gotoScenario(page, "plugin-sidebar-isolation");
+  const sidebar = page.getByRole("region", { name: "Plugins", exact: true });
+  const open = () => sidebar.getByRole("button", { name: "Open Pixel Studio", exact: true }).click();
+  await open();
+  const studio = page.locator('iframe[title="Pixel Studio"]').contentFrame();
+  const canvas = studio.getByLabel("Pixel canvas", { exact: true });
+  const original = await canvasPixels(canvas);
+  await studio.getByRole("button", { name: "Select layer Fireflies", exact: true }).click();
+  await studio.getByLabel("Brush color", { exact: true }).fill("#ff007f");
+  await drawPixel(canvas, 4, 4);
+  await expect(studio.getByRole("status")).toHaveText("Draft saved to Cadre");
+  const edited = await canvasPixels(canvas);
+  expect(edited).not.toEqual(original);
+  await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-editor"));
+  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+  const count = async () => (await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).flatMap((g) => g.typeIds).filter((id) => id === "cadre.pluginEditor").length;
+  expect(await count()).toBe(1);
+  await page.getByRole("button", { name: "active workspace", exact: true }).click();
+  await page.getByRole("menuitem", { name: /Other Game/ }).click();
+  await open();
+  await expect.poll(() => canvasPixels(canvas)).toEqual(original);
+  expect(await count()).toBe(2);
+  await page.getByRole("button", { name: "active workspace", exact: true }).click();
+  await page.getByRole("menuitem", { name: "select project cadre", exact: true }).click();
+  await open();
+  await expect.poll(() => canvasPixels(canvas)).toEqual(edited);
+  expect(await count()).toBe(2);
+});
+
+test("an old session draft is migrated once, without leaking into a second connection", async ({ page }) => {
+  await gotoScenario(page, "plugin-sidebar-standalone");
+  const result = await page.evaluate(async () => {
+    const modulePath = "/src/plugins/asepriteDrafts.ts";
+    const drafts = await import(/* @vite-ignore */ modulePath);
+    const old = { machineId: "legacy-machine", sessionId: "legacy-session" };
+    await drafts.writeAsepriteDraft(old, { name: "Legacy hero", bytes: new Uint8Array([1, 2, 3]) });
+    const automatic = await drafts.readAsepriteDraft({ ...old, contextId: "connection-a" });
+    const canceled = await drafts.readAsepriteDraft({ ...old, contextId: "connection-b" }, async () => false);
+    const first = await drafts.readAsepriteDraft({ ...old, contextId: "connection-a" }, async () => true);
+    const second = await drafts.readAsepriteDraft({ ...old, contextId: "connection-b" });
+    const restored = await drafts.readAsepriteDraft({ ...old, contextId: "connection-a" });
+    return { automatic: automatic?.name, canceled: canceled?.name, first: first?.name, second: second?.name, restored: restored?.name };
+  });
+  expect(result).toEqual({ automatic: undefined, canceled: undefined, first: "Legacy hero", second: undefined, restored: "Legacy hero" });
+});
+
+test("another connection's disabled roster cannot close the original project's tab", async ({ page }) => {
+  await gotoScenario(page, "plugin-sidebar-standalone");
+  await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open Pixel Studio", exact: true }).click();
+  const frame = page.locator('iframe[title="Pixel Studio"]');
+  await expect(frame.contentFrame().getByLabel("Pixel canvas", { exact: true })).toBeVisible();
+  await page.evaluate(async () => {
+    const modulePath = "/src/plugins/hostRuntime.ts";
+    const host = await import(/* @vite-ignore */ modulePath);
+    host.setPluginHostRuntime({ ...host.pluginHostRuntime(), currentContextId: () => "another-connection" });
+    window.__cadreWorkbench!.setMachinePluginEnabled("aseprite", false);
+    await window.__cadreWorkbench!.buddySettled();
+  });
+  await expect(frame).toHaveCount(0);
+  const layout = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+  expect(layout.flatMap((group) => group.typeIds).filter((id) => id === "cadre.pluginEditor")).toHaveLength(1);
+  await page.evaluate(async () => {
+    const modulePath = "/src/plugins/hostRuntime.ts";
+    const host = await import(/* @vite-ignore */ modulePath);
+    host.setPluginHostRuntime({ ...host.pluginHostRuntime(), currentContextId: () => "local" });
+    window.__cadreWorkbench!.setMachinePluginEnabled("aseprite", true);
+  });
+  await expect(frame.contentFrame().getByLabel("Pixel canvas", { exact: true })).toBeVisible();
+});

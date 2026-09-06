@@ -66,7 +66,7 @@ pub fn access_of(method: &str) -> FsAccess {
 #[derive(Clone, Debug)]
 pub struct Caller {
     pub workspace: Workspace,
-    pub session_id: String,
+    pub session_id: Option<String>,
     /// The enable generation the caller was admitted under -- carried, never re-read.
     pub generation: u64,
 }
@@ -181,14 +181,9 @@ impl Router {
         if !CONTRIBUTIONS.contains(&call.contribution_id.as_str()) {
             return Err(StudioError::denied("no-policy", "UI Studio has no such contribution."));
         }
-        let Some(session_id) = call.context.session_id.clone().filter(|id| !id.is_empty()) else {
-            return Err(StudioError {
-                denial: Some("session-unknown".into()),
-                ..StudioError::recoverable("WORKSPACE_REQUIRED", "A UI Studio call has to name the session it is for.")
-            });
-        };
+        let session_id = call.context.session_id.clone();
         let requester = cadre_fs::requester_of(ctx);
-        let workspace = self.inner.authorizer.resolve(&session_id, &requester, access_of(&call.method)).await?;
+        let workspace = self.inner.authorizer.resolve_context(&call.context, &requester, access_of(&call.method)).await?;
         Ok(Caller { workspace, session_id, generation })
     }
 
@@ -246,7 +241,7 @@ mod tests {
     fn call(method: &str, params: serde_json::Value) -> PluginCall {
         PluginCall {
             r#type: PluginCall::TYPE.to_string(),
-            context: PluginContextRef { machine_id: "m1".into(), session_id: Some("s1".into()) },
+            context: PluginContextRef { workspace_path: None, machine_id: "m1".into(), session_id: Some("s1".into()) },
             plugin_id: UI_STUDIO_PLUGIN_ID.into(),
             contribution_id: UI_STUDIO_EDITOR_CONTRIBUTION.into(),
             instance_id: Some("tab-1".into()),
@@ -303,6 +298,20 @@ mod tests {
             std::fs::canonicalize(&dir).unwrap()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_project_call_reaches_the_service_without_a_session_id() {
+        let dir = temp_dir("project-context");
+        let router = router(&dir, Some(cadre_protocol::generated::Role::Owner));
+        let wire = Arc::new(Wire::default());
+        let mut request = call("scene.list", serde_json::json!({}));
+        request.context.session_id = None;
+        request.context.workspace_path = Some(dir.to_string_lossy().into_owned());
+        router.handle(request, wire.clone()).await;
+        assert_eq!(result_of(&wire)["ok"], true);
+        assert_eq!(result_of(&wire)["value"]["workspace"], dir.to_string_lossy().as_ref());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

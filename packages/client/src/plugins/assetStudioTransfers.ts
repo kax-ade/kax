@@ -191,23 +191,28 @@ export class AssetStudioTransfers {
     const stagingPath = staging.file;
     const controller = new AbortController();
     this.#pendingWrites.add(controller);
+    const offStatus = this.#engine.onStatusChange?.((status) => { if (status !== "connected") controller.abort(); });
+    const stillBound = () => !controller.signal.aborted && this.#workspaceFor(identity) === workspace;
     try {
       // `fs.writeFile`'s `create` makes the file, never its parents, and a fresh workspace has no
       // `.cadre/asset-studio/.import-tmp/` yet -- the first upload into any project failed here
       // with ENOENT until the directory was asked for first. Recursive, so a half-existing chain
       // is not an error either.
       await this.#fs.mkdir(identity.machineId, staging.dir, { recursive: true, signal: controller.signal });
+      if (!stillBound()) throw new Error(ASSET_TRANSFER_WORKSPACE_MISSING_MESSAGE);
       await this.#fs.writeFile(identity.machineId, stagingPath, bytes, {
         create: true,
         overwrite: true,
         signal: controller.signal,
       });
+      if (!stillBound()) throw new Error(ASSET_TRANSFER_WORKSPACE_MISSING_MESSAGE);
     } catch {
       // Disposed while still staging has no `TrackedCall` for `dispose` to fail, so the write's own
       // abort is what has to say which refusal this is.
       throw new Error(this.#disposed ? ASSET_TRANSFER_DISPOSED_MESSAGE : ASSET_TRANSFER_WRITE_FAILED_MESSAGE);
     } finally {
       this.#pendingWrites.delete(controller);
+      offStatus?.();
     }
     const tracked = this.#client.beginCall<T>(identity, "importPath", {
       projectId: request.projectId,

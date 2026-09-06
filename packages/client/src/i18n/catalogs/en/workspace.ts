@@ -21,6 +21,27 @@
  * a capability, in every locale.
  */
 export const workspace = {
+  pluginSidebar: {
+    resumeChat: "{{chat}} (resumes on send)",
+    restoreLegacyTitle: "Recover an older Pixel Studio draft?",
+    restoreLegacyDetail: "This draft was saved before Cadre recorded its connection. Recover it into this connection only if it belongs to this chat.",
+    restoreLegacy: "Recover draft",
+    toggle: "Toggle plugin shortcuts",
+    browse: "Browse Plugin Store",
+    heading: "Plugins",
+    noProject: "Select a project with a checkout to open plugins.",
+    offline: "The project’s machines are offline.",
+    loading: "Loading plugins…",
+    upgrade: "Update this machine’s background service to open plugins without a chat.",
+    readFailed: "Could not load plugins. Click to retry.",
+    empty: "No editor plugins are enabled.",
+    openFailed: "Could not open the plugin. Please try again.",
+    chooseTarget: "Choose a machine and directory",
+    chooseChat: "Choose a chat",
+    noChats: "No writable chats in this checkout. Create a chat before sending to AI.",
+    cancel: "Cancel",
+    send: "Send",
+  },
   nav: {
     /** The `aria-label` of the nav region between the workspace title and the chat list. */
     regionAria: "workspace",

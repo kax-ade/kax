@@ -3801,6 +3801,8 @@ pub struct MachinePluginsResult {
     pub request_id: Option<RequestId>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub revision: Option<i64>,
+    #[serde(rename = "supportsProjectContext", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub supports_project_context: Option<bool>,
     pub r#type: String,
 }
 
@@ -5264,6 +5266,8 @@ pub struct PluginContextRef {
     pub machine_id: MachineId,
     #[serde(rename = "sessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub session_id: Option<SessionId>,
+    #[serde(rename = "workspacePath", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub workspace_path: Option<String>,
 }
 
 /// `#/$defs/PluginContribution`

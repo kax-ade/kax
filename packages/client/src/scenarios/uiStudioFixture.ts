@@ -125,8 +125,8 @@ export function installUiStudioFixture(): () => void {
 
   const previous = pluginHostRuntime();
   const runtime: PluginHostRuntime = {
-    canWrite(machineId: string, sessionId: string): boolean {
-      return previous?.canWrite(machineId, sessionId) ?? true;
+    canWrite(machineId: string, sessionId?: string, workspacePath?: string, contextId?: string): boolean {
+      return previous?.canWrite(machineId, sessionId, workspacePath, contextId) ?? true;
     },
     async call(identity: PluginIdentity, method: string, params?: unknown): Promise<unknown> {
       if (identity.pluginId === UI_STUDIO_PLUGIN_ID) return answer(method, (params ?? {}) as Record<string, unknown>);
@@ -141,12 +141,12 @@ export function installUiStudioFixture(): () => void {
       if (previous) return previous.download(identity, token);
       throw new Error("this fixture has nothing to download");
     },
-    sendInput(identity: PluginIdentity, text: string): boolean {
+    async sendInput(identity: PluginIdentity, text: string): Promise<boolean> {
       if (identity.pluginId === UI_STUDIO_PLUGIN_ID) {
         calls.push(`sendInput:${text}`);
         return true;
       }
-      return previous?.sendInput(identity, text) ?? false;
+      return await previous?.sendInput(identity, text) ?? false;
     },
   };
 

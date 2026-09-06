@@ -1,3 +1,4 @@
+import { samePluginScope, validPluginScope } from "./pluginContext.js";
 /**
  * The generic host-side half of a plugin editor's message bridge.
  */
@@ -7,7 +8,9 @@ export interface PluginBridgeIdentity {
   contributionId: string;
   instanceId: string;
   machineId: string;
-  sessionId: string;
+  sessionId?: string;
+  workspacePath?: string;
+  contextId?: string;
 }
 
 /**
@@ -71,7 +74,9 @@ export interface PluginBridgeCallRequest {
   contributionId: string;
   instanceId: string;
   machineId: string;
-  sessionId: string;
+  sessionId?: string;
+  workspacePath?: string;
+  contextId?: string;
   method: string;
   params?: unknown;
 }
@@ -82,7 +87,9 @@ interface PluginBridgeCallOutcomeBase {
   contributionId: string;
   instanceId: string;
   machineId: string;
-  sessionId: string;
+  sessionId?: string;
+  workspacePath?: string;
+  contextId?: string;
 }
 
 export interface PluginBridgeCallResult extends PluginBridgeCallOutcomeBase {
@@ -111,7 +118,9 @@ export interface PluginBridgeInit {
   contributionId: string;
   instanceId: string;
   machineId: string;
-  sessionId: string;
+  sessionId?: string;
+  workspacePath?: string;
+  contextId?: string;
 }
 
 /**
@@ -126,7 +135,9 @@ export interface PluginBridgeBlobFrame {
   contributionId: string;
   instanceId: string;
   machineId: string;
-  sessionId: string;
+  sessionId?: string;
+  workspacePath?: string;
+  contextId?: string;
   /** Correlates this frame with the others of its blob, and with the call that consumes them. */
   blobId: string;
   seq: number;
@@ -340,7 +351,9 @@ interface PluginBridgeEnvelope {
   contributionId: string;
   instanceId: string;
   machineId: string;
-  sessionId: string;
+  sessionId?: string;
+  workspacePath?: string;
+  contextId?: string;
 }
 
 /** One blob mid-arrival. See `PluginBridgeSession`'s `blobs`. */
@@ -395,7 +408,7 @@ function isCallRequest(raw: unknown): raw is PluginBridgeCallRequest {
     && typeof r.contributionId === "string" && r.contributionId.length > 0
     && typeof r.instanceId === "string" && r.instanceId.length > 0
     && typeof r.machineId === "string" && r.machineId.length > 0
-    && typeof r.sessionId === "string" && r.sessionId.length > 0
+    && validPluginScope(r)
     && typeof r.method === "string" && r.method.length > 0
   );
 }
@@ -417,7 +430,7 @@ function isBlobFrame(raw: unknown): raw is PluginBridgeBlobFrame {
     && typeof r.contributionId === "string" && r.contributionId.length > 0
     && typeof r.instanceId === "string" && r.instanceId.length > 0
     && typeof r.machineId === "string" && r.machineId.length > 0
-    && typeof r.sessionId === "string" && r.sessionId.length > 0
+    && validPluginScope(r)
     && typeof r.blobId === "string" && r.blobId.length > 0
     && typeof r.seq === "number" && Number.isInteger(r.seq) && r.seq >= 0
     && typeof r.final === "boolean"
@@ -643,6 +656,8 @@ export class PluginBridgeSession {
       instanceId: request.instanceId,
       machineId: request.machineId,
       sessionId: request.sessionId,
+      workspacePath: request.workspacePath,
+      contextId: request.contextId,
       result: undefined,
     };
 
@@ -732,6 +747,8 @@ export class PluginBridgeSession {
       instanceId: frame.instanceId,
       machineId: frame.machineId,
       sessionId: frame.sessionId,
+      workspacePath: frame.workspacePath,
+      contextId: frame.contextId,
       blobId: frame.blobId,
       seq: frame.seq,
       received: blob.received,
@@ -759,7 +776,7 @@ export class PluginBridgeSession {
       || envelope.contributionId !== this.identity.contributionId
       || envelope.instanceId !== this.identity.instanceId
       || envelope.machineId !== this.identity.machineId
-      || envelope.sessionId !== this.identity.sessionId
+      || !samePluginScope(envelope, this.identity)
     ) {
       return this.reject(envelope, "identity mismatch");
     }
@@ -798,6 +815,8 @@ export class PluginBridgeSession {
       instanceId: envelope.instanceId,
       machineId: envelope.machineId,
       sessionId: envelope.sessionId,
+      workspacePath: envelope.workspacePath,
+      contextId: envelope.contextId,
       message,
     };
   }
@@ -870,6 +889,7 @@ export interface PluginBridgeHost {
 }
 
 export interface PluginBridgeHostOptions {
+  isCurrent?: () => boolean;
   /**
    * Told once, after a second `load` has revoked the channel and the frame's dataset reads
    * `"revoked"`. The bridge itself never grants the new document anything -- it cannot tell a
@@ -947,6 +967,7 @@ export function attachPluginBridge(
     session = boundSession;
     port = boundPort;
     boundPort.onmessage = (event: MessageEvent) => {
+      if (options.isCurrent?.() === false) { closeChannel(); return; }
       /*
         Blob frames are answered **synchronously**, calls asynchronously, and the two are told apart
         by `type` alone. A blob frame carries a transferred `ArrayBuffer` and stages it; answering it
@@ -969,7 +990,7 @@ export function attachPluginBridge(
       void boundSession.handle(raw).then((response) => {
         // Posted through the helper rather than directly, so a binary result's buffer is *moved*
         // and its `transfer` key never reaches the frame. See `postPluginBridgeOutcome`.
-        if (response !== undefined && !revoked && port === boundPort) postPluginBridgeOutcome(boundPort, response);
+        if (response !== undefined && !revoked && port === boundPort && options.isCurrent?.() !== false) postPluginBridgeOutcome(boundPort, response);
       });
     };
     boundPort.start();
@@ -982,6 +1003,8 @@ export function attachPluginBridge(
       instanceId: identity.instanceId,
       machineId: identity.machineId,
       sessionId: identity.sessionId,
+      workspacePath: identity.workspacePath,
+      contextId: identity.contextId,
     };
     // `"*"` is the only legal target origin for a sandboxed frame with no `allow-same-origin`: it
     // has no origin of its own to name. That is not a weakened check -- the payload here carries

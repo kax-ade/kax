@@ -1,3 +1,4 @@
+import { pluginAgentTarget } from "./agentTarget.js";
 /**
  * The production plugin host: the write rule, the filename it puts on a download, the download
  * itself, and what one `installPluginHost` owns.
@@ -473,11 +474,11 @@ describe("installPluginHost", () => {
     await rejects;
   });
 
-  it("forwards `sendInput` to the controller under the identity's session, and refuses without one", () => {
+  it("forwards `sendInput` to the controller under the identity's session, and refuses without one", async () => {
     const { host, typed } = install();
-    expect(host.runtime.sendInput(IDENTITY, "draw a knight")).toBe(true);
+    expect(await host.runtime.sendInput(IDENTITY, "draw a knight")).toBe(true);
     expect(typed).toEqual([[SESSION, "draw a knight"]]);
-    expect(host.runtime.sendInput({ ...IDENTITY, sessionId: undefined }, "nowhere")).toBe(false);
+    expect(await host.runtime.sendInput({ ...IDENTITY, sessionId: undefined }, "nowhere")).toBe(false);
     expect(typed).toHaveLength(1);
     host.dispose();
   });
@@ -644,4 +645,62 @@ describe("installPluginHost", () => {
     }
     host.dispose();
   });
+});
+
+describe("project AI delivery", () => {
+  afterEach(() => { pluginAgentTarget()?.finish(); resetPluginBridgeMethods(); resetPluginHostRuntime(); vi.unstubAllGlobals(); });
+  it("waits for confirmation and refuses cancellation or revocation between confirmation and sending", async () => {
+    for (const outcome of ["send", "resume", "occupied", "unsupported", "cancel", "revoke", "offline"] as const) {
+      const state = writeState({});
+      if (outcome === "resume" || outcome === "unsupported" || outcome === "occupied") state.sessions.set(SESSION, {
+        ...state.sessions.get(SESSION)!, state: outcome === "occupied" ? "occupied" : "dead",
+        ...(outcome === "unsupported" ? { vendor: "gemini" as const } : {}),
+      });
+      state.machines = new Map([[MACHINE, { machineId: MACHINE, name: "Mac", online: true, capabilities: [], lastSeenAt: "" }]]);
+      const sendInput = vi.fn();
+      const host = installPluginHost({ engine: createFakeEngine().engine, store: { getState: () => state }, sendInput, fileSystemFor: () => undefined });
+      try {
+        const identity = { ...IDENTITY, sessionId: undefined, workspacePath: "/workspace/game", contextId: "local" };
+        const result = host.runtime.sendInput(identity, "Improve the sprite");
+        expect(sendInput).not.toHaveBeenCalled();
+        expect(pluginAgentTarget()).toBeDefined();
+        pluginAgentTarget()!.finish(outcome === "cancel" ? undefined : SESSION);
+        if (outcome === "revoke") state.presence.set(SESSION, [{ userId: LOCAL_USER, name: "Me", role: "observer" }]);
+        if (outcome === "offline") state.machines.set(MACHINE, { ...state.machines.get(MACHINE)!, online: false });
+        const accepted = outcome === "send" || outcome === "resume";
+        expect(await result).toBe(accepted);
+        expect(sendInput).toHaveBeenCalledTimes(accepted ? 1 : 0);
+      } finally { host.dispose(); }
+    }
+  });
+  it("cancels the selector when the host is disposed", async () => {
+    const state = writeState({});
+    state.machines = new Map([[MACHINE, { machineId: MACHINE, name: "Mac", online: true, capabilities: [], lastSeenAt: "" }]]);
+    const sendInput = vi.fn();
+    const host = installPluginHost({ engine: createFakeEngine().engine, store: { getState: () => state }, sendInput, fileSystemFor: () => undefined });
+    const result = host.runtime.sendInput({ ...IDENTITY, sessionId: undefined, workspacePath: "/workspace/game", contextId: "local" }, "Cancel");
+    host.dispose();
+    expect(await result).toBe(false);
+    expect(pluginAgentTarget()).toBeUndefined();
+    expect(sendInput).not.toHaveBeenCalled();
+  });
+});
+
+it("a machine reconnect cannot revive an outstanding project send", async () => {
+  const state = writeState({});
+  state.machines = new Map([[MACHINE, { machineId: MACHINE, name: "Mac", online: true, capabilities: [], lastSeenAt: "" }]]);
+  let changed: ((state: PluginWriteState) => void) | undefined;
+  const sendInput = vi.fn();
+  const host = installPluginHost({ engine: createFakeEngine().engine,
+    store: { getState: () => state, subscribe: (listener) => { changed = listener; return () => { changed = undefined; }; } },
+    sendInput, fileSystemFor: () => undefined });
+  try {
+    const result = host.runtime.sendInput({ ...IDENTITY, sessionId: undefined, workspacePath: "/workspace/game", contextId: "local" }, "Do not revive");
+    expect(pluginAgentTarget()).toBeDefined();
+    state.machines.set(MACHINE, { ...state.machines.get(MACHINE)!, online: false }); changed?.(state);
+    state.machines.set(MACHINE, { ...state.machines.get(MACHINE)!, online: true }); changed?.(state);
+    expect(await result).toBe(false);
+    expect(pluginAgentTarget()).toBeUndefined();
+    expect(sendInput).not.toHaveBeenCalled();
+  } finally { host.dispose(); resetPluginBridgeMethods(); resetPluginHostRuntime(); }
 });

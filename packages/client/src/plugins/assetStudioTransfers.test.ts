@@ -809,3 +809,21 @@ describe("AssetStudioTransfers teardown", () => {
     expect(transfers.bufferedBytes).toBe(0);
   });
 });
+
+it("does not stage or import into a replacement connection after mkdir completes", async () => {
+  const fake = createFakeEngine();
+  const client = new PluginClient(fake.engine);
+  let workspace: string | undefined = "/game";
+  const transfers = new AssetStudioTransfers(fake.engine, client, () => workspace);
+  try {
+    const identity = { ...IDENTITY, sessionId: undefined, contextId: "local", workspacePath: workspace };
+    const pending = transfers.upload(identity, { projectId: "p1", fileName: "hero.png" }, pattern(8));
+    const rejected = expect(pending).rejects.toThrow(ASSET_TRANSFER_WRITE_FAILED_MESSAGE);
+    const mkdir = fake.sent.find((c) => c.type === "fs.mkdir")!;
+    if (mkdir.type !== "fs.mkdir") throw new Error("missing mkdir");
+    fake.emit({ type: "fs.mkdir.result", requestId: mkdir.requestId, machineId: mkdir.machineId, path: mkdir.path });
+    workspace = undefined;
+    await rejected;
+    expect(fake.sent.some((c) => c.type === "fs.writeFile" || c.type === "plugin.call")).toBe(false);
+  } finally { transfers.dispose(); client.dispose(); }
+});
