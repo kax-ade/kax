@@ -28,7 +28,7 @@ describe("planProgress", () => {
 
 describe("agentBoard", () => {
   it("draws nothing for a session with no plan and no delegation", () => {
-    expect(agentBoard([evt(1, "assistant_text", { text: "hi" })])).toEqual({ subagents: [] });
+    expect(agentBoard([evt(1, "assistant_text", { text: "hi" })])).toEqual({ subagents: [], shells: [] });
   });
 
   it("keeps the newest plan and discards the one it replaced", () => {
@@ -145,6 +145,120 @@ describe("agentBoard", () => {
     const closed = agentBoard([spawn, spawned, evt(3, "tool_call", { toolCallId: "call_2", name: "close_agent", input: { target: "019ed048-1212" } })]);
     expect(closed.subagents).toMatchObject([{ status: "done" }]);
     expect(closed.subagents[0]!.endedAt).toBeDefined();
+  });
+
+  /**
+   * Current Claude launches `Agent` asynchronously: the result arrives the moment the child exists
+   * (`async: true` on the event) and the child's real end is the `<task-notification>` naming the
+   * call. The board used to read that launch as the child's completion.
+   */
+  it("keeps an async Agent running past its launch result, until the notification names the call", () => {
+    const launch = [
+      evt(1, "tool_call", { toolCallId: "toolu_01", name: "Agent", input: { description: "Survey the code", subagent_type: "Explore" } }),
+      evt(2, "tool_result", { toolCallId: "toolu_01", output: "Async agent launched successfully.", isError: false, agentId: "a334a21d4d560465a", async: true }),
+    ];
+    const open = agentBoard(launch);
+    expect(open.subagents).toMatchObject([{ status: "running", agentId: "a334a21d4d560465a" }]);
+    expect(open.subagents[0]!.endedAt).toBeUndefined();
+
+    const done = agentBoard([
+      ...launch,
+      evt(3, "status", { phase: "task_notification", detail: "<task-notification>…</task-notification>", task: { taskId: "a334a21d4d560465a", toolUseId: "toolu_01", status: "completed", summary: 'Agent "Survey the code" finished' } }),
+    ]);
+    expect(done.subagents).toMatchObject([{ status: "done" }]);
+    expect(done.subagents[0]!.endedAt).toBe("2026-08-21T10:00:03Z");
+  });
+
+  it("carries a running row over a new turn, and still drops a finished one", () => {
+    // A child (or shell) that is still running when the person types is still running; what the
+    // boundary forgets is finished work, which the scrollback already holds.
+    const board = agentBoard([
+      task(1, "t-old", "finished before"),
+      evt(2, "tool_result", { toolCallId: "t-old", output: "done" }),
+      task(3, "t-live", "still going"),
+      evt(4, "user_message", { text: "carry on" }),
+    ]);
+    expect(board.subagents).toMatchObject([{ toolCallId: "t-live", status: "running" }]);
+    // And the carried row still closes when its result arrives in the new turn.
+    const closed = agentBoard([
+      task(3, "t-live", "still going"),
+      evt(4, "user_message", { text: "carry on" }),
+      evt(5, "tool_result", { toolCallId: "t-live", output: "ok" }),
+    ]);
+    expect(closed.subagents).toMatchObject([{ toolCallId: "t-live", status: "done" }]);
+  });
+});
+
+/**
+ * A `Bash` call Claude runs in the background — or one moved there after its timeout — is a shell
+ * row: opened by the result that names the task (`backgroundTaskId`), closed by the notification
+ * that names the call. See `docs/superpowers/specs/2026-09-07-claude-shells-design.md` §2.4.
+ */
+describe("shell rows", () => {
+  const bash = (seq: number, id: string, input: Record<string, unknown>) => evt(seq, "tool_call", { toolCallId: id, name: "Bash", input });
+  const backgrounded = (seq: number, id: string, taskId: string) =>
+    evt(seq, "tool_result", { toolCallId: id, output: `Command running in background with ID: ${taskId}.`, isError: false, backgroundTaskId: taskId });
+  const notice = (seq: number, id: string, taskId: string, status: string, summary: string) =>
+    evt(seq, "status", { phase: "task_notification", detail: "<task-notification>…</task-notification>", task: { taskId, toolUseId: id, status, summary } });
+
+  it("opens a shell row on the result that names the task, from the call it remembers", () => {
+    const board = agentBoard([
+      bash(1, "toolu_b1", { command: "gh run watch 1 --exit-status", description: "Watch the CI run", run_in_background: true }),
+      backgrounded(2, "toolu_b1", "bn0zrmlgx"),
+    ]);
+    expect(board.shells).toEqual([
+      { toolCallId: "toolu_b1", taskId: "bn0zrmlgx", label: "Watch the CI run", command: "gh run watch 1 --exit-status", status: "running", startedAt: "2026-08-21T10:00:01Z" },
+    ]);
+  });
+
+  it("closes it on the notification, with the exit code, and marks a failure", () => {
+    const start = [bash(1, "toolu_b1", { command: "pnpm test", description: "Run the suite" }), backgrounded(2, "toolu_b1", "bn0zrmlgx")];
+    const ok = agentBoard([...start, notice(3, "toolu_b1", "bn0zrmlgx", "completed", 'Background command "Run the suite" completed (exit code 0)')]);
+    expect(ok.shells).toMatchObject([{ status: "done", exitCode: 0, endedAt: "2026-08-21T10:00:03Z" }]);
+
+    const failed = agentBoard([...start, notice(3, "toolu_b1", "bn0zrmlgx", "failed", 'Background command "Run the suite" failed with exit code 1')]);
+    expect(failed.shells).toMatchObject([{ status: "failed", exitCode: 1 }]);
+
+    const killed = agentBoard([...start, notice(3, "toolu_b1", "bn0zrmlgx", "killed", 'Background command "Run the suite" was stopped')]);
+    expect(killed.shells).toMatchObject([{ status: "failed" }]);
+    expect(killed.shells[0]!.exitCode).toBeUndefined();
+  });
+
+  it("labels a shell by its command when the call described nothing", () => {
+    const board = agentBoard([bash(1, "toolu_b1", { command: "cargo build\n2>&1" }), backgrounded(2, "toolu_b1", "a1")]);
+    expect(board.shells[0]!.label).toBe("cargo build");
+  });
+
+  it("opens nothing for a foreground Bash that finished in time", () => {
+    const board = agentBoard([
+      bash(1, "toolu_b1", { command: "ls", description: "List files" }),
+      evt(2, "tool_result", { toolCallId: "toolu_b1", output: "a\nb", isError: false }),
+    ]);
+    expect(board.shells).toEqual([]);
+  });
+
+  it("opens a row for a foreground Bash that was moved to the background after its timeout", () => {
+    // The call never said `run_in_background`; the result is what says the command went on.
+    const board = agentBoard([
+      bash(1, "toolu_b1", { command: "pnpm test:e2e", description: "Run the e2e suite", timeout: 120000 }),
+      evt(2, "tool_result", { toolCallId: "toolu_b1", output: "Command did not complete within its 120s timeout and was moved to the background (ID: bvxszv8i7).", isError: false, backgroundTaskId: "bvxszv8i7" }),
+    ]);
+    expect(board.shells).toMatchObject([{ taskId: "bvxszv8i7", label: "Run the e2e suite", status: "running" }]);
+  });
+
+  it("carries a running shell over a new turn and closes it there", () => {
+    const board = agentBoard([
+      bash(1, "toolu_b1", { command: "sleep 100", description: "Long job" }),
+      backgrounded(2, "toolu_b1", "bn0zrmlgx"),
+      evt(3, "user_message", { text: "meanwhile…" }),
+      notice(4, "toolu_b1", "bn0zrmlgx", "completed", 'Background command "Long job" completed (exit code 0)'),
+    ]);
+    expect(board.shells).toMatchObject([{ status: "done", exitCode: 0 }]);
+  });
+
+  it("ignores a notification for a call it never saw", () => {
+    const board = agentBoard([notice(1, "toolu_x", "zz", "completed", "Background command \"x\" completed (exit code 0)")]);
+    expect(board).toEqual({ subagents: [], shells: [] });
   });
 });
 
