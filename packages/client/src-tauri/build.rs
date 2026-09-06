@@ -102,6 +102,25 @@ fn check_external_bin() {
 }
 
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        let probe = std::env::var_os("CARGO_FEATURE_GODOT_EMBED_PROBE").is_some();
+        let mut native = cc::Build::new();
+        native.file("src/godot_play/native.m").flag("-fobjc-arc");
+        if probe {
+            native.define("CADRE_GODOT_EMBED_PROBE", None);
+        }
+        native.compile("cadre_godot_play");
+        println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-lib=framework=QuartzCore");
+        println!("cargo:rerun-if-changed=src/godot_play/native.m");
+        if probe {
+            cc::Build::new()
+                .file("examples/godot_embed_probe.m")
+                .flag("-fobjc-arc")
+                .compile("cadre_godot_probe_input");
+            println!("cargo:rerun-if-changed=examples/godot_embed_probe.m");
+        }
+    }
     prepare_dev_resource_dirs();
     check_external_bin();
     tauri_build::build()

@@ -1,0 +1,151 @@
+import { test, expect } from "./_fixtures.js";
+import { gotoScenario } from "./_ready.js";
+import { EDITOR_FILE_PATH } from "../src/scenarios/seed.js";
+
+test("Godot Play runs and restarts through the real sandboxed frame and clips native bounds", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await gotoScenario(page, "buddy-godot-play");
+  const iframe = page.locator('[data-cadre-plugin-pane] iframe[title="Godot Play"]');
+  const frame = iframe.contentFrame();
+  await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
+  await expect(frame.getByRole("combobox", { name: "Godot 项目" })).toHaveValue(".");
+  await frame.getByRole("combobox", { name: "运行场景" }).selectOption("Scenes/Forest.tscn");
+  await frame.getByRole("button", { name: "▶ 运行", exact: true }).click();
+  await expect(frame.locator("main")).toHaveAttribute("data-state", "running");
+  await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.filter(call => call.method === "viewport").at(-1)?.rect?.visible)).toBe(true);
+  const native = await page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.filter(call => call.method === "viewport").at(-1)!.rect!);
+  const bounds = (await iframe.boundingBox())!;
+  expect(native.x).toBeGreaterThanOrEqual(bounds.x);
+  expect(native.y).toBeGreaterThan(bounds.y);
+  expect(native.x + native.width).toBeLessThanOrEqual(bounds.x + bounds.width + 1);
+  expect(native.y + native.height).toBeLessThanOrEqual(bounds.y + bounds.height + 1);
+  await frame.getByRole("button", { name: "↻ 重启", exact: true }).click();
+  await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.calls.filter(call => call.method === "run.start").length)).toBe(2);
+  const starts = await page.evaluate(() => window.__cadreGodotPlayFixture!.calls.filter(call => call.method === "run.start"));
+  expect(starts.map(call => call.params)).toEqual([{ projectId: ".", scenePath: "Scenes/Forest.tscn" }, { projectId: ".", scenePath: "Scenes/Forest.tscn" }]);
+  expect(new Set(starts.map(call => call.instanceId)).size).toBe(1);
+  await frame.getByRole("button", { name: "■ 停止", exact: true }).click();
+  await expect(frame.locator("main")).toHaveAttribute("data-state", "stopped");
+  await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.some(call => call.method === "detach" && call.runId === "godot-run-2"))).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test("Godot's native layer hides behind host menus and a closing frame stops its own game", async ({ page }) => {
+  await gotoScenario(page, "buddy-godot-play");
+  const iframe = page.locator('[data-cadre-plugin-pane] iframe[title="Godot Play"]');
+  const frame = iframe.contentFrame();
+  await frame.getByRole("button", { name: "▶ 运行", exact: true }).click();
+  await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.filter(call => call.method === "viewport").at(-1)?.rect?.visible)).toBe(true);
+  await page.getByRole("button", { name: "Plugins", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "Godot Play", exact: true })).toBeVisible();
+  await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.filter(call => call.method === "viewport").at(-1)?.rect?.visible)).toBe(false);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.filter(call => call.method === "viewport").at(-1)?.rect?.visible)).toBe(true);
+  await page.evaluate(() => window.__cadreGodotPlayFixture!.failNative("godot-run-1", "Native view disconnected during testing"));
+  await expect(frame.getByRole("alert")).toContainText("Native view disconnected during testing");
+  await expect(frame.locator("main")).toHaveAttribute("data-state", "failed");
+  await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.calls.some(call => call.method === "run.stop"))).toBe(true);
+  await frame.getByRole("button", { name: "▶ 运行", exact: true }).click();
+  await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.some(call => call.method === "attach" && call.runId === "godot-run-2"))).toBe(true);
+  await page.getByRole("tab", { name: /^Godot Play(?:,|$)/ }).getByRole("button", { name: /^Close/ }).click();
+  await expect(iframe).toHaveCount(0);
+  await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.calls.some(call => call.method === "run.stop" && (call.params as { runId?: string }).runId === "godot-run-2"))).toBe(true);
+});
+
+test("a browser or remote connection gets a clear unsupported state", async ({ page }) => {
+  await gotoScenario(page, "buddy-godot-play-unsupported");
+  const frame = page.locator('[data-cadre-plugin-pane] iframe[title="Godot Play"]').contentFrame();
+  await expect(frame.getByRole("button", { name: "▶ 运行", exact: true })).toBeDisabled();
+  await expect(frame.locator(".play-placeholder strong")).toHaveText("需要本机桌面端");
+  await expect(frame.locator(".play-placeholder p")).toContainText("本机 Mac");
+  await expect(frame.getByRole("combobox", { name: "Godot 项目" })).toContainText("本机桌面端可选择项目");
+  expect(await page.evaluate(() => window.__cadreGodotPlayFixture!.calls.some(call => call.method === "run.start"))).toBe(false);
+});
+
+for (const scope of ["session", "project"] as const) test(`${scope}: switching through plugin and file tabs keeps the same game and lease alive until the tab closes`, async ({ page }) => {
+  await gotoScenario(page, scope === "project" ? "buddy-godot-play-project" : "buddy-godot-play");
+  if (scope === "project") await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open Godot Play", exact: true }).click();
+  const iframe = page.locator('[data-cadre-plugin-pane] iframe[title="Godot Play"]');
+  await iframe.contentFrame().getByRole("button", { name: "▶ 运行", exact: true }).click();
+  await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.some(call => call.method === "attach"))).toBe(true);
+  await iframe.evaluate(element => { element.dataset.keptFrame = "original"; });
+  if (scope === "project") await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open Asset Studio", exact: true }).click();
+  else {
+    await page.getByRole("button", { name: "Plugins", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Asset Studio", exact: true }).click();
+  }
+  await expect(iframe).toBeHidden();
+  await expect(iframe).toHaveCount(1);
+  await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.filter(call => call.method === "viewport").at(-1)?.rect?.visible)).toBe(false);
+  const polls = await page.evaluate(() => window.__cadreGodotPlayFixture!.calls.filter(call => call.method === "run.poll").length);
+  await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.calls.filter(call => call.method === "run.poll").length)).toBeGreaterThan(polls);
+  await page.getByRole("tab", { name: /^Godot Play(?:,|$)/ }).click();
+  await expect(iframe).toHaveAttribute("data-kept-frame", "original");
+  await expect(iframe.contentFrame().locator("main")).toHaveAttribute("data-state", "running");
+  await page.evaluate(path => window.__cadreWorkbench!.openFile(path), EDITOR_FILE_PATH);
+  await expect(page.getByRole("tab", { name: /^sample.ts(?:,|$)/ })).toBeVisible();
+  await expect(iframe).toBeHidden();
+  await expect(iframe).toHaveCount(1);
+  const filePolls = await page.evaluate(() => window.__cadreGodotPlayFixture!.calls.filter(call => call.method === "run.poll").length);
+  await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.calls.filter(call => call.method === "run.poll").length)).toBeGreaterThan(filePolls);
+  await page.getByRole("tab", { name: /^Godot Play(?:,|$)/ }).click();
+  await expect(iframe).toHaveAttribute("data-kept-frame", "original");
+  await expect(iframe.contentFrame().locator("main")).toHaveAttribute("data-state", "running");
+  await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.filter(call => call.method === "viewport").at(-1)?.rect?.visible)).toBe(true);
+  const state = await page.evaluate(() => ({ calls: window.__cadreGodotPlayFixture!.calls, native: window.__cadreGodotPlayFixture!.nativeCalls }));
+  expect(state.calls.filter(call => call.method === "run.start")).toHaveLength(1);
+  expect(new Set(state.calls.map(call => call.instanceId)).size).toBe(1);
+  expect(state.calls.filter(call => call.method === "run.stop")).toHaveLength(0);
+  expect(state.native.filter(call => call.method === "attach")).toHaveLength(1);
+  expect(state.native.filter(call => call.method === "detach")).toHaveLength(0);
+  if (scope === "project") {
+    await expect(page.locator("[data-cadre-plugin-context]:visible")).toHaveText("Studio Workstation · C:/work/cadre");
+    const label = (await page.locator("[data-cadre-plugin-context]:visible").boundingBox())!;
+    expect((await iframe.boundingBox())!.y).toBeGreaterThanOrEqual(label.y + label.height);
+    expect(state.calls.every(call => call.sessionId === undefined && call.workspacePath === "C:/work/cadre" && call.contextId === "local")).toBe(true);
+    expect(state.native.find(call => call.method === "attach")!.identity).toMatchObject({ workspacePath: "C:/work/cadre" });
+    expect(state.native.find(call => call.method === "attach")!.identity).not.toHaveProperty("sessionId");
+  }
+  await page.getByRole("tab", { name: /^sample.ts(?:,|$)/ }).click();
+  await expect(iframe).toBeHidden();
+  await page.getByRole("tab", { name: /^Godot Play(?:,|$)/ }).getByRole("button", { name: /^Close/ }).click();
+  await expect(iframe).toHaveCount(0);
+  await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.calls.some(call => call.method === "run.stop" && (call.params as { runId?: string }).runId === "godot-run-1"))).toBe(true);
+});
+
+
+test("project sidebar keeps different checkouts and their native runs isolated, then revokes on connection change", async ({ page }) => {
+  await gotoScenario(page, "buddy-godot-play-project");
+  const sidebar = page.getByRole("region", { name: "Plugins", exact: true });
+  await expect(page.getByRole("region", { name: "chats", exact: true }).getByRole("button", { name: /open session/ })).toHaveCount(0);
+  const open = () => sidebar.getByRole("button", { name: "Open Godot Play", exact: true }).click();
+  await open();
+  const original = page.locator('iframe[title="Godot Play"]').first();
+  await original.contentFrame().getByRole("button", { name: "▶ 运行", exact: true }).click();
+  await expect(original.contentFrame().locator("main")).toHaveAttribute("data-state", "running");
+  await page.getByRole("button", { name: "active workspace", exact: true }).click();
+  await page.getByRole("menuitem", { name: /Other Game/ }).click();
+  await open();
+  await expect(page.locator('iframe[title="Godot Play"]')).toHaveCount(2);
+  const other = page.locator('iframe[title="Godot Play"]').nth(1);
+  await other.contentFrame().getByRole("button", { name: "▶ 运行", exact: true }).click();
+  await expect(other.contentFrame().locator("main")).toHaveAttribute("data-state", "running");
+  await expect(original).toBeHidden();
+  await expect(page.locator("[data-cadre-plugin-context]:visible")).toHaveText("Studio Workstation · C:/work/other-game");
+  const identities = await page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.filter(call => call.method === "attach").map(call => call.identity!));
+  expect(identities.map(identity => identity.workspacePath)).toEqual(["C:/work/cadre", "C:/work/other-game"]);
+  expect(new Set(identities.map(identity => identity.instanceId)).size).toBe(2);
+  await page.screenshot({ path: test.info().outputPath("godot-project.png") });
+
+  await page.evaluate(async () => {
+    const modulePath = "/src/plugins/hostRuntime.ts";
+    const host = await import(/* @vite-ignore */ modulePath);
+    host.setPluginHostRuntime({ ...host.pluginHostRuntime(), currentContextId: () => "another-connection", canWrite: () => false });
+    window.__cadreWorkbench!.setMachinePluginEnabled("godot-play", false);
+  });
+  await expect(page.locator('iframe[title="Godot Play"]')).toHaveCount(0);
+  const stopped = await page.evaluate(() => window.__cadreGodotPlayFixture!.calls.filter(call => call.method === "run.stop"));
+  expect(stopped.map(call => call.workspacePath).sort()).toEqual(["C:/work/cadre", "C:/work/other-game"]);
+  expect(stopped.every(call => call.contextId === "local")).toBe(true);
+});

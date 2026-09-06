@@ -651,9 +651,10 @@ export function PluginStorePage({
   const editorOf = (plugin: PluginState) => plugin.manifest.contributions.find(
     (contribution): contribution is Extract<Contribution, { kind: "editor" }> => contribution.kind === "editor",
   );
-  /** A plugin with a background service, on a machine whose daemon has *reported* it has no Node. */
+  /** Godot Play runs in Rust; the other bundled background services use Node. */
   const needsNode = (plugin: PluginState) =>
-    nodeRuntime !== undefined
+    plugin.manifest.id !== "godot-play"
+    && nodeRuntime !== undefined
     && nodeRuntime.node === null
     && plugin.manifest.contributions.some((contribution) => contribution.kind === "service");
 

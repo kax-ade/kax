@@ -10,6 +10,7 @@ import { pickOption } from "../../test-support/select.js";
 import { getWorkspaceRoute, openPluginStore, openWorkspacePage, resetWorkspacePage } from "./route.js";
 import { PluginStorePage } from "./PluginStorePage.js";
 import { WorkspacePageHost } from "./WorkspacePageHost.js";
+import godotPlayManifest from "../../../../../plugins/godot-play/manifest.json" with { type: "json" };
 
 const pluginEditor = vi.hoisted(() => {
   const open = vi.fn(async () => {});
@@ -218,6 +219,18 @@ function mount(store: ReturnType<typeof seed>, activeController = controller(), 
   );
   return activeController;
 }
+
+it("does not claim the Rust Godot Play service requires Node.js", async () => {
+  const godot: MachinePluginStateMsg = { manifest: godotPlayManifest as MachinePluginStateMsg["manifest"], enabled: true };
+  const store = seed({ plugins: [godot, PLUGIN], session: true });
+  store.getState().setMachineNodeRuntime("m-1", NO_NODE);
+  mount(store);
+  expect(await screen.findByRole("button", { name: "View details for Godot Play" })).toBeDefined();
+  expect(screen.queryByRole("note", { name: /Godot Play requires Node/ })).toBeNull();
+  expect(screen.getByRole("note", { name: /Asset Studio requires Node/ })).toBeDefined();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Open Godot Play" }));
+  expect(pluginEditor.open).toHaveBeenCalledWith({ pluginId: "godot-play", contributionId: "godot-play.editor", sessionId: "s-1" }, "m-1", "Godot Play");
+});
 
 beforeEach(() => {
   resetWorkspacePage();

@@ -16,6 +16,11 @@ for (const id of SCENARIO_IDS) {
       await page.locator('iframe[title="Pixel Studio"]').contentFrame().getByLabel("Pixel canvas", { exact: true }).waitFor();
       await page.screenshot({ path: `screenshots/${id}-opened.png`, fullPage: false });
     }
+    if (id === "buddy-godot-play-project") {
+      await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open Godot Play", exact: true }).click();
+      await page.locator('iframe[title="Godot Play"]').contentFrame().getByRole("button", { name: "▶ 运行", exact: true }).waitFor();
+      await page.screenshot({ path: `screenshots/${id}-opened.png`, fullPage: false });
+    }
     if (id.startsWith("plugin-store-")) {
       await page.setViewportSize({ width: 720, height: 800 });
       await page.screenshot({ path: `screenshots/${id}-narrow.png`, fullPage: false });

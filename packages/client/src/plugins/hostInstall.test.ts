@@ -1,3 +1,4 @@
+import { tauriGodotNative } from "./godotPlayNative.js";
 import { pluginAgentTarget } from "./agentTarget.js";
 /**
  * The production plugin host: the write rule, the filename it puts on a download, the download
@@ -364,6 +365,32 @@ describe("installPluginHost", () => {
     });
     return { fake, host, typed };
   }
+
+  it("admits local project Godot without a chat and rejects another connection, host, or lost access", async () => {
+    vi.spyOn(tauriGodotNative, "supported").mockReturnValue(true);
+    const state = writeState({ kind: "local" });
+    state.sessions.clear();
+    const machine = { machineId: MACHINE, name: "Mac", online: true, capabilities: [], lastSeenAt: "" };
+    state.machines = new Map([[MACHINE, machine]]);
+    state.contexts.get("local")!.machines.set(MACHINE, machine);
+    const { host } = install(state);
+    const identity = { pluginId: "godot-play", contributionId: "godot-play.editor", instanceId: INSTANCE,
+      machineId: MACHINE, workspacePath: "/workspace/game", contextId: "local" };
+    const capabilities = async (scope = identity) => {
+      const session = new PluginBridgeSession(scope, () => host.runtime.canWrite(scope.machineId, undefined, scope.workspacePath, scope.contextId));
+      try { return await session.handle({ type: "cadre-plugin-bridge.call", nonce: "capabilities", ts: Date.now(), ...scope, method: "host.capabilities", params: {} }); }
+      finally { session.dispose(); }
+    };
+    try {
+      expect(await capabilities()).toMatchObject({ result: { native: true, canWrite: true } });
+      expect(await capabilities({ ...identity, contextId: "other-connection" })).toMatchObject({ result: { native: false, canWrite: false } });
+      expect(await capabilities({ ...identity, machineId: "other-machine" })).toMatchObject({ result: { native: false, canWrite: false } });
+      state.machineAccess = new Map([[MACHINE, "read"]]);
+      expect(await capabilities()).toMatchObject({ result: { native: true, canWrite: false } });
+      state.active = { contextId: "relay" };
+      expect(await capabilities()).toMatchObject({ result: { native: false, canWrite: false } });
+    } finally { host.dispose(); }
+  });
 
   it("owns one client and one transfers, each subscribed to the engine exactly once", () => {
     const fake = createFakeEngine();
