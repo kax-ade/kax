@@ -721,6 +721,55 @@ export function mentionTranscriptSample(): SeedTranscriptEvent[] {
 }
 
 /**
+ * Every surface a file path can reach a reader through, in one conversation.
+ *
+ * The session's cwd is `C:/work/cadre` (see `seedActiveTranscript`), so the relative paths here are
+ * *inside* the project and the `C:/Temp/...` one is not — which is the pair the "outside" mark
+ * exists to distinguish, and the reason both are in the same shot.
+ *
+ * Deliberately covers the false-positive cases too. If `and/or`, `relay.example.com` or the bare
+ * word `design` ever draws an underline, this scenario is where it shows.
+ */
+export function filePathTranscriptSample(): SeedTranscriptEvent[] {
+  return [
+    { kind: "status", data: { phase: "session started" } },
+    {
+      kind: "user_message",
+      data: {
+        userId: "gui-scenario",
+        name: "You",
+        text: "Have a look at packages/client/src/App.tsx and tell me where the guard went.",
+      },
+    },
+    { kind: "tool_call", data: { toolCallId: "f1", name: "Read", input: { file_path: "packages/client/src/App.tsx" } } },
+    { kind: "tool_result", data: { toolCallId: "f1", output: "     1\timport { useMemo } from \"react\";" } },
+    { kind: "tool_call", data: { toolCallId: "f2", name: "Grep", input: { pattern: "openFileEditor" } } },
+    {
+      kind: "tool_result",
+      data: {
+        toolCallId: "f2",
+        output:
+          "packages/client/src/workbench/services.ts:889:export async function openFileEditor(\n"
+          + "packages/client/src/components/PreviewEmpty.tsx:99:    const { openFileEditor } = await import(",
+      },
+    },
+    {
+      kind: "assistant_text",
+      data: {
+        text:
+          "The guard is in `packages/client/src/App.tsx:42`, and the helper it calls lives in "
+          + "packages/client/src/workbench/services.ts:889. I wrote the run up to "
+          + "C:/Temp/cadre-scratch/report.md, which is outside the project.\n\n"
+          + "Nothing else changed — the relay at relay.example.com is untouched, and the read/write "
+          + "split in the design is as it was.",
+      },
+    },
+    { kind: "tool_call", data: { toolCallId: "f3", name: "Edit", input: { file_path: "C:/Temp/cadre-scratch/report.md" } } },
+    { kind: "tool_result", data: { toolCallId: "f3", output: "Updated 1 file" } },
+  ];
+}
+
+/**
  * A mention of somebody this client cannot resolve, beside one it can.
  *
  * The two non-`linked` states, which are the ones a reader has to be able to tell apart: `departed`

@@ -345,12 +345,51 @@ describe("markdown links", () => {
 
   it("puts no href in the DOM for a target it cannot open", () => {
     const openExternal = vi.fn();
-    for (const source of ["[x](javascript:alert(1))", "[x](./notes.md)", "[x](#anchor)"]) {
+    for (const source of ["[x](javascript:alert(1))", "[x](#anchor)"]) {
       const { container } = mount(source, { openExternal });
       expect(container.querySelector("a")).toBeNull();
       expect(container.querySelector("[data-markdown-link=inert]")?.textContent).toBe("x");
     }
     expect(openExternal).not.toHaveBeenCalled();
+  });
+
+  /**
+   * A relative link naming a file is **no longer inert** — it is a file link (`fileLinks.tsx`).
+   *
+   * It renders as its label with no `href` and no browser hop, which is what this test pins: the
+   * rule above is about not putting an unopenable target in the DOM, and that still holds. What
+   * changed is only that this particular target *is* openable now, in the editor rather than in a
+   * browser. With no session above it there is no machine to read from, so it draws as text — which
+   * is the archive case, and the reason the assertion is on the absence of an anchor rather than on
+   * the presence of a button.
+   */
+  it("draws a relative link to a file as its label, with no href and no browser hop", () => {
+    const openExternal = vi.fn();
+    const { container } = mount("[x](./notes.md)", { openExternal });
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.querySelector("[data-markdown-link=inert]")).toBeNull();
+    expect(container.textContent).toContain("x");
+    expect(openExternal).not.toHaveBeenCalled();
+  });
+
+  /**
+   * **A label that names a different file than the link opens shows the real one.**
+   *
+   * The renderer draws model output, and converting a relative link is what makes
+   * `[the spec](docs/design.md)` work — so an agent writing `[README.md](secrets/other.ts)` gets a
+   * link whose label denies where it goes. Same answer as `concealedDestination` gives for `http`
+   * links, and for the same reason: an inert link would leave the false claim on screen, so the
+   * real destination is shown beside it instead.
+   */
+  it("shows the real path when a link's label names a different file", () => {
+    const { container } = mount("[README.md](secrets/other.ts)");
+    const shown = container.querySelector("[data-cadre-file-destination]");
+    expect(shown?.textContent).toBe("(secrets/other.ts)");
+  });
+
+  it("shows nothing extra when the label is the path", () => {
+    const { container } = mount("[docs/design.md](docs/design.md)");
+    expect(container.querySelector("[data-cadre-file-destination]")).toBeNull();
   });
 
   /**

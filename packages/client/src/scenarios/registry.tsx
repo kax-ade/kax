@@ -144,6 +144,7 @@ import {
   type SeedTranscriptEvent,
   mentionTranscriptSample,
   foreignMentionTranscriptSample,
+  filePathTranscriptSample,
 } from "./seed.js";
 
 declare global {
@@ -2502,6 +2503,14 @@ const WORKBENCH_WORKTREES: WorktreeInfo[] = [
 function workbenchScenario(
   options: ScenarioOptions & {
     openFile?: boolean;
+    /**
+     * Put a message naming the fixture file into the conversation, so a path in a transcript can be
+     * *clicked* against a real workbench rather than asserted against a fake.
+     *
+     * The path is relative, which is the case worth posing: it only reaches a file at all if it is
+     * resolved against the session's cwd, so a regression there shows up as nothing opening.
+     */
+    fileLinkTranscript?: boolean;
     dirty?: boolean;
     /** Open the fixture `.md`, which resolves to the rendered preview editor. */
     openMarkdown?: boolean;
@@ -2689,6 +2698,14 @@ function workbenchScenario(
         id and which stays open until `close_agent`. The board draws these; the strip and the previewer
         join them to the child sessions seeded below by those ids.
       */
+      ...(options.fileLinkTranscript
+        ? [
+            {
+              kind: "assistant_text" as const,
+              data: { text: "The change is in packages/client/src/sample.ts:2 - have a look." },
+            },
+          ]
+        : []),
       ...(options.subagents
         ? [
             { kind: "tool_call" as const, data: { toolCallId: "toolu_sub_a", name: "Agent", input: { description: "Refactor the parser tests", subagent_type: "general-purpose", prompt: "…" } } },
@@ -6428,6 +6445,32 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * **Every surface a file path reaches a reader through**, and the words that must *not* become
+     * links. What to look at:
+     *
+     * - the `Read(...)` and `Edit(...)` arguments, underlined — and the tool's *name* beside them
+     *   still folding the call, which is why the two are separate controls;
+     * - the paths in the agent's prose, in a code span and bare, with `:889` carried along;
+     * - the grep output, where two hits are two links;
+     * - the `C:/Temp/...` pair, which carry the `↗` that says they are outside this project — the
+     *   session's cwd is `C:/work/cadre`;
+     * - and the three that must stay plain: `relay.example.com`, `read/write`, `design`. An
+     *   underline under any of those is the failure this grammar exists to avoid.
+     */
+    id: "session-file-links",
+    title: "Session - file paths as links",
+    description:
+      "Paths named in tool calls, prose, and tool output, each one clickable and each opening in "
+      + "the right-hand group. A path outside the project opens too and is marked; a hostname, an "
+      + "'and/or' and a bare word stay plain text.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", filePathTranscriptSample());
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
@@ -10607,6 +10650,23 @@ export const SCENARIOS: Scenario[] = [
       + "not a second tab - the left group holds exactly one editor.",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", openFile: true, secondSession: true });
+    },
+  },
+  {
+    /**
+     * A path in the conversation, with nothing open beside it — the state a click has to get *out*
+     * of. `e2e/file-links.spec.ts` presses the link and watches the right group appear with the
+     * file in it, which is the one claim this feature makes that no unit test can settle: buddy
+     * mode's placement is real, the path resolved against the session's cwd, and the `cadre://`
+     * provider served the read.
+     */
+    id: "buddy-file-link",
+    title: "Buddy - a file path in the conversation",
+    description:
+      "One group, holding the session, and an agent message naming a file. Clicking the path opens "
+      + "it in a right group that did not exist a moment earlier.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", fileLinkTranscript: true });
     },
   },
   {

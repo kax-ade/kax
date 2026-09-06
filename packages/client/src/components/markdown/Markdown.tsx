@@ -15,7 +15,15 @@ import { usePlatform } from "../../platform/context.js";
 import { reportWorkbenchProblem } from "../../workbench/problems.js";
 import { cn } from "../../lib/utils.js";
 import { FOCUS_RING_ALWAYS } from "../ui/focus.js";
-import { remarkHtmlAsText, remarkSoftBreaks } from "./plugins.js";
+import {
+  FILE_PATH_ATTRIBUTE,
+  FILE_PATH_TAG,
+  remarkFilePaths,
+  remarkHtmlAsText,
+  remarkSoftBreaks,
+} from "./plugins.js";
+import { filePathSpans, parseFileRef } from "../transcript/filePaths.js";
+import { FileLink } from "../transcript/fileLinks.js";
 import { remarkSourceLines, sourceLineProps, type SourceLineProps } from "./lineMap.js";
 import { tokenizeFence } from "./tokenize.js";
 import { classifyImage, fetchRemoteImage, toDataUrl, type MarkdownImageLoader } from "./images.js";
@@ -721,7 +729,47 @@ function componentsFor(variant: MarkdownVariant): Components {
       type === "checkbox" ? (
         <input type="checkbox" checked={checked ?? false} disabled readOnly className="mr-1 align-middle" />
       ) : null,
-  };
+    /**
+     * A file path, put here by `remarkFilePaths` and drawn by `FileLink`.
+     *
+     * The cast is the price of a component keyed on an element name that is not HTML.
+     * `react-markdown`'s `Components` is keyed on the tags hast can produce, and this one is
+     * produced by our own plugin - which is why an agent cannot write one directly.
+     *
+     * ## The label is checked against the target, and this is not belt and braces
+     *
+     * An agent *can* write `[README.md](secrets/other.ts)`, and `remarkFilePaths` converts such a
+     * link so that `[the spec](docs/design.md)` works at all. Without the check below that is a
+     * link whose label denies where it goes - the exact deception `concealedDestination` exists to
+     * stop for `http` links, arriving by a different door. So the same answer is given: **show the
+     * real destination beside the label** rather than make the link inert, because an inert link
+     * leaves the false claim on screen and a reader who copies what they see copies the lie.
+     *
+     * A path that no longer parses renders as its label. That is not dead code: the attribute
+     * survives a round trip through hast, and a renderer that threw on an unexpected one would
+     * take the whole message down with it.
+     */
+    [FILE_PATH_TAG]: (props: { children?: ReactNode; [key: string]: unknown }) => {
+      const raw = typeof props[FILE_PATH_ATTRIBUTE] === "string" ? props[FILE_PATH_ATTRIBUTE] : "";
+      const target = parseFileRef(raw);
+      if (target === undefined) return <>{props.children}</>;
+      const label = flatten(props.children).trim();
+      const conceals = label.length > 0 && label !== raw.trim();
+      return (
+        <FileLink target={target}>
+          {props.children}
+          {conceals ? (
+            // Inside the link, so a line wrap or a stylesheet that only knows about `a` cannot
+            // separate the correction from the label it corrects - `Link` places its own the same
+            // way and for the same reason.
+            <span data-cadre-file-destination="" className="ml-1 font-mono text-[0.85em]">
+              {`(${raw})`}
+            </span>
+          ) : null}
+        </FileLink>
+      );
+    },
+  } as Components;
 }
 
 const COMPONENTS: Record<MarkdownVariant, Components> = {
@@ -732,8 +780,13 @@ const COMPONENTS: Record<MarkdownVariant, Components> = {
 /**
  * Plugin order matters: HTML is neutralised **before** soft breaks run, so a stretch of raw markup
  * that spans lines keeps its line structure once it has become text.
+ *
+ * `remarkFilePaths` runs **last**, and after `remarkSoftBreaks` in particular: a run of text is
+ * split at its newlines first, so a path can never be matched across a line break it does not
+ * actually cross. **Chat only** — a `.md` document is not a conversation, and a reader editing one
+ * has the editor's own go-to-file rather than a link the renderer invented.
  */
-const CHAT_PLUGINS = [remarkGfm, remarkHtmlAsText, remarkSoftBreaks];
+const CHAT_PLUGINS = [remarkGfm, remarkHtmlAsText, remarkSoftBreaks, remarkFilePaths(filePathSpans)];
 /**
  * `remarkSourceLines` runs **last**, so it stamps the tree the renderer will actually walk - in
  * particular the paragraph `remarkHtmlAsText` puts where a raw-HTML block was.
