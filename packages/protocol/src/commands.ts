@@ -9,6 +9,7 @@ import { MentionRef } from "./mentions.js";
 import { PtyAttach, PtyDetach, PtyInput, PtyResize } from "./pty.js";
 import { SessionSearchCmd } from "./search.js";
 import { SessionHistoryCmd } from "./history.js";
+import { SessionTaskOutputCmd } from "./task-output.js";
 // `events.ts` does not import this module, so this direction forms no cycle. The two request enums
 // live there beside the statuses they narrow, which is the only place the subset relation is visible.
 import { GoalStatusRequest, LoopSchedule, LoopStatusRequest } from "./events.js";
@@ -957,6 +958,9 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // is what reports "this machine cannot page history", and a reader who gets no answer keeps
   // the dead-end scroll-up they have today rather than seeing a broken one.
   SessionHistoryCmd,
+  // A window of a background shell's output, by session and task. Additive, with the same
+  // older-daemon silence as `session.history`: the client's deadline reports it.
+  SessionTaskOutputCmd,
   RequestCancel,
   // Additive: a daemon that predates the plugin system drops what it cannot parse, and a
   // client that gets no `machine.plugins.result` learns this machine has no plugin roster.

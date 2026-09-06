@@ -1291,6 +1291,9 @@
           "$ref": "#/$defs/SessionHistoryCmd"
         },
         {
+          "$ref": "#/$defs/SessionTaskOutputCmd"
+        },
+        {
           "$ref": "#/$defs/RequestCancel"
         },
         {
@@ -1523,6 +1526,9 @@
         },
         {
           "$ref": "#/$defs/SessionHistoryResult"
+        },
+        {
+          "$ref": "#/$defs/SessionTaskOutputResult"
         },
         {
           "$ref": "#/$defs/DaemonProtocolMismatch"
@@ -8540,6 +8546,93 @@
         "sessionId",
         "userId",
         "clientMsgId"
+      ],
+      "additionalProperties": true
+    },
+    "SessionTaskOutputCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.taskOutput"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 524288
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "sessionId",
+        "taskId"
+      ],
+      "additionalProperties": true
+    },
+    "SessionTaskOutputResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.taskOutput.result"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "machineId",
+        "sessionId",
+        "taskId",
+        "text",
+        "offset",
+        "size"
       ],
       "additionalProperties": true
     },
