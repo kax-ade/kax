@@ -1774,6 +1774,7 @@ function WorkbenchBoot({
   searchQuery,
   workspacePage,
   openSubagent,
+  openShell,
   openPlugin = false,
 }: {
   machineId: string;
@@ -1789,6 +1790,8 @@ function WorkbenchBoot({
    * chat, and opening it first would make it the thing the chat opens beside.
    */
   openSubagent?: string;
+  /** Open this shell's pane once the session is on screen, for `openSubagent`'s reason. */
+  openShell?: { sessionId: string; taskId: string };
   /** `openPath` resolves to the markdown preview pane rather than to a Monaco text editor. */
   markdown?: boolean;
   markdownSource?: boolean;
@@ -2006,6 +2009,22 @@ function WorkbenchBoot({
         const mounted = (): boolean => document.querySelector("[data-cadre-subagent-pane] [data-testid='subagent-read-only']") !== null;
         for (let attempts = 0; attempts < 200 && !mounted(); attempts += 1) await sleep(25);
         if (!mounted()) throw new Error("openSubagent: the subagent pane never mounted its read-only note");
+        const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
+        await buddyLayoutSettled();
+        await nextFrame();
+        await nextFrame();
+      }
+      if (openShell !== undefined) {
+        // The same door a strip row uses. Waited on the *log* having text rather than on the pane
+        // mounting, because the shot is of the output: the mock answers the first read on a tick.
+        const { openShellEditor } = await import("../workbench/shellPane.js");
+        await openShellEditor(openShell.sessionId, openShell.taskId);
+        const filled = (): boolean => {
+          const log = document.querySelector("[data-cadre-shell-pane] [data-testid='shell-log']");
+          return log !== null && (log.textContent ?? "").includes("\n");
+        };
+        for (let attempts = 0; attempts < 200 && !filled(); attempts += 1) await sleep(25);
+        if (!filled()) throw new Error("openShell: the shell pane never showed its first window");
         const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
         await buddyLayoutSettled();
         await nextFrame();
@@ -2605,6 +2624,14 @@ function workbenchScenario(
     /** With `subagents`, open the running child's tab the way a strip row does. */
     openSubagent?: boolean;
     /**
+     * Seed two background shells of the primary session - one still running, one finished with
+     * exit code 0 - so the board and the strip have shell rows, and answer `session.taskOutput`
+     * with two windows of a fake file (`docs/superpowers/specs/2026-09-07-claude-shells-design.md`).
+     */
+    shells?: boolean;
+    /** With `shells`, open the running shell's pane the way a strip row does. */
+    openShell?: boolean;
+    /**
      * Put an `mcp_status` roster at the front of the primary session's transcript, where claude's
      * init frame puts it, so the strip above the composer has something to say and the MCP column
      * has something to list. Opt-in for the reason `presence` is.
@@ -2737,8 +2764,20 @@ function workbenchScenario(
             { kind: "tool_call" as const, data: { toolCallId: "call_close_b", name: "close_agent", input: { target: "019ed048-1212-75e2-b6b0-7417d7c26b7f" } } },
           ]
         : []),
+      ...(options.shells
+        ? [
+            // The real shapes: a `Bash` run in the background, its result naming the task, and for
+            // the finished one the notification that closed it (`task` is what the adapter parses).
+            { kind: "tool_call" as const, data: { toolCallId: "toolu_sh_run", name: "Bash", input: { command: "pnpm --filter @cadre/client test:e2e 2>&1 | tail -40", description: "Run the e2e suite", run_in_background: true } } },
+            { kind: "tool_result" as const, data: { toolCallId: "toolu_sh_run", output: `Command running in background with ID: ${SHELL_RUNNING_TASK}. Output is being written to: /tmp/claude/tasks/${SHELL_RUNNING_TASK}.output.`, isError: false, backgroundTaskId: SHELL_RUNNING_TASK } },
+            { kind: "tool_call" as const, data: { toolCallId: "toolu_sh_done", name: "Bash", input: { command: "cargo build -p cadre-cli", description: "Build the daemon", run_in_background: true } } },
+            { kind: "tool_result" as const, data: { toolCallId: "toolu_sh_done", output: "Command running in background with ID: b7d0neabc.", isError: false, backgroundTaskId: "b7d0neabc" } },
+            { kind: "status" as const, data: { phase: "task_notification", detail: "<task-notification>…</task-notification>", task: { taskId: "b7d0neabc", toolUseId: "toolu_sh_done", status: "completed", summary: 'Background command "Build the daemon" completed (exit code 0)' } } },
+          ]
+        : []),
     ],
   );
+  if (options.shells) answerTaskOutput(mock, "session-editor", SHELL_RUNNING_TASK);
   }
   if (options.presence) {
     seedPresence(store, "session-editor", [
@@ -2900,6 +2939,7 @@ function workbenchScenario(
             buddy={options.layoutMode === "buddy"}
             {...(options.secondSession ? { openSecondSession: "session-second" } : {})}
             {...(options.openSubagent ? { openSubagent: "agent-a1d1f8561a527f516" } : {})}
+            {...(options.openShell ? { openShell: { sessionId: "session-editor", taskId: SHELL_RUNNING_TASK } } : {})}
             // The `.md` path resolves to our own React pane, not to Monaco, so the boot must not
             // wait for TextMate tokens that will never be painted - and `markdownSource` needs the
             // pane's own button, which only exists once that pane has mounted.
@@ -5597,6 +5637,41 @@ declare global {
  * real fetch fails to prepend anything, which is the case `e2e/history-prepend.spec.ts` uses to prove
  * an unanswerable page cannot wedge the scroll listener.
  */
+/** The running shell's task id in the `shells` scenarios; the e2e spec opens its pane by it. */
+const SHELL_RUNNING_TASK = "bn0zrmlgx";
+
+/**
+ * A fake output file behind `session.taskOutput`: the first read gets the tail, the second read
+ * (from the offset the first handed back) gets one more line, and every later read is caught up.
+ * Deterministic, so the shot and the spec see the same two windows; nothing depends on a timer.
+ */
+function answerTaskOutput(mock: MockSessionTransport, sessionId: string, taskId: string): void {
+  const send = mock.send.bind(mock);
+  const first = "Running 24 tests using 4 workers\n\n  ✓  1 [chromium] › app-boot.spec.ts:12 boots (2.1s)\n  ✓  2 [chromium] › sidebar.spec.ts:8 lists the machines (1.4s)\n";
+  const second = "  ✓  3 [chromium] › buddy.spec.ts:19 keeps the chat on the left (3.0s)\n";
+  const whole = first + second;
+  (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
+    send(command as never);
+    if (command.type !== "session.taskOutput" || command.sessionId !== sessionId || command.taskId !== taskId) return;
+    const offset = typeof command.offset === "number" ? command.offset : undefined;
+    // No offset: the tail, which here is the first window. From the first window's end: the second.
+    // From the second's end: nothing new. Anything else: a caught-up empty window, as the daemon does.
+    const text = offset === undefined ? first : offset < whole.length ? whole.slice(offset) : "";
+    setTimeout(() => {
+      mock.emit({
+        type: "session.taskOutput.result",
+        requestId: command.requestId,
+        machineId: command.machineId,
+        sessionId,
+        taskId,
+        text,
+        offset: offset === undefined ? first.length : whole.length,
+        size: offset === undefined ? first.length : whole.length,
+      } as never);
+    }, 0);
+  };
+}
+
 function answerSessionHistory(mock: MockSessionTransport, sessionId: string): void {
   const send = mock.send.bind(mock);
   const held: (() => void)[] = [];
@@ -10856,6 +10931,28 @@ export const SCENARIOS: Scenario[] = [
       + "is not a session editor).",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", subagents: true, openSubagent: true });
+    },
+  },
+  {
+    id: "buddy-shells-strip",
+    title: "Buddy - a chat with background shells, on the board and the strip",
+    description:
+      "A chat whose agent ran two `Bash` calls in the background: one still running, one finished with "
+      + "exit code 0. The board lists both as rows you can open; the strip under it lists the running one. "
+      + "Codex has no counterpart, so this is Claude's board only.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", shells: true });
+    },
+  },
+  {
+    id: "buddy-shell-open",
+    title: "Buddy - a background shell's output open beside its parent",
+    description:
+      "The running shell opened from the strip: it lands in the right group as a reference showing the "
+      + "command's live output (two windows from the mock daemon), read-only - a note names the parent "
+      + "where a composer would be - and the parent keeps the left group.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", shells: true, openShell: true });
     },
   },
   {
