@@ -83,7 +83,7 @@ function noopController(): Controller {
     sendPtyInput: vi.fn(),
     resizePty: vi.fn(),
     enterPtyMode: vi.fn(),
-    decide: vi.fn(),
+    decide: vi.fn(),
     answerQuestion: vi.fn(),
     takeover: vi.fn(),
     grantRole: vi.fn(),
@@ -167,6 +167,20 @@ function stoppedDaemon(): LocalDaemon {
   };
 }
 
+/**
+ * Nothing listening, and **the app cannot start one** — `canStart: false` with no diagnosis behind
+ * it.
+ *
+ * The narrow remainder the Settings dialog still opens itself for (design 2026-09-06 D1). It used to
+ * open for any daemonless launch, which is the ordinary cold boot; the app now starts a daemon there
+ * instead, so a dialog would be a second helper arriving over a problem that is already solving
+ * itself. What is left is the state where Settings really is the only move.
+ */
+function unstartableDaemon(): LocalDaemon {
+  const stopped: DaemonStatus = { state: "stopped", url: DAEMON_URL, canStart: false };
+  return { ...stoppedDaemon(), status: async () => stopped, start: async () => stopped };
+}
+
 describe("App mount", () => {
   /**
    * The shell's own chrome, and the two boxes the workbench parts attach into.
@@ -206,20 +220,85 @@ describe("App mount", () => {
   });
 
   /**
-   * A launch with nothing listening lands in Settings, where the daemon is started - not on a
-   * `cadre up` a user has to leave the app to run.
+   * The ordinary cold boot **no longer opens Settings** (design 2026-09-06 D1).
+   *
+   * It used to, and that was the right answer while pressing Start was the only way out of a
+   * daemonless launch. The app now presses it itself, so a dialog here would arrive over a problem
+   * that is already solving itself and be closed by a reader who never learned what it was for.
+   *
+   * The panel with its own Start button is what is on screen instead. (`autoStart` is off in this
+   * fixture, as it is in every test: the point being fenced is that *Settings* stays shut, and a
+   * fixture that started a daemon would take the panel away mid-assertion.)
+   */
+  it("does not open settings on a launch it can start a daemon for", async () => {
+    const store = createSessionStore();
+    store.getState().setConnection("error");
+    render(
+      <AppProvider value={{ store, controller: noopController() }}>
+        <LocalDaemonProvider daemon={stoppedDaemon()}><App /></LocalDaemonProvider>
+      </AppProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByLabelText("daemon unavailable")).toBeDefined());
+    expect(screen.getByLabelText("start daemon")).toBeDefined();
+    expect(screen.queryByLabelText("close settings")).toBeNull();
+  });
+
+  /**
+   * Nor after the start has worked.
+   *
+   * The first cut of the gate above only checked "can the app start one", which *defers* rather than
+   * suppresses: the stopped probe no longer spends the once-per-session ref, so the moment a daemon
+   * came up - where nothing can be started, because one is already running - the dialog opened over
+   * a healthy engine whose socket had not reconnected yet. Caught by an e2e; fenced here, where it
+   * is cheap.
+   */
+  it("does not open settings for a daemon that is running", async () => {
+    const store = createSessionStore();
+    store.getState().setConnection("error");
+    const running: DaemonStatus = {
+      state: "running",
+      url: DAEMON_URL,
+      canStop: true,
+      info: {
+        pid: 4242,
+        port: 7878,
+        stateDir: "C:/Users/dev/.cadre",
+        logFile: "C:/Users/dev/.cadre/logs/daemon.log",
+        startedBy: "app",
+        cadreVersion: "0.1.0",
+        protocolVersion: "0.1.0",
+        nodeVersion: "none",
+        capabilities: [],
+      },
+    };
+    render(
+      <AppProvider value={{ store, controller: noopController() }}>
+        <LocalDaemonProvider daemon={{ ...stoppedDaemon(), status: async () => running }}>
+          <App />
+        </LocalDaemonProvider>
+      </AppProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByLabelText("daemon unavailable")).toBeDefined());
+    expect(screen.queryByLabelText("close settings")).toBeNull();
+  });
+
+  /**
+   * A launch with nothing listening **that the app cannot start** lands in Settings, where the
+   * daemon URL is - not on a `cadre up` a user has to leave the app to run.
    *
    * The second half is the once-per-session guard, and the flip is what tests it: the effect's
    * dependency is a boolean, so re-probing the same stopped daemon re-renders without re-running
    * it. Only the condition going away and coming back - a daemon that connects, then dies - can
    * reopen the dialog, and that is exactly the sequence a user who closed it must not meet.
    */
-  it("opens settings once on a launch with no daemon, and not again after it is closed", async () => {
+  it("opens settings once on a launch it cannot fix, and not again after it is closed", async () => {
     const store = createSessionStore();
     store.getState().setConnection("error");
     render(
       <AppProvider value={{ store, controller: noopController() }}>
-        <LocalDaemonProvider daemon={stoppedDaemon()}><App /></LocalDaemonProvider>
+        <LocalDaemonProvider daemon={unstartableDaemon()}><App /></LocalDaemonProvider>
       </AppProvider>,
     );
 
@@ -264,7 +343,7 @@ describe("App mount", () => {
 
     render(
       <AppProvider value={{ store, controller: noopController() }}>
-        <LocalDaemonProvider daemon={stoppedDaemon()}><App /></LocalDaemonProvider>
+        <LocalDaemonProvider daemon={unstartableDaemon()}><App /></LocalDaemonProvider>
       </AppProvider>,
     );
     await screen.findByLabelText("local daemon");

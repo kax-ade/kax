@@ -20,6 +20,8 @@ import { Puzzle, Search, Settings, Users } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
+import { useSessionState } from "../react/context.js";
+import type { ConnectionState } from "../store/context.js";
 import { requestSearch } from "../search/intent.js";
 import {
   toggleWorkspacePage,
@@ -39,9 +41,44 @@ const ROWS: { id: PlainWorkspacePageId; icon: LucideIcon; label: MessageKey }[] 
   { id: "members", icon: Users, label: "workspace.nav.members" },
 ];
 
+/**
+ * Are these four rows dead ends right now? (design 2026-09-06 §D6)
+ *
+ * True in a **local** context that is not connected. Every one of the four needs a connection to
+ * answer — Search asks each reachable daemon, the Plugin Store reads a machine's roster, workspace
+ * Settings and Members are relay surfaces — so with nothing on the other end all four open a page
+ * that can say nothing. Offering them there is offering four ways to get lost while the one thing
+ * that matters is on the home page behind them.
+ *
+ * # Why the connection and not the daemon probe
+ *
+ * The first cut read `useLocalDaemonControls().status`, which is *the app's own probe of a local
+ * process* — and that is available only where there is a Tauri host to run `cadre daemon status`.
+ * Served from a plain browser against a perfectly healthy daemon the probe never settles, so the
+ * rows went inert over a working connection. `plugin-real-daemon.spec.ts` caught it by clicking
+ * Plugin Store for five minutes.
+ *
+ * The connection is the honest signal anyway: it is precisely the thing these pages need, it is
+ * true in every build, and it does not ask a second subsystem whether the first one is well.
+ *
+ * Scoped to the local context on purpose. A relay workspace's pages work whether or not *this* box
+ * has an engine, and disabling them over a local daemon would be a refusal with no reason behind it.
+ *
+ * Exported so it can be tested as the predicate it is, and so a reader can find the one rule rather
+ * than a condition inlined in JSX.
+ */
+export function navBlocked(contextKind: string | undefined, connection: ConnectionState): boolean {
+  // Anything short of `connected` — including `reconnecting`, where a page opened now would ask a
+  // socket that is not there and report emptiness as an answer.
+  return contextKind === "local" && connection !== "connected";
+}
+
 export function WorkspaceNav() {
   const t = useT();
   const open = useWorkspacePage();
+  const contextKind = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind);
+  const connection = useSessionState((s) => s.connection);
+  const blocked = navBlocked(contextKind, connection);
 
   return (
     <nav aria-label={t("workspace.nav.regionAria")} className="grid gap-0.5 px-2 pb-2">
@@ -52,11 +89,22 @@ export function WorkspaceNav() {
             key={id}
             type="button"
             aria-current={current ? "page" : undefined}
+            /*
+              `aria-disabled` and a guarded click, not the native `disabled` - the same choice
+              `MachineNewChatButton` documents. A disabled button leaves the focus order, which makes
+              the `title` explaining *why* reachable only by hover: unavailable to precisely the
+              readers who cannot see the greyed ink.
+            */
+            {...(blocked ? { "aria-disabled": true } : {})}
+            title={blocked ? t("workspace.nav.needsEngine") : undefined}
             className={cn(
-              "flex items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-accent",
+              "flex items-center gap-2 rounded-md px-2 py-1 text-left text-sm",
+              blocked ? "cursor-default opacity-50" : "hover:bg-accent",
               current && "bg-accent text-accent-foreground",
             )}
             onClick={() => {
+              // `aria-disabled` stops nothing on its own.
+              if (blocked) return;
               toggleWorkspacePage(id);
               // Opening Search from here should leave the caret in the box, the same as the chord
               // does. `run: false` because an empty query is not a search - the page comes up ready

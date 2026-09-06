@@ -19,12 +19,19 @@ export function LocalDaemonProvider({
   daemon,
   onRunning,
   pollIntervalMs,
+  autoStart,
   children,
 }: {
   daemon: LocalDaemon | null;
   /** Called after a start this app made reports `running` - route it to `controller.connect()`. */
   onRunning?: () => void;
   pollIntervalMs?: number;
+  /**
+   * Start a daemon when the first probe finds none (2026-09-06 D1). Passed through rather than
+   * decided here: the app entry is the only caller that should opt in, and a provider that turned it
+   * on for everyone would have the scenario page spawning processes.
+   */
+  autoStart?: boolean;
   children: ReactNode;
 }) {
   // The probe follows the setting the app dials, so editing the daemon URL re-targets both at once.
@@ -34,6 +41,7 @@ export function LocalDaemonProvider({
     url,
     ...(onRunning === undefined ? {} : { onRunning }),
     ...(pollIntervalMs === undefined ? {} : { pollIntervalMs }),
+    ...(autoStart === undefined ? {} : { autoStart }),
   });
   return <LocalDaemonContext.Provider value={controls}>{children}</LocalDaemonContext.Provider>;
 }

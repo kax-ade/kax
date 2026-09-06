@@ -1,8 +1,12 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
+import { AppProvider } from "../react/context.js";
 import { takeSearchIntent, resetSearchIntent } from "../search/intent.js";
-import { WorkspaceNav } from "./WorkspaceNav.js";
+import { createSessionStore } from "../store/store.js";
+import type { ConnectionState } from "../store/context.js";
+import type { Controller } from "../store/controller.js";
+import { navBlocked, WorkspaceNav } from "./WorkspaceNav.js";
 import { resetWorkspacePage, useWorkspacePage } from "./workspacePages/route.js";
 
 /** The route is module state, so a leaked open page from one case would decide the next one. */
@@ -17,12 +21,19 @@ function Probe() {
   return <span data-testid="page">{page ?? "none"}</span>;
 }
 
-function mount() {
+/**
+ * The nav reads the store now, because the four rows go inert while a local workspace is not
+ * connected - see {@link navBlocked}. The default is a connected one, which is every pre-existing
+ * case's assumption.
+ */
+function mount(connection: ConnectionState = "connected") {
+  const store = createSessionStore();
+  store.getState().setConnection(connection);
   return render(
-    <>
+    <AppProvider value={{ store, controller: {} as Controller }}>
       <WorkspaceNav />
       <Probe />
-    </>,
+    </AppProvider>,
   );
 }
 
@@ -106,5 +117,65 @@ describe("WorkspaceNav", () => {
 
     await user.click(screen.getByRole("button", { name: "Members" }));
     expect(takeSearchIntent()).toBeUndefined();
+  });
+
+  /**
+   * The engine gate (design 2026-09-06 §D6). All four rows open a page that needs a connection to
+   * answer, so with none they are four ways to get lost while the one thing that matters is on the
+   * home page behind them.
+   */
+  describe("while a local workspace is not connected", () => {
+    it("refuses the rows reachably rather than removing them from the focus order", async () => {
+      mount("error");
+      const search = screen.getByRole("button", { name: "Search" });
+
+      // `aria-disabled`, not `disabled`: a native disabled button leaves the tab order, which puts
+      // the `title` explaining why out of reach of exactly the readers who cannot see the grey.
+      expect(search.getAttribute("aria-disabled")).toBe("true");
+      expect((search as HTMLButtonElement).disabled).toBe(false);
+      expect(search.getAttribute("title")).toBe("Not available until the engine is running");
+
+      // And the guard is real: `aria-disabled` stops no click on its own.
+      await userEvent.setup().click(search);
+      expect(screen.getByTestId("page").textContent).toBe("none");
+      expect(takeSearchIntent()).toBeUndefined();
+    });
+
+    it("comes back the moment the connection does", async () => {
+      mount("connected");
+      const search = screen.getByRole("button", { name: "Search" });
+      expect(search.getAttribute("aria-disabled")).toBeNull();
+      await userEvent.setup().click(search);
+      expect(screen.getByTestId("page").textContent).toBe("search");
+    });
+  });
+});
+
+describe("navBlocked", () => {
+  it("blocks a local context that is not connected, and nothing else", () => {
+    expect(navBlocked("local", "error")).toBe(true);
+    expect(navBlocked("local", "disconnected")).toBe(true);
+    expect(navBlocked("local", "connecting")).toBe(true);
+    // Including `reconnecting`: a page opened there asks a socket that is not present and reports
+    // the emptiness as an answer.
+    expect(navBlocked("local", "reconnecting")).toBe(true);
+    expect(navBlocked("local", "connected")).toBe(false);
+    // A relay workspace's pages work whether or not *this* box has an engine, so disabling them
+    // over a local daemon would be a refusal with no reason behind it.
+    expect(navBlocked("relay", "error")).toBe(false);
+    expect(navBlocked(undefined, "error")).toBe(false);
+  });
+
+  /**
+   * The regression that made this read the connection instead of the daemon probe.
+   *
+   * The first cut asked `useLocalDaemonControls().status`, which is the app's probe of a **local
+   * process** and only settles where there is a Tauri host to run `cadre daemon status`. Served
+   * from a plain browser against a real, healthy daemon it never settles, so every row went inert
+   * over a working connection - `plugin-real-daemon.spec.ts` spent five minutes trying to click
+   * Plugin Store. Nothing about the connection depends on that probe, which is the whole point.
+   */
+  it("does not depend on a local process probe the browser build cannot run", () => {
+    expect(navBlocked("local", "connected")).toBe(false);
   });
 });

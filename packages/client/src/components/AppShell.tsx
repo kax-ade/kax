@@ -13,7 +13,10 @@ import { DaemonStoppedNotice } from "./DaemonStoppedNotice.js";
 import { DaemonUpdateNotice } from "./DaemonUpdateNotice.js";
 import { StaleEngineNotice } from "./StaleEngineNotice.js";
 import { DaemonActions } from "./DaemonControls.js";
+import { EngineStarting } from "./EngineStarting.js";
 import { useLocalDaemonControls } from "../daemon/context.js";
+import { canOfferStart } from "../daemon/status.js";
+import { closeWorkspacePage, openLocalHome, useWorkspaceRoute } from "./workspacePages/route.js";
 import { useKeybindings } from "../hooks/useKeybindings.js";
 import { useRememberedSession } from "../hooks/useRememberedSession.js";
 import { usePlatform } from "../platform/context.js";
@@ -91,8 +94,30 @@ export function AppShell() {
   const requiresRelayAuth = useSessionState((s) => selectRequiresRelayAuth(s, { hasLocalDaemon: platform.hasLocalDaemon }));
   const showRelayAuthRequired = requiresRelayAuth && !isScenarioPage();
   // §4.6.2: only on a hard error, and only for the local context.
-  const showDaemonUnavailable = !showRelayAuthRequired && activeContextKind === "local" && connection === "error";
+  const daemonUnreachable = !showRelayAuthRequired && activeContextKind === "local" && connection === "error";
   const localDaemon = useLocalDaemonControls();
+  /**
+   * A start is in flight, so the window says so rather than reporting a failure (design 2026-09-06
+   * §5.1).
+   *
+   * It covers the automatic start and the manual one alike, and that is right rather than lazy:
+   * "the engine is coming up" is the same sentence either way, and the reader who pressed Start does
+   * not need a different one from the reader who did not press anything.
+   *
+   * `status.state === "starting"` as well as `busy`, because the two are different halves of one
+   * moment: `busy` is this app's own action in flight, and `starting` is what a probe reports for a
+   * daemon that is coming up but not yet listening -- including one another window started.
+   */
+  const engineStarting =
+    localDaemon.available
+    && (localDaemon.busy === "start" || localDaemon.busy === "restart" || localDaemon.status?.state === "starting");
+  /*
+    The failure panel yields to the starting one. Both describe the same broken connection, and while
+    a start is in flight the honest heading is "starting", not "no daemon reachable" -- the automatic
+    start (D1) means the app has already done the thing the failure panel would have invited.
+  */
+  const showDaemonUnavailable = daemonUnreachable && !engineStarting;
+  const showEngineStarting = daemonUnreachable && engineStarting;
   /**
    * Open on a machine with no daemon and the answer is Settings, not a terminal - so the app goes
    * there itself rather than describing the trip.
@@ -114,7 +139,26 @@ export function AppShell() {
     && localDaemon.available
     && localDaemon.status !== null
     && localDaemon.status.error === undefined
-    && localDaemon.status.state !== "failed";
+    /*
+      **Stopped, and the app cannot start one** (design 2026-09-06 D1) — the narrow remainder where
+      Settings genuinely is the only move.
+
+      This dialog exists to route a daemonless launch to the Start button rather than to a terminal.
+      The app now presses that button by itself, so on the ordinary cold boot the two are competing
+      helpers: Settings would open over a daemon that is already coming up, and the reader would
+      close a dialog about a problem that had solved itself while they read it. `canOfferStart` is
+      the same predicate the automatic start is gated on, so the two cannot disagree about which
+      states are self-healing.
+
+      **`state === "stopped"` is not redundant beside it**, and leaving it out was a real defect an
+      e2e caught. Without it the condition merely *defers*: the stopped probe no longer fires it, the
+      once-per-session ref is therefore still unspent, and the moment a start succeeds the daemon is
+      `running` — where `canOfferStart` is false — so the dialog opened over a healthy engine whose
+      socket had simply not reconnected yet. The old code was accidentally safe here because the
+      stopped probe spent the ref first.
+    */
+    && localDaemon.status.state === "stopped"
+    && !canOfferStart(localDaemon.status);
   /**
    * Every effect below that reaches into VS Code lists this, and none of them may gate on
    * `isWorkbenchStarted()` instead.
@@ -149,6 +193,53 @@ export function AppShell() {
     if (settingsOpen) return;
     openSettings("connection");
   }, [daemonNeedsSettings, openSettings, settingsOpen]);
+
+  /**
+   * The local workspace's home page, opened by a **condition** rather than by a control (design
+   * 2026-09-06 §4.1).
+   *
+   * Three clauses, each load-bearing:
+   *
+   * - **local context only** (D9). Every step the page carries is about the box the reader is
+   *   sitting at; on a relay workspace the machine may be somebody else's and none of the buttons
+   *   would be theirs to press. A relay workspace keeps the empty editor it has.
+   * - **no session open, and no draft either.** This *is* the empty editor for a local workspace, so
+   *   it belongs exactly where the watermark was — but a **new chat is not a session**: `+` opens a
+   *   draft tab under a synthetic id and leaves `activeSessionId` alone, so a condition that read
+   *   only the session would leave this overlay sitting on top of the composer the reader had just
+   *   opened. Caught by `spawn-mode.spec.ts`, which does exactly that and then types into it.
+   *   `WorkspacePageHost`'s own rule handles the session half of leaving; the draft half is here,
+   *   because a draft closing has to put home *back*.
+   * - **no other page open.** Opening Search with no session must show Search rather than bouncing
+   *   back to home. When that page is dismissed `route` goes `undefined` and this puts home back,
+   *   which is the intended behaviour rather than a leak: dismissing a page returns you to whatever
+   *   the editor area shows, and for this workspace that is home.
+   *
+   * `openLocalHome` is idempotent by construction, so this effect re-running settles rather than
+   * looping. See its own note on why it does not bump the nonce.
+   */
+  const workspaceRoute = useWorkspaceRoute();
+  const activeDraftMachineId = useSessionState((s) => s.activeDraftMachineId);
+  useEffect(() => {
+    if (activeContextKind !== "local" || activeId !== undefined || activeDraftMachineId !== undefined) {
+      // A draft that has just been opened has to take the page away, not merely fail to open it:
+      // the reader pressed `+` while home was on screen, which is the ordinary route in.
+      if (workspaceRoute?.page === "home") closeWorkspacePage();
+      return;
+    }
+    if (workspaceRoute !== undefined && workspaceRoute.page !== "home") return;
+    openLocalHome();
+  }, [activeContextKind, activeDraftMachineId, activeId, workspaceRoute]);
+
+  /*
+    And it goes away when the workspace stops being local -- joining a relay, or switching to one.
+    Without this the home page would sit over a relay workspace describing a machine that workspace
+    has nothing to do with, and its own opening condition could never take it away again.
+  */
+  useEffect(() => {
+    if (activeContextKind === "local") return;
+    if (workspaceRoute?.page === "home") closeWorkspacePage();
+  }, [activeContextKind, workspaceRoute]);
 
   // Tab titles. The pane module must not import the store, so the store is pushed
   // to it instead - once, and refreshed only when a rename or a first user message
@@ -502,7 +593,14 @@ export function AppShell() {
               engine used to show nothing anywhere — every machine row drew, and the first sign was
               a spawn that never started. Yields to `DaemonUnavailable` when that overlay is up, so
               the two never say it twice. */}
-          <DaemonStoppedNotice hidden={showDaemonUnavailable} onOpenSettings={() => openSettings("connection")} />
+          {/* Hidden behind **either** overlay, not just the failure one. Splitting the daemonless
+              state into "failed" and "starting" (D1) un-hid this for the second of them, so a
+              starting engine was announced twice - a panel headed "Starting the engine" and a
+              notice beside it saying the engine is not running, each with its own button. */}
+          <DaemonStoppedNotice
+            hidden={showDaemonUnavailable || showEngineStarting}
+            onOpenSettings={() => openSettings("connection")}
+          />
           <SpawnFailureNotice />
           {/* One view, permanently visible (`workbench/views.tsx`), so there is no
               hidden-section state left for this column to explain. */}
@@ -519,6 +617,13 @@ export function AppShell() {
           {showRelayAuthRequired ? (
             <div className="absolute inset-0 z-10 bg-background/95">
               <RelayAuthRequired relayUrl={activeRelayUrl} />
+            </div>
+          ) : null}
+          {/* Above the page host for the same reason the two below it are: a home page you cannot
+              use because the engine is coming up must not hide the notice saying so. */}
+          {showEngineStarting ? (
+            <div className="absolute inset-0 z-10 bg-background/95">
+              <EngineStarting url={daemonUrl} />
             </div>
           ) : null}
           {showDaemonUnavailable ? (
