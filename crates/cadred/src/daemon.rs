@@ -289,6 +289,15 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     }
 
     let mut deps = Deps::new(Arc::clone(&registry));
+    /*
+        A session's cwd becomes an `fs.*` grant, so one started in the state directory used to hand
+        the UI everything in it. `create_fs_authorizer` refuses those reads above the grants; this
+        pair refuses the *spawn*, so the mistake is reported when it is made rather than as a
+        session whose files will not open. Same two paths as the authorizer's protected root, so
+        the two cannot disagree about which directory is which.
+    */
+    deps.refuse_cwd_under = vec![state_dir.clone()];
+    deps.refuse_cwd_except = vec![state_dir.join("worktrees")];
     // What tells `occupied` from `dead` for a conversation this daemon does not execute. Always
     // constructed, never conditional on mirroring being on: without it every discovered session
     // reads `occupied` forever, which is the cautious answer but also a permanently unusable one.

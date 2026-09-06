@@ -15,16 +15,64 @@
 //!    with [`FsAuthorizer::with_unscoped_owner_reads`], so that a file named in a conversation can
 //!    be opened wherever it is; see [`unscoped_read`] for what bounds that, what it costs, and why
 //!    it is temporary. Writes and non-owner roles are unaffected, and the flag is off by default.
+//!    Above all of it sits a **floor**: [`FsAuthorizer::with_protected_roots`] names places no
+//!    caller may reach, checked *before* the grants and applying to every role and both accesses.
+//!    A grant cannot override it, which is the whole point — grants come from projects, worktrees
+//!    and session working directories, none of which were validated, so the daemon's own state
+//!    directory was one badly chosen `cwd` away from being readable and writable.
 //! 3. **Roles decide read versus write**, and they are the roles that already exist. `observer`
 //!    (the relay's `viewer`) reads; `collaborator` and `owner` (`member` and above) write. No
 //!    second ACL: a filesystem-specific permission list would be a second permission system to
 //!    keep coherent with the first, and per-request approval would mean a prompt per directory
 //!    expansion (decisions doc §2.3).
 //!
+//! # Who this protects against, and who it does not
+//!
+//! Stated here because the controls below are easy to mistake for more than they are, and the
+//! mistake is the dangerous direction.
+//!
+//! **Enforced:** every route that goes through `fs.*` — the desktop UI, a browser tab, a relay
+//! peer, a plugin. That is what this file decides, and [`FsAuthorizer::with_protected_roots`] is a
+//! floor under all of it.
+//!
+//! **Not enforced, and not enforceable here: the agent.** Claude or Codex runs as the *same OS
+//! user* as the daemon and reads files with its own tools; it never enters this crate, so nothing
+//! in it constrains what the agent can open. `cadre-shell`'s authorizer states the same limit for
+//! the same reason: "there is no unforgeable distinction between the two without OS-level isolation
+//! or a privileged local IPC channel, and CADRE has neither."
+//!
+//! So a protected root keeps the *user interface* out of the daemon's own state directory. It does
+//! not keep an agent out, and a reader who takes it for a sandbox will build on a guarantee that is
+//! not there. Only two things move that line, and neither belongs in this crate: giving the agent a
+//! different OS principal (a separate user, a container, a vendor sandbox), or taking the secrets
+//! off disk entirely so there is nothing there to read (an OS keychain). The state directory also
+//! carries a `CLAUDE.md`/`AGENTS.md` notice (`cadred`'s `write_agent_notices`), which is a signpost
+//! for a well-behaved agent and nothing more.
+//!
 //! Refusals are decided **before any syscall**. That is what makes "outside every root"
 //! indistinguishable from "outside every root and also absent": the daemon never looked. It also
 //! keeps a refusal distinguishable from a miss in the other direction — a denial carries `EACCES`
 //! plus a `denied` reason, never `ENOENT`.
+//!
+//! ## Known limit: containment is by name, not by filesystem object
+//!
+//! Every test here compares **strings**, resolved through `realpath` but strings all the same, and
+//! two names can be one file:
+//!
+//! - **Namespace aliases.** On Windows `C:\Users\me\.cadre` and `\\localhost\C$\Users\me\.cadre`
+//!   name the same directory and canonicalize into different namespaces, so a containment test
+//!   comparing them reports no relationship. Mapped drives and volume paths are the same shape of
+//!   problem. This is a property of the whole module, not of the protected floor: a grant is
+//!   matched the same way.
+//! - **Hard links.** `realpath` resolves symbolic links and cannot see that two names share an
+//!   inode, so a hard link inside an exempt subtree pointing at a protected file reads as exempt.
+//!   Not reachable through this surface — `fs.*` has no operation that creates a link — but it is
+//!   reachable by anything else running as this user, which is the same adversary the section above
+//!   says this cannot constrain anyway.
+//!
+//! Closing either properly means identifying files by device and inode (or by
+//! `GetFileInformationByHandle`) rather than by path, and doing it on an open handle rather than a
+//! name. That is the same change the check-then-use limit below needs, and it is worth doing once.
 //!
 //! ## Known limit: check-then-use
 //!
@@ -216,6 +264,40 @@ pub fn can_write(role: Option<Role>) -> bool {
 /// The id every out-of-root read is attributed to, so a log can tell them apart from a grant.
 pub const UNSCOPED_ROOT_ID: &str = "unscoped";
 
+/// Somewhere no caller may reach, whatever the grants say.
+///
+/// The daemon's own state directory is the reason this exists: it holds the user's signing key
+/// (`user.json`), the machine's account and binding records, and any provider token — none of which
+/// is a file a conversation would name, and all of which a grant could otherwise cover. See
+/// [`FsAuthorizer::with_protected_roots`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FsProtectedRoot {
+    /// Absolute, on the daemon's own machine.
+    pub path: String,
+    /// Subtrees inside `path` that the protection does **not** cover.
+    ///
+    /// Sidecar worktrees live under the state directory and are deliberately granted, so the
+    /// protection has to be able to say "all of this except that". Without it, protecting
+    /// `~/.cadre` would make every worktree checkout unreadable — which is most of what CADRE's
+    /// own agents work in.
+    pub except: Vec<String>,
+}
+
+impl FsProtectedRoot {
+    /// A protected root with nothing carved out of it.
+    #[must_use]
+    pub fn new(path: impl Into<String>) -> Self {
+        Self { path: path.into(), except: Vec::new() }
+    }
+
+    /// Carve a subtree out of the protection.
+    #[must_use]
+    pub fn except(mut self, path: impl Into<String>) -> Self {
+        self.except.push(path.into());
+        self
+    }
+}
+
 /// A path under no root: allowed for an **owner's read** when the daemon asked for that, refused
 /// for everything else.
 ///
@@ -266,12 +348,9 @@ impl FsAuthorizer {
         if !self.unscoped_owner_reads || role != Role::Owner || access != FsAccess::Read {
             return FsDecision::denied(FsDenialReason::OutsideRoots);
         }
-        if self.is_protected(absolute).await {
-            // Answered with the ordinary refusal, so a probe cannot tell "this is protected" from
-            // "this is outside every root" - the same reason the module header gives for making a
-            // refusal indistinguishable from an absence.
-            return FsDecision::denied(FsDenialReason::OutsideRoots);
-        }
+        // No protected-path check here any more: it is a **floor** in `authorize`, above the grant
+        // matching, so it applies to every caller and both accesses rather than only to the one
+        // branch that reaches this function. See `is_protected`.
         FsDecision::Allowed {
             // The file's own path as the grant. Not its directory: a grant is what the decision was
             // made about, and widening it to a folder would report a scope that was never checked.
@@ -280,52 +359,136 @@ impl FsAuthorizer {
         }
     }
 
-    /// Is this path inside somewhere the exception may not reach?
+    /// Is this path somewhere **no caller may reach, by any route**?
     ///
-    /// Two checks, and the second is the one that makes this a boundary rather than a hint.
+    /// # Why this is a floor and not a branch
+    ///
+    /// It used to be consulted only from [`FsAuthorizer::unscoped_read`], which runs only when no
+    /// grant matched — so it protected nothing the moment a grant *did* match. That was a live
+    /// hole, and it needed no privilege to reach: grants come from projects, worktrees and
+    /// **session working directories**, and nothing validated those paths. Spawning a session whose
+    /// `cwd` was the state directory, or adding it as a project, made the whole of it a granted
+    /// root — readable, and *writable* by an owner or collaborator, over a relay included.
+    ///
+    /// So it is checked in [`FsAuthorizer::authorize`] **before** the grants are consulted at all.
+    /// A protected path is refused for every role and both accesses, granted or not.
+    ///
+    /// # The exemption, and why it is not a loophole
+    ///
+    /// Sidecar worktrees live *inside* the state directory (`~/.cadre/worktrees`), and they are
+    /// deliberately granted — a checkout is exactly what a session is meant to read and write. So a
+    /// protected root carries the subtrees it does **not** cover. The exemption is resolved the
+    /// same way the protection is, so a link out of `worktrees` and into `accounts` is not exempt.
+    ///
+    /// # How it compares paths
     ///
     /// **Lexically, case-folded on Windows.** The rest of this module is case-sensitive and gets
     /// away with it because a grant is confirmed a second time against `realpath`. Left
-    /// case-sensitive here, `c:/users/admin/.cadre/state.json` would simply not match
-    /// `C:\Users\ADMIN\.cadre` and would be allowed - the exclusion bypassed by typing a path in
-    /// lower case.
+    /// case-sensitive here, `c:/users/admin/.cadre/user.json` would not match
+    /// `C:\Users\ADMIN\.cadre` and would be allowed — bypassed by typing a path in lower case.
     ///
     /// **Then again on the resolved paths.** A lexical prefix test alone is defeated by a symlink
     /// or a Windows junction pointing into the protected directory: `C:\Users\ADMIN\notcadre`
-    /// shares no prefix with `C:\Users\ADMIN\.cadre` and would read straight through it. The
-    /// general out-of-root relaxation gives up containment deliberately (see [`unscoped_read`]) -
-    /// this exclusion cannot, because what is behind it is the machine's own auth key, so it pays
-    /// for the same `realpath` pass a granted path takes.
+    /// shares no prefix with `C:\Users\ADMIN\.cadre` and would read straight through it.
     ///
     /// Fails **closed**: a target that exists and will not resolve is treated as protected.
     async fn is_protected(&self, absolute: &str) -> bool {
-        if self.unscoped_protected.is_empty() {
+        if self.protected.is_empty() {
             return false;
         }
         let fold = |path: &str| match self.flavor {
             Flavor::Windows => path.to_lowercase(),
             Flavor::Posix => path.to_string(),
         };
-        let lexical = fold(&paths::lexical_resolve(self.flavor, absolute));
+        let lexical = paths::lexical_resolve(self.flavor, absolute);
+        /*
+            **Where the request really is** is the authority, not where it is spelled. Deciding on
+            the spelling alone is defeated by a junction *into* the directory; deciding on the
+            spelling for the exemption is defeated by a junction *out* of it, and refuses a
+            worktree's own symlink to somewhere harmless into the bargain.
+
+            `None` is "exists and will not resolve", and the fallback is the lexical path: fail
+            closed for a name inside the protected root, without over-blocking every unresolvable
+            path on the machine.
+
+            Deliberately **not** gated on `resolve_symlinks`. That flag is an embedder's performance
+            choice about containment; this is a boundary, and an embedder saving two syscalls must
+            not thereby switch off the one thing standing in front of the machine's auth key. The
+            cost is one resolution per root-scoped `fs.*` call, beside the two `real_contains`
+            already spends on a granted path.
+        */
         let real = self.real_or_ancestor(absolute).await;
-        for protected in &self.unscoped_protected {
-            let root = paths::lexical_resolve(self.flavor, protected);
-            if paths::is_under_root(&fold(&root), &lexical) {
-                return true;
+        let target = fold(real.as_deref().unwrap_or(&lexical));
+
+        for protected in &self.protected {
+            let root = paths::lexical_resolve(self.flavor, &protected.path);
+            let real_root = self.real_or_ancestor(&root).await;
+            let root = fold(real_root.as_deref().unwrap_or(&root));
+            if !paths::is_under_root(&root, &target) {
+                continue;
             }
-            let Some(real) = real.as_deref() else {
-                // The target exists and will not resolve. Nothing can be established about where it
-                // really points, so it is held back rather than waved through.
-                return true;
+            if self.exempts(protected, &target, &fold).await {
+                continue;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Does one of this root's carve-outs cover `target`?
+    ///
+    /// `target` is already resolved, so a link out of the exemption has been followed before it
+    /// gets here and cannot smuggle a protected file through.
+    async fn exempts(
+        &self,
+        protected: &FsProtectedRoot,
+        target: &str,
+        fold: &impl Fn(&str) -> String,
+    ) -> bool {
+        for except in &protected.except {
+            let Some(root) = self.trusted_exemption(protected, except, fold).await else {
+                continue;
             };
-            let Some(real_root) = self.real_or_ancestor(&root).await else {
-                return true;
-            };
-            if paths::is_under_root(&fold(&real_root), &fold(real)) {
+            if paths::is_under_root(&root, target) {
                 return true;
             }
         }
         false
+    }
+
+    /// An exemption's resolved root — **only when resolving it did not move it**.
+    ///
+    /// # The bypass this exists to close
+    ///
+    /// An exemption that is trusted wherever it resolves is not an exemption, it is a way in.
+    /// Make `~/.cadre/worktrees` a junction to `~/.cadre` and every file in the state directory is
+    /// "really inside the exemption"; point it at `~/.cadre/accounts` and that subtree is. Either
+    /// way a worktree grant then reads the thing the protection exists to keep.
+    ///
+    /// So the exemption has to land where it says it does: resolved, it must be the resolved
+    /// protected root plus the same trailing segments it had before. That still allows a whole
+    /// tree to be redirected consistently — a state directory under macOS's `/var` symlink resolves
+    /// to `/private/var` on both sides and matches — while refusing a carve-out that has been
+    /// singled out and re-aimed.
+    ///
+    /// # And it enforces what `except` claims
+    ///
+    /// `strip_prefix` requires a **strict descendant**, so `.except("/")`, `.except(<the root
+    /// itself>)` and an unrelated path all yield `None` rather than quietly disabling the
+    /// protection they were attached to.
+    async fn trusted_exemption(
+        &self,
+        protected: &FsProtectedRoot,
+        except: &str,
+        fold: &impl Fn(&str) -> String,
+    ) -> Option<String> {
+        let root = paths::lexical_resolve(self.flavor, &protected.path);
+        let except = paths::lexical_resolve(self.flavor, except);
+        let suffix = fold(&except).strip_prefix(&format!("{}/", fold(&root)))?.to_string();
+        let real_root = self.real_or_ancestor(&root).await?;
+        let real_except = self.real_or_ancestor(&except).await?;
+        let expected = format!("{}/{suffix}", fold(&real_root));
+        (fold(&real_except) == expected).then_some(expected)
     }
 }
 
@@ -468,7 +631,7 @@ pub struct FsAuthorizer {
     probe: Arc<dyn PathProbe>,
     flavor: Flavor,
     unscoped_owner_reads: bool,
-    unscoped_protected: Vec<String>,
+    protected: Vec<FsProtectedRoot>,
 }
 
 impl std::fmt::Debug for FsAuthorizer {
@@ -495,12 +658,11 @@ impl FsAuthorizer {
             probe: Arc::new(HostPathProbe),
             flavor: Flavor::host(),
             unscoped_owner_reads: false,
-            unscoped_protected: Vec::new(),
+            protected: Vec::new(),
         }
     }
 
-    /// Let an **owner read** a path under no granted root, except under `protected`. Off unless
-    /// called.
+    /// Let an **owner read** a path under no granted root. Off unless called.
     ///
     /// Off by default for the reason stated over `new`: a security decision made by omission is one
     /// some composition root gets without stating it. `cadred` turns it on
@@ -508,17 +670,31 @@ impl FsAuthorizer {
     /// exception — keeps deny-by-default and therefore keeps every containment property this module
     /// has.
     ///
-    /// `protected` are roots the exception must **not** reach, and they are refused ahead of it:
-    /// `cadred` passes its own state directory, which holds the machine's auth key rather than any
-    /// file a conversation would name. Passing an empty list is a way of saying "nothing is held
-    /// back", and is meant to read as the deliberate choice it is.
+    /// **Independent of [`Self::with_protected_roots`]**, and the separation is the point. This is
+    /// an *exception* that widens what one role may read; that is a *floor* that narrows what
+    /// anybody may reach. They were one call once, which is exactly how the floor came to apply
+    /// only inside the exception — see [`FsAuthorizer::is_protected`].
     ///
     /// See [`unscoped_read`] for what this does and does not give away, and why it is a stopgap
     /// rather than the end state.
     #[must_use]
-    pub fn with_unscoped_owner_reads(mut self, protected: Vec<String>) -> Self {
-        self.unscoped_owner_reads = true;
-        self.unscoped_protected = protected;
+    pub fn with_unscoped_owner_reads(mut self, allow: bool) -> Self {
+        self.unscoped_owner_reads = allow;
+        self
+    }
+
+    /// Places **no caller may reach**, whatever the grants say. Empty unless called.
+    ///
+    /// Checked before the grants, for every role and both accesses, so a project or a session `cwd`
+    /// pointed at one of these cannot open it. `cadred` passes its own state directory, carving out
+    /// the worktree root inside it (`crates/cadred/src/fs.rs`).
+    ///
+    /// This is a **floor, not a sandbox**: it governs `fs.*`, which is the UI's route to the disk.
+    /// An agent runs as the same OS user as the daemon and reads files with its own tools, never
+    /// through this crate — see the threat model in the module header.
+    #[must_use]
+    pub fn with_protected_roots(mut self, protected: Vec<FsProtectedRoot>) -> Self {
+        self.protected = protected;
         self
     }
 
@@ -602,6 +778,17 @@ impl FsAuthorizer {
         // the same reason and wording as any other refusal, so it is not an oracle for what the
         // daemon does and does not special-case.
         if paths::has_reserved_device_component(self.flavor, &absolute) {
+            return FsDecision::denied(FsDenialReason::OutsideRoots);
+        }
+
+        // **The floor, above the grants on purpose.** A protected path is refused for every role
+        // and both accesses, whether or not something granted it - which is the whole difference
+        // between this and where the check used to sit. See `is_protected`.
+        //
+        // Answered with the ordinary refusal, so a probe cannot tell "this is protected" from "this
+        // is outside every root" - the same reason the module header gives for making a refusal
+        // indistinguishable from an absence.
+        if self.is_protected(&absolute).await {
             return FsDecision::denied(FsDenialReason::OutsideRoots);
         }
 
@@ -884,7 +1071,7 @@ mod tests {
 
     /// The same authorizer with the exception turned on, which is how `cadred` builds it.
     fn unscoped(grants: Vec<FsRootGrant>, role: Option<Role>) -> FsAuthorizer {
-        authorizer(grants, role).with_unscoped_owner_reads(Vec::new())
+        authorizer(grants, role).with_unscoped_owner_reads(true)
     }
 
     #[tokio::test]
@@ -955,7 +1142,7 @@ mod tests {
 
         let windows = FsAuthorizer::new(roots_of(vec![project()]), role_of(Some(Role::Owner)))
             .with_flavor(Flavor::Windows)
-            .with_unscoped_owner_reads(Vec::new());
+            .with_unscoped_owner_reads(true);
         assert_eq!(
             windows.authorize(&local(), r"C:\elsewhere\NUL", FsAccess::Read).await,
             FsDecision::denied(FsDenialReason::OutsideRoots)
@@ -973,7 +1160,8 @@ mod tests {
         let authz = FsAuthorizer::new(roots_of(vec![project()]), role_of(Some(Role::Owner)))
             .with_flavor(Flavor::Windows)
             .with_symlink_resolution(false)
-            .with_unscoped_owner_reads(vec![r"C:\Users\ADMIN\.cadre".to_string()]);
+            .with_unscoped_owner_reads(true)
+            .with_protected_roots(vec![FsProtectedRoot::new(r"C:\Users\ADMIN\.cadre")]);
         for path in [
             r"C:\Users\ADMIN\.cadre\state.json",
             r"c:\users\admin\.cadre\state.json",
@@ -1006,13 +1194,208 @@ mod tests {
         let authz = FsAuthorizer::new(roots_of(vec![project()]), role_of(Some(Role::Owner)))
             .with_flavor(Flavor::Windows)
             .with_probe(Arc::new(probe))
-            .with_unscoped_owner_reads(vec![r"C:\Users\ADMIN\.cadre".to_string()]);
+            .with_unscoped_owner_reads(true)
+            .with_protected_roots(vec![FsProtectedRoot::new(r"C:\Users\ADMIN\.cadre")]);
         assert_eq!(
             authz
                 .authorize(&local(), r"C:\Users\ADMIN\notcadre\state.json", FsAccess::Read)
                 .await,
             FsDecision::denied(FsDenialReason::OutsideRoots)
         );
+    }
+
+    // ---------------------------------------------------------------- //
+    // The floor: protected roots, which no grant may override
+    // ---------------------------------------------------------------- //
+
+    /// `~/.cadre` as `cadred` protects it: the whole directory, less the worktree root inside it.
+    fn state_dir() -> FsProtectedRoot {
+        FsProtectedRoot::new("/home/me/.cadre").except("/home/me/.cadre/worktrees")
+    }
+
+    fn protecting(grants: Vec<FsRootGrant>, role: Option<Role>) -> FsAuthorizer {
+        authorizer(grants, role)
+            .with_symlink_resolution(false)
+            .with_protected_roots(vec![state_dir()])
+    }
+
+    /// **The hole this floor exists to close.**
+    ///
+    /// Grants come from projects, worktrees and session working directories, and nothing validates
+    /// those paths — so a session spawned with `cwd` in the state directory, or that directory added
+    /// as a project, granted the whole of it. The protected check used to live inside
+    /// `unscoped_read`, which only runs when *no* grant matched, so a grant silently switched the
+    /// protection off. `user.json` holds the user's signing key in the clear.
+    #[tokio::test]
+    async fn a_grant_over_the_state_directory_does_not_open_it() {
+        let granted = vec![FsRootGrant::new(
+            "s1",
+            FsRootKind::Session,
+            "/home/me/.cadre",
+        )];
+        let authz = protecting(granted, Some(Role::Owner));
+        assert_eq!(
+            authz.authorize(&local(), "/home/me/.cadre/user.json", FsAccess::Read).await,
+            FsDecision::denied(FsDenialReason::OutsideRoots)
+        );
+    }
+
+    /// And the write half, which is the worse one: a granted state directory was writable by an
+    /// owner *and* a collaborator, over a relay included.
+    #[tokio::test]
+    async fn a_grant_over_the_state_directory_does_not_make_it_writable() {
+        let granted = vec![FsRootGrant::new("p1", FsRootKind::Project, "/home/me/.cadre")];
+        for role in [Role::Owner, Role::Collaborator] {
+            let authz = protecting(granted.clone(), Some(role));
+            assert_eq!(
+                authz.authorize(&local(), "/home/me/.cadre/user.json", FsAccess::Write).await,
+                FsDecision::denied(FsDenialReason::OutsideRoots),
+                "{role:?} wrote the signing key"
+            );
+        }
+    }
+
+    /// The floor is a floor: it does not depend on the out-of-root exception being on.
+    #[tokio::test]
+    async fn the_floor_holds_with_the_unscoped_exception_off() {
+        let authz = protecting(vec![project()], Some(Role::Owner));
+        assert_eq!(
+            authz.authorize(&local(), "/home/me/.cadre/accounts/a.json", FsAccess::Read).await,
+            FsDecision::denied(FsDenialReason::OutsideRoots)
+        );
+    }
+
+    /// **Worktrees keep working**, which is the whole reason the protection carries an exemption:
+    /// they live inside the state directory by default, and a checkout is exactly what a session is
+    /// meant to read and write.
+    #[tokio::test]
+    async fn a_worktree_inside_the_state_directory_is_still_reachable() {
+        let granted = vec![FsRootGrant::new(
+            "w1",
+            FsRootKind::Worktree,
+            "/home/me/.cadre/worktrees/feat-a",
+        )];
+        let authz = protecting(granted, Some(Role::Owner));
+        assert!(authz
+            .authorize(&local(), "/home/me/.cadre/worktrees/feat-a/src/App.tsx", FsAccess::Read)
+            .await
+            .is_allowed());
+        assert!(authz
+            .authorize(&local(), "/home/me/.cadre/worktrees/feat-a/src/App.tsx", FsAccess::Write)
+            .await
+            .is_allowed());
+    }
+
+    /// The exemption is not a way back in: `worktrees/../user.json` is the state directory again,
+    /// and it is refused however it is spelled.
+    #[tokio::test]
+    async fn the_worktree_exemption_cannot_be_climbed_out_of() {
+        let granted = vec![FsRootGrant::new(
+            "w1",
+            FsRootKind::Worktree,
+            "/home/me/.cadre/worktrees",
+        )];
+        let authz = protecting(granted, Some(Role::Owner));
+        assert_eq!(
+            authz
+                .authorize(&local(), "/home/me/.cadre/worktrees/../user.json", FsAccess::Read)
+                .await,
+            FsDecision::denied(FsDenialReason::OutsideRoots)
+        );
+    }
+
+    /// Nor is a link out of it: a worktree containing a symlink to the state directory resolves
+    /// back inside the protection, and the exemption only counts for a path that is *really* there.
+    #[tokio::test]
+    async fn a_link_out_of_the_worktree_exemption_is_refused() {
+        let probe = MapProbe::new().link("/home/me/.cadre/worktrees/feat-a/peek", "/home/me/.cadre");
+        let authz = authorizer(
+            vec![FsRootGrant::new("w1", FsRootKind::Worktree, "/home/me/.cadre/worktrees")],
+            Some(Role::Owner),
+        )
+        .with_probe(Arc::new(probe))
+        .with_protected_roots(vec![state_dir()]);
+        assert_eq!(
+            authz
+                .authorize(&local(), "/home/me/.cadre/worktrees/feat-a/peek/user.json", FsAccess::Read)
+                .await,
+            FsDecision::denied(FsDenialReason::OutsideRoots)
+        );
+    }
+
+    /// **Re-aiming the exemption does not open the protected root.**
+    ///
+    /// Reported by an independent review of the first version of this floor, which trusted the
+    /// exemption wherever it resolved: make `worktrees` a junction to the state directory and every
+    /// file in it is "really inside the exemption", so a worktree grant reads the signing key. The
+    /// second spelling is the subtler one — the exemption re-aimed at a *sibling* subtree, which is
+    /// still a strict descendant of the protected root and so passes any containment test.
+    #[tokio::test]
+    async fn an_exemption_pointed_back_into_the_protected_root_is_not_trusted() {
+        for aimed_at in ["/home/me/.cadre", "/home/me/.cadre/accounts"] {
+            let probe = MapProbe::new().link("/home/me/.cadre/worktrees", aimed_at);
+            let authz = authorizer(
+                vec![FsRootGrant::new("w1", FsRootKind::Worktree, "/home/me/.cadre/worktrees")],
+                Some(Role::Owner),
+            )
+            .with_probe(Arc::new(probe))
+            .with_protected_roots(vec![state_dir()]);
+            assert_eq!(
+                authz
+                    .authorize(&local(), "/home/me/.cadre/worktrees/user.json", FsAccess::Read)
+                    .await,
+                FsDecision::denied(FsDenialReason::OutsideRoots),
+                "exemption aimed at {aimed_at}"
+            );
+        }
+    }
+
+    /// A worktree's own symlink **out** to somewhere harmless is not the floor's business.
+    ///
+    /// The same review caught this on the other side: judging the exemption on the spelling alone
+    /// made `worktrees/feat/vendor -> /opt/vendor` *protected*, because its resolved target is not
+    /// under the exemption root — even though it is not in the state directory at all. Deciding on
+    /// where the request really is answers both cases with one rule.
+    ///
+    /// Asserted through the out-of-root read, because that is the state this is about: the path is
+    /// under no grant (a link out of a granted root is refused as a `SymlinkEscape`, which is
+    /// pre-existing and correct), so what is being checked is that **the floor does not claim it**
+    /// before the ordinary rules get their turn.
+    #[tokio::test]
+    async fn a_worktree_link_out_to_an_unprotected_place_is_not_protected() {
+        let probe = MapProbe::new().link("/home/me/.cadre/worktrees/feat-a/vendor", "/opt/vendor");
+        let authz = authorizer(vec![project()], Some(Role::Owner))
+            .with_probe(Arc::new(probe))
+            .with_protected_roots(vec![state_dir()])
+            .with_unscoped_owner_reads(true);
+        assert!(authz
+            .authorize(&local(), "/home/me/.cadre/worktrees/feat-a/vendor/lib.rs", FsAccess::Read)
+            .await
+            .is_allowed());
+        // And the state directory beside it is still refused, so this is not the protection simply
+        // having stopped working.
+        assert_eq!(
+            authz.authorize(&local(), "/home/me/.cadre/user.json", FsAccess::Read).await,
+            FsDecision::denied(FsDenialReason::OutsideRoots)
+        );
+    }
+
+    /// An exemption that is not a strict descendant is ignored rather than obeyed.
+    ///
+    /// `.except("/")` or `.except(<the root itself>)` would otherwise disable the protection it was
+    /// attached to — an API footgun the same review named.
+    #[tokio::test]
+    async fn an_exemption_that_is_not_inside_the_root_disables_nothing() {
+        for useless in ["/", "/home/me/.cadre", "/somewhere/else"] {
+            let authz = protecting(vec![project()], Some(Role::Owner)).with_protected_roots(vec![
+                FsProtectedRoot::new("/home/me/.cadre").except(useless),
+            ]);
+            assert_eq!(
+                authz.authorize(&local(), "/home/me/.cadre/user.json", FsAccess::Read).await,
+                FsDecision::denied(FsDenialReason::OutsideRoots),
+                "except({useless}) disabled the protection"
+            );
+        }
     }
 
     /// A caller with no role learns nothing, exception or not — the ordering rule at the top of
