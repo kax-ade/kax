@@ -30,7 +30,7 @@ use crate::host::VCS_SESSION_ID;
 
 /// Every plugin this build ships, regardless of whether it is enabled on any machine.
 ///
-/// Six today. Each manifest is the versioned package's own `manifest.json`, embedded at build
+/// Each manifest is the versioned package's own `manifest.json`, embedded at build
 /// time so the daemon and the bundle it ships beside cannot describe the plugin differently. The
 /// Desktop Pet contributes only a `widget`, the Zero theme only a `theme`, and 3d-previewer one
 /// read-only editor fed through the client's filesystem seam. None sends a `plugin.call`, so their
@@ -48,6 +48,8 @@ pub fn bundled_manifests() -> Vec<PluginManifest> {
         three_d_previewer_manifest(),
         ui_studio_manifest(),
         aseprite_manifest(),
+        serde_json::from_str(include_str!("../../../plugins/godot-play/manifest.json"))
+            .expect("plugins/godot-play/manifest.json is a PluginManifest"),
     ]
 }
 
@@ -386,14 +388,16 @@ fn error(message: &str, request_id: Option<String>, now: &dyn Fn() -> String) ->
     })
 }
 
-/// A plugin whose `plugin.call`s the daemon routes to a **supervised service child** -- Asset
-/// Studio and UI Studio today.
+/// A plugin whose `plugin.call`s the daemon routes to a service. Godot Play runs its
+/// service in Rust; Asset Studio and UI Studio supervise a Node child.
 ///
 /// Both routers already have exactly this shape; naming it is what lets one dispatch serve them on
 /// the local socket *and* over a relay binding. Without it each surface carries one twenty-line
 /// block per service plugin -- which is how the local host came to hold two identical ones -- and
 /// the two surfaces drift the first time a third plugin is added to one of them.
 pub trait ServicePlugin: Send + Sync {
+    /// A local connection disappeared. Most stateless plugins have nothing to release.
+    fn on_disconnect(&self, _connection_id: &str) {}
     /// See `asset_studio::Router::generation`: read beside the enabled check, then carried into the
     /// call, so a disable landing in between is caught rather than borrowed from.
     fn generation(&self) -> u64;
@@ -582,6 +586,12 @@ impl PluginsShared {
     #[must_use]
     pub fn service(&self, plugin_id: &str) -> Option<Arc<dyn ServicePlugin>> {
         self.services.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(plugin_id).map(Arc::clone)
+    }
+
+    pub fn on_disconnect(&self, connection_id: &str) {
+        let services: Vec<_> = self.services.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values().cloned().collect();
+        for service in services { service.on_disconnect(connection_id); }
     }
 
     #[must_use]
@@ -811,9 +821,8 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
                         return;
                     }
                     let call = call.clone();
-                    tokio::spawn(async move {
-                        service.handle_authorized(call, ctx, generation).await;
-                    });
+                    let work = service.handle_authorized(call, ctx, generation);
+                    tokio::spawn(work);
                     return;
                 }
                 if is_bundled_service(&call.plugin_id) {
@@ -1167,6 +1176,18 @@ mod tests {
         assert!(is_enabled(store.state_dir(), "desktop-pet"));
     }
 
+    #[test]
+    fn godot_play_is_bundled_disabled_with_native_service_and_engine_setting() {
+        let store = PluginsStore::new(temp_dir("godot-play-bundled"));
+        let game = store.list().into_iter().find(|s| s.manifest.id == "godot-play")
+            .expect("Godot Play must be discoverable in the plugin store");
+        assert!(!game.enabled);
+        assert_eq!(game.manifest.contributions.len(), 2);
+        assert!(game.manifest.settings.unwrap().iter().any(|setting| setting.key == "godotPath"));
+        store.set_enabled("godot-play", true).unwrap();
+        assert!(is_enabled(store.state_dir(), "godot-play"));
+    }
+
     /// The Zero theme is the third bundled plugin and the first `theme` contribution. Deserialising
     /// its manifest through the generated `PluginContributionTheme` is the daemon's whole part in it,
     /// and this is where that is proved: a manifest field the schema does not know, or a colour that
@@ -1174,7 +1195,7 @@ mod tests {
     #[test]
     fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
         let manifests = bundled_manifests();
-        assert_eq!(manifests.len(), 6, "asset-studio, desktop-pet, zero-theme, ui-studio, 3d-previewer and aseprite");
+        assert_eq!(manifests.len(), 7, "asset-studio, desktop-pet, zero-theme, ui-studio, 3d-previewer, aseprite and godot-play");
         let store = PluginsStore::new(temp_dir("zero-theme-bundled"));
         let zero = store
             .list()

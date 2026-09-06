@@ -71,7 +71,7 @@ pub fn checked_file_name(raw: &str) -> Result<String, String> {
     if raw.chars().any(char::is_control) {
         return Err("a file name must not contain control characters".into());
     }
-    if Path::new(raw).file_name().is_none_or(|name| name != raw) {
+    if raw.contains(['/', '\\', ':']) || Path::new(raw).file_name().is_none_or(|name| name != raw) {
         return Err("a file name must not contain a path".into());
     }
     Ok(raw.to_string())

@@ -48,6 +48,16 @@ const ALLOWED: &[(&str, &str)] = &[
         "carries the flag on the Windows `net` probe; the `kill`/`ps` spawns beside it are \
          #[cfg(not(windows))]",
     ),
+    (
+        "cadred/src/godot_play/projects.rs",
+        "Godot Play refuses every operation with PLATFORM_UNSUPPORTED before probing an engine \
+         on non-macOS hosts; this cannot spawn a Windows console",
+    ),
+    (
+        "cadred/src/godot_play/runtime.rs",
+        "Godot Play refuses every operation with PLATFORM_UNSUPPORTED before creating a run \
+         on non-macOS hosts; these owned process groups only run on macOS",
+    ),
 ];
 
 /// Source roots to scan: shipped crate code only.

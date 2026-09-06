@@ -1,0 +1,194 @@
+{
+  "passed": true,
+  "verificationMethod": "Complete visual/input/lifecycle run plus separate audio recheck using the same application binary. Not a single all-green run.",
+  "baseCommit": "7c2be710",
+  "officialGodot": "4.7.stable.official.5b4e0cb0f",
+  "appBinarySha256": "a5c7438f8d3ebf3062c7555e2b9b5a7343a7d1b1b6f0699a05f2e5a9f053d55b",
+  "sidecar": {
+    "path": "/private/tmp/gear-cadre-godot-play/packages/client/src-tauri/binaries/cadre-aarch64-apple-darwin",
+    "sha256": "abc459ab56edd368667e11a324d3f258ec5276aed9fe1c46d63b28440f174e48",
+    "size": 17413280,
+    "modifiedUtc": "2026-09-06T16:37:48.101970+00:00",
+    "baseCommit": "7c2be710",
+    "command": "pnpm --filter @cadre/client build:sidecar",
+    "profile": "release",
+    "features": "default"
+  },
+  "checks": {
+    "3d": {
+      "runId": "109ee400-eff4-4035-bc35-1075ad39c2f7",
+      "contextId": 4262596090,
+      "input": "EVIDENCE_AUTOMATED_INPUT PASS keys=5 clicks=1 cube_x=0.86662673950195 right_held=false captured=true mouse_mode=0",
+      "nativePointer": {
+        "points_x": 227.0,
+        "points_y": 249.0,
+        "pixels_x": 454.0,
+        "pixels_y": 498.0,
+        "width": 454.0,
+        "height": 498.0,
+        "scale": 2.0
+      },
+      "gameViewportPointer": [
+        450.0,
+        250.0
+      ],
+      "gameScreenPointer": [
+        454.0,
+        498.0
+      ],
+      "windowPixels": [
+        908.0,
+        996.0
+      ]
+    },
+    "2d": {
+      "runId": "6290810b-d0b0-4b0e-9332-e92e2e396de3",
+      "contextId": 951363012,
+      "input": "EVIDENCE_AUTOMATED_INPUT PASS keys=5 clicks=1 square_x=345.500293333333 right_held=false captured=true mouse_mode=0",
+      "nativePointer": {
+        "points_x": 207.0,
+        "points_y": 229.0,
+        "pixels_x": 414.0,
+        "pixels_y": 458.0,
+        "width": 414.0,
+        "height": 458.0,
+        "scale": 2.0
+      },
+      "gameViewportPointer": [
+        450.0,
+        250.0
+      ],
+      "gameScreenPointer": [
+        414.0,
+        458.0
+      ],
+      "windowPixels": [
+        828.0,
+        916.0
+      ]
+    }
+  },
+  "backgroundDurationMs": 13212,
+  "backgroundRunIdUnchanged": "109ee400-eff4-4035-bc35-1075ad39c2f7",
+  "menuNativeHidden": true,
+  "webviewSafeTopPoints": 32,
+  "nativeStages": {
+    "3d-frame": {
+      "hidden": 0.0,
+      "x": 820.0,
+      "y": 249.0,
+      "width": 454.0,
+      "height": 498.0,
+      "scale": 2.0,
+      "focus": 0.0,
+      "context": 4262596090.0
+    },
+    "3d-running": {
+      "hidden": 0.0,
+      "x": 820.0,
+      "y": 249.0,
+      "width": 454.0,
+      "height": 498.0,
+      "scale": 2.0,
+      "focus": 0.0,
+      "context": 4262596090.0
+    },
+    "menu-open": {
+      "hidden": 1.0,
+      "x": 820.0,
+      "y": 249.0,
+      "width": 454.0,
+      "height": 498.0,
+      "scale": 2.0,
+      "focus": 0.0,
+      "context": 4262596090.0
+    },
+    "tab-hidden": {
+      "hidden": 1.0,
+      "x": 820.0,
+      "y": 249.0,
+      "width": 454.0,
+      "height": 498.0,
+      "scale": 2.0,
+      "focus": 0.0,
+      "context": 4262596090.0
+    },
+    "tab-restored": {
+      "hidden": 0.0,
+      "x": 820.0,
+      "y": 249.0,
+      "width": 454.0,
+      "height": 498.0,
+      "scale": 2.0,
+      "focus": 0.0,
+      "context": 4262596090.0
+    },
+    "move-resize": {
+      "hidden": 0.0,
+      "x": 820.0,
+      "y": 249.0,
+      "width": 454.0,
+      "height": 498.0,
+      "scale": 2.0,
+      "focus": 0.0,
+      "context": 4262596090.0
+    },
+    "2d-running": {
+      "hidden": 0.0,
+      "x": 780.0,
+      "y": 249.0,
+      "width": 414.0,
+      "height": 458.0,
+      "scale": 2.0,
+      "focus": 0.0,
+      "context": 951363012.0
+    },
+    "error": {
+      "hidden": 1.0,
+      "x": 780.0,
+      "y": 249.0,
+      "width": 414.0,
+      "height": 458.0,
+      "scale": 2.0,
+      "focus": 0.0,
+      "context": 951363012.0
+    }
+  },
+  "stageTimes": {
+    "plugin-open": 1788714021791,
+    "run-started": 1788714054770,
+    "3d-frame": 1788714036052,
+    "3d-running": 1788714036052,
+    "menu-open": 1788714037354,
+    "tab-hidden": 1788714039555,
+    "tab-restored": 1788714052767,
+    "move-resize": 1788714052767,
+    "2d-running": 1788714066441,
+    "error": 1788714185662
+  },
+  "audio": {
+    "passed": true,
+    "stageAtMs": 1788714234527,
+    "result": "EVIDENCE_AUDIO PASS driver=CoreAudio peak_db=-30.0000019073486",
+    "trigger": "First test click after native view rendered",
+    "sameAppBinaryAsFullRun": true
+  },
+  "limitations": [
+    "The complete run missed a 0.4-second tone played during initial renderer startup; its raw audio FAIL is retained. A fixture-only change starts the same tone on the first test click and verified CoreAudio at -30 dB.",
+    "The separate audio run later navigated to Plugin Store at the menu stage. This fixed harness anomaly remains unexplained and is not claimed to be a product defect or a successful second full run.",
+    "Audio is a mixer/output-driver check, not human hearing confirmation."
+  ],
+  "inputMethod": "Fixed source AppKit NSEvents in a default-off feature; no OS-wide input injection",
+  "excludedHarnessError": {
+    "events": [
+      {
+        "stage": "error",
+        "at": 1788714185662,
+        "details": {
+          "message": "Error: Timed out: PBR models\nRefresh\nNo .glb, .gltf or .fbx files in this workspace.\n LOGS undefined"
+        }
+      }
+    ],
+    "reason": "The all-frames engineering user script also waited for a Godot viewport inside the unrelated 3d-previewer frame. Its PBR-model timeout occurred after successful 2D verification; production did not fail. The source harness now restricts its child-frame steps to document.title Godot Play."
+  }
+}

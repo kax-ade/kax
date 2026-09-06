@@ -514,6 +514,7 @@ mod tests {
     /// spawn — the defect `without_verbatim_prefix` exists to prevent, first found through the
     /// packaged engine and now guarded here for the sidecar that replaced it.
     #[test]
+    #[cfg(windows)]
     fn bundled_strips_the_windows_verbatim_prefix() {
         let resource = PathBuf::from(r"\\?\C:\Program Files\Gear Cadre\resources");
         let placed = native_at("C:/Program Files/Gear Cadre/resources");

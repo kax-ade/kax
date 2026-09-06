@@ -5,12 +5,13 @@
 import type { DownloadTokenMsg } from "./assetStudioContract.js";
 import type { Engine } from "../engine/engine.js";
 import type { FileSystem } from "../fs/types.js";
-import { selectViewerUserId } from "../store/context.js";
+import { selectLocalMachineId, selectViewerUserId } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
 import { registerAssetStudioBridge } from "./assetStudioBridge.js";
 import { registerThreeDPreviewerBridge } from "./threeDPreviewerBridge.js";
 import { registerUiStudioBridge } from "./uiStudioBridge.js";
 import { registerAsepriteBridge } from "./asepriteBridge.js";
+import { registerGodotPlayBridge } from "./godotPlayBridge.js";
 import { createStagingAttachmentAdapter, placeable, type AttachmentStagingDeps } from "../components/transcript/attachmentAdapter.js";
 import {
   AssetStudioTransfers,
@@ -181,11 +182,19 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     fileSystemFor,
   });
   const unregisterAseprite = registerAsepriteBridge();
+  const unregisterGodotPlay = registerGodotPlayBridge({
+    isLocal(identity) {
+      const state = store.getState();
+      return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
+        && pluginSessionWorkspace(state, identity.machineId, identity.sessionId) !== undefined;
+    },
+  });
   const unregister = () => {
     unregisterStudio();
     unregisterUiStudio();
     unregisterPbr();
     unregisterAseprite();
+    unregisterGodotPlay();
   };
   let disposed = false;
 

@@ -37,6 +37,8 @@ import { installAssetStudioFixture } from "./assetStudioFixture.js";
 import { installAsepriteFixture } from "./asepriteFixture.js";
 import asepriteManifest from "../../../../plugins/aseprite/manifest.json" with { type: "json" };
 import { installUiStudioFixture } from "./uiStudioFixture.js";
+import { installGodotPlayFixture } from "./godotPlayFixture.js";
+import godotPlayManifest from "../../../../plugins/godot-play/manifest.json" with { type: "json" };
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
@@ -2624,6 +2626,8 @@ function workbenchScenario(
     /** With `pluginEnabled`, turn 3d-previewer on too, answered by its in-page model fixture. */
     pbrEnabled?: boolean;
     asepriteEnabled?: boolean;
+    godotPlayEnabled?: boolean;
+    godotPlayUnsupported?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
      * "zero-theme-zero"` to actually paint in it; on its own it only makes the theme available.
@@ -2661,7 +2665,8 @@ function workbenchScenario(
         || (options.zeroThemeEnabled === true && plugin.manifest.id === "zero-theme")
         || (options.uiStudioEnabled === true && plugin.manifest.id === "ui-studio")
         || (options.pbrEnabled === true && plugin.manifest.id === "3d-previewer")
-        || (options.asepriteEnabled === true && plugin.manifest.id === "aseprite"),
+        || (options.asepriteEnabled === true && plugin.manifest.id === "aseprite")
+        || (options.godotPlayEnabled === true && plugin.manifest.id === "godot-play"),
     }));
     store.getState().setMachinePlugins("machine-studio", enabled);
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
@@ -2678,6 +2683,7 @@ function workbenchScenario(
     if (options.uiStudioEnabled) installUiStudioFixture();
     if (options.pbrEnabled) installThreeDPreviewerFixture(store);
     if (options.asepriteEnabled) installAsepriteFixture();
+    if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported);
   }
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
@@ -3466,6 +3472,7 @@ const MACHINE_MODELS_FRESH: MachineModel[] = [
  * fixture in this file stands in for a daemon this scenario has none of.
  */
 const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
+  { manifest: godotPlayManifest as MachinePluginStateMsg["manifest"], enabled: false },
   { manifest: asepriteManifest as MachinePluginStateMsg["manifest"], enabled: false },
   {
     manifest: {
@@ -3556,6 +3563,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
 
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
+  "godot-play": { action: "godot-play:godot-play.editor", title: "Godot Play" },
   aseprite: { action: "aseprite:aseprite.editor", title: "Pixel Studio" },
   "asset-studio": { action: "asset-studio:asset-studio.editor", title: "Asset Studio" },
   "3d-previewer": { action: "3d-previewer:3d-previewer.editor", title: "3d-previewer" },
@@ -10996,6 +11004,18 @@ export const SCENARIOS: Scenario[] = [
     title: "Buddy - Pixel Studio in the dark workbench",
     description: "The same real editor in a dark Cadre workbench, with local draft recovery.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, asepriteEnabled: true, openPlugin: "aseprite" }); },
+  },
+  {
+    id: "buddy-godot-play",
+    title: "Buddy - Godot Play ready in the desktop workbench",
+    description: "The real sandboxed Godot Play controls with explicit daemon and native test doubles. Native rendering is verified separately in Tauri.",
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, godotPlayEnabled: true, openPlugin: "godot-play" }); },
+  },
+  {
+    id: "buddy-godot-play-unsupported",
+    title: "Buddy - Godot Play requires a local Mac desktop",
+    description: "The same product frame explains the unsupported browser or remote connection and disables running.",
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, godotPlayEnabled: true, godotPlayUnsupported: true, openPlugin: "godot-play" }); },
   },
   {
     id: "buddy-ui-studio-pane",

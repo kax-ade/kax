@@ -116,6 +116,11 @@ rustls-pki-types = { version = "1", features = ["std"] }
 flate2 = "1"
 tar = "0.4"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Keep the exited Godot leader unreaped until its process group is killed. This
+# safe waitid(WNOWAIT) wrapper already exists in the lockfile and supports Darwin.
+rustix = { version = "1.1.4", features = ["process"] }
+
 # The footprint sampler (`src/bin/idle_footprint.rs`) measures the daemon **from outside**, so it
 # needs `OpenProcess` + `GetProcessMemoryInfo`. Same pin and same features as
 # `cadre-daemon-support`, which measures itself from inside with the same API.

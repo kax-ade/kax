@@ -7,6 +7,9 @@ mod config;
 mod credentials;
 mod enroll;
 mod exec;
+#[cfg(target_os = "macos")]
+mod godot_play;
+mod godot_play_bridge;
 mod paths;
 mod recovery;
 mod reveal;
@@ -298,9 +301,20 @@ fn main() {
         // unreachable from the page. What the webview gained is two app commands that decide *for
         // themselves* whether this build has an update feed at all. See `update.rs`.
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            #[cfg(all(target_os = "macos", feature = "godot-embed-probe"))]
+            godot_play::start_packaged_probe(app.handle());
+            let _ = app;
+            Ok(())
+        })
         // `tauri_plugin_opener` is deliberately **not** registered: `open_external_url` calls its
         // free function from here, so the webview gains one narrow verb instead of the plugin's
         // `open_url` / `open_path` / `reveal_item_in_dir` command surface. `browser.rs` explains.
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                godot_play_bridge::window_closed(window.label());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             cadre_paths,
             cadre_exec,
@@ -318,7 +332,10 @@ fn main() {
             save_recovery_kit,
             aseprite_export::save_aseprite_export,
             update::cadre_update_check,
-            update::cadre_update_install
+            update::cadre_update_install,
+            godot_play_bridge::godot_play_attach,
+            godot_play_bridge::godot_play_viewport,
+            godot_play_bridge::godot_play_detach
         ])
         .run(tauri::generate_context!())
         .expect("error while running CADRE");
