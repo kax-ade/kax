@@ -124,9 +124,17 @@ export const settings = {
     transportDirect: "Direct",
     transportUnknown: "-",
     /*
-      The Node runtime section. `nodeUsing` and `nodeFound` are two sentences on purpose: the first
-      says what a plugin service *will* run on, the second says what else the daemon can see, and
-      a reader with a configured path that does not work needs both to understand the difference.
+      The Node runtime page.
+
+      `nodeUsing` is deliberately separate from the three rows below it: it says what a plugin
+      service *will* run on, and the selected row says what the machine is *set to*. They differ in
+      the case that matters — a custom path that will not run leaves the daemon on the system Node.
+
+      The composed sentences this block used to carry (`nodeConfiguredBroken`, `nodeSystemDetail`,
+      `nodeManagedInstalled`) are gone with the evidence list they filled: each row now shows the
+      daemon's own words for its own state, so a page-level paraphrase would be a second, weaker
+      account of the same fact. `nodePathClear` went with the Clear button — clearing is choosing
+      System now, which names where you are going.
     */
     node: "Node runtime",
     nodeHint:
@@ -143,23 +151,38 @@ export const settings = {
     nodeSourceConfigured: "the configured",
     nodeSourceSystem: "the system",
     nodeSourceManaged: "the downloaded",
+
+    /*
+      The three sources, as a radiogroup — the shape the Providers page gives its auth modes
+      (design 2026-09-06 §4). Every row is always shown; one that cannot be chosen is disabled with
+      the machine's own reason on it rather than hidden.
+    */
+    nodeSourceAria: "which Node.js to use",
+    nodeSystemTitle: "System",
+    nodeSystemHint: "Whatever `node` is on this machine's PATH.",
+    nodeCustomTitle: "Custom",
+    nodeCustomHint: "A Node.js you choose on this machine.",
+    nodeBundledTitle: "Bundled",
+    nodeBundledHint: "A copy CADRE downloads and keeps in its own folder.",
+    /** What a row would supply. `path` is the daemon's own spelling, never re-joined here. */
+    nodeSourceFound: "v{{version}} — {{path}}",
+    /** Bundled before a download. Not a failure — the button beside it is what fixes it. */
+    nodeBundledAbsent: "Not downloaded yet (Node.js {{version}}).",
+    nodeBrowse: "Browse…",
+    nodeBrowseAria: "browse this machine for a Node.js executable",
     nodeNotFound: "Node.js was not found on this machine.",
-    nodeSystemDetail: "On PATH: {{detail}}",
-    nodeConfiguredBroken: "The configured path {{path}} cannot be used: {{error}}",
-    nodePath: "Node path",
     nodePathAria: "node path",
-    nodePathPlaceholder: "Leave empty to use the Node found on this machine",
+    nodePathPlaceholder: "Path to a node executable",
     nodePathSave: "Save",
     nodePathSaveAria: "save node path",
-    nodePathClear: "Clear",
-    nodePathClearAria: "clear node path",
     nodeSaved: "Saved.",
     nodeErrorAria: "node runtime error",
     nodeDownload: "Download Node v{{version}} (about 30 MB)",
     nodeDownloadAria: "download node runtime",
+    /** Same button, when one is already installed and CADRE now ships a different version. */
+    nodeUpdate: "Update to Node v{{version}}",
     nodeDownloading: "Downloading Node v{{version}}…",
     nodeDownloaded: "Downloaded Node v{{version}}.",
-    nodeManagedInstalled: "Downloaded Node v{{version}} is installed at {{path}}.",
   },
   about: {
     tagline: "Multi-agent, multi-machine, multi-human control plane for Claude Code / Codex.",
