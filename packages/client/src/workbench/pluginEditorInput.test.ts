@@ -36,9 +36,10 @@ const REF: PluginEditorRef = {
 };
 
 describe("pluginEditorMatches", () => {
-  it("is identity over (plugin, contribution, session), and nothing else", () => {
+  it("includes machine and scope but ignores the display title", () => {
     const differentMachineAndTitle: PluginEditorRef = { ...REF, machineId: "m-2", title: "different" };
-    expect(pluginEditorMatches(REF, differentMachineAndTitle)).toBe(true);
+    expect(pluginEditorMatches(REF, differentMachineAndTitle)).toBe(false);
+    expect(pluginEditorMatches(REF, { ...REF, title: "renamed" } as PluginEditorRef)).toBe(true);
     expect(pluginEditorMatches(REF, { ...REF, sessionId: "s-2" })).toBe(false);
     expect(pluginEditorMatches(REF, { ...REF, contributionId: "asset-studio.other" })).toBe(false);
     expect(pluginEditorMatches(REF, { ...REF, pluginId: "other-plugin" })).toBe(false);
@@ -57,4 +58,11 @@ describe("pluginContributionTitle", () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     expect(pluginContributionTitle("m-1", "asset-studio", "no-such-contribution")).toBeUndefined();
   });
+});
+
+it("keeps two projects and two connections separate", () => {
+  const ref = { ...REF, sessionId: undefined, workspacePath: "/a", contextId: "relay-a" };
+  expect(pluginEditorMatches(ref, { ...ref })).toBe(true);
+  expect(pluginEditorMatches(ref, { ...ref, workspacePath: "/b" })).toBe(false);
+  expect(pluginEditorMatches(ref, { ...ref, contextId: "relay-b" })).toBe(false);
 });

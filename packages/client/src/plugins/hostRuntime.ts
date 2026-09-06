@@ -50,7 +50,8 @@ export interface PluginHostRuntime {
    * `presence` event, and a tab restored from a persisted layout has no role at all until one does.
    * See `pluginBridge.ts`'s `PluginBridgeSession` for where it is consulted.
    */
-  canWrite(machineId: string, sessionId: string): boolean;
+  currentContextId?(): string;
+  canWrite(machineId: string, sessionId?: string, workspacePath?: string, contextId?: string): boolean;
   /** One `plugin.call`, bound to exactly the identity the bridge validated. Resolves the result. */
   call(identity: PluginIdentity, method: string, params?: unknown): Promise<unknown>;
   /** Bulk bytes out, over the binary frame path. Resolves with the `plugin.result` payload. */
@@ -58,9 +59,9 @@ export interface PluginHostRuntime {
   /** Bulk bytes in, over the binary frame path, validated against the token that authorized them. */
   download(identity: PluginIdentity, token: DownloadTokenMsg): Promise<AssetStudioDownloadResult>;
   /** Type `text` into the session this identity is bound to. `false` when there is no session to type into. */
-  sendInput(identity: PluginIdentity, text: string): boolean;
+  sendInput(identity: PluginIdentity, text: string, signal?: AbortSignal): boolean | Promise<boolean>;
   /** Stage a PNG on this exact session's machine before sending its path with the prompt. */
-  sendImage?(identity: PluginIdentity, text: string, image: { fileName: string; bytes: Uint8Array }): Promise<boolean>;
+  sendImage?(identity: PluginIdentity, text: string, image: { fileName: string; bytes: Uint8Array }, signal?: AbortSignal): Promise<boolean>;
 }
 
 let runtime: PluginHostRuntime | undefined;

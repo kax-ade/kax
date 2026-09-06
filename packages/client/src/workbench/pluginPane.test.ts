@@ -246,7 +246,7 @@ describe("PluginFrameController", () => {
     };
     setPluginHostRuntime({
       canWrite: (machineId, sessionId) => {
-        asked.push([machineId, sessionId]);
+        asked.push([machineId, sessionId!]);
         return answer();
       },
       call: unreachable,

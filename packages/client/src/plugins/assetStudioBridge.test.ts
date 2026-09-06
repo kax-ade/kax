@@ -531,6 +531,7 @@ describe("host.sendAgent", () => {
     expect(runtime.sendInput).toHaveBeenCalledWith(
       { machineId: "m-1", sessionId: "s-1", pluginId: ASSET_STUDIO_PLUGIN_ID, contributionId: ASSET_STUDIO_EDITOR_CONTRIBUTION, instanceId: "instance-1" },
       "use the walk cycle",
+      expect.any(AbortSignal),
     );
   });
 

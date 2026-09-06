@@ -4087,6 +4087,9 @@
           "items": {
             "$ref": "#/$defs/MachinePluginState"
           }
+        },
+        "supportsProjectContext": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -5347,6 +5350,11 @@
         },
         "sessionId": {
           "$ref": "#/$defs/SessionId"
+        },
+        "workspacePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
         }
       },
       "required": [

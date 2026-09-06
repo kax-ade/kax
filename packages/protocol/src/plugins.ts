@@ -205,6 +205,8 @@ export type MachinePluginStateMsg = z.infer<typeof MachinePluginState>;
 export const PluginContextRef = z.object({
   machineId: MachineId,
   sessionId: SessionId.optional(),
+  /** A project directory, authorized by the daemon; mutually exclusive with sessionId. */
+  workspacePath: z.string().min(1).max(4096).optional(),
 });
 export type PluginContextRefMsg = z.infer<typeof PluginContextRef>;
 
@@ -353,5 +355,7 @@ export const MachinePluginsResult = z.object({
   revision: z.number().int().nonnegative().optional(),
   requestId: RequestId.optional(),
   plugins: z.array(MachinePluginState),
+  /** Absent on older daemons that require a session for editor calls. */
+  supportsProjectContext: z.boolean().optional(),
 });
 export type MachinePluginsResultMsg = z.infer<typeof MachinePluginsResult>;

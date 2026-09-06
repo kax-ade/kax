@@ -71,7 +71,7 @@ export const THREE_D_PREVIEWER_NO_BYTES = "this machine's filesystem cannot read
 /** What the bridge needs from the page: the session's workspace and the machine's filesystem, read on every call. */
 export interface ThreeDPreviewerBridgeDeps {
   /** The absolute workspace of this exact machine/session pair, or `undefined` if it is not live. */
-  workspaceFor(machineId: string, sessionId: string): string | undefined;
+  workspaceFor(machineId: string, sessionId: string | undefined, workspacePath?: string, contextId?: string): string | undefined;
   /** The filesystem seam for a machine, or `undefined` for one the page cannot read. */
   fileSystemFor(machineId: string): FileSystem | undefined;
   /** Is the page painting dark? Defaults to reading the document's own `dark` class. */
@@ -234,7 +234,7 @@ export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): 
   };
   const models = new Map<string, ModelAccess>();
   const assets = new Map<PbrEnvironment, Uint8Array>();
-  const referenceKey = (identity: PluginBridgeIdentity, model: string) => `${identity.machineId}\u0000${identity.sessionId}\u0000${model}`;
+  const referenceKey = (identity: PluginBridgeIdentity, model: string) => JSON.stringify([identity.contextId, identity.machineId, identity.sessionId, identity.workspacePath, model]);
   const remember = (key: string, access: ModelAccess) => {
     const current = models.get(key);
     if (current !== undefined && current !== access) throw new Error("conflicting PBR model access state");
@@ -265,8 +265,8 @@ export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): 
 
   // `undefined` when the pair is not live: answered as a refusal the reader can read, because the
   // bridge turns a thrown handler into one generic string on purpose.
-  const resolve = (machineId: string, sessionId: string): Live | undefined => {
-    const root = deps.workspaceFor(machineId, sessionId);
+  const resolve = (machineId: string, sessionId: string | undefined, workspacePath?: string, contextId?: string): Live | undefined => {
+    const root = deps.workspaceFor(machineId, sessionId, workspacePath, contextId);
     const fs = deps.fileSystemFor(machineId);
     return root === undefined || fs === undefined ? undefined : { root, fs };
   };
@@ -311,7 +311,7 @@ export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): 
   });
 
   register(PBR_LIST, async (_params, identity): Promise<ViewerList | ViewerRefusal> => {
-    const live = resolve(identity.machineId, identity.sessionId);
+    const live = resolve(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId);
     if (live === undefined) return refuse("noWorkspace");
     let scan;
     try {
@@ -324,7 +324,7 @@ export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): 
   });
 
   register(PBR_READ, async (params, identity): Promise<PluginBridgeBinaryResult | ViewerRefusal> => {
-    const live = resolve(identity.machineId, identity.sessionId);
+    const live = resolve(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId);
     if (live === undefined) return refuse("noWorkspace");
     const relative = (params as { path?: unknown } | null)?.path;
     const path = fenceViewerPath(live.root, relative);
@@ -355,7 +355,7 @@ export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): 
   });
 
   register(PBR_READ_RESOURCE, async (params, identity): Promise<PluginBridgeBinaryResult | ViewerRefusal> => {
-    const live = resolve(identity.machineId, identity.sessionId);
+    const live = resolve(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId);
     if (live === undefined) return refuse("noWorkspace");
     const { model, uri } = (params ?? {}) as { model?: unknown; uri?: unknown };
     if (typeof uri !== "string" || uri.length === 0) throw new Error(THREE_D_PREVIEWER_BAD_PARAMS);

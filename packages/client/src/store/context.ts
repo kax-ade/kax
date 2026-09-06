@@ -83,6 +83,8 @@ export type ContextId = string;
 export type MachineRow = MachineInfo & {
   unavailable?: VendorUnavailable[];
   plugins?: readonly MachinePluginStateMsg[];
+  supportsProjectContext?: boolean;
+  pluginsError?: string;
   /**
    * Which Node the daemon would run a plugin service with, from the last `machine.node.result`
    * heard for this machine. Absent until one arrives, for the reason `plugins` is: "not asked yet"

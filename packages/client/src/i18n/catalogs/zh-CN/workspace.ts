@@ -1,5 +1,26 @@
 /** workspace strings, zh-CN. Shape is checked against `en` by the `: Catalog` annotation on the index. */
 export const workspace = {
+  pluginSidebar: {
+    resumeChat: "{{chat}}（发送后继续）",
+    restoreLegacyTitle: "恢复旧版 Pixel Studio 草稿？",
+    restoreLegacyDetail: "该草稿保存时尚未记录所属连接。请确认它属于当前聊天，再恢复到此连接。",
+    restoreLegacy: "恢复草稿",
+    toggle: "展开或折叠插件",
+    browse: "浏览插件商店",
+    heading: "插件",
+    noProject: "请先选择有本地目录的项目，再打开插件。",
+    offline: "项目所在机器已离线。",
+    loading: "正在加载插件…",
+    upgrade: "请更新该机器的后台服务，以支持无聊天打开插件。",
+    readFailed: "插件加载失败，点击重试。",
+    empty: "尚未启用编辑器插件。",
+    openFailed: "无法打开插件，请重试。",
+    chooseTarget: "选择机器和目录",
+    chooseChat: "选择目标聊天",
+    noChats: "当前目录没有可写的聊天，请先创建聊天再发送给 AI。",
+    cancel: "取消",
+    send: "发送",
+  },
   nav: {
     regionAria: "工作区",
     search: "搜索",

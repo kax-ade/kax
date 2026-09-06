@@ -65,6 +65,8 @@ function callIdentity(identity: PluginBridgeIdentity): PluginIdentity {
   return {
     machineId: identity.machineId,
     sessionId: identity.sessionId,
+    workspacePath: identity.workspacePath,
+    contextId: identity.contextId,
     pluginId: identity.pluginId,
     contributionId: identity.contributionId,
     instanceId: identity.instanceId,
@@ -101,7 +103,11 @@ export function registerAssetStudioBridge(): () => void {
   // Reads, all three: an observer who can open the studio must be able to see it and close it.
   register(HOST_PREVIEW, false, async (params, identity) => await previewBytes(params, identity));
   register(HOST_CLOSE, false, (_params, identity) => closeOwnTab(identity));
-  register(HOST_SEND_AGENT, true, (params, identity) => sendAgent(params, identity));
+  register(HOST_SEND_AGENT, true, (params, identity, context) => {
+    const abort = new AbortController();
+    const off = context.registerCleanup(() => abort.abort());
+    return sendAgent(params, identity, abort.signal).finally(off);
+  });
 
   return () => {
     for (const dispose of disposers) dispose();
@@ -150,13 +156,14 @@ function closeOwnTab(identity: PluginBridgeIdentity): { closed: boolean } {
     closed: requestPluginInstanceClose({
       pluginId: identity.pluginId, contributionId: identity.contributionId, sessionId: identity.sessionId,
       machineId: identity.machineId, instanceId: identity.instanceId,
+      workspacePath: identity.workspacePath, contextId: identity.contextId,
     }),
   };
 }
 
 /** `host.sendAgent`: type `text` into the session this tab is bound to. A write: observers may not prompt. */
-function sendAgent(params: unknown, identity: PluginBridgeIdentity): { sent: boolean } {
+async function sendAgent(params: unknown, identity: PluginBridgeIdentity, signal?: AbortSignal): Promise<{ sent: boolean }> {
   const text = (params as { text?: unknown } | null)?.text;
   if (typeof text !== "string" || text.trim().length === 0) throw new Error(ASSET_STUDIO_BAD_PARAMS);
-  return { sent: requirePluginHostRuntime().sendInput(callIdentity(identity), text) };
+  return { sent: await requirePluginHostRuntime().sendInput(callIdentity(identity), text, signal) };
 }

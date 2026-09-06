@@ -1,11 +1,12 @@
 /** Keep a tab open until its latest private draft has committed in the host. */
-type Tab = { machineId: string; pluginId: string; contributionId: string; sessionId: string };
+import { pluginScopeKey, type PluginScope } from "./pluginContext.js";
+type Tab = PluginScope & { machineId: string; pluginId: string; contributionId: string };
 type Frame = Tab & { instanceId: string };
 type Save = { instanceId: string; id: string; failed: boolean; settled: Promise<void>; resolve(): void; cleanup(): void };
 const saves = new Map<string, Save>();
 const listeners = new Set<() => void>();
 let sequence = 0;
-const key = (ref: Tab) => JSON.stringify([ref.machineId, ref.pluginId, ref.contributionId, ref.sessionId]);
+const key = (ref: Tab) => JSON.stringify([pluginScopeKey(ref), ref.pluginId, ref.contributionId]);
 const changed = () => { for (const listener of listeners) listener(); };
 
 export function pluginSaveDirty(ref: Tab): boolean { return saves.has(key(ref)); }

@@ -212,6 +212,7 @@ export interface MachineModelsSnapshot {
  * than recomputed here.
  */
 export interface MachinePluginsSnapshot {
+  supportsProjectContext?: boolean;
   plugins: readonly MachinePluginStateMsg[];
 }
 
@@ -2563,7 +2564,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if ((pluginsApplied.get(machineId) ?? 0) >= seq) return;
       pluginsApplied.set(machineId, seq);
     }
-    store.getState().setMachinePlugins(machineId, snapshot.plugins);
+    store.getState().setMachinePlugins(machineId, snapshot.plugins, snapshot.supportsProjectContext, store.getState().active.contextId);
     mirrorMachinePlugins(machineId, snapshot.plugins);
     pluginRoster.set(machineId, { phase: "known" });
   }
@@ -2740,7 +2741,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       unhandled one. An explicit caller attaches its own handler to the same promise.
     */
     read.catch(() => {
-      if (pluginRoster.get(machineId) === entry) pluginRoster.set(machineId, { phase: "failed" });
+      if (pluginRoster.get(machineId) === entry) {
+        pluginRoster.set(machineId, { phase: "failed" });
+        store.getState().setMachinePluginsError(machineId, "unavailable");
+      }
     });
     return read;
   }
@@ -3099,7 +3103,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       });
     }
     if (event.type === "machine.plugins.result") {
-      settlePlugins(event.requestId, event.machineId, event.revision, { plugins: event.plugins });
+      settlePlugins(event.requestId, event.machineId, event.revision, { plugins: event.plugins, supportsProjectContext: event.supportsProjectContext });
     }
     if (event.type === "machine.plugins.config.result") {
       settlePluginConfig(event);
