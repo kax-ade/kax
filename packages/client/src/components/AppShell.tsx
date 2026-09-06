@@ -37,6 +37,7 @@ import {
   setSessionLabelSource,
 } from "../workbench/panes.js";
 import { openSubagentEditor } from "../workbench/subagentPane.js";
+import { setShellLabelSource } from "../workbench/shellPane.js";
 import { attachBuddyLayout } from "../workbench/buddyLayout.workbench.js";
 import { BUDDY_DEGRADED, BUDDY_REFERENCE_CAP, type BuddyLayoutHandle } from "../workbench/buddyLayout.js";
 import { useWorkbenchStarted } from "../workbench/useWorkbenchStarted.js";
@@ -268,7 +269,7 @@ export function AppShell() {
   // could change what `sessionTitle` returns. The policy is in `watchSessionLabels`;
   // see there for why this used to re-push on every notification and what it cost.
   useEffect(
-    () => watchSessionLabels(store, setSessionLabelSource, refreshSessionLabels),
+    () => watchSessionLabels(store, setSessionLabelSource, refreshSessionLabels, setShellLabelSource),
     [store],
   );
 

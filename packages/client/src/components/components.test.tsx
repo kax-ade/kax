@@ -94,7 +94,7 @@ function noopController(): Controller {
     sendPtyInput: vi.fn(),
     resizePty: vi.fn(),
     enterPtyMode: vi.fn(),
-    decide: vi.fn(),
+    decide: vi.fn(),
     answerQuestion: vi.fn(),
     attach: vi.fn(),
     detach: vi.fn(),
@@ -132,6 +132,7 @@ function noopController(): Controller {
     writePluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),
     writeMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
     loadOlderHistory: vi.fn(async () => ({ fetched: 0, hasMore: false })),
+    readTaskOutput: vi.fn(async () => ({ text: "", offset: 0, size: 0 })),
     discoverProviderModels: vi.fn(async () => ({
       vendor: "claude" as const,
       profileId: "p1",

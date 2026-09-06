@@ -812,6 +812,38 @@ export const session = {
   },
 
   /**
+   * The agent's background shells — `Bash` calls Claude ran on without waiting — as rows on the
+   * board and the running strip, and as a pane of their own beside the chat (`ShellPanel`). See
+   * `docs/superpowers/specs/2026-09-07-claude-shells-design.md`.
+   */
+  shells: {
+    boardRunning_one: "{{count}} shell running",
+    boardRunning_other: "{{count}} shells running",
+    boardDone_one: "{{count}} shell finished",
+    boardDone_other: "{{count}} shells finished",
+    running_one: "{{count}} shell running",
+    running_other: "{{count}} shells running",
+    open: "Open shell “{{title}}”",
+    statusRunning: "running",
+    statusDone: "done",
+    statusFailed: "failed",
+    exitCode: "exit code {{code}}",
+    /** The pane's header line under the label: the command, then how long it has run or how it ended. */
+    startedAgo: "started {{when}}",
+    /** What the pane says when nothing has been printed yet. */
+    empty: "Nothing printed yet.",
+    /** The daemon's reply carried an error: the file is not where Claude writes it on that machine. */
+    unavailable: "The output is not available on this machine: {{reason}}",
+    /** A pane opened for a task the parent's transcript no longer describes (e.g. an older page). */
+    unknown: "This shell is not in the chat's transcript any more.",
+    readOnlyAria: "background shell, read-only",
+    readOnly:
+      "A command {{vendor}} ran in the background, read-only here: it is driven by the agent that "
+      + "started it. Steer it from the chat:",
+    paneTitle: "Shell: {{title}}",
+  },
+
+  /**
    * Standing automation — a loop, and later a goal. Its own section rather than a member of `agent`
    * above, because it is not the agent's: `agent.board*` describes what the model decided to do, and
    * this describes a standing instruction somebody gave the session.

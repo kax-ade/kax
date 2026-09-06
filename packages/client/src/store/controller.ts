@@ -29,6 +29,7 @@ import type {
   DaemonEventMsg,
   SessionEventMsg,
   SessionHistoryResultMsg,
+  SessionTaskOutputResultMsg,
   SpawnTargetMsg,
   Vendor,
   WorkspaceInviteResponse,
@@ -771,6 +772,19 @@ export interface Controller {
    * so the deadline is the only thing that can say "this machine cannot page history".
    */
   loadOlderHistory(sessionId: string): Promise<{ fetched: number; hasMore: boolean }>;
+  /**
+   * Read one window of a background shell's output — the file Claude appends to while a `Bash`
+   * call runs in the background (`docs/superpowers/specs/2026-09-07-claude-shells-design.md`).
+   *
+   * Stateless: `offset` absent asks for the tail; pass the reply's `offset` back to read what was
+   * appended since. `offset === size` on the reply means caught up. A pane that follows a running
+   * command asks once a second; nothing here remembers that it did.
+   *
+   * Rejects on a carried `error` (the file is not on that machine, the id is malformed, the session
+   * is not Claude's), on the deadline (a daemon that predates the command answers nothing), and
+   * when the machine leaves the pool — exactly as {@link loadOlderHistory} does.
+   */
+  readTaskOutput(sessionId: string, taskId: string, offset?: number): Promise<{ text: string; offset: number; size: number }>;
   createWorkspace(name: string): Promise<OrgWorkspaceNode>;
   joinWorkspace(code: string): Promise<void>;
   renameWorkspace(workspaceId: string, name: string): Promise<void>;
@@ -2312,6 +2326,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     else entry.resolve(result);
   }
 
+  /** `session.taskOutput`, parked the way history pages are and swept by the same departure. */
+  const pendingTaskOutput = new Map<string, Pending<SessionTaskOutputResultMsg>>();
+
+  function settleTaskOutput(result: SessionTaskOutputResultMsg): void {
+    const entry = pendingTaskOutput.get(result.requestId);
+    if (!entry) return;
+    pendingTaskOutput.delete(result.requestId);
+    clearTimeout(entry.timer);
+    if (result.error !== undefined) entry.reject(new Error(result.error));
+    else entry.resolve(result);
+  }
+
   function askModels(
     machineId: string,
     what: string,
@@ -2914,6 +2940,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingPluginConfig,
         pendingDiscovery,
         pendingHistory,
+        pendingTaskOutput,
       ];
     for (const map of maps) {
       // Snapshotted rather than iterated live. Deleting the *current* entry mid-iteration is
@@ -3068,6 +3095,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
     if (event.type === "session.history.result") {
       settleHistory(event);
+    }
+    if (event.type === "session.taskOutput.result") {
+      settleTaskOutput(event);
     }
     if (event.type === "machine.name.result") {
       settleName(event.requestId, {
@@ -4659,6 +4689,40 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         });
         if (!sent) {
           pendingHistory.delete(requestId);
+          clearTimeout(timer);
+          reject(new Error(`${what} was not sent: no connection to this machine`));
+        }
+      });
+    },
+    readTaskOutput(sessionId, taskId, offset) {
+      const machineId = store.getState().sessions.get(sessionId)?.machineId;
+      if (machineId === undefined) {
+        return Promise.reject(new Error(`session.taskOutput: no machine is known for ${sessionId}`));
+      }
+      return new Promise<{ text: string; offset: number; size: number }>((resolve, reject) => {
+        const requestId = nextRequestId();
+        const what = `session.taskOutput ${sessionId}/${taskId}`;
+        const timer = setTimeout(() => {
+          pendingTaskOutput.delete(requestId);
+          reject(new Error(`${what} timeout`));
+        }, fsTimeoutMs);
+        pendingTaskOutput.set(requestId, {
+          timer,
+          reject,
+          machineId,
+          resolve: (result) => resolve({ text: result.text, offset: result.offset, size: result.size }),
+        });
+        const sent = engine.send({
+          type: "session.taskOutput",
+          machineId,
+          requestId,
+          sessionId,
+          taskId,
+          // The byte budget is the daemon's default, for `loadOlderHistory`'s reason.
+          ...(offset === undefined ? {} : { offset }),
+        });
+        if (!sent) {
+          pendingTaskOutput.delete(requestId);
           clearTimeout(timer);
           reject(new Error(`${what} was not sent: no connection to this machine`));
         }

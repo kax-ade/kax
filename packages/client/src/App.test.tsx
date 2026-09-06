@@ -121,6 +121,7 @@ function noopController(): Controller {
     writePluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),
     writeMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
     loadOlderHistory: vi.fn(async () => ({ fetched: 0, hasMore: false })),
+    readTaskOutput: vi.fn(async () => ({ text: "", offset: 0, size: 0 })),
     discoverProviderModels: vi.fn(async () => ({
       vendor: "claude" as const,
       profileId: "p1",

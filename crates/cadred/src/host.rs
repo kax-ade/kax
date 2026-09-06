@@ -872,6 +872,18 @@ impl SessionHost for DaemonHost {
                 });
                 return;
             }
+            // A background shell's output, answered by the same service because it starts from
+            // the same transcript lookup. Spawned for the same reason: it is a disk read.
+            if let Some(cmd) = crate::history::task_output_command(&command) {
+                let cmd = cmd.clone();
+                let history = Arc::clone(history);
+                let ctx = Arc::clone(ctx);
+                tokio::spawn(async move {
+                    let result = history.task_output(&cmd).await;
+                    ctx.reply(&DaemonEvent::SessionTaskOutputResult(result));
+                });
+                return;
+            }
         }
         // `from_client` takes the command by value and **returns it in `Err`** when it is not one of
         // the eight, so asking costs a `match` rather than the clone of a whole `ClientCommand` this

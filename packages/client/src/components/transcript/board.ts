@@ -8,17 +8,23 @@
  *   (protocol `PlanData`), and Claude's `TodoWrite` list outlives the turn that created it — a
  *   checklist set two turns ago and still being worked through is *the* plan, so scoping it to the
  *   current turn would blank the board halfway through the work it describes.
- * - **Sub-agents are scoped to the current turn**, because a delegation that ran three turns ago is
- *   history and history is what the scrollback is for. The boundary is the last `user_message`, so
- *   a finished turn's sub-agents stay on the board while the session is idle: what just happened is
- *   the most useful thing the board can show once nothing is happening.
+ * - **Sub-agents and shells are scoped to the current turn**, because a delegation that ran three
+ *   turns ago is history and history is what the scrollback is for. The boundary is the last
+ *   `user_message`, so a finished turn's rows stay on the board while the session is idle: what
+ *   just happened is the most useful thing the board can show once nothing is happening. A row
+ *   still **running** at the boundary carries over — a child or a command that has not reported
+ *   back is current work whoever is typing — and closes in the turn where its notification lands.
  *
  * **Not the `subagent_start` / `subagent_end` markers**, though they exist
  * (`crates/cadre-adapter/src/claude_tail/thread.rs`). `lane_change()` emits them on every *lane
  * switch* in the reconstructed thread, so a sub-agent that is still working "ends" the moment the
  * transcript interleaves one main-thread record. They are lane markers, not lifetimes. The spawn
  * call and its `tool_result` are a true start/end pair, they mean the same thing on the SDK and
- * mirror paths, and reading them needs no Rust change at all.
+ * mirror paths, and reading them needs no Rust change at all — except that current Claude launches
+ * `Agent` *asynchronously*, and then the result is only the launch (`async: true` on the event);
+ * the real end is the `<task-notification>` naming the call, which the adapter parses into a
+ * `task` on the `status` event. **Shells** follow the same shape: a `Bash` result naming a
+ * `backgroundTaskId` opens the row, the notification closes it.
  *
  * **The board is also the join point to the child's own session.** Discovery adopts each child's
  * transcript as a session linked to its parent (`docs/superpowers/specs/2026-09-03-native-subagents-
@@ -55,10 +61,34 @@ export interface SubagentRow {
   sessionId?: string;
 }
 
+/**
+ * A `Bash` call Claude runs in the background — or one moved there after its timeout. Opened by the
+ * result that names the task, closed by the `<task-notification>` that names the call
+ * (`docs/superpowers/specs/2026-09-07-claude-shells-design.md` §2.4). The output lives in a file the
+ * daemon reads by `(sessionId, taskId)`, which is what makes a row a thing you can open.
+ */
+export interface ShellRow {
+  toolCallId: string;
+  /** Claude's background task id: the `backgroundTaskId` on the result, the output file's stem. */
+  taskId: string;
+  /** `input.description`, else the command's first line. Untrusted model output — render as text. */
+  label: string;
+  /** `input.command`, whole, for the pane's header. */
+  command: string;
+  status: SubagentStatus;
+  /** When the `Bash` call was made. */
+  startedAt: string;
+  /** When the notification arrived; absent while the command runs. */
+  endedAt?: string;
+  /** From the notification's summary — `completed (exit code 0)`, `failed with exit code 1`. */
+  exitCode?: number;
+}
+
 export interface AgentBoard {
   /** `undefined` for "this session has no plan", which is not the same as a plan with no entries. */
   plan?: BoardPlanEntry[];
   subagents: SubagentRow[];
+  shells: ShellRow[];
 }
 
 /**
@@ -91,6 +121,10 @@ export function planProgress(entries: readonly { status: string }[]): { done: nu
 const SPAWN_TOOLS = new Set(["Task", "Agent", "spawn_agent"]);
 /** Codex ends a child explicitly; its `close_agent` names the child, not the spawn call. */
 const CLOSE_TOOL = "close_agent";
+/** Claude's shell tool. A call becomes a row only when its result names a background task. */
+const BASH_TOOL = "Bash";
+/** The `status` phase `human_turn` gives a turn that was nothing but a `<task-notification>`. */
+const NOTIFICATION_PHASE = "task_notification";
 
 const LABEL_LIMIT = 60;
 
@@ -142,7 +176,45 @@ function codexSpawnOutput(data: Record<string, unknown>): { agent_id?: unknown }
 }
 
 /**
- * The board's contents, or `{subagents: []}` with no plan when there is nothing to draw.
+ * The notification's parsed tags, when this `status` event is one. The adapter parses them once
+ * (`task_notification.rs`); here they are only read. The join to a row is `toolUseId` when the
+ * notification carries one, else `taskId` — the corpus holds Agent notifications with only a
+ * `<task-id>`, and an agent's task id is its agent id, which the launch result named.
+ */
+function taskNotificationOf(
+  data: Record<string, unknown>,
+): { toolUseId?: string; taskId?: string; status?: string; summary?: string } | undefined {
+  if (data.phase !== NOTIFICATION_PHASE) return undefined;
+  const task = typeof data.task === "object" && data.task !== null ? (data.task as Record<string, unknown>) : undefined;
+  if (!task) return undefined;
+  const toolUseId = typeof task.toolUseId === "string" && task.toolUseId !== "" ? task.toolUseId : undefined;
+  const taskId = typeof task.taskId === "string" && task.taskId !== "" ? task.taskId : undefined;
+  if (toolUseId === undefined && taskId === undefined) return undefined;
+  return {
+    ...(toolUseId === undefined ? {} : { toolUseId }),
+    ...(taskId === undefined ? {} : { taskId }),
+    ...(typeof task.status === "string" ? { status: task.status } : {}),
+    ...(typeof task.summary === "string" ? { summary: task.summary } : {}),
+  };
+}
+
+/** `completed (exit code 0)` / `failed with exit code 1` → the number; a stop has none. */
+function exitCodeOf(summary: string | undefined): number | undefined {
+  const match = summary === undefined ? null : /exit code (\d+)/u.exec(summary);
+  return match ? Number(match[1]) : undefined;
+}
+
+/**
+ * Close a row on its notification. `completed` is done; anything else Claude writes — `failed`,
+ * `killed` — is a failure, because the command did not finish what it was asked to do.
+ */
+function closeOnNotification(row: { status: SubagentStatus; endedAt?: string }, status: string | undefined, ts: string): void {
+  row.status = status === "completed" ? "done" : "failed";
+  row.endedAt = ts;
+}
+
+/**
+ * The board's contents, or `{subagents: [], shells: []}` with no plan when there is nothing to draw.
  *
  * One forward pass. Forward rather than backward because a sub-agent's row is built from a pair of
  * events and the call always precedes its result, so a forward scan needs no second lookup — and
@@ -159,15 +231,28 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
   // long plan a hundred times is the ordinary case for the tool that emits them.
   let entries: unknown[] | undefined;
   let subagents: SubagentRow[] = [];
+  let shells: ShellRow[] = [];
   const byId = new Map<string, SubagentRow>();
+  const shellById = new Map<string, ShellRow>();
+  // Every `Bash` call of the turn, by id. Most finish in the foreground and are forgotten with the
+  // turn; the one whose result names a background task becomes a row, and needs the call's
+  // description, command and time — none of which the result repeats.
+  const bashCalls = new Map<string, { command: string; label: string; ts: string }>();
 
   for (const event of events) {
     const kind = event.event.kind;
 
     if (kind === "user_message") {
-      // A new turn. The plan carries over; the sub-agents of the turn before it do not.
-      subagents = [];
+      // A new turn. The plan carries over, and so does anything still *running* — a child or a
+      // shell that has not reported back is current work, whoever is typing. What the boundary
+      // forgets is finished work, which the scrollback already holds.
+      subagents = subagents.filter((row) => row.status === "running");
+      shells = shells.filter((row) => row.status === "running");
       byId.clear();
+      for (const row of subagents) byId.set(row.toolCallId, row);
+      shellById.clear();
+      for (const row of shells) shellById.set(row.toolCallId, row);
+      bashCalls.clear();
       continue;
     }
 
@@ -177,9 +262,47 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
       continue;
     }
 
+    if (kind === "status") {
+      // The notification is the true end of an async child and of every background shell
+      // (§2.4): it names the call, and the call is the row's key in both maps.
+      const notice = taskNotificationOf(dataOf(event));
+      if (!notice) continue;
+      // By the call when the notification names one - and then *only* by the call, since a
+      // notification for a call this board never saw must not close some other row that happens
+      // to share an id. By the task id only when there is no call to go by. One notification ends
+      // one row: a child matched is a child, and the shells are not consulted. (Second-pass review.)
+      const byCall = notice.toolUseId !== undefined;
+      const child = byCall
+        ? byId.get(notice.toolUseId!)
+        : subagents.find((row) => row.agentId !== undefined && row.agentId === notice.taskId);
+      if (child) {
+        if (child.status === "running") closeOnNotification(child, notice.status, event.ts);
+        continue;
+      }
+      const shell = byCall ? shellById.get(notice.toolUseId!) : shells.find((row) => row.taskId === notice.taskId);
+      if (shell && shell.status === "running") {
+        closeOnNotification(shell, notice.status, event.ts);
+        const exitCode = exitCodeOf(notice.summary);
+        if (exitCode !== undefined) shell.exitCode = exitCode;
+      }
+      continue;
+    }
+
     if (kind === "tool_call") {
       const data = dataOf(event);
       const input = typeof data.input === "object" && data.input !== null ? (data.input as Record<string, unknown>) : {};
+      if (data.name === BASH_TOOL) {
+        const toolCallId = idOf(data);
+        const command = typeof input.command === "string" ? input.command : "";
+        if (toolCallId !== undefined) {
+          bashCalls.set(toolCallId, {
+            command,
+            label: text(input.description) ?? text(command.split("\n")[0]) ?? "shell",
+            ts: event.ts,
+          });
+        }
+        continue;
+      }
       if (data.name === CLOSE_TOOL) {
         // Codex's spawn call returns as soon as the child exists, so its result is not the end of
         // the child; `close_agent` is. Matched by the child's id, which the spawn's result named.
@@ -211,6 +334,19 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
       const data = dataOf(event);
       const toolCallId = idOf(data);
       if (toolCallId === undefined) continue;
+      const bash = bashCalls.get(toolCallId);
+      if (bash) {
+        // A `Bash` result that names a task is a command that went on without the agent — asked
+        // for (`run_in_background`) or not (moved there after its timeout). One that names none
+        // finished in the foreground and is the scrollback's.
+        const taskId = typeof data.backgroundTaskId === "string" && data.backgroundTaskId !== "" ? data.backgroundTaskId : undefined;
+        if (taskId !== undefined && !shellById.has(toolCallId)) {
+          const row: ShellRow = { toolCallId, taskId, label: bash.label, command: bash.command, status: "running", startedAt: bash.ts };
+          shellById.set(toolCallId, row);
+          shells.push(row);
+        }
+        continue;
+      }
       const row = byId.get(toolCallId);
       // Every tool result passes through here, and all but the delegations miss — which is the
       // cheap way to avoid a second index of which ids were spawn calls.
@@ -220,9 +356,10 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
       if (data.isError === true) {
         row.status = "failed";
         row.endedAt = event.ts;
-      } else if (codexSpawnOutput(data) !== undefined) {
+      } else if (codexSpawnOutput(data) !== undefined || data.async === true) {
         // Codex answers a spawn with the child's id while the child runs on; the row stays open
-        // until `close_agent` names it. Claude's result *is* the child's completion.
+        // until `close_agent` names it. Claude's *async* launch is the same shape, and its end is
+        // the notification naming this call. A synchronous Claude result *is* the completion.
       } else {
         row.status = "done";
         row.endedAt = event.ts;
@@ -230,7 +367,7 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
     }
   }
 
-  if (entries === undefined) return { subagents };
+  if (entries === undefined) return { subagents, shells };
   const plan = entries.map((raw) => {
     const entry = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
     return {
@@ -239,7 +376,7 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
       priority: typeof entry.priority === "string" && entry.priority !== "" ? entry.priority : "medium",
     };
   });
-  return { plan, subagents };
+  return { plan, subagents, shells };
 }
 
 /** A child as the join needs it: its session, and the parent's call when the vendor recorded one. */

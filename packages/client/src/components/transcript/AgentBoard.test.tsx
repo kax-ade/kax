@@ -55,4 +55,27 @@ describe("AgentBoard", () => {
     expect(screen.queryAllByTestId("agent-board-subagent")).toEqual([]);
     expect(screen.getByText("Map the UI")).toBeDefined();
   });
+
+  /** A background shell is a row too, and always a button: its output is a file the daemon can read. */
+  it("draws a background shell as a button that opens it, and counts it in the summary", () => {
+    const onOpenShell = vi.fn();
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "session.list.result", sessions: [summary("s-parent")] });
+    const events: SessionEventMsg[] = [
+      evt(1, "tool_call", { toolCallId: "toolu_b", name: "Bash", input: { command: "pnpm test", description: "Run the suite", run_in_background: true } }),
+      evt(2, "tool_result", { toolCallId: "toolu_b", output: "Command running in background with ID: bn0zrmlgx.", backgroundTaskId: "bn0zrmlgx" }),
+    ];
+    render(
+      <AppProvider value={{ store, controller }}>
+        <AgentBoard sessionId="s-parent" events={events} onOpenShell={onOpenShell} />
+      </AppProvider>,
+    );
+    expect(screen.getByTestId("agent-board").textContent).toContain("1 shell running");
+    fireEvent.click(screen.getByTestId("agent-board").querySelector("button")!);
+    const row = screen.getByTestId("agent-board-shell");
+    expect(row.getAttribute("data-task-id")).toBe("bn0zrmlgx");
+    expect(row.textContent).toContain("Run the suite");
+    fireEvent.click(row);
+    expect(onOpenShell).toHaveBeenCalledWith("s-parent", "bn0zrmlgx");
+  });
 });

@@ -1095,6 +1095,8 @@ pub enum ClientCommand {
     SessionSearchCmd(SessionSearchCmd),
     /// `type`: `session.history`
     SessionHistoryCmd(SessionHistoryCmd),
+    /// `type`: `session.taskOutput`
+    SessionTaskOutputCmd(SessionTaskOutputCmd),
     /// `type`: `request.cancel`
     RequestCancel(RequestCancel),
     /// `type`: `machine.plugins.read`
@@ -1332,6 +1334,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
             Some("session.history") => serde_json::from_value(value)
                 .map(Self::SessionHistoryCmd)
                 .map_err(D::Error::custom),
+            Some("session.taskOutput") => serde_json::from_value(value)
+                .map(Self::SessionTaskOutputCmd)
+                .map_err(D::Error::custom),
             Some("request.cancel") => serde_json::from_value(value)
                 .map(Self::RequestCancel)
                 .map_err(D::Error::custom),
@@ -1510,6 +1515,8 @@ pub enum DaemonEvent {
     SessionSearchResult(SessionSearchResult),
     /// `type`: `session.history.result`
     SessionHistoryResult(SessionHistoryResult),
+    /// `type`: `session.taskOutput.result`
+    SessionTaskOutputResult(SessionTaskOutputResult),
     /// `type`: `daemon.protocol.mismatch`
     DaemonProtocolMismatch(DaemonProtocolMismatch),
     /// `type`: `request.cancelled`
@@ -1661,6 +1668,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("session.history.result") => serde_json::from_value(value)
                 .map(Self::SessionHistoryResult)
+                .map_err(D::Error::custom),
+            Some("session.taskOutput.result") => serde_json::from_value(value)
+                .map(Self::SessionTaskOutputResult)
                 .map_err(D::Error::custom),
             Some("daemon.protocol.mismatch") => serde_json::from_value(value)
                 .map(Self::DaemonProtocolMismatch)
@@ -7879,6 +7889,57 @@ pub struct SessionTakeover {
 impl SessionTakeover {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "session.takeover";
+}
+
+/// `#/$defs/SessionTaskOutputCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionTaskOutputCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "maxBytes", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub max_bytes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub offset: Option<i64>,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    #[serde(rename = "taskId")]
+    pub task_id: String,
+    pub r#type: String,
+}
+
+impl SessionTaskOutputCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.taskOutput";
+}
+
+/// `#/$defs/SessionTaskOutputResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionTaskOutputResult {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub offset: i64,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub size: i64,
+    #[serde(rename = "taskId")]
+    pub task_id: String,
+    pub text: String,
+    pub r#type: String,
+}
+
+impl SessionTaskOutputResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.taskOutput.result";
 }
 
 /// `#/$defs/ShareRole`

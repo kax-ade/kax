@@ -17,6 +17,7 @@ import {
 } from "./fs.js";
 import { SessionSearchResult } from "./search.js";
 import { SessionHistoryResult } from "./history.js";
+import { SessionTaskOutputResult } from "./task-output.js";
 import { MachinePluginsConfigResult, MachinePluginsResult, PluginError, PluginResult } from "./plugins.js";
 import { MachineNodeResult } from "./node-runtime.js";
 import { ProjectInfo, WorktreeInfo, WorktreeStatus, FileStatusEntry } from "./vcs.js";
@@ -1980,6 +1981,8 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   // Additive for the same reason, and with the same asymmetry: a client that predates it drops
   // the reply, and a daemon whose reply is dropped has already read the file.
   SessionHistoryResult,
+  // Additive for the same reason: a window of a shell's output nobody asked for is dropped.
+  SessionTaskOutputResult,
   DaemonProtocolMismatch,
   RequestCancelled,
   // Additive, and safe to drop: a client built before the plugin system existed never asked
