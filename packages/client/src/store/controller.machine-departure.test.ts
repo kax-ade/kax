@@ -164,6 +164,20 @@ describe("a machine that leaves the pool mid-request", () => {
     controller.dispose?.();
   });
 
+  /** `session.taskOutput` parks a promise the same way, and is in the same sweep. */
+  it("rejects a session.taskOutput read addressed to the departed machine", async () => {
+    const { controller, departs, engine } = await fanoutWithMachine();
+
+    const inFlight = controller.readTaskOutput("s-1", "bn0zrmlgx");
+    const cmd = engine.sent.at(-1) as unknown as { type: string; requestId: string };
+    expect(cmd.type).toBe("session.taskOutput");
+
+    await departs();
+    await expect(inFlight).rejects.toThrow(/m-1 left the machine pool/);
+
+    controller.dispose?.();
+  });
+
   /**
    * The same sweep covers the maps that already recorded a machine and never used it for this.
    *
