@@ -81,6 +81,36 @@ describe("normalizeClaudeTranscriptLine", () => {
         ),
       ).toEqual([{ kind: "tool_result", data: { toolCallId: "t1", output: "boom", isError: true } }]);
     });
+
+    it("carries a background Bash result's task id, and an async Agent launch's flag", () => {
+      // `toolUseResult` is record-level and only the transcript has it; the stem of the output file
+      // Claude appends to (`docs/superpowers/specs/2026-09-07-claude-shells-design.md` §2.3).
+      const [shell] = normalizeClaudeTranscriptLine(
+        line({
+          type: "user",
+          message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: "Command running in background with ID: bn0zrmlgx." }] },
+          toolUseResult: { stdout: "", stderr: "", interrupted: false, backgroundTaskId: "bn0zrmlgx" },
+        }),
+      );
+      expect(shell!.data).toEqual({ toolCallId: "t2", output: "Command running in background with ID: bn0zrmlgx.", isError: false, backgroundTaskId: "bn0zrmlgx" });
+      const [launch] = normalizeClaudeTranscriptLine(
+        line({
+          type: "user",
+          message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t3", content: "Async agent launched successfully." }] },
+          toolUseResult: { isAsync: true, status: "async_launched", agentId: "a334a21d4d560465a" },
+        }),
+      );
+      expect(launch!.data).toEqual({ toolCallId: "t3", output: "Async agent launched successfully.", isError: false, agentId: "a334a21d4d560465a", async: true });
+      // A blank id names no file; a synchronous result carries no flag.
+      const [plain] = normalizeClaudeTranscriptLine(
+        line({
+          type: "user",
+          message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t4", content: "ok" }] },
+          toolUseResult: { backgroundTaskId: "", isAsync: false },
+        }),
+      );
+      expect(plain!.data).toEqual({ toolCallId: "t4", output: "ok", isError: false });
+    });
   });
 
   describe("human turns", () => {
@@ -214,7 +244,52 @@ describe("normalizeClaudeTranscriptLine", () => {
       // announcing their own agent's completion.
       expect(
         normalizeClaudeTranscriptLine(line({ type: "user", message: { role: "user", content: notification } })),
-      ).toEqual([{ kind: "status", data: { phase: "task_notification", detail: notification } }]);
+      ).toEqual([
+        {
+          kind: "status",
+          data: {
+            phase: "task_notification",
+            detail: notification,
+            // The tags, parsed once here: the notification is the end of a background shell's and
+            // an async subagent's life, and the board closes the row by `toolUseId`.
+            task: { taskId: "a451b4f420b11d83b", status: "completed", summary: 'Agent "Fix Claude transcript JSON noise" finished' },
+          },
+        },
+      ]);
+    });
+
+    it("parses a background command's notification, tag by tag, and omits the tags it lacks", () => {
+      const shell = [
+        "<task-notification>",
+        "<task-id>bn0zrmlgx</task-id>",
+        "<tool-use-id>toolu_013GK</tool-use-id>",
+        "<output-file>C:\\tmp\\bn0zrmlgx.output</output-file>",
+        "<status>failed</status>",
+        '<summary>Background command "Run the suite" failed with exit code 1</summary>',
+        "</task-notification>",
+      ].join("\n");
+      const [event] = normalizeClaudeTranscriptLine(line({ type: "user", message: { role: "user", content: shell } }));
+      expect((event!.data as { task: unknown }).task).toEqual({
+        taskId: "bn0zrmlgx",
+        toolUseId: "toolu_013GK",
+        status: "failed",
+        summary: 'Background command "Run the suite" failed with exit code 1',
+      });
+      // No tags at all: no `task` field rather than an empty object.
+      const [bare] = normalizeClaudeTranscriptLine(
+        line({ type: "user", message: { role: "user", content: "<task-notification>done</task-notification>" } }),
+      );
+      expect(bare!.data).toEqual({ phase: "task_notification", detail: "<task-notification>done</task-notification>" });
+      // A tag inside the quoted `<result>` is the child's text, never borrowed as the task's own.
+      const [quoted] = normalizeClaudeTranscriptLine(
+        line({ type: "user", message: { role: "user", content: "<task-notification>\n<task-id>a</task-id>\n<result>see <status>failed</status></result>\n</task-notification>" } }),
+      );
+      expect((quoted!.data as { task: unknown }).task).toEqual({ taskId: "a" });
+      // The literal `<result>` inside a summary is not the result element; the tags after it are the notification's own.
+      const [literal] = normalizeClaudeTranscriptLine(
+        line({ type: "user", message: { role: "user", content: "<task-notification>\n<task-id>a</task-id>\n<summary>Agent \"print <result> tags\" finished</summary>\n<status>completed</status>\n<result>body</result>\n</task-notification>" } }),
+      );
+      expect((literal!.data as { task: unknown }).task).toEqual({ taskId: "a", summary: 'Agent "print <result> tags" finished', status: "completed" });
     });
 
     it("demotes an interruption marker to a status aside", () => {

@@ -10,3 +10,9 @@ export async function openSubagent(sessionId: string): Promise<void> {
   const { openSubagentEditor } = await import("../workbench/subagentPane.js");
   await openSubagentEditor(sessionId);
 }
+
+/** Open a background shell's tab beside the chat, lazily for the same two reasons. */
+export async function openShell(sessionId: string, taskId: string): Promise<void> {
+  const { openShellEditor } = await import("../workbench/shellPane.js");
+  await openShellEditor(sessionId, taskId);
+}

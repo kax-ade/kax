@@ -3,6 +3,7 @@
 
 pub mod human_input;
 pub mod tail;
+pub mod task_notification;
 pub mod title;
 pub mod transcript;
 

@@ -219,11 +219,19 @@ fn user_record(rec: &Value, opts: &TranscriptNormalizeOptions) -> Vec<Normalized
     // client can join the board's row to the child without guessing from a description. Only the
     // transcript has it - the live stream's `tool_result` block does not - so the SDK path joins
     // the other way, through the child's `toolUseId` (see `locate_claude`).
-    let agent_id = rec
-        .get("toolUseResult")
-        .and_then(|result| result.get("agentId"))
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty());
+    let tool_use_result = rec.get("toolUseResult");
+    let record_string = |key: &str| {
+        tool_use_result.and_then(|result| result.get(key)).and_then(Value::as_str).filter(|s| !s.is_empty())
+    };
+    let agent_id = record_string("agentId");
+    // A `Bash` call that runs on in the background names its task the same way, and the id is the
+    // stem of the output file Claude appends to while it runs
+    // (`docs/superpowers/specs/2026-09-07-claude-shells-design.md` §2.3).
+    let background_task_id = record_string("backgroundTaskId");
+    // Current Claude launches `Agent` asynchronously. The result then arrives the moment the child
+    // exists, and the child's real end is the `<task-notification>` naming this call — so the flag
+    // is what tells a board not to read this result as the child's completion.
+    let is_async = tool_use_result.and_then(|result| result.get("isAsync")) == Some(&Value::Bool(true));
 
     blocks
         .iter()
@@ -241,6 +249,12 @@ fn user_record(rec: &Value, opts: &TranscriptNormalizeOptions) -> Vec<Normalized
                 });
                 if let Some(agent_id) = agent_id {
                     data["agentId"] = json!(agent_id);
+                }
+                if let Some(task_id) = background_task_id {
+                    data["backgroundTaskId"] = json!(task_id);
+                }
+                if is_async {
+                    data["async"] = json!(true);
                 }
                 vec![NormalizedEvent::new(EventKind::ToolResult, data)]
             }
@@ -437,6 +451,49 @@ mod tests {
         let events = normalize(&line);
         assert_eq!(events[0].kind, EventKind::ToolResult);
         assert_eq!(events[0].data["agentId"], json!("ac56136c1a1f86095"));
+        // A synchronous result is the child's completion; only an async launch says otherwise.
+        assert!(events[0].data.get("async").is_none(), "{:?}", events[0].data);
+    }
+
+    /// A `Bash` call moved to the background names its task at the record level, and that id is the
+    /// stem of the file Claude writes the command's output to. Carried on the event so the board can
+    /// open a shell row from the pair (`docs/superpowers/specs/2026-09-07-claude-shells-design.md`).
+    #[test]
+    fn a_background_bash_result_carries_its_task_id() {
+        let line = json!({
+            "type": "user",
+            "message": { "content": [
+                { "type": "tool_result", "tool_use_id": "toolu_02",
+                  "content": "Command running in background with ID: bn0zrmlgx. Output is being written to: /tmp/x.output" },
+            ] },
+            "toolUseResult": { "stdout": "", "stderr": "", "interrupted": false, "backgroundTaskId": "bn0zrmlgx" },
+        })
+        .to_string();
+        let events = normalize(&line);
+        assert_eq!(events[0].kind, EventKind::ToolResult);
+        assert_eq!(events[0].data["backgroundTaskId"], json!("bn0zrmlgx"));
+        // An empty id names no file and is left off rather than carried as "".
+        let blank = line.replace("\"backgroundTaskId\":\"bn0zrmlgx\"", "\"backgroundTaskId\":\"\"");
+        assert_ne!(blank, line, "the fixture must actually have been blanked");
+        assert!(normalize(&blank)[0].data.get("backgroundTaskId").is_none());
+    }
+
+    /// Current Claude launches `Agent` asynchronously: the result arrives the moment the child
+    /// exists, and the child's real end is the `<task-notification>` that names the call. The flag
+    /// is what lets the board keep the row running until then.
+    #[test]
+    fn an_async_agent_result_is_flagged() {
+        let line = json!({
+            "type": "user",
+            "message": { "content": [
+                { "type": "tool_result", "tool_use_id": "toolu_03", "content": "Async agent launched successfully." },
+            ] },
+            "toolUseResult": { "isAsync": true, "status": "async_launched", "agentId": "a334a21d4d560465a" },
+        })
+        .to_string();
+        let events = normalize(&line);
+        assert_eq!(events[0].data["async"], json!(true));
+        assert_eq!(events[0].data["agentId"], json!("a334a21d4d560465a"));
     }
 
     #[test]

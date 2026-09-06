@@ -108,6 +108,16 @@ vi.mock("./subagentPane.js", () => ({
   refreshSubagentLabels: () => {},
 }));
 
+// The shell pane, the subagent pane's sibling (`shellPane.tsx`), mocked the same way and never made
+// to fail here for the reason the MCP one below is not.
+vi.mock("./shellPane.js", () => ({
+  registerShellPane: () => {
+    const handle = register("preview", "cadre.shellEditor");
+    return Promise.resolve({ open: async () => {}, dispose: () => handle.dispose() });
+  },
+  refreshShellLabels: () => {},
+}));
+
 // The fourth sibling, mocked the same way: it registers before it resolves, so a failed start has to
 // release it too. Never made to fail here — the ones above already exercise both orders of the race.
 vi.mock("./mcpPane.js", () => ({
@@ -169,8 +179,8 @@ function workbenchApi() {
 
 vi.mock("@codingame/monaco-vscode-api", workbenchApi);
 
-/** Pane, resolver, serializer, markdown, preview, subagent, MCP and plugin - one complete start. */
-const FULL_START = 8;
+/** Pane, resolver, serializer, markdown, preview, subagent, shell, MCP and plugin - one complete start. */
+const FULL_START = 9;
 
 /*
   The default 5s is not enough for this file when the suite runs it beside 240 others.

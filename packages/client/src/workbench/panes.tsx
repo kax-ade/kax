@@ -60,6 +60,7 @@ import { registerMcpPane } from "./mcpPane.js";
 import { registerPreviewPane } from "./previewPane.js";
 import { registerPluginEditor } from "./pluginPane.js";
 import { refreshSubagentLabels, registerSubagentPane, setSubagentLabelSource } from "./subagentPane.js";
+import { refreshShellLabels, registerShellPane } from "./shellPane.js";
 import { addPortal, type PortalHandle } from "./portals.js";
 import {
   DEFAULT_SESSION_VIEW_KIND,
@@ -256,6 +257,8 @@ export function mountedSessionPanes(): string[] {
 export function refreshSessionLabels(): void {
   for (const input of openInputs) input.refreshLabel();
   refreshSubagentLabels();
+  // A shell tab is titled from its row in the parent's transcript, on the same schedule.
+  refreshShellLabels();
 }
 
 /**
@@ -579,6 +582,8 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
     // The subagent pane, for the same reason again: a persisted subagent tab needs its serializer in
     // place before the restore, and its resolver before buddy mode's memory reopens one by resource.
     const subagentReady = registerSubagentPane();
+    // The shell pane, the subagent pane's sibling: a persisted shell tab needs the same two things.
+    const shellReady = registerShellPane();
     // And the MCP column, for the same reason again.
     const mcpReady = registerMcpPane();
     // The plugin editor pane, on the same schedule and for the same reason: its serializer has to
@@ -588,7 +593,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
     /*
       Settled rather than awaited, and settled *here* so that nothing below has to remember to.
 
-      All five of those calls register something before they resolve, so from this line on there
+      All six of those calls register something before they resolve, so from this line on there
       are registry entries this attempt is responsible for even though it cannot name them yet. Every
       failure path below therefore goes through `adoptSiblings()` first - the dynamic imports
       included, and the synchronous registry writes especially, since a write that throws is
@@ -601,6 +606,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
       markdownReady,
       previewReady,
       subagentReady,
+      shellReady,
       mcpReady,
       pluginPaneReady,
     ]);
@@ -1164,11 +1170,12 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
       things this attempt owns, and either the returned `dispose()` releases it or a catch does.
     */
     const [editorService, groupsService] = await (async () => {
-      const [markdown, preview, subagent, mcp, plugin] = await adoptSiblings();
+      const [markdown, preview, subagent, shell, mcp, plugin] = await adoptSiblings();
       try {
         if (markdown.status === "rejected") throw markdown.reason;
         if (preview.status === "rejected") throw preview.reason;
         if (subagent.status === "rejected") throw subagent.reason;
+        if (shell.status === "rejected") throw shell.reason;
         if (mcp.status === "rejected") throw mcp.reason;
         if (plugin.status === "rejected") throw plugin.reason;
         const editors = await getService(IEditorService);

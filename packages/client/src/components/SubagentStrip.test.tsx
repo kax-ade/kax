@@ -86,4 +86,36 @@ describe("SubagentStrip", () => {
 
     expect(screen.getByTestId("subagent-row").getAttribute("data-session-id")).toBe("agent-a1");
   });
+
+  /** A running background shell is running work too, and opens beside the chat like a child. */
+  it("lists a running shell, opens it through its own seam, and drops it once it has reported back", () => {
+    const shellEvents: SessionEventMsg[] = [
+      evt(1, "tool_call", { toolCallId: "toolu_s", name: "Bash", input: { command: "cargo test", description: "Run the Rust suite", run_in_background: true } }),
+      evt(2, "tool_result", { toolCallId: "toolu_s", output: "Command running in background with ID: bn0zrmlgx.", backgroundTaskId: "bn0zrmlgx" }),
+    ];
+    const onOpenShell = vi.fn();
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "session.list.result", sessions: [summary("s-parent")] });
+    const view = render(
+      <AppProvider value={{ store, controller }}>
+        <SubagentStrip sessionId="s-parent" events={shellEvents} onOpenShell={onOpenShell} />
+      </AppProvider>,
+    );
+    expect(screen.getByText("1 shell running")).toBeDefined();
+    const row = screen.getByTestId("shell-row");
+    expect(row.getAttribute("data-task-id")).toBe("bn0zrmlgx");
+    fireEvent.click(row);
+    expect(onOpenShell).toHaveBeenCalledWith("s-parent", "bn0zrmlgx");
+
+    view.rerender(
+      <AppProvider value={{ store, controller }}>
+        <SubagentStrip
+          sessionId="s-parent"
+          events={[...shellEvents, evt(3, "status", { phase: "task_notification", detail: "…", task: { taskId: "bn0zrmlgx", toolUseId: "toolu_s", status: "completed", summary: "completed (exit code 0)" } })]}
+          onOpenShell={onOpenShell}
+        />
+      </AppProvider>,
+    );
+    expect(screen.queryByTestId("subagent-strip")).toBeNull();
+  });
 });

@@ -192,6 +192,7 @@ pub mod godot_play;
 pub mod ui_studio;
 pub mod history;
 pub mod host;
+pub mod task_output;
 pub mod http;
 pub mod lock;
 pub mod machine_name;

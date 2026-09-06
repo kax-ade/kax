@@ -377,6 +377,27 @@ export const session = {
     openParent: "打开“{{title}}”",
   },
 
+  shells: {
+    boardRunning_one: "{{count}} 个后台命令运行中",
+    boardRunning_other: "{{count}} 个后台命令运行中",
+    boardDone_one: "{{count}} 个后台命令已结束",
+    boardDone_other: "{{count}} 个后台命令已结束",
+    running_one: "{{count}} 个后台命令运行中",
+    running_other: "{{count}} 个后台命令运行中",
+    open: "打开后台命令“{{title}}”",
+    statusRunning: "运行中",
+    statusDone: "已完成",
+    statusFailed: "已失败",
+    exitCode: "退出码 {{code}}",
+    startedAgo: "{{when}}开始",
+    empty: "尚无输出。",
+    unavailable: "此机器上无法读取输出：{{reason}}",
+    unknown: "此后台命令已不在对话的记录中。",
+    readOnlyAria: "后台命令，只读",
+    readOnly: "这是 {{vendor}} 在后台运行的命令，因此在这里只读：它由启动它的代理驱动。请在对话中引导它：",
+    paneTitle: "后台命令：{{title}}",
+  },
+
   automation: {
     durationMinutesOnly: "{{minutes}} 分钟",
     durationHoursOnly: "{{hours}} 小时",
