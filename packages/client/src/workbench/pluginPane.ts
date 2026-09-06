@@ -1,5 +1,6 @@
+import { samePluginScope, validPluginScope, type PluginScope } from "./pluginContext.js";
 /**
- * The generic plugin editor tab -- one per (plugin, contribution, session) -- and its resource
+ * The generic plugin editor tab -- one per connection, machine and session/project scope -- and its resource
  * identity.
  */
 
@@ -18,11 +19,12 @@ import { registerGodotPlayFrame, type GodotPlayFrame } from "../plugins/godotPla
 export const PLUGIN_PANE_SCHEME = "cadre-plugin";
 export const PLUGIN_EDITOR_TYPE_ID = "cadre.pluginEditor";
 
-/** The (plugin, contribution, session) triple a `cadre-plugin:` resource names. */
-export interface PluginPaneRef {
+/** The plugin and bound session or checkout a `cadre-plugin:` resource names. */
+export interface PluginPaneRef extends PluginScope {
+  machineId?: string;
+  scopeLabel?: string;
   pluginId: string;
   contributionId: string;
-  sessionId: string;
 }
 
 /**
@@ -38,19 +40,31 @@ export interface PluginPaneRef {
 export function pluginPaneResource(ref: PluginPaneRef): URI {
   return URI.from({
     scheme: PLUGIN_PANE_SCHEME,
-    path: `/${ref.pluginId}/${ref.contributionId}/${ref.sessionId}`,
+    path: `/${ref.pluginId}/${ref.contributionId}/${ref.sessionId ?? ""}`,
+    query: ref.contextId || ref.workspacePath || ref.machineId
+      ? JSON.stringify({ contextId: ref.contextId, machineId: ref.machineId, workspacePath: ref.workspacePath }) : undefined,
   });
 }
 
 /**
  * The inverse of {@link pluginPaneResource}, strict about shape the same way
- * `panes.tsx`'s `sessionRefFromResource` is: an authority, a query or a fragment is refused rather
- * than ignored, because `globMatchesResource`-style matching only ever compares `scheme:path` and a
+ * `panes.tsx`'s `sessionRefFromResource` is: authorities, fragments and unknown query fields are refused
+ * rather than ignored, because `globMatchesResource`-style matching only ever compares `scheme:path` and a
  * laxer reader here would let two different resource strings alias one tab.
  */
 export function pluginPaneRefFromResource(resource: URI): PluginPaneRef | undefined {
   if (resource.scheme !== PLUGIN_PANE_SCHEME) return undefined;
-  if (resource.authority || resource.query || resource.fragment) return undefined;
+  if (resource.authority || resource.fragment) return undefined;
+  let scope: PluginScope & { machineId?: string } = {};
+  if (resource.query) {
+    try {
+      const raw = JSON.parse(resource.query);
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)
+        || Object.keys(raw).some((key) => !["machineId", "workspacePath", "contextId"].includes(key))
+        || Object.values(raw).some((value) => typeof value !== "string" || !value)) return undefined;
+      scope = raw;
+    } catch { return undefined; }
+  }
   if (!resource.path.startsWith("/")) return undefined;
   const rest = resource.path.slice(1);
   const firstSlash = rest.indexOf("/");
@@ -61,7 +75,8 @@ export function pluginPaneRefFromResource(resource: URI): PluginPaneRef | undefi
   if (secondSlash <= 0) return undefined;
   const contributionId = afterPlugin.slice(0, secondSlash);
   const sessionId = afterPlugin.slice(secondSlash + 1);
-  return sessionId ? { pluginId, contributionId, sessionId } : undefined;
+  const ref = { pluginId, contributionId, ...(sessionId ? { sessionId } : {}), ...scope };
+  return validPluginScope(ref) ? ref : undefined;
 }
 
 interface Disposable {
@@ -87,7 +102,7 @@ export interface PluginFrameTarget extends PluginPaneRef {
  */
 function canWriteNow(target: PluginFrameTarget): boolean {
   return pluginContributionStatus(target.machineId, target.pluginId, target.contributionId) === "enabled"
-    && (pluginHostRuntime()?.canWrite(target.machineId, target.sessionId) ?? false);
+    && (pluginHostRuntime()?.canWrite(target.machineId, target.sessionId, target.workspacePath, target.contextId) ?? false);
 }
 
 /** Everything a frame must name to close **itself**, and nothing that would let it close another. */
@@ -127,7 +142,7 @@ export function requestPluginInstanceClose(request: PluginCloseRequest): boolean
   if (
     target.pluginId !== request.pluginId
     || target.contributionId !== request.contributionId
-    || target.sessionId !== request.sessionId
+    || !samePluginScope(target, request)
     || target.machineId !== request.machineId
   ) {
     return false;
@@ -237,6 +252,10 @@ export class PluginFrameController {
     if (this.disposed) return;
     const target = this.target;
     if (!target) return;
+    if (target.contextId !== undefined && target.contextId !== pluginHostRuntime()?.currentContextId?.()) {
+      this.teardownFrame();
+      return;
+    }
     const status = pluginContributionStatus(target.machineId, target.pluginId, target.contributionId);
     // A private Pixel Studio draft needs no machine connection. Preserve an already-admitted
     // editor while its roster reconnects; canWriteNow denies all session writes until it returns.
@@ -308,6 +327,8 @@ export class PluginFrameController {
       instanceId: randomPluginInstanceId(),
       machineId: target.machineId,
       sessionId: target.sessionId,
+      workspacePath: target.workspacePath,
+      contextId: target.contextId,
     };
     /*
       Attached **before** the src is set and before the element is in the document, so the `load`
@@ -320,6 +341,7 @@ export class PluginFrameController {
     this.nativeFrame?.setVisible(this.visible);
     this.bridge = attachPluginBridge(iframe, identity, () => canWriteNow(target), {
       onRevoked: () => this.replaceRevokedFrame(iframe),
+      isCurrent: () => target.contextId === undefined || target.contextId === pluginHostRuntime()?.currentContextId?.(),
       onReloadBlocked: () => {
         if (this.disposed || this.iframe !== iframe || !this.host || this.reloadNotice) return;
         const notice = document.createElement("div");
@@ -418,7 +440,9 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       static readonly ID = PLUGIN_EDITOR_TYPE_ID;
       readonly pluginId: string;
       readonly contributionId: string;
-      readonly sessionId: string;
+      readonly sessionId?: string;
+      readonly workspacePath?: string;
+      readonly contextId?: string;
       readonly machineId: string;
 
       constructor(ref: PluginEditorRef) {
@@ -426,8 +450,11 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         this.pluginId = ref.pluginId;
         this.contributionId = ref.contributionId;
         this.sessionId = ref.sessionId;
+        this.workspacePath = ref.workspacePath;
+        this.contextId = ref.contextId;
         this.machineId = ref.machineId;
         this.setName(ref.title);
+        if (ref.workspacePath) this.setDescription(ref.scopeLabel ?? `${ref.machineId} · ${ref.workspacePath}`);
         const refresh = () => this.setDirty(pluginSaveDirty(this));
         this._register({ dispose: onPluginSaveChanged(refresh) });
         refresh();
@@ -435,7 +462,8 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
           showConfirm: () => this.isDirty(),
           confirm: async () => {
             // Disabling a plugin revokes its authority immediately, regardless of a pending draft.
-            if (pluginContributionStatus(this.machineId, this.pluginId, this.contributionId) === "disabled") return ConfirmResult.DONT_SAVE;
+            if ((this.contextId === undefined || this.contextId === pluginHostRuntime()?.currentContextId?.())
+              && pluginContributionStatus(this.machineId, this.pluginId, this.contributionId) === "disabled") return ConfirmResult.DONT_SAVE;
             const canClose = await confirmPluginClose(this, async () => {
               const dialog = await getService(IDialogService);
               const result = await dialog.confirm({
@@ -468,6 +496,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       private readonly godotFrames = new Map<PluginEditorInput, { container: HTMLElement; frames: PluginFrameController; close: Disposable }>();
       private activeGodot: PluginEditorInput | undefined;
       private editorVisible = true;
+      private contextLabel: HTMLElement | undefined;
       /**
        * Owns the iframe, the bridge and this pane's roster subscription -- everything that decides
        * *whether* this tab may load, as opposed to where it sits. Constructed per pane widget and
@@ -485,12 +514,21 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       }
 
       protected createEditor(parent: HTMLElement): void {
+        const column = document.createElement("div");
+        column.style.cssText = "height:100%;display:flex;flex-direction:column;overflow:hidden";
+        const contextLabel = document.createElement("div");
+        contextLabel.className = "shrink-0 truncate border-b border-border px-3 py-1 text-xs text-muted-foreground";
+        contextLabel.setAttribute("data-cadre-plugin-context", "");
+        contextLabel.hidden = true;
         const host = document.createElement("div");
-        host.style.height = "100%";
+        host.style.flex = "1";
+        host.style.minHeight = "0";
         host.style.width = "100%";
         host.style.overflow = "hidden";
         host.setAttribute("data-cadre-plugin-pane", "");
-        parent.appendChild(host);
+        column.append(contextLabel, host);
+        parent.appendChild(column);
+        this.contextLabel = contextLabel;
         this.host = host;
         this.frames.attachTo(host);
         // EditorPanes removes its .editor-instance on a switch to a file editor. Godot's iframe
@@ -507,32 +545,48 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       ): Promise<void> {
         await super.setInput(input, options, context, token);
         if (!(input instanceof PluginEditorInput)) return;
+        for (const retained of this.godotFrames.values()) {
+          retained.frames.setVisible(false);
+          retained.container.style.display = "none";
+        }
+        this.activeGodot = undefined;
+        if (this.contextLabel) {
+          this.contextLabel.hidden = input.workspacePath === undefined;
+          this.contextLabel.textContent = input.getDescription() ?? "";
+          this.contextLabel.title = input.getDescription() ?? "";
+        }
         const target = {
           pluginId: input.pluginId, contributionId: input.contributionId, sessionId: input.sessionId,
+          workspacePath: input.workspacePath, contextId: input.contextId,
           machineId: input.machineId, title: input.getName(),
         };
         if (input.pluginId === "godot-play" && input.contributionId === "godot-play.editor") {
+          this.frames.clear();
           let retained = this.godotFrames.get(input);
           if (!retained) {
             const container = document.createElement("div");
-            container.style.cssText = "position:absolute;inset:0;overflow:hidden;display:none";
-            container.setAttribute("data-cadre-plugin-pane", "");
+            container.style.cssText = "position:absolute;inset:0;overflow:hidden;display:none;flex-direction:column";
+            // Keep the project label in the retained column so it cannot sit beneath the game.
+            container.appendChild(this.contextLabel!.cloneNode(true));
+            const pane = document.createElement("div");
+            pane.style.cssText = "flex:1;min-height:0;overflow:hidden";
+            pane.setAttribute("data-cadre-plugin-pane", "");
+            container.appendChild(pane);
             if (getComputedStyle(this.godotParent!).position === "static") this.godotParent!.style.position = "relative";
             this.godotParent!.appendChild(container);
             const frames = new PluginFrameController(target => { void closePluginTab(target); });
             frames.setVisible(false);
-            frames.attachTo(container);
+            frames.attachTo(pane);
             retained = { container, frames, close: input.onWillDispose(() => this.disposeGodot(input)) };
             this.godotFrames.set(input, retained);
             frames.setTarget(target);
           }
+          this.contextLabel!.hidden = true;
           this.activeGodot = input;
-          retained.container.style.display = this.editorVisible ? "" : "none";
+          retained.container.style.display = this.editorVisible ? "flex" : "none";
           retained.frames.setVisible(this.editorVisible);
           return;
         }
-        // Nothing is built here. The controller reads the roster and decides: enabled loads now,
-        // pending loads when the roster lands, disabled closes this tab instead.
         this.frames.setTarget(target);
       }
 
@@ -543,6 +597,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
           retained.container.style.display = "none";
         }
         this.activeGodot = undefined;
+        if (this.contextLabel) { this.contextLabel.hidden = true; this.contextLabel.textContent = ""; }
         super.clearInput();
       }
 
@@ -553,7 +608,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         const retained = this.activeGodot && this.godotFrames.get(this.activeGodot);
         if (retained) {
           retained.frames.setVisible(visible);
-          retained.container.style.display = visible ? "" : "none";
+          retained.container.style.display = visible ? "flex" : "none";
         }
       }
 
@@ -625,6 +680,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
           (editor: unknown) =>
             editor instanceof PluginEditorInput
             && editor.machineId === machineId
+            && (editor.contextId === undefined || editor.contextId === pluginHostRuntime()?.currentContextId?.())
             && pluginContributionStatus(machineId, editor.pluginId, editor.contributionId) === "disabled",
         );
         if (matching.length > 0) await group.closeEditors(matching);
@@ -656,6 +712,9 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
 
     return {
       async open(ref, machineId, title) {
+        ref = { ...ref, machineId, contextId: ref.contextId ?? pluginHostRuntime()?.currentContextId?.() };
+        if (!validPluginScope(ref)) throw new Error("A plugin needs exactly one session or project context.");
+        if (ref.contextId !== undefined && ref.contextId !== pluginHostRuntime()?.currentContextId?.()) return;
         // A known no is refused before a tab exists at all, rather than opened and then closed a
         // tick later by the controller. `unknown` still opens: the roster is the authority on
         // whether it may *load*, and the pane withholds the frame on its own until it answers.

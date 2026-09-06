@@ -1,5 +1,5 @@
 // Fixed, isolated development setup for the default-off packaged AppKit fixture.
-// Requires a freshly built debug cadre CLI and the official Godot 4.7 editor.
+// Requires a freshly packed release sidecar and the official Godot 4.7 editor.
 import {readFile,writeFile,mkdir,cp,open,access} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import {dirname,resolve} from 'node:path';
@@ -16,10 +16,12 @@ await mkdir(base+'/games',{recursive:true});
 for(const [from,to] of [['godot_fixture','3d'],['godot_fixture_2d','2d']])
   await cp(resolve(here,from),base+'/games/'+to,{recursive:true,filter:path=>!path.split('/').includes('.godot')&&!path.endsWith('/native-evidence.json')});
 await writeFile(base+'/state/godot-play.json',JSON.stringify({godotPath:godot}));
-await writeFile(base+'/fake-adapter.json',JSON.stringify({scripted:[],keepOpen:true,vendor:'codex',observations:base+'/adapter-observations.jsonl'}));
 await writeFile(base+'/tauri-probe.json',JSON.stringify({productName:'Cadre Godot Integration',identifier:'dev.cadre.godot-integration',app:{windows:[{label:'main',title:'Cadre Godot Integration',width:1280,height:820,dragDropEnabled:false}]},bundle:{targets:['app']},build:{beforeBuildCommand:'pnpm --filter @cadre/client build && env -u CARGO_TARGET_DIR pnpm --filter @cadre/client build:sidecar'}}));
 const output=await open(base+'/daemon.log','w');
-const child=spawn(resolve(here,'../../../../crates/target/debug/cadre'),['up','--port','0','--state-dir',base+'/state','--no-mirror'],{detached:true,stdio:['ignore',output.fd,output.fd],env:{...process.env,CADRE_CONFIG_DIR:base+'/state',CADRE_FAKE_ADAPTER:base+'/fake-adapter.json',CADRE_GODOT_PROBE_INPUT:'1'}});
+const daemonEnv={...process.env,CADRE_CONFIG_DIR:base+'/state',CADRE_GODOT_PROBE_INPUT:'1'};
+delete daemonEnv.CADRE_FAKE_ADAPTER;
+const binary=resolve(here,`../binaries/cadre-${process.arch==='arm64'?'aarch64':'x86_64'}-apple-darwin`);
+const child=spawn(binary,['up','--port','0','--state-dir',base+'/state','--no-mirror'],{detached:true,stdio:['ignore',output.fd,output.fd],env:daemonEnv});
 child.unref();await output.close();
 await writeFile(base+'/daemon.pid',String(child.pid));
 for(let attempt=0;;attempt++) {
@@ -40,11 +42,9 @@ const machineId=info.machineId;
 if(!machineId) throw new Error('No machineId');
 const project=await request({type:'project.add',machineId,path:base+'/games',requestId:'fixture-project'},m=>m.type==='project.lifecycle'&&m.requestId==='fixture-project');
 const projectId=project.project.projectId;
-const session=await request({type:'session.spawn',machineId,vendor:'codex',target:{kind:'project',projectId},args:{prompt:'Godot native integration fixture'},requestId:'fixture-session'},m=>m.type==='session.lifecycle'&&m.requestId==='fixture-session');
-const sessionId=session.sessionId;
 await request({type:'machine.plugins.setEnabled',machineId,pluginId:'3d-previewer',enabled:true,requestId:'fixture-preview'},m=>m.type==='machine.plugins.result'&&m.requestId==='fixture-preview');
 const enabled=await request({type:'machine.plugins.setEnabled',machineId,pluginId:'godot-play',enabled:true,requestId:'fixture-plugin'},m=>m.type==='machine.plugins.result'&&m.requestId==='fixture-plugin');
-await writeFile(base+'/state/gui/settings.json',JSON.stringify({daemonUrl:`ws://127.0.0.1:${lock.port}`,name:'Godot integration',lastContextId:'local',themeMode:'dark',locale:'en',selectionMemory:{projects:{'local\n':projectId},sessions:{['local\n\n'+projectId]:sessionId}},autoInstallUpdates:false}));
-await writeFile(base+'/identity.json',JSON.stringify({machineId,projectId,sessionId,port:lock.port,plugins:enabled.plugins?.map(p=>({id:p.manifest?.id,enabled:p.enabled}))},null,2));
-console.log(JSON.stringify({machineId,projectId,sessionId,port:lock.port}));
+await writeFile(base+'/state/gui/settings.json',JSON.stringify({daemonUrl:`ws://127.0.0.1:${lock.port}`,name:'Godot integration',lastContextId:'local',themeMode:'dark',locale:'en',selectionMemory:{projects:{'local\n':projectId},sessions:{}},autoInstallUpdates:false}));
+await writeFile(base+'/identity.json',JSON.stringify({machineId,projectId,scope:'project',workspacePath:base+'/games',port:lock.port,plugins:enabled.plugins?.map(p=>({id:p.manifest?.id,enabled:p.enabled}))},null,2));
+console.log(JSON.stringify({machineId,projectId,scope:'project',port:lock.port}));
 socket.close();

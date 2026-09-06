@@ -6,7 +6,10 @@ collapsible output log. Keyboard and mouse input are forwarded natively; Godot
 owns audio playback. This plugin does not render or simulate the game in JavaScript.
 
 This first version requires the **official Godot 4.7 editor for macOS**, a local Cadre desktop
-session on the same machine, and owner access to the authorized workspace.
+connection on the same machine, and owner access to the authorized workspace.
+Enable Godot Play in the local plugin store, select a project in the sidebar, and
+choose **Open Godot Play** under **Plugins**. No chat is required; the existing
+session plugin menu remains supported.
 Set **Godot executable** in the plugin settings if discovery does not find it.
 Browser and remote sessions display an explanation in the panel. There is no Web
 export, streaming, or pause function in this version.

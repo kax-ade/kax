@@ -6,6 +6,7 @@
  * are deliberately not serialized (see `registerPluginEditor`).
  */
 
+import { samePluginScope } from "./pluginContext.js";
 import type { PluginPaneRef } from "./pluginPane.js";
 import { machinePlugin } from "./pluginRegistry.js";
 
@@ -16,9 +17,9 @@ export interface PluginEditorRef extends PluginPaneRef {
   title: string;
 }
 
-/** Editor identity: the (plugin, contribution, session) triple the resource URI already names. */
+/** Editor identity includes the connection, machine and bound session or checkout. */
 export function pluginEditorMatches(a: PluginPaneRef, b: PluginPaneRef): boolean {
-  return a.pluginId === b.pluginId && a.contributionId === b.contributionId && a.sessionId === b.sessionId;
+  return a.pluginId === b.pluginId && a.contributionId === b.contributionId && samePluginScope(a, b) && a.machineId === b.machineId;
 }
 
 /**

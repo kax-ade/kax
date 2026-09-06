@@ -1,3 +1,6 @@
+import { PluginSidebar } from "./PluginSidebar.js";
+import { PluginAgentTargetDialog } from "./PluginAgentTargetDialog.js";
+import { PLUGIN_EDITOR_TYPE_ID } from "../workbench/pluginPane.js";
 import { useCallback, useEffect, useRef } from "react";
 import { WorkspaceRail } from "./WorkspaceRail.js";
 import { ProjectSwitcher } from "./ProjectSwitcher.js";
@@ -220,8 +223,27 @@ export function AppShell() {
    */
   const workspaceRoute = useWorkspaceRoute();
   const activeDraftMachineId = useSessionState((s) => s.activeDraftMachineId);
+  const activeContextId = useSessionState((s) => s.active.contextId);
+  const [projectPluginEditors, setProjectPluginEditors] = useState<{ contextId: string; open: boolean }>();
   useEffect(() => {
-    if (activeContextKind !== "local" || activeId !== undefined || activeDraftMachineId !== undefined) {
+    if (!workbenchStarted) return;
+    let cancelled = false;
+    let subscription: { dispose(): void } | undefined;
+    void import("@codingame/monaco-vscode-api").then(async ({ getService, IEditorService }) => {
+      const editors = await getService(IEditorService);
+      if (cancelled) return;
+      const refresh = () => setProjectPluginEditors({ contextId: activeContextId, open: editors.editors.some((editor) =>
+        editor.typeId === PLUGIN_EDITOR_TYPE_ID && "workspacePath" in editor && editor.workspacePath !== undefined
+        && "contextId" in editor && editor.contextId === activeContextId) });
+      subscription = editors.onDidEditorsChange(refresh);
+      refresh();
+    }).catch((error: unknown) => { if (!cancelled) reportWorkbenchProblem("Could not inspect plugin tabs", error); });
+    return () => { cancelled = true; subscription?.dispose(); };
+  }, [activeContextId, workbenchStarted]);
+  useEffect(() => {
+    // Inspect this connection before deciding it is empty; a previous connection's snapshot is stale.
+    if (workbenchStarted && projectPluginEditors?.contextId !== activeContextId) return;
+    if (activeContextKind !== "local" || activeId !== undefined || activeDraftMachineId !== undefined || projectPluginEditors?.open) {
       // A draft that has just been opened has to take the page away, not merely fail to open it:
       // the reader pressed `+` while home was on screen, which is the ordinary route in.
       if (workspaceRoute?.page === "home") closeWorkspacePage();
@@ -229,7 +251,7 @@ export function AppShell() {
     }
     if (workspaceRoute !== undefined && workspaceRoute.page !== "home") return;
     openLocalHome();
-  }, [activeContextKind, activeDraftMachineId, activeId, workspaceRoute]);
+  }, [activeContextId, activeContextKind, activeDraftMachineId, activeId, projectPluginEditors, workbenchStarted, workspaceRoute]);
 
   /*
     And it goes away when the workspace stops being local -- joining a relay, or switching to one.
@@ -579,6 +601,8 @@ export function AppShell() {
             Members are somewhere you go rather than a mode that covers the app.
           */}
           <WorkspaceNav />
+          <PluginSidebar />
+          <PluginAgentTargetDialog />
           {/* Beside `SpawnFailureNotice` because it is there for the same reason: the failures
               with no surface are the ones nobody diagnoses. This one (#451) is an engine older
               than the app, which otherwise presents as a feature that does not exist. */}

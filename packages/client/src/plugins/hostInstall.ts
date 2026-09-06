@@ -1,3 +1,7 @@
+import { choosePluginAgentTarget } from "./agentTarget.js";
+import { isWritable, machineAccessState } from "../components/MachinePermissionIcon.js";
+import { normalize } from "../fs/sandbox.js";
+import { takeoverRefusal, type SessionSummary } from "@cadre/protocol";
 /**
  * The production {@link PluginHostRuntime}: what `main.tsx` installs into the seam at boot.
  */
@@ -31,7 +35,7 @@ import { PluginClient, type PluginIdentity } from "./pluginClient.js";
 export type PluginWriteState = Pick<
   SessionState,
   "active" | "contexts" | "servers" | "userId" | "presence" | "sessions"
->;
+> & Partial<Pick<SessionState, "machines" | "machineAccess" | "relayScoped" | "machineAccessStatus">>;
 
 /** The absolute workspace owned by this exact machine/session pair, if it is still live. */
 export function pluginSessionWorkspace(
@@ -63,6 +67,41 @@ export function pluginSessionWritable(state: PluginWriteState, sessionId: string
   return (row?.role ?? "collaborator") !== "observer";
 }
 
+/** A project pane keeps its original directory; selecting another project never retargets it. */
+export function pluginWorkspace(state: PluginWriteState, identity: PluginIdentity): string | undefined {
+  if (identity.contextId !== undefined && identity.contextId !== state.active.contextId) return undefined;
+  if (identity.workspacePath !== undefined) {
+    const machine = state.machines?.get(identity.machineId);
+    return identity.sessionId === undefined && machine && machine.online !== false ? identity.workspacePath : undefined;
+  }
+  return identity.sessionId === undefined ? undefined : pluginSessionWorkspace(state, identity.machineId, identity.sessionId);
+}
+
+export function pluginTargetWritable(state: PluginWriteState, identity: PluginIdentity): boolean {
+  if (identity.contextId !== undefined && identity.contextId !== state.active.contextId) return false;
+  if (identity.workspacePath === undefined) return identity.sessionId !== undefined && pluginSessionWritable(state, identity.sessionId);
+  if (!pluginWorkspace(state, identity)) return false;
+  return isWritable(machineAccessState(state.machineAccess?.get(identity.machineId), state.relayScoped ?? false,
+    state.machineAccessStatus ?? "pending"));
+}
+
+/** AI destinations must own the same checkout, rather than merely sharing a project name. */
+function acceptsPluginInput(session: SessionSummary): boolean {
+  return session.mode !== "pty" && session.parentSessionId === undefined
+    && (session.state === "alive" || (session.state === "dead" && takeoverRefusal(session.vendor) === undefined));
+}
+
+export function pluginAgentSessions(state: PluginWriteState, identity: PluginIdentity) {
+  if (!identity.workspacePath || !pluginTargetWritable(state, identity)) return [];
+  const path = (value: string) => {
+    const normalized = normalize(value);
+    return state.machines?.get(identity.machineId)?.pathStyle === "windows" ? normalized.toLowerCase() : normalized;
+  };
+  return [...state.sessions.values()].filter((session) => session.machineId === identity.machineId
+    && path(session.cwd) === path(identity.workspacePath!) && pluginSessionWritable(state, session.sessionId)
+    && acceptsPluginInput(session));
+}
+
 /**
  * How long a forwarded plugin call waits for the daemon's answer.
  *
@@ -84,9 +123,9 @@ export interface PluginHostDeps {
   /**
    * Read through on every `canWrite` and never captured, which is why this is the store itself
    * rather than a state. Narrowed to `getState` and to {@link PluginWriteState}: the real
-   * `StoreApi<SessionState>` satisfies it, and nothing here may write to the store or subscribe.
+   * `StoreApi<SessionState>` satisfies it. The subscription cancels sends when access is lost.
    */
-  store: { getState(): PluginWriteState };
+  store: { getState(): PluginWriteState; subscribe?(listener: (state: PluginWriteState) => void): () => void };
   /** The controller's own `sendInput`: what `host.sendAgent` types into the session. */
   sendInput(sessionId: string, text: string): void;
   /** The same per-machine filesystem seam the Explorer uses. */
@@ -125,17 +164,49 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
   const transfers = new AssetStudioTransfers(
     engine,
     client,
-    (identity) => identity.sessionId === undefined
-      ? undefined
-      : pluginSessionWorkspace(store.getState(), identity.machineId, identity.sessionId),
+    (identity) => pluginWorkspace(store.getState(), identity),
   );
 
+  const lifetime = new AbortController();
+  async function sending(identity: PluginIdentity, operation: (signal: AbortSignal) => Promise<boolean>, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted || lifetime.signal.aborted || engine.status() !== "connected") return false;
+    const abort = new AbortController();
+    const cancel = () => abort.abort();
+    signal?.addEventListener("abort", cancel, { once: true });
+    lifetime.signal.addEventListener("abort", cancel, { once: true });
+    const off = engine.onStatusChange?.((status) => { if (status !== "connected") cancel(); });
+    const offState = store.subscribe?.((state) => { if (!pluginTargetWritable(state, identity)
+      || state.machines?.get(identity.machineId)?.online === false) cancel(); });
+    const timer = setTimeout(cancel, PLUGIN_HOST_CALL_TIMEOUT_MS);
+    try { return await operation(abort.signal); }
+    finally {
+      clearTimeout(timer); off?.(); offState?.();
+      signal?.removeEventListener("abort", cancel);
+      lifetime.signal.removeEventListener("abort", cancel);
+    }
+  }
+  function canSend(identity: PluginIdentity, sessionId: string): boolean {
+    const state = store.getState();
+    const session = state.sessions.get(sessionId);
+    return engine.status() === "connected" && pluginTargetWritable(state, identity)
+      && session?.machineId === identity.machineId && acceptsPluginInput(session)
+      && state.machines?.get(identity.machineId)?.online !== false && pluginSessionWritable(state, sessionId)
+      && (!identity.workspacePath || pluginAgentSessions(state, identity).some((s) => s.sessionId === sessionId));
+  }
+  async function targetSession(identity: PluginIdentity, text: string, signal?: AbortSignal): Promise<string | undefined> {
+    if (signal?.aborted || !pluginTargetWritable(store.getState(), identity)) return undefined;
+    if (identity.sessionId) return canSend(identity, identity.sessionId) ? identity.sessionId : undefined;
+    const sessionId = await choosePluginAgentTarget(identity, text, signal);
+    if (signal?.aborted || !pluginAgentSessions(store.getState(), identity).some((s) => s.sessionId === sessionId)) return undefined;
+    return sessionId;
+  }
   const runtime: PluginHostRuntime = {
+    currentContextId: () => store.getState().active.contextId,
     // Read through to `store.getState()` on **every** call, never captured: that is the whole
     // reason `canWrite` is a function on the seam. A role change arrives as a `presence` event, and
     // a snapshot taken when a tab opened would go on answering with the role it opened under.
-    canWrite(_machineId: string, sessionId: string): boolean {
-      return pluginSessionWritable(store.getState(), sessionId);
+    canWrite(machineId, sessionId, workspacePath, contextId): boolean {
+      return pluginTargetWritable(store.getState(), { machineId, sessionId, workspacePath, contextId, pluginId: "", contributionId: "" });
     },
     async call(identity: PluginIdentity, method: string, params?: unknown): Promise<unknown> {
       return await client.call(identity, method, params, PLUGIN_HOST_CALL_TIMEOUT_MS);
@@ -146,29 +217,35 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     async download(identity: PluginIdentity, token: DownloadTokenMsg): Promise<AssetStudioDownloadResult> {
       return await transfers.download(identity, token);
     },
-    sendInput(identity: PluginIdentity, text: string): boolean {
-      if (identity.sessionId === undefined) return false;
-      sendInput(identity.sessionId, text);
-      return true;
+    async sendInput(identity: PluginIdentity, text: string, signal?: AbortSignal): Promise<boolean> {
+      return sending(identity, async (live) => {
+        const sessionId = await targetSession(identity, text, live);
+        if (!sessionId || live.aborted || !canSend(identity, sessionId)) return false;
+        sendInput(sessionId, text);
+        return true;
+      }, signal);
     },
     ...(makeDir && writeFile ? {
-      async sendImage(identity: PluginIdentity, text: string, image: { fileName: string; bytes: Uint8Array }): Promise<boolean> {
-        const sessionId = identity.sessionId;
-        if (!sessionId || !pluginSessionWritable(store.getState(), sessionId)) return false;
-        const cwd = pluginSessionWorkspace(store.getState(), identity.machineId, sessionId);
-        if (!cwd || !placeable(cwd)) return false;
-        const adapter = createStagingAttachmentAdapter({ machineId: identity.machineId, cwd, makeDir, writeFile });
-        const pending = await adapter.add({ file: new File([new Uint8Array(image.bytes)], image.fileName, { type: "image/png" }) });
-        // The library permits streamed attachment adapters; this one always returns a promise.
-        if (Symbol.asyncIterator in pending) throw new Error("Unexpected streaming attachment adapter.");
-        const complete = await adapter.send(pending);
-        // A disconnect, role change or session move while staging must not send a path into a
-        // different workspace, nor enqueue a prompt after this viewer became an observer.
-        if (pluginSessionWorkspace(store.getState(), identity.machineId, sessionId) !== cwd
-          || !pluginSessionWritable(store.getState(), sessionId)) return false;
-        const paths = complete.content.flatMap((part) => part.type === "text" ? [part.text] : []);
-        sendInput(sessionId, `${text}\n\n${paths.join("\n")}`);
-        return true;
+      async sendImage(identity: PluginIdentity, text: string, image: { fileName: string; bytes: Uint8Array }, signal?: AbortSignal): Promise<boolean> {
+        return sending(identity, async (live) => {
+          const sessionId = await targetSession(identity, text, live);
+          if (!sessionId || !pluginSessionWritable(store.getState(), sessionId)) return false;
+          const cwd = pluginSessionWorkspace(store.getState(), identity.machineId, sessionId);
+          if (!cwd || !placeable(cwd)) return false;
+          const adapter = createStagingAttachmentAdapter({ machineId: identity.machineId, cwd, makeDir, writeFile });
+          const pending = await adapter.add({ file: new File([new Uint8Array(image.bytes)], image.fileName, { type: "image/png" }) });
+          // The library permits streamed attachment adapters; this one always returns a promise.
+          if (Symbol.asyncIterator in pending) throw new Error("Unexpected streaming attachment adapter.");
+          const complete = await adapter.send(pending);
+          // A disconnect, role change or session move while staging must not send a path into a
+          // different workspace, nor enqueue a prompt after this viewer became an observer.
+          if (live.aborted || !canSend(identity, sessionId)
+            || pluginSessionWorkspace(store.getState(), identity.machineId, sessionId) !== cwd
+            || !pluginSessionWritable(store.getState(), sessionId)) return false;
+          const paths = complete.content.flatMap((part) => part.type === "text" ? [part.text] : []);
+          sendInput(sessionId, `${text}\n\n${paths.join("\n")}`);
+          return true;
+        }, signal);
       },
     } : {}),
   };
@@ -178,7 +255,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterUiStudio = registerUiStudioBridge();
   const unregisterPbr = registerThreeDPreviewerBridge({
-    workspaceFor: (machineId, sessionId) => pluginSessionWorkspace(store.getState(), machineId, sessionId),
+    workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId, pluginId: "", contributionId: "" }),
     fileSystemFor,
   });
   const unregisterAseprite = registerAsepriteBridge();
@@ -186,7 +263,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     isLocal(identity) {
       const state = store.getState();
       return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
-        && pluginSessionWorkspace(state, identity.machineId, identity.sessionId) !== undefined;
+        && pluginWorkspace(state, identity) !== undefined;
     },
   });
   const unregister = () => {
@@ -205,6 +282,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      lifetime.abort();
       uninstall();
       unregister();
       // `transfers` before `client`: disposing the transfers fails its open transfers *through* the

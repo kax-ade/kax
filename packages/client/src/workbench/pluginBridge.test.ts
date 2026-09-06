@@ -1419,3 +1419,17 @@ describe("attachPluginBridge", () => {
     document.body.removeChild(iframe);
   });
 });
+
+it("binds a project-only call and blob to the exact directory and connection", async () => {
+  const identity = { ...IDENTITY, sessionId: undefined, workspacePath: "/game", contextId: "relay-a" };
+  const handler = vi.fn(() => "project-result");
+  registerGenerate(handler);
+  const session = new PluginBridgeSession(identity, () => true);
+  expect(await session.handle(request({ ...identity }))).toMatchObject({ type: "cadre-plugin-bridge.result", workspacePath: "/game", contextId: "relay-a", result: "project-result" });
+  for (const changed of [{ workspacePath: "/other" }, { contextId: "relay-b" }, { sessionId: "forged" }]) {
+    expect(await session.handle(request({ ...identity, ...changed, nonce: JSON.stringify(changed) }))).not.toMatchObject({ type: "cadre-plugin-bridge.result" });
+    expect(session.handleBlob(blobFrame({ ...identity, ...changed }))).not.toMatchObject({ type: "cadre-plugin-bridge.blob.ack" });
+  }
+  expect(handler).toHaveBeenCalledTimes(1);
+  session.dispose();
+});

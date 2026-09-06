@@ -30,12 +30,27 @@ const SOURCE_LABEL_KEYS = {
 } as const satisfies Record<NodeRuntimeSource, MessageKey>;
 
 /**
- * @param forMachine The machine whose runtime this is about. Absent, this box's -- Settings ›
- *   Connection, where the section needs a local daemon to talk to. Given, that machine's, as its
+ * @param forMachine The machine whose runtime this is about. Absent, this box's -- Settings › This
+ *   machine › Node.js, where it needs a local daemon to talk to. Given, that machine's, as its
  *   Machine Settings page mounts it: the daemon over there answers `machine.node.*` under this
  *   viewer's share role, so the controls are offered only to a viewer who may manage the machine.
+ * @param standalone Whether this *is* the page rather than one section of one.
+ *
+ *   It decides what the three "nothing to show" paths below do. As a **section** they render
+ *   nothing, which is right: the reader is looking at a page with other content on it, and a
+ *   paragraph explaining an absent setting would be noise. As a **page** the same `null` is a rail
+ *   entry that opens onto a header and a close button — an apparently broken destination, which is
+ *   what an independent review found the moment Node.js stopped being a section (design 2026-09-06
+ *   §3).
+ *
+ *   The alternative was to hide the rail entry, and it is the worse one for `ProvidersSection`'s
+ *   reason: an entry present on one machine and absent on the next reads as a bug, where one that
+ *   is present and says why says strictly more.
  */
-export function NodeRuntimeSettings({ machineId: forMachine }: { machineId?: string } = {}) {
+export function NodeRuntimeSettings({
+  machineId: forMachine,
+  standalone = false,
+}: { machineId?: string; standalone?: boolean } = {}) {
   const t = useT();
   const controller = useController();
   const daemon = useLocalDaemonControls();
@@ -124,9 +139,31 @@ export function NodeRuntimeSettings({ machineId: forMachine }: { machineId?: str
     [machineId, adopt],
   );
 
-  if (machineId === undefined || snapshot === undefined) return null;
+  /*
+    The three paths with nothing to show, and what a *page* says instead of nothing. See the
+    `standalone` parameter: the conditions are not duplicated anywhere, which is the whole reason
+    this lives here rather than in a wrapper the caller writes.
+
+    They are told apart because they are different facts. "No engine on this box" is durable and
+    names a prerequisite; "not answered yet" lasts one round trip and must not be dressed up as a
+    refusal — the same distinction the setup checklist draws between a stopped daemon and a probe in
+    flight.
+  */
+  const nothingToShow = (reason: "unavailable" | "checking") =>
+    standalone ? (
+      <div className="flex flex-col gap-2 text-sm" data-testid="node-runtime-settings">
+        <p className="text-xs text-muted-foreground">{t("settings.connection.nodeHint")}</p>
+        <p role="status" className="text-xs text-muted-foreground">
+          {t(reason === "unavailable" ? "settings.connection.nodeNoEngine" : "settings.connection.nodeChecking")}
+        </p>
+      </div>
+    ) : null;
+
   // This box's runtime is configured through its local daemon; without one there is nothing to ask.
-  if (!remote && !daemon.available) return null;
+  // Checked before the snapshot, so a machine that can never answer says so rather than "checking…"
+  // for ever.
+  if (!remote && !daemon.available) return nothingToShow("unavailable");
+  if (machineId === undefined || snapshot === undefined) return nothingToShow("checking");
 
   const { resolution } = snapshot;
   const trimmed = path.trim();

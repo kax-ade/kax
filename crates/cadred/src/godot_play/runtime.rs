@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use cadre_protocol::generated::PluginContextRef;
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -90,7 +91,7 @@ struct Data {
 
 pub struct Run {
     pub id: String,
-    pub session: String,
+    pub context: PluginContextRef,
     pub instance: String,
     pub owner: String,
     pub root: PathBuf,
@@ -105,7 +106,7 @@ pub struct Run {
 }
 impl Run {
     pub fn new(
-        session: &str,
+        context: &PluginContextRef,
         instance: &str,
         owner: &str,
         root: &Path,
@@ -118,7 +119,7 @@ impl Run {
         let (control, receiver) = mpsc::channel(16);
         Arc::new(Self {
             id: uuid::Uuid::new_v4().to_string(),
-            session: session.into(),
+            context: context.clone(),
             instance: instance.into(),
             owner: owner.into(),
             root: root.into(),
@@ -655,7 +656,19 @@ fn variant_json(v: &Variant) -> Value {
 mod tests {
     use super::*;
     fn run() -> Arc<Run> {
-        Run::new("s", "i", "c", Path::new("/tmp"), ".", None, 1)
+        Run::new(
+            &PluginContextRef {
+                machine_id: "m".into(),
+                session_id: Some("s".into()),
+                workspace_path: None,
+            },
+            "i",
+            "c",
+            Path::new("/tmp"),
+            ".",
+            None,
+            1,
+        )
     }
     #[test]
     fn logs_are_bounded_and_poll_advances_without_duplicates() {

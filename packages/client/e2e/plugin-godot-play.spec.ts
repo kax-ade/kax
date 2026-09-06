@@ -63,14 +63,18 @@ test("a browser or remote connection gets a clear unsupported state", async ({ p
   expect(await page.evaluate(() => window.__cadreGodotPlayFixture!.calls.some(call => call.method === "run.start"))).toBe(false);
 });
 
-test("switching through plugin and file tabs keeps the same game and lease alive until the tab closes", async ({ page }) => {
-  await gotoScenario(page, "buddy-godot-play");
+for (const scope of ["session", "project"] as const) test(`${scope}: switching through plugin and file tabs keeps the same game and lease alive until the tab closes`, async ({ page }) => {
+  await gotoScenario(page, scope === "project" ? "buddy-godot-play-project" : "buddy-godot-play");
+  if (scope === "project") await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open Godot Play", exact: true }).click();
   const iframe = page.locator('[data-cadre-plugin-pane] iframe[title="Godot Play"]');
   await iframe.contentFrame().getByRole("button", { name: "▶ 运行", exact: true }).click();
   await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.some(call => call.method === "attach"))).toBe(true);
   await iframe.evaluate(element => { element.dataset.keptFrame = "original"; });
-  await page.getByRole("button", { name: "Plugins", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Asset Studio", exact: true }).click();
+  if (scope === "project") await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open Asset Studio", exact: true }).click();
+  else {
+    await page.getByRole("button", { name: "Plugins", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Asset Studio", exact: true }).click();
+  }
   await expect(iframe).toBeHidden();
   await expect(iframe).toHaveCount(1);
   await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.filter(call => call.method === "viewport").at(-1)?.rect?.visible)).toBe(false);
@@ -95,9 +99,53 @@ test("switching through plugin and file tabs keeps the same game and lease alive
   expect(state.calls.filter(call => call.method === "run.stop")).toHaveLength(0);
   expect(state.native.filter(call => call.method === "attach")).toHaveLength(1);
   expect(state.native.filter(call => call.method === "detach")).toHaveLength(0);
+  if (scope === "project") {
+    await expect(page.locator("[data-cadre-plugin-context]:visible")).toHaveText("Studio Workstation · C:/work/cadre");
+    const label = (await page.locator("[data-cadre-plugin-context]:visible").boundingBox())!;
+    expect((await iframe.boundingBox())!.y).toBeGreaterThanOrEqual(label.y + label.height);
+    expect(state.calls.every(call => call.sessionId === undefined && call.workspacePath === "C:/work/cadre" && call.contextId === "local")).toBe(true);
+    expect(state.native.find(call => call.method === "attach")!.identity).toMatchObject({ workspacePath: "C:/work/cadre" });
+    expect(state.native.find(call => call.method === "attach")!.identity).not.toHaveProperty("sessionId");
+  }
   await page.getByRole("tab", { name: /^sample.ts(?:,|$)/ }).click();
   await expect(iframe).toBeHidden();
   await page.getByRole("tab", { name: /^Godot Play(?:,|$)/ }).getByRole("button", { name: /^Close/ }).click();
   await expect(iframe).toHaveCount(0);
   await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.calls.some(call => call.method === "run.stop" && (call.params as { runId?: string }).runId === "godot-run-1"))).toBe(true);
+});
+
+
+test("project sidebar keeps different checkouts and their native runs isolated, then revokes on connection change", async ({ page }) => {
+  await gotoScenario(page, "buddy-godot-play-project");
+  const sidebar = page.getByRole("region", { name: "Plugins", exact: true });
+  await expect(page.getByRole("region", { name: "chats", exact: true }).getByRole("button", { name: /open session/ })).toHaveCount(0);
+  const open = () => sidebar.getByRole("button", { name: "Open Godot Play", exact: true }).click();
+  await open();
+  const original = page.locator('iframe[title="Godot Play"]').first();
+  await original.contentFrame().getByRole("button", { name: "▶ 运行", exact: true }).click();
+  await expect(original.contentFrame().locator("main")).toHaveAttribute("data-state", "running");
+  await page.getByRole("button", { name: "active workspace", exact: true }).click();
+  await page.getByRole("menuitem", { name: /Other Game/ }).click();
+  await open();
+  await expect(page.locator('iframe[title="Godot Play"]')).toHaveCount(2);
+  const other = page.locator('iframe[title="Godot Play"]').nth(1);
+  await other.contentFrame().getByRole("button", { name: "▶ 运行", exact: true }).click();
+  await expect(other.contentFrame().locator("main")).toHaveAttribute("data-state", "running");
+  await expect(original).toBeHidden();
+  await expect(page.locator("[data-cadre-plugin-context]:visible")).toHaveText("Studio Workstation · C:/work/other-game");
+  const identities = await page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.filter(call => call.method === "attach").map(call => call.identity!));
+  expect(identities.map(identity => identity.workspacePath)).toEqual(["C:/work/cadre", "C:/work/other-game"]);
+  expect(new Set(identities.map(identity => identity.instanceId)).size).toBe(2);
+  await page.screenshot({ path: test.info().outputPath("godot-project.png") });
+
+  await page.evaluate(async () => {
+    const modulePath = "/src/plugins/hostRuntime.ts";
+    const host = await import(/* @vite-ignore */ modulePath);
+    host.setPluginHostRuntime({ ...host.pluginHostRuntime(), currentContextId: () => "another-connection", canWrite: () => false });
+    window.__cadreWorkbench!.setMachinePluginEnabled("godot-play", false);
+  });
+  await expect(page.locator('iframe[title="Godot Play"]')).toHaveCount(0);
+  const stopped = await page.evaluate(() => window.__cadreGodotPlayFixture!.calls.filter(call => call.method === "run.stop"));
+  expect(stopped.map(call => call.workspacePath).sort()).toEqual(["C:/work/cadre", "C:/work/other-game"]);
+  expect(stopped.every(call => call.contextId === "local")).toBe(true);
 });

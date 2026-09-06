@@ -1,7 +1,8 @@
 import { GODOT_PLAY_EDITOR_CONTRIBUTION, GODOT_PLAY_PLUGIN_ID, type GodotPlayViewport } from "@cadre/godot-play-plugin/contract";
+import { samePluginScope } from "../workbench/pluginContext.js";
 import type { PluginBridgeIdentity } from "../workbench/pluginBridge.js";
 
-export type GodotNativeIdentity = Pick<PluginBridgeIdentity, "machineId" | "sessionId" | "instanceId"> & { runId: string };
+export type GodotNativeIdentity = Pick<PluginBridgeIdentity, "machineId" | "sessionId" | "workspacePath" | "instanceId"> & { runId: string };
 export interface GodotNativeApi {
   supported(): boolean;
   attach(identity: GodotNativeIdentity): Promise<void>;
@@ -25,7 +26,7 @@ type Box = { x: number; y: number; width: number; height: number };
 const HIDDEN: GodotPlayViewport = { x: 0, y: 0, width: 0, height: 0, visible: false };
 const frames = new Map<string, GodotPlayFrame>();
 const sameIdentity = (left: PluginBridgeIdentity, right: PluginBridgeIdentity) =>
-  left.instanceId === right.instanceId && left.machineId === right.machineId && left.sessionId === right.sessionId
+  left.instanceId === right.instanceId && left.machineId === right.machineId && samePluginScope(left, right)
   && left.pluginId === right.pluginId && left.contributionId === right.contributionId;
 
 function intersection(left: Box, right: Box): Box {
@@ -121,7 +122,9 @@ export class GodotPlayFrame {
         if (this.disposed || generation !== this.generation) { unlisten(); return; }
         this.unlisten = unlisten;
         if (!eligible()) throw new Error("本机连接或当前会话权限已变化，请重新打开 Godot Play。");
-        await native.attach({ machineId: this.identity.machineId, sessionId: this.identity.sessionId, instanceId: this.identity.instanceId, runId });
+        await native.attach({ machineId: this.identity.machineId,
+          ...(this.identity.workspacePath === undefined ? { sessionId: this.identity.sessionId } : { workspacePath: this.identity.workspacePath }),
+          instanceId: this.identity.instanceId, runId });
         if (this.disposed || generation !== this.generation || !this.active) { await native.detach(runId); return; }
         this.attached = true;
         this.schedule();

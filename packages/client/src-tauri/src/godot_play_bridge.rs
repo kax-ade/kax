@@ -25,9 +25,38 @@ mod native {
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct Identity {
         pub machine_id: String,
-        pub session_id: String,
+        #[serde(
+            default,
+            deserialize_with = "cadre_protocol::serde_support::optional_non_null"
+        )]
+        pub session_id: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "cadre_protocol::serde_support::optional_non_null"
+        )]
+        pub workspace_path: Option<String>,
         pub instance_id: String,
         pub run_id: String,
+    }
+    impl Identity {
+        fn context(&self) -> Result<PluginContextRef, String> {
+            let scope = match (&self.session_id, &self.workspace_path) {
+                (Some(session), None) => session,
+                (None, Some(workspace)) => workspace,
+                _ => return Err("Godot runs require exactly one session or project scope".into()),
+            };
+            if [&self.run_id, scope, &self.instance_id, &self.machine_id]
+                .iter()
+                .any(|s| s.trim().is_empty() || s.len() > 4096 || s.contains('\0'))
+            {
+                return Err("Invalid Godot run identity".into());
+            }
+            Ok(PluginContextRef {
+                machine_id: self.machine_id.clone(),
+                session_id: self.session_id.clone(),
+                workspace_path: self.workspace_path.clone(),
+            })
+        }
     }
     #[derive(Clone, Copy, Deserialize, Serialize)]
     #[serde(deny_unknown_fields)]
@@ -68,17 +97,7 @@ mod native {
     }
     impl Local {
         async fn connect(identity: Identity) -> Result<Self, String> {
-            if [
-                &identity.run_id,
-                &identity.session_id,
-                &identity.instance_id,
-                &identity.machine_id,
-            ]
-            .iter()
-            .any(|s| s.is_empty() || s.len() > 4096)
-            {
-                return Err("Invalid Godot run identity".into());
-            }
+            identity.context()?;
             let lock: Lock = serde_json::from_slice(
                 &std::fs::read(crate::paths::state_dir()?.join("daemon.lock"))
                     .map_err(|_| "The local daemon is not running")?,
@@ -162,6 +181,7 @@ mod native {
             })
         }
         async fn call(&mut self, method: &str, extra: Value) -> Result<Value, String> {
+            let context = self.identity.context()?;
             let id = uuid::Uuid::new_v4().to_string();
             let (tx, rx) = oneshot::channel();
             self.pending.lock().unwrap().insert(id.clone(), tx);
@@ -172,10 +192,7 @@ mod native {
                 plugin_id: "godot-play".into(),
                 contribution_id: "godot-play.service".into(),
                 instance_id: Some(self.identity.instance_id.clone()),
-                context: PluginContextRef {
-                    machine_id: self.identity.machine_id.clone(),
-                    session_id: Some(self.identity.session_id.clone()),
-                },
+                context,
                 method: method.into(),
                 params: Some(params),
                 request_id: Some(id.clone()),
@@ -306,6 +323,11 @@ mod native {
     ) -> Result<(), String> {
         let mut local = Local::connect(identity.clone()).await?;
         let initial = local.call("run.attach", json!({})).await?;
+        #[cfg(feature = "godot-embed-probe")]
+        eprintln!(
+            "PACKAGED_NATIVE_SCOPE run_id={} session={:?} workspace={:?}",
+            identity.run_id, identity.session_id, identity.workspace_path
+        );
         let app = window.app_handle().clone();
         let label = window.label().to_owned();
         let id = identity.run_id.clone();
@@ -448,6 +470,58 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test]
+        fn run_identity_preserves_either_session_or_project_scope() {
+            for scope in [
+                json!({"sessionId":"s1"}),
+                json!({"workspacePath":"/Users/test/a project"}),
+            ] {
+                let mut value = json!({"machineId":"m1","instanceId":"i1","runId":"r1"});
+                value
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(scope.as_object().unwrap().clone());
+                let identity: Identity = serde_json::from_value(value).unwrap();
+                let mut expected = scope;
+                expected["machineId"] = json!("m1");
+                assert_eq!(
+                    serde_json::to_value(identity.context().unwrap()).unwrap(),
+                    expected
+                );
+            }
+        }
+        #[test]
+        fn run_identity_rejects_missing_ambiguous_null_or_empty_scopes() {
+            for scope in [
+                json!({}),
+                json!({"sessionId":"s1","workspacePath":"/game"}),
+                json!({"sessionId":""}),
+                json!({"sessionId":"   "}),
+                json!({"workspacePath":""}),
+                json!({"workspacePath":"   "}),
+                json!({"sessionId":null,"workspacePath":"/game"}),
+                json!({"sessionId":"s1","workspacePath":null}),
+                json!({"workspacePath":"x".repeat(4097)}),
+            ] {
+                let mut value = json!({"machineId":"m1","instanceId":"i1","runId":"r1"});
+                value
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(scope.as_object().unwrap().clone());
+                assert!(
+                    serde_json::from_value::<Identity>(value.clone())
+                        .map(|identity| identity.context().is_err())
+                        .unwrap_or(true),
+                    "accepted {value}"
+                );
+            }
+            for field in ["contextId", "pid", "debuggerPort"] {
+                let mut value =
+                    json!({"machineId":"m1","instanceId":"i1","runId":"r1","sessionId":"s1"});
+                value[field] = json!(123);
+                assert!(serde_json::from_value::<Identity>(value).is_err());
+            }
+        }
         #[test]
         fn rejects_arbitrary_screen_rectangles() {
             assert!(checked_rect(

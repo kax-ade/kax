@@ -50,6 +50,8 @@ function callIdentity(identity: PluginBridgeIdentity): PluginIdentity {
   return {
     machineId: identity.machineId,
     sessionId: identity.sessionId,
+    workspacePath: identity.workspacePath,
+    contextId: identity.contextId,
     pluginId: identity.pluginId,
     contributionId: identity.contributionId,
     instanceId: identity.instanceId,
@@ -119,7 +121,11 @@ export function registerUiStudioBridge(): () => void {
   // A write: the generated task lands in the session's composer and is sent. Observers may not prompt.
   disposers.push(registerPluginBridgeMethod(UI_STUDIO_PLUGIN_ID, UI_STUDIO_EDITOR_CONTRIBUTION, UI_STUDIO_HOST_SEND_AGENT, {
     requiresWrite: true,
-    handler: (params, identity) => sendAgent(params, identity),
+    handler: (params, identity, context) => {
+      const abort = new AbortController();
+      const off = context.registerCleanup(() => abort.abort());
+      return sendAgent(params, identity, abort.signal).finally(off);
+    },
   }));
   return () => {
     for (const dispose of disposers) dispose();
@@ -127,8 +133,8 @@ export function registerUiStudioBridge(): () => void {
 }
 
 /** `host.sendAgent`: type `text` into the session this tab is bound to. */
-function sendAgent(params: unknown, identity: PluginBridgeIdentity): { sent: boolean } {
+async function sendAgent(params: unknown, identity: PluginBridgeIdentity, signal?: AbortSignal): Promise<{ sent: boolean }> {
   const text = (params as { text?: unknown } | null)?.text;
   if (typeof text !== "string" || text.trim().length === 0) throw new Error(UI_STUDIO_BAD_PARAMS);
-  return { sent: requirePluginHostRuntime().sendInput(callIdentity(identity), text) };
+  return { sent: await requirePluginHostRuntime().sendInput(callIdentity(identity), text, signal) };
 }

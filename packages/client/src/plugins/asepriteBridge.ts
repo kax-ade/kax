@@ -1,3 +1,4 @@
+import { t } from "../i18n/index.js";
 import {
   ASEPRITE_PLUGIN_ID, ASEPRITE_EDITOR_CONTRIBUTION, ASEPRITE_STATE,
   ASEPRITE_SAVE, ASEPRITE_DOWNLOAD, ASEPRITE_ASK,
@@ -76,7 +77,16 @@ export function registerAsepriteBridge(): () => void {
     const canAsk = context.canWrite && typeof requirePluginHostRuntime().sendImage === "function";
     try {
       const recovered = recoveredAsepriteDraft(identity);
-      const draft = recovered ?? await readAsepriteDraft(identity);
+      const draft = recovered ?? await readAsepriteDraft(identity, async () => {
+        const { getService, IDialogService } = await import("@codingame/monaco-vscode-api");
+        const dialog = await getService(IDialogService);
+        const result = await dialog.confirm({
+          type: "question", message: t("workspace.pluginSidebar.restoreLegacyTitle"),
+          detail: t("workspace.pluginSidebar.restoreLegacyDetail"),
+          primaryButton: t("workspace.pluginSidebar.restoreLegacy"), cancelButton: t("workspace.pluginSidebar.cancel"),
+        });
+        return result.confirmed;
+      });
       if (!draft) return { canAsk, name: "", empty: true };
       projectName(draft.name);
       checkDocument(draft.bytes);
@@ -141,8 +151,11 @@ export function registerAsepriteBridge(): () => void {
     }
     try {
       const runtime = requirePluginHostRuntime();
-      if (!runtime.canWrite(identity.machineId, identity.sessionId) || !runtime.sendImage) return { sent: false };
-      return { sent: await runtime.sendImage(identity, prompt, { fileName: name, bytes }) };
+      if (!runtime.canWrite(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId) || !runtime.sendImage) return { sent: false };
+      const abort = new AbortController();
+      const off = context.registerCleanup(() => abort.abort());
+      try { return { sent: await runtime.sendImage(identity, prompt, { fileName: name, bytes }, abort.signal) }; }
+      finally { off(); }
     } catch {
       return { error: "Pixel Studio could not send the image to this session. Check the machine connection and retry." };
     }

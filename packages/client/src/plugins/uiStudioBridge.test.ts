@@ -202,7 +202,7 @@ describe("registerUiStudioBridge", () => {
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const outcome = await session.handle(request(UI_STUDIO_HOST_SEND_AGENT, { text: "Implement the HUD" }));
     expect((outcome as PluginBridgeCallResult).result).toEqual({ sent: true });
-    expect(runtime.sendInput).toHaveBeenCalledWith(IDENTITY, "Implement the HUD");
+    expect(runtime.sendInput).toHaveBeenCalledWith(IDENTITY, "Implement the HUD", expect.any(AbortSignal));
     const empty = await session.handle(request(UI_STUDIO_HOST_SEND_AGENT, { text: "   " }));
     expect(empty?.type).toBe("cadre-plugin-bridge.error");
   });

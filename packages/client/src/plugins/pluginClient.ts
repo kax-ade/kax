@@ -9,6 +9,8 @@ export interface PluginIdentity {
   readonly machineId: string;
   /** Present when the call is scoped to one conversation (an agent tool call during a turn). */
   readonly sessionId?: string;
+  readonly workspacePath?: string;
+  readonly contextId?: string;
   readonly pluginId: string;
   readonly contributionId: string;
   /** Which open instance of `contributionId` - an editor tab, a mounted widget - this is for. */
@@ -88,6 +90,7 @@ export interface BeginCallOptions {
 function matchesIdentity(identity: PluginIdentity, answer: PluginResultMsg | PluginErrorMsg): boolean {
   return answer.context.machineId === identity.machineId
     && answer.context.sessionId === identity.sessionId
+    && answer.context.workspacePath === identity.workspacePath
     && answer.pluginId === identity.pluginId
     && answer.contributionId === identity.contributionId
     && answer.instanceId === identity.instanceId;
@@ -156,6 +159,7 @@ export class PluginClient {
       context: {
         machineId: identity.machineId,
         ...(identity.sessionId === undefined ? {} : { sessionId: identity.sessionId }),
+        ...(identity.workspacePath === undefined ? {} : { workspacePath: identity.workspacePath }),
       },
       pluginId: identity.pluginId,
       contributionId: identity.contributionId,

@@ -52,7 +52,7 @@ export function registerGodotPlayBridge(options: { isLocal(identity: PluginBridg
       if (answer?.ok === true && run && text(run.id)) {
         if (method === "run.start") {
           if (frame.disposed || frame.revoked) { await runtime.call(identity, "run.stop", { runId: run.id }); return answer; }
-          frame.bind(run.id, native, () => supported(identity) && (pluginHostRuntime()?.canWrite(identity.machineId, identity.sessionId) ?? false),
+          frame.bind(run.id, native, () => supported(identity) && (pluginHostRuntime()?.canWrite(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId) ?? false),
             runId => runtime.call(identity, "run.stop", { runId }));
         } else if (run.id !== frame.runId) throw new Error("Godot returned another run's status");
         if (!active(run)) frame.finish();

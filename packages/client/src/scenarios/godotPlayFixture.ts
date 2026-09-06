@@ -11,7 +11,7 @@ let installed: { dispose(): void } | undefined;
 export function installGodotPlayFixture(unsupported = false): () => void {
   if (installed) return () => installed?.dispose();
   const previous = pluginHostRuntime();
-  const calls: { method: string; params: unknown; instanceId?: string }[] = [];
+  const calls: { method: string; params: unknown; instanceId?: string; sessionId?: string; workspacePath?: string; contextId?: string }[] = [];
   const nativeCalls: NativeCall[] = [];
   const runs = new Map<string, GodotPlayRun>();
   const listeners = new Set<(event: { runId: string; message: string }) => void>();
@@ -24,13 +24,13 @@ export function installGodotPlayFixture(unsupported = false): () => void {
     async onError(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
   };
   const runtime: PluginHostRuntime = {
-    canWrite: (machineId, sessionId) => previous?.canWrite(machineId, sessionId) ?? true,
+    canWrite: (machineId, sessionId, workspacePath, contextId) => previous?.canWrite(machineId, sessionId, workspacePath, contextId) ?? true,
     async call(identity, method, params) {
       if (identity.pluginId !== "godot-play") {
         if (previous) return previous.call(identity, method, params);
         throw new Error("No runtime answers this scenario plugin");
       }
-      calls.push({ method, params, instanceId: identity.instanceId });
+      calls.push({ method, params, instanceId: identity.instanceId, sessionId: identity.sessionId, workspacePath: identity.workspacePath, contextId: identity.contextId });
       const input = params as Record<string, unknown>;
       let value: unknown;
       switch (method) {
@@ -73,7 +73,7 @@ export function installGodotPlayFixture(unsupported = false): () => void {
 declare global {
   interface Window {
     __cadreGodotPlayFixture?: {
-      readonly calls: readonly { method: string; params: unknown; instanceId?: string }[];
+      readonly calls: readonly { method: string; params: unknown; instanceId?: string; sessionId?: string; workspacePath?: string; contextId?: string }[];
       readonly nativeCalls: readonly NativeCall[];
       failNative(runId: string, message: string): void;
     };

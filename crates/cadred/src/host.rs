@@ -1134,6 +1134,7 @@ mod tests {
             context: cadre_protocol::generated::PluginContextRef {
                 machine_id: "local".to_owned(),
                 session_id: Some("session-native".to_owned()),
+                workspace_path: None,
             },
             plugin_id: "godot-play".to_owned(),
             contribution_id: "godot-play.service".to_owned(),

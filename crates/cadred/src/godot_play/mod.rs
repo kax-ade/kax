@@ -161,9 +161,6 @@ impl Router {
                 "Unknown Godot Play operation.",
             ));
         }
-        let session = call.context.session_id.as_deref().ok_or_else(|| {
-            StudioError::new("SESSION_REQUIRED", "Open Godot Play from a session.")
-        })?;
         let instance = call
             .instance_id
             .as_deref()
@@ -188,13 +185,13 @@ impl Router {
         let workspace = match self
             .0
             .authorizer
-            .resolve(session, &requester_of(ctx), FsAccess::Write)
+            .resolve_context(&call.context, &requester_of(ctx), FsAccess::Write)
             .await
         {
             Ok(workspace) if workspace.role == Role::Owner => workspace,
             outcome => {
                 for run in self.0.runs.lock().unwrap().values().filter(|run| {
-                    run.session == session
+                    run.context == call.context
                         && run.instance == instance
                         && (run.owner == ctx.connection_id() || run.is_native(ctx.connection_id()))
                 }) {
@@ -262,7 +259,7 @@ impl Router {
                 let current = self
                     .0
                     .authorizer
-                    .resolve(session, &requester_of(ctx), FsAccess::Write)
+                    .resolve_context(&call.context, &requester_of(ctx), FsAccess::Write)
                     .await?;
                 if current.role != Role::Owner || PathBuf::from(current.root) != root {
                     return Err(StudioError::denied(
@@ -275,7 +272,7 @@ impl Router {
                 self.admitted(generation)?;
                 if runs
                     .values()
-                    .any(|r| r.session == session && r.instance == instance && !r.finished())
+                    .any(|r| r.context == call.context && r.instance == instance && !r.finished())
                 {
                     return Err(StudioError::recoverable(
                         "ALREADY_RUNNING",
@@ -283,7 +280,7 @@ impl Router {
                     ));
                 }
                 runs.retain(|_, r| {
-                    !(r.session == session && r.instance == instance && r.finished())
+                    !(r.context == call.context && r.instance == instance && r.finished())
                 });
                 if runs.values().filter(|r| !r.finished()).count() >= 8 {
                     return Err(StudioError::recoverable(
@@ -292,7 +289,7 @@ impl Router {
                     ));
                 }
                 let run = Run::new(
-                    session,
+                    &call.context,
                     instance,
                     ctx.connection_id(),
                     &root,
@@ -320,7 +317,7 @@ impl Router {
                             "This game instance is no longer available.",
                         )
                     })?;
-                if run.session != session
+                if run.context != call.context
                     || run.instance != instance
                     || run.root != root
                     || run.generation != generation

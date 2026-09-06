@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PluginBridgeSession, resetPluginBridgeMethods, type PluginBridgeCallRequest } from "../workbench/pluginBridge.js";
+import { PluginBridgeSession, resetPluginBridgeMethods, type PluginBridgeCallRequest, type PluginBridgeIdentity } from "../workbench/pluginBridge.js";
 import { registerGodotPlayBridge } from "./godotPlayBridge.js";
-import { godotNativeRect, godotOverlayVisible, registerGodotPlayFrame, resetGodotPlayFrames, type GodotNativeApi } from "./godotPlayNative.js";
+import { godotNativeRect, godotOverlayVisible, godotPlayFrame, registerGodotPlayFrame, resetGodotPlayFrames, type GodotNativeApi } from "./godotPlayNative.js";
 import { resetPluginHostRuntime, setPluginHostRuntime } from "./hostRuntime.js";
 
 const IDENTITY = { pluginId: "godot-play", contributionId: "godot-play.editor", instanceId: "tab-1", machineId: "mac-1", sessionId: "session-1" };
@@ -17,19 +17,20 @@ function shown(element: HTMLElement, rect: { x: number; y: number; width: number
   vi.spyOn(element, "getClientRects").mockReturnValue([value] as unknown as DOMRectList);
 }
 
-function setup(options: { local?: boolean; write?: boolean; native?: Partial<GodotNativeApi> } = {}) {
+function setup(options: { local?: boolean; write?: boolean; native?: Partial<GodotNativeApi>; identity?: PluginBridgeIdentity; canWrite?: (...scope: [string, string?, string?, string?]) => boolean } = {}) {
+  const identity: PluginBridgeIdentity = options.identity ?? IDENTITY;
   const errors = new Set<(event: { runId: string; message: string }) => void>();
   const native: GodotNativeApi = { supported: () => true, attach: vi.fn(async () => {}), viewport: vi.fn(async () => {}), detach: vi.fn(async () => {}),
     onError: vi.fn(async listener => { errors.add(listener); return () => { errors.delete(listener); }; }), ...options.native };
-  const call = vi.fn(async (_identity: typeof IDENTITY, method: string, _params: unknown) => method === "run.start" ? reply("starting") : method === "run.stop" ? reply("stopped") : reply());
-  setPluginHostRuntime({ canWrite: () => options.write !== false, call, upload: async () => null, download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
+  const call = vi.fn(async (_identity: PluginBridgeIdentity, method: string, _params: unknown) => method === "run.start" ? reply("starting") : method === "run.stop" ? reply("stopped") : reply());
+  setPluginHostRuntime({ canWrite: options.canWrite ?? (() => options.write !== false), call, upload: async () => null, download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   const pane = document.createElement("div"), iframe = document.createElement("iframe");
   pane.append(iframe); document.body.append(pane);
   shown(pane, { x: 100, y: 50, width: 600, height: 500 });
   shown(iframe, { x: 100, y: 50, width: 600, height: 500 });
-  const frame = registerGodotPlayFrame(iframe, pane, IDENTITY)!;
+  const frame = registerGodotPlayFrame(iframe, pane, identity)!;
   registerGodotPlayBridge({ isLocal: () => options.local !== false, native });
-  const session = new PluginBridgeSession(IDENTITY, () => options.write !== false);
+  const session = new PluginBridgeSession(identity, () => options.canWrite?.(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId) ?? options.write !== false);
   frame.setHint({ x: 0, y: 100, width: 600, height: 350, visible: true });
   return { native, frame, iframe, pane, session, call, errors };
 }
@@ -49,6 +50,38 @@ describe("Godot Play bridge and native ownership", () => {
     expect((await session.handle(request("host.viewport", { runId: "someone-else", viewport })))?.type).toBe("cadre-plugin-bridge.error");
     expect((await session.handle(request("run.poll", { runId: "someone-else", cursor: 0 })))?.type).toBe("cadre-plugin-bridge.error");
     expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it("binds a project without a chat and forwards its full authorization scope", async () => {
+    const identity = { ...IDENTITY, sessionId: undefined, workspacePath: "/games/forest", contextId: "local" };
+    const canWrite = vi.fn((machine: string, session?: string, workspace?: string, context?: string) =>
+      machine === "mac-1" && session === undefined && workspace === "/games/forest" && context === "local");
+    const { session, native, call, frame } = setup({ identity, canWrite });
+    await session.handle({ ...request("run.start", { projectId: "." }), ...identity });
+    await vi.waitFor(() => expect(native.attach).toHaveBeenCalledWith({ machineId: "mac-1", workspacePath: "/games/forest", instanceId: "tab-1", runId: "run-1" }));
+    expect(call).toHaveBeenCalledWith(identity, "run.start", { projectId: "." });
+    expect(canWrite).toHaveBeenCalledWith("mac-1", undefined, "/games/forest", "local");
+    expect(frame.failure).toBeUndefined();
+  });
+
+  it("does not resolve a native frame through another project or connection identity", () => {
+    const identity = { ...IDENTITY, sessionId: undefined, workspacePath: "/games/forest", contextId: "local" };
+    const { frame } = setup({ identity });
+    expect(godotPlayFrame(identity)).toBe(frame);
+    expect(godotPlayFrame({ ...identity, workspacePath: "/games/other" })).toBeUndefined();
+    expect(godotPlayFrame({ ...identity, contextId: "relay-other" })).toBeUndefined();
+  });
+
+  it("stops a project start if permission disappears before native attach", async () => {
+    const identity = { ...IDENTITY, sessionId: undefined, workspacePath: "/games/forest", contextId: "local" };
+    let allowed = true;
+    const listener = deferred<() => void>();
+    const { session, native, call } = setup({ identity, canWrite: () => allowed, native: { onError: vi.fn(() => listener.promise) } });
+    await session.handle({ ...request("run.start", { projectId: "." }), ...identity });
+    allowed = false;
+    listener.resolve(() => {});
+    await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith(identity, "run.stop", { runId: "run-1" }));
+    expect(native.attach).not.toHaveBeenCalled();
   });
 
   it("does not forward frame-supplied scope, arbitrary native controls, or malformed bounds", async () => {

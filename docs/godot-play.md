@@ -5,15 +5,16 @@ package lives in `plugins/godot-play` and is mirrored from the separate
 `gear-cadre-plugin/godot-play` source directory. Node is needed to build the
 frontend, but there is no Node service to install or run.
 
-Enable **Godot Play** in the local machine's plugin store, open it from a session's
-plugin menu, select a project and scene, and choose **运行**. **项目主场景** uses the
-project's own main-scene setting. **重启** stops the old process before starting a
+Enable **Godot Play** in the local machine's plugin store, select the project in the
+sidebar, then choose **Open Godot Play** under **Plugins**. No conversation is required.
+The existing session plugin menu also works. Select a Godot project and scene, and choose **运行**.
+**项目主场景** uses the project's own main-scene setting. **重启** stops the old process before starting a
 new run. The output drawer contains import and game stdout/stderr.
 
 ## Supported environment
 
 - macOS desktop, a direct connection to its own daemon, and an owner-authorized
-  session workspace. Browser and relay sessions cannot launch a game.
+  project or session workspace. Browser and relay connections cannot launch a game.
 - Godot 4.7 editor binary. Set `godotPath` in plugin settings when the usual
   installation locations or `PATH` do not find it. Both an executable path and
   a `Godot.app` path are accepted.
@@ -55,7 +56,7 @@ bound to its daemon-issued `runId`.
 
 The Tauri host reads the local `daemon.lock`, authenticates with its token, and
 checks both the daemon nonce and machine identity. Only that connection can
-supply a native context. No JavaScript command accepts a context ID, PID, socket
+supply a native context. No JavaScript command accepts a native rendering context ID, PID, socket
 address, or debugger port. The host clips iframe viewport hints to its real pane
 and window bounds.
 
@@ -130,14 +131,15 @@ capture entry, confinement at view boundaries, and that game cursor-shape update
 do not change the cursor over the workbench.
 
 The packaged fixture uses the real production main window, sandboxed plugin
-frame, native bridge and daemon. Only the agent-vendor adapter is scripted so a
-session can be created without a vendor account; Godot is the official binary.
+frame, native bridge and standard release daemon. It registers a project and opens
+Godot Play from the project sidebar without creating an agent session or using a
+scripted vendor adapter. Godot is the official binary.
 `examples/godot_packaged_setup.mjs` prepares two copied projects and a separate
 state directory under `/private/tmp/cadre-godot-play-evidence/packaged`.
 From the repository root:
 
 ```sh
-(cd crates && cargo build -p cadre-cli --locked)
+pnpm --filter @cadre/client build:sidecar
 GODOT=/path/to/Godot.app/Contents/MacOS/Godot \
   node packages/client/src-tauri/examples/godot_packaged_setup.mjs
 pnpm --filter @cadre/client tauri build --features godot-embed-probe \

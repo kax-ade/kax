@@ -1,3 +1,4 @@
+import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { emptyConfigStore } from "../store/configStore.js";
 import { emptyCredentialStore } from "../store/credentials.js";
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
@@ -2256,7 +2257,7 @@ function WorkbenchBoot({
         setMachinePluginEnabled(pluginId: string, enabled: boolean) {
           const current = store.getState().machines.get(machineId)?.plugins ?? [];
           const next = current.map((plugin) => (plugin.manifest.id === pluginId ? { ...plugin, enabled } : plugin));
-          store.getState().setMachinePlugins(machineId, next);
+          store.getState().setMachinePlugins(machineId, next, store.getState().machines.get(machineId)?.supportsProjectContext);
           // Both writes `Controller.settlePlugins` would make -- see the note where the plugin
           // roster is first seeded in `workbenchScenario`.
           mirrorMachinePlugins(machineId, next);
@@ -2617,6 +2618,8 @@ function workbenchScenario(
      * the seed is the read.
      */
     pluginEnabled?: boolean;
+    noSession?: boolean;
+    extraPluginProject?: boolean;
     /** With `pluginEnabled`, open an editor plugin before marking the screenshot ready: `true` is Asset Studio. */
     openPlugin?: boolean | PluginOpenTarget;
     /** With `pluginEnabled`, turn the Desktop Pet on too, so its widget floats over the workbench. */
@@ -2668,7 +2671,7 @@ function workbenchScenario(
         || (options.asepriteEnabled === true && plugin.manifest.id === "aseprite")
         || (options.godotPlayEnabled === true && plugin.manifest.id === "godot-play"),
     }));
-    store.getState().setMachinePlugins("machine-studio", enabled);
+    store.getState().setMachinePlugins("machine-studio", enabled, true);
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
     // paths read this, never the store -- see `pluginRegistry.ts`'s header). A real boot keeps the
     // two in step through `Controller.settlePlugins`; this scenario has no controller round trip
@@ -2684,11 +2687,13 @@ function workbenchScenario(
     if (options.pbrEnabled) installThreeDPreviewerFixture(store);
     if (options.asepriteEnabled) installAsepriteFixture();
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported);
+    setPluginHostRuntime({ ...requirePluginHostRuntime(), currentContextId: () => store.getState().active.contextId });
   }
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
   // to read, so a shell with sessions and no project can open no file at all.
-  store.getState().applyEvent({ type: "project.list.result", projects: [WORKBENCH_PROJECT] });
+  store.getState().applyEvent({ type: "project.list.result", projects: [WORKBENCH_PROJECT, ...(options.extraPluginProject ? [{ ...WORKBENCH_PROJECT, projectId: "project-other", name: "Other Game", path: "C:/work/other-game" }] : [])] });
+  if (!options.noSession) {
   seedSession(
     store,
     claudeSession("session-editor", EDITOR_CWD, {
@@ -2734,6 +2739,7 @@ function workbenchScenario(
         : []),
     ],
   );
+  }
   if (options.presence) {
     seedPresence(store, "session-editor", [
       { userId: "gui-scenario", name: "Scenario User", role: "owner", verified: true },
@@ -6054,6 +6060,20 @@ function TitleStorm({ store, count, burst }: { store: StoreApi<SessionState>; co
 }
 
 export const SCENARIOS: Scenario[] = [
+  {
+    id: "plugin-sidebar-isolation",
+    title: "Plugin checkout isolation",
+    description: "Private editor tabs survive chat and project switches with separate drafts.",
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true,
+      asepriteEnabled: true, secondSession: true, extraPluginProject: true }); },
+  },
+  {
+    id: "plugin-sidebar-standalone",
+    title: "Independent project plugins",
+    description: "Four enabled editor plugins, one project and no conversations.",
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true,
+      asepriteEnabled: true, uiStudioEnabled: true, pbrEnabled: true, noSession: true }); },
+  },
   {
     id: "unknown-states",
     title: "States that do not know",
@@ -10006,7 +10026,7 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "settings-connection-node-runtime",
-    title: "Settings - Connection, the Node runtime",
+    title: "Settings - This machine > Node.js, a system runtime",
     description:
       "Which Node.js the local daemon runs plugin services with. Here the daemon found one on PATH, so "
       + "the section names it, offers the path field for a different one, and the download as a spare.",
@@ -10031,14 +10051,14 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         scenarioController,
-        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        <SettingsModal open initialSection="node" onClose={() => {}} />,
         scenarioDaemon(daemonRunning("app", true)),
       );
     },
   },
   {
     id: "settings-connection-node-missing",
-    title: "Settings - Connection, no Node.js found",
+    title: "Settings - This machine > Node.js, none found",
     description:
       "The daemon found no acceptable Node: a configured path that is too old is named with why, PATH "
       + "had nothing, and the download is the fix on offer.",
@@ -10070,7 +10090,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         scenarioController,
-        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        <SettingsModal open initialSection="node" onClose={() => {}} />,
         scenarioDaemon(daemonRunning("app", true)),
       );
     },
@@ -11004,6 +11024,13 @@ export const SCENARIOS: Scenario[] = [
     title: "Buddy - Pixel Studio in the dark workbench",
     description: "The same real editor in a dark Cadre workbench, with local draft recovery.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, asepriteEnabled: true, openPlugin: "aseprite" }); },
+  },
+  {
+    id: "buddy-godot-play-project",
+    title: "Godot Play without a chat",
+    description: "Local project plugins open from the sidebar, independently of conversations.",
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true,
+      godotPlayEnabled: true, noSession: true, extraPluginProject: true }); },
   },
   {
     id: "buddy-godot-play",
@@ -12204,12 +12231,32 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "local-relay-ui-absent",
-    title: "Local Connection Settings",
-    description: "Connection settings in local mode: daemon URL and display name, no relay-only toggle.",
+    title: "Settings - This machine > Engine, in local mode",
+    description:
+      "The page a caller asking for `connection` still lands on (design 2026-09-06 §3): the daemon "
+      + "URL, this machine's name and the running daemon, with no relay-only toggle because there is "
+      + "no server to apply it to. No display-name field: it set an identity nobody reads.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);
-      return renderComponent(store, controller, <SettingsModal open initialSection="connection" onClose={() => {}} />);
+      const scenarioController: Controller = {
+        ...controller,
+        async readMachineName() {
+          return { name: null, hostname: "DESKTOP-4K7QH2", version: "v1" };
+        },
+      };
+      /*
+        With a daemon, unlike before. The machine-name field and the whole running-daemon block are
+        gated on one being reachable, so a scenario without one photographed a page holding a URL and
+        a status line - which was most of this page's content before Node.js left, and is a third of
+        it now.
+      */
+      return renderComponent(
+        store,
+        scenarioController,
+        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        scenarioDaemon(daemonRunning("app", true)),
+      );
     },
   },
   {

@@ -26,6 +26,8 @@ let daemon: RunningDaemon | undefined;
 let ctl: DaemonControl | undefined;
 const scratch: string[] = [];
 
+test.describe.configure({ mode: "serial" });
+
 test.beforeAll(async () => {
   dist = await startDistServer();
 });
@@ -42,7 +44,7 @@ test.afterEach(async () => {
   for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
 });
 
-async function boot(page: Page): Promise<void> {
+async function boot(page: Page, projectOnly: boolean): Promise<void> {
   test.setTimeout(300_000);
   const cwd = mkdtempSync(join(tmpdir(), "cadre-asset-ui-workspace-"));
   const stateDir = mkdtempSync(join(tmpdir(), "cadre-asset-ui-state-"));
@@ -61,14 +63,20 @@ async function boot(page: Page): Promise<void> {
     fake: { keepOpen: true },
   });
   ctl = await control(daemon.url);
-  ctl.send({ type: "session.spawn", machineId: "local", vendor: "claude", cwd, args: {} });
-  await expect.poll(async () => (await ctl!.sessions()).length, { timeout: 60_000 }).toBe(1);
-  const sessionId = (await ctl.sessions())[0]!.sessionId as string;
-  ctl.send({ type: "session.rename", sessionId, name: SESSION_NAME });
-  await expect.poll(
-    async () => (await ctl!.sessions()).find((session) => session.sessionId === sessionId)?.name,
-    { timeout: 20_000 },
-  ).toBe(SESSION_NAME);
+  if (projectOnly) {
+    ctl.send({ type: "project.add", machineId: "local", path: cwd, requestId: "standalone-project" });
+    await expect.poll(() => ctl!.events().some((event) => event.type === "project.lifecycle")).toBe(true);
+    expect(await ctl.sessions()).toHaveLength(0);
+  } else {
+    ctl.send({ type: "session.spawn", machineId: "local", vendor: "claude", cwd, args: {} });
+    await expect.poll(async () => (await ctl!.sessions()).length, { timeout: 60_000 }).toBe(1);
+    const sessionId = (await ctl.sessions())[0]!.sessionId as string;
+    ctl.send({ type: "session.rename", sessionId, name: SESSION_NAME });
+    await expect.poll(
+      async () => (await ctl!.sessions()).find((session) => session.sessionId === sessionId)?.name,
+      { timeout: 20_000 },
+    ).toBe(SESSION_NAME);
+  }
 
   const settings = {
     daemonUrl: daemon.url,
@@ -87,11 +95,11 @@ async function boot(page: Page): Promise<void> {
 
   const chats = page.getByRole("region", { name: "chats" });
   await expect(chats).toBeVisible({ timeout: 30_000 });
-  await chats.getByRole("button", { name: `open session ${SESSION_NAME}, running,`, exact: false }).click();
+  if (!projectOnly) await chats.getByRole("button", { name: `open session ${SESSION_NAME}, running,`, exact: false }).click();
 }
 
-test("installs, uses and uninstalls Asset Studio through the real supervised service", async ({ page }) => {
-  await boot(page);
+for (const projectOnly of [false, true]) test(`${projectOnly ? "project without chats" : "session"}: installs, uses and uninstalls Asset Studio through the real supervised service`, async ({ page }) => {
+  await boot(page, projectOnly);
 
   await page.getByRole("button", { name: "Plugin Store" }).click();
   const pluginStore = page.getByRole("region", { name: "Plugin Store" });

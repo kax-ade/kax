@@ -173,6 +173,7 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
     // the active session by itself (`mcpPane.tsx`). Not flagged as a placeholder because a real
     // file arriving must not close it: it is content, not an empty state waiting for some.
     if (editor.typeId === MCP_PANE_TYPE_ID) return { key, ...dirty };
+    if (editor.resource?.scheme === "cadre-plugin" && (editor as unknown as { workspacePath?: string }).workspacePath) return { key, ...dirty };
     return { key, ...(resource === undefined ? {} : { resource }), ...dirty };
   }
 

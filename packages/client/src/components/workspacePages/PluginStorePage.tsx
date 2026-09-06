@@ -1,19 +1,15 @@
+import { pluginIcon } from "../pluginIcon.js";
+import { useChatListModel } from "../use-chat-list.js";
+import { openProjectPlugin, pluginProjectTargets, type PluginProjectTarget } from "../pluginProjects.js";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../ui/dropdown-menu.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  AppWindow,
-  Box,
-  Cat,
   Check,
-  Cog,
-  LayoutPanelLeft,
-  Paintbrush,
-  Palette,
   Puzzle,
   Search,
   Settings2,
   ShieldCheck,
   Sparkles,
-  type LucideIcon,
 } from "lucide-react";
 import type { MachinePluginStateMsg, PluginSettingFieldMsg } from "@cadre/protocol";
 import { useController, useSessionState, useStoreApi } from "../../react/context.js";
@@ -311,18 +307,6 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
  * later manifest falls back to the glyph for its first contribution's kind, coloured by a hash of
  * its id so two unknown plugins are still told apart at a glance.
  */
-const KNOWN_ICONS: Readonly<Record<string, LucideIcon>> = {
-  "asset-studio": Palette,
-  "desktop-pet": Cat,
-  "zero-theme": Sparkles,
-  "3d-previewer": Box,
-};
-const KIND_ICONS: Record<Contribution["kind"], LucideIcon> = {
-  editor: LayoutPanelLeft,
-  widget: AppWindow,
-  theme: Paintbrush,
-  service: Cog,
-};
 const TILE_TONES: readonly string[] = [
   "from-violet-500 to-fuchsia-500",
   "from-amber-400 to-orange-500",
@@ -347,8 +331,7 @@ function toneOf(pluginId: string): string {
 
 /** The plugin's tile: a rounded gradient square with a glyph, at the size the caller gives it. */
 function PluginIcon({ plugin, className }: { plugin: PluginState; className: string }) {
-  const first = plugin.manifest.contributions[0];
-  const Icon = KNOWN_ICONS[plugin.manifest.id] ?? (first ? KIND_ICONS[first.kind] : Puzzle);
+  const Icon = pluginIcon(plugin);
   return (
     <span
       aria-hidden
@@ -396,6 +379,8 @@ export function PluginStorePage({
   const t = useT();
   const controller = useController();
   const store = useStoreApi();
+  const projectModel = useChatListModel();
+  const projectTargets = pluginProjectTargets(projectModel);
   const localMachineId = useSessionState(selectLocalMachineId);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
   const activeSession = useSessionState((s) => activeSessionId ? s.sessions.get(activeSessionId) : undefined);
@@ -521,6 +506,15 @@ export function PluginStorePage({
         });
       }
     }
+  }
+
+  async function openStandalone(plugin: PluginState, editor: Extract<Contribution, { kind: "editor" }>, target: PluginProjectTarget) {
+    const mine = generation.current;
+    setBusyIds((current) => new Set(current).add(plugin.manifest.id));
+    setError(undefined);
+    try { await openProjectPlugin(store, target, { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title }); }
+    catch { if (mine === generation.current) setError(t("workspace.pluginSidebar.openFailed")); }
+    finally { if (mine === generation.current) setBusyIds((current) => { const next = new Set(current); next.delete(plugin.manifest.id); return next; }); }
   }
 
   async function openPlugin(plugin: PluginState, editor: Extract<Contribution, { kind: "editor" }>) {
@@ -682,22 +676,25 @@ export function PluginStorePage({
         plugin.enabled ? "workspace.pluginStore.uninstallAria" : "workspace.pluginStore.installAria",
         { plugin: plugin.manifest.name },
       );
+    const standaloneTargets = machine?.supportsProjectContext ? projectTargets.filter((target) => target.machineId === machineId) : [];
+    const sessionMatches = activeSession?.machineId === machineId;
     const canOpen = plugin.enabled
       && !offline
       && !busy
       && editor !== undefined
-      && activeSession?.machineId === machineId;
+      && (sessionMatches || standaloneTargets.length > 0);
     return (
       <>
-        {canOpen ? (
-          <Button
-            size="sm"
-            aria-label={t("workspace.pluginStore.openAria", { plugin: plugin.manifest.name })}
-            onClick={() => void openPlugin(plugin, editor)}
-          >
+        {canOpen ? (!sessionMatches && standaloneTargets.length > 1 ? (
+          <DropdownMenu><DropdownMenuTrigger asChild><Button size="sm" aria-label={t("workspace.pluginStore.openAria", { plugin: plugin.manifest.name })}>{t("workspace.pluginStore.open")}</Button></DropdownMenuTrigger>
+            <DropdownMenuContent>{standaloneTargets.map((target) => <DropdownMenuItem key={target.workspacePath} onSelect={() => void openStandalone(plugin, editor, target)}>{target.machineName} · {target.workspacePath}</DropdownMenuItem>)}</DropdownMenuContent>
+          </DropdownMenu>
+        ) : (
+          <Button size="sm" aria-label={t("workspace.pluginStore.openAria", { plugin: plugin.manifest.name })}
+            onClick={() => void (sessionMatches ? openPlugin(plugin, editor) : openStandalone(plugin, editor, standaloneTargets[0]!))}>
             {t("workspace.pluginStore.open")}
           </Button>
-        ) : null}
+        )) : null}
         <Button
           size="sm"
           variant={plugin.enabled ? "ghost" : "outline"}

@@ -144,6 +144,7 @@ impl Harness {
             context: PluginContextRef {
                 machine_id: "test-machine".into(),
                 session_id: Some(SESSION.into()),
+                workspace_path: None,
             },
             plugin_id: PLUGIN_ID.into(),
             contribution_id: "godot-play.editor".into(),
@@ -162,6 +163,28 @@ impl Harness {
                 self.router.generation(),
                 None,
             )
+            .await
+    }
+
+    fn project_context(&self) -> PluginContextRef {
+        PluginContextRef {
+            machine_id: "test-machine".into(),
+            session_id: None,
+            workspace_path: Some(self.project.to_string_lossy().into_owned()),
+        }
+    }
+
+    async fn call_in(
+        &self,
+        context: &PluginContextRef,
+        caller: &str,
+        method: &str,
+        params: Value,
+    ) -> StudioResult<Value> {
+        let mut call = self.command(method, params);
+        call.context = context.clone();
+        self.router
+            .answer(&call, &Caller(caller), self.router.generation(), None)
             .await
     }
 
@@ -259,6 +282,159 @@ fn process_running(pid: u32) -> bool {
         .unwrap();
     let state = String::from_utf8_lossy(&output.stdout);
     output.status.success() && !state.trim().is_empty() && !state.trim().starts_with('Z')
+}
+
+#[tokio::test]
+async fn project_scope_lists_runs_and_hosts_a_game_without_a_session() {
+    let harness = Harness::new();
+    let context = harness.project_context();
+    let projects = harness
+        .call_in(&context, OWNER, "project.list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(projects["projects"][0]["id"], ".");
+    let scenes = harness
+        .call_in(&context, OWNER, "scene.list", json!({"projectId":"."}))
+        .await
+        .unwrap();
+    assert_eq!(scenes["scenes"][0]["path"], "res://main.tscn");
+    let answer = harness
+        .call_in(&context, OWNER, "run.start", json!({"projectId":"."}))
+        .await
+        .unwrap();
+    let run = harness.router.0.runs.lock().unwrap()[answer["run"]["id"].as_str().unwrap()].clone();
+    harness
+        .call_in(&context, NATIVE, "run.attach", json!({"runId":run.id}))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while run.snapshot()["state"] != "running" {
+            assert!(!run.finished(), "project game failed: {}", run.snapshot());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("project game did not publish its surface");
+    let surface = harness
+        .call_in(
+            &context,
+            NATIVE,
+            "run.control",
+            json!({"runId":run.id,"seq":1,"events":[]}),
+        )
+        .await
+        .unwrap();
+    assert!(surface["contextId"].as_u64().is_some_and(|id| id > 0));
+    harness
+        .call_in(&context, OWNER, "run.stop", json!({"runId":run.id}))
+        .await
+        .unwrap();
+    harness.stopped(&run, Duration::from_secs(3)).await;
+}
+
+#[tokio::test]
+async fn project_scope_does_not_let_a_session_run_change_machine_or_add_a_directory() {
+    let harness = Harness::new();
+    let run = harness.running().await;
+    let original = harness
+        .command("run.attach", json!({"runId":run.id}))
+        .context;
+    let mut other_machine = original.clone();
+    other_machine.machine_id = "another-machine".into();
+    let mut ambiguous = original;
+    ambiguous.workspace_path = Some(harness.project.to_string_lossy().into_owned());
+    for context in [other_machine, ambiguous] {
+        assert!(
+            harness
+                .call_in(&context, NATIVE, "run.attach", json!({"runId":run.id}))
+                .await
+                .is_err(),
+            "a run accepted a different or ambiguous scope: {context:?}"
+        );
+        assert!(!run.is_native(NATIVE));
+    }
+    harness
+        .call(NATIVE, "run.attach", json!({"runId":run.id}))
+        .await
+        .unwrap();
+    harness.router.on_disconnect(NATIVE);
+    harness.stopped(&run, Duration::from_secs(3)).await;
+}
+
+#[tokio::test]
+async fn project_scope_binds_the_exact_directory_and_revalidates_native_grants() {
+    let harness = Harness::new();
+    let context = harness.project_context();
+    let answer = harness
+        .call_in(&context, OWNER, "run.start", json!({"projectId":"."}))
+        .await
+        .unwrap();
+    let run = harness.router.0.runs.lock().unwrap()[answer["run"]["id"].as_str().unwrap()].clone();
+    let other = harness.directory.path().join("other-project");
+    std::fs::create_dir(&other).unwrap();
+    harness.roots.lock().unwrap().push(FsRootGrant::new(
+        "other",
+        FsRootKind::Project,
+        other.to_string_lossy(),
+    ));
+    for directory in [
+        other.to_string_lossy().into_owned(),
+        format!("{}/.", harness.project.display()),
+    ] {
+        let mut changed = context.clone();
+        changed.workspace_path = Some(directory);
+        let error = harness
+            .call_in(&changed, NATIVE, "run.attach", json!({"runId":run.id}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.denial.as_deref(), Some("wrong-instance"));
+        assert!(!run.is_native(NATIVE));
+    }
+    // Changing from a project to a session that resolves to the same canonical
+    // root is still a different identity, just as a different connection is.
+    assert!(harness
+        .call(NATIVE, "run.attach", json!({"runId":run.id}))
+        .await
+        .is_err());
+    harness
+        .call_in(&context, NATIVE, "run.attach", json!({"runId":run.id}))
+        .await
+        .unwrap();
+    harness.roots.lock().unwrap().clear();
+    assert!(harness
+        .call_in(&context, NATIVE, "run.surface", json!({"runId":run.id}))
+        .await
+        .is_err());
+    harness.stopped(&run, Duration::from_secs(3)).await;
+}
+
+#[tokio::test]
+async fn project_scope_rechecks_the_grant_after_a_slow_engine_probe() {
+    let harness = Harness::new();
+    std::fs::write(harness.directory.path().join("slow-probe"), "").unwrap();
+    let mut command = harness.command("run.start", json!({"projectId":"."}));
+    command.context = harness.project_context();
+    let router = harness.router.clone();
+    let pending = tokio::spawn(async move {
+        router
+            .answer(&command, &Caller(OWNER), router.generation(), None)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while !harness.directory.path().join("probed").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("project call must reach executable probing");
+    harness.roots.lock().unwrap().clear();
+    std::fs::write(harness.directory.path().join("release-probe"), "").unwrap();
+    assert!(pending.await.unwrap().is_err());
+    assert!(harness.router.0.pending.lock().unwrap().is_empty());
+    assert!(harness.router.0.runs.lock().unwrap().is_empty());
+    for name in ["import.pid", "game.pid", "descendant.pid"] {
+        assert!(!harness.directory.path().join(name).exists());
+    }
 }
 
 #[tokio::test]

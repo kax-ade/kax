@@ -14,29 +14,28 @@
   };
   if (window.top === window) {
     (async () => {
-      await until(() => document.querySelector('[aria-label="Plugins"]'));
-      let item;
-      for (let n=0;n<20;n++) {
-        const plugins=document.querySelector('[aria-label="Plugins"]');
-        if (plugins && !document.querySelector('[role="menu"]')) pointer(plugins);
-        await delay(500);
-        item=document.querySelector('[data-cadre-plugin-action="godot-play:godot-play.editor"]');
-        if (item) break;
-      }
-      if (!item) throw new Error("Godot menu item unavailable: "+document.body.innerText.slice(-1200));
-      item.click(); send("plugin-open");
+      const open = await until(() => {
+        const button=document.querySelector('section[aria-label="Plugins"] button[aria-label="Open Godot Play"]');
+        return button && !button.disabled && button;
+      });
+      open.click(); send("plugin-open", { scope:"project", entry:"project-sidebar" });
     })().catch(error => send("error", { message: String(error) }));
     window.addEventListener("message", async event => {
       if (event.data?.cadreGodotProbe !== "3d-running") return;
+      try {
       const frame = [...document.querySelectorAll("iframe")].find(frame => frame.contentWindow === event.source);
       if (!frame) return;
       send("3d-running", { frame: frame.getBoundingClientRect().toJSON(), innerWidth, innerHeight, dpr:devicePixelRatio, viewport:{top:visualViewport.offsetTop,height:visualViewport.height,scale:visualViewport.scale}, ...event.data.details });
       await delay(800);
-      const plugins = document.querySelector('[aria-label="Plugins"]');
-      if (!plugins) throw new Error("Missing plugin menu");
-      pointer(plugins); await delay(500); send("menu-open");
+      const projects = document.querySelector('button[aria-label="active workspace"]');
+      if (!projects) throw new Error("Missing project menu");
+      pointer(projects);
+      const menu=await until(() => document.querySelector('[role="menu"]'));
+      await delay(500); send("menu-open", {menu:"project-switcher"});
       await delay(1500);
-      const previewer = await until(() => document.querySelector('[data-cadre-plugin-action="3d-previewer:3d-previewer.editor"]'));
+      menu.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape",code:"Escape",bubbles:true}));
+      await until(() => !document.querySelector('[role="menu"]'));
+      const previewer = await until(() => document.querySelector('section[aria-label="Plugins"] button[aria-label="Open 3d-previewer"]'));
       previewer.click(); await delay(700); send("tab-hidden");
       await delay(12500);
       const game = await until(() => [...document.querySelectorAll('[role="tab"]')].find(tab => tab.textContent.includes("Godot Play")));
@@ -44,8 +43,10 @@
       game.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }));
       await until(() => game.getAttribute("aria-selected") === "true");
       await delay(700); send("tab-restored");
+      await delay(500);
       send("move-resize"); await delay(1000);
       frame.contentWindow.postMessage({ cadreGodotProbe: "next2d" }, "*");
+      } catch (error) { send("error", { message: String(error) }); }
     });
   } else if (document.title === "Godot Play") {
     (async () => {
