@@ -84,6 +84,30 @@ describe("parseFileRef", () => {
     expect(parseFileRef("./")).toBeUndefined();
   });
 
+  /**
+   * The closing tag of an HTML element, which is the case that reddened CI.
+   *
+   * `remarkHtmlAsText` renders markup an agent emitted as literal text, so `</b>` arrives here as
+   * the candidate `/b` — rooted, one segment. Linking it split the very text node that rule exists
+   * to keep whole, and the transcript stopped showing `<b>markup</b>` as one string.
+   */
+  it("rejects a one-segment absolute path, which is a directory or a closing tag", () => {
+    expect(parseFileRef("/b")).toBeUndefined();
+    expect(parseFileRef("/i")).toBeUndefined();
+    expect(parseFileRef("/tmp")).toBeUndefined();
+    // Two segments is still enough when there is no extension to go on.
+    expect(parseFileRef("/etc/hosts")?.path).toBe("/etc/hosts");
+    // And a drive counts as the first of the two, so a file at the root of one still qualifies.
+    expect(parseFileRef("C:/x")?.path).toBe("C:/x");
+  });
+
+  it("leaves an html run whole rather than linking the closing tag", () => {
+    expect(linked("the model wrote <b>markup</b> here")).toEqual([]);
+    expect(segmentPaths("the model wrote <b>markup</b> here")).toEqual([
+      { kind: "text", text: "the model wrote <b>markup</b> here" },
+    ]);
+  });
+
   it("rejects a zero line number rather than reading it as a position", () => {
     expect(parseFileRef("src/App.tsx:0")?.line).toBeUndefined();
   });

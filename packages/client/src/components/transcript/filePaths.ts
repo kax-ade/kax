@@ -107,8 +107,17 @@ function qualifies(path: string): boolean {
   const last = segments[segments.length - 1];
   if (last !== undefined && isKnownFile(last)) return true;
 
+  /*
+    A rooted path with no recognisable filename needs **two** segments, and the closing tag of an
+    HTML element is why. `remarkHtmlAsText` renders markup an agent emitted as literal text, so
+    `</b>` reaches this as the candidate `/b` - rooted, one segment, and by the old rule a link. It
+    split the very text node the "show embedded HTML as text" rule exists to keep whole.
+
+    Nothing is lost by the tightening: a one-segment absolute path is `/tmp` or `/etc`, which are
+    directories, and this opens files. `C:/x` still qualifies, its drive being the first segment.
+  */
   const rooted = ROOTED.test(path) || WINDOWS_DRIVE.test(path);
-  return rooted && segments.length > (WINDOWS_DRIVE.test(path) ? 1 : 0);
+  return rooted && segments.length >= 2;
 }
 
 function isKnownFile(segment: string): boolean {
