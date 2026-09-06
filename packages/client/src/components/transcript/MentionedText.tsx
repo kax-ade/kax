@@ -13,6 +13,7 @@ import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { UserCard } from "../UserCard.js";
 import { segmentMessage, type KnownUser, type MentionContext } from "./mentions.js";
+import { LinkedPaths } from "./fileLinks.js";
 
 /**
  * Everyone this client can put a **current** name to, and the relay whose namespace they live in.
@@ -107,8 +108,12 @@ export function MentionedText({
     <>
       {segments.map((segment, index) =>
         segment.kind === "text" ? (
+          // A held turn is drawn as plain text rather than markdown (see `parts.tsx`), so the file
+          // paths in it are linked here instead of by `remarkFilePaths`. Only the runs *between*
+          // mentions are offered: a path cannot overlap a mention, whose span is fixed by the
+          // protocol, and searching inside one would be a second claim on the same characters.
           // eslint-disable-next-line react/no-array-index-key -- segments are positional by nature
-          <span key={index}>{segment.text}</span>
+          <LinkedPaths key={index} text={segment.text} />
         ) : (
           <Mention
             // eslint-disable-next-line react/no-array-index-key -- ditto

@@ -118,8 +118,12 @@ use cadre_transport::{BinaryFrameMessage, ReplyContext};
 
 /// Build the daemon's `fs.*` handler with the policy above.
 #[must_use]
-pub fn create_fs_manager(projects: &Arc<ProjectManager>, manager: &SessionManager) -> FsManager {
-    FsManager::builder().authorizer(create_fs_authorizer(projects, manager)).build()
+pub fn create_fs_manager(
+    projects: &Arc<ProjectManager>,
+    manager: &SessionManager,
+    state_dir: &std::path::Path,
+) -> FsManager {
+    FsManager::builder().authorizer(create_fs_authorizer(projects, manager, state_dir)).build()
 }
 
 /// The authorizer alone: the roots, and the role resolver over them.
@@ -128,7 +132,12 @@ pub fn create_fs_manager(projects: &Arc<ProjectManager>, manager: &SessionManage
 /// equivalent one — see `crate::asset_studio::authz`, whose contract is "the same grants `fs.*`
 /// uses, with the session table in front".
 #[must_use]
-pub fn create_fs_authorizer(projects: &Arc<ProjectManager>, manager: &SessionManager) -> Arc<FsAuthorizer> {
+pub fn create_fs_authorizer(
+    projects: &Arc<ProjectManager>,
+    manager: &SessionManager,
+    // The daemon's own state directory - **excluded** from the out-of-root read exception below.
+    state_dir: &std::path::Path,
+) -> Arc<FsAuthorizer> {
     let roots = {
         let for_projects = Arc::clone(projects);
         let for_worktrees = Arc::clone(projects);
@@ -163,7 +172,30 @@ pub fn create_fs_authorizer(projects: &Arc<ProjectManager>, manager: &SessionMan
         let manager = manager.clone();
         local_owner_role_resolver(move |user_id| manager.machine_role_for(user_id))
     };
-    Arc::new(FsAuthorizer::new(roots, role_for))
+    /*
+        **The one place the out-of-root exception is switched on**, and it is stated here rather
+        than defaulted in `cadre-fs` so that the decision belongs to the daemon that ships it.
+
+        The GUI opens a file by clicking its path in a conversation, and agents name files outside
+        the project constantly - a scratch file under the temp directory, a config in the home
+        directory, a checkout nobody registered. Every one of those was refused, and the refusal
+        reached the reader as a link that did not work.
+
+        `cadre_fs::unscoped_read` is where the bounds are: `owner` only, reads only, and every other
+        embedding keeps deny-by-default. Read it before changing this line - it is also where the
+        cost is written down, which is that path containment stops being enforced for an owner's
+        read. A real grant model is the follow-up; see the spec's §6.
+
+        **The daemon's own state directory is held back**, and it is the one exclusion worth making
+        by hand. `~/.cadre` is not a user's file that an agent might mention - it is where this
+        daemon keeps `state.json`, its machine auth key and its provider credentials, so a webview
+        that could read it could read the machine's identity out of it. Everything else the
+        exception reaches is a file the owner could open in any editor; this is not.
+    */
+    Arc::new(
+        FsAuthorizer::new(roots, role_for)
+            .with_unscoped_owner_reads(vec![state_dir.to_string_lossy().into_owned()]),
+    )
 }
 
 /// A transport connection, as `cadre-fs` needs to see it.
@@ -615,7 +647,7 @@ mod tests {
             .await;
         assert_eq!(projects.list_projects().len(), 1, "the fixture did not hydrate");
 
-        let fs = create_fs_manager(&projects, &manager);
+        let fs = create_fs_manager(&projects, &manager, &state_dir);
         let (ctx, seen) = context("c1");
         for (request_id, path) in [
             ("r1", project_dir.join("README.md")),
@@ -646,6 +678,10 @@ mod tests {
             results[1].error.is_some(),
             "the daemon's own state dir is not a grant and must be refused"
         );
+        // **This assertion carries more weight than it used to.** The caller here is a loopback
+        // connection, so it is `owner`, and `create_fs_authorizer` now lets an owner read outside
+        // every root. The only thing still refusing this path is the state directory being passed
+        // as `protected` — so if that exclusion is ever dropped, this is the test that says so.
     }
 
     /// A relay principal with no share has **no** role, and therefore no filesystem access — while

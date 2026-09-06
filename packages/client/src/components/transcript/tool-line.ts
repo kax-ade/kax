@@ -109,6 +109,44 @@ export function toolHeadline(toolName: string, input: unknown): string | undefin
 }
 
 /**
+ * The tools whose headline argument **is a file**, and which key it is under.
+ *
+ * A subset of {@link HEADLINES} rather than a flag on it, because "clipped from the tail" and "is a
+ * path" are not the same claim: `WebFetch` is clipped from the tail for the same display reason and
+ * is a URL. Only the tools listed here get a link, and each is one whose vendor schema says the
+ * value is a path — so nothing here is inferred from the shape of a string.
+ */
+const FILE_KEYS: Record<string, readonly string[]> = {
+  Read: ["file_path"],
+  NotebookRead: ["file_path"],
+  Edit: ["file_path"],
+  MultiEdit: ["file_path"],
+  Write: ["file_path"],
+  NotebookEdit: ["notebook_path", "file_path"],
+};
+
+/**
+ * The file a tool call names, **unclipped**, or `undefined` when it names none.
+ *
+ * Separate from {@link toolHeadline} because the two want different things from the same value: the
+ * headline is cut to fit a row, and a path with its head cut off is not a path any more. The
+ * headline stays the label; this is what the label points at.
+ */
+export function toolFilePath(toolName: string, input: unknown): string | undefined {
+  const keys = FILE_KEYS[toolName];
+  if (!keys) return undefined;
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return undefined;
+  const record = input as Record<string, unknown>;
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value !== "string") continue;
+    const text = value.trim();
+    if (text.length > 0) return text;
+  }
+  return undefined;
+}
+
+/**
  * A tool result as the text to show under the header.
  *
  * A string passes through; anything else is pretty-printed. Empty means "nothing to draw" — which

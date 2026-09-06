@@ -1,0 +1,55 @@
+/**
+ * A file path in a conversation, clicked against the real workbench.
+ *
+ * The grammar, the scope classification and what the link *calls* are all settled by unit tests
+ * (`filePaths.test.ts`, `pathScope.test.ts`, `fileLinks.test.ts`). What only this can settle is the
+ * seam none of them load: that a press resolves the path against the session's cwd, registers the
+ * folder, gets it past the `cadre://` provider, and lands the editor in **buddy mode's right
+ * group** — a group that does not exist until the click makes one (I2).
+ *
+ * Its own file because CI shards by file, and `serial` because the two cases share the scenario's
+ * persisted editor layout: a file left open by the first would be restored into the second and turn
+ * "opens" into "was already there".
+ */
+import { test, expect } from "./_fixtures.js";
+import { gotoScenario } from "./_ready";
+
+test.describe.serial("file paths in a conversation", () => {
+  test("clicking a path opens the file in the right group", async ({ page }) => {
+    await gotoScenario(page, "buddy-file-link");
+
+    // One group before: the session, full width (I1 + I3). This is what makes the assertion below
+    // about the *click* rather than about a layout that was already arranged.
+    await expect(page.locator(".editor-group-container")).toHaveCount(1);
+
+    const link = page.locator('[data-cadre-file-link$="/packages/client/src/sample.ts"]');
+    await expect(link).toHaveCount(1);
+    // Resolved against the session's cwd, which is the whole of what a relative path needs.
+    await expect(link).toHaveAttribute("data-cadre-file-link", "C:/work/cadre/packages/client/src/sample.ts");
+    // Inside the project, so it carries no "outside" mark.
+    await expect(link).toHaveAttribute("data-cadre-file-scope", "cwd");
+    await expect(link.locator("[data-cadre-file-outside]")).toHaveCount(0);
+
+    await link.click();
+
+    // A second group, holding the file - and the session still alone in the first.
+    await expect(page.locator(".editor-group-container")).toHaveCount(2);
+    const tab = page.locator(".tabs-container .tab", { hasText: /sample\.ts/ });
+    await expect(tab).toHaveCount(1);
+    await expect(page.locator(".editor-group-container").first().locator(".tab")).toHaveCount(1);
+  });
+
+  test("a second press focuses the file rather than opening a twin", async ({ page }) => {
+    await gotoScenario(page, "buddy-file-link");
+    const link = page.locator('[data-cadre-file-link$="/packages/client/src/sample.ts"]');
+    await link.click();
+    await expect(page.locator(".tabs-container .tab", { hasText: /sample\.ts/ })).toHaveCount(1);
+
+    await link.click();
+
+    // Still one tab and still two groups: `openEditor` on an already-open resource is a focus, and
+    // a third column is the defect buddy mode exists to prevent.
+    await expect(page.locator(".tabs-container .tab", { hasText: /sample\.ts/ })).toHaveCount(1);
+    await expect(page.locator(".editor-group-container")).toHaveCount(2);
+  });
+});
