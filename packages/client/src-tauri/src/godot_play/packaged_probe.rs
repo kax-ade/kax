@@ -3,7 +3,7 @@ use tauri::Manager;
 
 pub fn start(app: &tauri::AppHandle) {
     if std::env::var("CADRE_GODOT_PACKAGED_PROBE").as_deref() != Ok("1")
-        || app.config().identifier != "dev.cadre.godot-integration"
+        || app.config().identifier != "dev.cadre.godot-project-integration"
         || std::env::var("CADRE_CONFIG_DIR").as_deref()
             != Ok("/private/tmp/cadre-godot-play-evidence/packaged/state")
     {

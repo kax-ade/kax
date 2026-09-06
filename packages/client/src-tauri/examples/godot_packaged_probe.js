@@ -14,11 +14,24 @@
   };
   if (window.top === window) {
     (async () => {
-      const open = await until(() => {
-        const button=document.querySelector('section[aria-label="Plugins"] button[aria-label="Open Godot Play"]');
-        return button && !button.disabled && button;
-      });
-      open.click(); send("plugin-open", { scope:"project", entry:"project-sidebar" });
+      await until(() => document.querySelector('section[aria-label="Plugins"] button[aria-label="Open Godot Play"]'));
+      // Initial desktop navigation can finish after the roster first appears.
+      await delay(2000);
+      const restoredSessions=[...document.querySelectorAll('[data-cadre-session-pane]')].map(pane => ({ id:pane.dataset.sessionId, kind:pane.dataset.sessionKind }));
+      send("restored-layout", { sessions:restoredSessions });
+      if (restoredSessions.length) throw new Error("Fresh project fixture restored an unexpected session pane");
+      for (let attempt=0; attempt<3; attempt++) {
+        const open=document.querySelector('section[aria-label="Plugins"] button[aria-label="Open Godot Play"]');
+        if (open && !open.disabled) open.click();
+        for (let n=0; n<15; n++) {
+          if (document.querySelector('iframe[title="Godot Play"]')) {
+            send("plugin-open", { scope:"project", entry:"project-sidebar" });
+            return;
+          }
+          await delay(500);
+        }
+      }
+      throw new Error("Project sidebar did not open the Godot frame");
     })().catch(error => send("error", { message: String(error) }));
     window.addEventListener("message", async event => {
       if (event.data?.cadreGodotProbe !== "3d-running") return;

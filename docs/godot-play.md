@@ -147,11 +147,11 @@ pnpm --filter @cadre/client tauri build --features godot-embed-probe \
   --bundles app
 CADRE_CONFIG_DIR=/private/tmp/cadre-godot-play-evidence/packaged/state \
 CADRE_GODOT_PACKAGED_PROBE=1 CADRE_GODOT_PROBE_INPUT=1 \
-  'packages/client/src-tauri/target/release/bundle/macos/Cadre Godot Integration.app/Contents/MacOS/cadre-desktop'
+  'packages/client/src-tauri/target/release/bundle/macos/Cadre Godot Project Integration.app/Contents/MacOS/cadre-desktop'
 ```
 
 The fixed packaged steps require all three gates: the opt-in compile feature,
-that exact isolated state path, and the `dev.cadre.godot-integration` application
+that exact isolated state path, and the `dev.cadre.godot-project-integration` application
 identifier. Screenshots and logs stay under the fixture directory. This package
 is an engineering test artifact; normal desktop builds omit the feature.
 
@@ -168,16 +168,17 @@ plugin controls in both scenes:
 
 ![Plugin menu with the native layer hidden](images/godot-play/menu-open.png)
 
-The complete visual/input/lifecycle run verified keyboard movement, mouse clicks,
-separate modifier and side-button edges, capture release, scale-2 coordinates,
-window move/resize, and menu hiding. Switching away for 13.212 seconds and back
-preserved the same run ID and native context. A separate audio recheck with the
-same application binary reported CoreAudio output at approximately -30 dB.
+One complete run opened the plugin from the project sidebar with no agent
+session or fake vendor adapter. Both scenes received keyboard and mouse input,
+changed position, released capture with Option+Esc, and reported correct Retina
+scale-2 coordinates. Menus hid the native layer. Switching away for 13.210 seconds
+and back preserved the same run ID and native context; the run also exercised
+window movement and resizing. The same run reported CoreAudio output near -30 dB.
+Separate native regression tests cover modifier and side-button edges.
 
-These are two runs, not a single all-green run: the first run missed its brief
-startup tone, and the later audio run hit an unexplained test-harness navigation
-anomaly after confirming audio. An unrelated iframe timeout after the completed
-2D check was isolated to the engineering harness; its frame scope was corrected.
 The [machine-readable record](images/godot-play/verification.json) retains the
 checks, binary hashes, and limitations. Audio checks establish driver/mixer
-output, not human confirmation of speaker playback.
+output, not human confirmation of speaker playback. A separate default-feature-off
+release bundle also built and opened a native window; its binary contained none
+of the engineering input-harness markers. These are local development bundles,
+without a developer distribution signature or notarization.

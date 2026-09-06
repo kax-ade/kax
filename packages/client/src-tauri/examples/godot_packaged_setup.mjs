@@ -16,7 +16,7 @@ await mkdir(base+'/games',{recursive:true});
 for(const [from,to] of [['godot_fixture','3d'],['godot_fixture_2d','2d']])
   await cp(resolve(here,from),base+'/games/'+to,{recursive:true,filter:path=>!path.split('/').includes('.godot')&&!path.endsWith('/native-evidence.json')});
 await writeFile(base+'/state/godot-play.json',JSON.stringify({godotPath:godot}));
-await writeFile(base+'/tauri-probe.json',JSON.stringify({productName:'Cadre Godot Integration',identifier:'dev.cadre.godot-integration',app:{windows:[{label:'main',title:'Cadre Godot Integration',width:1280,height:820,dragDropEnabled:false}]},bundle:{targets:['app']},build:{beforeBuildCommand:'pnpm --filter @cadre/client build && env -u CARGO_TARGET_DIR pnpm --filter @cadre/client build:sidecar'}}));
+await writeFile(base+'/tauri-probe.json',JSON.stringify({productName:'Cadre Godot Project Integration',identifier:'dev.cadre.godot-project-integration',app:{windows:[{label:'main',title:'Cadre Godot Project Integration',width:1280,height:820,dragDropEnabled:false}]},bundle:{targets:['app']},build:{beforeBuildCommand:'pnpm --filter @cadre/client build && env -u CARGO_TARGET_DIR pnpm --filter @cadre/client build:sidecar'}}));
 const output=await open(base+'/daemon.log','w');
 const daemonEnv={...process.env,CADRE_CONFIG_DIR:base+'/state',CADRE_GODOT_PROBE_INPUT:'1'};
 delete daemonEnv.CADRE_FAKE_ADAPTER;
