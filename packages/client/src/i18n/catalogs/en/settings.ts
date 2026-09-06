@@ -59,25 +59,44 @@ export const settings = {
     navAria: "settings sections",
     closeAria: "close settings",
     appearance: "Appearance",
-    connection: "Connection",
+    /**
+     * The group over Engine and Node.js (design 2026-09-06 §D2).
+     *
+     * **"This machine", not "Machine".** A `MachineSettingsPage` already owns that word, and both
+     * surfaces carry a field for this box's name — two different places called the same thing, one
+     * of which is reachable for *any* machine. "This" is what says which.
+     */
+    thisMachine: "This machine",
+    /** The header over a grouped page: "This machine › Engine". */
+    thisMachineCrumb: "This machine › {{page}}",
+    engine: "Engine",
+    node: "Node.js",
     account: "Account",
     keybindings: "Keybindings",
     about: "About",
   },
+  /**
+   * Still `connection`, although the page is called Engine now.
+   *
+   * The catalog key is not the label: renaming it would touch every string in the block for a word
+   * only one of them contains, and `settings.modal.engine` is where the *name* lives. See the alias
+   * `SettingsModal.normalizeSection` keeps for the same reason at the route level.
+   */
   connection: {
+    /** One line saying whose engine this is, above two fields that address it. */
+    engineLead: "The engine on this machine, and where CADRE looks for it.",
     daemonUrl: "Daemon URL",
     daemonUrlAria: "daemon url",
     applyOnNextConnect: "Changes apply on next connect.",
-    displayName: "Display name",
-    displayNameAria: "display name",
-    /**
-     * Says whose name it is, because the field directly below is a *machine's*.
-     *
-     * Two unqualified "name" boxes in one column is the pair a reader fills in the wrong order, and
-     * the cost of that mistake is asymmetric: a person's name is cosmetic, while a machine's is what
-     * every workspace calls the box.
-     */
-    displayNameHint: "Your own name, shown to the people you share machines with.",
+    /*
+      `displayName*` is deleted (design 2026-09-06 §D4). The field wrote `state.name`, the identity a
+      local `client.hello` carries -- and on a relay the *username* identifies you, so the box
+      appeared to set your name and did not. The value survives with its `gui-<random6>` default;
+      nothing edits it, so nothing needs a label for it.
+
+      Its `displayNameHint` existed only to disambiguate it from the machine-name field below. With
+      the person's name gone there is one "name" on the page, so that hint went with it.
+    */
     machineName: "This machine's name",
     machineNameAria: "default machine name",
     machineNameSave: "Save",
@@ -112,6 +131,14 @@ export const settings = {
     node: "Node runtime",
     nodeHint:
       "Plugin services such as Asset Studio run on Node.js. CADRE uses the Node on this machine; choose a different one, or download one, if none is found.",
+    /*
+      The two things a *page* says when it has no runtime to describe. As a section it said nothing,
+      which was right among other content and became an apparently broken rail entry the moment
+      Node.js became a destination of its own. Two strings rather than one because they are different
+      facts: the first names a prerequisite and is durable, the second lasts one round trip.
+    */
+    nodeNoEngine: "There is no engine on this machine, so there is no runtime to configure. Start one under Engine.",
+    nodeChecking: "Asking this machine which Node.js it would use…",
     nodeUsing: "Using {{source}} Node v{{version}} at {{path}}",
     nodeSourceConfigured: "the configured",
     nodeSourceSystem: "the system",
