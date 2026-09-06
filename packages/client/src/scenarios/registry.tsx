@@ -10095,6 +10095,51 @@ export const SCENARIOS: Scenario[] = [
       );
     },
   },
+  {
+    id: "settings-node-bundled",
+    title: "Settings - This machine > Node.js, the bundled one chosen",
+    description:
+      "The selection that needs no protocol change (design 2026-09-06 §D6): with a system Node also "
+      + "present, Bundled is reached by pointing the configured path at the downloaded binary, "
+      + "because the daemon resolves configured before system before managed. All three rows are "
+      + "shown, each saying what it would supply.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      store.getState().setTransportMode({ mode: "direct" });
+      const managedPath = "C:\\Users\\dev\\.cadre\\node\\node-v22.12.0-win-x64\\node.exe";
+      const scenarioController: Controller = {
+        ...controller,
+        async readMachineName() {
+          return { name: null, hostname: "DESKTOP-4K7QH2", version: "v1" };
+        },
+        async readMachineNode() {
+          const managed = { path: managedPath, version: "22.12.0", source: "managed" as const };
+          return {
+            resolution: {
+              // Running the managed one *because* it is the configured one -- which is what the
+              // round trip through `machine.node.write` looks like from the other side.
+              node: { ...managed, source: "configured" as const },
+              configured: { path: managedPath, version: "22.12.0", error: null },
+              system: { path: "C:\\Program Files\\nodejs\\node.exe", version: "22.12.0", source: "system" as const },
+              systemError: null,
+              managed,
+              managedVersion: "22.12.0",
+              minimumMajor: 22,
+            },
+            version: "v1",
+            installing: false,
+          };
+        },
+      };
+      return renderComponent(
+        store,
+        scenarioController,
+        <SettingsModal open initialSection="node" onClose={() => {}} />,
+        scenarioDaemon(daemonRunning("app", true)),
+      );
+    },
+  },
   /**
    * The privacy switch **before**: a live P2P connection with relay-only off, so peers can see this
    * machine's address - and the line under the switch says exactly that rather than leaving the
