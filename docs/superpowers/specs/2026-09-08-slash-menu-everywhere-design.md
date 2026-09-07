@@ -123,12 +123,16 @@ Two additions:
 2. **Send understands a command.** `parseSlashInput(text, commands)` runs at the draft's send seam —
    the same parser, the one place. Intents:
    - `model <id>` → `setDraft(machineId, { model: id })`, clear the text, no spawn.
-   - `openModelPicker` (bare `/model`) → open the draft's own model control.
-   - `goal`, `loop`, `goalStatus`, `loopStatus`, `surface` → spawn with **no first message**; the
-     intent is parked in the controller as `pendingFirstIntents` beside `pendingFirstMessages`,
-     keyed by the spawn's `requestId`, and run when `created` lands (the same branch that sends a
-     first message today, same `alreadyKnown` guard, same failure cleanup). `surface` opens the
-     pane once the session is selected.
+   - `openModelPicker` (bare `/model`) → the `needsArgument` line. The argument stage (§5) lists
+     the roster the moment `/model ` is typed, so a second way to open a model picker would be a
+     second control for one choice.
+   - `goal`, `loop`, `goalStatus`, `loopStatus` → spawn with **no first message**; the intent is
+     parked in the controller as `pendingFirstIntents` beside `pendingFirstMessages`, keyed by the
+     spawn's `requestId`, and run when `created` lands (the same branch that sends a first message
+     today, same `alreadyKnown` guard, same failure cleanup).
+   - `surface` (`/diff`, `/review`, `/mcp`) → **refused** in a draft, through the same
+     `localRefusal` the menu greys the row with: a session that does not exist yet has nothing to
+     diff, review or list, and spawning one to open an empty pane is not what the line meant.
    - `refused`, `unsupported`, `needsArgument`, `tooLong` → the draft's existing error line, same
      catalogue keys the session composer uses.
    - `undefined` (vendor command or plain text) → today's path, text as the first message.

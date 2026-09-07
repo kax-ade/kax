@@ -64,6 +64,7 @@ function setup() {
     // See `DraftPanel.test.tsx`'s stub: the menu asks the endpoint, and nothing is the honest answer
     // for a machine with no CADRE profile.
     readMachineProviders: vi.fn(async () => undefined),
+    listCommands: vi.fn(async () => []),
   } as unknown as Controller;
   render(
     <AppProvider value={{ store, controller }}>

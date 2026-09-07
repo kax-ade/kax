@@ -24,6 +24,7 @@ export const spawn = {
     attachNewWorktree:
       "新工作树要等对话开始后才会创建，现在还没有地方放文件。请在“运行位置”里选择一个已有的工作树后再添加附件。",
     attachUnplaceable: "无法向这个文件夹添加附件。",
+    attachWithCommand: "附件随消息发送，不能随命令发送。请移除附件或改为输入消息。",
     attachmentsAria: "附件",
     attachmentRemoveAria: "移除 {{name}}",
     recentAria: "最近的文件夹",
@@ -90,7 +91,7 @@ export const spawn = {
 
   sendFailure: {
     keyRefused: "{{machine}} 尚未向您下发密钥，因此发送给它的内容都无法送达。请让它的所有者授予您访问权限。",
-    message: "您的消息未发送",
+    message: "您的消息未发送",
     questionAnswer: "您的答案未发送",
     questionSkip: "您的跳过未发送",
     rename: "您的重命名未发送",

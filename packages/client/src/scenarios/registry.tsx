@@ -738,6 +738,23 @@ function answerProjectAdd(mock: MockSessionTransport): void {
   };
 }
 
+/**
+ * Answer a draft's `commands.list` with `commands`, the way `answerProjectAdd` answers a registration:
+ * the same advertisement a session in that folder would get, so the draft's menu in a shot is the
+ * session's menu. Wrapped over whatever `send` already is, so it stacks with the other answerers.
+ */
+function answerCommandsList(mock: MockSessionTransport, commands: readonly SlashCommand[]): void {
+  const send = mock.send.bind(mock);
+  (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
+    send(command as never);
+    if (command.type !== "commands.list" || typeof command.requestId !== "string") return;
+    const { requestId, vendor, cwd } = command;
+    queueMicrotask(() => {
+      mock.emit({ type: "commands.list.result", requestId, vendor, cwd, commands: [...commands] } as never);
+    });
+  };
+}
+
 function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   const store = createSessionStore();
   activeScenarioStore = store;
@@ -957,7 +974,21 @@ const SLASH_ADVERTISEMENT: readonly SlashCommand[] = [
  * Shared by the `@` and `/` shots: the two differ only in what is typed, and a second copy of this
  * polling would be a second place for the `data-scenario-loading` handshake to go wrong.
  */
-function ScenarioTypeaheadMenu({ sessionId, text }: { sessionId: string; text: string }) {
+/**
+ * Type `text` into whichever composer `children` renders — a session's by default — and hold the
+ * loading marker until the typeahead has opened, so the shot is of the menu and not of the moment
+ * before it. The draft composer carries the same `data-cadre-composer` attribute, which is what lets
+ * one helper serve both.
+ */
+function ScenarioTypeaheadMenu({
+  sessionId,
+  text,
+  children,
+}: {
+  sessionId?: string;
+  text: string;
+  children?: React.ReactNode;
+}) {
   const [typed, setTyped] = useState(false);
   const done = useRef(false);
 
@@ -988,7 +1019,7 @@ function ScenarioTypeaheadMenu({ sessionId, text }: { sessionId: string; text: s
   return (
     <>
       {typed ? null : <span data-scenario-loading hidden />}
-      <SessionPanel sessionId={sessionId} />
+      {children ?? (sessionId === undefined ? null : <SessionPanel sessionId={sessionId} />)}
     </>
   );
 }
@@ -6612,6 +6643,57 @@ export const SCENARIOS: Scenario[] = [
         store,
         controller,
         <ScenarioTypeaheadMenu sessionId={sessionId} text="/mo" />,
+      );
+    },
+  },
+  {
+    /**
+     * **The argument stage.** The name is complete and a space typed, so the menu offers what may
+     * follow it — here `/goal`'s three status words — and Enter completes the word rather than
+     * sending. Free text after the name closes it; this is the one shape where it stays open.
+     */
+    id: "composer-slash-menu-argument",
+    title: "Composer - completing a command's argument",
+    description:
+      "Once a command's name is complete, the menu offers its arguments: pause, resume and clear "
+      + "for /goal; intervals and the same three for /loop; the machine's models for /model. "
+      + "Free text closes it, so the prompt after /loop 5m is never typed under a menu.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", mentionTranscriptSample());
+      store.getState().setCommands(sessionId, SLASH_ADVERTISEMENT);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioTypeaheadMenu sessionId={sessionId} text="/goal " />,
+      );
+    },
+  },
+  {
+    /**
+     * **The menu in a new-chat draft**, which had none: the draft is a plain textarea, and before
+     * this it answered `/` with nothing at all. The list is the daemon's answer to `commands.list`
+     * for the draft's machine, vendor and folder — the same advertisement a session there gets —
+     * with the three surfaces greyed, because a session that does not exist yet has nothing to
+     * diff, review or list.
+     */
+    id: "draft-slash-menu",
+    title: "New chat - the / menu before a session exists",
+    description:
+      "A draft asks the machine what it offers for the chosen vendor and folder and shows the same "
+      + "list a session would. /model changes the draft's model; /goal and /loop ride the spawn and "
+      + "run once the session exists; /diff, /review and /mcp are greyed - nothing exists to open yet.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      seedDraft(store, { path: SIDEBAR_PROJECT.path, vendor: "claude", model: "default" });
+      answerCommandsList(mock, SLASH_ADVERTISEMENT);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioTypeaheadMenu text="/">
+          <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />
+        </ScenarioTypeaheadMenu>,
       );
     },
   },

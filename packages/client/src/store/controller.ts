@@ -31,6 +31,7 @@ import type {
   SessionEventMsg,
   SessionHistoryResultMsg,
   SessionTaskOutputResultMsg,
+  SlashCommand,
   SpawnTargetMsg,
   Vendor,
   WorkspaceInviteResponse,
@@ -241,6 +242,17 @@ export function versionFor(
   return versions?.find((entry) => entry.vendor === vendor)?.version;
 }
 
+/**
+ * What a draft's `/` line asked for, run once the spawn it rode has a session. See
+ * {@link Controller.spawnTo}. The four verbs that *need* a session and can wait for one; `/model`
+ * changes the draft itself and never reaches here, and the surfaces are refused in a draft.
+ */
+export type FirstIntent =
+  | { kind: "goal"; objective: string }
+  | { kind: "goalStatus"; status: "active" | "paused" | "cleared" }
+  | { kind: "loop"; prompt: string; schedule: LoopSchedule }
+  | { kind: "loopStatus"; status: "active" | "paused" | "cleared" };
+
 export interface Controller {
   connect(): Promise<void>;
   connectRelay(machineId: string): Promise<void>;
@@ -305,6 +317,11 @@ export interface Controller {
    * afterwards, because a direct daemon connection dispatches synchronously: `engine.send` can deliver
    * `created` before it returns, so a caller registering the text after the spawn would already have
    * missed it.
+   *
+   * `firstIntent` is the same idea for a draft whose line was a CADRE command (`/goal ship it`):
+   * held against the same `requestId`, run on the same `created`, with the same awakening guard and
+   * the same retirement — and never sent as text, because a CADRE command handed to the agent is the
+   * two-engines failure the goal/loop design §11 exists to prevent. A draft passes one or the other.
    */
   spawnTo(
     target: SpawnTargetMsg,
@@ -312,6 +329,7 @@ export interface Controller {
     args: Record<string, unknown>,
     machineId?: string,
     firstMessage?: string,
+    firstIntent?: FirstIntent,
   ): void;
   openSession(sessionId: string): void;
   renameSession(sessionId: string, name: string): void;
@@ -726,6 +744,13 @@ export interface Controller {
    * never answered.
    */
   readMachinePlugins(machineId: string): Promise<MachinePluginsSnapshot>;
+  /**
+   * What a draft's `/` menu may offer on `machineId`, for `vendor` in `cwd` — the same merge a
+   * session there would be advertised, read from the machine's disk because no agent is running to
+   * be asked (`commands.list`). Rejects on timeout or with no connection; the caller falls back to
+   * CADRE's own commands, which is what the composer offered before the daemon could answer this.
+   */
+  listCommands(machineId: string, vendor: Vendor, cwd: string): Promise<SlashCommand[]>;
   /**
    * Turn one plugin on or off for `machineId`, and return the roster after the change.
    *
@@ -1162,6 +1187,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * fail-safe direction rather than a missing feature.
    */
   const pendingFirstMessages = new Map<string, { text: string; machineId: string | undefined }>();
+  /**
+   * The command half of the same idea: a draft whose line was `/goal …` or `/loop …`. Same key, same
+   * correlation rule, same lifetime — every path that forgets a first message forgets this too — and
+   * on landing it runs a command rather than sending text. See {@link Controller.spawnTo}.
+   */
+  const pendingFirstIntents = new Map<string, { intent: FirstIntent; machineId: string | undefined }>();
   const nextSpawnRequestId = (): string => {
     const entropy = `${Math.random().toString(36).slice(2, 8)}${Math.random().toString(36).slice(2, 8)}`;
     const requestId = `spawn-${entropy}-${++msgCounter}`;
@@ -1373,6 +1404,66 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       },
       { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.message"), draft: text }) },
     );
+  }
+
+  /*
+    The four automation verbs the `/` menu dispatches. Each is one line for the reason `setModel` is:
+    the protocol verbs were built for these commands and have been waiting for a caller —
+    `session.goal.set`'s own docstring names `/goal <condition>` as what produces it. What was
+    missing was never the daemon; it was anything in the GUI that could say it.
+
+    **`goalSet` and `loopSet` carry the reader's own words**, so unlike the two status verbs they are
+    *not* textless: the objective and the prompt are text somebody typed and would have to retype,
+    which is exactly what the `draft` slot exists to preserve on a failed send. The status verbs are
+    textless like `setSessionDone`: none of the user's typing is in them, so they must not displace a
+    failed message still holding the only copy of what somebody wrote.
+
+    Closures rather than methods so `runFirstIntent` — the `created` handler running a draft's
+    command — reaches them the same way the composer does.
+  */
+  function goalSet(sessionId: string, objective: string): boolean {
+    return send(
+      { type: "session.goal.set", sessionId, objective },
+      { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.goal"), draft: objective }) },
+    );
+  }
+  function goalSetStatus(sessionId: string, status: "active" | "paused" | "cleared"): boolean {
+    return send(
+      { type: "session.goal.setStatus", sessionId, status },
+      { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.goalStatus") }) },
+    );
+  }
+  function loopSet(sessionId: string, prompt: string, schedule: LoopSchedule): boolean {
+    return send(
+      { type: "session.loop.set", sessionId, prompt, schedule },
+      { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.loop"), draft: prompt }) },
+    );
+  }
+  function loopSetStatus(sessionId: string, status: "active" | "paused" | "cleared"): boolean {
+    return send(
+      { type: "session.loop.setStatus", sessionId, status },
+      { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.loopStatus") }) },
+    );
+  }
+
+  /** A draft's `/` command, run against the session its spawn produced. See `pendingFirstIntents`. */
+  function runFirstIntent(sessionId: string, intent: FirstIntent): void {
+    switch (intent.kind) {
+      case "goal":
+        goalSet(sessionId, intent.objective);
+        return;
+      case "goalStatus":
+        goalSetStatus(sessionId, intent.status);
+        return;
+      case "loop":
+        loopSet(sessionId, intent.prompt, intent.schedule);
+        return;
+      case "loopStatus":
+        loopSetStatus(sessionId, intent.status);
+        return;
+      default:
+        return;
+    }
   }
 
   function removeQueued(sessionId: string, queuedId: string): void {
@@ -2673,6 +2764,44 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     entry.resolve({ values: event.values, secretsSet: event.secretsSet });
   }
 
+  /**
+   * A draft's `commands.list`, one promise per ask. See {@link Controller.listCommands}.
+   *
+   * Its own map for the reason {@link pendingPlugins} has one: the answer is a command list, and a
+   * shared map would need a discriminant at every use to recover what the caller already knew.
+   */
+  const pendingCommandLists = new Map<string, Pending<SlashCommand[]> & { vendor: Vendor; cwd: string }>();
+
+  function askCommands(machineId: string, vendor: Vendor, cwd: string): Promise<SlashCommand[]> {
+    const what = `commands.list ${machineId}`;
+    return new Promise<SlashCommand[]>((resolve, reject) => {
+      const requestId = nextRequestId();
+      const timer = setTimeout(() => {
+        pendingCommandLists.delete(requestId);
+        reject(new Error(`${what} timeout`));
+      }, fsTimeoutMs);
+      pendingCommandLists.set(requestId, { resolve, reject, timer, machineId, vendor, cwd });
+      if (!engine.send({ type: "commands.list", machineId, vendor, cwd, requestId })) {
+        pendingCommandLists.delete(requestId);
+        clearTimeout(timer);
+        reject(new Error(`${what} was not sent: no connection to this machine`));
+      }
+    });
+  }
+
+  function settleCommandList(event: Extract<DaemonEventMsg, { type: "commands.list.result" }>): void {
+    const entry = pendingCommandLists.get(event.requestId);
+    if (!entry) return;
+    pendingCommandLists.delete(event.requestId);
+    clearTimeout(entry.timer);
+    // The daemon echoes what it was asked; an answer about another folder is not this answer.
+    if (event.vendor !== entry.vendor || event.cwd !== entry.cwd) {
+      entry.reject(new Error(`commands.list.result named ${event.vendor}/${event.cwd}, expected ${entry.vendor}/${entry.cwd}`));
+      return;
+    }
+    entry.resolve(event.commands);
+  }
+
   /** A refused or failed `machine.plugins.config` command. See {@link failPlugins}. */
   function failPluginConfig(requestId: string, reason: string): boolean {
     const entry = pendingPluginConfig.get(requestId);
@@ -2940,6 +3069,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingProviders,
         pendingPlugins,
         pendingPluginConfig,
+        pendingCommandLists,
         pendingDiscovery,
         pendingHistory,
         pendingTaskOutput,
@@ -2957,6 +3087,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
     for (const [requestId, held] of [...pendingFirstMessages]) {
       if (held.machineId === machineId) pendingFirstMessages.delete(requestId);
+    }
+    for (const [requestId, held] of [...pendingFirstIntents]) {
+      if (held.machineId === machineId) pendingFirstIntents.delete(requestId);
     }
   }
 
@@ -3139,6 +3272,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
     if (event.type === "machine.plugins.config.result") {
       settlePluginConfig(event);
+    }
+    // A draft's `/` menu asked; the answer finds its promise or is nobody's and is dropped.
+    if (event.type === "commands.list.result") {
+      settleCommandList(event);
     }
     if (event.type === "project.list.result") {
       for (const p of event.projects) requestWorktrees(p);
@@ -3334,7 +3471,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
        * thing that must survive a spawn that failed after `addDaemonProject` is what the person
        * wrote.
        */
-      if (answeredRequest !== undefined) pendingFirstMessages.delete(answeredRequest);
+      if (answeredRequest !== undefined) {
+        pendingFirstMessages.delete(answeredRequest);
+        pendingFirstIntents.delete(answeredRequest);
+      }
       // Floored at zero: a correlated refusal is authoritative on its own, so it must not drive the
       // count negative when the fallback gate would not have fired for it.
       spawnsAwaitingAnswer = Math.max(0, spawnsAwaitingAnswer - 1);
@@ -3527,6 +3667,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         if (!alreadyKnown) {
           sendInput(event.sessionId, first.text);
           if (first.machineId !== undefined) store.getState().discardDraft(first.machineId);
+        }
+      }
+      // The command half, on identical terms. See `pendingFirstIntents`.
+      const intent = event.requestId === undefined ? undefined : pendingFirstIntents.get(event.requestId);
+      if (intent !== undefined && event.requestId !== undefined) {
+        pendingFirstIntents.delete(event.requestId);
+        if (!alreadyKnown) {
+          runFirstIntent(event.sessionId, intent.intent);
+          if (intent.machineId !== undefined) store.getState().discardDraft(intent.machineId);
         }
       }
     }
@@ -3935,6 +4084,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * in the composer, and the Send button live again.
      */
     pendingFirstMessages.clear();
+    pendingFirstIntents.clear();
     // And the messages waiting to hear whether they were refused, for exactly the same reason: the
     // answer is never coming from this connection, and a `clientMsgId` that collides after a
     // reconnect would hand back a draft belonging to a command nobody refused.
@@ -4072,7 +4222,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         spawnUndelivered(machineId);
       }
     },
-    spawnTo(target, vendor, args, machineId, firstMessage) {
+    spawnTo(target, vendor, args, machineId, firstMessage, firstIntent) {
       selectOnNextCreate = true;
       spawnsAwaitingAnswer += 1;
       store.getState().setSpawnFailure(undefined);
@@ -4081,6 +4231,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // connection `engine.send` dispatches synchronously, so the `created` this text belongs to can
       // arrive inside the call below.
       if (firstMessage !== undefined) pendingFirstMessages.set(requestId, { text: firstMessage, machineId });
+      if (firstIntent !== undefined) pendingFirstIntents.set(requestId, { intent: firstIntent, machineId });
       // "local" (not "gui"): the daemon echoes command.machineId into the session summary, and
       // only "local" matches the synthesized local machine, so the session groups correctly.
       if (!engine.send({
@@ -4090,6 +4241,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         // `created` will ever arrive to carry it, so leaving the entry would hand this text to
         // whichever spawn succeeded next - the same mistake the refusal path at `handle` avoids.
         pendingFirstMessages.delete(requestId);
+        pendingFirstIntents.delete(requestId);
         spawnUndelivered(machineId ?? "local");
       }
     },
@@ -4123,66 +4275,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         },
       );
     },
-    setLoopStatus(sessionId, status) {
-      return send(
-        { type: "session.loop.setStatus", sessionId, status },
-        // Textless, like `setSessionDone`: none of the user's typing is in this, so it must not
-        // displace a failed message still holding the only copy of what somebody wrote.
-        {
-          sessionId,
-          failure: () => ({
-            sessionId,
-            what: translate("spawn.sendFailure.loopStatus"),
-          }),
-        },
-      );
-    },
-    /*
-      The three the `/` menu dispatches. Each is one line for the reason `setModel` is: the protocol
-      verbs were built for these commands and have been waiting for a caller — `session.goal.set`'s
-      own docstring names `/goal <condition>` as what produces it. What was missing was never the
-      daemon; it was anything in the GUI that could say it.
-
-      **`setGoal` and `setLoop` carry the reader's own words**, so unlike `setLoopStatus` they are
-      *not* textless: the objective and the prompt are text somebody typed and would have to retype,
-      which is exactly what the `draft` slot exists to preserve on a failed send.
-    */
-    setGoal(sessionId, objective) {
-      return send(
-        { type: "session.goal.set", sessionId, objective },
-        {
-          sessionId,
-          failure: () => ({
-            sessionId,
-            what: translate("spawn.sendFailure.goal"),
-            draft: objective,
-          }),
-        },
-      );
-    },
-    setGoalStatus(sessionId, status) {
-      return send(
-        { type: "session.goal.setStatus", sessionId, status },
-        // Textless, like `setLoopStatus`: `/goal clear` holds none of the user's writing.
-        {
-          sessionId,
-          failure: () => ({ sessionId, what: translate("spawn.sendFailure.goalStatus") }),
-        },
-      );
-    },
-    setLoop(sessionId, prompt, schedule) {
-      return send(
-        { type: "session.loop.set", sessionId, prompt, schedule },
-        {
-          sessionId,
-          failure: () => ({
-            sessionId,
-            what: translate("spawn.sendFailure.loop"),
-            draft: prompt,
-          }),
-        },
-      );
-    },
+    // The four automation verbs are closures (`loopSetStatus` and the three beside it) rather than
+    // bodies here, because the `created` handler runs a draft's command through the same functions.
+    setLoopStatus: loopSetStatus,
+    setGoal: goalSet,
+    setGoalStatus: goalSetStatus,
+    setLoop: loopSet,
     attach(sessionId) {
       attachCounts.set(sessionId, (attachCounts.get(sessionId) ?? 0) + 1);
       // `resumeSeq`, not 0: a panel that mounts while the connection is down attaches for real
@@ -4553,6 +4651,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         profiles: config.profiles.map((profile) => ({ ...profile, models: [...profile.models] })),
         requestId,
       }));
+    },
+    listCommands(machineId, vendor, cwd) {
+      return askCommands(machineId, vendor, cwd);
     },
     readMachinePlugins(machineId) {
       if (!machinePluginsReachable(machineId)) {

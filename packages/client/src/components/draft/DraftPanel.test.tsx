@@ -1,7 +1,7 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { MachineInfo, ProjectInfo } from "@cadre/protocol";
+import type { MachineInfo, ProjectInfo, SlashCommand } from "@cadre/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { MAX_DRAFT_TEXT } from "../../store/drafts.js";
@@ -70,9 +70,15 @@ function stubController(over: Partial<Controller> = {}): Controller {
     // nothing is the ordinary case — a machine on CLI login has no profile to report — and it is
     // what keeps these cases about drafts rather than about providers.
     readMachineProviders: vi.fn(async () => undefined),
+    // The `/` menu asks the machine what it offers. CADRE's six is the honest stand-in for a daemon
+    // with nothing of the user's on disk, and keeps these cases about drafts rather than commands.
+    listCommands: vi.fn(async () => CADRE_SIX),
     ...over,
   } as unknown as Controller;
 }
+
+const CADRE_SIX: SlashCommand[] = ["goal", "loop", "model", "diff", "review", "mcp"]
+  .map((name) => ({ name, source: "cadre" as const }));
 
 function setup(options: { projects?: ProjectInfo[]; controller?: Controller } = {}) {
   const store = createSessionStore();
@@ -871,5 +877,170 @@ describe("the mint effect", () => {
     act(() => store.getState().closeDraft("m-1"));
 
     expect(store.getState().drafts["m-1"]).toBeUndefined();
+  });
+});
+
+/**
+ * The `/` menu in a draft (slash-menu spec §4). A draft has no session, so the menu asks the machine
+ * what it offers, and a command typed here either changes the draft, rides the spawn as an intent, or
+ * is refused with a reason — and never travels to the agent as text.
+ */
+describe("the / menu in a draft", () => {
+  /** A draft with folder, provider and model chosen: the state every case below starts from. */
+  async function ready(over: Partial<Controller> = {}) {
+    const user = userEvent.setup();
+    const { store, controller } = setup({ controller: stubController(over) });
+    await choose(user, /folder/i, "C:/work/cadre");
+    await choose(user, /provider/i, "claude");
+    await choose(user, /model/i, "Default");
+    return { user, store, controller };
+  }
+
+  it("opens on / with what the machine offers, vendor rows after CADRE's", async () => {
+    const listCommands = vi.fn(async () => [
+      ...CADRE_SIX,
+      { name: "compact", source: "vendor" as const, description: "Free up context" },
+    ]);
+    const { user } = await ready({ listCommands });
+    await user.click(message());
+    await user.type(message(), "/");
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(7));
+    expect(listCommands).toHaveBeenCalledWith("m-1", "claude", "C:/work/cadre");
+    const rows = screen.getAllByRole("option").map((row) => row.textContent ?? "");
+    expect(rows[0]).toContain("/goal");
+    expect(rows[6]).toContain("/compact");
+  });
+
+  it("offers CADRE's own commands when the machine does not answer", async () => {
+    const { user } = await ready({ listCommands: vi.fn(async () => { throw new Error("timeout"); }) });
+    await user.click(message());
+    await user.type(message(), "/");
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(6));
+  });
+
+  /** The three surfaces need a session that exists; in a draft the row says so before Enter does. */
+  it("greys /diff, /review and /mcp, and refuses them on send", async () => {
+    const { user, controller } = await ready();
+    await user.click(message());
+    await user.type(message(), "/diff");
+    const row = await screen.findByRole("option");
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    expect(row.textContent).toContain("/diff is not available here.");
+    // Dismiss the menu so Enter reaches the send, which is the reader insisting.
+    await user.keyboard("{Escape}");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("/diff is not available here.")).toBeDefined();
+    expect(controller.spawnTo).not.toHaveBeenCalled();
+  });
+
+  it("/model <id> sets the draft's model and spawns nothing", async () => {
+    const { user, store, controller } = await ready();
+    await user.click(message());
+    await user.type(message(), "/model claude-sonnet-5{Enter}");
+    await waitFor(() => expect(store.getState().drafts["m-1"]?.model).toBe("claude-sonnet-5"));
+    expect(controller.spawnTo).not.toHaveBeenCalled();
+    expect(message().value).toBe("");
+  });
+
+  /**
+   * The completion path, with a model the machine advertises: the first Enter completes the id from
+   * the argument stage, the second sends. The case above types an id the roster does not hold and so
+   * covers the free-text path; this one covers the row.
+   */
+  it("/model completes an advertised id from the menu, then sets it on send", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().setMachines([{
+      ...STUDIO,
+      models: [
+        { vendor: "claude", id: "default", label: "Default", source: "vendor" },
+        { vendor: "claude", id: "claude-sonnet-5", label: "Sonnet 5", source: "vendor" },
+      ],
+    }]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [PROJECT] });
+    store.getState().setDraft("m-1", { path: PROJECT.path, vendor: "claude", model: "default" });
+    const controller = stubController();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <DraftPanel machineId="m-1" />
+      </AppProvider>,
+    );
+
+    await user.click(message());
+    await user.type(message(), "/model son");
+    await waitFor(() => expect(screen.getByRole("option").textContent).toContain("claude-sonnet-5"));
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(message().value).toBe("/model claude-sonnet-5 "));
+    expect(controller.spawnTo).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(store.getState().drafts["m-1"]?.model).toBe("claude-sonnet-5"));
+    expect(controller.spawnTo).not.toHaveBeenCalled();
+    // And the control now shows what the line set, so the two agree.
+    expect(screen.getByLabelText(/model/i).textContent).toContain("Sonnet 5");
+  });
+
+  /**
+   * A command spawns with no message, and attached files are named in the message — so a command
+   * beside attachments is refused before anything is uploaded, with the files kept. Raised by an
+   * independent review, which found the upload happening and the paths going nowhere.
+   */
+  it("refuses a command while files are attached, and uploads nothing", async () => {
+    const user = userEvent.setup();
+    const writeFile = vi.fn(async () => {});
+    const store = createSessionStore();
+    store.getState().setMachines([{ ...STUDIO, pathStyle: "windows" }]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [NOTES] });
+    store.getState().setDraft("m-1", { path: NOTES.path, vendor: "claude", model: "default" });
+    const controller = stubController({ makeDir: vi.fn(async () => {}), writeFile } as unknown as Partial<Controller>);
+    render(
+      <AppProvider value={{ store, controller }}>
+        <DraftPanel machineId="m-1" />
+      </AppProvider>,
+    );
+
+    await user.upload(
+      document.querySelector("input[type=file]") as HTMLInputElement,
+      new File(["hello"], "notes.txt", { type: "text/plain" }),
+    );
+    expect(screen.getByLabelText("attachments").textContent).toContain("notes.txt");
+    await user.click(message());
+    await user.type(message(), "/goal ship it{Enter}");
+
+    expect(await screen.findByText(/Attached files travel with a message/)).toBeDefined();
+    expect(controller.spawnTo).not.toHaveBeenCalled();
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("attachments").textContent).toContain("notes.txt");
+    expect(message().value).toBe("/goal ship it");
+  });
+
+  it("/goal spawns with no first message and the objective as the intent", async () => {
+    const { user, controller } = await ready();
+    await user.click(message());
+    await user.type(message(), "/goal ship it{Enter}");
+    await waitFor(() => expect(controller.spawnTo).toHaveBeenCalled());
+    const call = (controller.spawnTo as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    expect(call[1]).toBe("claude");
+    expect(call[4]).toBeUndefined();
+    expect(call[5]).toEqual({ kind: "goal", objective: "ship it" });
+  });
+
+  it("a bare /goal is told what it is missing, and spawns nothing", async () => {
+    const { user, controller } = await ready();
+    await user.click(message());
+    await user.type(message(), "/goal");
+    await user.keyboard("{Escape}{Enter}");
+    expect(await screen.findByText("/goal needs something after it.")).toBeDefined();
+    expect(controller.spawnTo).not.toHaveBeenCalled();
+  });
+
+  /** A vendor's command is text to CADRE: it goes where the first message goes. */
+  it("a vendor command travels as the first message", async () => {
+    const listCommands = vi.fn(async () => [...CADRE_SIX, { name: "compact", source: "vendor" as const }]);
+    const { user, controller } = await ready({ listCommands });
+    await user.click(message());
+    await user.type(message(), "/compact");
+    await user.keyboard("{Escape}{Enter}");
+    await waitFor(() => expect(controller.spawnTo).toHaveBeenCalled());
+    expect((controller.spawnTo as ReturnType<typeof vi.fn>).mock.calls[0]![4]).toBe("/compact");
   });
 });
