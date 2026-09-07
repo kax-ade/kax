@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { test, expect } from './_fixtures.js';
 import { gotoScenario } from './_ready.js';
 
@@ -45,4 +46,13 @@ test('the asset list stays visible beside the editor in a narrow pane', async ({
   expect(list!.x + list!.width).toBeLessThanOrEqual(editor!.x);
   await view.getByRole('option', {name:/hero.png/}).click();
   await expect(view.getByRole('listbox', {name:'2D resources'})).toBeVisible();
+  const longPath = 'evidence/improvement/before/assets/moonwood/characters/long-path.png';
+  await page.evaluate(path => { const state = window.__cadre2dFixture!; state.files.set(path, {...state.files.get('art/hero.png')!}); }, longPath);
+  await view.getByLabel('Search resources').fill('long-path');
+  const row = view.getByRole('option', {name:/long-path.png/});
+  await expect(row).toBeVisible();
+  const bounds = await row.boundingBox(), caption = await row.locator('small').boundingBox();
+  expect(caption!.y + caption!.height).toBeLessThanOrEqual(bounds!.y + bounds!.height);
+  await expect(row).toHaveAttribute('title', longPath);
+  await page.screenshot({path: fileURLToPath(new URL('../screenshots/2d-permanent-asset-list.png', import.meta.url))});
 });
