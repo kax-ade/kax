@@ -8,6 +8,7 @@ import type {
   MachineModel,
   MachinePermission,
   MachinePluginStateMsg,
+  PluginScopeLevelMsg,
   NodeRuntimeResolutionMsg,
   OrgEvent,
   OrgTree,
@@ -30,6 +31,7 @@ import {
   type ConnectionState,
   type ContextId,
   type MachineAccessStatus,
+  type MachinePluginCapability,
   type MachineRow,
   type JoinedServer,
   type PinnedWorkspace,
@@ -734,7 +736,11 @@ export interface SessionState {
    * disabled plugin would still show enabled to the session header's action row until the next
    * `machine.plugins.read`.
    */
-  setMachinePlugins(machineId: string, plugins: readonly MachinePluginStateMsg[], supportsProjectContext?: boolean, contextId?: ContextId): void;
+  /**
+   * Record one machine's roster and what its daemon can do with it. The third argument is the
+   * capability: the older boolean alone, or the object that also carries `supportedLevels`.
+   */
+  setMachinePlugins(machineId: string, plugins: readonly MachinePluginStateMsg[], capability?: boolean | MachinePluginCapability, contextId?: ContextId): void;
   setMachinePluginsError(machineId: string, error: string): void;
   /** Drop a roster learned from a connection that no longer exists. */
   clearMachinePlugins(machineId: string): void;
@@ -2518,11 +2524,12 @@ export function createSessionStore(options: {
         ctx.machines = new Map(ctx.machines).set(machineId, { ...row, pluginsError: error });
       });
     },
-    setMachinePlugins: (machineId, plugins, supportsProjectContext, contextId) => {
+    setMachinePlugins: (machineId, plugins, capability, contextId) => {
+      const { supportsProjectContext, supportedLevels } = typeof capability === "object" ? capability : { supportsProjectContext: capability, supportedLevels: undefined };
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         const row = ctx.machines.get(machineId);
         if (row === undefined) return UNCHANGED;
-        ctx.machines = new Map(ctx.machines).set(machineId, { ...row, plugins, supportsProjectContext, pluginsError: undefined });
+        ctx.machines = new Map(ctx.machines).set(machineId, { ...row, plugins, supportsProjectContext, supportedLevels, pluginsError: undefined });
       });
     },
     clearMachinePlugins: (machineId) => {

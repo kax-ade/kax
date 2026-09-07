@@ -12,6 +12,7 @@ const TARGETS = [
   "SessionOccupant",
   "RelayFrame",
   "WorkspaceArchiveSettingsRequest",
+  "PluginScope",
 ];
 const PER_TARGET = 5_000;
 
@@ -40,7 +41,10 @@ const FIELDS: Record<string, unknown[]> = {
   recoveryMode: ["none", "guardians", "org-key", undefined],
   orgRecoveryPublicKey: ["abc", "   ", "\t\n ", null, undefined],
   archiveRetentionDays: [0, 30, undefined],
+  min: ["app", "machine", "project", "session", undefined],
+  max: ["app", "machine", "project", "session", undefined],
 };
+const SCOPE_ORDER: Record<string, number> = { app: 0, machine: 1, project: 2, session: 3 };
 
 /**
  * The antecedent and consequent of each spliced `if`/`then` rule, so the fuzz can prove it
@@ -72,6 +76,12 @@ const RULES: Record<string, { fires: (i: Record<string, unknown>) => boolean; ho
   WorkspaceArchiveSettingsRequest: {
     fires: (i) => i["recoveryMode"] === "org-key",
     holds: (i) => typeof i["orgRecoveryPublicKey"] === "string" && i["orgRecoveryPublicKey"].trim() !== "",
+  },
+  // src/plugins.ts — scope.min must not exceed scope.max. The rule fires whenever min is above
+  // `app` (an `app` min bounds nothing), and holds when max is at least min.
+  PluginScope: {
+    fires: (i) => typeof i["min"] === "string" && i["min"] !== "app",
+    holds: (i) => typeof i["max"] === "string" && SCOPE_ORDER[i["max"] as string]! >= SCOPE_ORDER[i["min"] as string]!,
   },
 };
 

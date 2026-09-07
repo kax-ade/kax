@@ -314,7 +314,7 @@ describe("conformance vectors", () => {
       "numbers.json": 5,
       "open-enum.json": 10,
       "path-style.json": 9,
-      "refinements.json": 20,
+      "refinements.json": 24,
       "session-state.json": 15,
       "unions.json": 6,
     });
@@ -348,6 +348,7 @@ describe("conformance vectors", () => {
       "FsListDirResult",
       "MachineInfo",
       "PlanEntry",
+      "PluginScope",
       "PtyInput",
       "PtyOutput",
       "PtyTarget",
@@ -360,7 +361,7 @@ describe("conformance vectors", () => {
       "WorkspaceArchiveSettingsRequest",
     ]);
     const defs = Object.keys((await buildArtifact("permissive")).$defs);
-    expect(defs.length).toBe(442);
+    expect(defs.length).toBe(446);
     // Every named schema has to be a `$def`, or the ratio is being computed against a
     // denominator the numerator is not drawn from.
     expect(named.filter((name) => !defs.includes(name))).toEqual([]);
@@ -383,6 +384,7 @@ describe("conformance vectors", () => {
       "path-style.json": ["DaemonInfoResult", "MachineInfo", "UplinkHello"],
       "refinements.json": [
         "BinaryFrameHeader",
+        "PluginScope",
         "RelayFrame",
         "SessionOccupant",
         "WorkspaceArchiveSettingsRequest",

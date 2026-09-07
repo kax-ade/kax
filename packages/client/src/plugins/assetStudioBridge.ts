@@ -27,10 +27,10 @@ import {
 import {
   PLUGIN_BRIDGE_MAX_BLOB_BYTES,
   pluginBridgeBinaryResult,
-  registerPluginBridgeMethod,
+  registerMachinePluginBridgeMethod,
   type PluginBridgeBinaryResult,
   type PluginBridgeCallContext,
-  type PluginBridgeIdentity,
+  type PluginMachineBridgeIdentity,
 } from "../workbench/pluginBridge.js";
 import { requestPluginInstanceClose } from "../workbench/pluginPane.js";
 import { AssetStudioDownloadRefused } from "./assetStudioTransfers.js";
@@ -62,7 +62,7 @@ export const ASSET_STUDIO_BAD_PARAMS = "the parameters for this method are malfo
 export const ASSET_STUDIO_PREVIEW_TOO_LARGE = "the preview is not within the transfer size bounds";
 
 /** Exactly the five fields the bridge validated -- the daemon checks the same five. */
-function callIdentity(identity: PluginBridgeIdentity): PluginIdentity {
+function callIdentity(identity: PluginMachineBridgeIdentity): PluginIdentity {
   return {
     machineId: identity.machineId,
     sessionId: identity.sessionId,
@@ -87,12 +87,12 @@ function isUploadParams(raw: unknown): raw is AssetStudioBridgeUploadParams {
 
 /**
  * Register every Asset Studio method on the editor contribution's bridge; one disposer for the lot.
- * Idempotent: `registerPluginBridgeMethod` keys on (plugin, contribution, method) and replaces.
+ * Idempotent: `registerMachinePluginBridgeMethod` keys on (plugin, contribution, method) and replaces.
  */
 export function registerAssetStudioBridge(): () => void {
   const disposers: (() => void)[] = [registerStudioWorkspaceBridge()];
-  const register = (method: string, requiresWrite: boolean, handler: Parameters<typeof registerPluginBridgeMethod>[3]["handler"]) =>
-    disposers.push(registerPluginBridgeMethod(ASSET_STUDIO_PLUGIN_ID, ASSET_STUDIO_EDITOR_CONTRIBUTION, method, { requiresWrite, handler }));
+  const register = (method: string, requiresWrite: boolean, handler: Parameters<typeof registerMachinePluginBridgeMethod>[3]["handler"]) =>
+    disposers.push(registerMachinePluginBridgeMethod(ASSET_STUDIO_PLUGIN_ID, ASSET_STUDIO_EDITOR_CONTRIBUTION, method, { requiresWrite, handler }));
 
   for (const method of ASSET_STUDIO_METHODS) {
     // `download` is reached only through `host.preview`, which redeems the token in this page.
@@ -116,7 +116,7 @@ export function registerAssetStudioBridge(): () => void {
 }
 
 /** `upload`: take the staged bytes (freeing them whatever happens next) and put them on the wire. */
-async function uploadStaged(params: unknown, identity: PluginBridgeIdentity, context: PluginBridgeCallContext): Promise<unknown> {
+async function uploadStaged(params: unknown, identity: PluginMachineBridgeIdentity, context: PluginBridgeCallContext): Promise<unknown> {
   if (!isUploadParams(params)) throw new Error(ASSET_STUDIO_BAD_PARAMS);
   const runtime = requirePluginHostRuntime();
   const bytes = context.takeBlob(params.blobId);
@@ -128,7 +128,7 @@ async function uploadStaged(params: unknown, identity: PluginBridgeIdentity, con
  * `host.preview`: redeem a token in the host and hand the frame the bytes it will render or save.
  * The token is parsed, never trusted -- its `byteLength` sizes the buffer this page assembles.
  */
-async function previewBytes(params: unknown, identity: PluginBridgeIdentity): Promise<PluginBridgeBinaryResult | AssetStudioBridgePreviewRefusal> {
+async function previewBytes(params: unknown, identity: PluginMachineBridgeIdentity): Promise<PluginBridgeBinaryResult | AssetStudioBridgePreviewRefusal> {
   const parsed = DownloadToken.safeParse((params as { token?: unknown } | null)?.token);
   if (!parsed.success) throw new Error(ASSET_STUDIO_BAD_PARAMS);
   // Declared past what the bridge will hand over: refused before a byte is asked for, rather than
@@ -152,7 +152,7 @@ async function previewBytes(params: unknown, identity: PluginBridgeIdentity): Pr
 }
 
 /** `host.close`: the bridge already proved `instanceId` is this pane's own. `closed: false` is a race, not an error. */
-function closeOwnTab(identity: PluginBridgeIdentity): { closed: boolean } {
+function closeOwnTab(identity: PluginMachineBridgeIdentity): { closed: boolean } {
   return {
     closed: requestPluginInstanceClose({
       pluginId: identity.pluginId, contributionId: identity.contributionId, sessionId: identity.sessionId,
@@ -163,7 +163,7 @@ function closeOwnTab(identity: PluginBridgeIdentity): { closed: boolean } {
 }
 
 /** `host.sendAgent`: type `text` into the session this tab is bound to. A write: observers may not prompt. */
-async function sendAgent(params: unknown, identity: PluginBridgeIdentity, signal?: AbortSignal): Promise<{ sent: boolean }> {
+async function sendAgent(params: unknown, identity: PluginMachineBridgeIdentity, signal?: AbortSignal): Promise<{ sent: boolean }> {
   const text = (params as { text?: unknown } | null)?.text;
   if (typeof text !== "string" || text.trim().length === 0) throw new Error(ASSET_STUDIO_BAD_PARAMS);
   return { sent: await requirePluginHostRuntime().sendInput(callIdentity(identity), text, signal) };

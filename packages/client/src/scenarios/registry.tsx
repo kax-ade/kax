@@ -2276,7 +2276,8 @@ function WorkbenchBoot({
         setMachinePluginEnabled(pluginId: string, enabled: boolean) {
           const current = store.getState().machines.get(machineId)?.plugins ?? [];
           const next = current.map((plugin) => (plugin.manifest.id === pluginId ? { ...plugin, enabled } : plugin));
-          store.getState().setMachinePlugins(machineId, next, store.getState().machines.get(machineId)?.supportsProjectContext);
+          const row = store.getState().machines.get(machineId);
+          store.getState().setMachinePlugins(machineId, next, { supportsProjectContext: row?.supportsProjectContext, supportedLevels: row?.supportedLevels });
           // Both writes `Controller.settlePlugins` would make -- see the note where the plugin
           // roster is first seeded in `workbenchScenario`.
           mirrorMachinePlugins(machineId, next);
@@ -2698,7 +2699,7 @@ function workbenchScenario(
         || (options.godotPlayEnabled === true && plugin.manifest.id === "godot-play")
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "gear-zero-sync"),
     }));
-    store.getState().setMachinePlugins("machine-studio", enabled, true);
+    store.getState().setMachinePlugins("machine-studio", enabled, { supportsProjectContext: true, supportedLevels: ["machine", "project", "session"] });
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
     // paths read this, never the store -- see `pluginRegistry.ts`'s header). A real boot keeps the
     // two in step through `Controller.settlePlugins`; this scenario has no controller round trip
@@ -3521,10 +3522,10 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       name: "2D Asset Studio",
       version: "0.2.0",
       description: "FluxSprite game asset studio, hosted as an isolated CADRE plugin.",
-      permissions: ["network", "storage"],
+      permissions: ["network", "storage", "downloads"],
       contributions: [
-        { kind: "editor", id: "asset-studio.editor", title: "2D Asset Studio", entry: "asset-studio.html" },
-        { kind: "service", id: "asset-studio.service", name: "Asset Studio Service" },
+        { kind: "editor", id: "asset-studio.editor", title: "2D Asset Studio", entry: "asset-studio.html", scope: { min: "project", max: "session" } },
+        { kind: "service", id: "asset-studio.service", name: "Asset Studio Service", scope: { min: "project", max: "session" } },
       ],
     },
     // Disabled is the default for every plugin on a fresh machine; the `-enabled` scenario is the
@@ -3538,7 +3539,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       version: "0.1.0",
       description: "A small companion that floats over the workbench and mirrors what the active session's agent is doing.",
       permissions: [],
-      contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "desktop-pet.html" }],
+      contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "desktop-pet.html", scope: { min: "app", max: "app" } }],
     },
     enabled: false,
   },
@@ -3577,7 +3578,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       description: "Upstream PBRRender model viewer for GLB, glTF and FBX assets, hosted as an isolated read-only CADRE plugin.",
       permissions: [],
       contributions: [
-        { kind: "editor", id: "3d-previewer.editor", title: "3D Asset Studio", entry: "3d-previewer.html" },
+        { kind: "editor", id: "3d-previewer.editor", title: "3D Asset Studio", entry: "3d-previewer.html", scope: { min: "project", max: "project" } },
       ],
     },
     enabled: false,
@@ -3590,8 +3591,8 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       description: "Turns the session's Godot 4 project into a visual asset library and an editable screen-design canvas, then hands the agent a strict implementation contract. Project scripts are never executed and source scenes are never edited.",
       permissions: ["storage"],
       contributions: [
-        { kind: "editor", id: "ui-studio.editor", title: "UI Studio", entry: "ui-studio.html" },
-        { kind: "service", id: "ui-studio.service", name: "UI Studio Service" },
+        { kind: "editor", id: "ui-studio.editor", title: "UI Studio", entry: "ui-studio.html", scope: { min: "project", max: "session" } },
+        { kind: "service", id: "ui-studio.service", name: "UI Studio Service", scope: { min: "project", max: "session" } },
       ],
       settings: [
         { key: "godotPath", kind: "text", label: "Godot executable", labels: { "zh-CN": "Godot 可执行文件" }, placeholder: "/Applications/Godot.app/Contents/MacOS/Godot" },

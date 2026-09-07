@@ -5,7 +5,7 @@
  */
 
 import { afterEach, describe, expect, it } from "vitest";
-import { PET_EXTENT, PET_MOVE } from "@cadre/desktop-pet-plugin/contract";
+import { PET_EXTENT, PET_MOVE, PET_STATE, type PetState } from "@cadre/desktop-pet-plugin/contract";
 import { PluginBridgeSession, resetPluginBridgeMethods, type PluginBridgeCallRequest } from "../workbench/pluginBridge.js";
 import {
   WIDGET_HEIGHT,
@@ -37,6 +37,26 @@ function petSession(): PluginBridgeSession {
 afterEach(() => {
   resetPluginBridgeMethods();
   resetPluginWidgetPrefsForTest();
+});
+
+describe("pet.state for an app-level widget", () => {
+  it("follows the active chat when the frame is bound to no session", async () => {
+    const live = { sessionId: "s-2", machineId: "m-2", vendor: "claude", cwd: "/g", name: "s-2", status: "running", startedAt: "", lastSeq: 0, state: "alive", tracked: true } as const;
+    let activeSessionId: string | undefined = "s-2";
+    registerDesktopPetBridge({ getState: () => ({
+      activeSessionId,
+      sessions: new Map([["s-2", live]]),
+      machines: new Map([["m-2", { online: true }]]),
+      transcripts: new Map(),
+    }) });
+    const { sessionId: _s, machineId: _m, ...unbound } = IDENTITY;
+    const session = new PluginBridgeSession(unbound, () => true);
+    const ask = async () => (await session.handle({ ...request(PET_STATE), ...unbound, machineId: undefined, sessionId: undefined } as PluginBridgeCallRequest)) as { result?: PetState };
+    expect((await ask()).result?.mood).toBe("idle");
+    // Nothing active: the pet has no chat to watch.
+    activeSessionId = undefined;
+    expect((await ask()).result?.mood).toBe("sleeping");
+  });
 });
 
 describe("pet.extent", () => {

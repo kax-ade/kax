@@ -1,5 +1,6 @@
 import { PluginSidebar } from "./PluginSidebar.js";
 import { PluginAgentTargetDialog } from "./PluginAgentTargetDialog.js";
+import { PluginTargetDialog } from "./PluginTargetDialog.js";
 import { PLUGIN_EDITOR_TYPE_ID } from "../workbench/pluginPane.js";
 import { useCallback, useEffect, useRef } from "react";
 import { WorkspaceRail } from "./WorkspaceRail.js";
@@ -604,6 +605,7 @@ export function AppShell() {
           <WorkspaceNav />
           <PluginSidebar />
           <PluginAgentTargetDialog />
+          <PluginTargetDialog />
           {/* Beside `SpawnFailureNotice` because it is there for the same reason: the failures
               with no surface are the ones nobody diagnoses. This one (#451) is an engine older
               than the app, which otherwise presents as a feature that does not exist. */}
