@@ -129,38 +129,30 @@ export function deserializePluginEditor(raw: string): PluginEditorRef | undefine
  * is now asked per call, through the runtime seam -- see this module's header.
  */
 export interface PluginFrameTarget extends PluginPaneRef {
-  /**
-   * The machine whose roster gates this frame when the frame itself has no machine anchor -- an
-   * `app`-level widget, which until the app-wide installed set exists is still switched on per
-   * machine. Never sent to the frame: it is the gate, not an anchor.
-   */
-  rosterMachineId?: string;
   /** Human-readable frame title for accessibility; it is not bridge identity. */
   title?: string;
 }
 
 /**
- * The manifest that describes this frame's plugin: the gating machine's roster entry, else this
- * build's bundled copy (an `app` frame with no machine, or a roster not yet read).
+ * The manifest that describes this frame's plugin: the machine's roster entry, else this build's
+ * bundled copy (an `app` frame with no machine, or a roster not yet read).
  */
-function frameManifest(target: { machineId?: string; rosterMachineId?: string; pluginId: string }) {
-  const gate = target.rosterMachineId ?? target.machineId;
-  return (gate ? machinePlugin(gate, target.pluginId)?.manifest : undefined) ?? bundledPluginManifest(target.pluginId);
+function frameManifest(target: { machineId?: string; pluginId: string }) {
+  return (target.machineId ? machinePlugin(target.machineId, target.pluginId)?.manifest : undefined) ?? bundledPluginManifest(target.pluginId);
 }
 
 /**
- * Whether this frame may load, as the roster of its gating machine says. A frame with no gate at
- * all -- an `app` frame with nothing to consult -- is admitted when this build bundles the
- * contribution: there is no machine whose roster could say otherwise.
+ * Whether this frame may load, as its machine's roster says. An `app` frame has no machine and no
+ * roster to consult: it is admitted when this build bundles the contribution, and the app-wide
+ * installed set (a separate fact, see `pluginTabState`) is the whole of its enablement.
  */
-function frameStatus(target: { machineId?: string; rosterMachineId?: string; pluginId: string; contributionId: string }): PluginContributionStatus {
-  const gate = target.rosterMachineId ?? target.machineId;
-  if (gate !== undefined) return pluginContributionStatus(gate, target.pluginId, target.contributionId);
+function frameStatus(target: { machineId?: string; pluginId: string; contributionId: string }): PluginContributionStatus {
+  if (target.machineId !== undefined) return pluginContributionStatus(target.machineId, target.pluginId, target.contributionId);
   return bundledPluginManifest(target.pluginId)?.contributions.some((c) => c.id === target.contributionId) ? "enabled" : "disabled";
 }
 
 /** How the editor's document is hosted, as its manifest declares; a plain iframe unless it says `native`. */
-function frameKindOf(target: { machineId?: string; rosterMachineId?: string; pluginId: string; contributionId: string }): "iframe" | "native" {
+function frameKindOf(target: { machineId?: string; pluginId: string; contributionId: string }): "iframe" | "native" {
   const contribution = frameManifest(target)?.contributions.find((c) => c.id === target.contributionId);
   return contribution?.kind === "editor" && contribution.frame === "native" ? "native" : "iframe";
 }
@@ -310,7 +302,7 @@ export class PluginFrameController {
     this.target = target;
     this.shown = undefined;
     this.unsubscribe ??= onMachinePluginsChanged((machineId) => {
-      if (machineId === (this.target?.rosterMachineId ?? this.target?.machineId)) this.reconcile();
+      if (machineId === this.target?.machineId) this.reconcile();
     });
     this.unsubscribeAnchors ??= pluginHostRuntime()?.onAnchorStateChanged?.(() => this.reconcile());
     this.reconcile();
@@ -359,6 +351,7 @@ export class PluginFrameController {
     return pluginTabState({
       level: pluginLevelOf(target) ?? "session",
       bundled: pluginBundleUrl(target.pluginId, target.contributionId) !== undefined,
+      installed: runtime?.isPluginInstalled?.(target.pluginId) ?? true,
       roster: frameStatus(target),
       ...anchors,
     });

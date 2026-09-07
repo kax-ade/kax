@@ -224,6 +224,21 @@ export const PluginSettingField = z.object({
 });
 export type PluginSettingFieldMsg = z.infer<typeof PluginSettingField>;
 
+/**
+ * A plugin's artwork, as two *names* into sets the client bundles -- never a URL or a path, for the
+ * same reason `entry` is never read as one: a manifest is data, and data must not pick which bytes
+ * the host loads. A name this build does not know draws the fallback.
+ */
+export const PluginIconGlyph = z.enum(["canvas", "volume", "interface", "play", "companion", "theme"]);
+export type PluginIconGlyphMsg = z.infer<typeof PluginIconGlyph>;
+export const PluginIconTone = z.enum(["violet", "emerald", "sky", "rose", "amber", "slate"]);
+export type PluginIconToneMsg = z.infer<typeof PluginIconTone>;
+export const PluginIcon = z.object({
+  glyph: PluginIconGlyph,
+  tone: PluginIconTone,
+});
+export type PluginIconMsg = z.infer<typeof PluginIcon>;
+
 export const PluginManifest = z.object({
   id: PluginId,
   name: z.string().min(1).max(200),
@@ -232,6 +247,8 @@ export const PluginManifest = z.object({
   permissions: z.array(PluginPermission),
   contributions: z.array(PluginContribution),
   settings: z.array(PluginSettingField).optional(),
+  /** Absent: the client draws its fallback for the plugin's first contribution kind. */
+  icon: PluginIcon.optional(),
 });
 export type PluginManifestMsg = z.infer<typeof PluginManifest>;
 

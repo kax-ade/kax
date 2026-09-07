@@ -75,6 +75,8 @@ export interface PluginHostRuntime {
   sendImage?(identity: PluginIdentity, text: string, image: { fileName: string; bytes: Uint8Array }, signal?: AbortSignal): Promise<boolean>;
   /** Whether a tab's machine and chat are here, for a pane deciding between a frame and a placeholder. */
   anchorState?(anchors: PluginAnchors & { contextId?: string }): PluginAnchorState;
+  /** The app-wide installed set's answer for one plugin (spec §3). Absent seam: read as installed. */
+  isPluginInstalled?(pluginId: string): boolean;
   /** Fires when anything that could change an `anchorState` answer changed; listeners re-read. */
   onAnchorStateChanged?(listener: () => void): () => void;
 }

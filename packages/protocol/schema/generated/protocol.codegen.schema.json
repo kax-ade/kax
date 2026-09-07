@@ -5650,6 +5650,44 @@
         "native"
       ]
     },
+    "PluginIcon": {
+      "type": "object",
+      "properties": {
+        "glyph": {
+          "$ref": "#/$defs/PluginIconGlyph"
+        },
+        "tone": {
+          "$ref": "#/$defs/PluginIconTone"
+        }
+      },
+      "required": [
+        "glyph",
+        "tone"
+      ],
+      "additionalProperties": false
+    },
+    "PluginIconGlyph": {
+      "type": "string",
+      "enum": [
+        "canvas",
+        "volume",
+        "interface",
+        "play",
+        "companion",
+        "theme"
+      ]
+    },
+    "PluginIconTone": {
+      "type": "string",
+      "enum": [
+        "violet",
+        "emerald",
+        "sky",
+        "rose",
+        "amber",
+        "slate"
+      ]
+    },
     "PluginId": {
       "type": "string",
       "minLength": 1,
@@ -5698,6 +5736,9 @@
           "items": {
             "$ref": "#/$defs/PluginSettingField"
           }
+        },
+        "icon": {
+          "$ref": "#/$defs/PluginIcon"
         }
       },
       "required": [

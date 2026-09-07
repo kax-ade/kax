@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { pluginTabState, type PluginTabFacts } from "./pluginRestore.js";
 
-const live: PluginTabFacts = { level: "project", bundled: true, roster: "enabled", machine: "online", session: "none" };
+const live: PluginTabFacts = { level: "project", bundled: true, installed: true, roster: "enabled", machine: "online", session: "none" };
 
 describe("pluginTabState", () => {
   it("is live when every anchor is in place", () => {
@@ -13,10 +13,13 @@ describe("pluginTabState", () => {
     expect(pluginTabState({ ...live, bundled: false, machine: "unknown" })).toEqual({ kind: "gone", reason: "no-bundle" });
   });
 
-  it("an app tab needs no machine, only the roster that gates it", () => {
-    expect(pluginTabState({ level: "app", bundled: true, roster: "enabled", machine: "none", session: "none" })).toEqual({ kind: "live" });
-    expect(pluginTabState({ level: "app", bundled: true, roster: "unknown", machine: "none", session: "none" })).toEqual({ kind: "waiting", reason: "roster-pending" });
-    expect(pluginTabState({ level: "app", bundled: true, roster: "disabled", machine: "none", session: "none" })).toEqual({ kind: "gone", reason: "disabled" });
+  it("is gone when uninstalled app-wide, before any machine is consulted", () => {
+    expect(pluginTabState({ ...live, installed: false, machine: "unknown" })).toEqual({ kind: "gone", reason: "not-installed" });
+  });
+
+  it("an app tab needs no machine and no roster, only to be installed", () => {
+    expect(pluginTabState({ level: "app", bundled: true, installed: true, roster: "unknown", machine: "none", session: "none" })).toEqual({ kind: "live" });
+    expect(pluginTabState({ level: "app", bundled: true, installed: false, roster: "enabled", machine: "none", session: "none" })).toEqual({ kind: "gone", reason: "not-installed" });
   });
 
   it("waits for its machine, naming what it waits for", () => {
