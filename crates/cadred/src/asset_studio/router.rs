@@ -37,7 +37,7 @@ pub const CONTRIBUTIONS: [&str; 2] = [ASSET_STUDIO_SERVICE_CONTRIBUTION, ASSET_S
 
 /// The verbs the service implements, and which of them spend disk, credit or history.
 pub const METHODS: &[&str] = &[
-    "transfer.assemble", "resource.list", "resource.state", "resource.download", "resource.save", "document.history", "document.download", "document.save",
+    "transfer.assemble", "resource.list", "resource.inspect", "resource.state", "resource.download", "resource.save", "document.history", "document.download", "document.save",
   "readiness", "listProjects", "createProject", "getProject", "renameProject", "archiveProject",
     "saveCanvas", "importPath", "accept", "createAsset", "editAsset", "startOperation", "getOperation",
     "cancelOperation", "export", "exportPack", "downloadToken", "download",
