@@ -24,6 +24,8 @@ cc = "1"
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Studio export sessions use random identifiers on every desktop platform.
+uuid = { version = "1", features = ["v4"] }
 # The supported way to reach the user's default browser (#47). Used as a **library**, not registered
 # as a plugin: `browser.rs` calls its `open_url` free function, so the webview never gets the
 # plugin's `open_url` / `open_path` / `reveal_item_in_dir` commands and `capabilities/default.json`
@@ -45,7 +47,6 @@ tauri-plugin-updater = "2"
 cadre-transport = { path = "../../../crates/cadre-transport" }
 cadre-protocol = { path = "../../../crates/cadre-protocol" }
 tokio = { version = "1", features = ["full"] }
-uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 # The bundler's own `bundle.resources` resolver, so `paths.rs` can prove where the packaged engine
