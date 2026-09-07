@@ -607,7 +607,7 @@ function PluginStoreContent() {
     && nodeRuntime.node === null
     && plugin.manifest.contributions.some((contribution) => contribution.kind === "service" && (contribution.runtime ?? "node") === "node");
 
-  const actionButtons = (plugin: PluginState, compact = false) => {
+  const actionButtons = (plugin: PluginState) => {
     const editor = editorOf(plugin);
     const busy = busyIds.has(plugin.manifest.id);
     const installed = isInstalled(plugin);
@@ -635,8 +635,8 @@ function PluginStoreContent() {
     return (
       <>
         {canOpen ? (
-          <Button size="sm" variant={compact ? "ghost" : "default"}
-            className={compact ? "h-auto rounded-none px-0 py-0 text-xs hover:bg-transparent hover:underline" : undefined}
+          <Button size="sm" variant="default"
+            className="h-7 rounded-full px-3 text-xs"
             aria-label={t("workspace.pluginStore.openAria", { plugin: plugin.manifest.name })}
             onClick={() => void openEditor(plugin, editor)}>
             {t("workspace.pluginStore.open")}
@@ -645,7 +645,7 @@ function PluginStoreContent() {
         <Button
           size="sm"
           variant={installed ? "outline" : "default"}
-          className={cn("h-7 rounded-full px-3 text-xs", installed && "border border-foreground/25 bg-transparent shadow-none")}
+          className={cn("h-7 rounded-full px-3 text-xs", installed && "bg-zinc-200 text-zinc-800 shadow-none hover:bg-zinc-300 hover:text-zinc-900")}
           disabled={!writable || offline || busy}
           aria-label={actionAria}
           aria-busy={busy}
@@ -653,8 +653,9 @@ function PluginStoreContent() {
         >
           {actionLabel}
         </Button>
-        {installed && plugin.installed !== undefined ? (
-          <Button size="sm" variant="outline" className="h-7 rounded-full border border-foreground/25 bg-transparent shadow-none px-3 text-xs"
+        {installed && plugin.installed !== undefined && (!plugin.enabled || editor === undefined) ? (
+          <Button size="sm" variant={plugin.enabled ? "outline" : "default"}
+            className={cn("h-7 rounded-full px-3 text-xs", plugin.enabled && "bg-zinc-200 text-zinc-800 shadow-none hover:bg-zinc-300 hover:text-zinc-900")}
             disabled={!writable || offline || busy}
             aria-busy={busy && (pending === "disable" || pending === "enable")}
             aria-label={t(plugin.enabled ? "workspace.pluginStore.disableAria" : "workspace.pluginStore.enableAria", { plugin: plugin.manifest.name })}
@@ -826,7 +827,7 @@ function PluginStoreContent() {
                           {t("workspace.pluginStore.setUpNode")}
                         </Button>
                       ) : null}
-                      {actionButtons(plugin, true)}
+                      {actionButtons(plugin)}
                     </div>
                   </li>
                 );

@@ -808,9 +808,10 @@ describe("PluginStorePage", () => {
 
 
 it("disables without uninstalling, enables again, and can uninstall while disabled", async () => {
-  const store = seed({ plugins: [{ ...PLUGIN, enabled: true, installed: true }], session: true });
+  const plugin = { ...PLUGIN, manifest: { ...PLUGIN.manifest, contributions: PLUGIN.manifest.contributions.filter((item) => item.kind !== "editor") } };
+  const store = seed({ plugins: [{ ...plugin, enabled: true, installed: true }], session: true });
   const write = vi.fn(async (_machine: string, _id: string, enabled: boolean, installed?: boolean) => {
-    const plugins = [{ ...PLUGIN, enabled, installed }];
+    const plugins = [{ ...plugin, enabled, installed }];
     store.getState().setMachinePlugins("m-1", plugins);
     return { plugins };
   });
@@ -838,4 +839,14 @@ it("ignores a remote route target and removes the selector", async () => {
   expect(await screen.findByRole("button", { name: "Install Asset Studio" })).toBeDefined();
   expect(activeController.readMachinePlugins).toHaveBeenCalledWith("m-1");
   expect(screen.queryByRole("combobox", { name: "machine whose plugins to show" })).toBeNull();
+});
+
+
+it("omits Disable for editor plugins and still lets a disabled editor be enabled", async () => {
+  const store = seed({ plugins: [{ ...PLUGIN, enabled: true, installed: true }], session: true });
+  mount(store);
+  expect(await screen.findByRole("button", { name: "Open Asset Studio" })).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Disable Asset Studio" })).toBeNull();
+  act(() => store.getState().setMachinePlugins("m-1", [{ ...PLUGIN, enabled: false, installed: true }]));
+  expect(await screen.findByRole("button", { name: "Enable Asset Studio" })).toBeDefined();
 });
