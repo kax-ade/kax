@@ -33,7 +33,7 @@ import { existsSync } from "node:fs";
 import { copyFile, cp, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { listPackages } from "./build-plugin-packages.mjs";
+import { listPackages, verifyServiceFiles } from "./build-plugin-packages.mjs";
 
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const TAURI_DIR = join(PACKAGE_DIR, "src-tauri");
@@ -186,10 +186,13 @@ process.stdout.write(
 // package's `manifest.json`. The daemon never runs a checkout's copy from an installed app.
 //
 // The packages are **copied, not built, here**: `build-plugin-packages.mjs` owns the layout and
-// the per-target `node_modules`, and this script only checks that each package is built and copies
-// it. It cannot tell which target a `node_modules` was installed for, so a cross-target build runs
-// that script with `--target <triple>` first (`scripts/tauri.mjs` passes `TAURI_ENV_TARGET_TRIPLE`
-// through, and `buildPluginPackages` reads it).
+// the per-target `node_modules`, and this script only checks that each package is built *for this
+// target* -- its manifest, its frames, its service entry and the native paths `requiredServiceFiles`
+// names for the triple -- and copies it. A package whose `pnpm install` died has no manifest
+// (the build writes it last) and is refused as unbuilt; one installed for another platform is
+// refused by the native-path check. A cross-target build gets target packages because the Tauri
+// CLI sets `TAURI_ENV_TARGET_TRIPLE` in the environment of `beforeBuildCommand`, where `pnpm build`
+// runs that script and `buildPluginPackages` reads the variable.
 //
 // **No Node runtime is packaged.** It used to be a second `externalBin`, ~30 MiB per platform
 // fetched from nodejs.org here. The daemon now finds Node on the machine it runs on, or the person
@@ -207,13 +210,15 @@ async function packPlugins(tripleName) {
     if (!existsSync(join(dist, "manifest.json"))) {
       throw new Error(`${id} is not built; run scripts/build-plugin-packages.mjs --target ${tripleName}`);
     }
-    const bundleDir = join(PLUGIN_BUNDLES_DIR, id);
-    await cp(dist, bundleDir, { recursive: true });
+    // Checked in the source, before anything is copied: a refused package leaves no half-copy.
     for (const contribution of manifest.contributions) {
-      if ((contribution.kind === "editor" || contribution.kind === "widget") && !existsSync(join(bundleDir, contribution.entry))) {
+      if ((contribution.kind === "editor" || contribution.kind === "widget") && !existsSync(join(dist, contribution.entry))) {
         throw new Error(`${id}: ${contribution.entry} was not built; run scripts/build-plugin-packages.mjs --target ${tripleName}`);
       }
     }
+    verifyServiceFiles(manifest, tripleName, join(dist, "service"));
+    const bundleDir = join(PLUGIN_BUNDLES_DIR, id);
+    await cp(dist, bundleDir, { recursive: true });
     process.stdout.write(`plugin packaged: ${id}\n  to   ${bundleDir}\n`);
   }
 }

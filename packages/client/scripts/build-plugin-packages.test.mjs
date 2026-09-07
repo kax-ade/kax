@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { listPackages, frameOutputs } from "./build-plugin-packages.mjs";
+import { buildPackage, listPackages, frameOutputs, inferredHostTriple, pnpmArchitecture, requiredServiceFiles } from "./build-plugin-packages.mjs";
 
 test("listPackages finds every plugins/<dir>/manifest.json and skips directories without one", () => {
   const root = mkdtempSync(join(tmpdir(), "cadre-pkg-"));
@@ -21,4 +21,34 @@ test("frameOutputs maps each editor/widget contribution to the plugin-frames.jso
   ] };
   assert.deepEqual(frameOutputs(manifest, frames), [{ name: "a.editor", entry: "a.html", spec: frames["a.editor"], out: "frame/a.editor.html" }]);
   assert.throws(() => frameOutputs({ id: "a", contributions: [{ kind: "editor", id: "a.other", entry: "frame/a.other.html" }] }, frames), /no plugin-frames\.json entry builds a\.other/);
+});
+
+test("without rustc the host triple is inferred from node, and pnpmArchitecture reads it the same way", () => {
+  assert.equal(inferredHostTriple("win32", "x64"), "x86_64-pc-windows-msvc");
+  assert.equal(inferredHostTriple("darwin", "arm64"), "aarch64-apple-darwin");
+  assert.equal(inferredHostTriple("linux", "x64"), "x86_64-unknown-linux-gnu");
+  assert.equal(inferredHostTriple("freebsd", "arm64"), "aarch64-unknown-linux-gnu");
+  for (const [platform, arch, os, cpu] of [["win32", "x64", "win32", "x64"], ["darwin", "arm64", "darwin", "arm64"], ["linux", "arm64", "linux", "arm64"]]) {
+    assert.deepEqual(pnpmArchitecture(inferredHostTriple(platform, arch)), { os, cpu, sharp: `sharp-${os}-${cpu}` });
+  }
+});
+
+test("requiredServiceFiles names the entry and the target's native paths, and nothing for a package without a service entry", () => {
+  const assetStudio = { id: "asset-studio", contributions: [{ kind: "service", id: "s", runtime: "native", entry: "service/service.mjs" }] };
+  assert.deepEqual(requiredServiceFiles(assetStudio, "aarch64-apple-darwin"), [
+    "service.mjs", join("node_modules", "@img", "sharp-darwin-arm64"), join("node_modules", "saxes", "saxes.js"),
+  ]);
+  assert.deepEqual(requiredServiceFiles({ id: "godot-play", contributions: [{ kind: "service", id: "s", runtime: "native" }] }, "x86_64-pc-windows-msvc"), []);
+  assert.throws(() => requiredServiceFiles({ id: "stranger", contributions: [{ kind: "service", id: "s", runtime: "node", entry: "service/service.mjs" }] }, "x86_64-pc-windows-msvc"), /lists no files for it/);
+});
+
+test("a package whose service step fails is left without a manifest, so nothing reads the half-built dist as a package", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cadre-pkg-half-"));
+  const manifest = { id: "stranger", icon: "icon.svg", contributions: [{ kind: "service", id: "s", runtime: "node", entry: "service/service.mjs" }] };
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+  writeFileSync(join(dir, "icon.svg"), "<svg/>");
+  assert.throws(() => buildPackage({ id: "stranger", dir, manifest }, "x86_64-pc-windows-msvc"), /lists no files for it/);
+  assert.equal(existsSync(join(dir, "dist", "icon.svg")), true, "the build had started");
+  assert.equal(existsSync(join(dir, "dist", "manifest.json")), false, "but the manifest is written last");
+  assert.deepEqual(listPackages(dir).map((p) => p.id), [], "and dist/ is not a package");
 });
