@@ -47,6 +47,8 @@ pub fn bundled_manifests() -> Vec<PluginManifest> {
         zero_theme_manifest(),
         three_d_previewer_manifest(),
         ui_studio_manifest(),
+        serde_json::from_str(include_str!("../../../plugins/gear-zero-sync/manifest.json"))
+            .expect("gear-zero-sync manifest"),
         serde_json::from_str(include_str!("../../../plugins/godot-play/manifest.json"))
             .expect("plugins/godot-play/manifest.json is a PluginManifest"),
     ]
@@ -1204,7 +1206,7 @@ mod tests {
     #[test]
     fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
         let manifests = bundled_manifests();
-        assert_eq!(manifests.len(), 6, "asset-studio, desktop-pet, zero-theme, ui-studio, 3d-previewer and godot-play");
+        assert_eq!(manifests.len(), 7, "asset-studio, desktop-pet, zero-theme, ui-studio, 3d-previewer, godot-play and gear-zero-sync");
         let store = PluginsStore::new(temp_dir("zero-theme-bundled"));
         let zero = store
             .list()

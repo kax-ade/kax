@@ -1,0 +1,345 @@
+use super::{project::*, *};
+
+fn put(root: &Path, path: &str, content: &[u8]) {
+    std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+    std::fs::write(root.join(path), content).unwrap();
+}
+fn config() -> Build {
+    Build {
+        kind: "static".into(),
+        output_dir: ".".into(),
+    }
+}
+
+#[test]
+fn edits_during_upload_do_not_turn_unapplied_cloud_changes_into_deletions() {
+    let dir = tempfile::tempdir().unwrap();
+    let user = dir.path().join("user");
+    let op = dir.path().join("op");
+    let base = dir.path().join("base");
+    let local = op.join("local");
+    let cloud = op.join("merged");
+    for root in [&base, &local, &cloud, &user] {
+        put(root, "game.js", b"original");
+    }
+    put(&cloud, "cloud-only.js", b"cloud improvement");
+    put(&user, "game.js", b"kept editing");
+    let mut state = State::new(&user, "https://zero-staging.alayalab.ai".into());
+    state.head = Some("old-head".into());
+    workflow::writeback_upload(&user, dir.path(), &op, &mut state, "new-head").unwrap();
+    assert_eq!(state.head.as_deref(), Some("old-head"));
+    assert!(state.base_snapshot.is_none());
+    let result = dir.path().join("next-merge");
+    assert!(merge(&base, &user, &cloud, &result, &config())
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        std::fs::read(result.join("cloud-only.js")).unwrap(),
+        b"cloud improvement"
+    );
+    assert_eq!(
+        std::fs::read(result.join("game.js")).unwrap(),
+        b"kept editing"
+    );
+}
+
+#[test]
+fn file_directory_conflict_choices_use_real_paths_and_preserve_selected_tree() {
+    for choice in ["local", "cloud"] {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base");
+        let local = dir.path().join("local");
+        let cloud = dir.path().join("cloud");
+        let merged = dir.path().join("merged");
+        put(&base, "clash", b"old");
+        put(&local, "clash/child", b"local-child");
+        put(&cloud, "clash", b"cloud-file");
+        assert_eq!(
+            merge(&base, &local, &cloud, &merged, &config()).unwrap(),
+            vec!["clash"]
+        );
+        choose_tree(&merged, &dir.path().join(choice), "clash", &config()).unwrap();
+        assert_eq!(
+            scan(&merged, &config(), false).unwrap(),
+            scan(&dir.path().join(choice), &config(), false).unwrap()
+        );
+        assert_eq!(std::fs::read(cloud.join("clash")).unwrap(), b"cloud-file");
+    }
+}
+
+#[test]
+fn excludes_credentials_but_keeps_source_config_and_lockfile() {
+    let root = tempfile::tempdir().unwrap();
+    for name in [
+        "index.html",
+        ".env",
+        ".env.local",
+        ".env.example",
+        "node_modules/private.js",
+        ".git/config",
+        "package-lock.json",
+    ] {
+        put(root.path(), name, b"x");
+    }
+    let files = scan(root.path(), &config(), false).unwrap();
+    assert_eq!(
+        files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+        vec![".env.example", "index.html", "package-lock.json"]
+    );
+    for bad in [
+        "../x",
+        "/tmp/x",
+        "a/../x",
+        "C:\\x",
+        ".git/config",
+        "x/.env",
+        "private.pem",
+        ".gitmodules",
+    ] {
+        assert!(safe(bad).is_err(), "{bad}");
+    }
+}
+#[test]
+fn merges_both_sides_and_preserves_real_git_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("base");
+    let local = dir.path().join("local");
+    let cloud = dir.path().join("cloud");
+    let merged = dir.path().join("merged");
+    let user = dir.path().join("user");
+    for root in [&base, &local, &cloud, &user] {
+        put(root, "index.html", b"one\ntwo\nthree\nfour\nfive\n");
+    }
+    put(&local, "index.html", b"ONE\ntwo\nthree\nfour\nfive\n");
+    put(&user, "index.html", b"ONE\ntwo\nthree\nfour\nfive\n");
+    put(&cloud, "index.html", b"one\ntwo\nthree\nfour\nFIVE\n");
+    put(&user, ".git/index", b"sentinel");
+    assert!(merge(&base, &local, &cloud, &merged, &config())
+        .unwrap()
+        .is_empty());
+    apply(&user, &local, &merged, dir.path(), &config()).unwrap();
+    assert_eq!(
+        std::fs::read(user.join("index.html")).unwrap(),
+        b"ONE\ntwo\nthree\nfour\nFIVE\n"
+    );
+    assert_eq!(std::fs::read(user.join(".git/index")).unwrap(), b"sentinel");
+}
+#[test]
+fn conflicting_text_and_binary_wait_without_changing_local() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("base");
+    let local = dir.path().join("local");
+    let cloud = dir.path().join("cloud");
+    let merged = dir.path().join("merged");
+    for (root, value) in [
+        (&base, b"old".as_slice()),
+        (&local, b"local".as_slice()),
+        (&cloud, b"cloud".as_slice()),
+    ] {
+        put(root, "code.txt", value);
+        put(root, "image.bin", &[&[0], value].concat());
+    }
+    assert_eq!(
+        merge(&base, &local, &cloud, &merged, &config()).unwrap(),
+        vec!["code.txt", "image.bin"]
+    );
+    assert_eq!(std::fs::read(local.join("code.txt")).unwrap(), b"local");
+}
+#[test]
+fn refuses_writeback_when_user_kept_editing() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = dir.path().join("before");
+    let after = dir.path().join("after");
+    let user = dir.path().join("user");
+    put(&before, "game.js", b"before");
+    put(&after, "game.js", b"after");
+    put(&user, "game.js", b"user kept editing");
+    assert!(apply(&user, &before, &after, dir.path(), &config()).is_err());
+    assert_eq!(
+        std::fs::read(user.join("game.js")).unwrap(),
+        b"user kept editing"
+    );
+}
+#[test]
+fn file_directory_replacements_and_deletions_are_reversible() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = dir.path().join("before");
+    let after = dir.path().join("after");
+    let user = dir.path().join("user");
+    for root in [&before, &user] {
+        put(root, "was-file", b"old");
+        put(root, "was-dir/child", b"child");
+        put(root, "removed", b"gone");
+    }
+    put(&after, "was-file/child", b"new-child");
+    put(&after, "was-dir", b"new-file");
+    apply(&user, &before, &after, dir.path(), &config()).unwrap();
+    assert_eq!(
+        scan(&user, &config(), false).unwrap(),
+        scan(&after, &config(), false).unwrap()
+    );
+    apply(&user, &after, &before, dir.path(), &config()).unwrap();
+    assert_eq!(
+        scan(&user, &config(), false).unwrap(),
+        scan(&before, &config(), false).unwrap()
+    );
+}
+#[test]
+fn delete_modify_conflict_requires_explicit_resolution() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("base");
+    let local = dir.path().join("local");
+    let cloud = dir.path().join("cloud");
+    let merged = dir.path().join("merged");
+    put(&base, "code.txt", b"old");
+    std::fs::create_dir_all(&local).unwrap();
+    put(&cloud, "code.txt", b"cloud");
+    assert_eq!(
+        merge(&base, &local, &cloud, &merged, &config()).unwrap(),
+        vec!["code.txt"]
+    );
+    assert!(!local.join("code.txt").exists());
+}
+#[test]
+fn interrupted_write_restores_only_unchanged_applied_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = dir.path().join("before");
+    let after = dir.path().join("after");
+    let user = dir.path().join("user");
+    put(&before, "game.js", b"old");
+    put(&after, "game.js", b"new");
+    put(&user, "game.js", b"new");
+    save(&dir.path().join("apply.json"),&json!({"before":scan(&before,&config(),false).unwrap(),"after":scan(&after,&config(),false).unwrap(),"applied":["game.js"]})).unwrap();
+    recover(&user, &before, dir.path()).unwrap();
+    assert_eq!(std::fs::read(user.join("game.js")).unwrap(), b"old");
+    save(&dir.path().join("apply.json"),&json!({"before":scan(&before,&config(),false).unwrap(),"after":scan(&after,&config(),false).unwrap(),"applied":["game.js"]})).unwrap();
+    put(&user, "game.js", b"edited after interruption");
+    assert!(recover(&user, &before, dir.path()).is_err());
+    assert_eq!(
+        std::fs::read(user.join("game.js")).unwrap(),
+        b"edited after interruption"
+    );
+}
+#[cfg(unix)]
+#[test]
+fn refuses_symlinks_and_never_reads_outside_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    put(outside.path(), "private", b"secret");
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).unwrap();
+    assert!(scan(dir.path(), &config(), false).is_err());
+    assert!(contained(dir.path(), "link/private").is_err());
+}
+
+#[test]
+fn recovery_uses_exact_displaced_editor_bytes_and_rejects_unsafe_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = dir.path().join("before");
+    let after = dir.path().join("after");
+    let user = dir.path().join("user");
+    put(&before, "game.js", b"original");
+    put(&after, "game.js", b"uploaded");
+    put(&user, "game.js", b"uploaded");
+    let backup = ".gear-zero/sync-recovery/0123456789abcdef0123456789abcdef";
+    put(&user, backup, b"editor saved during atomic exchange");
+    let mut journal = json!({"before":scan(&before,&config(),false).unwrap(),"after":scan(&after,&config(),false).unwrap(),"applied":["game.js"],"backups":{"game.js":backup}});
+    save(&dir.path().join("apply.json"), &journal).unwrap();
+    recover(&user, &before, dir.path()).unwrap();
+    assert_eq!(
+        std::fs::read(user.join("game.js")).unwrap(),
+        b"editor saved during atomic exchange"
+    );
+    put(&user, "game.js", b"uploaded");
+    journal["backups"]["game.js"] = json!(".gear-zero/sync-recovery/../../outside");
+    save(&dir.path().join("apply.json"), &journal).unwrap();
+    assert!(recover(&user, &before, dir.path()).is_err());
+    assert_eq!(std::fs::read(user.join("game.js")).unwrap(), b"uploaded");
+}
+
+#[test]
+fn configured_output_exclusion_keeps_build_scripts_and_executable_modes() {
+    let root = tempfile::tempdir().unwrap();
+    for path in [
+        "scripts/build/run.sh",
+        "build/config.js",
+        "dist/source.js",
+        "public-out/index.html",
+    ] {
+        put(root.path(), path, b"source");
+    }
+    set_mode(&root.path().join("scripts/build/run.sh"), "100755").unwrap();
+    let build = Build {
+        kind: "npm".into(),
+        output_dir: "public-out".into(),
+    };
+    let files = scan(root.path(), &build, false).unwrap();
+    assert_eq!(files.len(), 3);
+    assert!(files
+        .iter()
+        .any(|f| f.path == "scripts/build/run.sh" && f.mode == "100755"));
+}
+
+#[test]
+fn a_second_interrupted_recovery_keeps_its_displaced_file_and_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = dir.path().join("before");
+    let after = dir.path().join("after");
+    let user = dir.path().join("user");
+    put(&before, "game.js", b"old");
+    put(&after, "game.js", b"uploaded");
+    put(&user, "game.js", b"old");
+    let backup = ".gear-zero/sync-recovery/0123456789abcdef0123456789abcdef";
+    put(&user, backup, b"saved during recovery");
+    set_mode(&user.join(backup), "100755").unwrap();
+    let old = scan(&before, &config(), false).unwrap();
+    let uploaded = scan(&after, &config(), false).unwrap();
+    save(&dir.path().join("apply.json"),&json!({"before":old,"after":uploaded,"applied":["game.js"],"restoring":{"game.js":{"expected":uploaded[0],"desired":old[0],"source":before.join("game.js"),"backup":backup}}})).unwrap();
+    recover(&user, &before, dir.path()).unwrap();
+    assert_eq!(
+        std::fs::read(user.join("game.js")).unwrap(),
+        b"saved during recovery"
+    );
+    assert_eq!(scan(&user, &config(), false).unwrap()[0].mode, "100755");
+}
+
+#[test]
+fn mode_only_changes_are_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = dir.path().join("before");
+    let after = dir.path().join("after");
+    let user = dir.path().join("user");
+    for root in [&before, &after, &user] {
+        put(root, "run.sh", b"same bytes");
+    }
+    set_mode(&after.join("run.sh"), "100755").unwrap();
+    set_mode(&user.join("run.sh"), "100755").unwrap();
+    save(&dir.path().join("apply.json"),&json!({"before":scan(&before,&config(),false).unwrap(),"after":scan(&after,&config(),false).unwrap(),"applied":["run.sh"]})).unwrap();
+    recover(&user, &before, dir.path()).unwrap();
+    assert_eq!(scan(&user, &config(), false).unwrap()[0].mode, "100644");
+}
+
+#[test]
+fn structural_recovery_can_resume_after_all_files_are_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = dir.path().join("before");
+    let after = dir.path().join("after");
+    let user = dir.path().join("user");
+    put(&before, "a/child", b"original");
+    put(&after, "a", b"uploaded");
+    put(&user, "a/child", b"original");
+    let backup = ".gear-zero/sync-recovery/0123456789abcdef0123456789abcdef";
+    put(&user, backup, b"uploaded");
+    let old = scan(&before, &config(), false).unwrap();
+    let uploaded = scan(&after, &config(), false).unwrap();
+    save(&dir.path().join("apply.json"),&json!({"before":old,"after":uploaded,"applied":["a/child","a"],"restoring":{"a":{"expected":uploaded[0],"desired":null,"source":before.join("a"),"backup":backup}}})).unwrap();
+    recover(&user, &before, dir.path()).unwrap();
+    assert_eq!(std::fs::read(user.join("a/child")).unwrap(), b"original");
+    assert!(!dir.path().join("apply.json").exists());
+
+    // The symmetric replacement: the original ancestor file is restored,
+    // so probing the now-absent descendant returns ENOTDIR rather than ENOENT.
+    save(&dir.path().join("apply.json"), &json!({"before":uploaded,"after":old,"applied":["a","a/child"]})).unwrap();
+    recover(&after, &after, dir.path()).unwrap();
+    assert_eq!(std::fs::read(after.join("a")).unwrap(),b"uploaded");
+    assert!(!dir.path().join("apply.json").exists());
+}

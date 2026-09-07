@@ -1,0 +1,34 @@
+import type { State } from "@cadre/gear-zero-sync-plugin/contract";
+import { registerGearZeroSyncBridge } from "../plugins/gearZeroSyncBridge.js";
+import { pluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
+
+let installed = false;
+/** Product iframe and host bridge, with a daemon double. No network or build side effects. */
+export function installGearZeroSyncFixture() {
+  if (installed) return;
+  installed = true;
+  const previous = pluginHostRuntime();
+  const state: State = { projectId: "fixture", title: "Little Forest", configured: true,
+    build: { kind: "npm", outputDir: "dist" }, server: "https://zero-staging.alayalab.ai", phase: "ready",
+    head: "b718c04503e86219a661cb8d92b1706c90a05a81", conflicts: [],
+    binding: { gameId: "fixture_game", roomPath: "/coop/fixture", versionId: "fixture_version" },
+    log: ["已复制 24 个源码文件", "npm ci · npm run build", "已上传源码和试玩 · 私有版本 3", "可以打开私有房间继续开发。"] };
+  const runtime: PluginHostRuntime = {
+    canWrite: (...args) => previous?.canWrite(...args) ?? true,
+    async call(identity, method, params) {
+      if (identity.pluginId !== "gear-zero-sync") {
+        if (previous) return previous.call(identity, method, params);
+        throw new Error("No fixture for this plugin");
+      }
+      if (method === "status") return { ok: true, value: { connected: true, name: "Staging Tester", server: state.server } };
+      if (method === "task.start") state.phase = "ready";
+      return { ok: true, value: { state, active: false, localChanges: 0, cloudChanged: false,
+        files: ["index.html", "package.json", "package-lock.json", "src/game.ts", "vite.config.ts"].map(path => ({ path, size: 1024 })) } };
+    },
+    async upload(identity, request, bytes) { if (previous) return previous.upload(identity, request, bytes); throw new Error("No fixture uploads"); },
+    async download(identity, token) { if (previous) return previous.download(identity, token); throw new Error("No fixture downloads"); },
+    sendInput: (identity, text) => previous?.sendInput(identity, text) ?? false,
+  };
+  setPluginHostRuntime(runtime);
+  registerGearZeroSyncBridge({ isLocal: () => true });
+}
