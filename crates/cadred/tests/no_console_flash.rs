@@ -49,6 +49,10 @@ const ALLOWED: &[(&str, &str)] = &[
          #[cfg(not(windows))]",
     ),
     (
+        "cadred/src/scene_assets.rs",
+        "Scene extraction refuses non-macOS hosts before starting the script-free Godot worker",
+    ),
+    (
         "cadred/src/godot_play/projects.rs",
         "Godot Play refuses every operation with PLATFORM_UNSUPPORTED before probing an engine \
          on non-macOS hosts; this cannot spawn a Windows console",

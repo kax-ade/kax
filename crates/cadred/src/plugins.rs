@@ -1267,13 +1267,17 @@ mod tests {
         assert!(!pbr.enabled);
         assert_eq!(pbr.manifest.name, "3D Asset Studio");
         assert!(pbr.manifest.permissions.is_empty());
-        assert_eq!(pbr.manifest.contributions.len(), 1);
+        assert_eq!(pbr.manifest.contributions.len(), 2);
         let PluginContribution::PluginContributionEditor(editor) = &pbr.manifest.contributions[0] else {
             panic!("3d-previewer contributes an editor");
         };
         assert_eq!(editor.id, "3d-previewer.editor");
         assert_eq!(editor.title, "3D Asset Studio");
         assert_eq!(editor.entry, "3d-previewer.html");
+        let PluginContribution::PluginContributionService(service) = &pbr.manifest.contributions[1] else {
+            panic!("scene assets contribute a service");
+        };
+        assert_eq!(service.id, "3d-previewer.service");
     }
 
     #[test]
