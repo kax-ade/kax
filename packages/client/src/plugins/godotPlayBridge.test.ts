@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PluginBridgeSession, resetPluginBridgeMethods, type PluginBridgeCallRequest, type PluginBridgeIdentity } from "../workbench/pluginBridge.js";
+import type { PluginIdentity } from "./pluginClient.js";
 import { registerGodotPlayBridge } from "./godotPlayBridge.js";
 import { godotNativeRect, godotOverlayVisible, godotPlayFrame, registerGodotPlayFrame, resetGodotPlayFrames, type GodotNativeApi } from "./godotPlayNative.js";
 import { resetPluginHostRuntime, setPluginHostRuntime } from "./hostRuntime.js";
@@ -22,7 +23,7 @@ function setup(options: { local?: boolean; write?: boolean; native?: Partial<God
   const errors = new Set<(event: { runId: string; message: string }) => void>();
   const native: GodotNativeApi = { supported: () => true, attach: vi.fn(async () => {}), viewport: vi.fn(async () => {}), detach: vi.fn(async () => {}),
     onError: vi.fn(async listener => { errors.add(listener); return () => { errors.delete(listener); }; }), ...options.native };
-  const call = vi.fn(async (_identity: PluginBridgeIdentity, method: string, _params: unknown) => method === "run.start" ? reply("starting") : method === "run.stop" ? reply("stopped") : reply());
+  const call = vi.fn(async (_identity: PluginIdentity, method: string, _params: unknown) => method === "run.start" ? reply("starting") : method === "run.stop" ? reply("stopped") : reply());
   setPluginHostRuntime({ canWrite: options.canWrite ?? (() => options.write !== false), call, upload: async () => null, download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   const pane = document.createElement("div"), iframe = document.createElement("iframe");
   pane.append(iframe); document.body.append(pane);
@@ -30,7 +31,7 @@ function setup(options: { local?: boolean; write?: boolean; native?: Partial<God
   shown(iframe, { x: 100, y: 50, width: 600, height: 500 });
   const frame = registerGodotPlayFrame(iframe, pane, identity)!;
   registerGodotPlayBridge({ isLocal: () => options.local !== false, native });
-  const session = new PluginBridgeSession(identity, () => options.canWrite?.(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId) ?? options.write !== false);
+  const session = new PluginBridgeSession(identity, () => options.canWrite?.(identity.machineId!, identity.sessionId, identity.workspacePath, identity.contextId) ?? options.write !== false);
   frame.setHint({ x: 0, y: 100, width: 600, height: 350, visible: true });
   return { native, frame, iframe, pane, session, call, errors };
 }

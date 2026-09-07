@@ -5,6 +5,7 @@ import type { MachinePluginStateMsg, ProjectInfo, SessionSummary, WorktreeInfo }
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
+import { seedSession } from "../scenarios/seed.js";
 import { SessionHeader } from "./SessionHeader.js";
 import { getWorkspaceRoute, resetWorkspacePage } from "./workspacePages/route.js";
 
@@ -120,7 +121,7 @@ function assetStudioPlugin(enabled: boolean): MachinePluginStateMsg {
       version: "0.1.0",
       permissions: ["network", "storage"],
       contributions: [
-        { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" },
+        { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
       ],
     },
     enabled,
@@ -671,6 +672,8 @@ describe("SessionHeader - plugins menu", () => {
     const store = createSessionStore();
     store.getState().setMachines([{ machineId: "m-1", name: "studio-box", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" }]);
     if (plugins) store.getState().setMachinePlugins("m-1", plugins);
+    // The header belongs to a chat the store knows; opening a plugin re-checks that after the pane registers.
+    seedSession(store, plainSession);
     render(<AppProvider value={{ store, controller: makeController() }}><SessionHeader session={plainSession} /></AppProvider>);
     return userEvent.setup();
   }
@@ -701,8 +704,9 @@ describe("SessionHeader - plugins menu", () => {
     await user.click(screen.getByRole("button", { name: "Plugins" }));
     await user.click(screen.getByRole("menuitem", { name: "Asset Studio" }));
 
+    // The header stands at the session level: machine, the chat's directory and the chat all travel.
     expect(pluginEditorOpen).toHaveBeenCalledWith(
-      { pluginId: "asset-studio", contributionId: "asset-studio.editor", sessionId: "s-plugin" },
+      expect.objectContaining({ pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", workspacePath: "/notes", sessionId: "s-plugin", contextId: "local" }),
       "m-1",
       "Asset Studio",
     );

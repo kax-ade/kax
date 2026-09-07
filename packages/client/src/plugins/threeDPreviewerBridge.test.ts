@@ -651,6 +651,19 @@ describe("the contract's glTF helpers", () => {
 
 
 describe("scene improvement provenance", () => {
+  it("remembers scenes per workspace and keeps other workspaces independent", async () => {
+    const storage = new Map<string,string>();
+    vi.stubGlobal("localStorage", {getItem:(key:string)=>storage.get(key) ?? null,setItem:(key:string,value:string)=>storage.set(key,value)});
+    try {
+      const first=viewerSession(undefined,{root:"/garden"});
+      await first.handle(request("scene.remember",{projectId:".",path:"res://scenes/garden.tscn"}));
+      expect(await first.handle(request("scene.capabilities",{}))).toMatchObject({result:{preferredScene:{projectId:".",path:"res://scenes/garden.tscn"}}});
+      first.dispose();
+      const second=viewerSession(undefined,{root:"/different-game"});
+      expect(await second.handle(request("scene.capabilities",{}))).toMatchObject({result:{preferredScene:null}});
+      second.dispose();
+    } finally { vi.unstubAllGlobals(); }
+  });
   it("uses daemon-validated source context and refuses stale scene requests before sending", async () => {
     const sendInput = vi.fn(async (_identity: unknown, _text: string) => true);
     const call = vi.fn(async () => ({ok:true,value:{file:".cadre/scene-assets/cache/verified/preview.glb",scripts:["res://build.gd"]}}));
