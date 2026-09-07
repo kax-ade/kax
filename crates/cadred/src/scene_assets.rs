@@ -76,6 +76,30 @@ fn write(path: &Path, bytes: impl AsRef<[u8]>) -> StudioResult<()> {
     result
 }
 
+fn group_record(
+    params: &Value,
+    nodes: &Value,
+    fingerprint: &str,
+    previous: Option<&Value>,
+) -> StudioResult<Value> {
+    let mut group = json!({"name":text(params, "name")?,"nodes":nodes,"fingerprint":fingerprint});
+    if let Some(category) = params
+        .get("category")
+        .or_else(|| previous.and_then(|g| g.get("category")))
+    {
+        if !category.as_str().is_some_and(|s| {
+            matches!(
+                s,
+                "vegetation" | "props" | "architecture" | "terrain" | "unorganized"
+            )
+        }) {
+            return Err(error("Invalid asset category"));
+        }
+        group["category"] = category.clone();
+    }
+    Ok(group)
+}
+
 fn read_json(path: &Path) -> StudioResult<Value> {
     let metadata = std::fs::symlink_metadata(path).map_err(io)?;
     if !metadata.is_file() || metadata.len() > 8 * 1024 * 1024 {
@@ -271,14 +295,20 @@ impl Router {
             let list = groups
                 .as_array_mut()
                 .ok_or_else(|| error("Invalid saved groups"))?;
-            if list.len() >= 100 {
+            if list.len() >= 100 && !list.iter().any(|g| g["name"].as_str() == Some(name)) {
                 return Err(error("This scene already has 100 groups"));
             }
+            let group = group_record(
+                &p,
+                &nodes,
+                &fingerprint,
+                list.iter().find(|g| g["name"].as_str() == Some(name)),
+            )?;
             list.retain(|g| g["name"].as_str() != Some(name));
-            list.push(json!({"name":name,"nodes":nodes,"fingerprint":fingerprint}));
-            if serde_json::to_vec(&groups).map_err(io)?.len() > 16 * 1024 {
+            list.push(group);
+            if serde_json::to_vec(&groups).map_err(io)?.len() > 24 * 1024 {
                 return Err(error(
-                    "Saved groups exceed 16 KiB; select fewer nodes or use a parent node",
+                    "Saved groups exceed 24 KiB; select fewer nodes or use a parent node",
                 ));
             }
             let temporary = storage.join(format!("{}.tmp", uuid::Uuid::new_v4()));
@@ -365,9 +395,14 @@ impl Router {
             return Err(error("A scene node exceeds the preview metadata limit"));
         }
         let next = offset.saturating_add(page.len());
-        Ok(
-            json!({"file":format!("{relative}/preview.glb"),"fingerprint":fingerprint,"nodes":page,"total":all.len(),"next":if next<all.len(){Some(next)}else{None},"warnings":manifest["warnings"].as_array().map(|w|w.iter().take(20).collect::<Vec<_>>()),"groups":groups,"scripts":snapshot.scripts.iter().take(20).collect::<Vec<_>>()}),
-        )
+        let answer = json!({"file":format!("{relative}/preview.glb"),"fingerprint":fingerprint,"nodes":page,"total":all.len(),"next":if next<all.len(){Some(next)}else{None},"warnings":manifest["warnings"].as_array().map(|w|w.iter().take(20).collect::<Vec<_>>()),"groups":groups,"scripts":snapshot.scripts.iter().take(20).collect::<Vec<_>>()});
+        // Leave room for the bridge envelope under its 64 KiB JSON ceiling.
+        if serde_json::to_vec(&answer).map_err(io)?.len() > 60 * 1024 {
+            return Err(error(
+                "Scene metadata exceeds the preview limit; use a smaller source scene",
+            ));
+        }
+        Ok(answer)
     }
     async fn run(
         &self,
@@ -610,6 +645,31 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn group_categories_round_trip_without_breaking_legacy_groups() {
+        let nodes = json!(["TreeTrunk", "TreeCanopy"]);
+        let legacy = group_record(&json!({"name":"Tree"}), &nodes, "v1", None).unwrap();
+        assert!(legacy.get("category").is_none());
+        let saved = group_record(
+            &json!({"name":"Tree", "category":"vegetation"}),
+            &nodes,
+            "v2",
+            Some(&legacy),
+        )
+        .unwrap();
+        assert_eq!(saved["category"], "vegetation");
+        assert_eq!(saved["nodes"], nodes);
+        assert_eq!(saved["fingerprint"], "v2");
+        let updated = group_record(&json!({"name":"Tree"}), &nodes, "v3", Some(&saved)).unwrap();
+        assert_eq!(updated["category"], "vegetation");
+        assert!(group_record(
+            &json!({"name":"Tree", "category":"unknown"}),
+            &nodes,
+            "v3",
+            None
+        )
+        .is_err());
+    }
     #[test]
     fn scene_snapshot_strips_scripts_fences_dependencies_and_changes_fingerprint() {
         let project = tempfile::tempdir().unwrap();

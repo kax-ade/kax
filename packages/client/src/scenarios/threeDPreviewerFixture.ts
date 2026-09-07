@@ -259,7 +259,7 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
     fileSystemFor: workbenchFileSystem,
     onRendered: (_identity, report) => { rendered.push(report); },
   });
-  const sceneGroups: {name:string; nodes:string[]; fingerprint:string}[] = [];
+  const sceneGroups: {name:string; nodes:string[]; fingerprint:string; category?:string}[] = [];
   const sceneDisposers: (()=>void)[] = [];
   const sceneNodes = [
     {path:"KeyChest",name:"KeyChest",type:"StaticBody3D",meshes:1,visible:true,materials:[]},
@@ -272,7 +272,7 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
   sceneMethod("scene.preview",()=>({ok:true,value:{file:".cadre/scene-assets/fixture.glb",fingerprint:"fixture-v1",nodes:sceneNodes,total:4,next:null,warnings:[],groups:sceneGroups,scripts:[]}}));
   sceneMethod("scene.cancel",()=>({ok:true,value:{cancelled:true}}));
   sceneMethod("scene.capabilities",()=>({canWrite:true}));
-  sceneMethod("scene.group.save",(p)=>{sceneGroups.push({name:p.name,nodes:p.nodes,fingerprint:p.fingerprint});return {ok:true,value:{groups:sceneGroups}};});
+  sceneMethod("scene.group.save",(p)=>{sceneGroups.push({name:p.name,nodes:p.nodes,fingerprint:p.fingerprint,category:p.category});return {ok:true,value:{groups:sceneGroups}};});
   sceneMethod("scene.improve",()=>({sent:true}));
   window.__cadreThreeDPreviewerFixture = Object.freeze({
     get rendered(): readonly ViewerRendered[] {
