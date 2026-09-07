@@ -190,6 +190,8 @@ pub struct Harness {
     pub out: Sink,
     pub adapter: Arc<FakeAdapter>,
     pub timers: Arc<ManualTimers>,
+    /// The empty home `vendor_home` defaults to, removed with the harness. See `build`.
+    _vendor_home: Option<tempfile::TempDir>,
 }
 
 /// The knobs the ~20 TypeScript harnesses vary between them.
@@ -227,6 +229,9 @@ pub struct HarnessOptions {
     /// reach the eviction branch in `MirrorTitleSet::from_records` — the shipped cap is 8,192 and
     /// writing that many rows to prove one branch is not a test anybody would run.
     pub mirror_title_cap: Option<usize>,
+    /// The home directory the daemon reads a vendor's on-disk commands from. `None` is a fresh empty
+    /// one, so a suite never sees the developer's `~/.claude`.
+    pub vendor_home: Option<std::path::PathBuf>,
 }
 
 impl Default for HarnessOptions {
@@ -251,6 +256,7 @@ impl Default for HarnessOptions {
             mirror_title_store: None,
             session_meta_cap: None,
             mirror_title_cap: None,
+            vendor_home: None,
         }
     }
 }
@@ -295,18 +301,35 @@ impl Harness {
         if let Some(cap) = options.mirror_title_cap {
             deps.mirror_title_cap = cap;
         }
+        // A fresh empty home unless the test seeds one: the default is the developer's own, and a
+        // suite that read it would offer whatever happens to be in their `~/.claude/commands`.
+        let default_home = options.vendor_home.is_none().then(|| tempfile::tempdir().expect("temp home"));
+        deps.vendor_home = options
+            .vendor_home
+            .clone()
+            .unwrap_or_else(|| default_home.as_ref().expect("minted above").path().to_path_buf());
         let manager = SessionManager::new(deps);
         let out = Sink::new();
         let sink = out.clone();
         // Leaked deliberately: the unsubscribe is not what these tests are about, and holding it
         // would mean every test carrying a value it never uses.
         std::mem::forget(manager.on_event(move |event| sink.push(event)));
-        Self { manager, out, adapter, timers }
+        Self { manager, out, adapter, timers, _vendor_home: default_home }
     }
 
     /// Spawn one session as `owner`, then clear the collected events.
     pub async fn spawn(&self, owner: &ReplyContext) {
         self.manager.handle(spawn_command(), owner).await;
+        self.settle().await;
+    }
+
+    /// A spawn in a named directory, for the cases where what is *on disk there* is under test.
+    pub async fn spawn_in(&self, cwd: &std::path::Path, owner: &ReplyContext) {
+        let mut command = spawn_command();
+        if let ClientCommand::SessionSpawn(spawn) = &mut command {
+            spawn.cwd = Some(cwd.to_string_lossy().into_owned());
+        }
+        self.manager.handle(command, owner).await;
         self.settle().await;
     }
 

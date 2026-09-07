@@ -10,7 +10,8 @@ mod common;
 
 use cadre_daemon::NormalizedEvent;
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, EventKind, SessionAttach, SlashCommandRefusal, SlashCommandSource,
+    ClientCommand, CommandsList, CommandsListResult, DaemonEvent, EventKind, SessionAttach,
+    SlashCommandRefusal, SlashCommandSource, Vendor,
 };
 use common::{ctx, quiet_ctx, Harness, HarnessOptions, Sink};
 use serde_json::json;
@@ -60,13 +61,23 @@ async fn attached(can_set_model: bool) -> Harness {
     h
 }
 
+/// CADRE's own rows, which head every advertisement. What follows them is the vendor's — the
+/// agent's list once it has spoken, the CLI's built-ins read from disk until then (the harness's
+/// fake agent never speaks, so every case in this file sees the latter).
+const CADRE_ROWS: [&str; 6] = ["goal", "loop", "model", "diff", "review", "mcp"];
+
+fn cadre_rows(names: &[String]) -> Vec<&str> {
+    names.iter().take(CADRE_ROWS.len()).map(String::as_str).collect()
+}
+
 /// The advertisement has no seq, so a `fromSeq` walk never reaches it. Without the replay a client
 /// that attached to a running session would offer an empty menu for ever.
 #[tokio::test]
 async fn an_attach_is_told_what_the_session_offers() {
     let h = attached(true).await;
     let names: Vec<String> = latest(&h.out).into_iter().map(|(name, _)| name).collect();
-    assert_eq!(names, vec!["goal", "loop", "model", "diff", "review", "mcp"]);
+    assert_eq!(cadre_rows(&names), CADRE_ROWS);
+    assert!(names.contains(&"compact".to_string()), "the vendor's built-ins did not follow");
 }
 
 /// The uniformity claim, asserted on the wire rather than only in the registry: what a client is
@@ -115,8 +126,10 @@ async fn the_wire_carries_no_prose_for_a_cadre_command() {
             _ => None,
         })
         .expect("advertised");
-    for command in &advertisement.commands {
-        assert_eq!(command.source, SlashCommandSource::Cadre);
+    // The vendor's rows carry the vendor's prose, which is theirs to write; only CADRE's are bare.
+    let ours: Vec<_> = advertisement.commands.iter().filter(|c| c.source == SlashCommandSource::Cadre).collect();
+    assert_eq!(ours.len(), CADRE_ROWS.len(), "the denominator: every CADRE row is under test");
+    for command in ours {
         assert_eq!(command.description, None, "{} carried a description", command.name);
         assert_eq!(command.argument_hint, None, "{} carried a hint", command.name);
     }
@@ -244,7 +257,9 @@ async fn telling_one_client_does_not_silence_the_broadcast_to_the_rest() {
     );
 }
 
-/// A vendor that advertises nothing costs nothing: no broadcast, and CADRE's own commands stand.
+/// A vendor that advertises nothing costs nothing: no broadcast, and CADRE's own commands stand —
+/// ahead of what disk says the vendor offers, which is the stand-in for an agent that has not
+/// spoken (see below).
 #[tokio::test]
 async fn a_silent_vendor_produces_no_broadcast_at_all() {
     let h = Harness::build(HarnessOptions { can_set_model: true, ..HarnessOptions::default() });
@@ -254,6 +269,131 @@ async fn a_silent_vendor_produces_no_broadcast_at_all() {
     assert!(advertisements(&h.out).is_empty());
 
     h.manager.handle(attach(), &ctx("c-a", Some(ALICE), &h.out)).await;
+    // Exactly the reply, and nothing broadcast on its account.
+    assert_eq!(advertisements(&h.out).len(), 1);
     let names: Vec<String> = latest(&h.out).into_iter().map(|(name, _)| name).collect();
-    assert_eq!(names, vec!["goal", "loop", "model", "diff", "review", "mcp"]);
+    assert_eq!(cadre_rows(&names), CADRE_ROWS);
+}
+
+// ------------------------------------------------------- what disk says before the agent does
+
+/// A home whose `.claude/commands` holds one command, and a project folder holding another.
+fn seeded_home() -> (tempfile::TempDir, tempfile::TempDir) {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join(".claude/commands")).unwrap();
+    std::fs::write(home.path().join(".claude/commands/ship.md"), "---\ndescription: Ship it\n---\n").unwrap();
+    std::fs::create_dir_all(cwd.path().join(".claude/commands")).unwrap();
+    std::fs::write(cwd.path().join(".claude/commands/deploy.md"), "").unwrap();
+    (home, cwd)
+}
+
+fn seeded_harness(can_set_model: bool) -> (Harness, tempfile::TempDir, tempfile::TempDir) {
+    let (home, cwd) = seeded_home();
+    let h = Harness::build(HarnessOptions {
+        can_set_model,
+        vendor_home: Some(home.path().to_path_buf()),
+        ..HarnessOptions::default()
+    });
+    (h, home, cwd)
+}
+
+/// **A session whose agent has not spoken is told what disk says.** Before this, a mirror — which
+/// has no agent to speak — offered CADRE's six for ever, and a fresh spawn offered them until the
+/// handshake landed.
+#[tokio::test]
+async fn an_attach_before_the_agent_speaks_is_told_the_disk_list() {
+    let (h, _home, cwd) = seeded_harness(true);
+    h.spawn_in(cwd.path(), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.out.clear();
+    h.manager.handle(attach(), &ctx("c-a", Some(ALICE), &h.out)).await;
+    let names: Vec<String> = latest(&h.out).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(&names[..6], &["goal", "loop", "model", "diff", "review", "mcp"]);
+    assert!(names.contains(&"compact".to_string()), "the built-ins were not offered");
+    assert!(names.contains(&"ship".to_string()), "the user's command was not offered");
+    assert!(names.contains(&"deploy".to_string()), "the project's command was not offered");
+}
+
+/// **The handshake wins.** Once the agent has advertised, disk is not consulted: the live list is
+/// the truth about what this process accepts, and a disk row it did not name would be a lie.
+#[tokio::test]
+async fn the_agents_own_list_replaces_the_disk_list() {
+    let (h, _home, cwd) = seeded_harness(true);
+    h.spawn_in(cwd.path(), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.adapter.advertise_commands(&["compact"]);
+    tick(&h).await;
+    h.out.clear();
+    h.manager.handle(attach(), &ctx("c-a", Some(ALICE), &h.out)).await;
+    let names: Vec<String> = latest(&h.out).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, vec!["goal", "loop", "model", "diff", "review", "mcp", "compact"]);
+}
+
+// ------------------------------------------------------- a draft asks before it has a session
+
+fn list_for(vendor: Vendor, cwd: &std::path::Path) -> ClientCommand {
+    ClientCommand::CommandsList(CommandsList {
+        r#type: CommandsList::TYPE.to_string(),
+        machine_id: "local".to_string(),
+        vendor,
+        cwd: cwd.to_string_lossy().into_owned(),
+        request_id: "r-1".to_string(),
+    })
+}
+
+fn list_results(out: &Sink) -> Vec<CommandsListResult> {
+    out.events()
+        .into_iter()
+        .filter_map(|event| match event {
+            DaemonEvent::CommandsListResult(result) => Some(result),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The draft's menu is the session's menu before the session exists: same merge, same order,
+/// same pricing of `/model` — read from disk because there is nobody to ask.
+#[tokio::test]
+async fn a_draft_is_answered_with_the_merge_a_session_would_get() {
+    let (h, _home, cwd) = seeded_harness(true);
+    h.manager.handle(list_for(Vendor::Claude, cwd.path()), &ctx("c-a", Some(ALICE), &h.out)).await;
+    let results = list_results(&h.out);
+    assert_eq!(results.len(), 1, "one ask, one answer, to the asker");
+    let result = &results[0];
+    assert_eq!(result.request_id, "r-1");
+    assert_eq!(result.cwd, cwd.path().to_string_lossy());
+    let names: Vec<String> = result.commands.iter().map(|c| c.name.clone()).collect();
+    assert_eq!(cadre_rows(&names), CADRE_ROWS);
+    assert!(names.contains(&"compact".to_string()), "the built-ins were not offered");
+    assert!(names.contains(&"ship".to_string()), "the user's command was not offered");
+    assert!(names.contains(&"deploy".to_string()), "the project's command was not offered");
+    let model = result.commands.iter().find(|c| c.name == "model").expect("advertised");
+    assert_eq!(model.refusal, None, "the adapter can switch in place, so /model is offered");
+}
+
+/// `/model` is priced from the adapter that *would* run the session. The harness registers a
+/// claude adapter only, so a codex draft finds none — and is told the refusal a codex session is
+/// told, ahead of no vendor rows at all: codex's own commands are RPCs, so disk has nothing.
+#[tokio::test]
+async fn a_draft_with_no_adapter_that_can_switch_model_sees_the_refusal() {
+    let (h, _home, cwd) = seeded_harness(true);
+    h.manager.handle(list_for(Vendor::Codex, cwd.path()), &ctx("c-a", Some(ALICE), &h.out)).await;
+    let result = list_results(&h.out).pop().expect("answered");
+    assert_eq!(
+        result.commands.iter().find(|c| c.name == "model").expect("advertised").refusal,
+        Some(SlashCommandRefusal::VendorLacksCapability),
+    );
+    assert!(result.commands.iter().all(|c| c.source == SlashCommandSource::Cadre));
+}
+
+/// And the pricing follows the adapter, not the vendor's name: a claude adapter registered as
+/// unable to switch refuses a claude draft's `/model` too.
+#[tokio::test]
+async fn a_drafts_model_pricing_follows_the_adapter() {
+    let (h, _home, cwd) = seeded_harness(false);
+    h.manager.handle(list_for(Vendor::Claude, cwd.path()), &ctx("c-a", Some(ALICE), &h.out)).await;
+    let result = list_results(&h.out).pop().expect("answered");
+    assert_eq!(
+        result.commands.iter().find(|c| c.name == "model").expect("advertised").refusal,
+        Some(SlashCommandRefusal::VendorLacksCapability),
+    );
 }

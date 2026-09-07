@@ -136,6 +136,16 @@ describe("levelOf", () => {
   });
 
   /**
+   * The claude handshake's command list landing. It is an event at all only so the daemon
+   * re-advertises `session.commands`; a reader gains nothing from the row, so it files with the
+   * rest of the machinery — and carries a label so the one who asks for `debug` reads prose.
+   */
+  it("files the handshake's command announcement as machinery, with a label", () => {
+    expect(status({ phase: "vendor_commands", count: 36 })).toBe("debug");
+    expect(phaseLabelKey("vendor_commands")).toBe("session.transcript.log.vendorCommands");
+  });
+
+  /**
    * The old `saysOnlyItsName` rule, re-expressed as the fallback tier rather than deleted.
    *
    * That rule asked "would this draw a marker and nothing else?" and suppressed it outright — which
