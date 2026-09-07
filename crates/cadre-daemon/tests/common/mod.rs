@@ -190,6 +190,8 @@ pub struct Harness {
     pub out: Sink,
     pub adapter: Arc<FakeAdapter>,
     pub timers: Arc<ManualTimers>,
+    /// The empty home `vendor_home` defaults to, removed with the harness. See `build`.
+    _vendor_home: Option<tempfile::TempDir>,
 }
 
 /// The knobs the ~20 TypeScript harnesses vary between them.
@@ -301,18 +303,18 @@ impl Harness {
         }
         // A fresh empty home unless the test seeds one: the default is the developer's own, and a
         // suite that read it would offer whatever happens to be in their `~/.claude/commands`.
-        deps.vendor_home = options.vendor_home.clone().unwrap_or_else(|| {
-            let dir = std::env::temp_dir().join(format!("cadre-harness-home-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&dir).expect("temp home");
-            dir
-        });
+        let default_home = options.vendor_home.is_none().then(|| tempfile::tempdir().expect("temp home"));
+        deps.vendor_home = options
+            .vendor_home
+            .clone()
+            .unwrap_or_else(|| default_home.as_ref().expect("minted above").path().to_path_buf());
         let manager = SessionManager::new(deps);
         let out = Sink::new();
         let sink = out.clone();
         // Leaked deliberately: the unsubscribe is not what these tests are about, and holding it
         // would mean every test carrying a value it never uses.
         std::mem::forget(manager.on_event(move |event| sink.push(event)));
-        Self { manager, out, adapter, timers }
+        Self { manager, out, adapter, timers, _vendor_home: default_home }
     }
 
     /// Spawn one session as `owner`, then clear the collected events.
