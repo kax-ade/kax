@@ -712,6 +712,9 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
 
     return {
       async open(ref, machineId, title) {
+        if (!import.meta.env?.DEV && ref.pluginId === "aseprite" && ref.contributionId === "aseprite.editor") {
+          ref = { ...ref, pluginId: "asset-studio", contributionId: "asset-studio.editor" }; title = "2D Asset Studio";
+        }
         ref = { ...ref, machineId, contextId: ref.contextId ?? pluginHostRuntime()?.currentContextId?.() };
         if (!validPluginScope(ref)) throw new Error("A plugin needs exactly one session or project context.");
         if (ref.contextId !== undefined && ref.contextId !== pluginHostRuntime()?.currentContextId?.()) return;

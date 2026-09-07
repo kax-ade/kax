@@ -60,7 +60,7 @@ export const settings = {
     transportDirect: "直连",
     transportUnknown: "-",
     node: "Node 运行时",
-    nodeHint: "Asset Studio 等插件服务运行在 Node.js 上。CADRE 使用本机的 Node；若未找到，可指定其他路径或下载一个。",
+    nodeHint: "2D Asset Studio 等插件服务运行在 Node.js 上。CADRE 使用本机的 Node；若未找到，可指定其他路径或下载一个。",
     nodeNoEngine: "本机上没有引擎，因此没有可配置的运行时。请先在“引擎”中启动一个。",
     nodeChecking: "正在询问这台机器会使用哪个 Node.js…",
     nodeUsing: "正在使用{{source}} Node v{{version}}：{{path}}",

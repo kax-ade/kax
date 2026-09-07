@@ -2,7 +2,7 @@ import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 import { canvasPixels, drawPixel, downloadedBytes, decodePng } from "./_aseprite.js";
 
-for (const name of ["Pixel Studio", "Asset Studio", "UI Studio", "3D asset studio"]) {
+for (const name of ["Pixel Studio", "2D Asset Studio", "UI Studio", "3D asset studio"]) {
   test(`${name} opens without a chat and repeated clicks focus the same tab`, async ({ page }) => {
     await gotoScenario(page, "plugin-sidebar-standalone");
     const sidebar = page.getByRole("region", { name: "Plugins", exact: true });
@@ -21,9 +21,9 @@ for (const name of ["Pixel Studio", "Asset Studio", "UI Studio", "3D asset studi
       const exported = page.waitForEvent("download");
       await view.getByRole("button", { name: "PNG frame ↗", exact: true }).click();
       expect((await decodePng(page, await downloadedBytes(await exported))).pixels).toEqual(await canvasPixels(canvas));
-    } else if (name === "Asset Studio") {
+    } else if (name === "2D Asset Studio") {
       await expect(view.getByTestId("asset-studio")).toBeVisible();
-      await expect(view.locator(".project-switcher select option")).not.toHaveCount(0);
+      await expect(view.locator('select[aria-label="Existing projects"] option:not([value=""])')).not.toHaveCount(0);
     } else if (name === "UI Studio") {
       await expect(view.locator(".gac-root")).toBeVisible();
       await expect(view.getByRole("heading", { name: "Gameplay HUD" })).toBeVisible();

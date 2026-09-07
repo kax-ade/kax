@@ -78,7 +78,7 @@ test.describe("plugin editor tab", () => {
     */
     const studio = pluginFrames(page).contentFrame().getByTestId("asset-studio");
     await expect(studio).toBeVisible();
-    await expect(studio.locator(".project-switcher select option"))
+    await expect(studio.locator('select[aria-label="Existing projects"] option:not([value=""])'))
       .toHaveText([ASSET_STUDIO_FIXTURE_PROJECT_NAME]);
 
     /*
@@ -91,7 +91,7 @@ test.describe("plugin editor tab", () => {
       transferred `ArrayBuffer` and the frame mints the `blob:` URL in its own document, so the URL
       the `<img>` loads belongs to the origin the `<img>` runs in.
     */
-    const previews = pluginFrames(page).contentFrame().locator(".asset-node-media img");
+    const previews = pluginFrames(page).contentFrame().locator(".studio2d-thumb img");
     await expect(previews).toHaveCount(2);
     await expect.poll(async () => await previews.evaluateAll(
       (images) => images.filter((image) => (image as HTMLImageElement).naturalWidth > 0).length,

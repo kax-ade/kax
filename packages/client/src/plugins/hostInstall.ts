@@ -211,6 +211,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     async call(identity: PluginIdentity, method: string, params?: unknown): Promise<unknown> {
       return await client.call(identity, method, params, PLUGIN_HOST_CALL_TIMEOUT_MS);
     },
+    stage: (identity, bytes, signal) => transfers.stage(identity, bytes, signal),
     async upload(identity: PluginIdentity, request: AssetStudioUploadRequest, bytes: Uint8Array): Promise<unknown> {
       return await transfers.upload(identity, request, bytes);
     },
@@ -258,7 +259,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId, pluginId: "", contributionId: "" }),
     fileSystemFor,
   });
-  const unregisterAseprite = registerAsepriteBridge();
+  const unregisterAseprite = import.meta.env?.DEV ? registerAsepriteBridge() : () => {};
   const unregisterGodotPlay = registerGodotPlayBridge({
     isLocal(identity) {
       const state = store.getState();

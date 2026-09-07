@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { spawnPnpmSync } from "./pnpm-command.mjs";
 
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-export const PLUGIN_FRAME_NAMES = Object.keys(JSON.parse(readFileSync(resolve(PACKAGE_DIR, "plugin-frames.json"), "utf8")));
+export const PLUGIN_FRAME_NAMES = Object.entries(JSON.parse(readFileSync(resolve(PACKAGE_DIR, "plugin-frames.json"), "utf8"))).filter(([, spec]) => !spec.testOnly || process.env.CADRE_PLUGIN_TEST_FRAMES === "1").map(([name]) => name);
 
 export function buildPluginFrames() {
   rmSync(resolve(PACKAGE_DIR, "dist-plugin"), { recursive: true, force: true });

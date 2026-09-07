@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod studio_export;
 mod argv;
 mod aseprite_export;
 mod browser;
@@ -331,6 +332,7 @@ fn main() {
             open_external_url,
             save_recovery_kit,
             aseprite_export::save_aseprite_export,
+            studio_export::studio_export_begin, studio_export::studio_export_chunk, studio_export::studio_export_cancel,
             update::cadre_update_check,
             update::cadre_update_install,
             godot_play_bridge::godot_play_attach,

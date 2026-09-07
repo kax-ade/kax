@@ -11,7 +11,7 @@ export async function openPluginEditor(page: Page, title: string): Promise<void>
 }
 
 export async function openAssetStudio(page: Page): Promise<void> {
-  await openPluginEditor(page, "Asset Studio");
+  await openPluginEditor(page, "2D Asset Studio");
 }
 
 /** Open UI Studio the same way: the plugins menu, then its editor contribution's title. */

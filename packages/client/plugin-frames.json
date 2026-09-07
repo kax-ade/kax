@@ -1,7 +1,6 @@
 {
   "asset-studio": {
     "entry": "asset-studio.html",
-    "upstream": "dsh-game-asset-studio/client",
     "package": "@cadre/asset-studio-plugin"
   },
   "desktop-pet": {
@@ -15,11 +14,14 @@
   "3d-previewer": {
     "entry": "3d-previewer.html",
     "upstream": "pbr-render/client",
-    "bootstrap": ["pbr-render/assets/three.js"],
+    "bootstrap": [
+      "pbr-render/assets/three.js"
+    ],
     "package": "@cadre/3d-previewer-plugin"
   },
   "aseprite": {
-    "entry": "aseprite.html"
+    "entry": "aseprite.html",
+    "testOnly": true
   },
   "godot-play": {
     "entry": "godot-play.html"

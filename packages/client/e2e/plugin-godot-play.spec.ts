@@ -70,10 +70,10 @@ for (const scope of ["session", "project"] as const) test(`${scope}: switching t
   await iframe.contentFrame().getByRole("button", { name: "▶ 运行", exact: true }).click();
   await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.some(call => call.method === "attach"))).toBe(true);
   await iframe.evaluate(element => { element.dataset.keptFrame = "original"; });
-  if (scope === "project") await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open Asset Studio", exact: true }).click();
+  if (scope === "project") await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
   else {
     await page.getByRole("button", { name: "Plugins", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Asset Studio", exact: true }).click();
+    await page.getByRole("menuitem", { name: "2D Asset Studio", exact: true }).click();
   }
   await expect(iframe).toBeHidden();
   await expect(iframe).toHaveCount(1);

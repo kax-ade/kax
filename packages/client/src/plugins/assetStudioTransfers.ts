@@ -14,7 +14,7 @@ import { createDaemonFsClient, type DaemonFsClient } from "../fs/daemonClient.js
 import type { PluginClient, PluginIdentity, TrackedCall } from "./pluginClient.js";
 
 /**
- * Asset Studio's bulk half: the bytes that do not fit in a `plugin.call`.
+ * 2D Asset Studio's bulk half: the bytes that do not fit in a `plugin.call`.
  */
 
 /** Checked against the token before the call goes out: the bytes are assembled in this page's heap. */
@@ -35,7 +35,7 @@ export const ASSET_STUDIO_TRANSFER_TIMEOUT_MS = 600_000;
 export const ASSET_TRANSFER_EMPTY_MESSAGE = "The image is empty.";
 
 /** Over {@link ASSET_MAX_IMAGE_BYTES} out, or {@link ASSET_MAX_DOWNLOAD_BYTES} in. */
-export const ASSET_TRANSFER_TOO_LARGE_MESSAGE = "The image is larger than Asset Studio accepts.";
+export const ASSET_TRANSFER_TOO_LARGE_MESSAGE = "The image is larger than 2D Asset Studio accepts.";
 
 /** The staging write failed - disk full, a permission error, or the transport dropped a frame. */
 export const ASSET_TRANSFER_WRITE_FAILED_MESSAGE = "The image could not be saved.";
@@ -70,7 +70,7 @@ export const ASSET_DOWNLOAD_CORRUPT_MESSAGE = "The download did not arrive intac
 export const ASSET_DOWNLOAD_MISMATCH_MESSAGE = "The download did not match the token.";
 
 /** The studio refused the download and said why. See {@link AssetStudioDownloadRefused}. */
-export const ASSET_DOWNLOAD_REFUSED_MESSAGE = "Asset Studio refused the download.";
+export const ASSET_DOWNLOAD_REFUSED_MESSAGE = "2D Asset Studio refused the download.";
 
 /**
  * A *domain* refusal, carried out with its typed error.
@@ -134,7 +134,7 @@ interface DownloadState {
 }
 
 /**
- * Asset Studio's `upload` and `download`, over one {@link PluginClient} and one {@link Engine}.
+ * 2D Asset Studio's `upload` and `download`, over one {@link PluginClient} and one {@link Engine}.
  */
 export class AssetStudioTransfers {
   readonly #engine: Engine;
@@ -179,41 +179,8 @@ export class AssetStudioTransfers {
     request: AssetStudioUploadRequest,
     bytes: Uint8Array,
   ): Promise<T> {
-    if (this.#disposed) throw new Error(ASSET_TRANSFER_DISPOSED_MESSAGE);
-    // Both refused before anything is written. `importPath`'s own ceiling would also catch the
-    // second, but refusing here spares a needless write of a file that can only be rejected.
-    if (bytes.byteLength === 0) throw new Error(ASSET_TRANSFER_EMPTY_MESSAGE);
     if (bytes.byteLength > ASSET_MAX_IMAGE_BYTES) throw new Error(ASSET_TRANSFER_TOO_LARGE_MESSAGE);
-
-    const workspace = this.#workspaceFor(identity);
-    if (workspace === undefined) throw new Error(ASSET_TRANSFER_WORKSPACE_MISSING_MESSAGE);
-    const staging = stagingPathIn(workspace, randomPluginToken());
-    const stagingPath = staging.file;
-    const controller = new AbortController();
-    this.#pendingWrites.add(controller);
-    const offStatus = this.#engine.onStatusChange?.((status) => { if (status !== "connected") controller.abort(); });
-    const stillBound = () => !controller.signal.aborted && this.#workspaceFor(identity) === workspace;
-    try {
-      // `fs.writeFile`'s `create` makes the file, never its parents, and a fresh workspace has no
-      // `.cadre/asset-studio/.import-tmp/` yet -- the first upload into any project failed here
-      // with ENOENT until the directory was asked for first. Recursive, so a half-existing chain
-      // is not an error either.
-      await this.#fs.mkdir(identity.machineId, staging.dir, { recursive: true, signal: controller.signal });
-      if (!stillBound()) throw new Error(ASSET_TRANSFER_WORKSPACE_MISSING_MESSAGE);
-      await this.#fs.writeFile(identity.machineId, stagingPath, bytes, {
-        create: true,
-        overwrite: true,
-        signal: controller.signal,
-      });
-      if (!stillBound()) throw new Error(ASSET_TRANSFER_WORKSPACE_MISSING_MESSAGE);
-    } catch {
-      // Disposed while still staging has no `TrackedCall` for `dispose` to fail, so the write's own
-      // abort is what has to say which refusal this is.
-      throw new Error(this.#disposed ? ASSET_TRANSFER_DISPOSED_MESSAGE : ASSET_TRANSFER_WRITE_FAILED_MESSAGE);
-    } finally {
-      this.#pendingWrites.delete(controller);
-      offStatus?.();
-    }
+    const stagingPath = await this.stage(identity, bytes);
     const tracked = this.#client.beginCall<T>(identity, "importPath", {
       projectId: request.projectId,
       path: stagingPath,
@@ -225,6 +192,60 @@ export class AssetStudioTransfers {
     } finally {
       this.#uploads.delete(tracked);
     }
+  }
+
+  async stage(identity: PluginIdentity, bytes: Uint8Array, signal?: AbortSignal): Promise<string> {
+    if (this.#disposed) throw new Error(ASSET_TRANSFER_DISPOSED_MESSAGE);
+    // Both refused before anything is written. `importPath`'s own ceiling would also catch the
+    // second, but refusing here spares a needless write of a file that can only be rejected.
+    if (bytes.byteLength === 0) throw new Error(ASSET_TRANSFER_EMPTY_MESSAGE);
+    if (bytes.byteLength > ASSET_MAX_DOWNLOAD_BYTES) throw new Error(ASSET_TRANSFER_TOO_LARGE_MESSAGE);
+
+    const workspace = this.#workspaceFor(identity);
+    if (workspace === undefined) throw new Error(ASSET_TRANSFER_WORKSPACE_MISSING_MESSAGE);
+    const staging = stagingPathIn(workspace, randomPluginToken());
+    let stagingPath = staging.file;
+    const parts: string[] = [];
+    const controller = new AbortController();
+    this.#pendingWrites.add(controller);
+    const abort = () => controller.abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) controller.abort();
+    const offStatus = this.#engine.onStatusChange?.((status) => { if (status !== "connected") controller.abort(); });
+    const stillBound = () => !controller.signal.aborted && this.#workspaceFor(identity) === workspace;
+    try {
+      // `fs.writeFile`'s `create` makes the file, never its parents, and a fresh workspace has no
+      // `.cadre/asset-studio/.import-tmp/` yet -- the first upload into any project failed here
+      // with ENOENT until the directory was asked for first. Recursive, so a half-existing chain
+      // is not an error either.
+      await this.#fs.mkdir(identity.machineId, staging.dir, { recursive: true, signal: controller.signal });
+      if (!stillBound()) throw new Error(ASSET_TRANSFER_WORKSPACE_MISSING_MESSAGE);
+      for (let offset = 0; offset < bytes.length; offset += 32 * 1024 * 1024) {
+        const path = bytes.length <= 32 * 1024 * 1024 ? stagingPath : `${stagingPath}.part${parts.length}`;
+        await this.#fs.writeFile(identity.machineId, path, bytes.subarray(offset, offset + 32 * 1024 * 1024), {
+          create: true, overwrite: false, signal: controller.signal,
+        });
+        parts.push(path);
+        if (!stillBound()) throw new Error(ASSET_TRANSFER_WORKSPACE_MISSING_MESSAGE);
+      }
+      if (parts.length > 1) {
+        const result = StudioResult.parse(await this.#client.call(identity, "transfer.assemble", { parts }));
+        if (!result.ok) throw new Error(result.error.message);
+        stagingPath = (result.value as { stagedPath: string }).stagedPath;
+      }
+      if (!stillBound()) throw new Error(ASSET_TRANSFER_WORKSPACE_MISSING_MESSAGE);
+    } catch {
+      // Only random names created by this transfer are eligible for cleanup.
+      if (parts.length && !this.#disposed && this.#workspaceFor(identity) === workspace && this.#engine.status?.() === "connected") await Promise.allSettled([...new Set([...parts, stagingPath])].map(path => this.#fs.delete(identity.machineId, path)));
+      // Disposed while still staging has no `TrackedCall` for `dispose` to fail, so the write's own
+      // abort is what has to say which refusal this is.
+      throw new Error(this.#disposed ? ASSET_TRANSFER_DISPOSED_MESSAGE : ASSET_TRANSFER_WRITE_FAILED_MESSAGE);
+    } finally {
+      this.#pendingWrites.delete(controller);
+      offStatus?.();
+      signal?.removeEventListener("abort", abort);
+    }
+    return stagingPath;
   }
 
   /**

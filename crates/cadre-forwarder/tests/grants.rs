@@ -577,9 +577,17 @@ async fn a_revoked_share_stops_receiving_keys_from_the_next_reconnect() {
             "publicKey": sharee.public_key, "displayName": "Revoked",
         }),
     );
+    // Admission publishes machine and session grants separately. Both must arrive before the
+    // baseline, or the in-flight session grant looks like a post-revocation leak.
     h.relay
-        .wait_for("the sharee's grants", |r| {
-            r.grants().iter().any(|grant| grant.grantee_user_id == "u-revoked")
+        .wait_for("both of the sharee's grants", |r| {
+            let grants = r.grants();
+            grants.iter().any(|grant| grant.grantee_user_id == "u-revoked" && grant.scope == FrameScope::Machine)
+                && grants.iter().any(|grant| {
+                    grant.grantee_user_id == "u-revoked"
+                        && grant.scope == FrameScope::Session
+                        && grant.session_id.as_deref() == Some("s-1")
+                })
         })
         .await;
 

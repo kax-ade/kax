@@ -1,4 +1,4 @@
-import { ASEPRITE_PLUGIN_ID, ASEPRITE_EDITOR_CONTRIBUTION } from "@cadre/aseprite-plugin/contract";
+import { ASEPRITE_PLUGIN_ID, ASEPRITE_EDITOR_CONTRIBUTION } from "../plugins/legacyPixelContract.js";
 /**
  * Where a plugin editor contribution's code is loaded from -- **a URL this build chose, never one
  * a manifest supplied.**
@@ -60,7 +60,7 @@ export const THREE_D_PREVIEWER_BUNDLE_URL = "/plugin-frames/3d-previewer.html";
 export const ASEPRITE_BUNDLE_URL = "/plugin-frames/aseprite.html";
 export const GODOT_PLAY_BUNDLE_URL = "/plugin-frames/godot-play.html";
 export const PLUGIN_BUNDLE_URLS: readonly string[] = [
-  ASSET_STUDIO_BUNDLE_URL, DESKTOP_PET_BUNDLE_URL, UI_STUDIO_BUNDLE_URL, THREE_D_PREVIEWER_BUNDLE_URL, ASEPRITE_BUNDLE_URL, GODOT_PLAY_BUNDLE_URL,
+  ASSET_STUDIO_BUNDLE_URL, DESKTOP_PET_BUNDLE_URL, UI_STUDIO_BUNDLE_URL, THREE_D_PREVIEWER_BUNDLE_URL, ...(import.meta.env?.DEV ? [ASEPRITE_BUNDLE_URL] : []), GODOT_PLAY_BUNDLE_URL,
 ];
 
 /**
@@ -98,5 +98,6 @@ export function pluginFrameSandbox(pluginId: string, contributionId: string): st
  * lists the plugin and Machine Settings still shows it; what it does not get is a frame.
  */
 export function pluginBundleUrl(pluginId: string, contributionId: string): string | undefined {
+  if (pluginId === ASEPRITE_PLUGIN_ID && !import.meta.env?.DEV) return undefined;
   return BUNDLES.get(`${pluginId} ${contributionId}`);
 }
