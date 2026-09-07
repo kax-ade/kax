@@ -1,0 +1,67 @@
+import type { Vendor } from "@cadre/protocol";
+import { NodeRuntimeSettings } from "../settings/NodeRuntimeSettings.js";
+import { GeneralSection } from "./GeneralSection.js";
+import { LocalFoldersSection } from "./LocalFoldersSection.js";
+import { PermissionsSection } from "./PermissionsSection.js";
+import { ProvidersSection } from "./ProvidersSection.js";
+import type { MachineSettingsSection } from "./sections.js";
+import { ViewSection } from "./ViewSection.js";
+
+/**
+ * One machine settings section's content, for whichever rail is standing on it.
+ *
+ * The content half of `MachineSettingsPage`, moved here so that App Settings › This machine can
+ * render the same sections for the local box (design 2026-09-07 §D1). The rail, the header and the
+ * selection state stay with each host; what they share is this, and the rules below travel with it:
+ *
+ * - **General is always cheap to mount.** Both its halves read state this window already holds --
+ *   the roster, the project list -- and the default-name field's one read is a sub-kilobyte answer
+ *   from the machine.
+ * - **Providers and Permissions mount only while current.** Each fires a read on mount (the machine's
+ *   providers file, the relay's access list), and rendering them unconditionally would send that to
+ *   every machine whose settings anybody ever opened.
+ * - **Providers is one element for all three agents.** Only `vendor` changes as the rail moves inside
+ *   the group, so React reconciles rather than remounts and the read happens once for the whole
+ *   group. The host keys on the machine alone for the same reason.
+ * - **Node.js is `standalone`**: it is the whole page here, so it must say something when there is no
+ *   runtime to configure rather than open onto a header and nothing else.
+ */
+export function MachineSectionBody({
+  machineId,
+  machineName,
+  section,
+  vendor,
+  fetchImpl,
+}: {
+  machineId: string;
+  machineName: string;
+  section: MachineSettingsSection;
+  /** Which agent's page is open under Providers. Meaningless for the other sections. */
+  vendor: Vendor;
+  /** A test seam, forwarded to the one section that talks to the relay over REST. */
+  fetchImpl?: typeof fetch;
+}) {
+  return (
+    <>
+      {section === "general" ? (
+        <div className="flex flex-col gap-6">
+          <GeneralSection machineId={machineId} machineName={machineName} />
+          {/*
+            The folders, under the name: two components on one page rather than one component,
+            because the rename logic and the registration pipeline are each long enough to want
+            their own file, and the page is the thing that decided they belong on one screen.
+          */}
+          <LocalFoldersSection machineId={machineId} machineName={machineName} />
+        </div>
+      ) : null}
+      {section === "view" ? <ViewSection machineId={machineId} machineName={machineName} /> : null}
+      {section === "providers" ? (
+        <ProvidersSection machineId={machineId} machineName={machineName} vendor={vendor} />
+      ) : null}
+      {section === "node" ? <NodeRuntimeSettings machineId={machineId} standalone /> : null}
+      {section === "permissions" ? (
+        <PermissionsSection machineId={machineId} machineName={machineName} fetchImpl={fetchImpl} />
+      ) : null}
+    </>
+  );
+}
