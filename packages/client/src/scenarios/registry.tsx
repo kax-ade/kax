@@ -9175,6 +9175,21 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "plugin-store-timeout",
+    title: "Plugin Store — machine timeout recovery",
+    description: "A failed remote read keeps the machine picker and retry available.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedMachineSettings(store);
+      const local = store.getState().machines.get("machine-studio")!;
+      store.getState().setMachines([local, { ...local, machineId: "other-machine", name: "Other machine" }]);
+      return renderComponent(store, {
+        ...controller,
+        readMachinePlugins: async () => { throw new Error("The selected machine did not respond."); },
+      }, <PluginStorePage />);
+    },
+  },
+  {
     id: "plugin-store-disabled",
     title: "Plugin Store — Asset Studio available",
     description: "The local bundled catalog before Asset Studio is installed.",

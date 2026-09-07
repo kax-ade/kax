@@ -334,7 +334,7 @@ const KIND_ORDER: readonly Contribution["kind"][] = ["editor", "widget", "theme"
 type KindFilter = Contribution["kind"] | "all";
 
 /**
- * The bundled-plugin catalog. Installation deliberately remains the daemon's existing enable bit.
+ * The bundled-plugin catalog with independent installation and enablement.
  *
  * A searchable card catalog with contribution and installation filters. Installation and
  * settings use the existing machine-scoped daemon controls.
@@ -408,9 +408,9 @@ export function PluginStorePage({
   const read = useCallback(() => {
     setBusyIds(new Set());
     setPendingActions(new Map());
-    if (!machineId || offline) return;
     const mine = ++generation.current;
     setError(undefined);
+    if (!machineId || offline) return;
     void controller.readMachinePlugins(machineId).catch((reason: unknown) => {
       if (generation.current !== mine) return;
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -602,23 +602,6 @@ export function PluginStorePage({
 
   const machineName = machine.name || machineId;
 
-  if (plugins === undefined && !offline && error === undefined) {
-    return <p className="p-6 text-sm text-muted-foreground">{t("workspace.pluginStore.loading")}</p>;
-  }
-
-  if (plugins === undefined && error !== undefined) {
-    return (
-      <div className="grid justify-items-start gap-3 p-6 text-sm">
-        <p role="alert" className="text-destructive">{t("workspace.pluginStore.loadFailed", { message: error })}</p>
-        <Button size="sm" variant="outline" onClick={read}>{t("workspace.pluginStore.retry")}</Button>
-      </div>
-    );
-  }
-
-  if (plugins === undefined) {
-    return <p className="p-6 text-sm text-muted-foreground">{t("workspace.pluginStore.offline", { machine: machineName })}</p>;
-  }
-
   const editorOf = (plugin: PluginState) => plugin.manifest.contributions.find(
     (contribution): contribution is Extract<Contribution, { kind: "editor" }> => contribution.kind === "editor",
   );
@@ -733,9 +716,16 @@ export function PluginStorePage({
             </div>
           ) : null}
           {offline ? <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.offline", { machine: machineName })}</p> : null}
-          {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
+          {error ? (
+            <div className="grid justify-items-start gap-3">
+              <p role="alert" className="text-xs text-destructive">{t("workspace.pluginStore.loadFailed", { message: error })}</p>
+              <Button size="sm" variant="outline" onClick={read}>{t("workspace.pluginStore.retry")}</Button>
+            </div>
+          ) : null}
+          {plugins === undefined && !offline && error === undefined ? <p role="status" className="text-sm text-muted-foreground">{t("workspace.pluginStore.loading")}</p> : null}
         </header>
 
+        {plugins !== undefined ? <>
         <div className="flex flex-col items-start gap-5 py-5">
           <div role="group" aria-label={t("workspace.pluginStore.filterAria")} className="flex flex-wrap gap-x-1.5 gap-y-3">
             {(["all", ...kinds] as const).map((kind) => (
@@ -863,6 +853,7 @@ export function PluginStorePage({
             </ul>
           )}
         </section>
+        </> : null}
       </div>
 
       <Dialog open={selected !== undefined} onOpenChange={(open) => { if (!open) setSelectedId(undefined); }}>

@@ -829,3 +829,22 @@ it("disables without uninstalling, enables again, and can uninstall while disabl
   expect(write).toHaveBeenLastCalledWith("m-1", "asset-studio", false, false);
   expect(screen.queryByRole("button", { name: "Enable Asset Studio" })).toBeNull();
 });
+
+
+it.each([true, false])("keeps the machine picker available after a timeout (destination online: %s)", async (online) => {
+  const store = seed({ plugins: undefined });
+  const local = store.getState().machines.get("m-1")!;
+  store.getState().setMachines([local, { ...local, machineId: "m-2", name: "Other machine", online, plugins: online ? [PLUGIN] : undefined }]);
+  const read = vi.fn(async (machineId: string) => {
+    if (machineId === "m-1") throw new Error("machine.plugins.read m-1 timeout");
+    return { plugins: [PLUGIN] };
+  });
+  mount(store, controller({ readMachinePlugins: read }));
+  await screen.findByRole("alert");
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("combobox", { name: "machine whose plugins to show" }));
+  await user.click(await screen.findByRole("option", { name: "Other machine" }));
+  if (online) expect(await screen.findByRole("button", { name: "Install Asset Studio" })).toBeDefined();
+  else expect(await screen.findByText(/Other machine is offline/)).toBeDefined();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
