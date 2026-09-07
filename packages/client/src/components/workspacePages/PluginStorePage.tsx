@@ -770,7 +770,7 @@ export function PluginStorePage({
               </Button>
             </div>
           ) : (
-            <ul className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr))]" aria-label={t("workspace.page.pluginsTitle")}>
+            <ul className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr))]" aria-label={t("workspace.page.pluginsTitle")}>
               {visiblePlugins.map((plugin) => {
                 const availability = offline
                   ? t("workspace.pluginStore.offlineBadge")
