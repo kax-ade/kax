@@ -27,7 +27,7 @@ use cadre_protocol::generated::PluginCall;
 use crate::asset_studio::authz::{StudioAuthorizer, Workspace};
 use crate::asset_studio::router::reply;
 pub use crate::asset_studio::router::reply_unroutable;
-use crate::asset_studio::supervisor::{NodeLauncher, Supervisor};
+use crate::asset_studio::supervisor::{NodeLauncher, ServiceLocator, Supervisor};
 use crate::asset_studio::{StudioError, StudioResult};
 
 pub const UI_STUDIO_PLUGIN_ID: &str = "ui-studio";
@@ -90,15 +90,16 @@ impl std::fmt::Debug for Router {
 }
 
 impl Router {
-    /// The production router: a supervisor whose child runs `plugins/ui-studio/service.mjs`
-    /// on whatever Node `node_runtime` resolves.
+    /// The production router: a supervisor whose child runs the package's service entry on
+    /// whatever Node `node_runtime` resolves, from wherever `locate` says the package is.
     #[must_use]
     pub fn new(
         authorizer: StudioAuthorizer,
         state_dir: impl Into<PathBuf>,
         node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>,
+        locate: ServiceLocator,
     ) -> Self {
-        let launcher = Arc::new(NodeLauncher::new(node_runtime, UI_STUDIO_PLUGIN_ID));
+        let launcher = Arc::new(NodeLauncher::new(node_runtime, locate));
         Self::with_supervisor(authorizer, state_dir, Arc::new(Supervisor::new(launcher)))
     }
 

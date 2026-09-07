@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use super::authz::{StudioAuthorizer, Workspace};
 use super::credentials::StudioCredentials;
-use super::supervisor::{ServiceReply, Supervisor};
+use super::supervisor::{ServiceLocator, ServiceReply, Supervisor};
 use super::tokens::{DownloadToken, DownloadTokens, ServiceFacts, TokenCaller, TOKEN_TTL_MS};
 use super::{StudioError, StudioResult};
 
@@ -130,14 +130,16 @@ impl std::fmt::Debug for Router {
 }
 
 impl Router {
-    /// The production router: a supervisor whose child runs on whatever Node `node_runtime` resolves.
+    /// The production router: a supervisor whose child runs on whatever Node `node_runtime`
+    /// resolves, from wherever `locate` says the plugin's package is at each spawn.
     #[must_use]
     pub fn new(
         authorizer: StudioAuthorizer,
         state_dir: impl Into<PathBuf>,
         node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>,
+        locate: ServiceLocator,
     ) -> Self {
-        let launcher = Arc::new(super::supervisor::NodeLauncher::new(node_runtime, ASSET_STUDIO_PLUGIN_ID));
+        let launcher = Arc::new(super::supervisor::NodeLauncher::new(node_runtime, locate));
         Self::with_supervisor(authorizer, state_dir, Arc::new(Supervisor::new(launcher)))
     }
 
