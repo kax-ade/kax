@@ -249,6 +249,13 @@ export function useComposerTypeahead<T, R = T>({
       */
       const end = Math.max(caret, node.selectionEnd ?? caret);
       const next = specRef.current.replace(node.value, found, end, item);
+      /**
+       * What the menu shows once this choice is made: nothing, unless the completion has landed the
+       * caret in a run of a **different stage** — `/go` completed to `/goal ` sits at the start of
+       * the argument stage, and that menu opens at once rather than waiting for a keystroke. The
+       * same stage is the run just completed, and is latched below instead.
+       */
+      let follows: TypeaheadRun | undefined;
       if (next === undefined) {
         /*
           "Handled, write nothing." The run is still sitting in the field, so it has to be latched
@@ -264,8 +271,13 @@ export function useComposerTypeahead<T, R = T>({
           sync saw an unlatched, freshly-completed run and completed it again, without end.
         */
         const completed = specRef.current.find(next.text, next.caret);
-        dismissed.current =
-          completed === undefined ? undefined : `${completed.start}:${completed.query}`;
+        if (completed !== undefined && completed.stage !== found.stage) {
+          follows = completed;
+          dismissed.current = undefined;
+        } else {
+          dismissed.current =
+            completed === undefined ? undefined : `${completed.start}:${completed.query}`;
+        }
         writeComposer(node, next.text, next.caret);
       }
       /*
@@ -285,7 +297,7 @@ export function useComposerTypeahead<T, R = T>({
         `@Car` or adding a letter reopens the menu, which is what those edits should do.
       */
       onPick?.(item);
-      setRun(undefined);
+      setRun(follows);
       setActive(0);
     },
     [composer, onPick],

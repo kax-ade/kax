@@ -113,6 +113,28 @@ describe("the / menu", () => {
     await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
   });
 
+  /**
+   * Completing the name hands straight over to the argument stage. The hook latches the run it
+   * finds after a completion so a menu never reopens on the row just chosen — and a *different*
+   * stage is not that row, so it opens rather than waiting for the reader to type again.
+   */
+  it("opens the argument stage the moment the name is completed", async () => {
+    const { box, onSubmit } = mount();
+    await userEvent.click(box);
+    await userEvent.type(box, "/go");
+    await waitFor(() => expect(screen.getByRole("option").textContent).toContain("/goal"));
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(box.value).toBe("/goal "));
+    await waitFor(() =>
+      expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+        expect.stringContaining("pause"),
+        expect.stringContaining("resume"),
+        expect.stringContaining("clear"),
+      ]),
+    );
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it("offers the roster after /model, id and label", async () => {
     const { box } = mount();
     await userEvent.click(box);
@@ -177,13 +199,18 @@ describe("the / menu", () => {
     expect(box.selectionStart).toBe("/goal ".length);
   });
 
-  /** And the menu is gone, rather than reopening on the name it just completed. */
-  it("closes once a command is chosen", async () => {
+  /**
+   * And the menu is gone, rather than reopening on the name it just completed. A command with an
+   * argument grammar hands over to its argument stage instead (see "opens the argument stage the
+   * moment the name is completed"), so this is shown on one without.
+   */
+  it("closes once an argumentless command is chosen", async () => {
     const { box } = mount();
     await userEvent.click(box);
-    await userEvent.type(box, "/go");
+    await userEvent.type(box, "/comp");
     await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
     await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(box.value).toBe("/compact "));
     await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
   });
 

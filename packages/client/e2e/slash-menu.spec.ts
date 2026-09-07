@@ -56,6 +56,45 @@ test.describe("the / menu", () => {
     await expect(page.getByRole("listbox")).toBeHidden();
   });
 
+  /**
+   * The argument stage, in a browser for the same reason the name stage is: Enter has to complete
+   * the word and *not* send, which is the capture-phase ordering only a real event loop proves.
+   */
+  test("completes an argument, and Enter never sends", async ({ page }) => {
+    await gotoScenario(page, "composer-slash-menu-argument");
+    const field = page.locator(FIELD);
+    await expect(page.getByRole("listbox")).toBeVisible();
+    await expect(page.getByRole("option").first()).toHaveText(/pause/);
+    const turnsBefore = await page.locator("[data-turn]").count();
+
+    await field.press("Enter");
+    await expect(page.getByRole("listbox")).toBeHidden();
+    await expect(field).toHaveValue("/goal pause ");
+    expect(await page.locator("[data-turn]").count()).toBe(turnsBefore);
+  });
+
+  /**
+   * The draft composer is a controlled React textarea rather than assistant-ui's, so the menu's
+   * write-back has to reach React's `onChange` through the prototype setter — a claim about the
+   * browser and the library together, which jsdom cannot make.
+   */
+  test("opens in a new-chat draft with the machine's commands, and completes into the draft", async ({ page }) => {
+    await gotoScenario(page, "draft-slash-menu");
+    const field = page.locator(FIELD);
+    await expect(page.getByRole("listbox")).toBeVisible();
+    const rows = page.getByRole("option");
+    await expect(rows.first()).toHaveText(/\/goal/);
+    // The daemon's vendor rows follow CADRE's, exactly as in a session.
+    await expect(rows.filter({ hasText: "/compact" })).toHaveCount(1);
+    // The surfaces are greyed: nothing exists to open yet.
+    await expect(rows.filter({ hasText: "/diff" })).toHaveAttribute("aria-disabled", "true");
+
+    await field.press("Enter");
+    await expect(field).toHaveValue("/goal ");
+    // And the argument stage follows, so the draft's menu is the session's menu end to end.
+    await expect(page.getByRole("option").first()).toHaveText(/pause/);
+  });
+
   test("arrows move the highlight, and Escape leaves the text alone", async ({ page }) => {
     await gotoScenario(page, "composer-slash-menu");
     const field = page.locator(FIELD);
