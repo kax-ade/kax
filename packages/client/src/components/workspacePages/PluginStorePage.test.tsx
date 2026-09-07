@@ -25,11 +25,12 @@ const PLUGIN: MachinePluginStateMsg = {
     id: "asset-studio",
     name: "Asset Studio",
     version: "0.2.0",
+    engines: { cadre: "*" },
     description: "Generate and manage game assets from within CADRE.",
     permissions: ["network", "storage"],
     contributions: [
       { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" },
-      { kind: "service", id: "asset-studio.service", name: "Asset Studio Service" },
+      { kind: "service", id: "asset-studio.service", name: "Asset Studio Service", runtime: "native" },
     ],
   },
   enabled: false,
@@ -87,6 +88,7 @@ const FUTURE_PLUGIN: MachinePluginStateMsg = {
     id: "desktop-pet",
     name: "Desktop Pet",
     version: "0.1.0",
+    engines: { cadre: "*" },
     description: "A future widget contribution.",
     permissions: [],
     contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "pet.html" }],
@@ -104,6 +106,7 @@ const THEME_PLUGIN: MachinePluginStateMsg = {
     id: "zero-theme",
     name: "Gear Zero Theme",
     version: "0.1.0",
+    engines: { cadre: "*" },
     description: "Paper and ink.",
     permissions: [],
     contributions: [{
@@ -221,7 +224,7 @@ function mount(store: ReturnType<typeof seed>, activeController = controller(), 
 }
 
 it("does not claim the Rust Godot Play service requires Node.js", async () => {
-  const godot: MachinePluginStateMsg = { manifest: godotPlayManifest as MachinePluginStateMsg["manifest"], enabled: true };
+  const godot: MachinePluginStateMsg = { manifest: { ...godotPlayManifest, engines: { cadre: "*" } } as MachinePluginStateMsg["manifest"], enabled: true };
   const store = seed({ plugins: [godot, PLUGIN], session: true });
   store.getState().setMachineNodeRuntime("m-1", NO_NODE);
   mount(store);

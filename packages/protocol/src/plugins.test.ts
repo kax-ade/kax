@@ -1,27 +1,32 @@
 import { describe, it, expect } from "vitest";
 import {
+  MachinePluginState,
+  MachinePluginsAssetReadCmd,
   MachinePluginsReadCmd,
   MachinePluginsResult,
   MachinePluginsSetEnabledCmd,
+  PLUGIN_ASSET_CHUNK,
   PluginCall,
   PluginContribution,
   PluginError,
   PluginManifest,
   PluginPermission,
   PluginResult,
+  validatePluginManifest,
 } from "./plugins.js";
 
 const editorContribution = {
   kind: "editor",
   id: "asset-studio.editor",
   title: "Asset Studio",
-  entry: "editor/index.js",
+  entry: "frame/asset-studio.editor.html",
 };
 
 const serviceContribution = {
   kind: "service",
   id: "asset-studio.service",
   name: "Asset Studio Service",
+  runtime: "native",
 };
 
 const midnightPalette = {
@@ -53,6 +58,7 @@ const assetStudioManifest = {
   id: "asset-studio",
   name: "Asset Studio",
   version: "0.1.0",
+  engines: { cadre: ">=0.2.0" },
   permissions: ["network", "storage"] satisfies PluginPermission[],
   contributions: [editorContribution, serviceContribution],
 };
@@ -120,6 +126,100 @@ describe("PluginManifest", () => {
   it("rejects a plugin id over the bound", () => {
     const r = PluginManifest.safeParse({ ...assetStudioManifest, id: "x".repeat(129) });
     expect(r.success).toBe(false);
+  });
+});
+
+describe("PluginManifest as a package manifest", () => {
+  const base = {
+    id: "asset-studio",
+    name: "2D Asset Studio",
+    version: "0.3.0",
+    engines: { cadre: ">=0.2.0" },
+    permissions: [],
+    contributions: [{ kind: "editor", id: "asset-studio.editor", title: "2D", entry: "frame/asset-studio.editor.html" }],
+  };
+
+  it("accepts a flat id and a publisher.name id, and refuses anything else", () => {
+    expect(PluginManifest.safeParse(base).success).toBe(true);
+    expect(PluginManifest.safeParse({ ...base, id: "cadre.asset-studio" }).success).toBe(true);
+    for (const id of ["Asset", "a b", "a..b", ".a", "a.", "a/b", "a.b.c", "-a"]) {
+      expect(PluginManifest.safeParse({ ...base, id }).success, id).toBe(false);
+    }
+  });
+
+  it("requires a semver version and an engines.cadre range", () => {
+    expect(PluginManifest.safeParse({ ...base, version: "0.3" }).success).toBe(false);
+    expect(PluginManifest.safeParse({ ...base, version: "1.0.0-beta.1" }).success).toBe(true);
+    const { engines: _dropped, ...withoutEngines } = base;
+    expect(PluginManifest.safeParse(withoutEngines).success).toBe(false);
+    expect(PluginManifest.safeParse({ ...base, engines: { cadre: "" } }).success).toBe(false);
+  });
+
+  it("constrains entries to frame/ and service/ file names and the icon to the two root names", () => {
+    const editor = (entry: string) => PluginManifest.safeParse({ ...base, contributions: [{ ...base.contributions[0], entry }] }).success;
+    expect(editor("frame/x.html")).toBe(true);
+    expect(editor("x.html")).toBe(false);
+    expect(editor("frame/../x.html")).toBe(false);
+    expect(editor("frame/a/b.html")).toBe(false);
+    expect(editor("frame/x.js")).toBe(false);
+    expect(PluginManifest.safeParse({ ...base, icon: "icon.svg" }).success).toBe(true);
+    expect(PluginManifest.safeParse({ ...base, icon: "icon.png" }).success).toBe(true);
+    expect(PluginManifest.safeParse({ ...base, icon: "frame/icon.png" }).success).toBe(false);
+  });
+
+  it("a node service names an entry and its methods; a native one may omit both", () => {
+    // The shape is zod's; the cross-field rule is `validatePluginManifest`'s (see its comment for
+    // why it is a function rather than a `.superRefine`). A manifest is good only when both agree.
+    const service = (extra: object) => {
+      const parsed = PluginManifest.safeParse({ ...base, contributions: [{ kind: "service", id: "x.service", name: "X", ...extra }] });
+      return { success: parsed.success && validatePluginManifest(parsed.data).length === 0 };
+    };
+    expect(service({ runtime: "native" }).success).toBe(true);
+    expect(service({ runtime: "native", entry: "service/service.mjs" }).success).toBe(true);
+    expect(service({ runtime: "node", entry: "service/service.mjs", methods: [{ name: "status", access: "read" }] }).success).toBe(true);
+    expect(service({ runtime: "node", methods: [{ name: "status", access: "read" }] }).success).toBe(false);
+    expect(service({ runtime: "node", entry: "service/service.mjs" }).success).toBe(false);
+    expect(service({ runtime: "node", entry: "service/service.mjs", methods: [{ name: "status", access: "read", secrets: true }] }).success).toBe(true);
+    expect(service({ runtime: "node", entry: "../service.mjs", methods: [] }).success).toBe(false);
+    expect(service({}).success).toBe(false);
+  });
+
+  it("validatePluginManifest names the contribution that broke the node-service rule", () => {
+    const manifest = PluginManifest.parse({
+      ...base,
+      contributions: [...base.contributions, { kind: "service", id: "x.service", name: "X", runtime: "node" }],
+    });
+    const problems = validatePluginManifest(manifest);
+    expect(problems).toHaveLength(2);
+    for (const problem of problems) expect(problem).toContain("contributions[1]");
+    expect(problems.join("\n")).toMatch(/entry/);
+    expect(problems.join("\n")).toMatch(/methods/);
+  });
+});
+
+describe("the roster and the asset read", () => {
+  it("MachinePluginState carries where a plugin came from and MachinePluginsResult lists broken directories", () => {
+    const state = MachinePluginState.safeParse({
+      manifest: { id: "a", name: "A", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [] },
+      enabled: false,
+      installed: { version: "1.0.0", source: "bundled", installedAt: "2026-09-08T00:00:00Z", platform: "win32-x64" },
+      shadowed: { version: "0.9.0" },
+    });
+    expect(state.success).toBe(true);
+    const result = MachinePluginsResult.safeParse({
+      type: "machine.plugins.result",
+      machineId: "m",
+      plugins: [],
+      broken: [{ directory: "C:/x/plugins/foo/1.0.0", reason: "manifest.json: missing field engines" }],
+      installing: ["b"],
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it("machine.plugins.asset.read names a machine, a plugin and a package-relative path", () => {
+    expect(MachinePluginsAssetReadCmd.safeParse({ type: "machine.plugins.asset.read", machineId: "m", pluginId: "a", path: "frame/a.editor.html", requestId: "r" }).success).toBe(true);
+    expect(MachinePluginsAssetReadCmd.safeParse({ type: "machine.plugins.asset.read", machineId: "m", pluginId: "a", path: "../x", requestId: "r" }).success).toBe(false);
+    expect(PLUGIN_ASSET_CHUNK).toBe("plugin.asset.chunk");
   });
 });
 

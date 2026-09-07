@@ -13,10 +13,11 @@ function plugin(enabled: boolean): MachinePluginStateMsg {
       id: "asset-studio",
       name: "Asset Studio",
       version: "0.1.0",
+      engines: { cadre: "*" },
       permissions: ["network", "storage"],
       contributions: [
         { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" },
-        { kind: "service", id: "asset-studio.service", name: "Asset Studio Service" },
+        { kind: "service", id: "asset-studio.service", name: "Asset Studio Service", runtime: "native" },
       ],
     },
     enabled,
@@ -41,7 +42,7 @@ describe("pluginHeaderActions", () => {
 
   it("ignores a non-editor contribution", () => {
     const onlyService: MachinePluginStateMsg = {
-      manifest: { ...plugin(true).manifest, contributions: [{ kind: "service", id: "x.service", name: "X" }] },
+      manifest: { ...plugin(true).manifest, contributions: [{ kind: "service", id: "x.service", name: "X", runtime: "native" }] },
       enabled: true,
     };
     expect(pluginHeaderActions([onlyService])).toEqual([]);
@@ -60,6 +61,7 @@ describe("pluginHeaderActions", () => {
         id: "test-pet",
         name: "Test Pet",
         version: "0.0.1",
+        engines: { cadre: "*" },
         permissions: ["storage"],
         contributions: [
           { kind: "widget", id: "test-pet.widget", title: "Pet", entry: "widget/index.js" },
@@ -86,6 +88,7 @@ describe("pluginHeaderActions", () => {
         id: "desktop-pet",
         name: "Desktop Pet",
         version: "0.1.0",
+        engines: { cadre: "*" },
         permissions: [],
         contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "desktop-pet.html" }],
       },
