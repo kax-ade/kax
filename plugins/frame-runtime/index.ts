@@ -80,8 +80,10 @@ export class CadreBridge {
         if (!value || value.type !== "cadre-plugin-bridge.init" || event.ports.length !== 1) return;
         const fields = [value.pluginId, value.contributionId, value.instanceId];
         if (!fields.every((field) => typeof field === "string" && field.length > 0)) return;
-        // The one rule for the anchors, shared with the host: a well-formed chain at any level.
+        // The one rule for the anchors, shared with the host: a well-formed chain at any level. The
+        // connection id is not an anchor, so it is checked here: absent, or a non-empty string.
         if (pluginLevelOf(value) === undefined) return;
+        if (value.contextId !== undefined && (typeof value.contextId !== "string" || value.contextId.length === 0)) return;
         window.removeEventListener("message", receive);
         this.identityValue = value as Init;
         this.port = event.ports[0];
