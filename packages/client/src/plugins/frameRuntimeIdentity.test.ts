@@ -36,4 +36,10 @@ describe("frame runtime identity", () => {
     expect(await connectWith({ ...base, machineId: "" })).toBeUndefined();
     expect(await connectWith({ pluginId: "p", contributionId: "c", machineId: "m" })).toBeUndefined();
   });
+
+  it("refuses a connection id that is not a non-empty string", async () => {
+    expect(await connectWith({ ...base, machineId: "m", workspacePath: "/p", contextId: 42 })).toBeUndefined();
+    expect(await connectWith({ ...base, machineId: "m", workspacePath: "/p", contextId: "" })).toBeUndefined();
+    expect((await connectWith({ ...base, machineId: "m", workspacePath: "/p", contextId: "local" }))?.level).toBe("project");
+  });
 });

@@ -3516,7 +3516,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       name: "2D Asset Studio",
       version: "0.2.0",
       description: "FluxSprite game asset studio, hosted as an isolated CADRE plugin.",
-      permissions: ["network", "storage"],
+      permissions: ["network", "storage", "downloads"],
       contributions: [
         { kind: "editor", id: "asset-studio.editor", title: "2D Asset Studio", entry: "asset-studio.html", scope: { min: "project", max: "session" } },
         { kind: "service", id: "asset-studio.service", name: "Asset Studio Service", scope: { min: "project", max: "session" } },

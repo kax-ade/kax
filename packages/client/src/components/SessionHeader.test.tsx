@@ -5,6 +5,7 @@ import type { MachinePluginStateMsg, ProjectInfo, SessionSummary, WorktreeInfo }
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
+import { seedSession } from "../scenarios/seed.js";
 import { SessionHeader } from "./SessionHeader.js";
 import { getWorkspaceRoute, resetWorkspacePage } from "./workspacePages/route.js";
 
@@ -671,6 +672,8 @@ describe("SessionHeader - plugins menu", () => {
     const store = createSessionStore();
     store.getState().setMachines([{ machineId: "m-1", name: "studio-box", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" }]);
     if (plugins) store.getState().setMachinePlugins("m-1", plugins);
+    // The header belongs to a chat the store knows; opening a plugin re-checks that after the pane registers.
+    seedSession(store, plainSession);
     render(<AppProvider value={{ store, controller: makeController() }}><SessionHeader session={plainSession} /></AppProvider>);
     return userEvent.setup();
   }

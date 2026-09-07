@@ -470,7 +470,11 @@ importers:
         specifier: ^18.3.0
         version: 18.3.7(@types/react@18.3.31)
 
-  plugins/desktop-pet: {}
+  plugins/desktop-pet:
+    dependencies:
+      '@cadre/plugin-frame-runtime':
+        specifier: workspace:*
+        version: link:../frame-runtime
 
   plugins/frame-runtime:
     dependencies:

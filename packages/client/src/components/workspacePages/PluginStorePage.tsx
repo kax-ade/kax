@@ -623,10 +623,10 @@ export function PluginStorePage({
     // Offerable from where this page stands: with the active chat (session level), or for one of
     // the active project's checkouts on this machine (project level) -- the resolver asks which.
     const state = store.getState();
-    const sessionMatches = activeSession?.machineId === machineId && activeSession.cwd.trim().length > 0;
+    const sessionMatches = activeSession?.machineId === machineId;
     const withChat = machineId !== undefined && sessionMatches && editor !== undefined && contributionOffered(plugin, editor.id, "session")
       && contributionAvailability(state, { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title },
-        { machineId, workspacePath: activeSession.cwd, sessionId: activeSession.sessionId }) === undefined;
+        { machineId, workspacePath: activeSession.cwd || undefined, sessionId: activeSession.sessionId }) === undefined;
     const forProject = machineId !== undefined && editor !== undefined && contributionOffered(plugin, editor.id, "project")
       && projectTargets.some((target) => target.machineId === machineId && contributionAvailability(state,
         { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title }, { machineId, workspacePath: target.workspacePath }) === undefined);

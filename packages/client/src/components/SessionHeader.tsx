@@ -335,7 +335,10 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
                 className={checkColumn}
                 data-cadre-plugin-action={`${action.pluginId}:${action.contributionId}`}
                 onSelect={() => {
-                  void openPlugin({ store }, action, { machineId: session.machineId, workspacePath: session.cwd || undefined, sessionId: session.sessionId });
+                  // Not opened for a chat that ended or moved while the pane was still registering. (Not
+                  // "still the active chat": in buddy mode this header belongs to its own pane, active or not.)
+                  void openPlugin({ store }, action, { machineId: session.machineId, workspacePath: session.cwd || undefined, sessionId: session.sessionId },
+                    { stillWanted: (state) => state.sessions.get(session.sessionId)?.machineId === session.machineId });
                 }}
               >
                 <span className="text-sm">{action.title}</span>
