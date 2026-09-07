@@ -107,6 +107,8 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
   const [message, setMessage] = useState<string>();
   const generation = useRef(0);
 
+
+
   useEffect(() => {
     const mine = ++generation.current;
     setPhase("loading");
@@ -339,11 +341,7 @@ type KindFilter = Contribution["kind"] | "all";
  * A searchable card catalog with contribution and installation filters. Installation and
  * settings use the existing machine-scoped daemon controls.
  */
-export function PluginStorePage({
-  preferredMachineId,
-}: {
-  preferredMachineId?: string;
-}) {
+export function PluginStorePage(_props: { preferredMachineId?: string }) {
   const t = useT();
   const controller = useController();
   const store = useStoreApi();
@@ -352,26 +350,10 @@ export function PluginStorePage({
   const localMachineId = useSessionState(selectLocalMachineId);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
   const activeSession = useSessionState((s) => activeSessionId ? s.sessions.get(activeSessionId) : undefined);
-  /*
-    Whose plugins this page is about. The route's machine when it named one (a machine's settings
-    page opened the store *for that machine*); else the active session's, because a plugin is
-    opened for a session and the session lives somewhere; else the local machine. Any machine the
-    active context knows is addressable: the daemon answers plugin commands under the caller's share
-    role and the transport routes them by machine, so this page no longer has a "local only" card.
-  */
-  const [chosenMachineId, setChosenMachineId] = useState<string>();
-  // The roster map itself -- a stable reference the store replaces on change -- so everything
-  // derived below is derived in render rather than by selectors that mint a new value per call
-  // (which `useSyncExternalStore` would read as a snapshot that never settles).
   const machineRows = useSessionState((s) => s.machines);
   const contextId = useSessionState((s) => s.active.contextId);
-  const machineIds = [...machineRows.keys()];
-  const known = (id: string | undefined) => (id !== undefined && machineRows.has(id) ? id : undefined);
-  // A machine picked on this page beats the route's, which beats the session's, which beats this
-  // box; with none of those, the first online machine the context lists -- and the picker in the
-  // header is how a reader with several moves off it.
-  const machineId = known(chosenMachineId) ?? known(preferredMachineId) ?? known(activeSession?.machineId) ?? known(localMachineId)
-    ?? [...machineRows.values()].find((row) => row.online !== false)?.machineId ?? machineIds[0];
+  // Never fall back to a session or remote machine, even while Local is connecting.
+  const machineId = contextId === "local" ? localMachineId : undefined;
   const machine = machineId ? machineRows.get(machineId) : undefined;
   const plugins = machine?.plugins;
   // Which Node the daemon would run a service with, from its last `machine.node.result`. Absent
@@ -404,6 +386,15 @@ export function PluginStorePage({
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const searchBox = useRef<HTMLInputElement>(null);
   const generation = useRef(0);
+
+  useEffect(() => {
+    if (store.getState().active.contextId === "local") return;
+    let cancelled = false;
+    void controller.switchContext({ contextId: "local" }).catch((reason: unknown) => {
+      if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason));
+    });
+    return () => { cancelled = true; };
+  }, [store, controller]);
 
   const read = useCallback(() => {
     setBusyIds(new Set());
@@ -458,6 +449,8 @@ export function PluginStorePage({
       || !currentMachine
       || currentMachine.online === false
       || !currentlyWritable
+      || machineId !== selectLocalMachineId(current)
+      || current.active.contextId !== "local"
       || !currentPlugin
       || (currentPlugin.enabled === enabled && isInstalled(currentPlugin) === installed)
     ) return;
@@ -700,21 +693,13 @@ export function PluginStorePage({
             ) : null}
           </div>
           <p className="text-sm text-muted-foreground">{t("workspace.pluginStore.lead", { machine: machineName })}</p>
-          {/* Several machines in this context: say which one this page is about, and let the reader
-              change it. One machine needs no picker -- the lead already names it. */}
-          {machineIds.length > 1 ? (
-            <div className="flex items-center gap-2 pt-1">
-              <span className="text-xs text-muted-foreground">{t("workspace.pluginStore.machinePicker")}</span>
-              <Select value={machineId} onValueChange={(next) => setChosenMachineId(next)}>
-                <SelectTrigger aria-label={t("workspace.pluginStore.machinePickerAria")} className="h-8 w-56"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {machineIds.map((id) => (
-                    <SelectItem key={id} value={id}>{machineRows.get(id)?.name || id}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          ) : null}
+          <div className="flex items-center gap-2 pt-1">
+            <span className="text-xs text-muted-foreground">{t("workspace.pluginStore.machinePicker")}</span>
+            <Select value={machineId} disabled>
+              <SelectTrigger aria-label={t("workspace.pluginStore.machinePickerAria")} className="h-8 w-56"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value={machineId}>{machineName}</SelectItem></SelectContent>
+            </Select>
+          </div>
           {offline ? <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.offline", { machine: machineName })}</p> : null}
           {error ? (
             <div className="grid justify-items-start gap-3">

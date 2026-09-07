@@ -9181,8 +9181,6 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedMachineSettings(store);
-      const local = store.getState().machines.get("machine-studio")!;
-      store.getState().setMachines([local, { ...local, machineId: "other-machine", name: "Other machine" }]);
       return renderComponent(store, {
         ...controller,
         readMachinePlugins: async () => { throw new Error("The selected machine did not respond."); },
