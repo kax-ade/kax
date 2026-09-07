@@ -1,8 +1,8 @@
 import * as React from "react";
 import { createRoot } from "react-dom/client";
-import { PixelEditor } from "dsh-aseprite/cadre";
+import { PixelEditor } from "../../../../plugins/asset-studio/pixel/cadre.jsx";
 import { CadreBridge } from "@cadre/plugin-frame-runtime";
-import { ASEPRITE_ASK, ASEPRITE_DOWNLOAD, ASEPRITE_MAX_BYTES, ASEPRITE_SAVE, ASEPRITE_STATE } from "./contract.js";
+import { ASEPRITE_ASK, ASEPRITE_DOWNLOAD, ASEPRITE_MAX_BYTES, ASEPRITE_SAVE, ASEPRITE_STATE } from "../plugins/legacyPixelContract.js";
 
 function checked(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object") throw new Error("Pixel Studio received an invalid host response.");

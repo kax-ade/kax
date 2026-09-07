@@ -224,14 +224,12 @@ test("the policy forbids the things a webview compromise would need", () => {
   expect(POLICY).not.toContain("'unsafe-eval'");
   expect(directives.get("script-src")?.slice(0, 2)).toEqual(["'self'", "'wasm-unsafe-eval'"]);
   // The rest of `script-src` is the plugin frames' inline scripts as hashes, and only hashes: no
-  // host, no scheme. Ten today: Asset Studio's host and upstream scripts, Desktop Pet's one,
-  // UI Studio's host and upstream scripts, Pixel Studio’s editor, Godot Play's editor,
+  // host, no scheme. Eight today: 2D Asset Studio’s unified script, Desktop Pet’s one,
+  // UI Studio’s host and upstream scripts, Godot Play’s editor,
   // and 3d-previewer's adapter, engine and upstream client.
   // The count is asserted so a frame that grew another inline script, or a build that lost one, is
   // a finding rather than a policy that quietly moved.
   expect(directives.get("script-src")?.slice(2)).toEqual([
-    expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
-    expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
     expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
     expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
     expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
@@ -447,10 +445,10 @@ test.describe("the Asset Studio plugin frame as a srcdoc document under the ship
 
         const studio = frames.contentFrame().getByTestId("asset-studio");
         await expect(studio).toBeVisible();
-        await expect(studio.locator(".project-switcher select option"))
+        await expect(studio.locator('select[aria-label="Existing projects"] option:not([value=""])'))
           .toHaveText([ASSET_STUDIO_FIXTURE_PROJECT_NAME]);
 
-        const previews = frames.contentFrame().locator(".asset-node-media img");
+        const previews = frames.contentFrame().locator(".studio2d-thumb img");
         await expect(previews).toHaveCount(2);
         await expect.poll(async () => previews.evaluateAll(
           (images) => images.filter((image) => (image as HTMLImageElement).naturalWidth > 0).length,

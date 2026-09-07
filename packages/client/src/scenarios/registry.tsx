@@ -36,7 +36,7 @@ import { setMachinePlugins as mirrorMachinePlugins } from "../workbench/pluginRe
 import { setPluginAssetOriginForTest, type PluginAssetOriginState } from "../workbench/pluginAssetOrigin.js";
 import { installAssetStudioFixture } from "./assetStudioFixture.js";
 import { installAsepriteFixture } from "./asepriteFixture.js";
-import asepriteManifest from "../../../../plugins/aseprite/manifest.json" with { type: "json" };
+import asepriteManifest from "./fixtures/pixel-legacy.json" with { type: "json" };
 import { installUiStudioFixture } from "./uiStudioFixture.js";
 import { installGodotPlayFixture } from "./godotPlayFixture.js";
 import godotPlayManifest from "../../../../plugins/godot-play/manifest.json" with { type: "json" };
@@ -3523,12 +3523,12 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
   {
     manifest: {
       id: "asset-studio",
-      name: "Asset Studio",
+      name: "2D Asset Studio",
       version: "0.2.0",
       description: "FluxSprite game asset studio, hosted as an isolated CADRE plugin.",
       permissions: ["network", "storage"],
       contributions: [
-        { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "asset-studio.html" },
+        { kind: "editor", id: "asset-studio.editor", title: "2D Asset Studio", entry: "asset-studio.html" },
         { kind: "service", id: "asset-studio.service", name: "Asset Studio Service" },
       ],
     },
@@ -3611,7 +3611,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
 const PLUGIN_OPEN_TARGETS = {
   "godot-play": { action: "godot-play:godot-play.editor", title: "Godot Play" },
   aseprite: { action: "aseprite:aseprite.editor", title: "Pixel Studio" },
-  "asset-studio": { action: "asset-studio:asset-studio.editor", title: "Asset Studio" },
+  "asset-studio": { action: "asset-studio:asset-studio.editor", title: "2D Asset Studio" },
   "3d-previewer": { action: "3d-previewer:3d-previewer.editor", title: "3D asset studio" },
   "ui-studio": { action: "ui-studio:ui-studio.editor", title: "UI Studio" },
 } as const;

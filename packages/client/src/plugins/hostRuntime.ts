@@ -55,6 +55,7 @@ export interface PluginHostRuntime {
   /** One `plugin.call`, bound to exactly the identity the bridge validated. Resolves the result. */
   call(identity: PluginIdentity, method: string, params?: unknown): Promise<unknown>;
   /** Bulk bytes out, over the binary frame path. Resolves with the `plugin.result` payload. */
+  stage?(identity: PluginIdentity, bytes: Uint8Array, signal?: AbortSignal): Promise<string>;
   upload(identity: PluginIdentity, request: AssetStudioUploadRequest, bytes: Uint8Array): Promise<unknown>;
   /** Bulk bytes in, over the binary frame path, validated against the token that authorized them. */
   download(identity: PluginIdentity, token: DownloadTokenMsg): Promise<AssetStudioDownloadResult>;

@@ -2131,6 +2131,24 @@ pub fn set_plugin_enabled(
     plugin_id: &str,
     enabled: bool,
 ) -> std::io::Result<PathBuf> {
+    update_enabled_plugins(state_dir, |stored| {
+        if enabled { stored.enabled.insert(plugin_id.to_string()); } else { stored.enabled.remove(plugin_id); }
+        true
+    })
+}
+
+/// Rename the retired editor's enablement atomically, without touching credentials or drafts.
+pub fn migrate_pixel_studio(state_dir: &Path) -> std::io::Result<()> {
+    if !read_enabled_plugins(state_dir).contains("aseprite") { return Ok(()); }
+    update_enabled_plugins(state_dir, |stored| {
+        if !stored.enabled.remove("aseprite") { return false; }
+        stored.enabled.insert("asset-studio".to_string());
+        true
+    })?;
+    Ok(())
+}
+
+fn update_enabled_plugins(state_dir: &Path, change: impl FnOnce(&mut StoredPlugins) -> bool) -> std::io::Result<PathBuf> {
     let _guard = lock_plugin_writes(state_dir)?;
     let path = plugins_path(state_dir);
     let mut stored = match std::fs::read_to_string(&path) {
@@ -2151,11 +2169,7 @@ pub fn set_plugin_enabled(
         std::fs::write(marker, b"read")?;
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
-    if enabled {
-        stored.enabled.insert(plugin_id.to_string());
-    } else {
-        stored.enabled.remove(plugin_id);
-    }
+    if !change(&mut stored) { return Ok(path); }
     std::fs::create_dir_all(state_dir)?;
     let json = serde_json::to_string_pretty(&stored)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;

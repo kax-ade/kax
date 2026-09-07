@@ -23,6 +23,7 @@ export const ASSET_MAX_DOWNLOAD_BYTES = ASSET_MAX_IMAGE_BYTES * 8;
 
 /** The wire verbs the daemon routes, verbatim from `router.rs`'s `METHODS`. */
 export const ASSET_STUDIO_METHODS = [
+  "transfer.assemble", "resource.list", "resource.state", "resource.download", "resource.save", "document.history", "document.download", "document.save",
   "readiness", "listProjects", "createProject", "getProject", "renameProject", "archiveProject",
   "saveCanvas", "importPath", "accept", "createAsset", "editAsset", "startOperation", "getOperation",
   "cancelOperation", "export", "exportPack", "downloadToken", "download",
@@ -31,6 +32,7 @@ export type AssetStudioMethod = (typeof ASSET_STUDIO_METHODS)[number];
 
 /** `router.rs`'s write arm, plus the client-only `upload` that stages onto `importPath`. */
 export const WRITE_METHODS: ReadonlySet<AssetStudioMethod | "upload"> = new Set([
+  "transfer.assemble", "resource.save", "document.save",
   "createProject", "renameProject", "archiveProject", "saveCanvas", "upload", "importPath", "accept",
   "createAsset", "editAsset", "startOperation", "cancelOperation", "export", "exportPack",
 ]);

@@ -12,8 +12,8 @@ for (const id of SCENARIO_IDS) {
     await gotoScenario(page, id);
     await page.screenshot({ path: `screenshots/${id}.png`, fullPage: false });
     if (id === "plugin-sidebar-standalone") {
-      await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open Pixel Studio", exact: true }).click();
-      await page.locator('iframe[title="Pixel Studio"]').contentFrame().getByLabel("Pixel canvas", { exact: true }).waitFor();
+      await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
+      await page.locator('iframe[title="2D Asset Studio"]').contentFrame().getByLabel("Pixel canvas", { exact: true }).waitFor();
       await page.screenshot({ path: `screenshots/${id}-opened.png`, fullPage: false });
     }
     if (id === "buddy-godot-play-project") {
@@ -24,6 +24,22 @@ for (const id of SCENARIO_IDS) {
     if (id.startsWith("plugin-store-")) {
       await page.setViewportSize({ width: 720, height: 800 });
       await page.screenshot({ path: `screenshots/${id}-narrow.png`, fullPage: false });
+    }
+  });
+}
+
+for (const mode of ['light', 'dark']) for (const width of [1920, 800]) {
+  test(`captures 2d-studio-${mode}-${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1000 });
+    await gotoScenario(page, 'plugin-sidebar-standalone', { query: { mode } });
+    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled('aseprite', false));
+    await page.getByRole('region', { name: 'Plugins', exact: true }).getByRole('button', { name: 'Open 2D Asset Studio', exact: true }).click();
+    const view = page.locator('iframe[title="2D Asset Studio"]').contentFrame();
+    await view.getByLabel('Pixel canvas', { exact: true }).waitFor();
+    await page.screenshot({ path: `screenshots/2d-studio-${mode}-${width}.png` });
+    if (width === 800) {
+      await view.getByRole('button', { name: 'AI & History', exact: true }).click();
+      await page.screenshot({ path: `screenshots/2d-studio-${mode}-${width}-drawer.png` });
     }
   });
 }

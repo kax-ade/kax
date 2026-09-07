@@ -6,7 +6,7 @@ import type { Controller } from "../store/controller.js";
 import { AppProvider } from "../react/context.js";
 import { PluginSidebar } from "./PluginSidebar.js";
 import { resetWorkspacePage } from "./workspacePages/route.js";
-import manifest from "../../../../plugins/aseprite/manifest.json";
+import manifest from "../scenarios/fixtures/pixel-legacy.json";
 import { MachinePluginState } from "@cadre/protocol";
 
 const open = vi.fn(async () => {});

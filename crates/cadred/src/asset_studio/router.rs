@@ -37,12 +37,14 @@ pub const CONTRIBUTIONS: [&str; 2] = [ASSET_STUDIO_SERVICE_CONTRIBUTION, ASSET_S
 
 /// The verbs the service implements, and which of them spend disk, credit or history.
 pub const METHODS: &[&str] = &[
-    "readiness", "listProjects", "createProject", "getProject", "renameProject", "archiveProject",
+    "transfer.assemble", "resource.list", "resource.state", "resource.download", "resource.save", "document.history", "document.download", "document.save",
+  "readiness", "listProjects", "createProject", "getProject", "renameProject", "archiveProject",
     "saveCanvas", "importPath", "accept", "createAsset", "editAsset", "startOperation", "getOperation",
     "cancelOperation", "export", "exportPack", "downloadToken", "download",
 ];
 const WRITE_METHODS: &[&str] = &[
-    "createProject", "renameProject", "archiveProject", "saveCanvas", "importPath", "accept",
+    "transfer.assemble", "resource.save", "document.save",
+  "createProject", "renameProject", "archiveProject", "saveCanvas", "importPath", "accept",
     "createAsset", "editAsset", "startOperation", "cancelOperation", "export", "exportPack",
 ];
 /// The three verbs that call a paid provider, and so the only ones handed a credential.
@@ -258,7 +260,7 @@ impl Router {
         let params = call.params.clone().unwrap_or(serde_json::Value::Null);
         match method {
             "getProject" => self.get_project(caller, call, params).await,
-            "export" | "exportPack" | "downloadToken" => {
+            "resource.download" | "document.download" | "export" | "exportPack" | "downloadToken" => {
                 let token = self.mint(caller, call, method, params).await?;
                 Ok(serde_json::to_value(token).unwrap_or_default())
             }
@@ -496,9 +498,12 @@ mod tests {
     }
 
     #[test]
-    fn the_access_split_is_twelve_writes_and_the_rest_reads() {
+    fn the_access_split_includes_workspace_writes_and_keeps_browsing_read_only() {
         let writes = METHODS.iter().filter(|m| access_of(m) == FsAccess::Write).count();
-        assert_eq!(writes, 12);
+        assert_eq!(writes, 15);
+        assert_eq!(access_of("resource.list"), FsAccess::Read);
+        assert_eq!(access_of("resource.save"), FsAccess::Write);
+        assert_eq!(access_of("document.save"), FsAccess::Write);
         assert_eq!(access_of("download"), FsAccess::Read);
         assert_eq!(access_of("export"), FsAccess::Write);
         assert!(CREDENTIAL_METHODS.iter().all(|m| WRITE_METHODS.contains(m)));

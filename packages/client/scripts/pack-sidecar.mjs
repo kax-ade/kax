@@ -200,7 +200,7 @@ const PLUGIN_BUNDLES_DIR = join(TAURI_DIR, "plugin-bundles");
 const SERVICE_PLUGINS = [
   {
     id: "asset-studio",
-    files: ["manifest.json", "service.mjs", "storage.mjs"],
+    files: ["manifest.json", "service.mjs", "storage.mjs", "workspace.mjs", "pixel/ase-codec.js", "pixel/editor.js", "pixel/LICENSE"],
     // `sharp` is native and per-platform: the *target's* binary, or the build fails.
     required: (arch) => [join("node_modules", "@img", arch.sharp)],
     describe: (arch) => `sharp for ${arch.os}-${arch.cpu}`,
@@ -244,7 +244,7 @@ async function packPlugin(plugin, tripleName) {
   );
   const installable = { name: manifest.name, version: manifest.version, private: true, type: "module", dependencies };
   await writeFile(join(bundleDir, "package.json"), `${JSON.stringify(installable, null, 2)}\n`);
-  for (const file of plugin.files) await copyFile(join(source, file), join(bundleDir, file));
+  for (const file of plugin.files) { await mkdir(dirname(join(bundleDir, file)), { recursive: true }); await copyFile(join(source, file), join(bundleDir, file)); }
   for (const tarball of await readdir(join(source, "vendor"))) {
     await copyFile(join(source, "vendor", tarball), join(bundleDir, "vendor", tarball));
   }

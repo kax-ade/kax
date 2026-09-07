@@ -32,9 +32,9 @@ test.describe("Pixel Studio real editing", () => {
     await expect(studio.locator(".px-dot.dirty")).toHaveCount(0);
 
     const confirmation = studio.getByRole("dialog", { name: "Replace this project?", exact: true });
-    for (const name of ["✦ Load example", "New", "Open"]) {
+    for (const name of ["✦ Load example", "New"]) {
       await studio.getByRole("button", { name, exact: true }).click();
-      await expect(confirmation).toContainText("also replaces its saved Cadre draft");
+      await expect(confirmation).toContainText("also replaces its saved draft");
       await confirmation.getByRole("button", { name: "Keep editing", exact: true }).click();
       expect(await canvasPixels(canvas)).toEqual(edited);
     }
@@ -148,6 +148,7 @@ test.describe("Pixel Studio real editing", () => {
     await expect(studio.getByRole("button", { name: /^Frame \d+$/ })).toHaveCount(1);
     expect(await canvasPixels(canvas)).toEqual(original);
     await studio.locator('input[type="file"]').setInputFiles({ name: "roundtrip.aseprite", mimeType: "application/octet-stream", buffer: ase });
+    await studio.getByRole("dialog").getByRole("button", { name: "Replace project", exact: true }).click();
     await expect(studio.getByRole("button", { name: /^Frame \d+$/ })).toHaveCount(8);
     for (const name of ["Midnight sky", "Moon & skyline", "Rooftop garden", "Moon courier", "Fireflies"]) {
       await expect(studio.getByRole("button", { name: "Select layer " + name, exact: true })).toBeVisible();
@@ -273,8 +274,8 @@ test.describe("Pixel Studio real editing", () => {
     edited.splice((4 * 128 + 4) * 4, 4, 255, 0, 127, 255);
     await drawPixel(canvas, 4, 4);
     await page.getByRole("button", { name: "Plugins", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Asset Studio", exact: true }).click();
-    await expect(page.locator('iframe[title="Asset Studio"]')).toBeVisible();
+    await page.getByRole("menuitem", { name: "2D Asset Studio", exact: true }).click();
+    await expect(page.locator('iframe[title="2D Asset Studio"]')).toBeVisible();
     await page.getByRole("button", { name: "Plugins", exact: true }).click();
     await page.getByRole("menuitem", { name: "Pixel Studio", exact: true }).click();
     await expect.poll(() => canvasPixels(pixelStudio(page).getByLabel("Pixel canvas", { exact: true }))).toEqual(edited);

@@ -138,7 +138,7 @@ export const settings = {
     */
     node: "Node runtime",
     nodeHint:
-      "Plugin services such as Asset Studio run on Node.js. CADRE uses the Node on this machine; choose a different one, or download one, if none is found.",
+      "Plugin services such as 2D Asset Studio run on Node.js. CADRE uses the Node on this machine; choose a different one, or download one, if none is found.",
     /*
       The two things a *page* says when it has no runtime to describe. As a section it said nothing,
       which was right among other content and became an apparently broken rail entry the moment

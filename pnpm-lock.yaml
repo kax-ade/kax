@@ -43,9 +43,6 @@ importers:
       '@cadre/3d-previewer-plugin':
         specifier: workspace:*
         version: link:../../plugins/3d-previewer
-      '@cadre/aseprite-plugin':
-        specifier: workspace:*
-        version: link:../../plugins/aseprite
       '@cadre/asset-studio-plugin':
         specifier: workspace:*
         version: link:../../plugins/asset-studio
@@ -445,42 +442,23 @@ importers:
         specifier: file:vendor/pbr-render-0.1.0-cadre.1.tgz
         version: file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.1.tgz
 
-  plugins/aseprite:
-    dependencies:
-      '@cadre/plugin-frame-runtime':
-        specifier: workspace:*
-        version: link:../frame-runtime
-      dsh-aseprite:
-        specifier: file:vendor/dsh-aseprite-0.3.1-cadre.6.tgz
-        version: file:plugins/aseprite/vendor/dsh-aseprite-0.3.1-cadre.6.tgz(react@18.3.1)
-      react:
-        specifier: ^18.3.0
-        version: 18.3.1
-      react-dom:
-        specifier: ^18.3.0
-        version: 18.3.1(react@18.3.1)
-    devDependencies:
-      '@types/react':
-        specifier: ^18.3.0
-        version: 18.3.31
-      '@types/react-dom':
-        specifier: ^18.3.0
-        version: 18.3.7(@types/react@18.3.31)
-
   plugins/asset-studio:
     dependencies:
       '@cadre/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
       dsh-game-asset-studio:
-        specifier: file:vendor/dsh-game-asset-studio-0.2.1.tgz
-        version: file:plugins/asset-studio/vendor/dsh-game-asset-studio-0.2.1.tgz
+        specifier: file:vendor/dsh-game-asset-studio-0.2.1-cadre.8.tgz
+        version: file:plugins/asset-studio/vendor/dsh-game-asset-studio-0.2.1-cadre.8.tgz
       react:
         specifier: ^18.3.0
         version: 18.3.1
       react-dom:
         specifier: ^18.3.0
         version: 18.3.1(react@18.3.1)
+      sharp:
+        specifier: ^0.35.3
+        version: 0.35.4
     devDependencies:
       '@types/react':
         specifier: ^18.3.0
@@ -2843,19 +2821,9 @@ packages:
   dompurify@3.4.12:
     resolution: {integrity: sha512-zQvGet8Z2sWbQhCmfFz/T5QWH2oBmjnqK3qvOjaqaNLrLEF912WamU+ohnTp0TCep/MFVHpdJuCZEdFOdTnEFg==}
 
-  dsh-aseprite@file:plugins/aseprite/vendor/dsh-aseprite-0.3.1-cadre.6.tgz:
-    resolution: {integrity: sha512-+4kSuV3pest57SpXJnvefWtLy6vjagCjCOhM/adlTqk/V2Wwzxrxp2UHLqyXCS/mwKlrppuNLmm+FEug5UqHlg==, tarball: file:plugins/aseprite/vendor/dsh-aseprite-0.3.1-cadre.6.tgz}
-    version: 0.3.1-cadre.6
-    peerDependencies:
-      '@deepseek-ai/cordis': ^4.0.1
-      react: ^18.0.0 || ^19.0.0
-    peerDependenciesMeta:
-      '@deepseek-ai/cordis':
-        optional: true
-
-  dsh-game-asset-studio@file:plugins/asset-studio/vendor/dsh-game-asset-studio-0.2.1.tgz:
-    resolution: {integrity: sha512-8PPRlUebLzPVLZ3SPSPFlW/hJIEvJMLVC+Y5lEk1Zp/tnHQNfdElgFdFBoI5NHymg5SRyhVmzysZqBtcgWz/xQ==, tarball: file:plugins/asset-studio/vendor/dsh-game-asset-studio-0.2.1.tgz}
-    version: 0.2.1
+  dsh-game-asset-studio@file:plugins/asset-studio/vendor/dsh-game-asset-studio-0.2.1-cadre.8.tgz:
+    resolution: {integrity: sha512-Bc05ddE8G7sLFrHG4WSzPzCkAn1Eb+d63vhBjNudz1Xs1ArqBdBUnBmIxIMWDonGHrAbgsxtwy4HyuKY07BB6A==, tarball: file:plugins/asset-studio/vendor/dsh-game-asset-studio-0.2.1-cadre.8.tgz}
+    version: 0.2.1-cadre.8
     engines: {node: '>=22'}
     peerDependencies:
       '@deepseek-ai/cordis': ^4.0.1
@@ -6463,11 +6431,7 @@ snapshots:
     optionalDependencies:
       '@types/trusted-types': 2.0.7
 
-  dsh-aseprite@file:plugins/aseprite/vendor/dsh-aseprite-0.3.1-cadre.6.tgz(react@18.3.1):
-    dependencies:
-      react: 18.3.1
-
-  dsh-game-asset-studio@file:plugins/asset-studio/vendor/dsh-game-asset-studio-0.2.1.tgz:
+  dsh-game-asset-studio@file:plugins/asset-studio/vendor/dsh-game-asset-studio-0.2.1-cadre.8.tgz:
     dependencies:
       fflate: 0.8.3
       gifenc: 1.0.3

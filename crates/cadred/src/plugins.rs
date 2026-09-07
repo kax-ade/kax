@@ -47,7 +47,6 @@ pub fn bundled_manifests() -> Vec<PluginManifest> {
         zero_theme_manifest(),
         three_d_previewer_manifest(),
         ui_studio_manifest(),
-        aseprite_manifest(),
         serde_json::from_str(include_str!("../../../plugins/godot-play/manifest.json"))
             .expect("plugins/godot-play/manifest.json is a PluginManifest"),
     ]
@@ -58,11 +57,6 @@ const DESKTOP_PET_MANIFEST: &str = include_str!("../../../plugins/desktop-pet/ma
 const ZERO_THEME_MANIFEST: &str = include_str!("../../../plugins/zero-theme/manifest.json");
 const UI_STUDIO_MANIFEST: &str = include_str!("../../../plugins/ui-studio/manifest.json");
 const THREE_D_PREVIEWER_MANIFEST: &str = include_str!("../../../plugins/3d-previewer/manifest.json");
-
-fn aseprite_manifest() -> PluginManifest {
-    serde_json::from_str(include_str!("../../../plugins/aseprite/manifest.json"))
-        .expect("plugins/aseprite/manifest.json is a PluginManifest")
-}
 
 fn asset_studio_manifest() -> PluginManifest {
     serde_json::from_str(ASSET_STUDIO_MANIFEST).expect("plugins/asset-studio/manifest.json is a PluginManifest")
@@ -92,9 +86,11 @@ pub struct PluginsStore {
 impl PluginsStore {
     #[must_use]
     pub fn new(state_dir: impl Into<PathBuf>) -> Self {
-        Self {
-            state_dir: state_dir.into(),
+        let state_dir = state_dir.into();
+        if let Err(error) = crate::paths::migrate_pixel_studio(&state_dir) {
+            eprintln!("[cadre] Pixel Studio enablement migration failed; original settings retained: {error}");
         }
+        Self { state_dir }
     }
 
     #[must_use]
@@ -971,6 +967,18 @@ mod tests {
     }
 
     #[test]
+    fn pixel_studio_enablement_moves_once_and_can_be_disabled_afterward() {
+        let dir = temp_dir("pixel-migration");
+        crate::paths::set_plugin_enabled(&dir, "aseprite", true).unwrap();
+        let store = PluginsStore::new(&dir);
+        assert!(!store.list().iter().any(|item| item.manifest.id == "aseprite"));
+        assert!(store.list().iter().any(|item| item.manifest.id == "asset-studio" && item.enabled));
+        store.set_enabled("asset-studio", false).unwrap();
+        let reopened = PluginsStore::new(&dir);
+        assert!(!reopened.list().iter().any(|item| item.enabled));
+    }
+
+    #[test]
     fn a_fresh_machine_reports_every_bundled_plugin_disabled() {
         let store = PluginsStore::new(temp_dir("fresh"));
         let event = answer(&store, true, &now, &read_cmd("m-1")).expect("answered");
@@ -1196,7 +1204,7 @@ mod tests {
     #[test]
     fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
         let manifests = bundled_manifests();
-        assert_eq!(manifests.len(), 7, "asset-studio, desktop-pet, zero-theme, ui-studio, 3d-previewer, aseprite and godot-play");
+        assert_eq!(manifests.len(), 6, "asset-studio, desktop-pet, zero-theme, ui-studio, 3d-previewer and godot-play");
         let store = PluginsStore::new(temp_dir("zero-theme-bundled"));
         let zero = store
             .list()
@@ -1664,7 +1672,7 @@ mod tests {
             ],
         );
         let calls = [
-            ("asset-studio", studio_call("listProjects"), "Asset Studio is turned off on this machine."),
+            ("asset-studio", studio_call("listProjects"), "2D Asset Studio is turned off on this machine."),
             (
                 crate::ui_studio::UI_STUDIO_PLUGIN_ID,
                 plugin_call(
@@ -1713,7 +1721,7 @@ mod tests {
         host.handle(studio_call("listProjects"), &wire.caller("mate")).await;
         let events = wire.events();
         let [refused] = events.as_slice() else { panic!("{events:?}") };
-        assert_eq!(message_of(refused), "This machine cannot run Asset Studio.");
+        assert_eq!(message_of(refused), "This machine cannot run 2D Asset Studio.");
         assert!(inner.seen.lock().unwrap().is_empty());
 
         // A plugin with no service contribution is not this decorator's business at all: the page
@@ -1812,7 +1820,7 @@ mod tests {
         // Off: refused with the local socket's sentence, and the router never sees the call.
         let wire = Arc::new(RelayWire::default());
         host.handle(studio_call("listProjects"), &wire.caller("mate")).await;
-        assert_eq!(recorder.refused(), ["Asset Studio is turned off on this machine."]);
+        assert_eq!(recorder.refused(), ["2D Asset Studio is turned off on this machine."]);
         assert!(recorder.routed().is_empty());
 
         // On: routed, carrying the generation read in the same stretch as the enabled check -- which

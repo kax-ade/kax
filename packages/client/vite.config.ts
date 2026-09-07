@@ -1,3 +1,5 @@
+// @ts-expect-error plain ESM build helper shared with Tauri's CSP wrapper.
+import { shippedCsp } from './scripts/plugin-frame-csp.mjs';
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import importMetaUrlPlugin from "@codingame/esbuild-import-meta-url-plugin";
@@ -52,8 +54,7 @@ const cspMeta: Plugin = {
   transformIndexHtml: {
     order: "post",
     handler(html) {
-      const conf = JSON.parse(readFileSync(resolve(__dirname, "src-tauri/tauri.conf.json"), "utf8"));
-      const csp: string | null = conf.app?.security?.csp ?? null;
+      const csp: string = shippedCsp();
       if (!csp) return html;
       const content = csp
         .split(";")
@@ -100,7 +101,9 @@ const pluginFrames: Plugin = {
     });
   },
   generateBundle() {
+    this.emitFile({ type: "asset", fileName: "plugin-frames/pixel-engine-LICENSE.txt", source: readFileSync(resolve(__dirname, "../../plugins/asset-studio/pixel/LICENSE")) });
     for (const [url, file] of Object.entries(PLUGIN_FRAMES)) {
+      if (url.endsWith("/aseprite.html")) continue; // legacy editor fixture is development-only
       if (!existsSync(file)) throw new Error(`${PLUGIN_FRAME_HINT} (${url})`);
       this.emitFile({ type: "asset", fileName: url.slice(1), source: readFileSync(file) });
     }

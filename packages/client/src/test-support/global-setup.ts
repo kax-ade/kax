@@ -29,6 +29,6 @@ export default function globalSetup(): void {
 
 /** `dist-plugin/*.html`: the vite dev server serves them and the plugin pane and widgets load them. */
 function buildPluginFrame(): void {
-  const result = spawnSync("node", ["scripts/build-plugin-frames.mjs"], { stdio: "inherit" });
+  const result = spawnSync("node", ["scripts/build-plugin-frames.mjs"], { stdio: "inherit", env: { ...process.env, CADRE_PLUGIN_TEST_FRAMES: "1" } });
   if (result.status !== 0) throw new Error(`the plugin frames did not build (exit ${result.status})`);
 }

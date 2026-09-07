@@ -2,7 +2,7 @@ import { t } from "../i18n/index.js";
 import {
   ASEPRITE_PLUGIN_ID, ASEPRITE_EDITOR_CONTRIBUTION, ASEPRITE_STATE,
   ASEPRITE_SAVE, ASEPRITE_DOWNLOAD, ASEPRITE_ASK,
-} from "@cadre/aseprite-plugin/contract";
+} from "./legacyPixelContract.js";
 import { pluginBridgeBinaryResult, registerPluginBridgeMethod, type PluginBridgeCallContext } from "../workbench/pluginBridge.js";
 import { saveAsepriteExport } from "../platform/aseprite-export.js";
 import { readAsepriteDraft, writeAsepriteDraft, recoveredAsepriteDraft, retainAsepriteDraft, forgetAsepriteDraft } from "./asepriteDrafts.js";
