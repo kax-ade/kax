@@ -480,6 +480,28 @@ pub fn plugin_name(plugin_id: &str) -> String {
         .map_or_else(|| plugin_id.to_string(), |manifest| manifest.name)
 }
 
+/// The sentence a call below its contribution's `scope.min` is refused with, or `None` to admit it.
+///
+/// Checked after the enabled bit and before any service sees the call, on both surfaces: a
+/// contribution declares the shallowest level it works at (a directory, a chat), and a client
+/// cannot call a project service with bare machine anchors, whatever else it may do. A
+/// contribution this build does not know is admitted here -- the router decides whether it exists.
+#[must_use]
+pub fn scope_refusal(call: &PluginCall) -> Option<String> {
+    use cadre_protocol::plugin_anchors::{contribution_scope, level_at_least, plugin_level_of};
+    let manifest = bundled_manifests().into_iter().find(|manifest| manifest.id == call.plugin_id)?;
+    let scope = contribution_scope(&manifest, &call.contribution_id)?;
+    if level_at_least(plugin_level_of(&call.context), scope.min) {
+        return None;
+    }
+    let needs = match scope.min {
+        PluginScopeLevel::Session => "a chat",
+        PluginScopeLevel::Project => "a project directory or a chat",
+        PluginScopeLevel::Machine | PluginScopeLevel::App => "a machine",
+    };
+    Some(format!("{} needs {needs} for this call.", plugin_name(&call.plugin_id)))
+}
+
 /// Whether `plugin_id` is a bundled plugin that declares a **service** contribution.
 ///
 /// Asked on the one path where it matters: a `plugin.call` naming a service plugin this daemon has
@@ -818,6 +840,10 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
                     let generation = service.generation();
                     if !self.shared.plugin_enabled(&call.plugin_id) {
                         service.refuse(ctx.as_ref(), call, &format!("{} is turned off on this machine.", plugin_name(&call.plugin_id)));
+                        return;
+                    }
+                    if let Some(message) = scope_refusal(call) {
+                        service.refuse(ctx.as_ref(), call, &message);
                         return;
                     }
                     let call = call.clone();
@@ -1737,6 +1763,42 @@ mod tests {
         host.handle(plugin_call("desktop-pet", "desktop-pet.widget", "pet.state"), &wire.caller("mate")).await;
         assert!(wire.events().is_empty());
         assert_eq!(inner.seen.lock().unwrap().as_slice(), ["plugin.call"]);
+    }
+
+    /// **The scope fence.** A contribution declares the shallowest level it works at, and a call
+    /// below it is refused before any router sees it: a client cannot call a project service with
+    /// bare machine anchors, whatever else it is allowed to do. A call at or above `min` passes this
+    /// layer and meets the router's own authorization instead.
+    #[tokio::test]
+    async fn over_a_relay_a_call_below_the_contributions_scope_is_refused_before_the_router() {
+        use cadre_forwarder::ForwarderHost as _;
+        let dir = temp_dir("relay-scope-fence");
+        let (studio, _) = routers(&dir);
+        let (host, inner, shared) = relay_host(
+            &dir,
+            vec![(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio) as Arc<dyn ServicePlugin>)],
+        );
+        shared.answer_roster(true, &now, &set_enabled("asset-studio", true, "w-1")).expect("enabled");
+
+        // Machine level: the studio is `project..session`, so this names too little.
+        let ClientCommand::PluginCall(mut call) = studio_call("listProjects") else { panic!() };
+        call.context.session_id = None;
+        let wire = Arc::new(RelayWire::default());
+        host.handle(ClientCommand::PluginCall(call.clone()), &wire.caller("mate")).await;
+        let events = wire.events();
+        let [refused] = events.as_slice() else { panic!("{events:?}") };
+        assert_eq!(message_of(refused), "2D Asset Studio needs a project directory or a chat for this call.");
+        assert!(inner.seen.lock().unwrap().is_empty());
+
+        // Project level: past this fence; the router's own gate answers (no fs role yet).
+        call.context.workspace_path = Some(dir.to_string_lossy().into_owned());
+        let wire = Arc::new(RelayWire::default());
+        host.handle(ClientCommand::PluginCall(call), &wire.caller("mate")).await;
+        let answered = wire.settled().await;
+        let [event] = answered.as_slice() else { panic!("{answered:?}") };
+        let DaemonEvent::PluginResult(result) = event else { panic!("{event:?}") };
+        let error = result.result.as_ref().and_then(|r| r.get("error")).cloned().unwrap_or_default();
+        assert_eq!(error["denial"], "no-role", "{error}");
     }
 
     /// **The machine fence.** Every command here names the machine it is about, and this daemon

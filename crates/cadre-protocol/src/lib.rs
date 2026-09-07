@@ -65,6 +65,7 @@ pub mod codegen;
 pub mod generated;
 pub mod legacy;
 pub mod lifecycle;
+pub mod plugin_anchors;
 pub mod serde_support;
 
 use std::path::{Path, PathBuf};
