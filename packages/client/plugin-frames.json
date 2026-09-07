@@ -19,10 +19,6 @@
     ],
     "package": "@cadre/3d-previewer-plugin"
   },
-  "aseprite": {
-    "entry": "aseprite.html",
-    "testOnly": true
-  },
   "godot-play": {
     "entry": "godot-play.html"
   }
