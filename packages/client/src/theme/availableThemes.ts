@@ -15,7 +15,7 @@ type ThemeSources = Pick<SessionState, "contexts" | "machines" | "userThemes">;
  */
 export function localPluginRoster(state: Pick<SessionState, "contexts" | "machines">): readonly MachinePluginStateMsg[] | undefined {
   const machineId = selectLocalMachineId(state);
-  return machineId ? state.machines.get(machineId)?.plugins : undefined;
+  return machineId ? state.contexts.get("local")?.machines.get(machineId)?.plugins : undefined;
 }
 
 /**

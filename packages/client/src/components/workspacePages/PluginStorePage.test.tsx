@@ -12,6 +12,9 @@ import { PluginStorePage } from "./PluginStorePage.js";
 import { WorkspacePageHost } from "./WorkspacePageHost.js";
 import godotPlayManifest from "../../../../../plugins/godot-play/manifest.json" with { type: "json" };
 
+const localBridge = vi.hoisted(() => ({ create: vi.fn() }));
+vi.mock("./localPluginController.js", () => ({ createLocalPluginController: localBridge.create }));
+
 const pluginEditor = vi.hoisted(() => {
   const open = vi.fn(async () => {});
   return { open, register: vi.fn(async () => ({ open })) };
@@ -234,6 +237,7 @@ it("does not claim the Rust Godot Play service requires Node.js", async () => {
 });
 
 beforeEach(() => {
+  localBridge.create.mockImplementation((_store, base) => ({ load: async () => {}, dispose: vi.fn(), controller: base }));
   resetWorkspacePage();
   pluginEditor.open.mockReset();
   pluginEditor.open.mockResolvedValue(undefined);
@@ -771,26 +775,33 @@ describe("PluginStorePage", () => {
     expect(screen.getByText("Open a chat on Studio to use this plugin.")).toBeDefined();
   });
 
-  it("switches to Local before reading or changing plugins", async () => {
+  it("manages local plugins without leaving the shared workspace", async () => {
     const store = seed({ plugins: [PLUGIN] });
     store.getState().addServer(SERVER);
     store.getState().ensureContextForServer(SERVER);
     store.getState().setActiveScope({ contextId: SERVER.serverId });
     store.getState().setMachines([{ machineId: "remote", name: "Remote", online: true, capabilities: [], lastSeenAt: "2026-09-07T00:00:00Z", plugins: [PLUGIN] }]);
     const activeController = controller({ switchContext: vi.fn(async () => { store.getState().setActiveScope({ contextId: "local" }); }) });
+    localBridge.create.mockReturnValue({ load: async () => {}, dispose: vi.fn(), controller: activeController });
     mount(store, activeController);
     await userEvent.setup().click(await screen.findByRole("button", { name: "Install Asset Studio" }));
-    expect(activeController.switchContext).toHaveBeenCalledWith({ contextId: "local" });
+    expect(activeController.switchContext).not.toHaveBeenCalled();
+    expect(store.getState().active.contextId).toBe(SERVER.serverId);
     expect(activeController.readMachinePlugins).toHaveBeenCalledWith("m-1");
     expect(activeController.readMachinePlugins).not.toHaveBeenCalledWith("remote");
     expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "asset-studio", true);
-    expect((screen.getByRole("combobox", { name: "machine whose plugins to show" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("combobox", { name: "machine whose plugins to show" })).toBeNull();
   });
 
   it("does not fall back to remote machines when Local is unavailable", async () => {
-    const activeController = mount(seed({ plugins: [PLUGIN], remote: true }));
-    expect(activeController.switchContext).toHaveBeenCalledWith({ contextId: "local" });
+    const store = seed({ plugins: [PLUGIN], remote: true });
+    const activeController = controller();
+    localBridge.create.mockReturnValue({ load: async () => { throw new Error("Local unavailable"); }, dispose: vi.fn(), controller: activeController });
+    mount(store, activeController);
+    await screen.findByRole("alert");
+    expect(activeController.switchContext).not.toHaveBeenCalled();
     expect(activeController.readMachinePlugins).not.toHaveBeenCalled();
+    expect(store.getState().active.contextId).toBe(SERVER.serverId);
     expect(screen.queryByRole("button", { name: "Install Asset Studio" })).toBeNull();
   });
 });
@@ -820,11 +831,11 @@ it("disables without uninstalling, enables again, and can uninstall while disabl
 });
 
 
-it("ignores a remote route target and keeps the local selector disabled", async () => {
+it("ignores a remote route target and removes the selector", async () => {
   const store = seed({ plugins: [PLUGIN] });
   const activeController = controller();
   render(<AppProvider value={{ store, controller: activeController }}><PluginStorePage preferredMachineId="remote" /></AppProvider>);
   expect(await screen.findByRole("button", { name: "Install Asset Studio" })).toBeDefined();
   expect(activeController.readMachinePlugins).toHaveBeenCalledWith("m-1");
-  expect((screen.getByRole("combobox", { name: "machine whose plugins to show" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByRole("combobox", { name: "machine whose plugins to show" })).toBeNull();
 });

@@ -1,3 +1,5 @@
+import { createLocalPluginController } from "./localPluginController.js";
+import type { Controller } from "../../store/controller.js";
 import { usePluginWidgetPrefs } from "../PluginWidgetLayer.js";
 import { setPluginWidgetHidden } from "../../workbench/pluginWidgets.js";
 import { PluginIcon } from "../pluginIcon.js";
@@ -16,7 +18,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import type { MachinePluginStateMsg, PluginSettingFieldMsg } from "@cadre/protocol";
-import { useController, useSessionState, useStoreApi } from "../../react/context.js";
+import { AppProvider, useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { selectLocalMachineId } from "../../store/context.js";
 import { useLocale, useT, type MessageKey } from "../../i18n/index.js";
 import { Input } from "../ui/input.js";
@@ -25,7 +27,6 @@ import { cn } from "../../lib/utils.js";
 import { pluginThemeOf } from "../../theme/pluginThemes.js";
 import { selectAvailableThemes } from "../../theme/availableThemes.js";
 import type { Theme } from "../../theme/schema.js";
-import { isWritable, machineAccessState, useMachineManageable, useMachineWritable } from "../MachinePermissionIcon.js";
 import { Button } from "../ui/button.js";
 import {
   itemForValue,
@@ -106,8 +107,6 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
   const [phase, setPhase] = useState<"loading" | "ready" | "saving" | "saved" | "readFailed" | "saveFailed">("loading");
   const [message, setMessage] = useState<string>();
   const generation = useRef(0);
-
-
 
   useEffect(() => {
     const mine = ++generation.current;
@@ -342,6 +341,31 @@ type KindFilter = Contribution["kind"] | "all";
  * settings use the existing machine-scoped daemon controls.
  */
 export function PluginStorePage(_props: { preferredMachineId?: string }) {
+  const contextId = useSessionState((s) => s.active.contextId);
+  return contextId === "local" ? <PluginStoreContent /> : <SharedWorkspacePluginStore />;
+}
+
+function SharedWorkspacePluginStore() {
+  const store = useStoreApi();
+  const base = useController();
+  const t = useT();
+  const [controller, setController] = useState<Controller>();
+  const [error, setError] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    const local = createLocalPluginController(store, base);
+    setError(undefined);
+    void local.load().then(() => { if (active) setController(local.controller); })
+      .catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : String(reason)); });
+    return () => { active = false; local.dispose(); };
+  }, [store, base, attempt]);
+  if (error) return <div className="grid justify-items-start gap-3 p-6"><p role="alert">{t("workspace.pluginStore.loadFailed", { message: error })}</p><Button onClick={() => setAttempt((value) => value + 1)}>{t("workspace.pluginStore.retry")}</Button></div>;
+  if (!controller) return <p role="status" className="p-6">{t("workspace.pluginStore.loading")}</p>;
+  return <AppProvider value={{ store, controller }}><PluginStoreContent /></AppProvider>;
+}
+
+function PluginStoreContent() {
   const t = useT();
   const controller = useController();
   const store = useStoreApi();
@@ -350,27 +374,18 @@ export function PluginStorePage(_props: { preferredMachineId?: string }) {
   const localMachineId = useSessionState(selectLocalMachineId);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
   const activeSession = useSessionState((s) => activeSessionId ? s.sessions.get(activeSessionId) : undefined);
-  const machineRows = useSessionState((s) => s.machines);
+  const machineRows = useSessionState((s) => s.contexts.get("local")?.machines);
   const contextId = useSessionState((s) => s.active.contextId);
-  // Never fall back to a session or remote machine, even while Local is connecting.
-  const machineId = contextId === "local" ? localMachineId : undefined;
-  const machine = machineId ? machineRows.get(machineId) : undefined;
+  // Installation always addresses this computer, independently of the selected workspace.
+  const machineId = localMachineId;
+  const machine = machineId ? machineRows?.get(machineId) : undefined;
   const plugins = machine?.plugins;
   // Which Node the daemon would run a service with, from its last `machine.node.result`. Absent
   // until the read below lands; absent never reads as "no Node".
   const nodeRuntime = machine?.nodeRuntime;
   const offline = machine?.online === false;
-  /*
-    Who may install: this box's owner is always its owner; on a remote machine the daemon refuses
-    anyone but the machine's owner (`RelayPluginsHost`: any role reads, `Owner` writes), and of the
-    relay's two verdicts `manage` is the one that tracks that, not `write` -- a workspace member
-    writes to the machine's sessions and may not reconfigure the machine. An honest UI, not the
-    enforcement: the daemon still says no to a button this gets wrong.
-  */
-  const writableHere = useMachineWritable(machineId ?? "");
-  const manageable = useMachineManageable(machineId ?? "");
-  const isThisBox = machineId !== undefined && machineId === localMachineId;
-  const writable = isThisBox ? writableHere : manageable;
+  // These controls use the local connection, whose daemon enforces write access.
+  const writable = machineId !== undefined && machineId === localMachineId;
   const themeId = useSessionState((s) => s.themeId);
   const setThemeId = useSessionState((s) => s.setThemeId);
   const fonts = useSessionState((s) => s.fonts);
@@ -386,15 +401,6 @@ export function PluginStorePage(_props: { preferredMachineId?: string }) {
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const searchBox = useRef<HTMLInputElement>(null);
   const generation = useRef(0);
-
-  useEffect(() => {
-    if (store.getState().active.contextId === "local") return;
-    let cancelled = false;
-    void controller.switchContext({ contextId: "local" }).catch((reason: unknown) => {
-      if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason));
-    });
-    return () => { cancelled = true; };
-  }, [store, controller]);
 
   const read = useCallback(() => {
     setBusyIds(new Set());
@@ -435,11 +441,9 @@ export function PluginStorePage(_props: { preferredMachineId?: string }) {
   async function setInstalled(pluginId: string, enabled: boolean, installed = enabled) {
     if (!machineId) return;
     const current = store.getState();
-    const currentMachine = current.machines.get(machineId);
+    const currentMachine = current.contexts.get("local")?.machines.get(machineId);
     const currentPlugin = currentMachine?.plugins?.find((plugin) => plugin.manifest.id === pluginId);
-    const currentlyWritable = machineId === selectLocalMachineId(current)
-      ? isWritable(machineAccessState(current.machineAccess.get(machineId), current.relayScoped, current.machineAccessStatus))
-      : current.machineManage.has(machineId);
+    const currentlyWritable = machineId === selectLocalMachineId(current);
     // A context, permission or liveness update can land between the last paint and this event.
     // Re-check the enforcing inputs before a stale button can put a command on the wire: the same
     // context this page chose its machine in (another relay may list a machine under the same id),
@@ -450,7 +454,6 @@ export function PluginStorePage(_props: { preferredMachineId?: string }) {
       || currentMachine.online === false
       || !currentlyWritable
       || machineId !== selectLocalMachineId(current)
-      || current.active.contextId !== "local"
       || !currentPlugin
       || (currentPlugin.enabled === enabled && isInstalled(currentPlugin) === installed)
     ) return;
@@ -693,13 +696,6 @@ export function PluginStorePage(_props: { preferredMachineId?: string }) {
             ) : null}
           </div>
           <p className="text-sm text-muted-foreground">{t("workspace.pluginStore.lead", { machine: machineName })}</p>
-          <div className="flex items-center gap-2 pt-1">
-            <span className="text-xs text-muted-foreground">{t("workspace.pluginStore.machinePicker")}</span>
-            <Select value={machineId} disabled>
-              <SelectTrigger aria-label={t("workspace.pluginStore.machinePickerAria")} className="h-8 w-56"><SelectValue /></SelectTrigger>
-              <SelectContent><SelectItem value={machineId}>{machineName}</SelectItem></SelectContent>
-            </Select>
-          </div>
           {offline ? <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.offline", { machine: machineName })}</p> : null}
           {error ? (
             <div className="grid justify-items-start gap-3">

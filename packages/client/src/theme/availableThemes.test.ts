@@ -97,3 +97,14 @@ describe("selectActiveTheme", () => {
     expect(store.getState().themeId).toBe("zero-theme-zero");
   });
 });
+
+it("keeps local plugin themes available inside a shared workspace with a colliding remote id", () => {
+  const store = createSessionStore();
+  seedLocalMachine(store, [{ ...ZERO_THEME_PLUGIN, enabled: true }]);
+  store.getState().addServer(SERVER);
+  store.getState().ensureContextForServer(SERVER);
+  store.getState().setActiveScope({ contextId: SERVER.serverId });
+  store.getState().setMachines([{ machineId: "m-1", name: "Remote", online: true, capabilities: [], lastSeenAt: "2026-09-07T00:00:00Z", plugins: [] }]);
+  expect(selectAvailableThemes(store.getState()).map((theme) => theme.id)).toContain("zero-theme-zero");
+  expect(store.getState().active.contextId).toBe(SERVER.serverId);
+});
