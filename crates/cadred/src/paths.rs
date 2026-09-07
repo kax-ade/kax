@@ -2197,6 +2197,87 @@ pub fn plugin_secrets_path(state_dir: &Path, plugin_id: &str) -> PathBuf {
     state_dir.join(format!("{plugin_id}.secrets.json"))
 }
 
+/// `<state_dir>/plugins/` -- installed packages, one `<id>/<version>/` directory each, beside the
+/// `plugins.json` enable set (a file) that predates it. [`plugin_config_path`]'s `<id>.json` files
+/// stay in the state dir root: a package's settings outlive its versions.
+#[must_use]
+pub fn plugins_dir(state_dir: &Path) -> PathBuf {
+    state_dir.join("plugins")
+}
+
+/// `<state_dir>/plugins/installed.json` -- the index of what [`plugins_dir`] holds.
+#[must_use]
+pub fn installed_plugins_index_path(state_dir: &Path) -> PathBuf {
+    plugins_dir(state_dir).join("installed.json")
+}
+
+/// `<state_dir>/plugins/<plugin_id>/<version>/` -- where one installed version unpacks to.
+#[must_use]
+pub fn plugin_package_dir(state_dir: &Path, plugin_id: &str, version: &str) -> PathBuf {
+    plugins_dir(state_dir).join(plugin_id).join(version)
+}
+
+/// One installed package: what `MachinePluginState.installed` reports.
+///
+/// `source` is a `String`, not an enum, on purpose: a daemon must be able to read an index written
+/// by a newer build that knows a source this one does not, and report the package rather than drop
+/// the whole record (or the whole index) over one unfamiliar word.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledPluginRecord {
+    pub version: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    pub installed_at: String,
+    pub platform: String,
+}
+
+/// `installed.json`: every installed package by id. The directory is the truth about *what is on
+/// disk*; this file is the truth about *where it came from*, which a directory cannot say.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct InstalledPlugins {
+    #[serde(default)]
+    pub plugins: std::collections::BTreeMap<String, InstalledPluginRecord>,
+}
+
+/// Tolerant, like every optional-file reader here: a missing, unreadable or unparseable index is
+/// empty, because a broken optional file must not stop the daemon. It is logged rather than
+/// silent so the writer's refusal below has a visible cause.
+#[must_use]
+pub fn read_installed_plugins(state_dir: &Path) -> InstalledPlugins {
+    let Ok(raw) = std::fs::read_to_string(installed_plugins_index_path(state_dir)) else {
+        return InstalledPlugins::default();
+    };
+    match serde_json::from_str::<InstalledPlugins>(&raw) {
+        Ok(index) => index,
+        Err(err) => {
+            eprintln!(
+                "[cadre] plugins/installed.json is invalid ({err}) -- ignoring it and treating no plugin as installed"
+            );
+            InstalledPlugins::default()
+        }
+    }
+}
+
+/// Strict, like every writer here: refuses to overwrite an unparseable file, scratch + rename,
+/// under the plugin write lock -- the same rule and the same reasons [`write_plugin_config`] gives.
+/// Whole-document, not read-modify-write: the caller has just installed or removed a package and
+/// holds the index it derived that from, so what it hands over is the complete new truth.
+///
+/// # Errors
+///
+/// `InvalidData` when the file exists and is not JSON of the expected shape; otherwise the
+/// underlying `io::Error`.
+pub fn write_installed_plugins(state_dir: &Path, index: &InstalledPlugins) -> std::io::Result<()> {
+    let _guard = lock_plugin_writes(state_dir)?;
+    let path = installed_plugins_index_path(state_dir);
+    read_plugin_json::<InstalledPlugins>(&path)?;
+    publish_json(&path, index, false)
+}
+
 /// The plugin's settings object, empty when the file is missing or is not a JSON object.
 #[must_use]
 pub fn read_plugin_config(state_dir: &Path, plugin_id: &str) -> serde_json::Map<String, serde_json::Value> {
@@ -3417,5 +3498,30 @@ mod tests {
             .expect("write");
         let mode = std::fs::metadata(plugin_secrets_path(&dir, "asset-studio")).expect("meta").permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "mode {mode:o}");
+    }
+
+    #[test]
+    fn installed_plugins_index_round_trips_and_a_missing_file_is_empty() {
+        let dir = temp_dir("plugins-index");
+        assert!(read_installed_plugins(&dir).plugins.is_empty());
+        let mut index = InstalledPlugins::default();
+        index.plugins.insert(
+            "a".into(),
+            InstalledPluginRecord {
+                version: "1.2.3".into(),
+                source: "path".into(),
+                url: None,
+                sha256: None,
+                installed_at: "2026-09-08T00:00:00Z".into(),
+                platform: "any".into(),
+            },
+        );
+        write_installed_plugins(&dir, &index).unwrap();
+        assert_eq!(read_installed_plugins(&dir), index);
+        assert_eq!(installed_plugins_index_path(&dir), plugins_dir(&dir).join("installed.json"));
+        assert_eq!(plugin_package_dir(&dir, "a", "1.2.3"), plugins_dir(&dir).join("a").join("1.2.3"));
+        std::fs::write(installed_plugins_index_path(&dir), "{").unwrap();
+        assert!(read_installed_plugins(&dir).plugins.is_empty(), "an unreadable index is empty, not fatal");
+        assert!(write_installed_plugins(&dir, &index).is_err(), "and a writer refuses to overwrite it");
     }
 }
