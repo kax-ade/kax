@@ -1,0 +1,751 @@
+//! Local-owner Gear Zero publishing. Secrets and file bytes stay in the daemon.
+mod project;
+#[cfg(test)]
+mod tests;
+mod workflow;
+
+use crate::asset_studio::StudioAuthorizer;
+use cadre_archive::{HttpRequest, HttpTransport};
+use cadre_fs::{is_relay_connection, requester_of, FsAccess, ReplyContext};
+use cadre_protocol::generated::{PluginCall, Role};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+};
+pub type Error = crate::asset_studio::StudioError;
+pub type Result<T> = std::result::Result<T, Error>;
+pub const PLUGIN_ID: &str = "gear-zero-sync";
+pub const METHODS: &[&str] = &[
+    "status",
+    "auth.start",
+    "auth.poll",
+    "auth.logout",
+    "project.inspect",
+    "project.configure",
+    "project.unbind",
+    "task.start",
+    "task.poll",
+    "task.cancel",
+    "conflict.read",
+    "conflict.resolve",
+    "recover",
+    "publish",
+    "open.room",
+    "open.play",
+];
+pub fn fail(code: &str, message: &str) -> Error {
+    Error::new(code, message)
+}
+fn text<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty() && v.len() <= 4096)
+        .ok_or_else(|| fail("INVALID_PARAMS", "请求参数无效。"))
+}
+pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    std::fs::create_dir_all(path.parent().unwrap()).map_err(project::io)?;
+    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let data = serde_json::to_vec(value).map_err(|_| fail("STATE_WRITE", "无法保存同步状态。"))?;
+    std::fs::write(&temp, data).map_err(project::io)?;
+    std::fs::rename(temp, path).map_err(project::io)
+}
+pub fn load<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    serde_json::from_slice(&std::fs::read(path).map_err(project::io)?)
+        .map_err(|_| fail("STATE_READ", "同步状态损坏；原项目未更改。"))
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct State {
+    pub project_id: String,
+    pub build: project::Build,
+    pub title: String,
+    pub configured: bool,
+    pub server: String,
+    pub account_id: Option<String>,
+    pub binding: Option<Value>,
+    pub head: Option<String>,
+    pub phase: String,
+    pub error: Option<String>,
+    pub log: Vec<String>,
+    pub operation: Option<String>,
+    pub action: String,
+    pub server_job: Option<String>,
+    pub cloud_head: Option<String>,
+    pub conflicts: Vec<String>,
+    #[serde(default)]
+    pub base_snapshot: Option<String>,
+}
+impl State {
+    fn new(root: &Path, server: String) -> Self {
+        let kind = if root.join("project.godot").is_file() {
+            "godot"
+        } else if root.join("pnpm-lock.yaml").is_file() {
+            "pnpm"
+        } else if root.join("package.json").is_file() {
+            "npm"
+        } else {
+            "static"
+        };
+        Self {
+            project_id: uuid::Uuid::new_v4().simple().to_string(),
+            build: project::Build {
+                kind: kind.into(),
+                output_dir: if kind == "static" {
+                    "."
+                } else if kind == "godot" {
+                    "build"
+                } else {
+                    "dist"
+                }
+                .into(),
+            },
+            title: root
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .chars()
+                .take(40)
+                .collect(),
+            configured: false,
+            server,
+            account_id: None,
+            binding: None,
+            head: None,
+            phase: "idle".into(),
+            error: None,
+            log: vec![],
+            operation: None,
+            action: "upload".into(),
+            server_job: None,
+            cloud_head: None,
+            conflicts: vec![],
+            base_snapshot: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Router(Arc<Inner>);
+struct Inner {
+    authorizer: StudioAuthorizer,
+    state_dir: PathBuf,
+    enabled: AtomicBool,
+    generation: AtomicU64,
+    tasks: Mutex<HashMap<PathBuf, tokio::task::AbortHandle>>,
+    locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    http: crate::http::DaemonHttpTransport,
+}
+
+impl Router {
+    fn check_generation(&self, generation: u64) -> Result<()> {
+        if !self.0.enabled.load(Ordering::SeqCst)
+            || self.0.generation.load(Ordering::SeqCst) != generation
+        {
+            return Err(fail("PLUGIN_DISABLED", "插件已停用。"));
+        }
+        Ok(())
+    }
+    pub fn new(authorizer: StudioAuthorizer, state_dir: PathBuf) -> Self {
+        Self(Arc::new(Inner {
+            authorizer,
+            state_dir,
+            enabled: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            tasks: Mutex::new(HashMap::new()),
+            locks: Mutex::new(HashMap::new()),
+            http: crate::http::DaemonHttpTransport::default(),
+        }))
+    }
+    fn lock(&self, path: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        self.0
+            .locks
+            .lock()
+            .unwrap()
+            .entry(path.to_owned())
+            .or_default()
+            .clone()
+    }
+    fn server(&self) -> Result<String> {
+        let config = crate::paths::read_plugin_config(&self.0.state_dir, PLUGIN_ID);
+        let server = config
+            .get("server")
+            .and_then(Value::as_str)
+            .unwrap_or("https://zero-staging.alayalab.ai")
+            .trim_end_matches('/');
+        if !matches!(
+            server,
+            "https://zero-staging.alayalab.ai"
+                | "https://zero.alayalab.ai"
+                | "http://127.0.0.1:8082"
+        ) {
+            return Err(fail(
+                "SERVER_INVALID",
+                "请选择 Staging、Production 或本地测试环境。",
+            ));
+        }
+        Ok(server.into())
+    }
+    fn secret_key(server: &str, kind: &str) -> String {
+        format!("{kind}-{}", project::digest(server.as_bytes()))
+    }
+    fn secret(&self, server: &str, kind: &str) -> Option<String> {
+        crate::paths::plugin_secret(
+            &self.0.state_dir,
+            PLUGIN_ID,
+            &Self::secret_key(server, kind),
+        )
+    }
+    fn put_secret(&self, server: &str, kind: &str, value: Option<String>) -> Result<()> {
+        crate::paths::write_plugin_secrets(
+            &self.0.state_dir,
+            PLUGIN_ID,
+            &BTreeMap::from([(Self::secret_key(server, kind), value)]),
+        )
+        .map_err(project::io)
+    }
+    async fn bytes(
+        &self,
+        server: &str,
+        method: &'static str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        json_body: bool,
+        auth: bool,
+    ) -> Result<Vec<u8>> {
+        let mut headers = vec![(
+            "content-type".into(),
+            if json_body {
+                "application/json"
+            } else {
+                "application/octet-stream"
+            }
+            .into(),
+        )];
+        if auth {
+            headers.push((
+                "authorization".into(),
+                format!(
+                    "Bearer {}",
+                    self.secret(server, "token")
+                        .ok_or_else(|| fail("LOGIN_REQUIRED", "请先连接 Gear Zero。"))?
+                ),
+            ));
+        }
+        let response = self
+            .0
+            .http
+            .send(HttpRequest {
+                method,
+                url: format!("{server}/api/desktop{path}"),
+                headers,
+                body,
+            })
+            .await
+            .map_err(|_| {
+                fail(
+                    "NETWORK",
+                    "无法连接 Gear Zero；可以重试，已上传的版本不会重复创建。",
+                )
+            })?;
+        if !response.ok() {
+            let value: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
+            return Err(fail(
+                value["error"]["code"].as_str().unwrap_or("GEAR_ZERO_ERROR"),
+                value["error"]["message"]
+                    .as_str()
+                    .unwrap_or("Gear Zero 请求失败。"),
+            ));
+        }
+        Ok(response.body)
+    }
+    async fn api(
+        &self,
+        server: &str,
+        method: &'static str,
+        path: &str,
+        body: Option<Value>,
+        auth: bool,
+    ) -> Result<Value> {
+        let bytes = self
+            .bytes(
+                server,
+                method,
+                path,
+                body.map(|v| serde_json::to_vec(&v).unwrap()),
+                true,
+                auth,
+            )
+            .await?;
+        serde_json::from_slice(&bytes)
+            .map_err(|_| fail("SERVER_RESPONSE", "Gear Zero 返回了无效响应。"))
+    }
+    fn active(&self, dir: &Path) -> bool {
+        self.0
+            .tasks
+            .lock()
+            .unwrap()
+            .get(dir)
+            .is_some_and(|t| !t.is_finished())
+    }
+    fn dir(&self, root: &Path, server: &str) -> PathBuf {
+        self.0.state_dir.join(PLUGIN_ID).join(project::digest(
+            format!("{server}\n{}", root.display()).as_bytes(),
+        ))
+    }
+    fn state(&self, root: &Path, dir: &Path, server: &str) -> Result<State> {
+        let path = dir.join("state.json");
+        if path.exists() {
+            load(&path)
+        } else {
+            let state = State::new(root, server.into());
+            save(&path, &state)?;
+            Ok(state)
+        }
+    }
+    async fn answer(
+        &self,
+        call: &PluginCall,
+        ctx: &dyn ReplyContext,
+        generation: u64,
+    ) -> Result<Value> {
+        if !self.0.enabled.load(Ordering::SeqCst)
+            || self.0.generation.load(Ordering::SeqCst) != generation
+        {
+            return Err(fail("PLUGIN_DISABLED", "插件已停用。"));
+        }
+        if is_relay_connection(ctx.connection_id()) || !cfg!(target_os = "macos") {
+            return Err(fail(
+                "LOCAL_MAC_REQUIRED",
+                "首版仅支持本机 macOS 桌面连接。",
+            ));
+        }
+        if call.plugin_id != PLUGIN_ID
+            || !matches!(
+                call.contribution_id.as_str(),
+                "gear-zero-sync.editor" | "gear-zero-sync.service"
+            )
+            || !METHODS.contains(&call.method.as_str())
+        {
+            return Err(fail("UNKNOWN_METHOD", "未知插件操作。"));
+        }
+        let workspace = self
+            .0
+            .authorizer
+            .resolve_context(&call.context, &requester_of(ctx), FsAccess::Write)
+            .await?;
+        self.check_generation(generation)?;
+        if workspace.role != Role::Owner {
+            return Err(fail("OWNER_REQUIRED", "只有本机 owner 可以同步项目。"));
+        }
+        let params = call.params.clone().unwrap_or_else(|| json!({}));
+        let server = self.server()?;
+        match call.method.as_str() {
+            "status" => {
+                let account = if self.secret(&server, "token").is_some() {
+                    self.api(&server, "GET", "/me", None, true).await?
+                } else {
+                    Value::Null
+                };
+                return Ok(
+                    json!({"server":server,"connected":!account.is_null(),"name":account["name"]}),
+                );
+            }
+            "auth.start" => {
+                let verifier = format!(
+                    "{}{}",
+                    uuid::Uuid::new_v4().simple(),
+                    uuid::Uuid::new_v4().simple()
+                );
+                let result=self.api(&server,"POST","/devices",Some(json!({"name":"Gear Cadre on Mac","challenge":project::digest(verifier.as_bytes())})),false).await?;
+                self.check_generation(generation)?;
+                self.put_secret(
+                    &server,
+                    "device",
+                    Some(
+                        json!({"deviceCode":result["deviceCode"],"verifier":verifier}).to_string(),
+                    ),
+                )?;
+                open(&format!("{server}/desktop/connect"))?;
+                return Ok(json!({"userCode":result["userCode"],"expiresIn":result["expiresIn"]}));
+            }
+            "auth.poll" => {
+                let pending = self
+                    .secret(&server, "device")
+                    .ok_or_else(|| fail("LOGIN_REQUIRED", "请重新开始连接。"))?;
+                let result = self
+                    .api(
+                        &server,
+                        "POST",
+                        "/devices/poll",
+                        Some(
+                            serde_json::from_str(&pending)
+                                .map_err(|_| fail("LOGIN_REQUIRED", "请重新开始连接。"))?,
+                        ),
+                        false,
+                    )
+                    .await?;
+                self.check_generation(generation)?;
+                if result["status"] == "approved" {
+                    self.put_secret(&server, "token", Some(text(&result, "token")?.into()))?;
+                    self.put_secret(&server, "device", None)?;
+                    return self.api(&server, "GET", "/me", None, true).await;
+                }
+                return Ok(json!({"status":"pending"}));
+            }
+            "auth.logout" => {
+                if self
+                    .0
+                    .tasks
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .any(|h| !h.is_finished())
+                {
+                    return Err(fail("TASK_ACTIVE", "请先停止同步任务。"));
+                }
+                self.api(&server, "DELETE", "/me", None, true).await?;
+                self.put_secret(&server, "token", None)?;
+                return Ok(json!({"connected":false}));
+            }
+            _ => {}
+        }
+        let relative = params.get("project").and_then(Value::as_str).unwrap_or(".");
+        let root = project::contained(Path::new(&workspace.root), relative)?;
+        let dir = self.dir(&root, &server);
+        if call.method == "task.poll" {
+            let state = self.state(&root, &dir, &server)?;
+            return Ok(json!({"state":state,"active":self.active(&dir)}));
+        }
+        if call.method == "task.cancel" {
+            if let Some(task) = self.0.tasks.lock().unwrap().remove(&dir) {
+                task.abort();
+            }
+            let lock = self.lock(&dir);
+            let _guard = lock.lock().await;
+            let mut state = self.state(&root, &dir, &server)?;
+            if let Some(job) = &state.server_job {
+                let result = self
+                    .api(&server, "DELETE", &format!("/imports/{job}"), None, true)
+                    .await;
+                if result.is_err() {
+                    state.phase = "interrupted".into();
+                    save(&dir.join("state.json"), &state)?;
+                    return Err(fail("FINALIZING", "云端可能正在提交，请点重试查询结果。"));
+                }
+            }
+            state.phase = "cancelled".into();
+            state.server_job = None;
+            save(&dir.join("state.json"), &state)?;
+            return Ok(json!({"state":state}));
+        }
+        if self.active(&dir) {
+            return Err(fail("TASK_ACTIVE", "当前项目已有同步任务。"));
+        }
+        let lock = self.lock(&dir);
+        let _guard = lock.lock().await;
+        self.check_generation(generation)?;
+        if self.active(&dir) {
+            return Err(fail("TASK_ACTIVE", "当前项目已有同步任务。"));
+        }
+        let mut state = self.state(&root, &dir, &server)?;
+        if call.method == "project.inspect" {
+            let files = project::scan(&root, &state.build, false)?;
+            let base = dir.join(state.base_snapshot.as_deref().unwrap_or("base"));
+            let previous = if base.exists() {
+                project::scan(&base, &state.build, false)?
+            } else {
+                vec![]
+            };
+            let changed = files.iter().filter(|f| !previous.contains(f)).count()
+                + previous
+                    .iter()
+                    .filter(|f| !files.iter().any(|n| n.path == f.path))
+                    .count();
+            let cloud = if let Some(binding) = &state.binding {
+                self.api(
+                    &server,
+                    "GET",
+                    &format!("/games/{}", text(binding, "gameId")?),
+                    None,
+                    true,
+                )
+                .await?
+            } else {
+                Value::Null
+            };
+            return Ok(
+                json!({"state":state,"files":files,"localChanges":changed,"cloudChanged":cloud["head"].as_str()!=state.head.as_deref()}),
+            );
+        }
+        if matches!(call.method.as_str(), "project.configure" | "project.unbind")
+            && state.operation.is_some()
+            && operation_dir(&dir, &state)?.join("apply.json").exists()
+        {
+            return Err(fail("RECOVERY_REQUIRED", "请先恢复上次未完成的本地写回。"));
+        }
+        if call.method == "project.configure" {
+            if state.server_job.is_some() {
+                return Err(fail("TASK_PENDING", "请先完成或取消上次上传。"));
+            }
+            state.build = serde_json::from_value(params["build"].clone())
+                .map_err(|_| fail("BUILD_CONFIG", "构建配置无效。"))?;
+            project::check_build(&state.build)?;
+            state.title = text(&params, "title")?.chars().take(40).collect();
+            state.configured = true;
+            save(&dir.join("state.json"), &state)?;
+            return Ok(json!({"state":state,"files":project::scan(&root,&state.build,false)?}));
+        }
+        if call.method == "project.unbind" {
+            if state.server_job.is_some() {
+                return Err(fail("TASK_PENDING", "请先完成或取消上次上传。"));
+            }
+            state = State::new(&root, server);
+            save(&dir.join("state.json"), &state)?;
+            return Ok(json!({"state":state}));
+        }
+        if call.method == "recover" {
+            let op = operation_dir(&dir, &state)?;
+            project::recover(&root, &op.join("local"), &op)?;
+            return Ok(json!({"recovered":true}));
+        }
+        if matches!(call.method.as_str(), "conflict.read" | "conflict.resolve") {
+            let path = text(&params, "path")?;
+            project::safe(path)?;
+            if !state.conflicts.iter().any(|p| p == path) {
+                return Err(fail("CONFLICT_NOT_FOUND", "此文件没有待解决冲突。"));
+            }
+            let op = operation_dir(&dir, &state)?;
+            if call.method == "conflict.read" {
+                let value = |name: &str| {
+                    let data = std::fs::read(op.join(name).join(path)).ok();
+                    data.and_then(|d| {
+                        if d.len() <= 1024 * 1024 && !d.contains(&0) {
+                            String::from_utf8(d).ok()
+                        } else {
+                            None
+                        }
+                    })
+                };
+                return Ok(
+                    json!({"local":value("local"),"cloud":value("cloud"),"merged":value("merged")}),
+                );
+            }
+            let target = op.join("merged").join(path);
+            let choice = text(&params, "choice")?;
+            if matches!(choice, "local" | "cloud") {
+                project::choose_tree(&op.join("merged"), &op.join(choice), path, &state.build)?;
+                state
+                    .conflicts
+                    .retain(|p| p != path && !p.starts_with(&format!("{path}/")));
+                save(&dir.join("state.json"), &state)?;
+                return Ok(json!({"state":state}));
+            }
+            let content = match text(&params, "choice")? {
+                "delete" => None,
+                "manual" => Some(
+                    params["content"]
+                        .as_str()
+                        .filter(|s| s.len() <= 1024 * 1024)
+                        .ok_or_else(|| fail("CONFLICT_TEXT", "手动内容限制为 1 MiB 文本。"))?
+                        .as_bytes()
+                        .to_vec(),
+                ),
+                _ => {
+                    return Err(fail(
+                        "CONFLICT_CHOICE",
+                        "请选择本地、云端、删除或手动编辑。",
+                    ));
+                }
+            };
+            project::remove_merged_path(&op.join("merged"), path)?;
+            if let Some(data) = content {
+                std::fs::create_dir_all(target.parent().unwrap()).map_err(project::io)?;
+                std::fs::write(target, data).map_err(project::io)?;
+            } else if target.exists() {
+                std::fs::remove_file(target).map_err(project::io)?;
+            }
+            state
+                .conflicts
+                .retain(|p| p != path && !p.starts_with(&format!("{path}/")));
+            project::clear_conflict_artifacts(&op.join("merged"), path)?;
+            save(&dir.join("state.json"), &state)?;
+            return Ok(json!({"state":state}));
+        }
+        let account = self.api(&server, "GET", "/me", None, true).await?;
+        self.check_generation(generation)?;
+        let account_id = text(&account, "id")?;
+        if state
+            .account_id
+            .as_deref()
+            .is_some_and(|id| id != account_id)
+        {
+            return Err(fail(
+                "ACCOUNT_CHANGED",
+                "此项目绑定另一账号，请切回账号或解除绑定。",
+            ));
+        }
+        state.account_id = Some(account_id.into());
+        if call.method == "publish" {
+            let binding = state
+                .binding
+                .as_ref()
+                .ok_or_else(|| fail("UPLOAD_FIRST", "请先上传游戏。"))?;
+            let result = self
+                .api(
+                    &server,
+                    "POST",
+                    &format!("/games/{}/publish", text(binding, "gameId")?),
+                    Some(json!({"versionId":binding["versionId"]})),
+                    true,
+                )
+                .await?;
+            state.log.push(format!(
+                "已发布：{server}{}",
+                result["pageUrl"].as_str().unwrap_or("")
+            ));
+            if let Some(binding) = state.binding.as_mut() {
+                binding["pageUrl"] = result["pageUrl"].clone();
+            }
+            save(&dir.join("state.json"), &state)?;
+            return Ok(result);
+        }
+        if matches!(call.method.as_str(), "open.room" | "open.play") {
+            let binding = state
+                .binding
+                .as_ref()
+                .ok_or_else(|| fail("UPLOAD_FIRST", "请先上传游戏。"))?;
+            let path = if call.method == "open.room" {
+                text(binding, "roomPath")?
+            } else {
+                text(binding, "pageUrl")?
+            };
+            if !path.starts_with('/') || path.starts_with("//") || path.contains(['\\', '\r', '\n'])
+            {
+                return Err(fail("INVALID_URL", "无效游戏地址。"));
+            }
+            open(&format!("{server}{path}"))?;
+            return Ok(json!({"opened":true}));
+        }
+        if call.method == "task.start" {
+            if state.operation.is_some() && operation_dir(&dir, &state)?.join("apply.json").exists()
+            {
+                return Err(fail(
+                    "RECOVERY_REQUIRED",
+                    "上次写回中断，请先恢复本地文件。",
+                ));
+            }
+            if !state.configured {
+                return Err(fail("CONFIGURE_FIRST", "请先确认构建配置与上传清单。"));
+            }
+            let action = text(&params, "action")?;
+            if !matches!(action, "upload" | "pull" | "resume") {
+                return Err(fail("ACTION", "请选择上传或拉取。"));
+            }
+            if action == "resume" && matches!(state.phase.as_str(), "ready" | "idle" | "cancelled")
+            {
+                return Err(fail(
+                    "TASK_FINISHED",
+                    "没有待继续的任务，请选择上传或拉取。",
+                ));
+            }
+            if state.phase == "conflicts" && (action != "resume" || !state.conflicts.is_empty()) {
+                return Err(fail("CONFLICTS", "先解决所有冲突，再继续。"));
+            }
+            if state.server_job.is_some() && action != "resume" {
+                return Err(fail(
+                    "TASK_PENDING",
+                    "请重试上次上传或取消，避免重复创建版本。",
+                ));
+            }
+            if action != "resume" {
+                state.operation = Some(uuid::Uuid::new_v4().simple().to_string());
+                state.action = action.into();
+                state.server_job = None;
+                state.cloud_head = None;
+                state.conflicts.clear();
+            }
+            state.error = None;
+            state.log.push("开始同步".into());
+            save(&dir.join("state.json"), &state)?;
+            let router = self.clone();
+            let workdir = dir.clone();
+            let resumed = action == "resume";
+            // The per-project mutex also serializes cancellation and config edits.
+            let task = tokio::spawn(async move {
+                let lock = router.lock(&workdir);
+                let _guard = lock.lock().await;
+                let result = router.workflow(&root, &workdir, &mut state, resumed).await;
+                if let Err(error) = result {
+                    state.error = Some(error.message);
+                    state.phase = "interrupted".into();
+                }
+                let _ = save(&workdir.join("state.json"), &state);
+            });
+            let mut tasks = self.0.tasks.lock().unwrap();
+            if !self.0.enabled.load(Ordering::SeqCst)
+                || self.0.generation.load(Ordering::SeqCst) != generation
+            {
+                task.abort();
+                return Err(fail("PLUGIN_DISABLED", "插件已停用。"));
+            }
+            tasks.insert(dir, task.abort_handle());
+            return Ok(json!({"started":true}));
+        }
+        Err(fail("UNKNOWN_METHOD", "未知操作。"))
+    }
+}
+fn operation_dir(dir: &Path, state: &State) -> Result<PathBuf> {
+    let id = state
+        .operation
+        .as_deref()
+        .ok_or_else(|| fail("TASK_MISSING", "没有可继续的任务。"))?;
+    if !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(fail("STATE_READ", "任务标识无效。"));
+    }
+    Ok(dir.join(id))
+}
+fn open(url: &str) -> Result<()> {
+    std::process::Command::new("/usr/bin/open")
+        .arg(url)
+        .spawn()
+        .map_err(project::io)?;
+    Ok(())
+}
+impl crate::plugins::ServicePlugin for Router {
+    fn generation(&self) -> u64 {
+        self.0.generation.load(Ordering::SeqCst)
+    }
+    fn set_enabled(&self, enabled: bool) {
+        if self.0.enabled.swap(enabled, Ordering::SeqCst) != enabled {
+            self.0.generation.fetch_add(1, Ordering::SeqCst);
+            if !enabled {
+                for t in self.0.tasks.lock().unwrap().values() {
+                    t.abort();
+                }
+            }
+        }
+    }
+    fn handle_authorized(
+        &self,
+        call: PluginCall,
+        ctx: Arc<dyn ReplyContext>,
+        generation: u64,
+    ) -> futures::future::BoxFuture<'static, ()> {
+        let router = self.clone();
+        Box::pin(async move {
+            let result = router.answer(&call, ctx.as_ref(), generation).await;
+            crate::asset_studio::router::reply(ctx.as_ref(), &call, result);
+        })
+    }
+    fn refuse(&self, ctx: &dyn ReplyContext, call: &PluginCall, message: &str) {
+        crate::asset_studio::router::reply_unroutable(ctx, call, message);
+    }
+}

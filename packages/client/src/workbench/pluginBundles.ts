@@ -56,8 +56,10 @@ export const UI_STUDIO_BUNDLE_URL = "/plugin-frames/ui-studio.html";
 /** Upstream PBRRender, hosted as a sandboxed editor and fed over the plugin byte bridge. */
 export const THREE_D_PREVIEWER_BUNDLE_URL = "/plugin-frames/3d-previewer.html";
 export const GODOT_PLAY_BUNDLE_URL = "/plugin-frames/godot-play.html";
+export const GEAR_ZERO_SYNC_BUNDLE_URL = "/plugin-frames/gear-zero-sync.html";
 /** Every frame document this build ships; `pluginAssetOrigin.ts` fetches each once at boot. */
 export const PLUGIN_BUNDLE_URLS: readonly string[] = [
+  GEAR_ZERO_SYNC_BUNDLE_URL,
   ASSET_STUDIO_BUNDLE_URL, DESKTOP_PET_BUNDLE_URL, UI_STUDIO_BUNDLE_URL, THREE_D_PREVIEWER_BUNDLE_URL, GODOT_PLAY_BUNDLE_URL,
 ];
 
@@ -66,6 +68,7 @@ export const PLUGIN_BUNDLE_URLS: readonly string[] = [
  * values: nothing is computed, so there is no input to this table at all.
  */
 const BUNDLES = new Map<string, string>([
+  ["gear-zero-sync gear-zero-sync.editor", GEAR_ZERO_SYNC_BUNDLE_URL],
   [`${GODOT_PLAY_PLUGIN_ID} ${GODOT_PLAY_EDITOR_CONTRIBUTION}`, GODOT_PLAY_BUNDLE_URL],
   [`${ASSET_STUDIO_PLUGIN_ID} ${ASSET_STUDIO_EDITOR_CONTRIBUTION}`, ASSET_STUDIO_BUNDLE_URL],
   [`${DESKTOP_PET_PLUGIN_ID} ${DESKTOP_PET_WIDGET_CONTRIBUTION}`, DESKTOP_PET_BUNDLE_URL],

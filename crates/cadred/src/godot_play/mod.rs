@@ -1,7 +1,7 @@
 //! Local Godot Play: the daemon owns execution; the desktop only hosts the native surface.
 pub mod codec;
 pub(crate) mod projects;
-mod runtime;
+pub(crate) mod runtime;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

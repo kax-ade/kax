@@ -15,6 +15,7 @@ import { registerAssetStudioBridge } from "./assetStudioBridge.js";
 import { registerThreeDPreviewerBridge } from "./threeDPreviewerBridge.js";
 import { registerUiStudioBridge } from "./uiStudioBridge.js";
 import { registerGodotPlayBridge } from "./godotPlayBridge.js";
+import { registerGearZeroSyncBridge } from "./gearZeroSyncBridge.js";
 import { createStagingAttachmentAdapter, placeable, type AttachmentStagingDeps } from "../components/transcript/attachmentAdapter.js";
 import {
   AssetStudioTransfers,
@@ -266,11 +267,19 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     },
   });
   const unregister = () => {
+    unregisterGearZeroSync();
     unregisterStudio();
     unregisterUiStudio();
     unregisterPbr();
     unregisterGodotPlay();
   };
+  const unregisterGearZeroSync = registerGearZeroSyncBridge({
+    isLocal(identity) {
+      const state = store.getState();
+      return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
+        && pluginWorkspace(state, identity) !== undefined;
+    },
+  });
   let disposed = false;
 
   return {

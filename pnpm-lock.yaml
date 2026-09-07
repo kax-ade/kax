@@ -52,6 +52,9 @@ importers:
       '@cadre/desktop-pet-plugin':
         specifier: workspace:*
         version: link:../../plugins/desktop-pet
+      '@cadre/gear-zero-sync-plugin':
+        specifier: workspace:*
+        version: link:../../plugins/gear-zero-sync
       '@cadre/godot-play-plugin':
         specifier: workspace:*
         version: link:../../plugins/godot-play
@@ -473,6 +476,16 @@ importers:
   plugins/desktop-pet: {}
 
   plugins/frame-runtime: {}
+
+  plugins/gear-zero-sync:
+    dependencies:
+      '@cadre/plugin-frame-runtime':
+        specifier: workspace:*
+        version: link:../frame-runtime
+    devDependencies:
+      jsdom:
+        specifier: ^24.0.0
+        version: 24.1.3
 
   plugins/godot-play:
     dependencies:
