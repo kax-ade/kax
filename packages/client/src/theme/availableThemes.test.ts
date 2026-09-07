@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { JoinedServer } from "../store/context.js";
 import { createSessionStore } from "../store/store.js";
-import { localPluginRoster, selectActiveTheme, selectAvailableThemes } from "./availableThemes.js";
+import { selectActiveTheme, selectAvailableThemes } from "./availableThemes.js";
 import { BUILTIN_THEMES } from "./builtins/index.js";
-import { ZERO_THEME_PLUGIN, seedLocalMachine } from "./pluginThemes.fixture.js";
+import { ZERO_THEME_PLUGIN } from "./pluginThemes.fixture.js";
 
 const SERVER: JoinedServer = {
   serverId: "https://relay.example#u-1",
@@ -14,15 +14,18 @@ const SERVER: JoinedServer = {
   displayName: "Ada",
 };
 
+// A new store reads the document the last test's store wrote; every case starts unrecorded.
+beforeEach(() => { globalThis.localStorage?.clear(); });
+
 describe("selectAvailableThemes", () => {
   it("is the built-ins alone on a fresh store", () => {
     const store = createSessionStore();
     expect(selectAvailableThemes(store.getState())).toEqual(BUILTIN_THEMES);
   });
 
-  it("adds the local machine's enabled plugin themes after the built-ins and the user's own, and drops them when the plugin is disabled", () => {
+  it("adds the installed plugins' themes after the built-ins and the user's own, and drops them when the plugin is uninstalled", () => {
     const store = createSessionStore();
-    seedLocalMachine(store, [{ ...ZERO_THEME_PLUGIN, enabled: true }]);
+    store.getState().seedInstalledPlugins(["zero-theme"]);
     const user = { ...BUILTIN_THEMES[0]!, id: "my-theme", name: "Mine" };
     store.getState().setUserThemes([user]);
 
@@ -32,13 +35,13 @@ describe("selectAvailableThemes", () => {
       "zero-theme-zero",
     ]);
 
-    store.getState().setMachinePlugins("m-1", [{ ...ZERO_THEME_PLUGIN, enabled: false }]);
+    store.getState().setPluginInstalled("zero-theme", false);
     expect(selectAvailableThemes(store.getState()).map((t) => t.id)).toEqual([...BUILTIN_THEMES.map((t) => t.id), "my-theme"]);
   });
 
   it("returns the same array across store updates that touch neither source", () => {
     const store = createSessionStore();
-    seedLocalMachine(store, [{ ...ZERO_THEME_PLUGIN, enabled: true }]);
+    store.getState().seedInstalledPlugins(["zero-theme"]);
     const before = selectAvailableThemes(store.getState());
     store.getState().setThemeMode("dark");
     store.getState().setLocale("zh-CN");
@@ -55,8 +58,8 @@ describe("selectAvailableThemes", () => {
   it("keeps each store's array stable even when another store asks in between", () => {
     const a = createSessionStore();
     const b = createSessionStore();
-    seedLocalMachine(a, [{ ...ZERO_THEME_PLUGIN, enabled: true }]);
-    seedLocalMachine(b, [{ ...ZERO_THEME_PLUGIN, enabled: false }]);
+    a.getState().seedInstalledPlugins(["zero-theme"]);
+    b.getState().seedInstalledPlugins([]);
 
     const firstA = selectAvailableThemes(a.getState());
     const firstB = selectAvailableThemes(b.getState());
@@ -67,7 +70,7 @@ describe("selectAvailableThemes", () => {
     expect(firstB.map((t) => t.id)).not.toContain("zero-theme-zero");
   });
 
-  it("ignores a relay context's machines: only the local machine can theme this window", () => {
+  it("needs no machine and no roster: a theme is the app's, not a daemon's", () => {
     const store = createSessionStore();
     store.getState().addServer(SERVER);
     store.getState().ensureContextForServer(SERVER);
@@ -79,20 +82,22 @@ describe("selectAvailableThemes", () => {
       lastSeenAt: "2026-09-03T00:00:00.000Z",
       plugins: [{ ...ZERO_THEME_PLUGIN, enabled: true }],
     }], SERVER.serverId);
-    expect(localPluginRoster(store.getState())).toBeUndefined();
+    // Enabled on a machine somewhere is not installed here.
     expect(selectAvailableThemes(store.getState())).toEqual(BUILTIN_THEMES);
+    store.getState().seedInstalledPlugins(["zero-theme"]);
+    expect(selectAvailableThemes(store.getState()).map((t) => t.id)).toContain("zero-theme-zero");
   });
 });
 
 describe("selectActiveTheme", () => {
-  it("names the chosen theme, and the first built-in when the choice is not available", () => {
+  it("names the chosen theme, keeps the last one while the set is unrecorded, and falls back once it is", () => {
     const store = createSessionStore();
-    seedLocalMachine(store, [{ ...ZERO_THEME_PLUGIN, enabled: true }]);
     store.getState().setThemeId("zero-theme-zero");
-    expect(selectActiveTheme(store.getState())?.id).toBe("zero-theme-zero");
-    store.getState().clearMachinePlugins("m-1");
+    // Never recorded: not an answer, so nothing is repainted yet.
     expect(selectActiveTheme(store.getState())).toBeUndefined();
-    store.getState().setMachinePlugins("m-1", [{ ...ZERO_THEME_PLUGIN, enabled: false }]);
+    store.getState().seedInstalledPlugins(["zero-theme"]);
+    expect(selectActiveTheme(store.getState())?.id).toBe("zero-theme-zero");
+    store.getState().setPluginInstalled("zero-theme", false);
     expect(selectActiveTheme(store.getState())?.id).toBe(BUILTIN_THEMES[0]!.id);
     expect(store.getState().themeId).toBe("zero-theme-zero");
   });

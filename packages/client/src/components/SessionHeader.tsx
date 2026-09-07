@@ -130,8 +130,9 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
    * `pluginHeaderActions`'s own header for why filtering happens there rather than here).
    */
   const machinePlugins = useSessionState((s) => s.machines.get(session.machineId)?.plugins);
-  const pluginActions = pluginHeaderActions(machinePlugins, "session");
-  const widgetActions = pluginWidgetActions(machinePlugins);
+  const installedPlugins = useSessionState((s) => s.installedPlugins);
+  const pluginActions = pluginHeaderActions(machinePlugins, "session", installedPlugins);
+  const widgetActions = pluginWidgetActions(installedPlugins);
   /*
     The checkmark column, reserved on every item once anything in the menu can carry one.
 

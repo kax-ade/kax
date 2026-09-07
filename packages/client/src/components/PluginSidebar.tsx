@@ -33,13 +33,14 @@ export function PluginSidebar() {
   const model = useChatListModel();
   const machines = useSessionState((s) => s.machines);
   const contextId = useSessionState((s) => s.active.contextId);
+  const installed = useSessionState((s) => s.installedPlugins);
   const targets = pluginProjectTargets(model);
   const [expanded, setExpanded] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const contentId = useId();
   useEffect(() => { setError(undefined); }, [contextId, model.active?.key]);
-  const actions = [...new Map(targets.flatMap((target) => pluginHeaderActions(machines.get(target.machineId)?.plugins, "project"))
+  const actions = [...new Map(targets.flatMap((target) => pluginHeaderActions(machines.get(target.machineId)?.plugins, "project", installed))
     .map((action) => [`${action.pluginId}:${action.contributionId}`, action] as const)).values()];
   const eligible = (action: PluginHeaderAction) => targets.filter((target) =>
     contributionAvailability(store.getState(), action, { machineId: target.machineId, workspacePath: target.workspacePath }) === undefined);

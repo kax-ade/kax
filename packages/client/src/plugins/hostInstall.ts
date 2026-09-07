@@ -23,6 +23,7 @@ import {
   type AssetStudioUploadRequest,
 } from "./assetStudioTransfers.js";
 import { setPluginHostRuntime, type PluginAnchorState, type PluginHostRuntime } from "./hostRuntime.js";
+import { isPluginInstalled } from "../workbench/pluginScope.js";
 import { PluginClient, type PluginIdentity } from "./pluginClient.js";
 
 /**
@@ -35,7 +36,7 @@ import { PluginClient, type PluginIdentity } from "./pluginClient.js";
 export type PluginWriteState = Pick<
   SessionState,
   "active" | "contexts" | "servers" | "userId" | "presence" | "sessions"
-> & Partial<Pick<SessionState, "machines" | "machineAccess" | "relayScoped" | "machineAccessStatus">>;
+> & Partial<Pick<SessionState, "machines" | "machineAccess" | "relayScoped" | "machineAccessStatus" | "installedPlugins">>;
 
 /** The absolute workspace owned by this exact machine/session pair, if it is still live. */
 export function pluginSessionWorkspace(
@@ -254,6 +255,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
       return pluginTargetWritable(store.getState(), { machineId, sessionId, workspacePath, contextId });
     },
     anchorState: (anchors) => pluginAnchorState(store.getState(), anchors),
+    isPluginInstalled: (pluginId) => isPluginInstalled(store.getState().installedPlugins, pluginId),
     // Any store change may move a machine or a chat; the pane compares the derived state and acts
     // only when it changed, so a listener per open tab is cheap.
     onAnchorStateChanged: (listener) => store.subscribe?.(listener) ?? (() => {}),

@@ -1,7 +1,7 @@
 import { PluginIcon } from "../pluginIcon.js";
 import { useChatListModel } from "../use-chat-list.js";
 import { pluginProjectTargets } from "../PluginSidebar.js";
-import { contributionOffered } from "../../workbench/pluginScope.js";
+import { contributionOffered, contributionScope, isPluginInstalled } from "../../workbench/pluginScope.js";
 import { contributionAvailability, openPlugin, type PluginUnavailableReason } from "../openPlugin.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -57,6 +57,7 @@ const KIND_KEYS: Record<Contribution["kind"], MessageKey> = {
 /** Why the Store could not open a plugin, in the reader's words. */
 const REFUSAL_KEYS = {
   "disabled-on-machine": "workspace.pluginStore.refusedDisabled",
+  "not-installed": "workspace.pluginStore.refusedNotInstalled",
   "machine-offline": "workspace.pluginStore.refusedOffline",
   "machine-unknown": "workspace.pluginStore.refusedOffline",
   "level-out-of-range": "workspace.pluginStore.refusedNoProject",
@@ -344,6 +345,7 @@ export function PluginStorePage({
   const localMachineId = useSessionState(selectLocalMachineId);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
   const activeSession = useSessionState((s) => activeSessionId ? s.sessions.get(activeSessionId) : undefined);
+  const installedSet = useSessionState((s) => s.installedPlugins);
   /*
     Whose plugins this page is about. The route's machine when it named one (a machine's settings
     page opened the store *for that machine*); else the active session's, because a plugin is
@@ -430,33 +432,49 @@ export function PluginStorePage({
     if (plugins !== undefined) setError(undefined);
   }, [plugins]);
 
-  async function setInstalled(pluginId: string, enabled: boolean) {
-    if (!machineId) return;
+  /** Whether the viewer may change this machine's roster right now, from the store's enforcing inputs. */
+  function machineWritableNow(current: ReturnType<typeof store.getState>): boolean {
+    if (!machineId) return false;
+    return machineId === selectLocalMachineId(current)
+      ? isWritable(machineAccessState(current.machineAccess.get(machineId), current.relayScoped, current.machineAccessStatus))
+      : current.machineManage.has(machineId);
+  }
+
+  /** A plugin any machine has a say in: one with a contribution bound deeper than `app`. */
+  function machineScoped(plugin: PluginState): boolean {
+    return plugin.manifest.contributions.some((contribution) => contribution.kind !== "theme"
+      && contributionScope(plugin.manifest, contribution.id)?.min !== "app");
+  }
+
+  /**
+   * Turn one plugin on or off on this machine -- the per-machine layer, which the daemon enforces
+   * under the caller's share role. A context, permission or liveness update can land between the
+   * last paint and this event, so the enforcing inputs are re-read before a stale control can put a
+   * command on the wire: the same context this page chose its machine in (another relay may list a
+   * machine under the same id), the machine still known and online, and this viewer still allowed.
+   */
+  async function setEnabledOnMachine(pluginId: string, enabled: boolean): Promise<boolean> {
+    if (!machineId) return false;
     const current = store.getState();
     const currentMachine = current.machines.get(machineId);
     const currentPlugin = currentMachine?.plugins?.find((plugin) => plugin.manifest.id === pluginId);
-    const currentlyWritable = machineId === selectLocalMachineId(current)
-      ? isWritable(machineAccessState(current.machineAccess.get(machineId), current.relayScoped, current.machineAccessStatus))
-      : current.machineManage.has(machineId);
-    // A context, permission or liveness update can land between the last paint and this event.
-    // Re-check the enforcing inputs before a stale button can put a command on the wire: the same
-    // context this page chose its machine in (another relay may list a machine under the same id),
-    // the machine still known and online, and this viewer still allowed to change it.
     if (
       current.active.contextId !== contextId
       || !currentMachine
       || currentMachine.online === false
-      || !currentlyWritable
+      || !machineWritableNow(current)
       || !currentPlugin
       || currentPlugin.enabled === enabled
-    ) return;
+    ) return false;
     const mine = generation.current;
     setBusyIds((current) => new Set(current).add(pluginId));
     setError(undefined);
     try {
       await controller.setMachinePluginEnabled(machineId, pluginId, enabled);
+      return true;
     } catch (reason) {
       if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
+      return false;
     } finally {
       if (generation.current === mine) {
         setBusyIds((current) => {
@@ -466,6 +484,28 @@ export function PluginStorePage({
         });
       }
     }
+  }
+
+  /**
+   * Install or uninstall app-wide -- the layer that decides whether a plugin is offered anywhere
+   * (spec §3, D5). Installing a machine-scoped plugin that is off on this machine also turns it on
+   * here, when this viewer may, so one click yields a working plugin; the app layer is recorded
+   * only once that write has landed, so nothing reads as installed before it is. Uninstalling
+   * touches no machine: the daemon's bit stays as it was for the day the plugin is reinstalled.
+   */
+  async function setInstalled(plugin: PluginState, installed: boolean) {
+    const pluginId = plugin.manifest.id;
+    if (!installed) {
+      store.getState().setPluginInstalled(pluginId, false);
+      return;
+    }
+    const current = store.getState();
+    const currentPlugin = machineId ? current.machines.get(machineId)?.plugins?.find((p) => p.manifest.id === pluginId) : undefined;
+    const needsMachine = machineScoped(plugin) && currentPlugin !== undefined && !currentPlugin.enabled
+      && current.machines.get(machineId ?? "")?.online !== false && machineWritableNow(current);
+    if (needsMachine && !(await setEnabledOnMachine(pluginId, true))) return;
+    if (store.getState().active.contextId !== contextId) return;
+    store.getState().setPluginInstalled(pluginId, true);
   }
 
   /**
@@ -533,7 +573,7 @@ export function PluginStorePage({
    * button's claim true; it also covers a contribution the client's own schema refused.
    */
   function offeredTheme(plugin: PluginState, contribution: Extract<Contribution, { kind: "theme" }>): Theme | undefined {
-    if (!plugin.enabled) return undefined;
+    if (!isPluginInstalled(installedSet, plugin.manifest.id)) return undefined;
     const theme = pluginThemeOf(plugin.manifest.id, contribution);
     if (!theme) return undefined;
     return availableThemes.find((candidate) => candidate.id === theme.id && candidate.author === plugin.manifest.id)
@@ -546,7 +586,8 @@ export function PluginStorePage({
   // from the only page that can turn a plugin on.
   const catalogPlugins = plugins ?? [];
   const selected = catalogPlugins.find((plugin) => plugin.manifest.id === selectedId);
-  const installedPlugins = catalogPlugins.filter((plugin) => plugin.enabled);
+  const isInstalled = (plugin: PluginState) => isPluginInstalled(installedSet, plugin.manifest.id);
+  const installedPlugins = catalogPlugins.filter(isInstalled);
 
   // The filter offers only the kinds the catalog actually has, in a fixed order, so a build with
   // no theme plugin does not show a "Theme" pill that can only ever empty the list. A chosen kind
@@ -605,29 +646,40 @@ export function PluginStorePage({
   const actionButtons = (plugin: PluginState) => {
     const editor = editorOf(plugin);
     const busy = busyIds.has(plugin.manifest.id);
-    const pendingKey = plugin.enabled
+    const installed = isInstalled(plugin);
+    const pendingKey = installed
       ? "workspace.pluginStore.uninstalling"
       : "workspace.pluginStore.installing";
     const actionLabel = busy
       ? t(pendingKey)
-      : t(plugin.enabled ? "workspace.pluginStore.uninstall" : "workspace.pluginStore.install");
+      : t(installed ? "workspace.pluginStore.uninstall" : "workspace.pluginStore.install");
     const actionAria = busy
       ? t(
-        plugin.enabled ? "workspace.pluginStore.statusUninstalling" : "workspace.pluginStore.statusInstalling",
+        installed ? "workspace.pluginStore.statusUninstalling" : "workspace.pluginStore.statusInstalling",
         { plugin: plugin.manifest.name },
       )
       : t(
-        plugin.enabled ? "workspace.pluginStore.uninstallAria" : "workspace.pluginStore.installAria",
+        installed ? "workspace.pluginStore.uninstallAria" : "workspace.pluginStore.installAria",
         { plugin: plugin.manifest.name },
       );
+    // The second layer, for a plugin a machine has a say in: on or off on *this* machine, once
+    // installed. The daemon enforces it under the share role; the button only asks.
+    const machineSwitch = installed && machineScoped(plugin) ? (
+      <Button size="sm" variant={plugin.enabled ? "ghost" : "outline"} disabled={!writable || offline || busy}
+        aria-pressed={plugin.enabled}
+        aria-label={t(plugin.enabled ? "workspace.pluginStore.disableOnAria" : "workspace.pluginStore.enableOnAria", { plugin: plugin.manifest.name, machine: machineName })}
+        onClick={() => void setEnabledOnMachine(plugin.manifest.id, !plugin.enabled)}>
+        {t(plugin.enabled ? "workspace.pluginStore.enabledOn" : "workspace.pluginStore.disabledOn", { machine: machineName })}
+      </Button>
+    ) : null;
     // Offerable from where this page stands: with the active chat (session level), or for one of
     // the active project's checkouts on this machine (project level) -- the resolver asks which.
     const state = store.getState();
     const sessionMatches = activeSession?.machineId === machineId;
-    const withChat = machineId !== undefined && sessionMatches && editor !== undefined && contributionOffered(plugin, editor.id, "session")
+    const withChat = machineId !== undefined && sessionMatches && editor !== undefined && contributionOffered(plugin, editor.id, "session", state.installedPlugins)
       && contributionAvailability(state, { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title },
         { machineId, workspacePath: activeSession.cwd || undefined, sessionId: activeSession.sessionId }) === undefined;
-    const forProject = machineId !== undefined && editor !== undefined && contributionOffered(plugin, editor.id, "project")
+    const forProject = machineId !== undefined && editor !== undefined && contributionOffered(plugin, editor.id, "project", state.installedPlugins)
       && projectTargets.some((target) => target.machineId === machineId && contributionAvailability(state,
         { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title }, { machineId, workspacePath: target.workspacePath }) === undefined);
     const canOpen = !busy && editor !== undefined && (withChat || forProject);
@@ -639,13 +691,14 @@ export function PluginStorePage({
             {t("workspace.pluginStore.open")}
           </Button>
         ) : null}
+        {machineSwitch}
         <Button
           size="sm"
-          variant={plugin.enabled ? "ghost" : "outline"}
-          disabled={!writable || offline || busy}
+          variant={installed ? "ghost" : "outline"}
+          disabled={busy}
           aria-label={actionAria}
           aria-busy={busy}
-          onClick={() => void setInstalled(plugin.manifest.id, !plugin.enabled)}
+          onClick={() => void setInstalled(plugin, !installed)}
         >
           {actionLabel}
         </Button>
@@ -655,10 +708,10 @@ export function PluginStorePage({
 
   const statusText = (plugin: PluginState) => t(
     busyIds.has(plugin.manifest.id)
-      ? plugin.enabled
+      ? isInstalled(plugin)
         ? "workspace.pluginStore.statusUninstalling"
         : "workspace.pluginStore.statusInstalling"
-      : plugin.enabled
+      : isInstalled(plugin)
         ? "workspace.pluginStore.statusInstalled"
         : "workspace.pluginStore.statusNotInstalled",
     { plugin: plugin.manifest.name },
@@ -817,7 +870,7 @@ export function PluginStorePage({
                       <span className="min-w-0 flex-1">
                         <span className="block text-base font-semibold leading-snug [overflow-wrap:anywhere]">{plugin.manifest.name}</span>
                         <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-                          {plugin.enabled ? (
+                          {isInstalled(plugin) ? (
                             <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
                               <Check className="h-3 w-3" aria-hidden />
                               <span>{t("workspace.pluginStore.installed")}</span>

@@ -25,18 +25,24 @@ function plugin(enabled: boolean): MachinePluginStateMsg {
 
 describe("pluginHeaderActions", () => {
   it("is empty before any roster has been read", () => {
-    expect(pluginHeaderActions(undefined)).toEqual([]);
+    expect(pluginHeaderActions(undefined, "session", ["asset-studio"])).toEqual([]);
   });
 
   it("offers one action per editor contribution of an enabled plugin", () => {
-    expect(pluginHeaderActions([plugin(true)])).toEqual([
+    expect(pluginHeaderActions([plugin(true)], "session", ["asset-studio"])).toEqual([
       { pluginId: "asset-studio", contributionId: "asset-studio.editor", title: "Asset Studio" },
     ]);
   });
 
+  /** The app-wide layer: enabled on the machine is not enough when the app has not installed it. */
+  it("offers nothing for a plugin the app has not installed, or before the set was ever recorded", () => {
+    expect(pluginHeaderActions([plugin(true)], "session", [])).toEqual([]);
+    expect(pluginHeaderActions([plugin(true)], "session", undefined)).toEqual([]);
+  });
+
   /** The rule the whole module exists to enforce: visible in settings, unavailable elsewhere. */
   it("offers nothing for a disabled plugin", () => {
-    expect(pluginHeaderActions([plugin(false)])).toEqual([]);
+    expect(pluginHeaderActions([plugin(false)], "session", ["asset-studio"])).toEqual([]);
   });
 
   it("ignores a non-editor contribution", () => {
@@ -44,7 +50,7 @@ describe("pluginHeaderActions", () => {
       manifest: { ...plugin(true).manifest, contributions: [{ kind: "service", id: "x.service", name: "X", scope: { min: "project", max: "session" } }] },
       enabled: true,
     };
-    expect(pluginHeaderActions([onlyService])).toEqual([]);
+    expect(pluginHeaderActions([onlyService], "session", ["asset-studio"])).toEqual([]);
   });
 
   /**
@@ -76,25 +82,18 @@ describe("pluginHeaderActions", () => {
       },
       enabled: true,
     };
-    expect(pluginHeaderActions([mixed])).toEqual([]);
+    expect(pluginHeaderActions([mixed], "session", ["test-pet"])).toEqual([]);
   });
 
-  /** The counterpart rule for widgets: the same enabled gate, feeding the header's checkboxes. */
-  it("offers a widget action per widget contribution of an enabled plugin, and none for editors or disabled plugins", () => {
-    const pet: MachinePluginStateMsg = {
-      manifest: {
-        id: "desktop-pet",
-        name: "Desktop Pet",
-        version: "0.1.0",
-        permissions: [],
-        contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "desktop-pet.html", scope: { min: "app", max: "app" } }],
-      },
-      enabled: true,
-    };
-    expect(pluginWidgetActions([plugin(true), pet])).toEqual([
+  /**
+   * The counterpart rule for widgets: `app`-level, so the bundled manifests and the installed set
+   * alone decide -- no roster, no machine, feeding the header's checkboxes and the widget layer.
+   */
+  it("offers a widget action per widget contribution of an installed bundled plugin, and none for editors or uninstalled plugins", () => {
+    expect(pluginWidgetActions(["asset-studio", "desktop-pet"])).toEqual([
       { pluginId: "desktop-pet", contributionId: "desktop-pet.widget", title: "Desktop Pet" },
     ]);
-    expect(pluginWidgetActions([{ ...pet, enabled: false }])).toEqual([]);
+    expect(pluginWidgetActions(["asset-studio"])).toEqual([]);
     expect(pluginWidgetActions(undefined)).toEqual([]);
   });
 });
