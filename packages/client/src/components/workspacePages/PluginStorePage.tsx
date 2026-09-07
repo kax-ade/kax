@@ -322,11 +322,8 @@ type KindFilter = Contribution["kind"] | "all";
  */
 export function PluginStorePage({
   preferredMachineId,
-  onOpenSettings,
 }: {
   preferredMachineId?: string;
-  /** Opens the app's Settings on Connection, where the Node runtime section lives. */
-  onOpenSettings?: (section: "connection") => void;
 }) {
   const t = useT();
   const controller = useController();
@@ -853,17 +850,14 @@ export function PluginStorePage({
                       </span>
                     </button>
                     <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border/50 pt-3">
-                      {needsNode(plugin) && (isThisBox ? onOpenSettings !== undefined : true) ? (
+                      {needsNode(plugin) ? (
                         <Button
                           size="sm"
                           variant="outline"
                           aria-label={t("workspace.pluginStore.setUpNodeAria")}
-                          // Where the runtime is configured: this box's in Settings › Connection, a
-                          // remote machine's on its own Machine Settings page.
-                          onClick={() => {
-                            if (isThisBox) onOpenSettings?.("connection");
-                            else openMachineSettings({ machineId, machineName, section: "general" });
-                          }}
+                          // Where the runtime is configured: the machine's own Node.js page, for
+                          // this box as for any other (design 2026-09-07 §D5).
+                          onClick={() => openMachineSettings({ machineId, machineName, section: "node" })}
                         >
                           {t("workspace.pluginStore.setUpNode")}
                         </Button>

@@ -37,7 +37,14 @@ const page = () => screen.getByTestId("page").textContent;
 function mount({ strict = false }: { strict?: boolean } = {}) {
   const store = createSessionStore();
   const tree = (
-    <AppProvider value={{ store, controller: {} as unknown as Controller }}>
+    <AppProvider
+      value={{
+        store,
+        // The machine page's General section reads the machine's own name on mount; the host is
+        // what these cases are about, so the answer only has to exist.
+        controller: { readMachineName: async () => ({ name: null, hostname: "studio-host", version: "v1" }) } as unknown as Controller,
+      }}
+    >
       <WorkspacePageHost />
       <Probe />
     </AppProvider>

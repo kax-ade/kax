@@ -52,26 +52,34 @@ export const machine = {
     renameUnsupported: "This relay is too old to rename machines. Update the relay to turn this on.",
     renameLocal: "A machine's name lives on the relay it is enrolled with, and this window is connected straight to the daemon.",
     /**
-     * The machine's own name, as a labelled value rather than only inside the sentence above it.
+     * The machine's own name -- the default its daemon advertises -- as a field, edited here for
+     * whichever machine the page is about (design 2026-09-07 §D3).
      *
-     * Half the model is that a workspace which has not renamed a machine *follows* this, so a reader
-     * who has just set it in Settings > Connection comes here to see that it took. It says where it
-     * is set rather than offering a second editor: the value lives in that daemon's own config.
+     * Half the model is that a workspace which has not renamed a machine *follows* this, so the field
+     * sits above the workspace's own name and Reset below returns to it. The aria labels keep the
+     * words the field had in the app dialog, where it used to live for this box alone.
      */
     defaultNameLabel: "Machine's own name",
-    defaultNameAria: "machine's own name",
+    defaultNameAria: "default machine name",
+    defaultNameSave: "Save",
+    defaultNameSaveAria: "save default machine name",
+    defaultNameSaved: "Saved.",
+    defaultNameErrorAria: "machine name error",
     /**
-     * Two of them, because "that machine" is wrong for the one machine the reader can act on.
+     * Both halves of the rule, because each is surprising on its own.
      *
-     * The default lives in the machine's own config, so only the app running on that box can change
-     * it. When the box is *this* one there is somewhere to send them, and {@link defaultNameOpenSettings}
-     * appears beside this line; when it is not, naming the page would be an instruction they cannot
-     * follow from here.
+     * The first sentence is what makes the setting worth having -- one value, every workspace -- and
+     * the second is the one a reader would otherwise get wrong: clearing this stops the machine
+     * steering its name rather than putting every workspace back to the hostname. A Clear that
+     * quietly means "stop" is indistinguishable from one that means "undo" unless the page says.
      */
-    defaultNameHint: "Set on that machine, in its own Settings > Connection. Every workspace that has not renamed it uses this.",
-    defaultNameHintHere: "Set in this app's Settings > Connection. Every workspace that has not renamed this machine uses it.",
-    defaultNameOpenSettings: "Open Settings > Connection",
-    defaultNameUnknown: "Not reported by this relay.",
+    defaultNameHint:
+      "Used in every workspace that has not renamed this machine. Clearing it leaves those names as they are.",
+    /**
+     * Who may, matching the daemon's gate: `machine.name.write` is answered for the person at the
+     * machine's own keyboard and, over a relay, for its owner alone.
+     */
+    defaultNameDenied: "Only the machine's owner can change what it calls itself.",
     resetName: "Reset to default",
     resetNameAria: "reset machine name to its default",
     /**
@@ -106,6 +114,12 @@ export const machine = {
      */
     providerCrumb: "Providers · {{vendor}}",
     permissions: "Permissions",
+    /**
+     * Which Node.js the machine's daemon runs plugin services with -- a page for every machine, this
+     * box included (design 2026-09-07 §D2). The product name, spelled as the App Settings rail
+     * spelled it when the page lived there alone.
+     */
+    node: "Node.js",
     /**
      * Said once at the top of a page whose controls are all disabled, because a greyed-out row with
      * no sentence beside it reads as a bug rather than as a permission.

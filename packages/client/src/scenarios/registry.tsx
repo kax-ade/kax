@@ -9005,12 +9005,12 @@ export const SCENARIOS: Scenario[] = [
         }),
       ]);
       store.getState().setMachineAccess([{ machineId: "machine-studio", permission: "write", manage: true }]);
-      // `seedMachineSettings` files this machine in the *local* context, so it is this box -- which
-      // is what makes the link to Settings > Connection appear at all. See `useLocalMachineId`.
+      // The machine's own name is a field on this page now (design 2026-09-07 §D3), answered by the
+      // machine; unset here, so it photographs its placeholder -- the hostname the daemon reports.
       return renderComponent(
         store,
-        controller,
-        <MachineSettingsPage route={machineSettingsRoute("general")} onOpenSettings={() => {}} />,
+        { ...controller, async readMachineName() { return { name: null, hostname: "STUDIO-WS", version: "v1" }; } },
+        <MachineSettingsPage route={machineSettingsRoute("general")} />,
       );
     },
   },
@@ -9231,7 +9231,7 @@ export const SCENARIOS: Scenario[] = [
             return { plugins: BUNDLED_PLUGIN_ROSTER };
           },
         },
-        <PluginStorePage onOpenSettings={() => window.alert("Settings › Connection")} />,
+        <PluginStorePage />,
       );
     },
   },
@@ -10075,10 +10075,11 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "settings-connection-machine-name",
-    title: "Settings - Connection, this machine's name",
+    title: "Settings - This machine > General, this machine's name",
     description:
-      "The daemon-side default, which every workspace that has not renamed the box follows. Beside "
-      + "the display name, which is the person's - the pair the help text exists to keep apart.",
+      "The machine page's General section, rendered for this box inside the app dialog (design "
+      + "2026-09-07): the daemon-side default every workspace that has not renamed the box follows, "
+      + "then the folders. The same component the machine page draws, from the same section list.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);
@@ -10094,7 +10095,38 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         scenarioController,
-        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        <SettingsModal open initialSection="machine" onClose={() => {}} />,
+        scenarioDaemon(daemonRunning("app", true)),
+      );
+    },
+  },
+  {
+    id: "settings-this-machine-providers",
+    title: "Settings - This machine > Providers > Claude",
+    description:
+      "One agent's Providers page for this box, inside the app dialog: the rail nests Claude, Codex "
+      + "and Gemini under Providers under This machine, and the page is the machine page's own.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      store.getState().setTransportMode({ mode: "direct" });
+      const scenarioController: Controller = {
+        ...controller,
+        // The same stub the machine page's providers shot uses: the read is a daemon command and a
+        // scenario has no daemon.
+        readMachineProviders: async () => ({
+          providers: MACHINE_PROVIDERS,
+          models: MACHINE_MODELS_HARVESTED,
+          harvest: MACHINE_HARVEST_FAILED,
+          modelVersions: MACHINE_MODEL_VERSIONS,
+          providerVersions: MACHINE_PROVIDER_VERSIONS,
+          modelDefaults: MACHINE_MODEL_DEFAULTS,
+        }),
+      };
+      return renderComponent(
+        store,
+        scenarioController,
+        <SettingsModal open initialSection="providers" onClose={() => {}} />,
         scenarioDaemon(daemonRunning("app", true)),
       );
     },
