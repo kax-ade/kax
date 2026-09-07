@@ -1,17 +1,25 @@
 {
-  "asset-studio": {
+  "plugin-frame-loader": {
+    "entry": "plugin-frame-loader.html",
+    "loader": true
+  },
+  "asset-studio.editor": {
+    "plugin": "asset-studio",
     "entry": "asset-studio.html",
     "package": "@cadre/asset-studio-plugin"
   },
-  "desktop-pet": {
+  "desktop-pet.widget": {
+    "plugin": "desktop-pet",
     "entry": "desktop-pet.html"
   },
-  "ui-studio": {
+  "ui-studio.editor": {
+    "plugin": "ui-studio",
     "entry": "ui-studio.html",
     "upstream": "ui-studio/client",
     "package": "@cadre/ui-studio-plugin"
   },
-  "3d-previewer": {
+  "3d-previewer.editor": {
+    "plugin": "3d-previewer",
     "entry": "3d-previewer.html",
     "upstream": "pbr-render/client",
     "bootstrap": [
@@ -19,11 +27,13 @@
     ],
     "package": "@cadre/3d-previewer-plugin"
   },
-  "aseprite": {
+  "aseprite.editor": {
+    "plugin": "aseprite",
     "entry": "aseprite.html",
     "testOnly": true
   },
-  "godot-play": {
+  "godot-play.editor": {
+    "plugin": "godot-play",
     "entry": "godot-play.html"
   }
 }

@@ -358,7 +358,7 @@ describe("PluginFrameController", () => {
   });
 
   it("keeps an admitted Pixel Studio draft through an unknown roster but denies session writes", async () => {
-    setPluginAssetOriginForTest({ kind: "ready", srcdoc: FRAME_DOC }, "/plugin-frames/aseprite.html");
+    setPluginAssetOriginForTest({ kind: "ready", srcdoc: FRAME_DOC }, "/plugin-frames/aseprite.editor.html");
     const target = { ...TARGET, pluginId: "aseprite", contributionId: "aseprite.editor" };
     const pixel = { ...assetStudio(true, ["aseprite.editor"]), manifest: { ...assetStudio(true, ["aseprite.editor"]).manifest, id: "aseprite" } };
     const { controller, rejected, frames } = mountInDocument();
@@ -394,7 +394,7 @@ describe("PluginFrameController", () => {
     expect(iframe.srcdoc).toBe(FRAME_DOC);
     expect(iframe.getAttribute("src")).toBeNull();
     expect(iframe.getAttribute("title")).toBe("asset-studio");
-    expect(ASSET_STUDIO_BUNDLE_URL).toBe("/plugin-frames/asset-studio.html");
+    expect(ASSET_STUDIO_BUNDLE_URL).toBe("/plugin-frames/asset-studio.editor.html");
     // Nothing from a manifest reaches it: `entry` is "editor/index.js" on every roster in this file.
     expect(iframe.srcdoc).not.toContain("editor/index.js");
     controller.dispose();

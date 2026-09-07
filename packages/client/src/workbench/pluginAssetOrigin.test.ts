@@ -33,11 +33,11 @@ describe("resolvePluginAssetOrigin", () => {
     expect(pluginAssetOriginState()).toEqual({ kind: "pending" });
     const fetchImpl = fetchAnswering(200, SELF_CONTAINED);
     const woke = whenPluginAssetOriginResolved();
-    await resolvePluginAssetOrigin("/plugin-frames/asset-studio.html", fetchImpl);
+    await resolvePluginAssetOrigin("/plugin-frames/asset-studio.editor.html", fetchImpl);
     await woke;
     expect(pluginAssetOriginState()).toEqual({ kind: "ready", srcdoc: SELF_CONTAINED });
-    expect(fetchImpl).toHaveBeenCalledWith("/plugin-frames/asset-studio.html");
-    await resolvePluginAssetOrigin("/plugin-frames/asset-studio.html", fetchImpl);
+    expect(fetchImpl).toHaveBeenCalledWith("/plugin-frames/asset-studio.editor.html");
+    await resolvePluginAssetOrigin("/plugin-frames/asset-studio.editor.html", fetchImpl);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
@@ -58,10 +58,10 @@ describe("resolvePluginAssetOrigin", () => {
   });
 
   it("resolves each bundle on its own: one frame blocked leaves the other ready", async () => {
-    const fetchImpl = vi.fn(async (url: string) => ({ ok: url.endsWith("desktop-pet.html"), text: async () => SELF_CONTAINED })) as unknown as typeof fetch;
-    await resolvePluginAssetOrigin(["/plugin-frames/asset-studio.html", "/plugin-frames/desktop-pet.html"], fetchImpl);
-    expect(pluginAssetOriginState("/plugin-frames/asset-studio.html")).toEqual({ kind: "blocked" });
-    expect(pluginAssetOriginState("/plugin-frames/desktop-pet.html")).toEqual({ kind: "ready", srcdoc: SELF_CONTAINED });
+    const fetchImpl = vi.fn(async (url: string) => ({ ok: url.endsWith("desktop-pet.widget.html"), text: async () => SELF_CONTAINED })) as unknown as typeof fetch;
+    await resolvePluginAssetOrigin(["/plugin-frames/asset-studio.editor.html", "/plugin-frames/desktop-pet.widget.html"], fetchImpl);
+    expect(pluginAssetOriginState("/plugin-frames/asset-studio.editor.html")).toEqual({ kind: "blocked" });
+    expect(pluginAssetOriginState("/plugin-frames/desktop-pet.widget.html")).toEqual({ kind: "ready", srcdoc: SELF_CONTAINED });
     expect(pluginAssetOriginState("/plugin-frames/other.html")).toEqual({ kind: "pending" });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
