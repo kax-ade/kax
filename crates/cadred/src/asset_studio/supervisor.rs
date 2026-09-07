@@ -46,6 +46,7 @@ pub type NodeResolver = Arc<dyn Fn() -> Result<PathBuf, String> + Send + Sync>;
 pub struct NodeLauncher {
     node: NodeResolver,
     service: PathBuf,
+    plugin_id: Option<String>,
 }
 
 impl std::fmt::Debug for NodeLauncher {
@@ -59,7 +60,7 @@ impl NodeLauncher {
     /// environment or checkout under `plugin_id`'s directory.
     #[must_use]
     pub fn new(node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>, plugin_id: &str) -> Self {
-        Self::with_resolver(
+        let mut launcher = Self::with_resolver(
             Arc::new(move || {
                 node_runtime
                     .resolve()
@@ -68,21 +69,25 @@ impl NodeLauncher {
                     .ok_or_else(|| crate::node_runtime::NOT_FOUND_MESSAGE.to_string())
             }),
             configured_service(plugin_id),
-        )
+        );
+        launcher.plugin_id = Some(plugin_id.to_string());
+        launcher
     }
 
     #[must_use]
     pub fn with_resolver(node: NodeResolver, service: impl Into<PathBuf>) -> Self {
-        Self { node, service: service.into() }
+        Self { node, service: service.into(), plugin_id: None }
     }
 }
 
 impl Launcher for NodeLauncher {
     fn spawn(&self) -> std::io::Result<Child> {
-        if !self.service.is_file() {
+        // Re-resolve after installation/repair; a missing bundle must not pin a failed path forever.
+        let service = self.plugin_id.as_deref().map(configured_service).unwrap_or_else(|| self.service.clone());
+        if !service.is_file() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
-                format!("the plugin service is missing: {}", self.service.display()),
+                format!("the plugin service is missing: {}", service.display()),
             ));
         }
         // Resolved per spawn, not per launcher: a Node chosen or downloaded in Settings has to
@@ -93,7 +98,7 @@ impl Launcher for NodeLauncher {
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
         command
-            .arg(&self.service)
+            .arg(&service)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -108,16 +113,28 @@ impl Launcher for NodeLauncher {
 /// `plugin-bundles/` directory and hands that down -- else `plugins/<plugin_id>/service.mjs` found
 /// by walking up from the binary (`crates/target/<profile>/cadre` → the checkout) and then from the cwd.
 pub(crate) fn configured_service(plugin_id: &str) -> PathBuf {
-    if let Some(root) = std::env::var_os("CADRE_PLUGIN_ROOT") {
-        return PathBuf::from(root).join(plugin_id).join("service.mjs");
+    resolve_service(
+        plugin_id,
+        std::env::var_os("CADRE_PLUGIN_ROOT").map(PathBuf::from).as_deref(),
+        &std::env::current_exe().unwrap_or_default(),
+        &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    )
+}
+
+fn resolve_service(plugin_id: &str, explicit_root: Option<&Path>, exe: &Path, cwd: &Path) -> PathBuf {
+    if let Some(root) = explicit_root {
+        return root.join(plugin_id).join("service.mjs");
+    }
+    // A daemon started directly (or before the desktop) does not inherit Tauri's environment.
+    // Resolve the resources shipped beside this executable, never another installed app.
+    if let Some(bin) = exe.parent() {
+        for root in [bin.join("../Resources/plugin-bundles"), bin.join("plugin-bundles")] {
+            let candidate = root.join(plugin_id).join("service.mjs");
+            if candidate.is_file() { return candidate; }
+        }
     }
     let relative = Path::new("plugins").join(plugin_id).join("service.mjs");
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let exe = std::env::current_exe().unwrap_or_default();
-    exe.ancestors()
-        .skip(1)
-        .take(6)
-        .chain(cwd.ancestors().take(3))
+    exe.ancestors().skip(1).take(6).chain(cwd.ancestors().take(3))
         .map(|root| root.join(&relative))
         .find(|candidate| candidate.is_file())
         .unwrap_or_else(|| cwd.join(&relative))
@@ -394,6 +411,24 @@ process.stdin.on("data", (chunk) => {
             assert!(service.ends_with(Path::new("plugins").join(plugin).join("service.mjs")));
             assert!(service.is_file(), "{}", service.display());
         }
+    }
+
+    #[test]
+    fn packaged_service_resolves_without_environment_from_any_working_directory() {
+        let root = std::env::temp_dir().join(format!("cadre-service-path-{}", uuid::Uuid::new_v4()));
+        let contents = root.join("Gear Cadre.app/Contents");
+        let bundle = contents.join("Resources/plugin-bundles/asset-studio");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        std::fs::write(bundle.join("service.mjs"), "").unwrap();
+        let exe = contents.join("MacOS/cadre");
+        for cwd in [root.join("home/.cadre"), root.join("other-project")] {
+            let service = resolve_service("asset-studio", None, &exe, &cwd);
+            assert_eq!(service.canonicalize().unwrap(), bundle.join("service.mjs").canonicalize().unwrap());
+            let explicit = root.join("explicit");
+            assert_eq!(resolve_service("asset-studio", Some(&explicit), &exe, &cwd), explicit.join("asset-studio/service.mjs"));
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
