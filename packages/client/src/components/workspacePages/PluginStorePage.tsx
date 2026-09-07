@@ -645,7 +645,7 @@ function PluginStoreContent() {
         <Button
           size="sm"
           variant={installed ? "outline" : "default"}
-          className={cn("h-7 rounded-full px-3 text-xs", installed && "bg-zinc-200 text-zinc-800 shadow-none hover:bg-zinc-300 hover:text-zinc-900")}
+          className={cn("h-7 rounded-full px-3 text-xs", installed && "bg-zinc-200 text-zinc-800 shadow-none hover:bg-zinc-300 hover:text-zinc-900 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700 dark:hover:text-zinc-100")}
           disabled={!writable || offline || busy}
           aria-label={actionAria}
           aria-busy={busy}
@@ -655,7 +655,7 @@ function PluginStoreContent() {
         </Button>
         {installed && plugin.installed !== undefined && (!plugin.enabled || editor === undefined) ? (
           <Button size="sm" variant={plugin.enabled ? "outline" : "default"}
-            className={cn("h-7 rounded-full px-3 text-xs", plugin.enabled && "bg-zinc-200 text-zinc-800 shadow-none hover:bg-zinc-300 hover:text-zinc-900")}
+            className={cn("h-7 rounded-full px-3 text-xs", plugin.enabled && "bg-zinc-200 text-zinc-800 shadow-none hover:bg-zinc-300 hover:text-zinc-900 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700 dark:hover:text-zinc-100")}
             disabled={!writable || offline || busy}
             aria-busy={busy && (pending === "disable" || pending === "enable")}
             aria-label={t(plugin.enabled ? "workspace.pluginStore.disableAria" : "workspace.pluginStore.enableAria", { plugin: plugin.manifest.name })}
