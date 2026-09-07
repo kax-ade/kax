@@ -31,6 +31,7 @@ import type {
   SessionEventMsg,
   SessionHistoryResultMsg,
   SessionTaskOutputResultMsg,
+  SlashCommand,
   SpawnTargetMsg,
   Vendor,
   WorkspaceInviteResponse,
@@ -726,6 +727,13 @@ export interface Controller {
    * never answered.
    */
   readMachinePlugins(machineId: string): Promise<MachinePluginsSnapshot>;
+  /**
+   * What a draft's `/` menu may offer on `machineId`, for `vendor` in `cwd` — the same merge a
+   * session there would be advertised, read from the machine's disk because no agent is running to
+   * be asked (`commands.list`). Rejects on timeout or with no connection; the caller falls back to
+   * CADRE's own commands, which is what the composer offered before the daemon could answer this.
+   */
+  listCommands(machineId: string, vendor: Vendor, cwd: string): Promise<SlashCommand[]>;
   /**
    * Turn one plugin on or off for `machineId`, and return the roster after the change.
    *
@@ -2673,6 +2681,44 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     entry.resolve({ values: event.values, secretsSet: event.secretsSet });
   }
 
+  /**
+   * A draft's `commands.list`, one promise per ask. See {@link Controller.listCommands}.
+   *
+   * Its own map for the reason {@link pendingPlugins} has one: the answer is a command list, and a
+   * shared map would need a discriminant at every use to recover what the caller already knew.
+   */
+  const pendingCommandLists = new Map<string, Pending<SlashCommand[]> & { vendor: Vendor; cwd: string }>();
+
+  function askCommands(machineId: string, vendor: Vendor, cwd: string): Promise<SlashCommand[]> {
+    const what = `commands.list ${machineId}`;
+    return new Promise<SlashCommand[]>((resolve, reject) => {
+      const requestId = nextRequestId();
+      const timer = setTimeout(() => {
+        pendingCommandLists.delete(requestId);
+        reject(new Error(`${what} timeout`));
+      }, fsTimeoutMs);
+      pendingCommandLists.set(requestId, { resolve, reject, timer, machineId, vendor, cwd });
+      if (!engine.send({ type: "commands.list", machineId, vendor, cwd, requestId })) {
+        pendingCommandLists.delete(requestId);
+        clearTimeout(timer);
+        reject(new Error(`${what} was not sent: no connection to this machine`));
+      }
+    });
+  }
+
+  function settleCommandList(event: Extract<DaemonEventMsg, { type: "commands.list.result" }>): void {
+    const entry = pendingCommandLists.get(event.requestId);
+    if (!entry) return;
+    pendingCommandLists.delete(event.requestId);
+    clearTimeout(entry.timer);
+    // The daemon echoes what it was asked; an answer about another folder is not this answer.
+    if (event.vendor !== entry.vendor || event.cwd !== entry.cwd) {
+      entry.reject(new Error(`commands.list.result named ${event.vendor}/${event.cwd}, expected ${entry.vendor}/${entry.cwd}`));
+      return;
+    }
+    entry.resolve(event.commands);
+  }
+
   /** A refused or failed `machine.plugins.config` command. See {@link failPlugins}. */
   function failPluginConfig(requestId: string, reason: string): boolean {
     const entry = pendingPluginConfig.get(requestId);
@@ -2940,6 +2986,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingProviders,
         pendingPlugins,
         pendingPluginConfig,
+        pendingCommandLists,
         pendingDiscovery,
         pendingHistory,
         pendingTaskOutput,
@@ -3139,6 +3186,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
     if (event.type === "machine.plugins.config.result") {
       settlePluginConfig(event);
+    }
+    // A draft's `/` menu asked; the answer finds its promise or is nobody's and is dropped.
+    if (event.type === "commands.list.result") {
+      settleCommandList(event);
     }
     if (event.type === "project.list.result") {
       for (const p of event.projects) requestWorktrees(p);
@@ -4553,6 +4604,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         profiles: config.profiles.map((profile) => ({ ...profile, models: [...profile.models] })),
         requestId,
       }));
+    },
+    listCommands(machineId, vendor, cwd) {
+      return askCommands(machineId, vendor, cwd);
     },
     readMachinePlugins(machineId) {
       if (!machinePluginsReachable(machineId)) {
