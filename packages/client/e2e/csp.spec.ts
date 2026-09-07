@@ -527,7 +527,7 @@ test("the 3d-previewer adapter, engine and upstream client all run under the shi
     });
     await gotoScenario(page, "buddy-3d-previewer", { base: server.base });
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    await openPluginEditor(page, "3D asset studio");
+    await openPluginEditor(page, "3D Asset Studio");
     const iframe = page.locator("[data-cadre-plugin-pane] iframe");
     await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
     const viewer = iframe.contentFrame().getByTestId("3d-previewer");

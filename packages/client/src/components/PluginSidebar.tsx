@@ -1,4 +1,4 @@
-import { pluginIcon } from "./pluginIcon.js";
+import { PluginIcon } from "./pluginIcon.js";
 import { useEffect, useId, useState } from "react";
 import { ChevronDown, ChevronRight, Puzzle } from "lucide-react";
 import { useController, useSessionState, useStoreApi } from "../react/context.js";
@@ -52,12 +52,11 @@ export function PluginSidebar() {
         : online.length === 0 ? <p className="px-2 py-1 text-xs text-muted-foreground">{t("workspace.pluginSidebar.offline")}</p> : null}
       {actions.map((action) => {
         const plugin = targets.flatMap((target) => machines.get(target.machineId)?.plugins ?? []).find((plugin) => plugin.manifest.id === action.pluginId);
-        const Icon = plugin ? pluginIcon(plugin) : Puzzle;
         return <button key={`${action.pluginId}:${action.contributionId}`} type="button"
         disabled={busy || eligible(action).length === 0} aria-label={t("workspace.pluginStore.openAria", { plugin: action.title })}
         className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-accent disabled:opacity-50", FOCUS_RING)}
         onClick={() => { const options = eligible(action); if (options.length === 1) void open(action, options[0]!); else setChoosing(action); }}>
-        <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden /><span className="truncate">{action.title}</span>
+        <span className="shrink-0">{plugin ? <PluginIcon plugin={plugin} className="h-6 w-6 rounded-lg" /> : <Puzzle className="h-6 w-6 text-muted-foreground" aria-hidden />}</span><span className="min-w-0 leading-snug [overflow-wrap:anywhere]">{action.title}</span>
       </button>; })}
       {loading && <p role="status" className="px-2 py-1 text-xs text-muted-foreground">{t("workspace.pluginSidebar.loading")}</p>}
       {outdated && <p className="px-2 py-1 text-xs text-muted-foreground">{t("workspace.pluginSidebar.upgrade")}</p>}
