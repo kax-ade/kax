@@ -28,6 +28,8 @@ use cadre_protocol::generated::{
 
 use crate::host::VCS_SESSION_ID;
 
+pub mod packages;
+
 /// Every plugin this build ships, regardless of whether it is enabled on any machine.
 ///
 /// Each manifest is the versioned package's own `manifest.json`, embedded at build
@@ -47,16 +49,16 @@ pub fn bundled_manifests() -> Vec<PluginManifest> {
         zero_theme_manifest(),
         three_d_previewer_manifest(),
         ui_studio_manifest(),
-        serde_json::from_str(include_str!("../../../plugins/godot-play/manifest.json"))
+        serde_json::from_str(include_str!("../../../../plugins/godot-play/manifest.json"))
             .expect("plugins/godot-play/manifest.json is a PluginManifest"),
     ]
 }
 
-const ASSET_STUDIO_MANIFEST: &str = include_str!("../../../plugins/asset-studio/manifest.json");
-const DESKTOP_PET_MANIFEST: &str = include_str!("../../../plugins/desktop-pet/manifest.json");
-const ZERO_THEME_MANIFEST: &str = include_str!("../../../plugins/zero-theme/manifest.json");
-const UI_STUDIO_MANIFEST: &str = include_str!("../../../plugins/ui-studio/manifest.json");
-const THREE_D_PREVIEWER_MANIFEST: &str = include_str!("../../../plugins/3d-previewer/manifest.json");
+const ASSET_STUDIO_MANIFEST: &str = include_str!("../../../../plugins/asset-studio/manifest.json");
+const DESKTOP_PET_MANIFEST: &str = include_str!("../../../../plugins/desktop-pet/manifest.json");
+const ZERO_THEME_MANIFEST: &str = include_str!("../../../../plugins/zero-theme/manifest.json");
+const UI_STUDIO_MANIFEST: &str = include_str!("../../../../plugins/ui-studio/manifest.json");
+const THREE_D_PREVIEWER_MANIFEST: &str = include_str!("../../../../plugins/3d-previewer/manifest.json");
 
 fn asset_studio_manifest() -> PluginManifest {
     serde_json::from_str(ASSET_STUDIO_MANIFEST).expect("plugins/asset-studio/manifest.json is a PluginManifest")

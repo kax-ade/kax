@@ -115,6 +115,13 @@ rustls-pki-types = { version = "1", features = ["std"] }
 # choice for the same runtime. `zip` with `deflate` only: nodejs.org's archives use nothing else.
 flate2 = "1"
 tar = "0.4"
+# On every platform, not only Windows, since `src/plugins/packages.rs`'s successor unpacks plugin
+# packages (spec 2026-09-08 §2.2) and those ship as zips everywhere. Same `deflate`-only reasoning.
+zip = { version = "2", default-features = false, features = ["deflate"] }
+# `plugins::packages::engine_admits` -- a manifest's `engines.cadre` is a semver range and this
+# daemon's version is a semver, and the comparison is the one thing standing between a package
+# built for a later protocol and a roster that offers it as if it worked. Already in the lockfile.
+semver = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Keep the exited Godot leader unreaped until its process group is killed. This
@@ -130,8 +137,6 @@ windows-sys = { version = "0.60", features = [
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
 ] }
-# See `flate2` above: the Windows archive is a zip.
-zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
