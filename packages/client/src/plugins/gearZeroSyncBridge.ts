@@ -1,9 +1,9 @@
 import { PLUGIN_ID, EDITOR_ID, METHODS } from "@cadre/gear-zero-sync-plugin/contract";
-import { registerPluginBridgeMethod, type PluginBridgeIdentity } from "../workbench/pluginBridge.js";
+import { registerMachinePluginBridgeMethod, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import { requirePluginHostRuntime } from "./hostRuntime.js";
 
-export function registerGearZeroSyncBridge(options: { isLocal(identity: PluginBridgeIdentity): boolean }): () => void {
-  const disposers = METHODS.map(method => registerPluginBridgeMethod(PLUGIN_ID, EDITOR_ID, method, {
+export function registerGearZeroSyncBridge(options: { isLocal(identity: PluginMachineBridgeIdentity): boolean }): () => void {
+  const disposers = METHODS.map(method => registerMachinePluginBridgeMethod(PLUGIN_ID, EDITOR_ID, method, {
     requiresWrite: true,
     handler: async (params, identity) => {
       if (!options.isLocal(identity)) throw new Error("Gear Zero Sync 需要本机桌面工作区。");
