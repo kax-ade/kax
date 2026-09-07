@@ -658,9 +658,9 @@ export function PluginStorePage({
         ) : null}
         <Button
           size="sm"
-          variant={compact || plugin.enabled ? "ghost" : "outline"}
+          variant={plugin.enabled ? "ghost" : "default"}
           className={!plugin.enabled
-            ? "h-7 rounded-full bg-accent px-3 text-xs text-foreground hover:bg-muted"
+            ? "h-7 rounded-full px-3 text-xs"
             : compact ? "h-auto rounded-none px-0 py-0 text-xs text-muted-foreground hover:bg-transparent hover:underline" : undefined}
           disabled={!writable || offline || busy}
           aria-label={actionAria}
