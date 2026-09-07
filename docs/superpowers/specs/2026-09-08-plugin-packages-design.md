@@ -54,10 +54,12 @@ one place this design widens the frame policy is §3.3, and it explains the wide
 <archive root>/
   manifest.json                 required — PluginManifest, §1.2
   icon.png | icon.svg           optional — named by manifest.icon
-  frame/<contribution>.js       one per editor/widget contribution — manifest entry
-  frame/<contribution>.css      optional — manifest styles
-  service/                      present when a service contribution has runtime "node"
-    index.mjs                   manifest service.entry
+  frame/<contribution>.html     one per editor/widget contribution — manifest entry; a
+                                self-contained document (inline module scripts, inline styles,
+                                data: assets, no <script src>) — exactly what
+                                vite.plugin.config.ts builds today
+  service/                      present when a service contribution names an entry
+    service.mjs                 manifest service.entry
     node_modules/               hoisted, --prod, platform-specific where native
   LICENSE, README.md            optional, not read
 ```
@@ -81,21 +83,25 @@ build of <name> <version> for <platform>"*.
 `PluginManifest`:
 
 ```ts
-id: PluginId            // /^[a-z0-9][a-z0-9-]{0,63}\.[a-z0-9][a-z0-9-]{0,63}$/ — publisher.name
+id: PluginId            // plan 1: /^[a-z0-9][a-z0-9-]{0,63}(\.[a-z0-9][a-z0-9-]{0,63})?$/
+                        // plan 3: the namespace becomes required — publisher.name (§1.3)
 version: /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/  // semver, no build metadata
 engines: { cadre: string }     // semver range, e.g. ">=0.2.0"; required
 icon?: "icon.png" | "icon.svg" // a file at the archive root; nothing else is accepted
 permissions, settings          // unchanged; permissions are declared, shown, and NOT enforced this release
 contributions:
-  editor | widget: { kind, id, title, entry: "frame/<file>.js", styles?: "frame/<file>.css" }
+  editor | widget: { kind, id, title, entry: "frame/<file>.html" }
   theme:           unchanged
   service:         { kind, id, name, runtime: "node" | "native",
-                     entry?: "service/<file>.mjs",          // required when runtime is "node"
-                     methods: [{ name, access: "read" | "write", secrets?: boolean }] }
+                     entry?: "service/<file>.mjs",          // required when runtime is "node";
+                                                            // a native router may also name one
+                                                            // (Asset Studio supervises a Node child)
+                     methods?: [{ name, access: "read" | "write", secrets?: boolean }] }
+                                                            // required when runtime is "node"
 ```
 
-`entry` and `styles` are constrained to `frame/` and `service/` prefixes with a single file name
-(`/^frame\/[A-Za-z0-9._-]+\.(js|css)$/`, `/^service\/[A-Za-z0-9._-]+\.mjs$/`). The existing
+`entry` is constrained to a `frame/` or `service/` prefix with a single file name
+(`/^frame\/[A-Za-z0-9._-]+\.html$/`, `/^service\/[A-Za-z0-9._-]+\.mjs$/`). The existing
 `PluginEntry` comment — that the host never turns `entry` into a URL — remains true: entries name
 files the daemon reads from the package directory and streams over the protocol (§3.2); no URL is
 ever formed from one.
@@ -105,6 +111,8 @@ Play). The loader binds it by plugin id to a router registered in `PluginsShared
 declaring `native` for an id this build has no router for is refused at install with *"this build
 has no native service for <id>"*. A third party therefore cannot claim a native runtime, and
 turning a native service into a `node` one later is a manifest change plus deleting the router.
+A native router that supervises a Node child (Asset Studio) names its `entry` too, and the daemon
+resolves that child from the package directory like any other.
 
 `methods` is the whitelist the generic router enforces (§2.4); `access: "write"` methods are refused
 when the resolved workspace is read-only; `secrets: true` methods receive the plugin's secret settings.
@@ -120,7 +128,8 @@ when the resolved workspace is read-only; `secrets: true` methods receive the pl
 
 ### 1.3 Ids and the one-time migration
 
-The six built-ins are renamed `cadre.asset-studio`, `cadre.3d-previewer`, `cadre.ui-studio`,
+Lands with the registry (plan 3), which is what needs namespaces; until then the built-ins keep
+their flat ids and the regex admits both forms. The six built-ins are then renamed `cadre.asset-studio`, `cadre.3d-previewer`, `cadre.ui-studio`,
 `cadre.godot-play`, `cadre.desktop-pet`, `cadre.zero-theme`. Contribution ids keep their local
 suffix (`cadre.asset-studio.editor`). The daemon migrates on first read, once, the way
 `migrate_pixel_studio` does: the enabled set in `plugins.json`, `<state_dir>/<old>.json` →
@@ -266,12 +275,15 @@ A frame installed at runtime has no hash in that list, so its inline module cann
 
 The app therefore ships **one** frame document, `plugin-frame-loader.html`, built and hashed with the
 app exactly as the six frames are today. It contains one inline module that waits for a
-`cadre-plugin-bridge.code { code, styles }` message from `window.parent` (the same
-`event.source === window.parent` filter the frame runtime uses), inserts the styles as a `<style>`
-element (`style-src` already allows `'unsafe-inline'`), and executes the code with
+`cadre-plugin-bridge.document { html }` message from `window.parent` (the same
+`event.source === window.parent` filter the frame runtime uses), refuses a document with any
+`<script src>` (the same `isSelfContainedPluginDocument` rule the boot fetch applies today), sets it
+as its own document (`document.documentElement.innerHTML = html` — inline styles apply,
+`style-src` already allows `'unsafe-inline'`, and scripts inserted this way do not run), then
+executes every `<script type="module">` **in document order**, each with
 
 ```js
-await import(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
+await import(URL.createObjectURL(new Blob([script.textContent], { type: "text/javascript" })));
 ```
 
 which requires exactly one addition to `script-src`: **`blob:`**. That is the widening, and it is
@@ -279,18 +291,21 @@ small: a `blob:` script URL can only be minted by script already running in the 
 nothing to an attacker who cannot already execute script, which is the case the hash list exists
 for. `data:` is not added (a `data:` script needs no prior execution). `worker-src` and
 `child-src` already carry `blob:`. `plugin-frame-csp.mjs` shrinks to hashing the loader.
+Sequential, awaited imports keep the order the three built-ins with upstream side-effect scripts
+depend on (`vite.plugin.config.ts`'s header: the loader module first, the upstream client after).
 
-The frame bundle is one ES module: `vite.plugin.config.ts` switches to library mode with
-`inlineDynamicImports`, assets inlined as `data:` URLs (the 16 MiB limit stays), CSS emitted as the
-sibling `.css` file, and the build still fails if any `/assets/` reference survives.
+The package's frame artifact is therefore exactly the single-file HTML `vite.plugin.config.ts` builds
+today; only its output location changes (§5). Whether a sandboxed opaque-origin frame can `import()`
+its own `blob:` URL under WebKit as well as Chromium is the first thing plan 1 proves, with a
+Playwright spec run under both engines, before anything is built on it.
 
-The handshake order is: iframe `load` → host posts `code` → loader imports it (the plugin's entry
-calls `connect()` at top level, so its `message` listener exists when `import()` resolves) → loader
-posts `cadre-plugin-bridge.loaded` to its parent → host posts `init` with the port, exactly as
-today. The frame runtime's `connect` is unchanged; the plugin's code sees the same `init` it does
-now. The loader refuses code above 32 MiB, refuses a second `code` message, and a second `load`
-on the iframe still revokes the bridge (`pluginBridge.ts:940-958`). The host waits at most 10 s
-for `loaded` before marking the frame `blocked` with the reason.
+The handshake order is: iframe `load` → host posts `document` → loader executes it (the plugin's
+entry calls `connect()` at top level, so its `message` listener exists when the last `import()`
+resolves) → loader posts `cadre-plugin-bridge.loaded` to its parent → host posts `init` with the
+port, exactly as today. The frame runtime's `connect` is unchanged; the plugin's code sees the
+same `init` it does now. The loader refuses a document above 32 MiB, refuses a second `document`
+message, and a second `load` on the iframe still revokes the bridge (`pluginBridge.ts:940-958`).
+The host waits at most 10 s for `loaded` before marking the frame `blocked` with the reason.
 
 ### 3.4 Bridge methods without host code
 
