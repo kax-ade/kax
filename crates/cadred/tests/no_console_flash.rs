@@ -29,6 +29,18 @@ use std::path::{Path, PathBuf};
 /// Files that spawn without hiding a console, and why each is allowed to.
 const ALLOWED: &[(&str, &str)] = &[
     (
+        "cadred/src/gear_zero_sync/mod.rs",
+        "Gear Zero Sync rejects non-macOS callers before opening the system browser",
+    ),
+    (
+        "cadred/src/gear_zero_sync/project.rs",
+        "Gear Zero Sync rejects non-macOS callers before running snapshot Git commands",
+    ),
+    (
+        "cadred/src/gear_zero_sync/workflow.rs",
+        "Gear Zero Sync rejects non-macOS callers before starting local builds",
+    ),
+    (
         "cadre-adapter/src/pty/shell.rs",
         "a pty *is* a terminal: ConPTY owns the console here, and CREATE_NO_WINDOW on the child \
          would be a claim about a window this code does not create",

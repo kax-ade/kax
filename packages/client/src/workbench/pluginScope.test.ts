@@ -29,6 +29,18 @@ describe("contributionScope", () => {
     expect(contributionScope(legacy.manifest, "asset-studio.editor")).toEqual({ min: "project", max: "session" });
   });
 
+  it("offers Sync for a project even when its daemon predates contribution scopes", () => {
+    const sync: MachinePluginStateMsg = {
+      enabled: true,
+      manifest: { id: "gear-zero-sync", name: "Gear Zero Sync", version: "0.1.0", permissions: [], contributions: [
+        { kind: "editor", id: "gear-zero-sync.editor", title: "Gear Zero Sync", entry: "gear-zero-sync.html" } as never,
+      ] },
+    };
+    expect(contributionScope(sync.manifest, "gear-zero-sync.editor")).toEqual({ min: "project", max: "project" });
+    expect(contributionOffered(sync, "gear-zero-sync.editor", "project")).toBe(true);
+    expect(contributionOffered(sync, "gear-zero-sync.editor", "machine")).toBe(false);
+  });
+
   it("treats an unscoped, unbundled contribution as session-only -- the one level an old daemon served", () => {
     expect(contributionScope(unknownLegacy.manifest, "e")).toEqual({ min: "session", max: "session" });
   });
