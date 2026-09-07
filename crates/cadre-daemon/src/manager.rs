@@ -14,7 +14,8 @@ use cadre_daemon_support::mirror_title::{MirrorTitleStore, DEFAULT_MIRROR_TITLE_
 use cadre_daemon_support::session_meta::{SessionMetaStore, DEFAULT_SESSION_META_CAP};
 use cadre_daemon_support::liveness::{DefaultProcessProbe, ProcessProbe};
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, Presence, RebindTarget, RebindTier, Role, SessionEvent,
+    ClientCommand, CommandsListResult, DaemonEvent, Presence, RebindTarget, RebindTier, Role,
+    SessionEvent,
     SessionLifecycleChange, SessionListResult, SessionState, SessionStatus, SessionSummary,
     SpawnTarget, Vendor, Viewer,
 };
@@ -891,6 +892,40 @@ impl SessionManager {
                         DaemonEvent::SessionListResult(SessionListResult {
                             r#type: SessionListResult::TYPE.to_string(),
                             sessions,
+                        }),
+                    );
+                });
+            }
+            /*
+              A draft's `/` menu. Sessionless, so nothing here touches `state.sessions`: the answer
+              is what a session of this vendor in this directory *would* be advertised — CADRE's
+              commands priced by the adapter that would run it, then what disk says the vendor
+              offers. Replied, never broadcast; see `CommandsList` in the protocol.
+
+              The adapter is the vendor's default, or failing that any registered one of that
+              vendor — the same answer `spawn` would reach with no `adapterId`, and the fallback
+              is what lets a harness that registers its fake under another id price the row.
+            */
+            ClientCommand::CommandsList(cmd) => {
+                let registry = &self.inner.deps.registry;
+                let can_set_model = registry
+                    .resolve(cmd.vendor, None)
+                    .or_else(|| registry.harvesters(Some(cmd.vendor)).into_iter().next())
+                    .is_some_and(|adapter| adapter.can_set_model());
+                let vendor_rows = self.inner.disk_commands.get(cmd.vendor, &cmd.cwd).await;
+                let commands = crate::commands_registry::merge(
+                    crate::commands_registry::cadre_commands(can_set_model),
+                    vendor_rows,
+                );
+                self.inner.with_state(|state| {
+                    state.reply(
+                        ctx,
+                        DaemonEvent::CommandsListResult(CommandsListResult {
+                            r#type: CommandsListResult::TYPE.to_string(),
+                            request_id: cmd.request_id.clone(),
+                            vendor: cmd.vendor,
+                            cwd: cmd.cwd.clone(),
+                            commands,
                         }),
                     );
                 });
