@@ -1257,13 +1257,18 @@ mod tests {
 
     #[test]
     fn a_plugin_write_replies_to_its_caller_and_broadcasts_the_new_roster_to_every_window() {
-        let state = tempfile::tempdir().expect("state dir");
+        // Fixture roots, attached before `with_models` would discover the checkout's own `plugins/`:
+        // that root only holds asset-studio once `plugins/asset-studio/dist/` is built, and CI never
+        // builds it, so a host left to discover would refuse this write as an unknown plugin.
+        let (state, roots) = crate::plugins::test_support::fixture("host-plugin-write");
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
-        let host = DaemonHost::new(manager, None, Arc::new(info_stub), Arc::new(|| {})).with_models(
-            Arc::new(crate::models::ModelsStore::new(state.path())),
-            Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
-        );
+        let host = DaemonHost::new(manager.clone(), None, Arc::new(info_stub), Arc::new(|| {}))
+            .with_plugins(Arc::new(crate::plugins::PluginsShared::with_roots(roots, manager)))
+            .with_models(
+                Arc::new(crate::models::ModelsStore::new(&state)),
+                Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
+            );
         let broadcasts = Arc::new(Mutex::new(Vec::<DaemonEvent>::new()));
         let seen = Arc::clone(&broadcasts);
         let _subscription = host.on_event(Arc::new(move |event| seen.lock().unwrap().push(event.clone())));

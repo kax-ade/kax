@@ -51,12 +51,18 @@ impl PluginsStore {
         Self::with_roots(PackageRoots::discover(state_dir))
     }
 
-    /// A store over exactly these roots -- what the tests build, and what [`PluginsShared`] holds.
+    /// A store over exactly these roots -- what the tests build. Runs the one-off enablement
+    /// migration on the state dir first, as every constructor path does.
     #[must_use]
     pub fn with_roots(roots: PackageRoots) -> Self {
-        if let Err(error) = crate::paths::migrate_pixel_studio(&roots.state_dir) {
-            eprintln!("[cadre] Pixel Studio enablement migration failed; original settings retained: {error}");
-        }
+        migrate_state_dir(&roots.state_dir);
+        Self::already_migrated(roots)
+    }
+
+    /// A store over roots whose state dir the caller has already migrated -- [`PluginsShared`]
+    /// builds one of these per ask, and a read must not write.
+    #[must_use]
+    pub(crate) fn already_migrated(roots: PackageRoots) -> Self {
         Self { roots, daemon_version: packages::daemon_version(), started_at: now_rfc3339() }
     }
 
@@ -230,24 +236,34 @@ fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// The one-off rename of the retired editor's enablement, run by every constructor path once
+/// rather than by every read: a store built per ask must not write.
+fn migrate_state_dir(state_dir: &Path) {
+    if let Err(error) = crate::paths::migrate_pixel_studio(state_dir) {
+        eprintln!("[cadre] Pixel Studio enablement migration failed; original settings retained: {error}");
+    }
+}
+
 /// The wire's `source` enum from the record's string.
 ///
 /// `installed.json` keeps `source` as a `String` so an index written by a newer build, naming a
 /// source this one does not know, still loads (see `crate::paths::InstalledPluginRecord`). The wire
 /// enum has no "unknown" member, so such a record is reported as `path` -- the source that claims
 /// the least: no registry, no URL, nothing the app shipped -- and the substitution is logged once
-/// per daemon rather than once per read, since every roster answer would otherwise repeat it.
+/// per plugin per daemon rather than once per read, since every roster answer would otherwise
+/// repeat it.
 fn install_source(plugin_id: &str, source: &str) -> PluginInstallSource {
     serde_json::from_value(serde_json::Value::String(source.to_string())).unwrap_or_else(|_| {
-        static WARNED: std::sync::Once = std::sync::Once::new();
-        WARNED.call_once(|| {
+        static WARNED: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+        let first_time = WARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(plugin_id.to_string());
+        if first_time {
             eprintln!("[cadre] {plugin_id}: installed.json names a source this build does not know ({source:?}); reported as \"path\"");
-        });
+        }
         PluginInstallSource::Path
     })
 }
 
-/// Is one bundled plugin turned on for this machine, right now?
+/// Is one plugin turned on for this machine, right now?
 ///
 /// The **one** reading of `plugins.json` every gate goes through — the local host's plugin branch,
 /// and the Asset Studio router. A second transcription
@@ -512,7 +528,8 @@ impl ServicePlugin for crate::ui_studio::Router {
 /// contribution the manifest does not declare is admitted here -- the router decides whether it
 /// exists. `manifest` is the roster's entry for `call.plugin_id`, read by the caller
 /// ([`PluginsShared::scope_refusal`]) so the name in the sentence and the scope it is refused by
-/// come from one snapshot of the package.
+/// come from one snapshot of the package. **The fence therefore depends on the roster**: a plugin
+/// the roster does not hold gets no fence at all, and only the router's own authorization answers.
 #[must_use]
 pub fn scope_refusal(manifest: &PluginManifest, call: &PluginCall) -> Option<String> {
     use cadre_protocol::plugin_anchors::{contribution_scope, level_at_least, plugin_level_of};
@@ -585,9 +602,11 @@ impl PluginsShared {
         Self::with_roots(PackageRoots::discover(state_dir), manager)
     }
 
-    /// Over exactly these roots.
+    /// Over exactly these roots. The state dir's one-off migration runs here, once, so the store
+    /// built for every later ask has nothing to write.
     #[must_use]
     pub fn with_roots(roots: PackageRoots, manager: cadre_daemon::SessionManager) -> Self {
+        migrate_state_dir(&roots.state_dir);
         Self {
             roots,
             started_at: now_rfc3339(),
@@ -598,9 +617,10 @@ impl PluginsShared {
         }
     }
 
-    /// A store over this half's roots, stamping bundled entries with this half's start.
+    /// A store over this half's roots, stamping bundled entries with this half's start. A pure
+    /// read: the migration ran in the constructor, and nothing here writes.
     fn store(&self) -> PluginsStore {
-        PluginsStore::with_roots(self.roots.clone()).installed_since(self.started_at.clone())
+        PluginsStore::already_migrated(self.roots.clone()).installed_since(self.started_at.clone())
     }
 
     /// The roster's entry for `plugin_id`, read from both roots now.
@@ -1069,8 +1089,7 @@ pub(crate) mod test_support {
             std::fs::create_dir_all(&out).expect("package dir");
             std::fs::copy(&manifest_path, out.join("manifest.json")).expect("copy manifest");
             if let Some(icon) = manifest.icon {
-                let name = serde_json::to_value(icon).expect("icon").as_str().expect("icon name").to_string();
-                std::fs::write(out.join(name), "<svg/>").expect("icon file");
+                std::fs::write(out.join(packages::icon_file_name(icon)), "<svg/>").expect("icon file");
             }
             for contribution in &manifest.contributions {
                 let entry = match contribution {
@@ -1863,6 +1882,42 @@ mod tests {
         let local = shared.answer_roster(true, &now, &set_enabled("desktop-pet", true, "w-2")).expect("answered");
         let DaemonEvent::MachinePluginsResult(local) = local.event else { panic!() };
         assert_eq!(local.revision, Some(2));
+    }
+
+    /// A bundled package's `installedAt` is the daemon's start, not the moment of the read: two
+    /// answers from one shared half agree, so a client comparing them never sees an install move.
+    #[test]
+    fn two_roster_reads_through_one_shared_half_stamp_the_same_install_moment_on_bundled_entries() {
+        let (_, roots) = fixture("stable-installed-at");
+        let (_, _, shared) = relay_host(roots, Vec::new());
+        let installed_at = |answered: Answered| {
+            let DaemonEvent::MachinePluginsResult(result) = answered.event else { panic!() };
+            let studio = result.plugins.into_iter().find(|p| p.manifest.id == "asset-studio").expect("asset-studio");
+            studio.installed.expect("provenance").installed_at
+        };
+        let first = installed_at(shared.answer_roster(false, &now, &read_roster("r-1")).expect("answered"));
+        // Past the millisecond the stamp is written at, so a per-read stamp would differ.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let second = installed_at(shared.answer_roster(false, &now, &read_roster("r-2")).expect("answered"));
+        assert_eq!(first, second);
+    }
+
+    /// The enablement migration runs when the shared half is built, and never on a read: a roster
+    /// read, a name lookup or a scope check must leave `plugins.json` exactly as it found it.
+    #[test]
+    fn reads_through_the_shared_half_do_not_rewrite_the_enablement_file() {
+        let (state, roots) = fixture("reads-are-pure");
+        let (_, _, shared) = relay_host(roots, Vec::new());
+        // Written *after* construction, so only a read could move it.
+        crate::paths::set_plugin_enabled(&state, "aseprite", true).unwrap();
+        let before = std::fs::read_to_string(crate::paths::plugins_path(&state)).unwrap();
+        let _ = shared.answer_roster(false, &now, &read_roster("r-1")).expect("answered");
+        let _ = shared.plugin_name("asset-studio");
+        let _ = shared.is_service_plugin("asset-studio");
+        let ClientCommand::PluginCall(call) = studio_call("listProjects") else { panic!() };
+        let _ = shared.scope_refusal(&call);
+        assert_eq!(std::fs::read_to_string(crate::paths::plugins_path(&state)).unwrap(), before);
+        assert!(crate::paths::read_enabled_plugins(&state).contains("aseprite"));
     }
 
     #[tokio::test]

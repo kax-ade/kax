@@ -445,7 +445,8 @@ fn bundled_record(manifest: &PluginManifest) -> InstalledPluginRecord {
     }
 }
 
-fn icon_file_name(icon: PluginIcon) -> &'static str {
+/// The file an `icon` declaration names, at the package root.
+pub(crate) fn icon_file_name(icon: PluginIcon) -> &'static str {
     match icon {
         PluginIcon::IconPng => "icon.png",
         PluginIcon::IconSvg => "icon.svg",
