@@ -312,10 +312,10 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
 }
 
 
-/** A section heading in the store: the title on the left, an optional aside on the right, a rule under both. */
+/** A section heading in the store: the title on the left, an optional aside on the right. */
 function SectionHeading({ id, title, aside }: { id: string; title: string; aside?: string }) {
   return (
-    <div className="flex items-baseline justify-between gap-3 border-b border-border pb-2">
+    <div className="flex items-baseline justify-between gap-3">
       <h3 id={id} className="min-w-0 break-words text-base font-semibold">{title}</h3>
       {aside ? <span className="shrink-0 text-xs text-muted-foreground">{aside}</span> : null}
     </div>
@@ -683,11 +683,11 @@ export function PluginStorePage({
   );
 
   return (
-    <div className="scrollbar-monaco h-full overflow-y-auto bg-card px-3 py-6 sm:px-8 sm:py-10">
+    <div className="scrollbar-monaco h-full overflow-y-auto bg-card px-6 py-5 sm:px-12 sm:py-6">
       <div className="mx-auto grid max-w-4xl">
-        <header className="grid gap-2 border-b border-border/60 p-5 sm:p-8">
+        <header className="grid gap-4">
           <div className="flex flex-wrap items-center gap-3">
-            <h2 className="text-2xl font-semibold tracking-tight">{t("workspace.page.pluginsTitle")}</h2>
+            <h2 className="text-4xl font-semibold tracking-tight">{t("workspace.page.pluginsTitle")}</h2>
             {offline ? (
               <span className="rounded-full bg-accent px-2 py-0.5 text-xs text-muted-foreground">
                 {t("workspace.pluginStore.offlineBadge")}
@@ -714,7 +714,7 @@ export function PluginStorePage({
           {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
         </header>
 
-        <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-5 border-b border-border/60 px-5 py-3 sm:px-8 sm:py-4">
+        <div className="flex flex-col items-start gap-5 py-5">
           <div role="group" aria-label={t("workspace.pluginStore.filterAria")} className="flex flex-wrap gap-x-1.5 gap-y-3">
             {(["all", ...kinds] as const).map((kind) => (
               <button key={kind} type="button" aria-pressed={!installedOnly && activeKind === kind}
@@ -732,14 +732,14 @@ export function PluginStorePage({
               <span className="opacity-60">{installedPlugins.length}</span>
             </button>
           </div>
-          <div className="relative min-w-0 flex-1 basis-44 sm:max-w-56">
+          <div className="relative w-56 max-w-full">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
             <Input ref={searchBox} type="search" value={query} onChange={(event) => setQuery(event.target.value)}
               placeholder={t("workspace.pluginStore.searchPlaceholder")} aria-label={t("workspace.pluginStore.searchPlaceholder")}
               className="h-8 rounded-full pl-8 pr-3 text-xs" />
           </div>
         </div>
-        <section aria-labelledby="plugin-store-catalog" className="grid gap-5 p-5 sm:p-8">
+        <section aria-labelledby="plugin-store-catalog" className="grid gap-3 pt-3">
           <SectionHeading
             id="plugin-store-catalog"
             title={t("workspace.pluginStore.catalogSection")}
@@ -773,7 +773,7 @@ export function PluginStorePage({
               </Button>
             </div>
           ) : (
-            <ul className="grid gap-x-8 gap-y-0 [grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr))]" aria-label={t("workspace.page.pluginsTitle")}>
+            <ul className="grid gap-x-8 gap-y-0 [grid-template-columns:repeat(auto-fit,minmax(min(100%,max(13rem,calc(50%_-_1rem))),1fr))]" aria-label={t("workspace.page.pluginsTitle")}>
               {visiblePlugins.map((plugin) => {
                 const availability = offline
                   ? t("workspace.pluginStore.offlineBadge")
