@@ -13,9 +13,8 @@
 //! purpose is footprint. The volume this transport carries is a relay authentication, a machine
 //! record and the archive's chunk registrations — single-digit requests per minute, none of them
 //! latency-critical. So `Connection: close`, one TCP connection per request, no pool. That choice
-//! removes response framing entirely: **the body is everything up to EOF**, so neither
-//! `Content-Length` nor chunked transfer-encoding has to be parsed, and the class of bug where a
-//! keep-alive connection desynchronises after a mis-framed response cannot occur.
+//! avoids connection reuse. Responses still need `Content-Length` or chunked framing decoded;
+//! a TLS peer that omits `close_notify` is accepted only when that frame is complete.
 //!
 //! # `https://`, and what is still refused
 //!
@@ -41,8 +40,8 @@
 //!    will not accept ends the request instead of retrying in the clear. **There is no path from any
 //!    of these to a plaintext connection.** `an_https_url_never_falls_back_to_plaintext` is the
 //!    fence, and it watches the socket rather than the error string.
-//! 4. **Framing is unaffected.** `Connection: close` and read-to-EOF still hold over TLS, because
-//!    `close_notify` ends the stream; [`decode_body`] is reached with exactly the same bytes.
+//! 4. **Truncated messages are refused.** A clean TLS EOF can delimit an unsized response.
+//!    Without `close_notify`, [`decode_body`] requires a complete explicit HTTP frame.
 //!
 //! ## The proxy refusal, which is new and is not a TLS feature
 //!
@@ -395,9 +394,16 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     // success* — a JSON body cut in half, parsed as a protocol error rather than as the transport
     // failure it is. Reading one byte past the cap is how "exactly at the limit" is told from
     // "over it".
-    tokio::io::AsyncReadExt::take(&mut stream, max_bytes as u64 + 1)
+    let clean_eof = match tokio::io::AsyncReadExt::take(&mut stream, max_bytes as u64 + 1)
         .read_to_end(&mut raw)
-        .await?;
+        .await
+    {
+        Ok(_) => true,
+        // Google Front End closes TLS without close_notify. The authenticated HTTP frame
+        // can still prove completeness; an unsized or truncated response must fail below.
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => false,
+        Err(error) => return Err(error),
+    };
     if raw.len() > max_bytes {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -415,7 +421,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok())
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "no status line"))?;
-    Ok(HttpResponse { status, body: decode_body(&head, &raw[split + 4..])? })
+    Ok(HttpResponse { status, body: decode_body(&head, &raw[split + 4..], clean_eof)? })
 }
 
 /// The response body, framed the way the *response* says rather than the way the request asked for.
@@ -435,18 +441,34 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
 /// 2. `Content-Length: n` — take `n` bytes, and refuse a short read: a truncated body that looks
 ///    complete is exactly the failure mode this whole function exists to remove.
 /// 3. Neither — EOF is the frame, which is what the original code assumed universally.
-fn decode_body(head: &str, body: &[u8]) -> std::io::Result<Vec<u8>> {
-    let header = |name: &str| -> Option<String> {
-        head.lines()
+fn decode_body(head: &str, body: &[u8], clean_eof: bool) -> std::io::Result<Vec<u8>> {
+    let header = |name: &str| -> std::io::Result<Option<String>> {
+        let mut values = head.lines()
             .skip(1)
-            .find(|line| line.to_ascii_lowercase().starts_with(&format!("{name}:")))
-            .and_then(|line| line.split_once(':'))
-            .map(|(_, value)| value.trim().to_ascii_lowercase())
+            .filter_map(|line| line.split_once(':'))
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.trim().to_ascii_lowercase());
+        let first = values.next();
+        if values.any(|value| name == "transfer-encoding" || Some(&value) != first.as_ref()) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "conflicting HTTP framing headers"));
+        }
+        Ok(first)
     };
-    if header("transfer-encoding").is_some_and(|value| value.contains("chunked")) {
+    let encoding = header("transfer-encoding")?;
+    let length = header("content-length")?;
+    if encoding.is_some() && length.is_some() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "conflicting HTTP framing headers"));
+    }
+    if let Some(encoding) = encoding {
+        if encoding != "chunked" {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "unsupported transfer encoding"));
+        }
         return decode_chunked(body);
     }
-    if let Some(length) = header("content-length").and_then(|value| value.parse::<usize>().ok()) {
+    if let Some(value) = length {
+        let length = value.parse::<usize>().map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid content length")
+        })?;
         if body.len() < length {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
@@ -454,6 +476,12 @@ fn decode_body(head: &str, body: &[u8]) -> std::io::Result<Vec<u8>> {
             ));
         }
         return Ok(body[..length].to_vec());
+    }
+    if !clean_eof {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "TLS closed without close_notify and the HTTP response has no explicit length",
+        ));
     }
     Ok(body.to_vec())
 }
@@ -469,13 +497,14 @@ fn decode_chunked(mut body: &[u8]) -> std::io::Result<Vec<u8>> {
             .map_err(|_| malformed())?;
         body = &body[line_end + 2..];
         if size == 0 {
-            return Ok(out);
-        }
-        if body.len() < size + 2 {
+            // The last chunk is followed by an empty trailer section or complete trailers.
+            if body.starts_with(b"\r\n") || body.windows(4).any(|window| window == b"\r\n\r\n") {
+                return Ok(out);
+            }
             return Err(malformed());
         }
-        out.extend_from_slice(&body[..size]);
-        body = &body[size + 2..];
+        out.extend_from_slice(body.get(..size).ok_or_else(malformed)?);
+        body = body.get(size..).and_then(|tail| tail.strip_prefix(b"\r\n")).ok_or_else(malformed)?;
     }
 }
 
@@ -483,22 +512,35 @@ fn decode_chunked(mut body: &[u8]) -> std::io::Result<Vec<u8>> {
 mod tests {
     use super::*;
 
+    async fn read_request<S: AsyncRead + Unpin>(stream: &mut S) -> Vec<u8> {
+        let mut seen = Vec::new();
+        let mut buffer = [0u8; 1024];
+        loop {
+            let read = stream.read(&mut buffer).await.expect("read");
+            if read == 0 {
+                return seen;
+            }
+            seen.extend_from_slice(&buffer[..read]);
+            if let Some(end) = seen.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+                let length = String::from_utf8_lossy(&seen[..end]).lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                    .map(|(_, value)| value.trim().parse::<usize>().expect("content length"))
+                    .unwrap_or(0);
+                if seen.len() >= end + 4 + length {
+                    return seen;
+                }
+            }
+        }
+    }
+
     async fn serve(response: &'static [u8]) -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let handle = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("accept");
-            // Read the request head only: the client closes its write side after the body, but a
-            // read to EOF here would deadlock against a client waiting for the response.
-            let mut seen = Vec::new();
-            let mut buffer = [0u8; 1024];
-            loop {
-                let read = socket.read(&mut buffer).await.expect("read");
-                seen.extend_from_slice(&buffer[..read]);
-                if read == 0 || seen.windows(4).any(|w| w == b"\r\n\r\n") {
-                    break;
-                }
-            }
+            // Consume the whole request before closing; unread POST bytes can cause TCP RST.
+            let seen = read_request(&mut socket).await;
             socket.write_all(response).await.expect("write");
             socket.shutdown().await.expect("shutdown");
             seen
@@ -769,6 +811,15 @@ mod tests {
         key: rustls_pki_types::PrivateKeyDer<'static>,
         response: &'static [u8],
     ) -> (u16, tokio::task::JoinHandle<Vec<u8>>) {
+        serve_tls_shutdown(chain, key, response, true).await
+    }
+
+    async fn serve_tls_shutdown(
+        chain: Vec<rustls_pki_types::CertificateDer<'static>>,
+        key: rustls_pki_types::PrivateKeyDer<'static>,
+        response: &'static [u8],
+        close_notify: bool,
+    ) -> (u16, tokio::task::JoinHandle<Vec<u8>>) {
         // The same explicit `ring` provider `cadre_transport::tls` names on the client side: relying
         // on rustls's process-wide default *panics* the moment two providers are compiled in.
         let config = tokio_rustls::rustls::ServerConfig::builder_with_provider(Arc::new(
@@ -789,22 +840,48 @@ mod tests {
                 // reports it as "no request bytes" rather than by panicking a background task.
                 return Vec::new();
             };
-            let mut seen = Vec::new();
-            let mut buffer = [0u8; 1024];
-            loop {
-                let read = stream.read(&mut buffer).await.expect("read");
-                seen.extend_from_slice(&buffer[..read]);
-                if read == 0 || seen.windows(4).any(|w| w == b"\r\n\r\n") {
-                    break;
-                }
-            }
+            let seen = read_request(&mut stream).await;
             stream.write_all(response).await.expect("write");
-            // `close_notify`, which is what makes read-to-EOF framing hold over TLS exactly as it
-            // does over TCP. Without it the client would block until the request timeout.
-            stream.shutdown().await.expect("shutdown");
+            stream.flush().await.expect("flush");
+            if close_notify {
+                stream.shutdown().await.expect("shutdown");
+            }
             seen
         });
         (port, handle)
+    }
+
+    #[tokio::test]
+    async fn https_without_close_notify_requires_complete_http_framing() {
+        for (wire, complete) in [
+            (&b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntrue"[..], true),
+            (&b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Length: 4\r\n\r\ntrue"[..], true),
+            (&b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Length: 100\r\n\r\ntrue"[..], false),
+            (&b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: gzip\r\n\r\n4\r\ntrue\r\n0\r\n\r\n"[..], false),
+            (&b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 4\r\n\r\n4\r\ntrue\r\n0\r\n\r\n"[..], false),
+            (&b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntrue\r\n0\r\n\r\n"[..], true),
+            (&b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntrue\r\n0\r\nX-End: yes\r\n\r\n"[..], true),
+            (&b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\ntrue"[..], false),
+            (&b"HTTP/1.1 200 OK\r\nContent-Length: invalid\r\n\r\ntrue"[..], false),
+            (&b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntrue\r\n0\r\n"[..], false),
+            (&b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntruexx0\r\n\r\n"[..], false),
+            (&b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nx"[..], false),
+            (&b"HTTP/1.1 200 OK\r\n\r\ntrue"[..], false),
+        ] {
+            let (ca_pem, chain, key) = certificate_authority();
+            let (port, server) = serve_tls_shutdown(chain, key, wire, false).await;
+            let response = DaemonHttpTransport::with_policy(
+                TlsPolicy::bundled_roots_only().trusting_additional_root_pem(&ca_pem).expect("test CA"),
+            ).send(HttpRequest {
+                method: "GET", url: format!("https://localhost:{port}/x"), headers: vec![], body: None,
+            }).await;
+            if complete {
+                assert_eq!(response.expect("complete HTTP frame survives TLS EOF").text(), "true");
+            } else {
+                assert!(response.is_err(), "incomplete HTTP frame accepted: {wire:?}");
+            }
+            server.await.expect("server");
+        }
     }
 
     /// **The whole point of this change**: an `https://` URL now completes a request.
