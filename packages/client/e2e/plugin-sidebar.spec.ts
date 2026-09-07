@@ -2,7 +2,7 @@ import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 import { canvasPixels, drawPixel, downloadedBytes, decodePng } from "./_aseprite.js";
 
-for (const name of ["Pixel Studio", "Asset Studio", "UI Studio", "3d-previewer"]) {
+for (const name of ["Pixel Studio", "Asset Studio", "UI Studio", "3D asset studio"]) {
   test(`${name} opens without a chat and repeated clicks focus the same tab`, async ({ page }) => {
     await gotoScenario(page, "plugin-sidebar-standalone");
     const sidebar = page.getByRole("region", { name: "Plugins", exact: true });

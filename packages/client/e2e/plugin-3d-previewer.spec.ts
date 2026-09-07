@@ -22,7 +22,7 @@ async function openViewer(page: Page): Promise<{ viewer: Locator; violations: st
   });
   await gotoScenario(page, "buddy-3d-previewer");
   await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-  await openPluginEditor(page, "3d-previewer");
+  await openPluginEditor(page, "3D asset studio");
   await expect(frame(page)).toHaveCount(1);
   const viewer = frame(page).contentFrame().getByTestId("3d-previewer");
   await expect(viewer).toHaveAttribute("data-pbr-ready", "1");
