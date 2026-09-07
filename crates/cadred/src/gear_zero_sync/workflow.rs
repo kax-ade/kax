@@ -456,7 +456,7 @@ impl Router {
         };
         if state.binding.is_none() {
             phase(dir, state, "binding", "创建私有 Gear Zero 游戏")?;
-            state.binding=Some(self.api(&server,"POST","/projects",Some(json!({"projectId":state.project_id,"title":state.title,"build":state.build})),true).await?);
+            state.binding=Some(self.api(&server,"POST","/projects",Some(json!({"localProjectId":state.project_id,"title":state.title,"build":state.build})),true).await?);
             save(&dir.join("state.json"), state)?;
         }
         let game = text(state.binding.as_ref().unwrap(), "gameId")?.to_owned();
