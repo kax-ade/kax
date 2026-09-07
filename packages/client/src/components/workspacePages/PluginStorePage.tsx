@@ -714,29 +714,29 @@ export function PluginStorePage({
           {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
         </header>
 
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border/60 p-5 sm:px-8 sm:py-6">
-          <div role="group" aria-label={t("workspace.pluginStore.filterAria")} className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border/60 px-5 py-3 sm:px-8 sm:py-4">
+          <div role="group" aria-label={t("workspace.pluginStore.filterAria")} className="flex flex-wrap gap-1.5">
             {(["all", ...kinds] as const).map((kind) => (
               <button key={kind} type="button" aria-pressed={!installedOnly && activeKind === kind}
-                className={cn("rounded-full border px-4 py-2 text-sm transition-colors", FOCUS_RING,
+                className={cn("rounded-full border px-3 py-1 text-xs transition-colors", FOCUS_RING,
                   !installedOnly && activeKind === kind ? "border-foreground bg-foreground text-background" : "border-border hover:bg-accent")}
                 onClick={() => { setKindFilter(kind); setInstalledOnly(false); }}>
                 {kind === "all" ? t("workspace.pluginStore.filterAll") : t(KIND_KEYS[kind])}
               </button>
             ))}
             <button type="button" aria-pressed={installedOnly}
-              className={cn("inline-flex items-center gap-2 rounded-full border px-4 py-2 text-sm transition-colors", FOCUS_RING,
+              className={cn("inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors", FOCUS_RING,
                 installedOnly ? "border-foreground bg-foreground text-background" : "border-border hover:bg-accent")}
               onClick={() => { setInstalledOnly(true); setKindFilter("all"); }}>
-              <CircleCheck className="h-4 w-4" aria-hidden />{t("workspace.pluginStore.installed")} {"·"}
+              <CircleCheck className="h-3.5 w-3.5" aria-hidden />{t("workspace.pluginStore.installed")} {"·"}
               <span className="opacity-60">{installedPlugins.length}</span>
             </button>
           </div>
-          <div className="relative min-w-0 flex-1 basis-56 sm:max-w-72">
-            <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+          <div className="relative min-w-0 flex-1 basis-44 sm:max-w-56">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
             <Input ref={searchBox} type="search" value={query} onChange={(event) => setQuery(event.target.value)}
               placeholder={t("workspace.pluginStore.searchPlaceholder")} aria-label={t("workspace.pluginStore.searchPlaceholder")}
-              className="h-10 rounded-full pl-10 pr-4 text-sm" />
+              className="h-8 rounded-full pl-8 pr-3 text-xs" />
           </div>
         </div>
         <section aria-labelledby="plugin-store-catalog" className="grid gap-5 p-5 sm:p-8">
