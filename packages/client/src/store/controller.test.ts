@@ -2950,6 +2950,67 @@ describe("a draft chat's first message", () => {
     expect(inputs(engine)).toHaveLength(1);
   });
 
+  /*
+    A draft's `/goal` or `/loop` has no session to run against until the spawn lands, so the intent
+    rides the spawn the way the first message does — same request id, same `created`, same retirement.
+    What differs is what happens on landing: a command, never a `session.input`, because a CADRE
+    command handed to the agent as text is the two-engines failure the goal/loop design §11 prevents.
+  */
+  const goals = (engine: { sent: ClientCommandMsg[] }) =>
+    engine.sent.filter((c): c is Extract<ClientCommandMsg, { type: "session.goal.set" }> => c.type === "session.goal.set");
+
+  it("runs a draft's /goal against the session the spawn produced, and sends no text", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    store.getState().setDraft("m-1", { path: "/work", vendor: "claude", model: "default", text: "/goal ship it" });
+
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", undefined, { kind: "goal", objective: "ship it" });
+    expect(goals(engine)).toHaveLength(0);
+    engine.fire(createdFor(requestIdOf(engine), "app-new"));
+
+    expect(inputs(engine)).toHaveLength(0);
+    expect(goals(engine)).toMatchObject([{ sessionId: "app-new", objective: "ship it" }]);
+    // Attached before the command went out, as the message is.
+    const attachAt = engine.sent.findIndex((c) => c.type === "session.attach" && c.sessionId === "app-new");
+    const goalAt = engine.sent.findIndex((c) => c.type === "session.goal.set");
+    expect(attachAt).toBeGreaterThanOrEqual(0);
+    expect(attachAt).toBeLessThan(goalAt);
+    expect(store.getState().drafts["m-1"]).toBeUndefined();
+  });
+
+  it("does not replay a draft's command into an awakened conversation", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", "first");
+    engine.fire(createdFor(requestIdOf(engine), "app-new"));
+
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", undefined, { kind: "loopStatus", status: "paused" });
+    engine.fire(createdFor(requestIdOf(engine, 1), "app-new"));
+
+    expect(engine.sent.some((c) => c.type === "session.loop.setStatus")).toBe(false);
+  });
+
+  it("drops a draft's command on a refused spawn, and leaves the draft whole", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    store.getState().setDraft("m-1", { path: "/work", vendor: "claude", model: "default", text: "/goal keep me" });
+
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", undefined, { kind: "goal", objective: "keep me" });
+    const requestId = requestIdOf(engine);
+    engine.fire({
+      type: "session.event", sessionId: "app-dead", seq: -1, ts: "2026-06-15T09:30:00.000Z", requestId,
+      event: { kind: "error", data: { message: "cwd does not exist" } },
+    });
+    expect(store.getState().drafts["m-1"]).toMatchObject({ text: "/goal keep me" });
+
+    engine.fire(createdFor(requestId, "app-other"));
+    expect(goals(engine)).toHaveLength(0);
+  });
+
   /**
    * A draft tab is not a session. `AppShell` mirrors the active editor back through `openSession`, so
    * focusing one would otherwise `session.attach` an id the daemon has never heard of -- and an orphan
