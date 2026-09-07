@@ -59,9 +59,9 @@ import type { FileSystem } from "../fs/types.js";
 import { t } from "../i18n/index.js";
 import {
   pluginBridgeBinaryResult,
-  registerPluginBridgeMethod,
+  registerMachinePluginBridgeMethod,
   type PluginBridgeBinaryResult,
-  type PluginBridgeIdentity,
+  type PluginMachineBridgeIdentity,
 } from "../workbench/pluginBridge.js";
 
 export const THREE_D_PREVIEWER_BAD_PARAMS = "the parameters for this method are malformed";
@@ -79,7 +79,7 @@ export interface ThreeDPreviewerBridgeDeps {
   /** Is the page painting dark? Defaults to reading the document's own `dark` class. */
   isDark?(): boolean;
   /** Told each time a frame reports a model drawn or failed; the scenario harness listens. */
-  onRendered?(identity: PluginBridgeIdentity, report: ViewerRendered): void;
+  onRendered?(identity: PluginMachineBridgeIdentity, report: ViewerRendered): void;
   /** Test seam for the five trusted HDR files bundled with the upstream package. */
   readAsset?(name: PbrEnvironment): Promise<Uint8Array>;
 }
@@ -213,14 +213,14 @@ type Refusal = "noWorkspace" | "tooLarge" | "unreadable";
 
 /**
  * Register the viewer's methods on the editor contribution's bridge; one disposer for the lot.
- * Idempotent: `registerPluginBridgeMethod` keys on (plugin, contribution, method) and replaces.
+ * Idempotent: `registerMachinePluginBridgeMethod` keys on (plugin, contribution, method) and replaces.
  */
 export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): () => void {
   const isDark = deps.isDark ?? documentIsDark;
   const disposers: (() => void)[] = [];
-  const scenePreferenceKey = (identity: PluginBridgeIdentity) => JSON.stringify(["cadre.scene-assets.preferred", identity.machineId,
+  const scenePreferenceKey = (identity: PluginMachineBridgeIdentity) => JSON.stringify(["cadre.scene-assets.preferred", identity.machineId,
     deps.workspaceFor(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId)]);
-  for (const method of SCENE_METHODS) disposers.push(registerPluginBridgeMethod(THREE_D_PREVIEWER_PLUGIN_ID, THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, method, {
+  for (const method of SCENE_METHODS) disposers.push(registerMachinePluginBridgeMethod(THREE_D_PREVIEWER_PLUGIN_ID, THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, method, {
     requiresWrite: true,
     handler: async (params, identity, context) => {
       const runtime = requirePluginHostRuntime();
@@ -228,14 +228,14 @@ export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): 
       try { return await runtime.call(identity, method, params ?? {}); } finally { off?.(); }
     },
   }));
-  disposers.push(registerPluginBridgeMethod(THREE_D_PREVIEWER_PLUGIN_ID, THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, "scene.capabilities", {
+  disposers.push(registerMachinePluginBridgeMethod(THREE_D_PREVIEWER_PLUGIN_ID, THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, "scene.capabilities", {
     handler: (_params, identity, context) => {
       let preferredScene: unknown;
       try { preferredScene = JSON.parse(localStorage.getItem(scenePreferenceKey(identity)) ?? "null"); } catch { /* Preferences are optional. */ }
       return {canWrite:context.canWrite, preferredScene};
     },
   }));
-  disposers.push(registerPluginBridgeMethod(THREE_D_PREVIEWER_PLUGIN_ID, THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, "scene.remember", {
+  disposers.push(registerMachinePluginBridgeMethod(THREE_D_PREVIEWER_PLUGIN_ID, THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, "scene.remember", {
     handler: (params, identity) => {
       const p = params as {projectId?:unknown; path?:unknown};
       if (!p || typeof p.projectId !== "string" || typeof p.path !== "string" || p.projectId.length > 4096 || p.path.length > 4096) throw new Error("Invalid scene preference");
@@ -243,7 +243,7 @@ export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): 
       return {remembered:true};
     },
   }));
-  disposers.push(registerPluginBridgeMethod(THREE_D_PREVIEWER_PLUGIN_ID, THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, "scene.source", {
+  disposers.push(registerMachinePluginBridgeMethod(THREE_D_PREVIEWER_PLUGIN_ID, THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, "scene.source", {
     handler: async (params, identity) => {
       const p = params as {projectId?:unknown; scene?:unknown};
       if (!p || typeof p.projectId !== "string" || typeof p.scene !== "string" || !p.scene.endsWith(".tscn")) throw new Error("Choose a source scene");
@@ -255,7 +255,7 @@ export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): 
       return {opened:true};
     },
   }));
-  disposers.push(registerPluginBridgeMethod(THREE_D_PREVIEWER_PLUGIN_ID, THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, "scene.improve", {
+  disposers.push(registerMachinePluginBridgeMethod(THREE_D_PREVIEWER_PLUGIN_ID, THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, "scene.improve", {
     requiresWrite: true,
     handler: async (params, identity, context) => {
       const p = params as {projectId?:unknown; scene?:unknown; nodes?:unknown; fingerprint?:unknown; file?:unknown; prompt?:unknown};
@@ -276,8 +276,8 @@ export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): 
       } finally { off(); }
     },
   }));
-  const register = (method: string, handler: Parameters<typeof registerPluginBridgeMethod>[3]["handler"]) =>
-    disposers.push(registerPluginBridgeMethod(THREE_D_PREVIEWER_PLUGIN_ID, THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, method, { handler }));
+  const register = (method: string, handler: Parameters<typeof registerMachinePluginBridgeMethod>[3]["handler"]) =>
+    disposers.push(registerMachinePluginBridgeMethod(THREE_D_PREVIEWER_PLUGIN_ID, THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, method, { handler }));
 
   /**
    * The `uri`s each model read through this bridge references, keyed by machine, session and
@@ -294,7 +294,7 @@ export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): 
   };
   const models = new Map<string, ModelAccess>();
   const assets = new Map<PbrEnvironment, Uint8Array>();
-  const referenceKey = (identity: PluginBridgeIdentity, model: string) => JSON.stringify([identity.contextId, identity.machineId, identity.sessionId, identity.workspacePath, model]);
+  const referenceKey = (identity: PluginMachineBridgeIdentity, model: string) => JSON.stringify([identity.contextId, identity.machineId, identity.sessionId, identity.workspacePath, model]);
   const remember = (key: string, access: ModelAccess) => {
     const current = models.get(key);
     if (current !== undefined && current !== access) throw new Error("conflicting PBR model access state");

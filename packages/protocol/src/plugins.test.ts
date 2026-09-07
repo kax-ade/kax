@@ -5,10 +5,14 @@ import {
   MachinePluginsSetEnabledCmd,
   PluginCall,
   PluginContribution,
+  PluginContributionEditor,
+  PluginContributionService,
+  PluginContributionTheme,
   PluginError,
   PluginManifest,
   PluginPermission,
   PluginResult,
+  PluginScope,
 } from "./plugins.js";
 
 const editorContribution = {
@@ -16,12 +20,14 @@ const editorContribution = {
   id: "asset-studio.editor",
   title: "Asset Studio",
   entry: "editor/index.js",
+  scope: { min: "project", max: "session" },
 };
 
 const serviceContribution = {
   kind: "service",
   id: "asset-studio.service",
   name: "Asset Studio Service",
+  scope: { min: "project", max: "session" },
 };
 
 const midnightPalette = {
@@ -104,6 +110,43 @@ describe("PluginContribution", () => {
   it("rejects a font stack where a single family name is expected", () => {
     const fonts = { body: "Space Grotesk, serif" };
     expect(PluginContribution.safeParse({ ...themeContribution, fonts }).success).toBe(false);
+  });
+});
+
+describe("plugin scope", () => {
+  it("requires scope on editor, widget and service contributions, and has none on a theme", () => {
+    const { scope: _editorScope, ...editor } = editorContribution;
+    expect(PluginContributionEditor.safeParse(editor).success).toBe(false);
+    expect(PluginContributionEditor.safeParse(editorContribution).success).toBe(true);
+    const { scope: _serviceScope, ...service } = serviceContribution;
+    expect(PluginContributionService.safeParse(service).success).toBe(false);
+    expect(PluginContribution.safeParse({ kind: "widget", id: "w", title: "W", entry: "w.html" }).success).toBe(false);
+    expect(PluginContribution.safeParse({ kind: "widget", id: "w", title: "W", entry: "w.html", scope: { min: "app", max: "app" } }).success).toBe(true);
+    expect("scope" in PluginContributionTheme.shape).toBe(false);
+  });
+
+  it("refuses min above max", () => {
+    expect(PluginScope.safeParse({ min: "session", max: "project" }).success).toBe(false);
+    expect(PluginScope.safeParse({ min: "machine", max: "app" }).success).toBe(false);
+    expect(PluginScope.safeParse({ min: "app", max: "session" }).success).toBe(true);
+    expect(PluginScope.safeParse({ min: "project", max: "project" }).success).toBe(true);
+  });
+
+  it("declares frame, runtime and the downloads permission", () => {
+    expect(PluginContributionEditor.safeParse({ ...editorContribution, frame: "native" }).success).toBe(true);
+    expect(PluginContributionEditor.safeParse({ ...editorContribution, frame: "popup" }).success).toBe(false);
+    expect(PluginContributionService.safeParse({ ...serviceContribution, runtime: "daemon" }).success).toBe(true);
+    expect(PluginContributionService.safeParse({ ...serviceContribution, runtime: "wasm" }).success).toBe(false);
+    expect(PluginPermission.safeParse("downloads").success).toBe(true);
+  });
+
+  it("every bundled manifest parses", async () => {
+    const fs = await import("node:fs/promises");
+    for (const id of ["asset-studio", "desktop-pet", "zero-theme", "3d-previewer", "ui-studio", "godot-play"]) {
+      const raw = JSON.parse(await fs.readFile(new URL(`../../../plugins/${id}/manifest.json`, import.meta.url), "utf8"));
+      const parsed = PluginManifest.safeParse(raw);
+      expect(parsed.success, `${id}: ${parsed.success ? "" : JSON.stringify(parsed.error.issues)}`).toBe(true);
+    }
   });
 });
 

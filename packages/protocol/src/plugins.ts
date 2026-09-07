@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PLUGIN_SCOPE_LEVELS } from "./plugin-anchors.js";
 import { MachineId, RequestId, SessionId } from "./primitives.js";
 
 /**
@@ -22,10 +23,36 @@ export const PluginId = z.string().min(1).max(128);
  * What a plugin may do once enabled. Closed rather than an open enum (contrast
  * `open-enum.ts`): a permission is enforced, not merely displayed, so a value this build does
  * not recognise must be refused rather than carried through — the opposite tradeoff from a
- * cosmetic field like `InjectedSpan.kind`.
+ * cosmetic field like `InjectedSpan.kind`. `downloads` lets an editor frame save files from its
+ * own document; it is the one permission that changes the frame's `sandbox` attribute.
  */
-export const PluginPermission = z.enum(["network", "storage"]);
+export const PluginPermission = z.enum(["network", "storage", "downloads"]);
 export type PluginPermission = z.infer<typeof PluginPermission>;
+
+/**
+ * Where a contribution can be bound. `app < machine < project < session`: each level implies the
+ * ones before it (a session has a directory on a machine). The rule for reading a level off a set
+ * of anchors is `plugin-anchors.ts`, zod-free so a sandboxed frame can import it; this enum is the
+ * same four names for the wire.
+ */
+export const PluginScopeLevel = z.enum(PLUGIN_SCOPE_LEVELS);
+export type PluginScopeLevelMsg = z.infer<typeof PluginScopeLevel>;
+
+const SCOPE_ORDER: Record<PluginScopeLevelMsg, number> = { app: 0, machine: 1, project: 2, session: 3 };
+
+/**
+ * The levels a contribution works at. `min` is what it needs to function (a directory, say); `max`
+ * is the deepest binding it can make use of (a session, so it may talk to the agent). An entry
+ * point standing above `min` cannot offer it; one standing below `max` opens it truncated. The
+ * refinement is mirrored in `schema/refinements.json` for the JSON Schema artifact.
+ */
+export const PluginScope = z
+  .object({
+    min: PluginScopeLevel,
+    max: PluginScopeLevel,
+  })
+  .refine((scope) => SCOPE_ORDER[scope.min] <= SCOPE_ORDER[scope.max], { message: "scope.min must not exceed scope.max" });
+export type PluginScopeMsg = z.infer<typeof PluginScope>;
 
 /**
  * Exported rather than kept as a private local, even though only this file uses the name: an
@@ -48,11 +75,21 @@ export const PluginEntry = z.string().min(1).max(512);
  */
 export const PluginInstanceId = z.string().min(1).max(128);
 
+/** How an editor's document is hosted: a plain sandboxed iframe, or one that also carries a host-managed native view. */
+export const PluginFrameKind = z.enum(["iframe", "native"]);
+export type PluginFrameKindMsg = z.infer<typeof PluginFrameKind>;
+
 export const PluginContributionEditor = z.object({
   kind: z.literal("editor"),
   id: PluginContributionId,
   title: PluginContributionTitle,
   entry: PluginEntry,
+  scope: PluginScope,
+  /**
+   * `native` frames keep a host-managed native view alive and are retained across tab switches
+   * rather than rebuilt; absent means `iframe`.
+   */
+  frame: PluginFrameKind.optional(),
 });
 export type PluginContributionEditorMsg = z.infer<typeof PluginContributionEditor>;
 
@@ -61,6 +98,7 @@ export const PluginContributionWidget = z.object({
   id: PluginContributionId,
   title: PluginContributionTitle,
   entry: PluginEntry,
+  scope: PluginScope,
 });
 export type PluginContributionWidgetMsg = z.infer<typeof PluginContributionWidget>;
 
@@ -127,11 +165,18 @@ export const PluginContributionTheme = z.object({
 });
 export type PluginContributionThemeMsg = z.infer<typeof PluginContributionTheme>;
 
+/** What runs a service: a supervised Node child, or code inside the daemon itself. */
+export const PluginServiceRuntime = z.enum(["node", "daemon"]);
+export type PluginServiceRuntimeMsg = z.infer<typeof PluginServiceRuntime>;
+
 /** A background capability the daemon can route a `plugin.call` to; it has no UI of its own. */
 export const PluginContributionService = z.object({
   kind: z.literal("service"),
   id: PluginContributionId,
   name: PluginContributionTitle,
+  scope: PluginScope,
+  /** `daemon` services need no Node runtime; absent means `node`. */
+  runtime: PluginServiceRuntime.optional(),
 });
 export type PluginContributionServiceMsg = z.infer<typeof PluginContributionService>;
 
@@ -198,14 +243,21 @@ export const MachinePluginState = z.object({
 export type MachinePluginStateMsg = z.infer<typeof MachinePluginState>;
 
 /**
- * What a `plugin.call` runs against: always a machine, and a session when the call is scoped
- * to one conversation rather than to the machine as a whole. Its own type, rather than inlining
- * the two fields on `PluginCall`, keeps the request and response identity structurally identical.
+ * What a `plugin.call` runs against: always a machine, then the deeper links of the scope chain
+ * (`plugin-anchors.ts`) -- a project directory, and a session within it. Its own type, rather than
+ * inlining the fields on `PluginCall`, keeps the request and response identity structurally
+ * identical. `machineId` is required because a call always targets a machine: an `app`-level
+ * contribution has no service, and the transport routes by this field.
  */
 export const PluginContextRef = z.object({
   machineId: MachineId,
+  /** Names a session on the machine; the call is then at the `session` level. */
   sessionId: SessionId.optional(),
-  /** A project directory, authorized by the daemon; mutually exclusive with sessionId. */
+  /**
+   * A project directory, authorized by the daemon; the call is at the `project` level when it is
+   * the deepest link. A session call may carry its directory too -- the daemon takes a session's
+   * directory from the session itself and ignores this field at that level.
+   */
   workspacePath: z.string().min(1).max(4096).optional(),
 });
 export type PluginContextRefMsg = z.infer<typeof PluginContextRef>;
@@ -355,7 +407,12 @@ export const MachinePluginsResult = z.object({
   revision: z.number().int().nonnegative().optional(),
   requestId: RequestId.optional(),
   plugins: z.array(MachinePluginState),
-  /** Absent on older daemons that require a session for editor calls. */
+  /** Absent on older daemons that require a session for editor calls. Superseded by `supportedLevels`. */
   supportsProjectContext: z.boolean().optional(),
+  /**
+   * The scope levels this daemon serves a `plugin.call` at. Absent on older daemons: read
+   * `supportsProjectContext` (`["project", "session"]` when true), else assume `["session"]`.
+   */
+  supportedLevels: z.array(PluginScopeLevel).optional(),
 });
 export type MachinePluginsResultMsg = z.infer<typeof MachinePluginsResult>;

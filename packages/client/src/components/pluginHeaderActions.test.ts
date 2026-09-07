@@ -15,8 +15,8 @@ function plugin(enabled: boolean): MachinePluginStateMsg {
       version: "0.1.0",
       permissions: ["network", "storage"],
       contributions: [
-        { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" },
-        { kind: "service", id: "asset-studio.service", name: "Asset Studio Service" },
+        { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
+        { kind: "service", id: "asset-studio.service", name: "Asset Studio Service", scope: { min: "project", max: "session" } },
       ],
     },
     enabled,
@@ -41,7 +41,7 @@ describe("pluginHeaderActions", () => {
 
   it("ignores a non-editor contribution", () => {
     const onlyService: MachinePluginStateMsg = {
-      manifest: { ...plugin(true).manifest, contributions: [{ kind: "service", id: "x.service", name: "X" }] },
+      manifest: { ...plugin(true).manifest, contributions: [{ kind: "service", id: "x.service", name: "X", scope: { min: "project", max: "session" } }] },
       enabled: true,
     };
     expect(pluginHeaderActions([onlyService])).toEqual([]);
@@ -62,7 +62,7 @@ describe("pluginHeaderActions", () => {
         version: "0.0.1",
         permissions: ["storage"],
         contributions: [
-          { kind: "widget", id: "test-pet.widget", title: "Pet", entry: "widget/index.js" },
+          { kind: "widget", id: "test-pet.widget", title: "Pet", entry: "widget/index.js", scope: { min: "app", max: "app" } },
           {
             kind: "theme",
             id: "test-pet.theme",
@@ -87,7 +87,7 @@ describe("pluginHeaderActions", () => {
         name: "Desktop Pet",
         version: "0.1.0",
         permissions: [],
-        contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "desktop-pet.html" }],
+        contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "desktop-pet.html", scope: { min: "app", max: "app" } }],
       },
       enabled: true,
     };

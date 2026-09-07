@@ -3,7 +3,7 @@ import { registerStudioWorkspaceBridge } from './studioWorkspaceBridge.js';
 import { pluginSaveDirty, discardPluginSave } from '../workbench/pluginSaves.js';
 const { handlers, download } = vi.hoisted(() => ({ handlers: new Map<string, any>(), download: vi.fn() }));
 vi.mock('../workbench/pluginBridge.js', () => ({
-  registerPluginBridgeMethod: (_plugin: string, _contribution: string, method: string, options: any) => { handlers.set(method, options.handler); return () => handlers.delete(method); },
+  registerMachinePluginBridgeMethod: (_plugin: string, _contribution: string, method: string, options: any) => { handlers.set(method, options.handler); return () => handlers.delete(method); },
   pluginBridgeBinaryResult: (bytes: Uint8Array) => ({ bytes }),
 }));
 vi.mock('./hostRuntime.js', () => ({ requirePluginHostRuntime: () => ({ download }) }));

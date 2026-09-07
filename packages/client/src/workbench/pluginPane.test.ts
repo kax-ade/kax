@@ -61,14 +61,14 @@ describe("plugin pane resource URI", () => {
   });
 
   it("round-trips through toString()/parse()", () => {
-    const ref = { pluginId: "asset-studio", contributionId: "asset-studio.editor", sessionId: "s-1" };
+    const ref = { pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", sessionId: "s-1" };
     const uri = pluginPaneResource(ref);
     expect(pluginPaneRefFromResource(URI.parse(uri.toString()))).toEqual(ref);
   });
 
   it("round-trips a session id needing escaping on the wire", () => {
     for (const sessionId of ["a b", "a#b", "a?b", "a%b", "sesión"]) {
-      const ref = { pluginId: "asset-studio", contributionId: "asset-studio.editor", sessionId };
+      const ref = { pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", sessionId };
       const uri = pluginPaneResource(ref);
       expect(pluginPaneRefFromResource(URI.parse(uri.toString())), sessionId).toEqual(ref);
     }
@@ -81,7 +81,7 @@ describe("plugin pane resource URI", () => {
    * than letting a future edit silently start truncating such an id at its first slash.
    */
   it("takes a session id containing a separator as everything after the second slash", () => {
-    const ref = { pluginId: "asset-studio", contributionId: "asset-studio.editor", sessionId: "a/b" };
+    const ref = { pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", sessionId: "a/b" };
     const uri = pluginPaneResource(ref);
     expect(pluginPaneRefFromResource(URI.parse(uri.toString()))).toEqual(ref);
   });
@@ -167,18 +167,19 @@ describe("PluginFrameController", () => {
     machineId: "m-1",
   };
 
-  function assetStudio(enabled: boolean, contributionIds = ["asset-studio.editor"]): MachinePluginStateMsg {
+  function assetStudio(enabled: boolean, contributionIds = ["asset-studio.editor"], permissions: MachinePluginStateMsg["manifest"]["permissions"] = ["network", "storage", "downloads"]): MachinePluginStateMsg {
     return {
       manifest: {
         id: "asset-studio",
         name: "Asset Studio",
         version: "0.1.0",
-        permissions: ["network", "storage"],
+        permissions,
         contributions: contributionIds.map((id) => ({
           kind: "editor" as const,
           id,
           title: "Asset Studio",
           entry: "editor/index.js",
+          scope: { min: "project" as const, max: "session" as const },
         })),
       },
       enabled,
@@ -220,7 +221,7 @@ describe("PluginFrameController", () => {
         name: "Something Newer",
         version: "9.0.0",
         permissions: [],
-        contributions: [{ kind: "editor" as const, id: "other.editor", title: "Newer", entry: "editor/index.js" }],
+        contributions: [{ kind: "editor" as const, id: "other.editor", title: "Newer", entry: "editor/index.js", scope: { min: "project", max: "session" } }],
       },
       enabled: true,
     };
@@ -246,7 +247,7 @@ describe("PluginFrameController", () => {
     };
     setPluginHostRuntime({
       canWrite: (machineId, sessionId) => {
-        asked.push([machineId, sessionId!]);
+        asked.push([machineId!, sessionId!]);
         return answer();
       },
       call: unreachable,
@@ -383,6 +384,14 @@ describe("PluginFrameController", () => {
     // asserts the whole attribute rather than the absence of any one flag.
     expect(iframe.getAttribute("sandbox")).toBe("allow-scripts allow-downloads");
     expect(iframe.getAttribute("sandbox")!.split(/\s+/)).toEqual(["allow-scripts", "allow-downloads"]);
+    controller.dispose();
+  });
+
+  it("grants allow-downloads only to a plugin whose manifest declares the downloads permission", () => {
+    setMachinePlugins("m-1", [assetStudio(true, ["asset-studio.editor"], ["network", "storage"])]);
+    const { controller, frames } = mount();
+    controller.setTarget(TARGET);
+    expect(frames()[0]!.getAttribute("sandbox")).toBe("allow-scripts");
     controller.dispose();
   });
 
@@ -739,7 +748,7 @@ describe("PluginFrameController against the plugin asset origin", () => {
         name: "Asset Studio",
         version: "0.1.0",
         permissions: ["network", "storage"],
-        contributions: [{ kind: "editor" as const, id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" }],
+        contributions: [{ kind: "editor" as const, id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } }],
       },
       enabled,
     };
@@ -810,7 +819,7 @@ describe("PluginFrameController against the plugin asset origin", () => {
           name: "Something Newer",
           version: "9.0.0",
           permissions: [],
-          contributions: [{ kind: "editor" as const, id: "other.editor", title: "Newer", entry: "editor/index.js" }],
+          contributions: [{ kind: "editor" as const, id: "other.editor", title: "Newer", entry: "editor/index.js", scope: { min: "project", max: "session" } }],
         },
         enabled: true,
       },

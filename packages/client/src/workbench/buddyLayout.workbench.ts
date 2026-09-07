@@ -25,6 +25,7 @@ import {
   type BuddySwapReport,
   type BuddyWorkbench,
 } from "./buddyLayout.js";
+import { pluginLevelOf, type PluginAnchors } from "@cadre/protocol";
 import { isWorkbenchStarted } from "./host.js";
 import { setEditorLayoutEnforced } from "./layoutPolicy.js";
 import { SESSION_EDITOR_TYPE_ID, sessionRefFromResource } from "./panes.js";
@@ -184,7 +185,9 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
     // the active session by itself (`mcpPane.tsx`). Not flagged as a placeholder because a real
     // file arriving must not close it: it is content, not an empty state waiting for some.
     if (editor.typeId === MCP_PANE_TYPE_ID) return { key, ...dirty };
-    if (editor.resource?.scheme === "cadre-plugin" && (editor as unknown as { workspacePath?: string }).workspacePath) return { key, ...dirty };
+    // A project-level plugin tab keeps its checkout and survives chat switches, like the MCP column;
+    // a session-level one carries its directory too now, but belongs to its chat and goes with it.
+    if (editor.resource?.scheme === "cadre-plugin" && pluginLevelOf(editor as unknown as PluginAnchors) === "project") return { key, ...dirty };
     return { key, ...(resource === undefined ? {} : { resource }), ...dirty };
   }
 

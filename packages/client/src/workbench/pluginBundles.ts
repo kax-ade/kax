@@ -38,6 +38,13 @@ import { THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, THREE_D_PREVIEWER_PLUGIN_ID } fr
 import { UI_STUDIO_EDITOR_CONTRIBUTION, UI_STUDIO_PLUGIN_ID } from "@cadre/ui-studio-plugin/contract";
 import { GODOT_PLAY_EDITOR_CONTRIBUTION, GODOT_PLAY_PLUGIN_ID } from "@cadre/godot-play-plugin/contract";
 import { ASSET_STUDIO_EDITOR_CONTRIBUTION, ASSET_STUDIO_PLUGIN_ID } from "../plugins/assetStudioContract.js";
+import type { PluginManifestMsg, PluginPermission } from "@cadre/protocol";
+import assetStudioManifest from "../../../../plugins/asset-studio/manifest.json" with { type: "json" };
+import desktopPetManifest from "../../../../plugins/desktop-pet/manifest.json" with { type: "json" };
+import uiStudioManifest from "../../../../plugins/ui-studio/manifest.json" with { type: "json" };
+import threeDPreviewerManifest from "../../../../plugins/3d-previewer/manifest.json" with { type: "json" };
+import godotPlayManifest from "../../../../plugins/godot-play/manifest.json" with { type: "json" };
+import zeroThemeManifest from "../../../../plugins/zero-theme/manifest.json" with { type: "json" };
 
 /**
  * The bundled Asset Studio editor document.
@@ -74,17 +81,33 @@ const BUNDLES = new Map<string, string>([
 ]);
 
 /**
- * The `sandbox` tokens one (plugin, contribution) frame is created with. `allow-scripts` for every
- * frame and never `allow-same-origin`; `allow-downloads` only for Asset Studio's editor, which saves
- * its exports from its own document. A widget that only reads state and moves itself gets nothing
- * beyond scripts -- the least a frame can run with is the default, not the most -- and neither does
- * UI Studio, whose exports are written into the project by the service rather than downloaded.
+ * The manifests this build ships frames for -- the same `manifest.json` files the daemon embeds
+ * (`crates/cadred/src/plugins.rs::bundled_manifests`), so the two cannot describe a plugin
+ * differently. Two things read this rather than the roster: an `app`-level plugin, which has a
+ * manifest with no daemon in reach at all (browser mode, local daemon down); and a roster entry
+ * from a daemon whose manifests predate `scope`, which `pluginScope.ts` completes from the copy
+ * here rather than from a hand-written table keyed on id.
  */
-export function pluginFrameSandbox(pluginId: string, contributionId: string): string {
-  if (pluginId === ASSET_STUDIO_PLUGIN_ID && contributionId === ASSET_STUDIO_EDITOR_CONTRIBUTION) {
-    return "allow-scripts allow-downloads";
-  }
-  return "allow-scripts";
+const MANIFESTS: ReadonlyMap<string, PluginManifestMsg> = new Map(
+  [assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest]
+    .map((manifest) => [manifest.id, manifest as PluginManifestMsg] as const),
+);
+
+/** This build's own copy of a bundled plugin's manifest, or `undefined` for a plugin it does not ship. */
+export function bundledPluginManifest(pluginId: string): PluginManifestMsg | undefined {
+  return MANIFESTS.get(pluginId);
+}
+
+/**
+ * The `sandbox` tokens a frame is created with. `allow-scripts` for every frame and never
+ * `allow-same-origin`; `allow-downloads` only for a plugin whose manifest declares the `downloads`
+ * permission -- Asset Studio's editor saves its exports from its own document. A widget that only
+ * reads state and moves itself gets nothing beyond scripts (the least a frame can run with is the
+ * default, not the most), and neither does UI Studio, whose exports are written into the project by
+ * the service. This is the one place `permissions` changes what a frame can do.
+ */
+export function pluginFrameSandbox(permissions: readonly PluginPermission[]): string {
+  return permissions.includes("downloads") ? "allow-scripts allow-downloads" : "allow-scripts";
 }
 
 /**
