@@ -3577,12 +3577,12 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
   {
     manifest: {
       id: "3d-previewer",
-      name: "3d-previewer",
+      name: "3D asset studio",
       version: "0.1.0",
       description: "Upstream PBRRender model viewer for GLB, glTF and FBX assets, hosted as an isolated read-only CADRE plugin.",
       permissions: [],
       contributions: [
-        { kind: "editor", id: "3d-previewer.editor", title: "3d-previewer", entry: "3d-previewer.html" },
+        { kind: "editor", id: "3d-previewer.editor", title: "3D asset studio", entry: "3d-previewer.html" },
       ],
     },
     enabled: false,
@@ -3612,7 +3612,7 @@ const PLUGIN_OPEN_TARGETS = {
   "godot-play": { action: "godot-play:godot-play.editor", title: "Godot Play" },
   aseprite: { action: "aseprite:aseprite.editor", title: "Pixel Studio" },
   "asset-studio": { action: "asset-studio:asset-studio.editor", title: "Asset Studio" },
-  "3d-previewer": { action: "3d-previewer:3d-previewer.editor", title: "3d-previewer" },
+  "3d-previewer": { action: "3d-previewer:3d-previewer.editor", title: "3D asset studio" },
   "ui-studio": { action: "ui-studio:ui-studio.editor", title: "UI Studio" },
 } as const;
 type PluginOpenTarget = keyof typeof PLUGIN_OPEN_TARGETS;
