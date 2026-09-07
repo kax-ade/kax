@@ -224,7 +224,7 @@ function mount(store: ReturnType<typeof seed>, activeController = controller(), 
 }
 
 it("does not claim the Rust Godot Play service requires Node.js", async () => {
-  const godot: MachinePluginStateMsg = { manifest: { ...godotPlayManifest, engines: { cadre: "*" } } as MachinePluginStateMsg["manifest"], enabled: true };
+  const godot: MachinePluginStateMsg = { manifest: godotPlayManifest as MachinePluginStateMsg["manifest"], enabled: true };
   const store = seed({ plugins: [godot, PLUGIN], session: true });
   store.getState().setMachineNodeRuntime("m-1", NO_NODE);
   mount(store);

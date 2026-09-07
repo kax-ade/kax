@@ -150,6 +150,8 @@ describe("PluginManifest as a package manifest", () => {
   it("requires a semver version and an engines.cadre range", () => {
     expect(PluginManifest.safeParse({ ...base, version: "0.3" }).success).toBe(false);
     expect(PluginManifest.safeParse({ ...base, version: "1.0.0-beta.1" }).success).toBe(true);
+    // The Rust `semver` crate the daemon compares with refuses a leading zero; so does this.
+    expect(PluginManifest.safeParse({ ...base, version: "01.0.0" }).success).toBe(false);
     const { engines: _dropped, ...withoutEngines } = base;
     expect(PluginManifest.safeParse(withoutEngines).success).toBe(false);
     expect(PluginManifest.safeParse({ ...base, engines: { cadre: "" } }).success).toBe(false);
