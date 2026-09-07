@@ -27,7 +27,7 @@ import {
 } from "./buddyLayout.js";
 import { isWorkbenchStarted } from "./host.js";
 import { setEditorLayoutEnforced } from "./layoutPolicy.js";
-import { sessionRefFromResource } from "./panes.js";
+import { SESSION_EDITOR_TYPE_ID, sessionRefFromResource } from "./panes.js";
 import { MCP_PANE_TYPE_ID } from "./mcpColumn.js";
 import { PREVIEW_PLACEHOLDER_TYPE_ID, planPreviewToggle } from "./previewColumn.js";
 import { registerPreviewPane } from "./previewPane.js";
@@ -128,6 +128,10 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
   const { CommandsRegistry } = await import(
     "@codingame/monaco-vscode-api/vscode/vs/platform/commands/common/commands"
   );
+  const [{ MenuRegistry, MenuId }, { ContextKeyExpr }] = await Promise.all([
+    import("@codingame/monaco-vscode-api/vscode/vs/platform/actions/common/actions"),
+    import("@codingame/monaco-vscode-api/vscode/vs/platform/contextkey/common/contextkey"),
+  ]);
   const groupsService = await getService(IEditorGroupsService);
   const editorService = await getService(IEditorService);
   const fileService = await getService(IFileService);
@@ -307,6 +311,7 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
   live?.dispose();
   let undirect: (() => void) | undefined;
   let unguard: (() => void) | undefined;
+  let maximizeEntry: Disposable | undefined;
   const handle = createBuddyLayout({
     workbench,
     memory: deps.memory,
@@ -318,6 +323,8 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
       undirect = undefined;
       unguard?.();
       unguard = undefined;
+      maximizeEntry?.dispose();
+      maximizeEntry = undefined;
       // The layout is the user's again, so a feature that needs a column of its own may offer
       // itself again. Here rather than in `AppShell`'s cleanup because **degrading** stops
       // enforcement too (§5), and a Side by side left hidden by an enforcer that gave up would be
@@ -335,6 +342,24 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
   // Same edge, and for the same reason - but a command rather than a context key, because VS Code's
   // own Split Editor button carries a `when` we do not own. See `splitGuard.ts`.
   unguard = installPreviewSplit(CommandsRegistry, { togglePreview });
+  // VS Code already contributes the restore button while a group is maximized. Add only
+  // the entry button in the layout toolbar, which stays visible when the chat has focus.
+  // activeEditor is scoped to each group's title. The native command hides the chat without
+  // moving or recreating either pane.
+  maximizeEntry = MenuRegistry.appendMenuItem(MenuId.EditorTitleLayout, {
+    group: "navigation",
+    order: -1e4,
+    command: {
+      id: "workbench.action.toggleMaximizeEditorGroup",
+      title: "Maximize Right Pane",
+      icon: { id: "screen-full" },
+    },
+    when: ContextKeyExpr.and(
+      ContextKeyExpr.has("editorPartMultipleEditorGroups"),
+      ContextKeyExpr.not("editorPartMaximizedEditorGroup"),
+      ContextKeyExpr.notEquals("activeEditor", SESSION_EDITOR_TYPE_ID),
+    ),
+  });
 
   const direction: BuddyOpenDirection = {
     /**

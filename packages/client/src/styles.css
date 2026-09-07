@@ -712,6 +712,16 @@
    reported to the group's layout -- the same desync that file documents. The row
    centres in what it is given.
    --------------------------------------------------------------------------- */
+/* VS Code hides the layout toolbar in multi-tab groups. Show its contributed action in
+   buddy mode so the right-pane maximize button remains reachable while chatting. */
+.monaco-workbench [data-layout-mode="buddy"] .part.editor > .content
+  .editor-group-container > .title .editor-layout-actions:not(.hidden):has(.action-item) {
+  display: flex;
+  align-items: center;
+  flex: none;
+  padding-right: 8px;
+}
+
 .cadre-session-titlebar {
   display: flex;
   min-width: 0;
