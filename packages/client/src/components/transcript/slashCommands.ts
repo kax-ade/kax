@@ -49,6 +49,21 @@ export type CadreCommand = (typeof CADRE_COMMANDS)[number];
 export const COMMANDS_WITH_ARGUMENTS = ["goal", "loop", "model"] as const;
 export type CommandWithArguments = (typeof COMMANDS_WITH_ARGUMENTS)[number];
 
+/**
+ * The words a command's first argument may be, offered as rows once the name is complete.
+ *
+ * Static and small on purpose. `goal` takes free text or a status word; `loop` takes a period or a
+ * status word — the periods here are the ones a person reaches for, while the engine accepts any
+ * `Ns|Nm|Nh` (see {@link parseSlashInput}); `model`'s candidates come from outside, the machine's
+ * roster, so it has no entry. Free text still wins everywhere: a word that matches none of these
+ * closes the menu rather than standing in the way of it.
+ */
+export const ARGUMENT_WORDS: Readonly<Record<CommandWithArguments, readonly string[]>> = {
+  goal: ["pause", "resume", "clear"],
+  loop: ["5m", "10m", "30m", "1h", "pause", "resume", "clear"],
+  model: [],
+};
+
 /** A surface a command opens rather than a change it makes. */
 export type SlashSurface = "diff" | "review" | "mcp";
 

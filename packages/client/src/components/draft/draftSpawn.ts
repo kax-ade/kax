@@ -6,6 +6,7 @@ import type {
   Vendor,
   WorktreeInfo,
 } from "@cadre/protocol";
+import type { FirstIntent } from "../../store/controller.js";
 import type { DraftChat } from "../../store/drafts.js";
 import { DEFAULT_MODEL_ID } from "../modelIdentity.js";
 import { normalizePath } from "../machine-overview.js";
@@ -249,6 +250,7 @@ export interface DraftSpawnController {
     args: Record<string, unknown>,
     machineId?: string,
     firstMessage?: string,
+    firstIntent?: FirstIntent,
   ): void;
 }
 
@@ -274,10 +276,13 @@ export async function sendDraft(params: {
   model: string;
   runIn: string;
   orgProject: OrgProjectNode | undefined;
-  text: string;
+  /** The first message, or nothing when the line was a CADRE command (`firstIntent` carries it). */
+  text: string | undefined;
+  /** A `/goal` or `/loop` typed in the draft, run once the session exists. See `controller.ts`. */
+  firstIntent?: FirstIntent;
   controller: DraftSpawnController;
 }): Promise<void> {
-  const { machineId, draft, folder, model, runIn, orgProject, text, controller } = params;
+  const { machineId, draft, folder, model, runIn, orgProject, text, firstIntent, controller } = params;
   if (draft.vendor === undefined) return;
   /**
    * **The folder's own checkout outranks the active project**, which is the reverse of the order
@@ -318,7 +323,11 @@ export async function sendDraft(params: {
     ...modelArgs(model),
     ...permissionModeArgs(draft.permissionMode),
   };
-  controller.spawnTo(draftTarget(projectId, folder.project, runIn), draft.vendor, args, machineId, text);
+  const target = draftTarget(projectId, folder.project, runIn);
+  // Five arguments or six, never a trailing `undefined`: a command and a message are different
+  // spawns, and the call should read that way at the seam a test asserts on.
+  if (firstIntent === undefined) controller.spawnTo(target, draft.vendor, args, machineId, text);
+  else controller.spawnTo(target, draft.vendor, args, machineId, undefined, firstIntent);
 }
 
 /**
