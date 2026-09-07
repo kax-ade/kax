@@ -22,7 +22,7 @@ import {
   type AssetStudioDownloadResult,
   type AssetStudioUploadRequest,
 } from "./assetStudioTransfers.js";
-import { setPluginHostRuntime, type PluginHostRuntime } from "./hostRuntime.js";
+import { setPluginHostRuntime, type PluginAnchorState, type PluginHostRuntime } from "./hostRuntime.js";
 import { PluginClient, type PluginIdentity } from "./pluginClient.js";
 
 /**
@@ -88,6 +88,24 @@ export function pluginWorkspace(state: PluginWriteState, scope: PluginWriteScope
     default:
       return undefined;
   }
+}
+
+/**
+ * Whether a scope's machine and chat are here, as of this state. Another connection's anchors are
+ * `unknown`: the store holds only the active connection's rows. A dead chat whose vendor allows a
+ * takeover is still `present` -- the tab may follow it into the resumed session; one whose vendor
+ * refuses is as ended as an ended one.
+ */
+export function pluginAnchorState(state: PluginWriteState, scope: PluginWriteScope): PluginAnchorState {
+  const foreign = scope.contextId !== undefined && scope.contextId !== state.active.contextId;
+  const machineRow = scope.machineId === undefined || foreign ? undefined : state.machines?.get(scope.machineId);
+  const machine = scope.machineId === undefined ? "none" : machineRow === undefined ? "unknown" : machineRow.online === false ? "offline" : "online";
+  const session = state.sessions.get(scope.sessionId ?? "");
+  const sessionState = scope.sessionId === undefined ? "none"
+    : foreign || session === undefined || session.machineId !== scope.machineId ? "unknown"
+    : session.status === "ended" || (session.state === "dead" && takeoverRefusal(session.vendor) !== undefined) ? "ended"
+    : "present";
+  return { machine, session: sessionState };
 }
 
 /**
@@ -235,6 +253,10 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     canWrite(machineId, sessionId, workspacePath, contextId): boolean {
       return pluginTargetWritable(store.getState(), { machineId, sessionId, workspacePath, contextId });
     },
+    anchorState: (anchors) => pluginAnchorState(store.getState(), anchors),
+    // Any store change may move a machine or a chat; the pane compares the derived state and acts
+    // only when it changed, so a listener per open tab is cheap.
+    onAnchorStateChanged: (listener) => store.subscribe?.(listener) ?? (() => {}),
     async call(identity: PluginIdentity, method: string, params?: unknown): Promise<unknown> {
       return await client.call(identity, method, params, PLUGIN_HOST_CALL_TIMEOUT_MS);
     },
