@@ -30,6 +30,7 @@ use cadre_protocol::generated::{
 
 use crate::host::VCS_SESSION_ID;
 
+pub mod node_service;
 pub mod packages;
 
 use packages::{LoadedPackage, PackageRoots};
@@ -439,7 +440,8 @@ fn error(message: &str, request_id: Option<String>, now: &dyn Fn() -> String) ->
 }
 
 /// A plugin whose `plugin.call`s the daemon routes to a service. Godot Play runs its
-/// service in Rust; Asset Studio and UI Studio supervise a Node child.
+/// service in Rust; Asset Studio supervises its own Node child; every other `node` service goes
+/// through the one generic [`node_service::Router`].
 ///
 /// Both routers already have exactly this shape; naming it is what lets one dispatch serve them on
 /// the local socket *and* over a relay binding. Without it each surface carries one twenty-line
@@ -496,13 +498,13 @@ impl ServicePlugin for crate::asset_studio::Router {
     }
 }
 
-impl ServicePlugin for crate::ui_studio::Router {
+impl ServicePlugin for node_service::Router {
     fn generation(&self) -> u64 {
-        crate::ui_studio::Router::generation(self)
+        node_service::Router::generation(self)
     }
 
     fn set_enabled(&self, enabled: bool) {
-        crate::ui_studio::Router::set_enabled(self, enabled);
+        node_service::Router::set_enabled(self, enabled);
     }
 
     fn handle_authorized(
@@ -516,7 +518,7 @@ impl ServicePlugin for crate::ui_studio::Router {
     }
 
     fn refuse(&self, ctx: &dyn cadre_fs::ReplyContext, call: &PluginCall, message: &str) {
-        crate::ui_studio::reply_unroutable(ctx, call, message);
+        crate::asset_studio::router::reply_unroutable(ctx, call, message);
     }
 }
 
@@ -691,6 +693,40 @@ impl PluginsShared {
     pub fn with_node_runtime(self, node: Arc<crate::node_runtime::NodeRuntimeStore>) -> Self {
         self.set_node_runtime(node);
         self
+    }
+
+    /// Build a generic router for every `node` service the roster holds and attach it. Called once
+    /// at start; plan 2 calls it again after an install, which is why it is a method and not a
+    /// constructor step -- and why it goes through [`Self::set_service`]'s first-wins rule, so a
+    /// second pass attaches only the plugins the first did not see.
+    ///
+    /// `authorizer` is a factory because every router owns its `StudioAuthorizer`, and the daemon's
+    /// is built from locals (`ManagerSessions`, `create_fs_authorizer`) this type does not hold.
+    ///
+    /// **Against whatever the roster holds now.** A package that does not load -- in a checkout
+    /// without a built `dist/`, ui-studio's is broken because its entry files are missing -- gets no
+    /// router, and a `plugin.call` for it is then answered "This machine cannot run UI Studio." by
+    /// both surfaces rather than dropped. That is the design: the roster is the one source of what
+    /// this daemon can run, and a router for a package that cannot launch would only move the same
+    /// refusal one layer deeper.
+    pub fn attach_node_services(
+        self: &Arc<Self>,
+        authorizer: impl Fn() -> crate::asset_studio::StudioAuthorizer,
+        node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>,
+    ) {
+        for (id, package) in self.store().roster().packages {
+            let Some(spec) = node_service::ServiceSpec::from_manifest(&package.manifest) else { continue };
+            // `Weak`, not `Arc`: this shared half holds the router, so a strong reference back would
+            // be a cycle that kept the supervisor -- and a `kill_on_drop` child -- alive past the
+            // daemon's teardown. The hosts hold it strongly for as long as a spawn can be asked for.
+            let locate: crate::asset_studio::supervisor::ServiceLocator = {
+                let weak = Arc::downgrade(self);
+                let id = id.clone();
+                Arc::new(move || weak.upgrade()?.service_entry(&id))
+            };
+            let router = node_service::Router::new(spec, authorizer(), self.roots.state_dir.clone(), Arc::clone(&node_runtime), locate);
+            self.set_service(id, Arc::new(router));
+        }
     }
 
     #[must_use]
@@ -1412,7 +1448,8 @@ mod tests {
     }
 
     /// UI Studio is the fifth bundled plugin and the second with a `service`: an editor tab whose
-    /// calls the daemon routes to a supervised Node child (`crate::ui_studio`). Its two settings
+    /// calls the daemon routes to a supervised Node child (the generic `node_service::Router`,
+    /// specced from this manifest). Its two settings
     /// are what the Plugin Store renders and what the service is handed as `config`.
     #[test]
     fn ui_studio_is_bundled_disabled_with_an_editor_a_service_and_two_settings() {
@@ -1786,9 +1823,13 @@ mod tests {
         }
     }
 
-    /// An Asset Studio router over the echo supervisor, and a UI Studio router over its own -- what a daemon
-    /// attaches, so a call routed here reaches a real router rather than a stand-in for one.
-    fn routers(dir: &Path) -> (crate::asset_studio::Router, crate::ui_studio::Router) {
+    /// An Asset Studio router over the echo supervisor, and the generic node router over its own,
+    /// specced from the fixture's ui-studio manifest -- what a daemon attaches, so a call routed
+    /// here reaches a real router rather than a stand-in for one.
+    fn routers(dir: &Path, roots: &packages::PackageRoots) -> (crate::asset_studio::Router, node_service::Router) {
+        let manifest = packages::read_manifest(&roots.bundled.clone().expect("a bundled root").join("ui-studio").join("manifest.json"))
+            .expect("the fixture's ui-studio manifest");
+        let spec = node_service::ServiceSpec::from_manifest(&manifest).expect("ui-studio declares a node service");
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
         let projects = Arc::new(cadre_daemon_support::projects::ProjectManager::new(
@@ -1812,7 +1853,8 @@ mod tests {
                 dir.to_path_buf(),
                 crate::asset_studio::supervisor::tests::echo_supervisor(),
             ),
-            crate::ui_studio::Router::with_supervisor(
+            node_service::Router::with_supervisor(
+                spec,
                 authorizer(),
                 dir.to_path_buf(),
                 crate::asset_studio::supervisor::tests::echo_supervisor(),
@@ -1956,23 +1998,19 @@ mod tests {
     async fn over_a_relay_each_service_plugin_is_refused_while_off_and_routed_to_its_own_router_once_on() {
         use cadre_forwarder::ForwarderHost as _;
         let (dir, roots) = fixture("relay-service-call");
-        let (studio, ui_studio) = routers(&dir);
+        let (studio, ui_studio) = routers(&dir, &roots);
         let (host, inner, shared) = relay_host(
             roots,
             vec![
                 (crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio) as Arc<dyn ServicePlugin>),
-                (crate::ui_studio::UI_STUDIO_PLUGIN_ID, Arc::new(ui_studio) as Arc<dyn ServicePlugin>),
+                ("ui-studio", Arc::new(ui_studio) as Arc<dyn ServicePlugin>),
             ],
         );
         let calls = [
             ("asset-studio", studio_call("listProjects"), "2D Asset Studio is turned off on this machine."),
             (
-                crate::ui_studio::UI_STUDIO_PLUGIN_ID,
-                plugin_call(
-                    crate::ui_studio::UI_STUDIO_PLUGIN_ID,
-                    crate::ui_studio::UI_STUDIO_EDITOR_CONTRIBUTION,
-                    "status",
-                ),
+                "ui-studio",
+                plugin_call("ui-studio", "ui-studio.editor", "status"),
                 "UI Studio is turned off on this machine.",
             ),
         ];
@@ -2033,7 +2071,7 @@ mod tests {
     async fn over_a_relay_a_call_below_the_contributions_scope_is_refused_before_the_router() {
         use cadre_forwarder::ForwarderHost as _;
         let (dir, roots) = fixture("relay-scope-fence");
-        let (studio, _) = routers(&dir);
+        let (studio, _) = routers(&dir, &roots);
         let (host, inner, shared) = relay_host(
             roots,
             vec![(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio) as Arc<dyn ServicePlugin>)],
@@ -2115,11 +2153,7 @@ mod tests {
 
         // And one for a bundled plugin this daemon runs *no* router for: refused by the same fence
         // rather than by the "cannot run" arm, which would have this box speaking about m-other.
-        let ClientCommand::PluginCall(mut call) = plugin_call(
-            crate::ui_studio::UI_STUDIO_PLUGIN_ID,
-            crate::ui_studio::UI_STUDIO_EDITOR_CONTRIBUTION,
-            "status",
-        ) else {
+        let ClientCommand::PluginCall(mut call) = plugin_call("ui-studio", "ui-studio.editor", "status") else {
             panic!()
         };
         call.context.machine_id = "m-other".to_string();
@@ -2161,6 +2195,34 @@ mod tests {
         assert_eq!(recorder.refused().len(), 1, "the enabled call was routed rather than refused");
     }
 
+    /// `attach_node_services` reads the roster and attaches a generic router for exactly the
+    /// `node` services in it: ui-studio, and not the daemon-runtime ones (godot-play, 3d-previewer,
+    /// gear-zero-sync, asset-studio) nor the plugins with no service at all. Attaching twice is a
+    /// no-op under `set_service`'s first-wins rule -- the shape plan 2's post-install re-attach relies on.
+    #[test]
+    fn attach_node_services_attaches_a_router_for_each_node_service_in_the_roster_and_nothing_else() {
+        let (dir, roots) = fixture("attach-node-services");
+        let (_, _, shared) = relay_host(roots, Vec::new());
+        let node = Arc::new(crate::node_runtime::NodeRuntimeStore::with_parts(&dir, Arc::new(NoNode), Arc::new(NoNode), None, Arc::new(Vec::new)));
+        let registry = Arc::new(crate::adapters::create_adapter_registry());
+        let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
+        let built = std::sync::atomic::AtomicUsize::new(0);
+        let authorizer = || {
+            built.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let fs = Arc::new(cadre_fs::FsAuthorizer::new(cadre_fs::FsRootSources::new().build(), Arc::new(|_: &cadre_fs::FsRequester| None)));
+            crate::asset_studio::StudioAuthorizer::new(Arc::new(crate::asset_studio::ManagerSessions(manager.clone())), fs)
+        };
+        shared.attach_node_services(&authorizer, Arc::clone(&node));
+        assert!(shared.service("ui-studio").is_some(), "ui-studio is the one node service the seven ship");
+        for daemon_or_none in ["asset-studio", "godot-play", "3d-previewer", "gear-zero-sync", "desktop-pet", "zero-theme"] {
+            assert!(shared.service(daemon_or_none).is_none(), "{daemon_or_none} gets no generic router");
+        }
+        assert_eq!(built.load(std::sync::atomic::Ordering::SeqCst), 1, "one authorizer per attached router");
+        let first = shared.service("ui-studio").unwrap();
+        shared.attach_node_services(&authorizer, node);
+        assert!(Arc::ptr_eq(&first, &shared.service("ui-studio").unwrap()), "a second pass keeps the first router");
+    }
+
     /// A roster write settles **every** attached service, on whichever surface answered it.
     ///
     /// This is the reason `PluginsShared` exists: a disable that did not reach a router would leave
@@ -2176,7 +2238,7 @@ mod tests {
             roots,
             vec![
                 (crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(Arc::clone(&studio)) as Arc<dyn ServicePlugin>),
-                (crate::ui_studio::UI_STUDIO_PLUGIN_ID, Arc::new(Arc::clone(&ui_studio)) as Arc<dyn ServicePlugin>),
+                ("ui-studio", Arc::new(Arc::clone(&ui_studio)) as Arc<dyn ServicePlugin>),
             ],
         );
         // Attaching settles the whole registry from the roster on disk, so the first router is
