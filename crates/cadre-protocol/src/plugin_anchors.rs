@@ -91,7 +91,7 @@ mod tests {
             accent: "#000000".into(), accent_fg: "#000000".into(), ok: "#000000".into(), warn: "#000000".into(), err: "#000000".into(),
         };
         let manifest = PluginManifest {
-            id: "p".into(), name: "P".into(), version: "1".into(), description: None, permissions: vec![], settings: None,
+            id: "p".into(), name: "P".into(), version: "1".into(), description: None, permissions: vec![], settings: None, icon: None,
             contributions: vec![
                 PluginContribution::PluginContributionEditor(PluginContributionEditor {
                     kind: "editor".into(), id: "p.editor".into(), title: "P".into(), entry: "p.html".into(),

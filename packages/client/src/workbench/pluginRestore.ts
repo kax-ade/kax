@@ -14,7 +14,7 @@ import type { PluginScopeLevelMsg } from "@cadre/protocol";
 import type { PluginContributionStatus } from "./pluginRegistry.js";
 
 export type PluginTabWaiting = "machine-unknown" | "machine-offline" | "roster-pending" | "session-unknown" | "document-pending";
-export type PluginTabGone = "disabled" | "no-bundle" | "session-ended";
+export type PluginTabGone = "disabled" | "not-installed" | "no-bundle" | "session-ended";
 export type PluginTabState =
   | { kind: "live" }
   | { kind: "waiting"; reason: PluginTabWaiting }
@@ -24,6 +24,8 @@ export interface PluginTabFacts {
   level: PluginScopeLevelMsg;
   /** This build ships the contribution's frame document. */
   bundled: boolean;
+  /** The plugin is in the app-wide installed set (spec §3). */
+  installed: boolean;
   /** The gating machine's roster, as `pluginRegistry` mirrors it. */
   roster: PluginContributionStatus;
   /** `none` for a tab with no machine anchor; `unknown` for a machine the active connection does not list. */
@@ -39,13 +41,10 @@ export interface PluginTabFacts {
 export function pluginTabState(facts: PluginTabFacts): PluginTabState {
   // No frame document can ever appear, whatever the machine says: the tab cannot be shown by this build.
   if (!facts.bundled) return { kind: "gone", reason: "no-bundle" };
-  // An app tab is bound to no machine that could be missing; only the roster that gates it (an
-  // app-level widget is still switched on per machine until the app-wide installed set exists) speaks.
-  if (facts.level === "app") {
-    if (facts.roster === "unknown") return { kind: "waiting", reason: "roster-pending" };
-    if (facts.roster === "disabled") return { kind: "gone", reason: "disabled" };
-    return { kind: "live" };
-  }
+  // Uninstalled app-wide is a recorded answer, terminal until the Store changes it.
+  if (!facts.installed) return { kind: "gone", reason: "not-installed" };
+  // An app tab is bound to no machine that could be missing, and no machine's roster has a say in it.
+  if (facts.level === "app") return { kind: "live" };
   // A machine that is not here has not said no; it has said nothing. Offline outranks a roster that
   // was read while it was up, and a roster still on the wire outranks anything the roster could say.
   if (facts.machine === "unknown" || facts.machine === "none") return { kind: "waiting", reason: "machine-unknown" };

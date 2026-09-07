@@ -5500,6 +5500,49 @@ pub enum PluginFrameKind {
     Native,
 }
 
+/// `#/$defs/PluginIcon`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginIcon {
+    pub glyph: PluginIconGlyph,
+    pub tone: PluginIconTone,
+}
+
+/// `#/$defs/PluginIconGlyph`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PluginIconGlyph {
+    #[serde(rename = "canvas")]
+    Canvas,
+    #[serde(rename = "volume")]
+    Volume,
+    #[serde(rename = "interface")]
+    Interface,
+    #[serde(rename = "play")]
+    Play,
+    #[serde(rename = "companion")]
+    Companion,
+    #[serde(rename = "theme")]
+    Theme,
+}
+
+/// `#/$defs/PluginIconTone`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PluginIconTone {
+    #[serde(rename = "violet")]
+    Violet,
+    #[serde(rename = "emerald")]
+    Emerald,
+    #[serde(rename = "sky")]
+    Sky,
+    #[serde(rename = "rose")]
+    Rose,
+    #[serde(rename = "amber")]
+    Amber,
+    #[serde(rename = "slate")]
+    Slate,
+}
+
 /// `#/$defs/PluginId`
 pub type PluginId = String;
 
@@ -5514,6 +5557,8 @@ pub struct PluginManifest {
     pub contributions: Vec<PluginContribution>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub icon: Option<PluginIcon>,
     pub id: PluginId,
     pub name: String,
     pub permissions: Vec<PluginPermission>,

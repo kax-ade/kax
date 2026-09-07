@@ -1,5 +1,6 @@
 import type { MachinePluginStateMsg, PluginScopeLevelMsg } from "@cadre/protocol";
-import { contributionOffered } from "../workbench/pluginScope.js";
+import { bundledPluginManifests } from "../workbench/pluginBundles.js";
+import { contributionOffered, type InstalledPlugins } from "../workbench/pluginScope.js";
 
 /** One button an entry point renders: an enabled plugin's editor contribution. */
 export interface PluginHeaderAction {
@@ -19,12 +20,12 @@ export interface PluginHeaderAction {
  * stands at `session` and may offer everything; a project sidebar stands at `project` and may not
  * offer a contribution whose `scope.min` is `session`.
  */
-export function pluginHeaderActions(plugins: readonly MachinePluginStateMsg[] | undefined, level: PluginScopeLevelMsg = "session"): PluginHeaderAction[] {
+export function pluginHeaderActions(plugins: readonly MachinePluginStateMsg[] | undefined, level: PluginScopeLevelMsg, installed: InstalledPlugins): PluginHeaderAction[] {
   if (!plugins) return [];
   const actions: PluginHeaderAction[] = [];
   for (const plugin of plugins) {
     for (const contribution of plugin.manifest.contributions) {
-      if (contribution.kind !== "editor" || !contributionOffered(plugin, contribution.id, level)) continue;
+      if (contribution.kind !== "editor" || !contributionOffered(plugin, contribution.id, level, installed)) continue;
       actions.push({ pluginId: plugin.manifest.id, contributionId: contribution.id, title: contribution.title });
     }
   }
@@ -39,20 +40,20 @@ export interface PluginWidgetAction {
 }
 
 /**
- * Every `widget` contribution from every **enabled** plugin on this machine, in manifest order --
- * the same rule as {@link pluginHeaderActions}, for the other kind of UI a plugin can contribute.
- * Kept apart from it on purpose: an editor opens a tab, a widget floats over the workbench, and
- * the header renders them as different controls (an item and a checkbox). A widget floats over the
- * whole app, so it is offered at the `app` level: one whose `scope.min` is deeper is not a widget
- * this layer knows how to place, and none exists.
+ * Every `widget` contribution of every **installed** plugin this build ships, in manifest order.
+ * Kept apart from {@link pluginHeaderActions} on purpose: an editor opens a tab, a widget floats over
+ * the workbench, and the header renders them as different controls (an item and a checkbox). A
+ * widget floats over the whole app, so it is `app`-level: enumerated from this build's bundled
+ * manifests rather than any machine's roster, offered by the installed set alone, and there with
+ * no daemon in reach at all. One whose `scope.min` is deeper is not a widget this layer knows how
+ * to place, and none exists.
  */
-export function pluginWidgetActions(plugins: readonly MachinePluginStateMsg[] | undefined): PluginWidgetAction[] {
-  if (!plugins) return [];
+export function pluginWidgetActions(installed: InstalledPlugins): PluginWidgetAction[] {
   const actions: PluginWidgetAction[] = [];
-  for (const plugin of plugins) {
-    for (const contribution of plugin.manifest.contributions) {
-      if (contribution.kind !== "widget" || !contributionOffered(plugin, contribution.id, "app")) continue;
-      actions.push({ pluginId: plugin.manifest.id, contributionId: contribution.id, title: contribution.title });
+  for (const manifest of bundledPluginManifests()) {
+    for (const contribution of manifest.contributions) {
+      if (contribution.kind !== "widget" || !contributionOffered({ manifest }, contribution.id, "app", installed)) continue;
+      actions.push({ pluginId: manifest.id, contributionId: contribution.id, title: contribution.title });
     }
   }
   return actions;

@@ -1,7 +1,10 @@
 /**
  * The plugin widget layer, end to end: the Desktop Pet's `widget` contribution floating over the
  * workbench in a sandboxed frame that actually rendered its sprite, hidden and shown again from the
- * session header's plugins menu, and gone the instant its plugin is disabled.
+ * session header's plugins menu, and gone the instant its plugin is uninstalled.
+ *
+ * The pet is an `app`-level plugin (spec §3): it is offered by the app-wide *installed* set alone,
+ * so a machine going offline, or the plugin being turned off on a machine, must not touch it.
  *
  * As with `plugin-editor.spec.ts`, the frame is the assertion that matters: a box existing and a
  * frame being granted are two decisions, and only the second proves the roster, the bundle and the
@@ -103,12 +106,24 @@ test.describe("plugin widget", () => {
     await expect(widget(page).locator("iframe").contentFrame().getByTestId("desktop-pet")).toBeVisible();
   });
 
-  test("disabling the plugin removes the widget and its menu entry", async ({ page }) => {
+  test("uninstalling the plugin removes the widget and its menu entry", async ({ page }) => {
     await openScenario(page);
     await expect(widget(page)).toHaveCount(1);
-    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled("desktop-pet", false));
+    await page.evaluate(() => window.__cadreWorkbench!.setPluginInstalled("desktop-pet", false));
     await expect(widget(page)).toHaveCount(0);
     await page.getByRole("button", { name: "Plugins", exact: true }).click();
     await expect(page.getByRole("menuitemcheckbox", { name: "Desktop Pet", exact: true })).toHaveCount(0);
+  });
+
+  test("an app-level widget needs no daemon: it stays through the machine going offline and its roster switch turning off", async ({ page }) => {
+    await openScenario(page);
+    await expect(widget(page)).toHaveCount(1);
+    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled("desktop-pet", false));
+    await page.evaluate(() => window.__cadreWorkbench!.setMachineOnline(false));
+    // A frame still alive after both is the proof: neither the roster nor the machine was consulted.
+    await expect(widget(page)).toHaveCount(1);
+    await expect(widget(page).locator("iframe").contentFrame().getByTestId("desktop-pet")).toBeVisible();
+    await page.getByRole("button", { name: "Plugins", exact: true }).click();
+    await expect(page.getByRole("menuitemcheckbox", { name: "Desktop Pet", exact: true })).toHaveAttribute("aria-checked", "true");
   });
 });

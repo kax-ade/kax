@@ -19,12 +19,13 @@ import type { MachineRow } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
 import { normalize } from "../fs/sandbox.js";
 import { pluginBundleUrl } from "../workbench/pluginBundles.js";
-import { contributionScope } from "../workbench/pluginScope.js";
+import { contributionScope, isPluginInstalled } from "../workbench/pluginScope.js";
 import { registerPluginEditor, type PluginPaneRef } from "../workbench/pluginPane.js";
 import { choosePluginTarget, type PluginTargetOption } from "./pluginTarget.js";
 
 /** Why a contribution cannot be opened for some anchors, as one closed vocabulary. */
 export type PluginUnavailableReason =
+  | "not-installed"
   | "disabled-on-machine"
   | "machine-offline"
   | "machine-unknown"
@@ -68,6 +69,7 @@ export function machineSupportedLevels(
  */
 export function contributionAvailability(state: SessionState, action: PluginOpenAction, anchors: PluginAnchors & { machineId: string }): PluginUnavailableReason | undefined {
   if (pluginBundleUrl(action.pluginId, action.contributionId) === undefined) return "no-frame-bundle";
+  if (!isPluginInstalled(state.installedPlugins, action.pluginId)) return "not-installed";
   const machine = state.machines.get(anchors.machineId);
   if (!machine) return "machine-unknown";
   if (machine.online === false) return "machine-offline";

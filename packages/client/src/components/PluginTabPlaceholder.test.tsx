@@ -26,6 +26,7 @@ function mount(state: Parameters<typeof PluginTabPlaceholder>[0]["state"], onClo
   const store = createSessionStore();
   store.getState().setMachines([{ machineId: "m1", name: "Studio PC", online: true, capabilities: [], lastSeenAt: "" }]);
   store.getState().setMachinePlugins("m1", [studio], { supportedLevels: ["machine", "project", "session"] });
+  store.getState().setPluginInstalled("asset-studio", true);
   mirrorMachinePlugins("m1", [studio]);
   store.getState().applyEvent({ type: "project.list.result", projects: [{ projectId: "p1", machineId: "m1", name: "Game", path: "/game", health: "ok",
     vcs: { kind: "none", config: {}, capabilities: { isolation: "none", branches: false, aheadBehind: false, merge: false, fileStatus: false, stage: false, needsConnection: false }, refKind: "none" } }] });

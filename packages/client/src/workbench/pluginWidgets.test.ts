@@ -1,15 +1,24 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  installPluginWidgetStorage,
   movePluginWidget,
   onPluginWidgetPrefsChanged,
   pluginWidgetPrefs,
+  readPluginWidgetPrefs,
   resetPluginWidgetPrefsForTest,
   setPluginWidgetHidden,
   widgetFits,
   widgetPlacement,
+  type PluginWidgetPrefs,
 } from "./pluginWidgets.js";
 
 const VIEWPORT = { width: 1280, height: 800 };
+
+/** A storage seam over one variable, standing in for `Settings.pluginWidgets`. */
+function memoryStorage(initial: unknown = undefined) {
+  let held: unknown = initial;
+  return { read: () => held, write: (next: Record<string, PluginWidgetPrefs>) => { held = next; }, get held() { return held; } };
+}
 
 afterEach(() => {
   resetPluginWidgetPrefsForTest();
@@ -32,10 +41,27 @@ describe("pluginWidgets", () => {
     expect(pluginWidgetPrefs("desktop-pet", "desktop-pet.widget")).toEqual({ hidden: true, dx: -40, dy: 12.5 });
     expect(pluginWidgetPrefs("other", "other.widget")).toEqual({ hidden: false, dx: 0, dy: 0 });
     off();
-    // A fresh read from storage sees the same document.
-    resetPluginWidgetPrefsForTest.call(undefined);
-    localStorage.setItem("cadre.pluginWidgets", JSON.stringify({ [JSON.stringify(["desktop-pet", "desktop-pet.widget"])]: { hidden: true, dx: -40, dy: 12.5 } }));
+  });
+
+  it("writes through the installed storage and reads a fresh page's preferences back from it", () => {
+    const storage = memoryStorage();
+    installPluginWidgetStorage(storage);
+    setPluginWidgetHidden("desktop-pet", "desktop-pet.widget", true);
+    movePluginWidget("desktop-pet", "desktop-pet.widget", -40, 12.5, VIEWPORT);
+    expect(storage.held).toEqual({ [JSON.stringify(["desktop-pet", "desktop-pet.widget"])]: { hidden: true, dx: -40, dy: 12.5 } });
+    // A fresh page installs the same storage and sees the same document.
+    resetPluginWidgetPrefsForTest();
+    installPluginWidgetStorage(memoryStorage(storage.held));
     expect(pluginWidgetPrefs("desktop-pet", "desktop-pet.widget")).toEqual({ hidden: true, dx: -40, dy: 12.5 });
+  });
+
+  it("installing the storage replaces what the page held and tells listeners", () => {
+    setPluginWidgetHidden("p", "c", true);
+    const heard = vi.fn();
+    onPluginWidgetPrefsChanged(heard);
+    installPluginWidgetStorage(memoryStorage({ [JSON.stringify(["p", "c"])]: { hidden: false, dx: 5, dy: 0 } }));
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(pluginWidgetPrefs("p", "c")).toEqual({ hidden: false, dx: 5, dy: 0 });
   });
 
   it("ignores a hidden write that changes nothing, and clamps or drops a malformed offset", () => {
@@ -45,20 +71,23 @@ describe("pluginWidgets", () => {
     expect(heard).not.toHaveBeenCalled();
     movePluginWidget("p", "c", Number.NaN, 1e9, VIEWPORT);
     expect(pluginWidgetPrefs("p", "c")).toEqual({ hidden: false, dx: 0, dy: 96 });
-    localStorage.setItem("cadre.pluginWidgets", "{not json");
-    resetPluginWidgetPrefsForTest.call(undefined);
-    localStorage.setItem("cadre.pluginWidgets", "{not json");
+    // A document that is not a preference map, or whose entries are not preferences.
+    expect(readPluginWidgetPrefs("{not json")).toEqual({});
+    expect(readPluginWidgetPrefs({ a: { hidden: "yes", dx: "x", dy: null }, b: 3 })).toEqual({ a: { hidden: false, dx: 0, dy: 0 } });
+    resetPluginWidgetPrefsForTest();
+    installPluginWidgetStorage({ read: () => { throw new Error("unreadable"); }, write: () => { throw new Error("full"); } });
     expect(pluginWidgetPrefs("p", "c")).toEqual({ hidden: false, dx: 0, dy: 0 });
+    setPluginWidgetHidden("p", "c", true);
+    expect(pluginWidgetPrefs("p", "c").hidden).toBe(true);
   });
 
-  it("survives a browser with no storage", () => {
-    vi.stubGlobal("localStorage", undefined);
+  it("keeps preferences for the page when no storage is installed", () => {
     setPluginWidgetHidden("p", "c", true);
     expect(pluginWidgetPrefs("p", "c").hidden).toBe(true);
   });
 
   it("normalises an old off-screen offset before applying the next drag", () => {
-    localStorage.setItem("cadre.pluginWidgets", JSON.stringify({
+    installPluginWidgetStorage(memoryStorage({
       [JSON.stringify(["desktop-pet", "desktop-pet.widget"])]: { hidden: false, dx: 400, dy: 0 },
     }));
     expect(pluginWidgetPrefs("desktop-pet", "desktop-pet.widget").dx).toBe(400);
