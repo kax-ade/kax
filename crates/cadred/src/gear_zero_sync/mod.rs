@@ -675,6 +675,8 @@ impl Router {
             state.error = None;
             state.log.push("开始同步".into());
             save(&dir.join("state.json"), &state)?;
+            let task_id = state.operation.clone()
+                .ok_or_else(|| fail("TASK_MISSING", "没有可继续的任务。"))?;
             let router = self.clone();
             let workdir = dir.clone();
             let resumed = action == "resume";
@@ -697,7 +699,7 @@ impl Router {
                 return Err(fail("PLUGIN_DISABLED", "插件已停用。"));
             }
             tasks.insert(dir, task.abort_handle());
-            return Ok(json!({"started":true}));
+            return Ok(json!({"started":true,"taskId":task_id}));
         }
         Err(fail("UNKNOWN_METHOD", "未知操作。"))
     }
