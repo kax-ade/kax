@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useController } from "../../react/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
@@ -102,6 +102,8 @@ export function GeneralSection({
   const t = useT();
   const controller = useController();
   const manageable = useMachineManageable(machineId);
+  /* Per instance, for the reason `DefaultNameField` gives: two of these can be mounted at once. */
+  const nameFieldId = useId();
   /*
     The roster row rather than the route's `machineName`, so the field and the helper line update
     when a rename lands — including one this reader just made, which comes back as a broadcast. The
@@ -197,10 +199,17 @@ export function GeneralSection({
         called, and what Reset below returns to. The workspace's override is the exception to it, so
         it reads second.
       */}
-      <DefaultNameField machineId={machineId} mayEdit={access === "local" || manageable} />
+      {/*
+        Keyed on the machine, so an identity change is a remount rather than a prop change. The local
+        row's id moves once ("local" -> the daemon's real id), and a prop change would leave one render
+        in which the field addressed the new id while still holding the previous read's CAS token;
+        keying makes "the token belongs to the machine addressed" true by construction rather than by a
+        generation guard that only catches up in an effect. Raised by an independent review.
+      */}
+      <DefaultNameField key={machineId} machineId={machineId} mayEdit={access === "local" || manageable} />
 
       <div className="flex flex-col gap-1">
-        <Label htmlFor="machine-name" className="text-xs font-medium text-muted-foreground">
+        <Label htmlFor={nameFieldId} className="text-xs font-medium text-muted-foreground">
           {t("machine.settings.nameLabel")}
         </Label>
         <form
@@ -211,7 +220,7 @@ export function GeneralSection({
           }}
         >
           <Input
-            id="machine-name"
+            id={nameFieldId}
             aria-label={t("machine.settings.nameAria")}
             className="max-w-xs"
             value={name}
@@ -337,6 +346,12 @@ function DefaultNameField({ machineId, mayEdit }: { machineId: string; mayEdit: 
   const t = useT();
   const controller = useController();
   const daemon = useLocalDaemonControls();
+  /*
+    A per-instance id for the label, not a fixed one: the app dialog can render this box's General
+    over a machine page that has its own mounted, and two `htmlFor`s naming one id would let a screen
+    reader announce the wrong field. Raised by an independent review.
+  */
+  const fieldId = useId();
 
   const [value, setValue] = useState("");
   const [hostname, setHostname] = useState("");
@@ -346,20 +361,18 @@ function DefaultNameField({ machineId, mayEdit }: { machineId: string; mayEdit: 
   const [saved, setSaved] = useState(false);
   const [loaded, setLoaded] = useState(false);
   /**
-   * Which read or write is the live one.
-   *
-   * The id this field addresses **does move** for the local box: its row is seeded `"local"` and
-   * adopts the daemon's real id when `daemon.info.result` lands. It is the same box and the same
-   * file either side of that, so the CAS token stays valid across it -- but the guard costs nothing
-   * and means the invariant is enforced rather than argued.
+   * Which read or write is the live one -- the one that started last. A read that lands after a
+   * daemon restart has re-issued it, or a save that resolves after the component is gone, must not
+   * write its answer over the newer state. (The machine id itself cannot move under this component:
+   * the parent keys it on `machineId`, so a different machine is a different instance.)
    */
   const generation = useRef(0);
   const daemonState = daemon.status?.state;
 
   useEffect(() => {
     const mine = ++generation.current;
-    // Cleared first, so a stale value is never on screen beside a new machine's placeholder while
-    // its read is in flight -- and so a save cannot go out carrying the previous one's token.
+    // Cleared first, so a stale value is never on screen while a re-read is in flight -- and so a
+    // save cannot go out carrying a token the daemon has since moved past.
     setLoaded(false);
     setVersion(undefined);
     void controller
@@ -409,7 +422,7 @@ function DefaultNameField({ machineId, mayEdit }: { machineId: string; mayEdit: 
 
   return (
     <div className="flex flex-col gap-1">
-      <Label htmlFor="machine-default-name" className="text-xs font-medium text-muted-foreground">
+      <Label htmlFor={fieldId} className="text-xs font-medium text-muted-foreground">
         {t("machine.settings.defaultNameLabel")}
       </Label>
       <form
@@ -422,7 +435,7 @@ function DefaultNameField({ machineId, mayEdit }: { machineId: string; mayEdit: 
         }}
       >
         <Input
-          id="machine-default-name"
+          id={fieldId}
           aria-label={t("machine.settings.defaultNameAria")}
           className="max-w-xs"
           // The machine's own fallback, not this window's: on a remote box the reader's hostname

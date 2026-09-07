@@ -302,6 +302,41 @@ describe("machine settings, general", () => {
     expect(screen.getByText("Only the machine's owner can change what it calls itself.")).toBeTruthy();
   });
 
+  /**
+   * Two General sections can be on screen at once: the app dialog renders this box's over a machine
+   * page that has its own mounted (design 2026-09-07). Fixed element ids would give both fields one
+   * id, and a label's `htmlFor` would then resolve to whichever came first. Raised by an independent
+   * review.
+   */
+  it("gives each mounted General its own field ids, so two at once do not share a label", async () => {
+    const store = createSessionStore();
+    store.getState().setMachines([machineRow(), machineRow({ machineId: "m-2", name: "Lab" })]);
+    store.getState().setMachineAccess([
+      { machineId: "m-1", permission: "write", manage: true },
+      { machineId: "m-2", permission: "write", manage: true },
+    ]);
+    render(
+      <AppProvider value={{ store, controller: stubController() }}>
+        <MachineSettingsPage route={{ page: "machine", machineId: "m-1", machineName: "Studio", section: "general", nonce: 1 }} />
+        <MachineSettingsPage route={{ page: "machine", machineId: "m-2", machineName: "Lab", section: "general", nonce: 1 }} />
+      </AppProvider>,
+    );
+    const own = await screen.findAllByLabelText("default machine name");
+    const workspace = screen.getAllByLabelText("machine name");
+    expect(own).toHaveLength(2);
+    expect(workspace).toHaveLength(2);
+    const ids = [...own, ...workspace].map((el) => el.id);
+    expect(ids.every((id) => id !== "")).toBe(true);
+    expect(new Set(ids).size).toBe(4);
+    // And each label reaches its own field: clicking the text focuses the input beside it, not the
+    // first one with that id in the document.
+    for (const label of screen.getAllByText("Machine's own name")) {
+      expect(document.getElementById(label.getAttribute("for") ?? "")).toBe(
+        label.parentElement?.querySelector("input"),
+      );
+    }
+  });
+
   /** A daemon too old to answer never resolves the read, and the field simply never appears. */
   it("hides the machine's own name when its daemon cannot answer", async () => {
     mount(
