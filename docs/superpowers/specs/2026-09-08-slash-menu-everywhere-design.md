@@ -83,7 +83,8 @@ Vec<SlashCommand>` — pure file reading, unit-tested against a fixture tree. Th
 (`spawn_blocking`), because the walk touches every enabled plugin's directory.
 
 `State::session_commands(session_id, fallback)` becomes: CADRE's rows, then the **live** vendor list
-if it is non-empty, else `fallback`. Callers:
+once the agent has spoken at all (`vendor_commands_revision() > 0`, even if what it said is
+"nothing"), else `fallback`. Callers:
 
 - `ops::attach` computes the fallback for the session's `(vendor, cwd)` before `with_state` and
   passes it to `reply_session_commands`.
