@@ -1105,6 +1105,9 @@
           "$ref": "#/$defs/MachineModelsWriteCmd"
         },
         {
+          "$ref": "#/$defs/CommandsList"
+        },
+        {
           "$ref": "#/$defs/MachineNameReadCmd"
         },
         {
@@ -1358,6 +1361,69 @@
       "type": "string",
       "minLength": 1
     },
+    "CommandsList": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "commands.list"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "vendor",
+        "cwd",
+        "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "CommandsListResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "commands.list.result"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SlashCommand"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "vendor",
+        "cwd",
+        "commands"
+      ],
+      "additionalProperties": false
+    },
     "ConversationId": {
       "type": "string",
       "minLength": 1
@@ -1445,6 +1511,9 @@
         },
         {
           "$ref": "#/$defs/SessionCommands"
+        },
+        {
+          "$ref": "#/$defs/CommandsListResult"
         },
         {
           "$ref": "#/$defs/Turn"
