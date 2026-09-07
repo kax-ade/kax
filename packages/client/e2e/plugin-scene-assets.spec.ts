@@ -5,7 +5,7 @@ import { gotoScenario } from "./_ready.js";
 test("saved scene assets can be selected, isolated, grouped, restored and sent for improvement", async ({page}) => {
   await gotoScenario(page,"buddy-3d-previewer");
   await page.evaluate(()=>window.__cadreWorkbench!.buddySettled());
-  await openPluginEditor(page,"3D asset studio");
+  await openPluginEditor(page,"3D Asset Studio");
   const frame=page.locator("[data-cadre-plugin-pane] iframe").contentFrame();
   await expect(frame.getByTestId("3d-previewer")).toHaveAttribute("data-pbr-ready","1");
   await frame.getByRole("button",{name:"Godot 场景",exact:true}).click();
@@ -32,7 +32,7 @@ test("saved scene assets can be selected, isolated, grouped, restored and sent f
 });
 
 test("embedded model images decode under the shipped CSP",async({page})=>{
-  await gotoScenario(page,"buddy-3d-previewer");await page.evaluate(()=>window.__cadreWorkbench!.buddySettled());await openPluginEditor(page,"3D asset studio");
+  await gotoScenario(page,"buddy-3d-previewer");await page.evaluate(()=>window.__cadreWorkbench!.buddySettled());await openPluginEditor(page,"3D Asset Studio");
   const frame=page.locator("[data-cadre-plugin-pane] iframe").contentFrame();
   await frame.getByRole("option").filter({hasText:"assets/models/crate.glb"}).click();
   await expect(frame.getByTestId("3d-previewer")).toHaveAttribute("data-pbr-model","assets/models/crate.glb");
