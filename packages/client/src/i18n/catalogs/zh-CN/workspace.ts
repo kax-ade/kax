@@ -134,6 +134,7 @@ export const workspace = {
     contributions: "功能",
     permissionNetwork: "网络",
     permissionStorage: "存储",
+    permissionDownloads: "下载",
     kindEditor: "编辑器",
     kindWidget: "小组件",
     kindTheme: "主题",

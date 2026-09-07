@@ -8,9 +8,9 @@ import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import { isWorkbenchStarted } from "./host.js";
 import { attachPluginBridge, randomPluginInstanceId, type PluginBridgeHost } from "./pluginBridge.js";
 import { pluginEditorMatches, type PluginEditorRef } from "./pluginEditorInput.js";
-import { pluginBundleUrl, pluginFrameSandbox } from "./pluginBundles.js";
+import { bundledPluginManifest, pluginBundleUrl, pluginFrameSandbox } from "./pluginBundles.js";
 import { pluginAssetOriginState, whenPluginAssetOriginResolved } from "./pluginAssetOrigin.js";
-import { onMachinePluginsChanged, pluginContributionStatus } from "./pluginRegistry.js";
+import { machinePlugin, onMachinePluginsChanged, pluginContributionStatus, type PluginContributionStatus } from "./pluginRegistry.js";
 import { pluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginSaveDirty, onPluginSaveChanged, confirmPluginClose, guardPluginNavigation } from "./pluginSaves.js";
 import { registerGodotPlayFrame, type GodotPlayFrame } from "../plugins/godotPlayNative.js";
@@ -91,16 +91,47 @@ interface Disposable {
  * is now asked per call, through the runtime seam -- see this module's header.
  */
 export interface PluginFrameTarget extends PluginPaneRef {
-  machineId: string;
+  /**
+   * The machine whose roster gates this frame when the frame itself has no machine anchor -- an
+   * `app`-level widget, which until the app-wide installed set exists is still switched on per
+   * machine. Never sent to the frame: it is the gate, not an anchor.
+   */
+  rosterMachineId?: string;
   /** Human-readable frame title for accessibility; it is not bridge identity. */
   title?: string;
 }
 
 /**
- * **May this viewer mutate this session right now?** Read live, on every mutating bridge call.
+ * The manifest that describes this frame's plugin: the gating machine's roster entry, else this
+ * build's bundled copy (an `app` frame with no machine, or a roster not yet read).
+ */
+function frameManifest(target: { machineId?: string; rosterMachineId?: string; pluginId: string }) {
+  const gate = target.rosterMachineId ?? target.machineId;
+  return (gate ? machinePlugin(gate, target.pluginId)?.manifest : undefined) ?? bundledPluginManifest(target.pluginId);
+}
+
+/**
+ * Whether this frame may load, as the roster of its gating machine says. A frame with no gate at
+ * all -- an `app` frame with nothing to consult -- is admitted when this build bundles the
+ * contribution: there is no machine whose roster could say otherwise.
+ */
+function frameStatus(target: { machineId?: string; rosterMachineId?: string; pluginId: string; contributionId: string }): PluginContributionStatus {
+  const gate = target.rosterMachineId ?? target.machineId;
+  if (gate !== undefined) return pluginContributionStatus(gate, target.pluginId, target.contributionId);
+  return bundledPluginManifest(target.pluginId)?.contributions.some((c) => c.id === target.contributionId) ? "enabled" : "disabled";
+}
+
+/** How the editor's document is hosted, as its manifest declares; a plain iframe unless it says `native`. */
+function frameKindOf(target: { machineId?: string; rosterMachineId?: string; pluginId: string; contributionId: string }): "iframe" | "native" {
+  const contribution = frameManifest(target)?.contributions.find((c) => c.id === target.contributionId);
+  return contribution?.kind === "editor" && contribution.frame === "native" ? "native" : "iframe";
+}
+
+/**
+ * **May this viewer mutate this target right now?** Read live, on every mutating bridge call.
  */
 function canWriteNow(target: PluginFrameTarget): boolean {
-  return pluginContributionStatus(target.machineId, target.pluginId, target.contributionId) === "enabled"
+  return frameStatus(target) === "enabled"
     && (pluginHostRuntime()?.canWrite(target.machineId, target.sessionId, target.workspacePath, target.contextId) ?? false);
 }
 
@@ -218,7 +249,7 @@ export class PluginFrameController {
     this.teardownFrame();
     this.target = target;
     this.unsubscribe ??= onMachinePluginsChanged((machineId) => {
-      if (machineId === this.target?.machineId) this.reconcile();
+      if (machineId === (this.target?.rosterMachineId ?? this.target?.machineId)) this.reconcile();
     });
     this.reconcile();
   }
@@ -255,7 +286,7 @@ export class PluginFrameController {
       this.teardownFrame();
       return;
     }
-    const status = pluginContributionStatus(target.machineId, target.pluginId, target.contributionId);
+    const status = frameStatus(target);
     // Unknown grants no frame: the roster is the authority on whether this tab may load, and a
     // frame already built is torn down until the roster is back to vouch for it.
     if (status === "unknown") {
@@ -304,12 +335,12 @@ export class PluginFrameController {
 
   private createFrame(target: PluginFrameTarget, srcdoc: string): void {
     const iframe = document.createElement("iframe");
-    // `allow-scripts`, plus `allow-downloads` only where a contribution needs it (see
-    // `pluginFrameSandbox`) -- never `allow-same-origin`, which is what makes this an opaque
-    // origin with no access to this page's DOM, storage or Tauri globals. Set as an attribute
-    // rather than the `sandbox` IDL property for the same reason every value here is a plain
-    // string: there is no ambiguity about how it serialises.
-    iframe.setAttribute("sandbox", pluginFrameSandbox(target.pluginId, target.contributionId));
+    // `allow-scripts`, plus `allow-downloads` only where the plugin's manifest declares that
+    // permission (see `pluginFrameSandbox`) -- never `allow-same-origin`, which is what makes this
+    // an opaque origin with no access to this page's DOM, storage or Tauri globals. Set as an
+    // attribute rather than the `sandbox` IDL property for the same reason every value here is a
+    // plain string: there is no ambiguity about how it serialises.
+    iframe.setAttribute("sandbox", pluginFrameSandbox(frameManifest(target)?.permissions ?? []));
     iframe.title = target.title ?? target.pluginId;
     iframe.style.width = "100%";
     iframe.style.height = "100%";
@@ -488,9 +519,14 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
 
     class PluginEditorPane extends EditorPane {
       private host: HTMLElement | undefined;
-      private godotParent: HTMLElement | undefined;
-      private readonly godotFrames = new Map<PluginEditorInput, { container: HTMLElement; frames: PluginFrameController; close: Disposable }>();
-      private activeGodot: PluginEditorInput | undefined;
+      private nativeParent: HTMLElement | undefined;
+      /**
+       * Editors whose manifest says `frame: "native"`, each kept in its own retained container: a
+       * native view must stay DOM-connected to keep its MessagePort and lease alive, so these are
+       * hidden and shown rather than rebuilt when the tab changes.
+       */
+      private readonly nativeFrames = new Map<PluginEditorInput, { container: HTMLElement; frames: PluginFrameController; close: Disposable }>();
+      private activeNative: PluginEditorInput | undefined;
       private editorVisible = true;
       private contextLabel: HTMLElement | undefined;
       /**
@@ -505,7 +541,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       constructor(group: ConstructorParameters<typeof EditorPane>[1]) {
         super(PLUGIN_EDITOR_TYPE_ID, group);
         this._register(group.onDidCloseEditor(event => {
-          if (event.editor instanceof PluginEditorInput) this.disposeGodot(event.editor);
+          if (event.editor instanceof PluginEditorInput) this.disposeNative(event.editor);
         }));
       }
 
@@ -527,10 +563,10 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         this.contextLabel = contextLabel;
         this.host = host;
         this.frames.attachTo(host);
-        // EditorPanes removes its .editor-instance on a switch to a file editor. Godot's iframe
+        // EditorPanes removes its .editor-instance on a switch to a file editor. A native frame
         // must remain connected to keep its MessagePort and lease alive, so retain it beside that
         // removable container, inside the same editor group's stable content area.
-        this.godotParent = parent.parentElement!;
+        this.nativeParent = parent.parentElement!;
       }
 
       override async setInput(
@@ -541,11 +577,11 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       ): Promise<void> {
         await super.setInput(input, options, context, token);
         if (!(input instanceof PluginEditorInput)) return;
-        for (const retained of this.godotFrames.values()) {
+        for (const retained of this.nativeFrames.values()) {
           retained.frames.setVisible(false);
           retained.container.style.display = "none";
         }
-        this.activeGodot = undefined;
+        this.activeNative = undefined;
         if (this.contextLabel) {
           this.contextLabel.hidden = input.workspacePath === undefined;
           this.contextLabel.textContent = input.getDescription() ?? "";
@@ -556,9 +592,9 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
           workspacePath: input.workspacePath, contextId: input.contextId,
           machineId: input.machineId, title: input.getName(),
         };
-        if (input.pluginId === "godot-play" && input.contributionId === "godot-play.editor") {
+        if (frameKindOf(input) === "native") {
           this.frames.clear();
-          let retained = this.godotFrames.get(input);
+          let retained = this.nativeFrames.get(input);
           if (!retained) {
             const container = document.createElement("div");
             container.style.cssText = "position:absolute;inset:0;overflow:hidden;display:none;flex-direction:column";
@@ -568,17 +604,17 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
             pane.style.cssText = "flex:1;min-height:0;overflow:hidden";
             pane.setAttribute("data-cadre-plugin-pane", "");
             container.appendChild(pane);
-            if (getComputedStyle(this.godotParent!).position === "static") this.godotParent!.style.position = "relative";
-            this.godotParent!.appendChild(container);
+            if (getComputedStyle(this.nativeParent!).position === "static") this.nativeParent!.style.position = "relative";
+            this.nativeParent!.appendChild(container);
             const frames = new PluginFrameController(target => { void closePluginTab(target); });
             frames.setVisible(false);
             frames.attachTo(pane);
-            retained = { container, frames, close: input.onWillDispose(() => this.disposeGodot(input)) };
-            this.godotFrames.set(input, retained);
+            retained = { container, frames, close: input.onWillDispose(() => this.disposeNative(input)) };
+            this.nativeFrames.set(input, retained);
             frames.setTarget(target);
           }
           this.contextLabel!.hidden = true;
-          this.activeGodot = input;
+          this.activeNative = input;
           retained.container.style.display = this.editorVisible ? "flex" : "none";
           retained.frames.setVisible(this.editorVisible);
           return;
@@ -588,11 +624,11 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
 
       override clearInput(): void {
         this.frames.clear();
-        for (const retained of this.godotFrames.values()) {
+        for (const retained of this.nativeFrames.values()) {
           retained.frames.setVisible(false);
           retained.container.style.display = "none";
         }
-        this.activeGodot = undefined;
+        this.activeNative = undefined;
         if (this.contextLabel) { this.contextLabel.hidden = true; this.contextLabel.textContent = ""; }
         super.clearInput();
       }
@@ -601,21 +637,21 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         super.setEditorVisible(visible);
         this.editorVisible = visible;
         this.frames?.setVisible(visible);
-        const retained = this.activeGodot && this.godotFrames.get(this.activeGodot);
+        const retained = this.activeNative && this.nativeFrames.get(this.activeNative);
         if (retained) {
           retained.frames.setVisible(visible);
           retained.container.style.display = visible ? "flex" : "none";
         }
       }
 
-      private disposeGodot(input: PluginEditorInput): void {
-        const retained = this.godotFrames.get(input);
+      private disposeNative(input: PluginEditorInput): void {
+        const retained = this.nativeFrames.get(input);
         if (!retained) return;
-        this.godotFrames.delete(input);
+        this.nativeFrames.delete(input);
         retained.close.dispose();
         retained.frames.dispose();
         retained.container.remove();
-        if (this.activeGodot === input) this.activeGodot = undefined;
+        if (this.activeNative === input) this.activeNative = undefined;
       }
 
       override layout(dimension: { width: number; height: number }): void {
@@ -625,7 +661,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       }
 
       override dispose(): void {
-        for (const input of this.godotFrames.keys()) this.disposeGodot(input);
+        for (const input of this.nativeFrames.keys()) this.disposeNative(input);
         this.frames.dispose();
         super.dispose();
       }
@@ -684,7 +720,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
     }
 
     /** Close one specific tab -- what a pane's own controller asks for when its target is refused. */
-    async function closePluginTab(target: PluginPaneRef & { machineId: string }): Promise<void> {
+    async function closePluginTab(target: PluginPaneRef): Promise<void> {
       for (const group of groupsService.groups) {
         const matching = group.editors.filter(
           (editor: unknown) =>
@@ -709,7 +745,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
     return {
       async open(ref, machineId, title) {
         ref = { ...ref, machineId, contextId: ref.contextId ?? pluginHostRuntime()?.currentContextId?.() };
-        if (!validPluginScope(ref)) throw new Error("A plugin needs exactly one session or project context.");
+        if (!validPluginScope(ref)) throw new Error("A plugin needs a well-formed scope: a chat or a directory must name its machine.");
         if (ref.contextId !== undefined && ref.contextId !== pluginHostRuntime()?.currentContextId?.()) return;
         // A known no is refused before a tab exists at all, rather than opened and then closed a
         // tick later by the controller. `unknown` still opens: the roster is the authority on

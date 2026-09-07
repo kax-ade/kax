@@ -197,6 +197,7 @@ export const workspace = {
     contributions: "Contributions",
     permissionNetwork: "Network",
     permissionStorage: "Storage",
+    permissionDownloads: "Downloads",
     kindEditor: "Editor",
     kindWidget: "Widget",
     kindTheme: "Theme",

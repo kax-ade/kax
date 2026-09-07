@@ -57,6 +57,7 @@ const KIND_KEYS: Record<Contribution["kind"], MessageKey> = {
 const PERMISSION_KEYS = {
   network: "workspace.pluginStore.permissionNetwork",
   storage: "workspace.pluginStore.permissionStorage",
+  downloads: "workspace.pluginStore.permissionDownloads",
 } as const satisfies Record<PluginState["manifest"]["permissions"][number], MessageKey>;
 
 function contributionName(contribution: Contribution): string {

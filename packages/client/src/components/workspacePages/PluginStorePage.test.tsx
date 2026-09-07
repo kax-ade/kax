@@ -28,8 +28,8 @@ const PLUGIN: MachinePluginStateMsg = {
     description: "Generate and manage game assets from within CADRE.",
     permissions: ["network", "storage"],
     contributions: [
-      { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" },
-      { kind: "service", id: "asset-studio.service", name: "Asset Studio Service" },
+      { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
+      { kind: "service", id: "asset-studio.service", name: "Asset Studio Service", scope: { min: "project", max: "session" } },
     ],
   },
   enabled: false,
@@ -89,7 +89,7 @@ const FUTURE_PLUGIN: MachinePluginStateMsg = {
     version: "0.1.0",
     description: "A future widget contribution.",
     permissions: [],
-    contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "pet.html" }],
+    contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "pet.html", scope: { min: "app", max: "app" } }],
   },
   enabled: false,
 };

@@ -7,7 +7,8 @@ export interface PluginBridgeIdentity {
   pluginId: string;
   contributionId: string;
   instanceId: string;
-  machineId: string;
+  /** Absent for an `app`-level frame, which is bound to no machine. */
+  machineId?: string;
   sessionId?: string;
   workspacePath?: string;
   contextId?: string;
@@ -48,6 +49,18 @@ export interface PluginBridgeCallContext {
 export type PluginBridgeMethodHandler = (
   params: unknown,
   identity: PluginBridgeIdentity,
+  context: PluginBridgeCallContext,
+) => Promise<unknown> | unknown;
+
+/**
+ * A frame bound to a machine -- every scope level but `app`. What a bridge that forwards to the
+ * daemon, reads a machine's files or writes to a chat needs from its identity.
+ */
+export type PluginMachineBridgeIdentity = PluginBridgeIdentity & { machineId: string };
+
+export type PluginMachineBridgeMethodHandler = (
+  params: unknown,
+  identity: PluginMachineBridgeIdentity,
   context: PluginBridgeCallContext,
 ) => Promise<unknown> | unknown;
 
@@ -117,7 +130,7 @@ export interface PluginBridgeInit {
   pluginId: string;
   contributionId: string;
   instanceId: string;
-  machineId: string;
+  machineId?: string;
   sessionId?: string;
   workspacePath?: string;
   contextId?: string;
@@ -467,6 +480,26 @@ export function registerPluginBridgeMethod(
   return () => {
     if (methodRegistry.get(key) === registration) methodRegistry.delete(key);
   };
+}
+
+/**
+ * {@link registerPluginBridgeMethod} for a method that needs a machine: the handler receives a
+ * {@link PluginMachineBridgeIdentity}, and a call from a frame with no machine anchor (an `app`
+ * frame) is refused here, before the handler, with the same shape any other refusal takes.
+ */
+export function registerMachinePluginBridgeMethod(
+  pluginId: string,
+  contributionId: string,
+  method: string,
+  registration: Omit<PluginBridgeMethodRegistration, "handler"> & { handler: PluginMachineBridgeMethodHandler },
+): () => void {
+  return registerPluginBridgeMethod(pluginId, contributionId, method, {
+    ...registration,
+    handler: (params, identity, context) => {
+      if (identity.machineId === undefined) throw new Error(`${method} needs a plugin bound to a machine.`);
+      return registration.handler(params, identity as PluginMachineBridgeIdentity, context);
+    },
+  });
 }
 
 function getPluginBridgeMethod(

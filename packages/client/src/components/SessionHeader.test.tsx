@@ -120,7 +120,7 @@ function assetStudioPlugin(enabled: boolean): MachinePluginStateMsg {
       version: "0.1.0",
       permissions: ["network", "storage"],
       contributions: [
-        { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" },
+        { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
       ],
     },
     enabled,
