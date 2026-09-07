@@ -5524,7 +5524,7 @@ pub enum PluginInstallSource {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PluginInstalled {
     #[serde(rename = "installedAt")]
-    pub installed_at: String,
+    pub installed_at: Timestamp,
     pub platform: PluginPlatform,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub sha256: Option<String>,

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MachineId, RequestId, SessionId } from "./primitives.js";
+import { MachineId, RequestId, SessionId, Timestamp } from "./primitives.js";
 
 /**
  * # Plugins
@@ -17,8 +17,16 @@ import { MachineId, RequestId, SessionId } from "./primitives.js";
  * directories on the daemon's disk (`<state_dir>/<id>.json`, `<state_dir>/plugins/<id>/`).
  */
 export const PluginId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}(?:\.[a-z0-9][a-z0-9-]{0,63})?$/);
-/** Semver with an optional pre-release, no build metadata: what `engines.cadre` ranges compare. */
-export const PluginVersion = z.string().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
+/**
+ * Semver with an optional pre-release, no build metadata: what `engines.cadre` ranges compare.
+ * No leading zeros, because the Rust `semver` crate the daemon compares with refuses them, and a
+ * version zod admits that Rust cannot parse would be a package the Store lists and the daemon
+ * cannot load. Bounded because the pre-release tail is otherwise open-ended.
+ */
+export const PluginVersion = z
+  .string()
+  .max(64)
+  .regex(/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/);
 /** The CADRE versions a package works with, as a semver range (`>=0.2.0`, `^0.2`, `*`). */
 export const PluginEngines = z.object({ cadre: z.string().min(1).max(64) });
 export type PluginEnginesMsg = z.infer<typeof PluginEngines>;
@@ -235,9 +243,10 @@ export type PluginManifestMsg = z.infer<typeof PluginManifest>;
  * invisible to the JSON Schema emitter, so `schema/fence.test.ts` requires every one to be
  * transcribed into `refinements.json` as `if`/`then`/`else`, fuzzed, vectored and run by the Go
  * conformance runner — and the generated Rust struct could still not carry it, since both fields
- * stay `Option` whatever `runtime` says. The daemon validates a package on load and at install
- * (spec 2026-09-08 §2.1, §2.2) and applies this rule there in Rust; the client applies it here
- * before it trusts a roster entry. Run it after `PluginManifest.parse`, never instead of it.
+ * stay `Option` whatever `runtime` says. Once the daemon loads packages (spec 2026-09-08 §2.1,
+ * §2.2) it applies this rule in Rust on load and at install, and a client that receives a roster
+ * can apply it here before trusting an entry. Run it after `PluginManifest.parse`, never instead
+ * of it.
  */
 export const validatePluginManifest = (manifest: PluginManifestMsg): string[] => {
   const problems: string[] = [];
@@ -264,7 +273,7 @@ export const PluginInstalled = z.object({
   source: PluginInstallSource,
   url: z.string().max(2048).optional(),
   sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
-  installedAt: z.string().min(1),
+  installedAt: Timestamp,
   platform: PluginPlatform,
 });
 export type PluginInstalledMsg = z.infer<typeof PluginInstalled>;
@@ -275,7 +284,11 @@ export const PluginShadowed = z.object({ version: PluginVersion });
 export const MachinePluginState = z.object({
   manifest: PluginManifest,
   enabled: z.boolean(),
-  /** Absent only from a pre-package daemon; new daemons always send it. */
+  /**
+   * Optional because today's daemon does not send it: the package loader (spec 2026-09-08 §2.1)
+   * is what fills it, for bundled and installed packages alike. A client reading a roster without
+   * it is talking to a daemon that predates packages.
+   */
   installed: PluginInstalled.optional(),
   shadowed: PluginShadowed.optional(),
 });

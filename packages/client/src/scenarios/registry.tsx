@@ -3518,7 +3518,7 @@ const MACHINE_MODELS_FRESH: MachineModel[] = [
  * fixture in this file stands in for a daemon this scenario has none of.
  */
 const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
-  { manifest: { ...godotPlayManifest, engines: { cadre: "*" } } as MachinePluginStateMsg["manifest"], enabled: false },
+  { manifest: godotPlayManifest as MachinePluginStateMsg["manifest"], enabled: false },
   { manifest: asepriteManifest as MachinePluginStateMsg["manifest"], enabled: false },
   {
     manifest: {
