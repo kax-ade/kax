@@ -77,6 +77,8 @@ describe("plugin editor serializer", () => {
     expect(deserializePluginEditor(JSON.stringify({ v: 1, ref: { ...base, machineId: "" } }))).toBeUndefined();
     expect(deserializePluginEditor(JSON.stringify({ v: 1, ref: { ...base, title: undefined } }))).toBeUndefined();
     expect(deserializePluginEditor(JSON.stringify({ v: 1, ref: { ...base, sessionId: 42 } }))).toBeUndefined();
+    // Present but empty is refused, not dropped: it would quietly change which tab this is.
+    expect(deserializePluginEditor(JSON.stringify({ v: 1, ref: { ...base, sessionId: "" } }))).toBeUndefined();
   });
 
   it("carries nothing but the ref: a dirty flag or an instance id never lands in the memento", () => {
@@ -893,6 +895,30 @@ describe("PluginFrameController against the plugin asset origin", () => {
     controller.setTarget(TARGET);
     expect(frames()).toHaveLength(0);
     controller.dispose();
+  });
+
+  it("is never blank: the origin wait is a waiting state, and a blocked origin is a gone one", async () => {
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    const shown: unknown[] = [];
+    const controller = new PluginFrameController(() => {}, { placeholder: { show: (state) => shown.push(state), hide: () => shown.push("hidden") } });
+    const host = document.createElement("div");
+    controller.attachTo(host);
+    controller.setTarget(TARGET);
+    expect(shown).toEqual([{ kind: "waiting", reason: "document-pending" }]);
+
+    setPluginAssetOriginForTest({ kind: "ready", srcdoc: FRAME_DOC });
+    await Promise.resolve();
+    expect(shown.at(-1)).toBe("hidden");
+    expect(host.querySelectorAll("iframe")).toHaveLength(1);
+    controller.dispose();
+
+    setPluginAssetOriginForTest({ kind: "blocked" });
+    const blocked: unknown[] = [];
+    const again = new PluginFrameController(() => {}, { placeholder: { show: (state) => blocked.push(state), hide: () => blocked.push("hidden") } });
+    again.attachTo(document.createElement("div"));
+    again.setTarget(TARGET);
+    expect(blocked).toEqual([{ kind: "gone", reason: "no-bundle" }]);
+    again.dispose();
   });
 
   it("still refuses no-bundle contributions without ever waiting on the asset origin", () => {

@@ -39,7 +39,8 @@ export function PluginTabPlaceholder({ state, target, title, onClose }: PluginTa
     ? state.reason === "machine-unknown" ? t("workspace.pluginTab.waitingMachineUnknown", { machine: machineName })
       : state.reason === "machine-offline" ? t("workspace.pluginTab.waitingMachineOffline", { machine: machineName })
         : state.reason === "roster-pending" ? t("workspace.pluginTab.waitingRoster", { machine: machineName })
-          : t("workspace.pluginTab.waitingSession")
+          : state.reason === "document-pending" ? t("workspace.pluginTab.waitingDocument", { plugin: title })
+            : t("workspace.pluginTab.waitingSession")
     : state.reason === "disabled" ? t("workspace.pluginTab.goneDisabled", { plugin: title, machine: machineName })
       : state.reason === "no-bundle" ? t("workspace.pluginTab.goneNoBundle", { plugin: title })
         : t("workspace.pluginTab.goneSessionEnded");

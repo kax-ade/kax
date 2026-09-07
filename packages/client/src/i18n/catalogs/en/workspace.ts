@@ -26,6 +26,7 @@ export const workspace = {
     waitingMachineOffline: "Waiting for {{machine}} to come online.",
     waitingRoster: "Waiting for {{machine}}'s plugins.",
     waitingSession: "Waiting for the chat this tab belongs to.",
+    waitingDocument: "Loading {{plugin}}…",
     goneDisabled: "{{plugin}} is turned off on {{machine}}.",
     goneNoBundle: "This build of CADRE cannot show {{plugin}}.",
     goneSessionEnded: "The chat this tab belonged to has ended.",

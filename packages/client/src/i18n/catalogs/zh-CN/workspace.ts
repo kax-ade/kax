@@ -5,6 +5,7 @@ export const workspace = {
     waitingMachineOffline: "等待 {{machine}} 上线。",
     waitingRoster: "等待 {{machine}} 的插件列表。",
     waitingSession: "等待此标签页所属的聊天。",
+    waitingDocument: "正在加载 {{plugin}}…",
     goneDisabled: "{{plugin}} 在 {{machine}} 上已关闭。",
     goneNoBundle: "此版本的 CADRE 无法显示 {{plugin}}。",
     goneSessionEnded: "此标签页所属的聊天已结束。",

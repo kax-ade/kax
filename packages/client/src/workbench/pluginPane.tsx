@@ -107,8 +107,10 @@ export function deserializePluginEditor(raw: string): PluginEditorRef | undefine
   const str = (key: string): string | undefined => (typeof r[key] === "string" && (r[key] as string).length > 0 ? (r[key] as string) : undefined);
   const pluginId = str("pluginId"), contributionId = str("contributionId"), machineId = str("machineId"), title = str("title");
   if (!pluginId || !contributionId || !machineId || !title) return undefined;
+  // An optional link that is present but empty is refused, not dropped: dropping `sessionId: ""`
+  // would quietly turn a chat's tab into its project's.
   for (const key of ["workspacePath", "sessionId", "contextId", "scopeLabel"]) {
-    if (r[key] !== undefined && typeof r[key] !== "string") return undefined;
+    if (r[key] !== undefined && (typeof r[key] !== "string" || (r[key] as string).length === 0)) return undefined;
   }
   const out: PluginEditorRef = { pluginId, contributionId, machineId, title };
   if (str("workspacePath")) out.workspacePath = str("workspacePath");
@@ -366,7 +368,29 @@ export class PluginFrameController {
     if (this.disposed) return;
     const target = this.target;
     if (!target) return;
-    const state = this.stateOf(target);
+    let state = this.stateOf(target);
+    // `live` implies a bundle (`pluginTabState` says `gone(no-bundle)` otherwise); read for its URL.
+    const relativeSrc = pluginBundleUrl(target.pluginId, target.contributionId);
+    /*
+      The frame's actual document origin, resolved once at boot (`pluginAssetOrigin.ts`) and never
+      guessed at in the meantime: a packaged build must not create this frame at `relativeSrc` --
+      `tauri://localhost` -- while still waiting to learn the isolated loopback URL, because that
+      is precisely the origin the isolation exists to keep this frame off. Folded into the verdict
+      so the tab is never blank: `"pending"` is one more thing to wait for, and `"blocked"` is a
+      document this build will never show -- the same fate as no bundle at all.
+    */
+    const assetOrigin = state.kind === "live" && relativeSrc !== undefined ? pluginAssetOriginState(relativeSrc) : undefined;
+    if (assetOrigin?.kind === "blocked") state = { kind: "gone", reason: "no-bundle" };
+    else if (assetOrigin?.kind === "pending") {
+      state = { kind: "waiting", reason: "document-pending" };
+      if (!this.awaitingAssetOrigin) {
+        this.awaitingAssetOrigin = true;
+        void whenPluginAssetOriginResolved(relativeSrc!).then(() => {
+          this.awaitingAssetOrigin = false;
+          this.reconcile();
+        });
+      }
+    }
     if (state.kind !== "live") {
       // No frame while the tab cannot load, whatever it was showing: a machine that left takes its
       // frame's authority with it, and the placeholder says what is being waited for.
@@ -379,30 +403,7 @@ export class PluginFrameController {
       this.options.placeholder?.hide();
       this.shown = state;
     }
-    if (!this.host || this.iframe) return;
-    // `live` implies a bundle (`pluginTabState` says `gone(no-bundle)` otherwise); read for its URL.
-    const relativeSrc = pluginBundleUrl(target.pluginId, target.contributionId);
-    if (relativeSrc === undefined) return;
-    /*
-      The frame's actual document origin, resolved once at boot (`pluginAssetOrigin.ts`) and never
-      guessed at in the meantime: a packaged build must not create this frame at `relativeSrc` --
-      `tauri://localhost` -- while still waiting to learn the isolated loopback URL, because that
-      is precisely the origin the isolation exists to keep this frame off. `"pending"` and
-      `"blocked"` both mean "no frame yet" here, exactly as an unread roster does; the only
-      difference is that `"pending"` is retried once the answer lands and `"blocked"` never is.
-    */
-    const assetOrigin = pluginAssetOriginState(relativeSrc);
-    if (assetOrigin.kind === "blocked") return;
-    if (assetOrigin.kind === "pending") {
-      if (!this.awaitingAssetOrigin) {
-        this.awaitingAssetOrigin = true;
-        void whenPluginAssetOriginResolved(relativeSrc).then(() => {
-          this.awaitingAssetOrigin = false;
-          this.reconcile();
-        });
-      }
-      return;
-    }
+    if (!this.host || this.iframe || relativeSrc === undefined || assetOrigin?.kind !== "ready") return;
     // The self-contained frame document `pluginAssetOrigin.ts` fetched -- as `srcdoc`, never a URL
     // on this window's own origin, which Tauri's IPC would treat as local.
     this.createFrame(target, assetOrigin.srcdoc);

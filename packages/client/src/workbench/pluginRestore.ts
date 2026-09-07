@@ -13,7 +13,7 @@
 import type { PluginScopeLevelMsg } from "@cadre/protocol";
 import type { PluginContributionStatus } from "./pluginRegistry.js";
 
-export type PluginTabWaiting = "machine-unknown" | "machine-offline" | "roster-pending" | "session-unknown";
+export type PluginTabWaiting = "machine-unknown" | "machine-offline" | "roster-pending" | "session-unknown" | "document-pending";
 export type PluginTabGone = "disabled" | "no-bundle" | "session-ended";
 export type PluginTabState =
   | { kind: "live" }
