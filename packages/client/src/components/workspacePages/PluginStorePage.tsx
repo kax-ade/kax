@@ -683,8 +683,8 @@ export function PluginStorePage({
   );
 
   return (
-    <div className="scrollbar-monaco h-full overflow-y-auto bg-muted/30 px-3 py-6 sm:px-8 sm:py-10">
-      <div className="mx-auto grid max-w-4xl overflow-hidden rounded-2xl bg-card">
+    <div className="scrollbar-monaco h-full overflow-y-auto bg-card px-3 py-6 sm:px-8 sm:py-10">
+      <div className="mx-auto grid max-w-4xl">
         <header className="grid gap-2 border-b border-border/60 p-5 sm:p-8">
           <div className="flex flex-wrap items-center gap-3">
             <h2 className="text-2xl font-semibold tracking-tight">{t("workspace.page.pluginsTitle")}</h2>
