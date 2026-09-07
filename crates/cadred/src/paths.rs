@@ -2182,7 +2182,6 @@ fn update_enabled_plugins(state_dir: &Path, change: impl FnOnce(&mut StoredPlugi
     Ok(path)
 }
 
-/// Hold off every writer of `plugins.json`, including another process using the same state dir.
 /// `<state_dir>/<plugin_id>.json` -- one plugin's non-secret settings, the file its service is
 /// configured from (`asset_studio::router::StudioConfig::read` reads `asset-studio.json`).
 #[must_use]
@@ -2221,7 +2220,9 @@ pub fn plugin_package_dir(state_dir: &Path, plugin_id: &str, version: &str) -> P
 ///
 /// `source` is a `String`, not an enum, on purpose: a daemon must be able to read an index written
 /// by a newer build that knows a source this one does not, and report the package rather than drop
-/// the whole record (or the whole index) over one unfamiliar word.
+/// the whole record (or the whole index) over one unfamiliar word. That is read tolerance, not
+/// preservation: a *field* this build does not know is dropped on the next write, because the
+/// struct has no slot to carry it through.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledPluginRecord {
@@ -2262,20 +2263,33 @@ pub fn read_installed_plugins(state_dir: &Path) -> InstalledPlugins {
     }
 }
 
-/// Strict, like every writer here: refuses to overwrite an unparseable file, scratch + rename,
-/// under the plugin write lock -- the same rule and the same reasons [`write_plugin_config`] gives.
-/// Whole-document, not read-modify-write: the caller has just installed or removed a package and
-/// holds the index it derived that from, so what it hands over is the complete new truth.
+/// Change the index in place: install one record, drop one, leave every other alone.
+///
+/// **Read-modify-write under the plugin write lock**, the exact shape [`update_enabled_plugins`]
+/// has and for the same reason: two installs racing -- two daemons on one state dir, or a daemon
+/// and a CLI -- must not lose each other's records, only apply their own. A caller that read the
+/// index, decided, and then handed over a whole document would be publishing a snapshot taken
+/// before the other writer's rename, so the read happens *inside* the lock and the closure sees
+/// what is on disk now. Returning `false` from `change` skips the write entirely.
+///
+/// Strict, like every writer here: refuses to overwrite an unparseable file, and publishes by
+/// scratch + rename, for the reasons [`write_plugin_config`] gives.
 ///
 /// # Errors
 ///
 /// `InvalidData` when the file exists and is not JSON of the expected shape; otherwise the
 /// underlying `io::Error`.
-pub fn write_installed_plugins(state_dir: &Path, index: &InstalledPlugins) -> std::io::Result<()> {
+pub fn update_installed_plugins(
+    state_dir: &Path,
+    change: impl FnOnce(&mut InstalledPlugins) -> bool,
+) -> std::io::Result<()> {
     let _guard = lock_plugin_writes(state_dir)?;
     let path = installed_plugins_index_path(state_dir);
-    read_plugin_json::<InstalledPlugins>(&path)?;
-    publish_json(&path, index, false)
+    let mut index = read_plugin_json::<InstalledPlugins>(&path)?.unwrap_or_default();
+    if !change(&mut index) {
+        return Ok(());
+    }
+    publish_json(&path, &index, false)
 }
 
 /// The plugin's settings object, empty when the file is missing or is not a JSON object.
@@ -2425,6 +2439,7 @@ pub fn write_plugin_secrets(
     publish_json(&path, &stored, true)
 }
 
+/// Hold off every writer of `plugins.json`, including another process using the same state dir.
 fn lock_plugin_writes(
     state_dir: &Path,
 ) -> std::io::Result<(std::sync::MutexGuard<'static, ()>, std::fs::File)> {
@@ -3504,24 +3519,68 @@ mod tests {
     fn installed_plugins_index_round_trips_and_a_missing_file_is_empty() {
         let dir = temp_dir("plugins-index");
         assert!(read_installed_plugins(&dir).plugins.is_empty());
-        let mut index = InstalledPlugins::default();
-        index.plugins.insert(
-            "a".into(),
-            InstalledPluginRecord {
-                version: "1.2.3".into(),
-                source: "path".into(),
-                url: None,
-                sha256: None,
-                installed_at: "2026-09-08T00:00:00Z".into(),
-                platform: "any".into(),
-            },
-        );
-        write_installed_plugins(&dir, &index).unwrap();
-        assert_eq!(read_installed_plugins(&dir), index);
+        let local = InstalledPluginRecord {
+            version: "1.2.3".into(),
+            source: "path".into(),
+            url: None,
+            sha256: None,
+            installed_at: "2026-09-08T00:00:00Z".into(),
+            platform: "any".into(),
+        };
+        update_installed_plugins(&dir, |index| {
+            index.plugins.insert("a".into(), local.clone());
+            true
+        })
+        .unwrap();
+        let mut expected = InstalledPlugins::default();
+        expected.plugins.insert("a".into(), local);
+        assert_eq!(read_installed_plugins(&dir), expected);
         assert_eq!(installed_plugins_index_path(&dir), plugins_dir(&dir).join("installed.json"));
         assert_eq!(plugin_package_dir(&dir, "a", "1.2.3"), plugins_dir(&dir).join("a").join("1.2.3"));
+
+        // The wire shape: camelCase keys, and an absent optional is absent rather than `null`.
+        let raw = std::fs::read_to_string(installed_plugins_index_path(&dir)).unwrap();
+        assert!(raw.contains("\"installedAt\""), "camelCase keys: {raw}");
+        assert!(!raw.contains("\"url\""), "absent optionals are skipped: {raw}");
+        assert!(!raw.contains("\"sha256\""), "absent optionals are skipped: {raw}");
+
+        // A second update sees the first one's record and adds beside it, optionals set this time.
+        let fetched = InstalledPluginRecord {
+            version: "2.0.0".into(),
+            source: "url".into(),
+            url: Some("https://example.invalid/b.zip".into()),
+            sha256: Some("ab".repeat(32)),
+            installed_at: "2026-09-08T00:00:01Z".into(),
+            platform: "win32-x64".into(),
+        };
+        update_installed_plugins(&dir, |index| {
+            assert!(index.plugins.contains_key("a"), "the closure sees what is on disk");
+            index.plugins.insert("b".into(), fetched.clone());
+            true
+        })
+        .unwrap();
+        expected.plugins.insert("b".into(), fetched);
+        assert_eq!(read_installed_plugins(&dir), expected);
+        let raw = std::fs::read_to_string(installed_plugins_index_path(&dir)).unwrap();
+        assert!(raw.contains("\"url\""), "a set optional is written: {raw}");
+
+        // Returning `false` leaves the file untouched.
+        let before = std::fs::read_to_string(installed_plugins_index_path(&dir)).unwrap();
+        update_installed_plugins(&dir, |index| {
+            index.plugins.clear();
+            false
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(installed_plugins_index_path(&dir)).unwrap(), before);
+
         std::fs::write(installed_plugins_index_path(&dir), "{").unwrap();
         assert!(read_installed_plugins(&dir).plugins.is_empty(), "an unreadable index is empty, not fatal");
-        assert!(write_installed_plugins(&dir, &index).is_err(), "and a writer refuses to overwrite it");
+        let err = update_installed_plugins(&dir, |_| true).expect_err("a writer refuses to overwrite it");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(
+            std::fs::read_to_string(installed_plugins_index_path(&dir)).unwrap(),
+            "{",
+            "and leaves the broken file as it found it"
+        );
     }
 }
