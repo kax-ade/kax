@@ -200,9 +200,9 @@ const PLUGIN_BUNDLES_DIR = join(TAURI_DIR, "plugin-bundles");
 const SERVICE_PLUGINS = [
   {
     id: "asset-studio",
-    files: ["manifest.json", "service.mjs", "storage.mjs", "workspace.mjs", "pixel/ase-codec.js", "pixel/editor.js", "pixel/LICENSE"],
+    files: ["manifest.json", "service.mjs", "storage.mjs", "workspace.mjs", "images.mjs", "pixel/ase-codec.js", "pixel/editor.js", "pixel/LICENSE"],
     // `sharp` is native and per-platform: the *target's* binary, or the build fails.
-    required: (arch) => [join("node_modules", "@img", arch.sharp)],
+    required: (arch) => [join("node_modules", "@img", arch.sharp), join("node_modules", "saxes", "saxes.js")],
     describe: (arch) => `sharp for ${arch.os}-${arch.cpu}`,
   },
   {
