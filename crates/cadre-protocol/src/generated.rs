@@ -3716,6 +3716,8 @@ pub struct MachinePermissionsResponse {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachinePluginState {
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub installed: Option<bool>,
     pub manifest: PluginManifest,
 }
 
@@ -3829,6 +3831,8 @@ impl MachinePluginsResult {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachinePluginsSetEnabledCmd {
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub installed: Option<bool>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
     #[serde(rename = "pluginId")]

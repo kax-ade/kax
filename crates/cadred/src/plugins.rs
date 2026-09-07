@@ -103,14 +103,16 @@ impl PluginsStore {
     /// Every bundled plugin, each joined with whether this machine has it enabled.
     #[must_use]
     pub fn list(&self) -> Vec<MachinePluginState> {
-        let enabled = crate::paths::read_enabled_plugins(&self.state_dir);
+        let stored = crate::paths::read_stored_plugins(&self.state_dir);
         bundled_manifests()
             .into_iter()
             .map(|manifest| {
-                let is_enabled = enabled.contains(&manifest.id);
+                let is_enabled = stored.enabled.contains(&manifest.id);
+                let installed = Some(stored.installed.contains(&manifest.id));
                 MachinePluginState {
                     manifest,
                     enabled: is_enabled,
+                    installed,
                 }
             })
             .collect()
@@ -126,10 +128,18 @@ impl PluginsStore {
     /// than have the toggle silently accepted and then never show up. Otherwise whatever
     /// `crate::paths::set_plugin_enabled` reports.
     pub fn set_enabled(&self, plugin_id: &str, enabled: bool) -> std::io::Result<()> {
+        self.set_state(plugin_id, enabled, enabled)
+    }
+
+    /// Change installation and enablement independently.
+    ///
+    /// # Errors
+    /// Returns an error for unknown plugins, invalid state, or a failed roster write.
+    pub fn set_state(&self, plugin_id: &str, enabled: bool, installed: bool) -> std::io::Result<()> {
         if !known_plugin_ids().contains(plugin_id) {
             return Err(std::io::Error::other(UnknownPlugin(plugin_id.to_string())));
         }
-        crate::paths::set_plugin_enabled(&self.state_dir, plugin_id, enabled)?;
+        crate::paths::set_plugin_state(&self.state_dir, plugin_id, enabled, installed)?;
         Ok(())
     }
 
@@ -316,7 +326,7 @@ pub fn answer(
                     now,
                 ));
             }
-            match store.set_enabled(&cmd.plugin_id, cmd.enabled) {
+            match store.set_state(&cmd.plugin_id, cmd.enabled, cmd.installed.unwrap_or(cmd.enabled)) {
                 // The state *after* the write, so a client never has to re-read to learn what it
                 // now has -- the same guarantee `machine.models.result` gives after a write.
                 Ok(()) => Some(result(
@@ -988,6 +998,7 @@ mod tests {
     fn set_enabled_cmd(machine_id: &str, plugin_id: &str, enabled: bool) -> ClientCommand {
         ClientCommand::MachinePluginsSetEnabledCmd(
             cadre_protocol::generated::MachinePluginsSetEnabledCmd {
+                installed: None,
                 r#type: cadre_protocol::generated::MachinePluginsSetEnabledCmd::TYPE.to_string(),
                 machine_id: machine_id.to_string(),
                 plugin_id: plugin_id.to_string(),
@@ -995,6 +1006,24 @@ mod tests {
                 request_id: Some("r-1".to_string()),
             },
         )
+    }
+
+    #[test]
+    fn disable_command_retains_installation_after_reopening() {
+        let dir = temp_dir("disable-retains-installation");
+        let store = PluginsStore::new(&dir);
+        store.set_enabled("asset-studio", true).unwrap();
+        let mut cmd = set_enabled_cmd("m-1", "asset-studio", false);
+        if let ClientCommand::MachinePluginsSetEnabledCmd(cmd) = &mut cmd {
+            cmd.installed = Some(true);
+        }
+        let event = answer(&store, true, &now, &cmd).unwrap();
+        assert!(matches!(event, DaemonEvent::MachinePluginsResult(_)));
+        let reopened = PluginsStore::new(&dir);
+        let row = reopened.list().into_iter().find(|p| p.manifest.id == "asset-studio").unwrap();
+        assert_eq!(row.installed, Some(true));
+        assert!(!row.enabled);
+        assert!(!is_enabled(&dir, "asset-studio"));
     }
 
     #[test]
@@ -1600,6 +1629,7 @@ mod tests {
 
     fn set_enabled(plugin_id: &str, enabled: bool, request_id: &str) -> ClientCommand {
         ClientCommand::MachinePluginsSetEnabledCmd(cadre_protocol::generated::MachinePluginsSetEnabledCmd {
+                installed: None,
             r#type: "machine.plugins.setEnabled".to_string(),
             machine_id: "m-1".to_string(),
             plugin_id: plugin_id.to_string(),

@@ -738,6 +738,7 @@ export interface Controller {
     machineId: string,
     pluginId: string,
     enabled: boolean,
+    installed?: boolean,
   ): Promise<MachinePluginsSnapshot>;
   /**
    * Read one plugin's settings on `machineId` -- the ones its manifest declares (`settings`), as the
@@ -4564,12 +4565,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // re-read here - Settings asking again is a refresh and has to reach the daemon.
       return ensureMachinePlugins(machineId);
     },
-    setMachinePluginEnabled(machineId, pluginId, enabled) {
+    setMachinePluginEnabled(machineId, pluginId, enabled, installed) {
       if (!machinePluginsReachable(machineId)) {
         return Promise.reject(new Error(`no connection to ${machineId} yet`));
       }
       return askPlugins(machineId, `machine.plugins.setEnabled ${machineId}`, (requestId) => ({
         type: "machine.plugins.setEnabled",
+        ...(installed === undefined ? {} : { installed }),
         machineId,
         pluginId,
         enabled,

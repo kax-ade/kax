@@ -237,6 +237,8 @@ export type PluginManifestMsg = z.infer<typeof PluginManifest>;
 
 /** One plugin as a machine reports it: its manifest, and whether it is currently enabled there. */
 export const MachinePluginState = z.object({
+  /** Absent on legacy daemons, where enabled also meant installed. */
+  installed: z.boolean().optional(),
   manifest: PluginManifest,
   enabled: z.boolean(),
 });
@@ -341,6 +343,8 @@ export type MachinePluginsReadCmdMsg = z.infer<typeof MachinePluginsReadCmd>;
  * `plugin.call`s to it and from advertising its contributions.
  */
 export const MachinePluginsSetEnabledCmd = z.object({
+  /** Omit for legacy install/uninstall behavior. True retains installation when disabled. */
+  installed: z.boolean().optional(),
   type: z.literal("machine.plugins.setEnabled"),
   machineId: MachineId,
   pluginId: PluginId,

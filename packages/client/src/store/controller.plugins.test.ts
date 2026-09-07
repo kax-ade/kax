@@ -149,6 +149,18 @@ describe("controller machine.plugins", () => {
     expect(store.getState().machines.get("m-1")!.plugins).toEqual([{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }]);
   });
 
+  it("sends retained installation when disabling and keeps it in the returned roster", async () => {
+    const { controller, engine, sent, store } = harness();
+    store.getState().setMachines([machineRow("m-1")]);
+    const pending = controller.setMachinePluginEnabled("m-1", "asset-studio", false, true);
+    const cmd = sent();
+    expect(cmd).toMatchObject({ type: "machine.plugins.setEnabled", enabled: false, installed: true });
+    const plugins = [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false, installed: true }];
+    engine.emit({ type: "machine.plugins.result", machineId: "m-1", requestId: cmd.requestId, plugins });
+    await expect(pending).resolves.toEqual({ plugins });
+    expect(store.getState().machines.get("m-1")?.plugins).toEqual(plugins);
+  });
+
   it("reads a machine's plugin roster over the command and resolves on the matching result", async () => {
     const { controller, engine, sent } = harness();
     const p = controller.readMachinePlugins("m-1");

@@ -9246,7 +9246,7 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: new URLSearchParams(location.search).get("mode") === "dark" ? "dark" : "light" });
       seedMachineSettings(store);
       store.getState().setActiveSession("chat-scratch");
-      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: true }));
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin, index) => ({ ...plugin, enabled: index !== 1, installed: true }));
       store.getState().setMachinePlugins("machine-studio", plugins);
       return renderComponent(
         store,

@@ -48,6 +48,8 @@ import {
 import { closeWorkspacePage, getWorkspaceRoute, openMachineSettings } from "./route.js";
 
 type PluginState = MachinePluginStateMsg;
+const isInstalled = (plugin: PluginState) => plugin.installed ?? plugin.enabled;
+type PluginAction = "install" | "uninstall" | "enable" | "disable";
 type Contribution = PluginState["manifest"]["contributions"][number];
 
 const KIND_KEYS: Record<Contribution["kind"], MessageKey> = {
@@ -394,6 +396,7 @@ export function PluginStorePage({
   const availableThemes = useSessionState(selectAvailableThemes);
 
   const [error, setError] = useState<string>();
+  const [pendingActions, setPendingActions] = useState<ReadonlyMap<string, PluginAction>>(() => new Map());
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedId, setSelectedId] = useState<string>();
   const [query, setQuery] = useState("");
@@ -404,6 +407,7 @@ export function PluginStorePage({
 
   const read = useCallback(() => {
     setBusyIds(new Set());
+    setPendingActions(new Map());
     if (!machineId || offline) return;
     const mine = ++generation.current;
     setError(undefined);
@@ -437,7 +441,7 @@ export function PluginStorePage({
     if (plugins !== undefined) setError(undefined);
   }, [plugins]);
 
-  async function setInstalled(pluginId: string, enabled: boolean) {
+  async function setInstalled(pluginId: string, enabled: boolean, installed = enabled) {
     if (!machineId) return;
     const current = store.getState();
     const currentMachine = current.machines.get(machineId);
@@ -455,17 +459,24 @@ export function PluginStorePage({
       || currentMachine.online === false
       || !currentlyWritable
       || !currentPlugin
-      || currentPlugin.enabled === enabled
+      || (currentPlugin.enabled === enabled && isInstalled(currentPlugin) === installed)
     ) return;
+    const action: PluginAction = !installed ? "uninstall" : !enabled ? "disable" : isInstalled(currentPlugin) ? "enable" : "install";
     const mine = generation.current;
+    setPendingActions((current) => new Map(current).set(pluginId, action));
     setBusyIds((current) => new Set(current).add(pluginId));
     setError(undefined);
     try {
-      await controller.setMachinePluginEnabled(machineId, pluginId, enabled);
+      if (currentPlugin.installed === undefined) {
+        await controller.setMachinePluginEnabled(machineId, pluginId, enabled);
+      } else {
+        await controller.setMachinePluginEnabled(machineId, pluginId, enabled, installed);
+      }
     } catch (reason) {
       if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       if (generation.current === mine) {
+        setPendingActions((current) => { const next = new Map(current); next.delete(pluginId); return next; });
         setBusyIds((current) => {
           const next = new Set(current);
           next.delete(pluginId);
@@ -560,7 +571,7 @@ export function PluginStorePage({
   // from the only page that can turn a plugin on.
   const catalogPlugins = plugins ?? [];
   const selected = catalogPlugins.find((plugin) => plugin.manifest.id === selectedId);
-  const installedPlugins = catalogPlugins.filter((plugin) => plugin.enabled);
+  const installedPlugins = catalogPlugins.filter(isInstalled);
 
   // The filter offers only the kinds the catalog actually has, in a fixed order, so a build with
   // no theme plugin does not show a "Theme" pill that can only ever empty the list. A chosen kind
@@ -572,7 +583,7 @@ export function PluginStorePage({
   const activeKind: KindFilter = kindFilter !== "all" && kinds.includes(kindFilter) ? kindFilter : "all";
   const needle = query.trim().toLocaleLowerCase();
   const visiblePlugins = catalogPlugins.filter((plugin) => {
-    if (installedOnly && !plugin.enabled) return false;
+    if (installedOnly && !isInstalled(plugin)) return false;
     if (activeKind !== "all" && !plugin.manifest.contributions.some((c) => c.kind === activeKind)) return false;
     if (needle.length === 0) return true;
     const haystack = [
@@ -620,21 +631,17 @@ export function PluginStorePage({
   const actionButtons = (plugin: PluginState, compact = false) => {
     const editor = editorOf(plugin);
     const busy = busyIds.has(plugin.manifest.id);
-    const pendingKey = plugin.enabled
-      ? "workspace.pluginStore.uninstalling"
-      : "workspace.pluginStore.installing";
-    const actionLabel = busy
-      ? t(pendingKey)
-      : t(plugin.enabled ? "workspace.pluginStore.uninstall" : "workspace.pluginStore.install");
-    const actionAria = busy
-      ? t(
-        plugin.enabled ? "workspace.pluginStore.statusUninstalling" : "workspace.pluginStore.statusInstalling",
-        { plugin: plugin.manifest.name },
-      )
-      : t(
-        plugin.enabled ? "workspace.pluginStore.uninstallAria" : "workspace.pluginStore.installAria",
-        { plugin: plugin.manifest.name },
-      );
+    const installed = isInstalled(plugin);
+    const pending = pendingActions.get(plugin.manifest.id);
+    const action = installed ? "uninstall" : "install";
+    const waiting = busy && (pending === action || pending === undefined);
+    const actionLabel = t(waiting
+      ? installed ? "workspace.pluginStore.uninstalling" : "workspace.pluginStore.installing"
+      : installed ? "workspace.pluginStore.uninstall" : "workspace.pluginStore.install");
+    const actionAria = t(waiting
+      ? installed ? "workspace.pluginStore.statusUninstalling" : "workspace.pluginStore.statusInstalling"
+      : installed ? "workspace.pluginStore.uninstallAria" : "workspace.pluginStore.installAria",
+      { plugin: plugin.manifest.name });
     // Offerable from where this page stands: with the active chat (session level), or for one of
     // the active project's checkouts on this machine (project level) -- the resolver asks which.
     const state = store.getState();
@@ -658,29 +665,42 @@ export function PluginStorePage({
         ) : null}
         <Button
           size="sm"
-          variant={plugin.enabled ? "ghost" : "default"}
-          className={!plugin.enabled
-            ? "h-7 rounded-full px-3 text-xs"
-            : compact ? "h-auto rounded-none px-0 py-0 text-xs text-muted-foreground hover:bg-transparent hover:underline" : undefined}
+          variant={installed ? "outline" : "default"}
+          className={cn("h-7 rounded-full px-3 text-xs", installed && "border border-foreground/25 bg-transparent shadow-none")}
           disabled={!writable || offline || busy}
           aria-label={actionAria}
           aria-busy={busy}
-          onClick={() => void setInstalled(plugin.manifest.id, !plugin.enabled)}
+          onClick={() => void setInstalled(plugin.manifest.id, !installed)}
         >
           {actionLabel}
         </Button>
+        {installed && plugin.installed !== undefined ? (
+          <Button size="sm" variant="outline" className="h-7 rounded-full border border-foreground/25 bg-transparent shadow-none px-3 text-xs"
+            disabled={!writable || offline || busy}
+            aria-busy={busy && (pending === "disable" || pending === "enable")}
+            aria-label={t(plugin.enabled ? "workspace.pluginStore.disableAria" : "workspace.pluginStore.enableAria", { plugin: plugin.manifest.name })}
+            onClick={() => void setInstalled(plugin.manifest.id, !plugin.enabled, true)}>
+            {t(busy && (pending === "disable" || pending === "enable")
+              ? plugin.enabled ? "workspace.pluginStore.disabling" : "workspace.pluginStore.enabling"
+              : plugin.enabled ? "workspace.pluginStore.disable" : "workspace.pluginStore.enable")}
+          </Button>
+        ) : null}
       </>
     );
   };
 
   const statusText = (plugin: PluginState) => t(
     busyIds.has(plugin.manifest.id)
-      ? plugin.enabled
+      ? pendingActions.get(plugin.manifest.id) === "disable"
+        ? "workspace.pluginStore.disabling"
+        : pendingActions.get(plugin.manifest.id) === "enable"
+          ? "workspace.pluginStore.enabling"
+          : isInstalled(plugin)
         ? "workspace.pluginStore.statusUninstalling"
         : "workspace.pluginStore.statusInstalling"
       : plugin.enabled
         ? "workspace.pluginStore.statusInstalled"
-        : "workspace.pluginStore.statusNotInstalled",
+        : isInstalled(plugin) ? "workspace.pluginStore.statusDisabled" : "workspace.pluginStore.statusNotInstalled",
     { plugin: plugin.manifest.name },
   );
 
@@ -810,10 +830,10 @@ export function PluginStorePage({
                           <span className="mt-1 line-clamp-2 text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{plugin.manifest.description}</span>
                         ) : null}
                         <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-                          {plugin.enabled ? (
+                          {isInstalled(plugin) ? (
                             <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
                               <Check className="h-3 w-3" aria-hidden />
-                              <span>{t("workspace.pluginStore.installed")}</span>
+                              <span>{t(plugin.enabled ? "workspace.pluginStore.installed" : "workspace.pluginStore.disabled")}</span>
                             </span>
                           ) : null}
                           {availability ? (
@@ -854,9 +874,9 @@ export function PluginStorePage({
               <DialogDescription>{selected.manifest.description}</DialogDescription>
               <div className="flex flex-wrap gap-1.5 pt-2 text-xs">
                 <span className="rounded-full bg-accent px-2 py-1">{t("workspace.pluginStore.official")}</span>
-                {selected.enabled ? (
+                {isInstalled(selected) ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-accent px-2 py-1">
-                    <Check className="h-3 w-3" aria-hidden />{t("workspace.pluginStore.installed")}
+                    <Check className="h-3 w-3" aria-hidden />{t(selected.enabled ? "workspace.pluginStore.installed" : "workspace.pluginStore.disabled")}
                   </span>
                 ) : null}
                 <span className="rounded-full bg-accent px-2 py-1">

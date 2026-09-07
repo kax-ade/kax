@@ -805,3 +805,27 @@ describe("PluginStorePage", () => {
     expect(screen.getByText("Unavailable")).toBeDefined();
   });
 });
+
+
+it("disables without uninstalling, enables again, and can uninstall while disabled", async () => {
+  const store = seed({ plugins: [{ ...PLUGIN, enabled: true, installed: true }], session: true });
+  const write = vi.fn(async (_machine: string, _id: string, enabled: boolean, installed?: boolean) => {
+    const plugins = [{ ...PLUGIN, enabled, installed }];
+    store.getState().setMachinePlugins("m-1", plugins);
+    return { plugins };
+  });
+  mount(store, controller({ setMachinePluginEnabled: write }));
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Disable Asset Studio" }));
+  expect(write).toHaveBeenLastCalledWith("m-1", "asset-studio", false, true);
+  expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
+  expect(screen.getByRole("status").textContent).toBe("Asset Studio disabled");
+  await user.click(screen.getByRole("button", { name: /Installed.*1/ }));
+  expect(screen.getByRole("button", { name: "Uninstall Asset Studio" })).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Enable Asset Studio" }));
+  expect(write).toHaveBeenLastCalledWith("m-1", "asset-studio", true, true);
+  await user.click(screen.getByRole("button", { name: "Disable Asset Studio" }));
+  await user.click(screen.getByRole("button", { name: "Uninstall Asset Studio" }));
+  expect(write).toHaveBeenLastCalledWith("m-1", "asset-studio", false, false);
+  expect(screen.queryByRole("button", { name: "Enable Asset Studio" })).toBeNull();
+});

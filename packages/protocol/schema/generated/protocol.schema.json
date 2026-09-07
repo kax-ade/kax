@@ -3930,6 +3930,9 @@
     "MachinePluginState": {
       "type": "object",
       "properties": {
+        "installed": {
+          "type": "boolean"
+        },
         "manifest": {
           "$ref": "#/$defs/PluginManifest"
         },
@@ -4113,6 +4116,9 @@
     "MachinePluginsSetEnabledCmd": {
       "type": "object",
       "properties": {
+        "installed": {
+          "type": "boolean"
+        },
         "type": {
           "type": "string",
           "const": "machine.plugins.setEnabled"
