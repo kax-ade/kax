@@ -1170,12 +1170,19 @@ test("the Engine page keeps the local fields and drops the relay toggle", async 
   // keeps (design 2026-09-06 §3), asserted through the scenario that passes it.
   await expect(page.locator("[aria-label='settings sections'] [aria-current=page]")).toHaveText("Engine");
   await expect(page.getByLabel("daemon url")).toBeVisible();
-  // The machine's name, which moved up beside the daemon it belongs to. `exact`, because the Save
-  // button beside it is "save default machine name" and a substring match resolves to both.
-  await expect(page.getByLabel("default machine name", { exact: true })).toBeVisible();
+  // The machine's name is not on Engine any more (design 2026-09-07 §D3): it is the daemon's
+  // configuration, edited on the General page every machine has -- listed under This machine here.
+  await expect(page.getByLabel("default machine name", { exact: true })).toHaveCount(0);
   // And the person's name is gone: it wrote an identity that nothing reads (§D4).
   await expect(page.getByLabel("display name")).toHaveCount(0);
   await expect(page.getByLabel("relay-only (hide IP from peers)")).toHaveCount(0);
+
+  // One rail entry over: the machine page's own General section, for this box. `exact`, because the
+  // Save button beside the field is "save default machine name" and a substring match resolves to both.
+  await page.locator("[aria-label='settings sections']").getByRole("button", { name: "General" }).click();
+  await expect(page.locator("[aria-label='settings sections'] [aria-current=page]")).toHaveText("General");
+  await expect(page.getByText("This machine › General")).toBeVisible();
+  await expect(page.getByLabel("default machine name", { exact: true })).toBeVisible();
 });
 
 /**

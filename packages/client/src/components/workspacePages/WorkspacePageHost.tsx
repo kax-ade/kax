@@ -67,8 +67,10 @@ export function WorkspacePageHost({
 }: {
   fetchImpl?: typeof fetch;
   /**
-   * Open the app's own settings at a section. Passed straight through to the machine page, which is
-   * the only one that offers a way there — see its General section.
+   * Open the app's own settings at a section. Passed through to the local home page, whose setup
+   * checklist links to the daemon URL when no engine can be reached. The machine page and the plugin
+   * store used to take it too, to send *this box's* Node.js and name to the dialog; every machine's
+   * settings are on the machine's own page now (design 2026-09-07), so neither needs a way there.
    *
    * A prop rather than the module slot `route.ts` uses, because the reason that slot exists does not
    * apply: this host is rendered by `AppShell` in ordinary JSX, so the handler can simply be handed
@@ -195,7 +197,7 @@ export function WorkspacePageHost({
       <div className="min-h-0 flex-1 overflow-hidden">
         {route.page === "home" ? <LocalHomePage onOpenSettings={onOpenSettings} /> : null}
         {route.page === "search" ? <SearchPage /> : null}
-        {route.page === "plugins" ? <PluginStorePage preferredMachineId={route.machineId} onOpenSettings={onOpenSettings} /> : null}
+        {route.page === "plugins" ? <PluginStorePage preferredMachineId={route.machineId} /> : null}
         {route.page === "settings" ? (
           <WorkspaceSettingsPage anchor={route.anchor} nonce={route.nonce} fetchImpl={fetchImpl} />
         ) : null}
@@ -208,7 +210,7 @@ export function WorkspacePageHost({
           on every rail click, which is the regression its "asks the machine once" test fences.
         */}
         {route.page === "machine" ? (
-          <MachineSettingsPage key={route.machineId} route={route} fetchImpl={fetchImpl} onOpenSettings={onOpenSettings} />
+          <MachineSettingsPage key={route.machineId} route={route} fetchImpl={fetchImpl} />
         ) : null}
       </div>
     </div>

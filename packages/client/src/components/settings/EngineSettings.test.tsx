@@ -1,6 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { EngineSettings } from "./EngineSettings.js";
+import { LocalDaemonProvider } from "../../daemon/context.js";
+import type { LocalDaemon } from "../../platform/localDaemon.js";
 import { AppProvider } from "../../react/context.js";
 import { createSessionStore } from "../../store/store.js";
 import { selectActiveServer, type JoinedServer } from "../../store/context.js";
@@ -93,5 +95,43 @@ describe("EngineSettings", () => {
     const store = createSessionStore();
     render(<AppProvider value={{ store, controller: noop() }}><EngineSettings /></AppProvider>);
     expect(screen.queryByTestId("node-runtime-settings")).toBeNull();
+  });
+
+  /**
+   * Nor this machine's name (design 2026-09-07 §D3): it is the daemon's configuration, edited on the
+   * General page every machine has -- this one included, under This machine. A copy left here would
+   * be the two-homes duplication the change exists to end.
+   */
+  it("does not carry this machine's name any more", async () => {
+    /*
+      With everything the old field needed to appear: a local machine on the roster, a running daemon
+      and a controller that answers the read. Without those the old component rendered nothing too,
+      and this case would have passed against the code it exists to rule out.
+    */
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "local", name: "This machine", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" },
+    ], "local");
+    const controller = {
+      readMachineName: vi.fn(async () => ({ name: null, hostname: "DESKTOP-4K7QH2", version: "v1" })),
+    } as unknown as Controller;
+    const daemon = {
+      async paths() { return { nativeCli: "cadre", stateDir: "/state", isDev: false }; },
+      async status() { return { state: "running" as const, url: "ws://127.0.0.1:7878", canStop: true }; },
+      async logs() { return ""; },
+      async reveal() { /* nothing to reveal in a test */ },
+    } as unknown as LocalDaemon;
+    render(
+      <AppProvider value={{ store, controller }}>
+        <LocalDaemonProvider daemon={daemon} onRunning={() => {}}>
+          <EngineSettings />
+        </LocalDaemonProvider>
+      </AppProvider>,
+    );
+    // The daemon block is here, which proves the provider took...
+    expect(await screen.findByLabelText("daemon url")).toBeDefined();
+    // ...and the name field is not, and was never asked for.
+    expect(screen.queryByLabelText("default machine name")).toBeNull();
+    expect(controller.readMachineName).not.toHaveBeenCalled();
   });
 });

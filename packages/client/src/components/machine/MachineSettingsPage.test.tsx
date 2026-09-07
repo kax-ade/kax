@@ -90,8 +90,11 @@ function session(over: Partial<SessionSummary> = {}): SessionSummary {
 function stubController(over: Partial<Controller> = {}): Controller {
   return {
     removeProject: vi.fn(),
-    // The Node runtime section a remote machine's General tab now mounts asks this; it is not what these cases are about.
+    // The Node.js page asks this; it is not what these cases are about.
     readMachineNode: vi.fn(async () => ({ resolution: { node: null, configured: null, system: null, systemError: null, managed: null, managedVersion: "22.12.0", minimumMajor: 22 }, version: "v0", installing: false })),
+    // General's default-name field asks this on mount, for whichever machine the page is about.
+    readMachineName: vi.fn(async () => ({ name: null, hostname: "studio-host", version: "v1" })),
+    writeMachineName: vi.fn(async () => ({ name: null, hostname: "studio-host", version: "v1" })),
     readMachineModels: vi.fn(async () => ({ models: [] as MachineModel[], modelVersions: [], modelDefaults: [] })),
     writeMachineModels: vi.fn(async () => ({ models: [] as MachineModel[], modelVersions: [], modelDefaults: [] })),
     readMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
@@ -346,13 +349,13 @@ async function openDetected() {
 }
 
 describe("MachineSettingsPage - the rail", () => {
-  it("lists General, Permissions, Providers and View in that order, and lands on General", () => {
+  it("lists General, Permissions, Providers, Node.js and View in that order, and lands on General", () => {
     renderModal(seed(), stubController());
     const rail = screen.getByLabelText("machine settings sections");
     // Providers is a heading over three agent buttons, not a button, so the button list skips it and
     // the heading is asserted by position among the text nodes instead.
     expect(within(rail).getAllByRole("button").map((b) => b.textContent)).toEqual([
-      "General", "Permissions", "Claude", "Codex", "Gemini", "View",
+      "General", "Permissions", "Claude", "Codex", "Gemini", "Node.js", "View",
     ]);
     expect(within(rail).getByText("Providers").tagName).not.toBe("BUTTON");
     expect(within(rail).getByRole("button", { name: "General" }).getAttribute("aria-current")).toBe("page");
@@ -367,28 +370,28 @@ describe("MachineSettingsPage - the rail", () => {
   });
 
   /**
-   * Which Node a machine's daemon runs plugin services with belongs on **that machine's** page --
-   * and this box's belongs in Settings > Connection, which the name block above already points at.
-   * Two copies of one setting on one screen is the pair a reader edits in the wrong place.
+   * Which Node a machine's daemon runs plugin services with is a page of **every** machine's settings
+   * (design 2026-09-07 §D2) -- this box's included. It used to be on a remote machine's General page
+   * and, for this box, in the app dialog alone, which was one setting with two homes chosen by a
+   * "which box is this" heuristic. `seed()` files the machine in the *local* context, so this is the
+   * case that used to render nothing.
    */
-  it("puts a remote machine's Node runtime on its General page, and this box's nowhere near it", async () => {
-    // This box: the section is not here, because Settings > Connection is where it lives.
-    renderModal(seed({ projects: [project()] }), stubController());
-    expect(screen.queryByTestId("node-runtime-settings")).toBeNull();
-    cleanup();
-
-    // A machine the relay lists, which this viewer may manage: the section is on its own page.
-    const store = createSessionStore();
-    const server = { serverId: "https://relay.example#u-1", relayUrl: "https://relay.example", userId: "u-1", publicKey: "p", secretKey: "s", displayName: "Ada" };
-    store.getState().addServer(server);
-    store.getState().ensureContextForServer(server);
-    store.getState().setActiveScope({ contextId: server.serverId });
-    store.getState().setMachines([
-      { machineId: "m-1", name: "Studio", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" },
-    ], server.serverId);
-    store.getState().setMachineAccess([{ machineId: "m-1", permission: "write", manage: true }], server.serverId);
-    renderModal(store, stubController());
+  it("puts Node.js on its own page, for this box as for any other", async () => {
+    const controller = stubController();
+    render(
+      <AppProvider value={{ store: seed({ projects: [project()] }), controller }}>
+        <MachineSettingsPage
+          route={{ page: "machine", machineId: "m-1", machineName: "Studio", section: "node", nonce: 1 }}
+        />
+      </AppProvider>,
+    );
     expect(await screen.findByTestId("node-runtime-settings")).toBeTruthy();
+    expect(controller.readMachineNode).toHaveBeenCalledWith("m-1");
+    // And General no longer carries a copy: one setting, one page.
+    cleanup();
+    renderModal(seed({ projects: [project()] }), stubController());
+    expect(screen.getByLabelText("machine name")).toBeTruthy();
+    expect(screen.queryByTestId("node-runtime-settings")).toBeNull();
   });
 });
 

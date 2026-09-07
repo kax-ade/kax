@@ -67,10 +67,17 @@ export const settings = {
      * of which is reachable for *any* machine. "This" is what says which.
      */
     thisMachine: "This machine",
-    /** The header over a grouped page: "This machine › Engine". */
+    /** The header over a grouped page: "This machine › Engine", "This machine › General". */
     thisMachineCrumb: "This machine › {{page}}",
+    /** The header over one agent's page under This machine, naming both groups it sits in. */
+    thisMachineProviderCrumb: "This machine › Providers › {{vendor}}",
     engine: "Engine",
-    node: "Node.js",
+    /**
+     * This machine's sections with no machine to be about: the web build, or a daemon that has not
+     * connected yet. Said rather than rendering nothing, because a rail entry that opens onto a
+     * header and a close button reads as broken -- and it points at the page that fixes it.
+     */
+    noLocalMachine: "There is no engine on this machine, so there is nothing to configure yet. Start one under Engine.",
     account: "Account",
     keybindings: "Keybindings",
     about: "About",
@@ -97,22 +104,10 @@ export const settings = {
       Its `displayNameHint` existed only to disambiguate it from the machine-name field below. With
       the person's name gone there is one "name" on the page, so that hint went with it.
     */
-    machineName: "This machine's name",
-    machineNameAria: "default machine name",
-    machineNameSave: "Save",
-    machineNameSaveAria: "save default machine name",
-    machineNameSaved: "Saved.",
-    machineNameErrorAria: "machine name error",
-    /**
-     * Both halves of the rule, because each is surprising on its own.
-     *
-     * The first sentence is what makes the setting worth having -- one value, every workspace -- and
-     * the second is the one a reader would otherwise get wrong: clearing this stops the machine
-     * steering its name rather than putting every workspace back to the hostname. A Clear that
-     * quietly means "stop" is indistinguishable from one that means "undo" unless the page says.
-     */
-    machineNameHint:
-      "Used in every workspace that has not renamed this machine. Clearing it leaves those names as they are.",
+    /*
+      `machineName*` is gone too (design 2026-09-07 §D3): the daemon's default name is edited on the
+      machine's General page for every machine, this one included, under `machine.settings.defaultName*`.
+    */
     // Trailing colon included in the value, and the space that follows it left in the JSX, so the
     // rendered run stays byte-identical to the literal it replaced.
     status: "Status:",
