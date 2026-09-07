@@ -37,6 +37,8 @@ import { setPluginAssetOriginForTest, type PluginAssetOriginState } from "../wor
 import { installAssetStudioFixture } from "./assetStudioFixture.js";
 import { installUiStudioFixture } from "./uiStudioFixture.js";
 import { installGodotPlayFixture } from "./godotPlayFixture.js";
+import { installGearZeroSyncFixture } from "./gearZeroSyncFixture.js";
+import gearZeroSyncManifest from "../../../../plugins/gear-zero-sync/manifest.json" with { type: "json" };
 import godotPlayManifest from "../../../../plugins/godot-play/manifest.json" with { type: "json" };
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
@@ -2655,6 +2657,7 @@ function workbenchScenario(
     /** With `pluginEnabled`, turn 3d-previewer on too, answered by its in-page model fixture. */
     pbrEnabled?: boolean;
     godotPlayEnabled?: boolean;
+    gearZeroSyncEnabled?: boolean;
     godotPlayUnsupported?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
@@ -2693,7 +2696,8 @@ function workbenchScenario(
         || (options.zeroThemeEnabled === true && plugin.manifest.id === "zero-theme")
         || (options.uiStudioEnabled === true && plugin.manifest.id === "ui-studio")
         || (options.pbrEnabled === true && plugin.manifest.id === "3d-previewer")
-        || (options.godotPlayEnabled === true && plugin.manifest.id === "godot-play"),
+        || (options.godotPlayEnabled === true && plugin.manifest.id === "godot-play")
+        || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "gear-zero-sync"),
     }));
     store.getState().setMachinePlugins("machine-studio", enabled, { supportsProjectContext: true, supportedLevels: ["machine", "project", "session"] });
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
@@ -2710,6 +2714,7 @@ function workbenchScenario(
     if (options.uiStudioEnabled) installUiStudioFixture();
     if (options.pbrEnabled) installThreeDPreviewerFixture(store);
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported);
+    if (options.gearZeroSyncEnabled) installGearZeroSyncFixture();
     setPluginHostRuntime({ ...requirePluginHostRuntime(), currentContextId: () => store.getState().active.contextId });
   }
   // The project is what the workspace roots come from now, so every workbench
@@ -3504,12 +3509,13 @@ const MACHINE_MODELS_FRESH: MachineModel[] = [
  * gemini configuration: an empty entry list would claim a look that never happened.
  */
 /**
- * The five real bundled plugins, exactly as `crates/cadred/src/plugins.rs::bundled_manifests`
+ * The bundled plugins, exactly as `crates/cadred/src/plugins.rs::bundled_manifests`
  * describes them -- kept in step by hand rather than generated, the same way every other roster
  * fixture in this file stands in for a daemon this scenario has none of.
  */
 const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
   { manifest: godotPlayManifest as MachinePluginStateMsg["manifest"], enabled: false },
+  { manifest: gearZeroSyncManifest as MachinePluginStateMsg["manifest"], enabled: false },
   {
     manifest: {
       id: "asset-studio",
@@ -3600,6 +3606,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
   "godot-play": { action: "godot-play:godot-play.editor", title: "Godot Play" },
+  "gear-zero-sync": { action: "gear-zero-sync:gear-zero-sync.editor", title: "Gear Zero Sync" },
   "asset-studio": { action: "asset-studio:asset-studio.editor", title: "2D Asset Studio" },
   "3d-previewer": { action: "3d-previewer:3d-previewer.editor", title: "3D Asset Studio" },
   "ui-studio": { action: "ui-studio:ui-studio.editor", title: "UI Studio" },
@@ -11176,6 +11183,12 @@ export const SCENARIOS: Scenario[] = [
     description: "Local project plugins open from the sidebar, independently of conversations.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true,
       godotPlayEnabled: true, noSession: true, extraPluginProject: true }); },
+  },
+  {
+    id: "buddy-gear-zero-sync",
+    title: "Gear Zero Sync - private staged version",
+    description: "Real plugin frame and bridge with a daemon double. Actual uploads are tested only in staging.",
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroSyncEnabled: true, openPlugin: "gear-zero-sync" }); },
   },
   {
     id: "buddy-godot-play",

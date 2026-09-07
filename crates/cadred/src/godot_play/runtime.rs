@@ -20,14 +20,28 @@ const LOG_CHUNK_BYTES: usize = 4096;
 /// Only this owner can reap the process-group leader. On macOS, observe exit
 /// without reaping it, kill the remaining group, and only then release the PID.
 /// A saved numeric PID used after `Child::wait` would be eligible for reuse.
-struct OwnedChild {
+pub(crate) struct OwnedChild {
     child: Child,
     #[cfg(target_os = "macos")]
     group: Option<rustix::process::Pid>,
 }
 
 impl OwnedChild {
-    async fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
+    pub(crate) fn new(child: Child) -> io::Result<Self> {
+        #[cfg(target_os = "macos")]
+        let group = child
+            .id()
+            .and_then(|pid| i32::try_from(pid).ok())
+            .filter(|pid| *pid > 1)
+            .and_then(rustix::process::Pid::from_raw)
+            .ok_or_else(|| io::Error::other("Child has no owned process group"))?;
+        Ok(Self {
+            child,
+            #[cfg(target_os = "macos")]
+            group: Some(group),
+        })
+    }
+    pub(crate) async fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
         #[cfg(target_os = "macos")]
         if let Some(group) = self.group {
             use rustix::process::{waitid, WaitId, WaitIdOptions};
@@ -478,18 +492,7 @@ impl Run {
         if let Some(stderr) = child.stderr.take() {
             drain(stderr, Arc::clone(self), "stderr");
         }
-        #[cfg(target_os = "macos")]
-        let group = child
-            .id()
-            .and_then(|pid| i32::try_from(pid).ok())
-            .filter(|pid| *pid > 1)
-            .and_then(rustix::process::Pid::from_raw)
-            .ok_or_else(|| "Godot has no valid owned process group.".to_owned())?;
-        Ok(OwnedChild {
-            child,
-            #[cfg(target_os = "macos")]
-            group: Some(group),
-        })
+        OwnedChild::new(child).map_err(|error| error.to_string())
     }
 }
 fn drain(mut pipe: impl AsyncRead + Unpin + Send + 'static, run: Arc<Run>, stream: &'static str) {
