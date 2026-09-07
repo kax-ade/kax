@@ -5,6 +5,14 @@
  * assistant-ui's textarea — the capture-phase Enter, the write-back, the IME guard, the aria wiring
  * — is settled there and not restated here. What is left is which rows to draw.
  *
+ * # Two kinds of row
+ *
+ * A **command**, on the name stage, and an **argument word**, once the name is complete — `pause`
+ * after `/goal `, a model id after `/model `. Both come from one spec (`slashQuery.ts`), because the
+ * hook keeps one run and the run says which stage it is; two menus would be two ideas of where the
+ * caret is. The argument rows for `/model` are the machine's roster, which is why the spec closes
+ * over `models` and is memoised per roster rather than being module-level as it once was.
+ *
  * # Choosing a row only writes text
  *
  * It never dispatches. A reader can type `/goal ship it` and press Enter without the menu having
@@ -33,20 +41,15 @@ import {
   type CadreCommand,
   type CommandWithArguments,
 } from "./slashCommands.js";
-import { findSlashQuery, matchCommands, replaceSlashQuery } from "./slashQuery.js";
+import {
+  findSlashQuery,
+  matchSlashRows,
+  replaceSlashRow,
+  type ModelChoice,
+  type SlashRow,
+} from "./slashQuery.js";
 
-/** Module-level for the reason `MENTION_SPEC` is: it closes over nothing, so it never re-memoises. */
-const SLASH_SPEC: TypeaheadSpec<SlashCommand> = {
-  find: findSlashQuery,
-  match: matchCommands,
-  replace: (text, run, caret, command) => replaceSlashQuery(text, run, caret, command.name),
-  /*
-    The name, which is unique within one advertisement: the daemon merges CADRE's commands over the
-    vendor's, so a collision has already been resolved before this list arrives. Using the name
-    keeps `aria-activedescendant` pointing at something a reader can also see.
-  */
-  key: (command) => command.name,
-};
+const NO_MODELS: readonly ModelChoice[] = [];
 
 const isCadreCommand = (name: string): name is CadreCommand =>
   (CADRE_COMMANDS as readonly string[]).includes(name);
@@ -81,10 +84,19 @@ function refusalText(command: SlashCommand, vendorName: string, t: TFunction): s
     : t("session.commands.unavailable");
 }
 
+/**
+ * The name, which is unique within one advertisement: the daemon merges CADRE's commands over the
+ * vendor's, so a collision has already been resolved before this list arrives. An argument word is
+ * unique within its grammar, a model id within its roster, and the two kinds never share a list.
+ * Using the visible text keeps `aria-activedescendant` pointing at something a reader can also see.
+ */
+const rowKey = (row: SlashRow): string => (row.kind === "command" ? row.command.name : row.value);
+
 export function SlashCommandMenu({
   commands,
   vendorName,
   localRefusal,
+  models = NO_MODELS,
   disabled = false,
 }: {
   /** This session's advertisement, CADRE's commands already ahead of the vendor's. */
@@ -100,24 +112,32 @@ export function SlashCommandMenu({
    * a row being shown as available and then refused on send.
    */
   localRefusal?: (name: string) => string | undefined;
+  /** What `/model ` may complete to: the machine's roster for this vendor. Empty offers nothing. */
+  models?: readonly ModelChoice[];
   disabled?: boolean;
 }) {
   const t = useT();
-  const menu = useComposerTypeahead<SlashCommand>({
-    spec: SLASH_SPEC,
-    items: commands,
-    disabled,
-  });
+  const spec = useMemo<TypeaheadSpec<SlashCommand, SlashRow>>(
+    () => ({
+      find: findSlashQuery,
+      match: (query, items, run) => matchSlashRows(query, items, run, models),
+      replace: replaceSlashRow,
+      key: rowKey,
+    }),
+    [models],
+  );
+  const menu = useComposerTypeahead<SlashCommand, SlashRow>({ spec, items: commands, disabled });
 
   /*
     Where the vendor's half starts, so one heading can be drawn above it.
 
     Computed from the *matched* rows rather than from the advertisement: filtering can leave the
     vendor section empty, or leave it the only thing on screen, and a heading over nothing (or a
-    missing one over everything) is worse than none. `-1` means "no vendor rows here".
+    missing one over everything) is worse than none. `-1` means "no vendor rows here" — which is
+    also every argument stage, where there are no command rows at all.
   */
   const vendorFrom = useMemo(
-    () => menu.matches.findIndex((command) => command.source === "vendor"),
+    () => menu.matches.findIndex((row) => row.kind === "command" && row.command.source === "vendor"),
     [menu.matches],
   );
 
@@ -134,7 +154,39 @@ export function SlashCommandMenu({
           aria-label={t("session.commands.pickerAria")}
           className="absolute bottom-full left-2 z-30 mb-1 max-h-72 w-80 overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-md"
         >
-          {menu.matches.map((command, index) => {
+          {menu.matches.map((row, index) => {
+            const key = rowKey(row);
+            const rowClass = cn(
+              "w-full min-w-0 cursor-pointer rounded-sm px-2 py-1.5 text-left text-sm",
+              index === menu.selected ? "bg-accent" : "hover:bg-accent/60",
+            );
+            // `onMouseDown` rather than `onClick`: a click steals focus from the textarea first,
+            // and the replacement has to write into a field that is still focused.
+            const pick = (event: React.MouseEvent) => {
+              event.preventDefault();
+              menu.choose(row);
+            };
+            if (row.kind === "argument") {
+              return (
+                <li
+                  key={key}
+                  id={`${menu.listId}-${key}`}
+                  role="option"
+                  aria-selected={index === menu.selected}
+                  onMouseDown={pick}
+                  onMouseEnter={() => menu.highlight(index)}
+                  className={rowClass}
+                >
+                  <span className="flex min-w-0 items-baseline gap-2">
+                    <span className="shrink-0 font-mono">{row.value}</span>
+                    {row.label === undefined ? null : (
+                      <span className="min-w-0 truncate text-xs text-muted-foreground">{row.label}</span>
+                    )}
+                  </span>
+                </li>
+              );
+            }
+            const { command } = row;
             const { hint, description } = describe(command, t);
             /*
               The daemon's reason wins where there is one: "this vendor cannot" is a fact about the
@@ -143,24 +195,16 @@ export function SlashCommandMenu({
             const refused = refusalText(command, vendorName, t) ?? localRefusal?.(command.name);
             return (
               <li
-                key={command.name}
-                id={`${menu.listId}-${command.name}`}
+                key={key}
+                id={`${menu.listId}-${key}`}
                 role="option"
                 aria-selected={index === menu.selected}
                 // Announced rather than enforced: the row still completes, and the send seam
                 // repeats the refusal. See the header.
                 aria-disabled={refused !== undefined}
-                // `onMouseDown` rather than `onClick`: a click steals focus from the textarea
-                // first, and the replacement has to write into a field that is still focused.
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  menu.choose(command);
-                }}
+                onMouseDown={pick}
                 onMouseEnter={() => menu.highlight(index)}
-                className={cn(
-                  "w-full min-w-0 cursor-pointer rounded-sm px-2 py-1.5 text-left text-sm",
-                  index === menu.selected ? "bg-accent" : "hover:bg-accent/60",
-                )}
+                className={rowClass}
               >
                 {/*
                   The heading rides *inside* the first vendor row rather than being a sibling `li`.

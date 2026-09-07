@@ -41,6 +41,9 @@ const COMMANDS: SlashCommand[] = [
   { name: "rewind", source: "vendor", argumentHint: "[n]" },
 ];
 
+/** What `/model ` completes to in these cases: one row, id and label. */
+const MODELS = [{ id: "claude-sonnet-5", label: "Sonnet 5" }];
+
 function mount(commands: readonly SlashCommand[] = COMMANDS) {
   const onSubmit = vi.fn();
   const store = createSessionStore();
@@ -55,7 +58,7 @@ function mount(commands: readonly SlashCommand[] = COMMANDS) {
               if (event.key === "Enter") onSubmit();
             }}
           />
-          <SlashCommandMenu commands={commands} vendorName="Codex" />
+          <SlashCommandMenu commands={commands} vendorName="Codex" models={MODELS} />
         </div>
       </AppProvider>
     </PlatformProvider>,
@@ -88,6 +91,41 @@ describe("the / menu", () => {
     await userEvent.click(box);
     await userEvent.type(box, "look at src/foo");
     expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  /**
+   * The argument stage: once the name is complete, the menu offers what may follow it, and Enter
+   * completes the word rather than sending. `/goal ` → `pause resume clear`; `/goal ship` is free
+   * text and closes it.
+   */
+  it("offers goal's words after the name, and Enter completes one without sending", async () => {
+    const { box, onSubmit } = mount();
+    await userEvent.click(box);
+    await userEvent.type(box, "/goal ");
+    await waitFor(() =>
+      expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(
+        expect.arrayContaining([expect.stringContaining("pause")]),
+      ),
+    );
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(box.value).toBe("/goal pause "));
+    expect(onSubmit).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  });
+
+  it("offers the roster after /model, id and label", async () => {
+    const { box } = mount();
+    await userEvent.click(box);
+    await userEvent.type(box, "/model ");
+    await waitFor(() => expect(screen.getByRole("option").textContent).toContain("claude-sonnet-5"));
+    expect(screen.getByRole("option").textContent).toContain("Sonnet 5");
+  });
+
+  it("closes on free text after the name", async () => {
+    const { box } = mount();
+    await userEvent.click(box);
+    await userEvent.type(box, "/goal ship");
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
   });
 
   it("filters as the name is typed, and closes when nothing matches", async () => {

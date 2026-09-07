@@ -17,6 +17,7 @@ import {
 import { InlineMentionMenu } from "./transcript/InlineMentionMenu.js";
 import { SlashCommandMenu } from "./transcript/SlashCommandMenu.js";
 import { parseSlashInput, type SlashIntent } from "./transcript/slashCommands.js";
+import { useAvailableModels } from "./useAvailableModels.js";
 import { useMentionCandidates } from "./transcript/mentionCandidates.js";
 import { resolveDraftMentions, type PickedUser } from "./transcript/mentionDraft.js";
 import { ActivityLine } from "./transcript/ActivityLine.js";
@@ -1023,6 +1024,15 @@ export function SessionPanel({
    */
   const slashCommands = useSessionState((s) => s.commands.get(sessionId)) ?? EMPTY_COMMANDS;
   /**
+   * What `/model ` may complete to: the same roster the composer's model picker draws, read through
+   * the same hook, so the two can never offer different ids for one session.
+   */
+  const advertisedModels = useAvailableModels(session?.machineId ?? "", session?.vendor);
+  const modelChoices = useMemo(
+    () => advertisedModels.map((option) => ({ id: option.id, label: option.label })),
+    [advertisedModels],
+  );
+  /**
    * Bumped by a bare `/model`, to open the picker that is already on the composer's footer row.
    *
    * A counter rather than a boolean: two bare `/model`s in a row are two requests, and a flag left
@@ -2020,6 +2030,7 @@ export function SessionPanel({
                   commands={slashCommands}
                   vendorName={vendorName}
                   localRefusal={localRefusal}
+                  models={modelChoices}
                   disabled={!writable}
                 />
               </>
