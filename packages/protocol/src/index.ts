@@ -16,6 +16,7 @@ export * from "./mentions.js";
 export * from "./binding.js";
 export * from "./pty.js";
 export * from "./shell.js";
+export * from "./plugin-anchors.js";
 export * from "./plugins.js";
 export * from "./node-runtime.js";
 export * from "./commands.js";
