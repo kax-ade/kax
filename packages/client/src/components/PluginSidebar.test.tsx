@@ -5,6 +5,7 @@ import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import { AppProvider } from "../react/context.js";
 import { PluginSidebar } from "./PluginSidebar.js";
+import { PluginTargetDialog } from "./PluginTargetDialog.js";
 import { resetWorkspacePage } from "./workspacePages/route.js";
 import manifest from "../../../../plugins/asset-studio/manifest.json" with { type: "json" };
 import { MachinePluginState } from "@cadre/protocol";
@@ -32,7 +33,7 @@ function mount(extraMachine = false) {
     }] }] });
   }
   const controller = { readMachinePlugins: vi.fn() } as unknown as Controller;
-  render(<AppProvider value={{ store, controller }}><PluginSidebar /></AppProvider>);
+  render(<AppProvider value={{ store, controller }}><PluginSidebar /><PluginTargetDialog /></AppProvider>);
   return { store, controller };
 }
 beforeEach(() => { register.mockReset(); open.mockClear(); register.mockResolvedValue({ open }); resetWorkspacePage(); });

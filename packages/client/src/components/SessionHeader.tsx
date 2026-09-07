@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { Puzzle } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { SessionSummary } from "@cadre/protocol";
-import { useController, useSessionState } from "../react/context.js";
+import { useController, useSessionState, useStoreApi } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
@@ -12,7 +12,7 @@ import { setDoneReason, useIsSessionObserver } from "./session-done.js";
 import { pluginHeaderActions, pluginWidgetActions } from "./pluginHeaderActions.js";
 import { usePluginWidgetPrefs } from "./PluginWidgetLayer.js";
 import { setPluginWidgetHidden } from "../workbench/pluginWidgets.js";
-import { registerPluginEditor } from "../workbench/pluginPane.js";
+import { openPlugin } from "./openPlugin.js";
 import { openPluginStore } from "./workspacePages/route.js";
 import {
   DropdownMenu,
@@ -49,6 +49,7 @@ const UNDO_WINDOW_MS = 12_000;
 export function SessionHeader({ session }: { session: SessionSummary }) {
   const t = useT();
   const controller = useController();
+  const store = useStoreApi();
   const project = useSessionState((s) => (session.projectId ? s.projects.get(session.projectId) : undefined));
   const worktree = useSessionState(useShallow((s) => {
     if (!session.worktreeId || !session.projectId) return undefined;
@@ -129,7 +130,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
    * `pluginHeaderActions`'s own header for why filtering happens there rather than here).
    */
   const machinePlugins = useSessionState((s) => s.machines.get(session.machineId)?.plugins);
-  const pluginActions = pluginHeaderActions(machinePlugins);
+  const pluginActions = pluginHeaderActions(machinePlugins, "session");
   const widgetActions = pluginWidgetActions(machinePlugins);
   /*
     The checkmark column, reserved on every item once anything in the menu can carry one.
@@ -299,12 +300,12 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
         machine's plugin settings for the plugins that are bundled but off -- so a reader who sees
         an empty list is one click from the switch that fills it.
 
-        Selecting an item opens or focuses the unique editor tab for (plugin, contribution, this
-        session) -- never a second tab for a plugin action already open, because
-        `registerPluginEditor().open` looks for a live input with the same identity before
-        constructing one. Buddy mode routes it into the right reference group the same way a file or
-        the previewer already does (its resource carries no session id VS Code's buddy adapter reads
-        as one -- see `pluginPane.ts`).
+        Selecting an item hands `openPlugin` what this header stands on -- the machine, the chat's
+        directory and the chat -- and the contribution's declared scope decides how much of that it
+        is bound to (a project-only editor gets the directory, not the chat). It opens or focuses the
+        unique tab for that identity -- never a second one -- because the pane looks for a live input
+        with the same identity before constructing one. Buddy mode routes it into the right reference
+        group the same way a file or the previewer already does (see `pluginPane.ts`).
 
         **No permission is passed.** This click knows the reader's role, and passing it would freeze
         it into the tab: the same tab is restored after a reload with nothing recorded, and a role
@@ -334,13 +335,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
                 className={checkColumn}
                 data-cadre-plugin-action={`${action.pluginId}:${action.contributionId}`}
                 onSelect={() => {
-                  void registerPluginEditor().then((api) =>
-                    api.open(
-                      { pluginId: action.pluginId, contributionId: action.contributionId, sessionId: session.sessionId },
-                      session.machineId,
-                      action.title,
-                    ),
-                  );
+                  void openPlugin({ store }, action, { machineId: session.machineId, workspacePath: session.cwd || undefined, sessionId: session.sessionId });
                 }}
               >
                 <span className="text-sm">{action.title}</span>

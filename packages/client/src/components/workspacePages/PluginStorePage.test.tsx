@@ -229,7 +229,8 @@ it("does not claim the Rust Godot Play service requires Node.js", async () => {
   expect(screen.queryByRole("note", { name: /Godot Play requires Node/ })).toBeNull();
   expect(screen.getByRole("note", { name: /Asset Studio requires Node/ })).toBeDefined();
   await userEvent.setup().click(screen.getByRole("button", { name: "Open Godot Play" }));
-  expect(pluginEditor.open).toHaveBeenCalledWith({ pluginId: "godot-play", contributionId: "godot-play.editor", sessionId: "s-1" }, "m-1", "Godot Play");
+  expect(pluginEditor.open).toHaveBeenCalledWith(
+    expect.objectContaining({ pluginId: "godot-play", contributionId: "godot-play.editor", machineId: "m-1", workspacePath: "/work/game", sessionId: "s-1" }), "m-1", "Godot Play");
 });
 
 beforeEach(() => {
@@ -679,8 +680,9 @@ describe("PluginStorePage", () => {
 
     await userEvent.setup().click(await screen.findByRole("button", { name: "Open Asset Studio" }));
 
+    // Opened with the chat and its directory: the Store stands where the active chat stands.
     expect(pluginEditor.open).toHaveBeenCalledWith(
-      { pluginId: "asset-studio", contributionId: "asset-studio.editor", sessionId: "s-1" },
+      expect.objectContaining({ pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", workspacePath: "/work/game", sessionId: "s-1" }),
       "m-1",
       "Asset Studio",
     );

@@ -701,8 +701,9 @@ describe("SessionHeader - plugins menu", () => {
     await user.click(screen.getByRole("button", { name: "Plugins" }));
     await user.click(screen.getByRole("menuitem", { name: "Asset Studio" }));
 
+    // The header stands at the session level: machine, the chat's directory and the chat all travel.
     expect(pluginEditorOpen).toHaveBeenCalledWith(
-      { pluginId: "asset-studio", contributionId: "asset-studio.editor", sessionId: "s-plugin" },
+      expect.objectContaining({ pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", workspacePath: "/notes", sessionId: "s-plugin", contextId: "local" }),
       "m-1",
       "Asset Studio",
     );

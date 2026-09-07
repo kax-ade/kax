@@ -1,3 +1,4 @@
+import { pluginLevelOf } from "@cadre/protocol";
 import { samePluginScope, validPluginScope, type PluginScope } from "./pluginContext.js";
 /**
  * The generic plugin editor tab -- one per connection, machine and session/project scope -- and its resource
@@ -482,7 +483,8 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         this.contextId = ref.contextId;
         this.machineId = ref.machineId;
         this.setName(ref.title);
-        if (ref.workspacePath) this.setDescription(ref.scopeLabel ?? `${ref.machineId} · ${ref.workspacePath}`);
+        // A project tab names its checkout; a session tab belongs to the chat beside it and says nothing.
+        if (pluginLevelOf(ref) === "project") this.setDescription(ref.scopeLabel ?? `${ref.machineId} · ${ref.workspacePath}`);
         const refresh = () => this.setDirty(pluginSaveDirty(this));
         this._register({ dispose: onPluginSaveChanged(refresh) });
         refresh();
@@ -583,7 +585,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         }
         this.activeNative = undefined;
         if (this.contextLabel) {
-          this.contextLabel.hidden = input.workspacePath === undefined;
+          this.contextLabel.hidden = pluginLevelOf(input) !== "project";
           this.contextLabel.textContent = input.getDescription() ?? "";
           this.contextLabel.title = input.getDescription() ?? "";
         }
