@@ -1023,6 +1023,22 @@ impl SessionManager {
                 return;
             }
         }
+        /*
+          The vendor half of the `session.commands` reply below, from disk, for a session whose
+          agent has not spoken: a mirror has no agent to speak, and a fresh spawn's handshake lands
+          after the attach that asked. Read here — outside the lock, on a blocking thread, cached
+          30 s per `(vendor, cwd)` — because the walk visits every enabled plugin's directory. See
+          `DiskCommandCache` and `State::session_commands`.
+        */
+        let fallback = {
+            let key = self.inner.with_state(|state| {
+                state.summaries.get(session_id).map(|summary| (summary.vendor, summary.cwd.clone()))
+            });
+            match key {
+                Some((vendor, cwd)) => self.inner.disk_commands.get(vendor, &cwd).await,
+                None => Vec::new(),
+            }
+        };
         self.inner.with_state(|state| {
             if !state.sessions.contains_key(session_id) {
                 // Replied to the requester only: a broadcast would tell every client about one
@@ -1091,7 +1107,7 @@ impl SessionManager {
               which is what a daemon predating the event legitimately produces, and therefore
               indistinguishable from one.
             */
-            state.reply_session_commands(ctx, session_id);
+            state.reply_session_commands(ctx, session_id, &fallback);
         });
         // Outside `with_state`, because reading it means touching the bridge. See
         // `SessionManager::replay_pty_activity`.

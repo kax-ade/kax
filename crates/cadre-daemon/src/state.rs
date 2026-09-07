@@ -21,7 +21,7 @@ use cadre_protocol::generated::{
     PermissionWithdrawalCause,
     PermissionWithdrawnData,
     Presence, PresenceViewer, QueueEntry, QueueState, Role, SessionActivityState, SessionCommands,
-    SessionEvent,
+    SessionEvent, SlashCommand,
     SessionEventEvent, SessionLifecycle,
     SessionLifecycleChange, SessionMode, SessionOccupant, SessionOccupantKind, SessionState,
     SessionStatus, SessionSummary, StateUpdateData, StopReason, Turn, Vendor, Viewer,
@@ -1704,7 +1704,10 @@ impl State {
         let pending = session.commands_pending();
         self.on_emitted(session_id, emitted);
         if pending {
-            self.emit_session_commands(session_id);
+            // No disk fallback on this path, and none is needed: `pending` means the agent's
+            // revision has moved, and a moved revision is what makes the live list authoritative
+            // (see `session_commands`). Reading disk here would also mean reading it under the lock.
+            self.emit_session_commands(session_id, &[]);
         }
     }
 
@@ -2082,8 +2085,8 @@ impl State {
     /// Emitted on a **rebind** as well as on attach, and that is the case worth stating: a rebind
     /// can change `can_set_model` — a session restarted onto another adapter — and a menu left
     /// showing `/model` as refused would be exactly what this event exists to correct.
-    pub fn emit_session_commands(&mut self, session_id: &str) {
-        let Some((event, revision)) = self.session_commands(session_id) else { return };
+    pub fn emit_session_commands(&mut self, session_id: &str, fallback: &[SlashCommand]) {
+        let Some((event, revision)) = self.session_commands(session_id, fallback) else { return };
         /*
           **Recorded here and not on the reply**, and the asymmetry is the point: this is the only
           path that tells *everyone*. Recording on a reply would mark a list published because one
@@ -2104,16 +2107,32 @@ impl State {
     /// Sent whatever it holds, for the reason [`Self::reply_queue_state`] gives: this answers a
     /// question, and a client that received silence could not tell "nothing to offer" from a daemon
     /// too old to have an answer.
-    pub fn reply_session_commands(&mut self, ctx: &ReplyContext, session_id: &str) {
-        let Some((event, _revision)) = self.session_commands(session_id) else { return };
+    pub fn reply_session_commands(
+        &mut self,
+        ctx: &ReplyContext,
+        session_id: &str,
+        fallback: &[SlashCommand],
+    ) {
+        let Some((event, _revision)) = self.session_commands(session_id, fallback) else { return };
         // The revision is **not** recorded: see `emit_session_commands`. This told one connection.
         self.reply(ctx, DaemonEvent::SessionCommands(event));
     }
 
     /// The advertisement, and the vendor revision it was built from.
-    fn session_commands(&self, session_id: &str) -> Option<(SessionCommands, u64)> {
+    ///
+    /// `fallback` is what disk says the vendor offers (`DiskCommandCache`), and it stands in
+    /// **only until the agent has spoken at all** — a mirror with no process, a spawn whose
+    /// handshake has not landed. An agent whose revision has moved is the truth about what it
+    /// accepts, even when what it said is "nothing": a disk row it did not name would be a
+    /// completion Enter cannot honour, which is the one thing the two parsers exist to prevent.
+    fn session_commands(
+        &self,
+        session_id: &str,
+        fallback: &[SlashCommand],
+    ) -> Option<(SessionCommands, u64)> {
         let session = self.sessions.get(session_id)?;
-        let (vendor, revision) = session.agent.vendor_commands_snapshot();
+        let (live, revision) = session.agent.vendor_commands_snapshot();
+        let vendor = if revision == 0 { fallback.to_vec() } else { live };
         Some((SessionCommands {
             r#type: SessionCommands::TYPE.to_string(),
             session_id: session_id.to_string(),

@@ -750,6 +750,11 @@ impl SessionManager {
             }
         }
         let agent = Arc::clone(&started.session);
+        // What disk says the vendor offers, for the re-advertisement below: the new agent has not
+        // spoken yet, so without this the composer would fall back to CADRE's six until its
+        // handshake lands. Read here, outside the lock, because the read walks directories.
+        let fallback =
+            self.inner.disk_commands.get(plan.summary.vendor, &plan.summary.cwd).await;
         // The conversation was torn down while the new process was starting (`stop`, `stop_all`).
         // Two live agents is the corruption I1 exists to prevent, so the newcomer loses — and it is
         // handed back out of the lock to be stopped, rather than dropped: dropping an `Arc<dyn
@@ -804,7 +809,7 @@ impl SessionManager {
               Only on this path. A T0 changes the model in place without touching the adapter, so
               nothing it does can move the answer.
             */
-            state.emit_session_commands(session_id);
+            state.emit_session_commands(session_id, &fallback);
             state.rebinding.remove(session_id);
             None
         });

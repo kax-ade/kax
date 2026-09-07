@@ -288,6 +288,10 @@ pub struct Deps {
     /// How many transcripts' titles are remembered. See
     /// [`cadre_daemon_support::mirror_title::DEFAULT_MIRROR_TITLE_CAP`].
     pub mirror_title_cap: usize,
+    /// The home directory a vendor's on-disk command set is read from (`~/.claude/commands`, its
+    /// skills, its enabled plugins). Defaults to the user's; injected so a test reads a seeded temp
+    /// directory rather than the developer's. See [`crate::disk_commands::DiskCommandCache`].
+    pub vendor_home: std::path::PathBuf,
     /// Where `locate` results are remembered across restarts. The same `SqliteConversationStore`
     /// once more, a fourth facet of the one `cadre.db`.
     ///
@@ -359,6 +363,7 @@ impl Deps {
             session_meta_cap: DEFAULT_SESSION_META_CAP,
             mirror_title_store: None,
             mirror_title_cap: DEFAULT_MIRROR_TITLE_CAP,
+            vendor_home: cadre_daemon_support::home::home_dir(),
             mirror_entry_store: None,
             mirror_entry_cap: DEFAULT_MIRROR_ENTRY_CAP,
         }
@@ -410,6 +415,10 @@ pub(crate) struct Inner {
     /// same measured reason: a waiter-minted entry cannot tell "not started yet" from "already
     /// finished", and the difference between those is a return and a hang.
     archiver_starts: Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
+    /// What a vendor offers under `/` before its agent has said, read from disk. Beside the state
+    /// for the reason [`Self::pty_bridges`] is: the read walks directories and must never happen
+    /// under the state lock.
+    pub(crate) disk_commands: crate::disk_commands::DiskCommandCache,
     pub(crate) deps: Arc<Deps>,
 }
 
@@ -767,6 +776,7 @@ impl SessionManager {
             pty_bridges: Mutex::new(HashMap::new()),
             connection_channels: Mutex::new(HashMap::new()),
             archiver_starts: Mutex::new(HashMap::new()),
+            disk_commands: crate::disk_commands::DiskCommandCache::new(deps.vendor_home.clone()),
             deps,
         });
         Self { inner }
