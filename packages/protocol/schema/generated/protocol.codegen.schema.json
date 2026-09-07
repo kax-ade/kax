@@ -4096,6 +4096,12 @@
         },
         "supportsProjectContext": {
           "type": "boolean"
+        },
+        "supportedLevels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginScopeLevel"
+          }
         }
       },
       "required": [
@@ -5399,13 +5405,20 @@
         },
         "entry": {
           "$ref": "#/$defs/PluginEntry"
+        },
+        "scope": {
+          "$ref": "#/$defs/PluginScope"
+        },
+        "frame": {
+          "$ref": "#/$defs/PluginFrameKind"
         }
       },
       "required": [
         "kind",
         "id",
         "title",
-        "entry"
+        "entry",
+        "scope"
       ],
       "additionalProperties": false
     },
@@ -5426,12 +5439,19 @@
         },
         "name": {
           "$ref": "#/$defs/PluginContributionTitle"
+        },
+        "scope": {
+          "$ref": "#/$defs/PluginScope"
+        },
+        "runtime": {
+          "$ref": "#/$defs/PluginServiceRuntime"
         }
       },
       "required": [
         "kind",
         "id",
-        "name"
+        "name",
+        "scope"
       ],
       "additionalProperties": false
     },
@@ -5498,13 +5518,17 @@
         },
         "entry": {
           "$ref": "#/$defs/PluginEntry"
+        },
+        "scope": {
+          "$ref": "#/$defs/PluginScope"
         }
       },
       "required": [
         "kind",
         "id",
         "title",
-        "entry"
+        "entry",
+        "scope"
       ],
       "additionalProperties": false
     },
@@ -5549,6 +5573,13 @@
         "message"
       ],
       "additionalProperties": false
+    },
+    "PluginFrameKind": {
+      "type": "string",
+      "enum": [
+        "iframe",
+        "native"
+      ]
     },
     "PluginId": {
       "type": "string",
@@ -5613,7 +5644,8 @@
       "type": "string",
       "enum": [
         "network",
-        "storage"
+        "storage",
+        "downloads"
       ]
     },
     "PluginResult": {
@@ -5647,6 +5679,103 @@
         "contributionId"
       ],
       "additionalProperties": false
+    },
+    "PluginScope": {
+      "type": "object",
+      "properties": {
+        "min": {
+          "$ref": "#/$defs/PluginScopeLevel"
+        },
+        "max": {
+          "$ref": "#/$defs/PluginScopeLevel"
+        }
+      },
+      "required": [
+        "min",
+        "max"
+      ],
+      "additionalProperties": false,
+      "$comment": "src/plugins.ts - scope.min must not exceed scope.max over app < machine < project < session",
+      "if": {
+        "required": [
+          "min"
+        ],
+        "properties": {
+          "min": {
+            "const": "machine"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "max": {
+            "enum": [
+              "machine",
+              "project",
+              "session"
+            ]
+          }
+        }
+      },
+      "else": {
+        "if": {
+          "required": [
+            "min"
+          ],
+          "properties": {
+            "min": {
+              "const": "project"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "max": {
+              "enum": [
+                "project",
+                "session"
+              ]
+            }
+          }
+        },
+        "else": {
+          "if": {
+            "required": [
+              "min"
+            ],
+            "properties": {
+              "min": {
+                "const": "session"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "max": {
+                "enum": [
+                  "session"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "PluginScopeLevel": {
+      "type": "string",
+      "enum": [
+        "app",
+        "machine",
+        "project",
+        "session"
+      ]
+    },
+    "PluginServiceRuntime": {
+      "type": "string",
+      "enum": [
+        "node",
+        "daemon"
+      ]
     },
     "PluginSettingField": {
       "type": "object",

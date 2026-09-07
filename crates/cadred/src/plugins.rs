@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, EventKind, MachinePluginState, MachinePluginsConfigResult, MachinePluginsResult, PluginCall, PluginContribution, PluginManifest, PluginSettingField, PluginSettingFieldKind, SessionEvent, SessionEventEvent,
+    ClientCommand, DaemonEvent, EventKind, MachinePluginState, MachinePluginsConfigResult, MachinePluginsResult, PluginCall, PluginContribution, PluginManifest, PluginScopeLevel, PluginSettingField, PluginSettingFieldKind, SessionEvent, SessionEventEvent,
 };
 
 use crate::host::VCS_SESSION_ID;
@@ -359,6 +359,9 @@ fn config_result(
 fn result(store: &PluginsStore, machine_id: String, request_id: Option<String>) -> DaemonEvent {
     DaemonEvent::MachinePluginsResult(MachinePluginsResult {
         supports_project_context: Some(true),
+        // Every level a call can name on the wire. `App` is not a level a daemon serves: an
+        // app-level contribution has no service to call.
+        supported_levels: Some(vec![PluginScopeLevel::Machine, PluginScopeLevel::Project, PluginScopeLevel::Session]),
         r#type: MachinePluginsResult::TYPE.to_string(),
         machine_id: Some(machine_id),
         request_id,

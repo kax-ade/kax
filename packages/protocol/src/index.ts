@@ -16,7 +16,17 @@ export * from "./mentions.js";
 export * from "./binding.js";
 export * from "./pty.js";
 export * from "./shell.js";
-export * from "./plugin-anchors.js";
+// Explicit, not `export *`: the module's `PluginScopeLevel` *type* would collide with the zod
+// enum of the same name in `plugins.ts`. The wire type is `PluginScopeLevelMsg` there.
+export {
+  PLUGIN_SCOPE_LEVELS,
+  minPluginLevel,
+  pluginLevelAtLeast,
+  pluginLevelOf,
+  samePluginAnchors,
+  truncatePluginAnchors,
+  type PluginAnchors,
+} from "./plugin-anchors.js";
 export * from "./plugins.js";
 export * from "./node-runtime.js";
 export * from "./commands.js";
