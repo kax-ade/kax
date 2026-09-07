@@ -218,6 +218,8 @@ type Refusal = "noWorkspace" | "tooLarge" | "unreadable";
 export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): () => void {
   const isDark = deps.isDark ?? documentIsDark;
   const disposers: (() => void)[] = [];
+  const scenePreferenceKey = (identity: PluginBridgeIdentity) => JSON.stringify(["cadre.scene-assets.preferred", identity.machineId,
+    deps.workspaceFor(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId)]);
   for (const method of SCENE_METHODS) disposers.push(registerPluginBridgeMethod(THREE_D_PREVIEWER_PLUGIN_ID, THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, method, {
     requiresWrite: true,
     handler: async (params, identity, context) => {
@@ -227,7 +229,19 @@ export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): 
     },
   }));
   disposers.push(registerPluginBridgeMethod(THREE_D_PREVIEWER_PLUGIN_ID, THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, "scene.capabilities", {
-    handler: (_params, _identity, context) => ({canWrite:context.canWrite}),
+    handler: (_params, identity, context) => {
+      let preferredScene: unknown;
+      try { preferredScene = JSON.parse(localStorage.getItem(scenePreferenceKey(identity)) ?? "null"); } catch { /* Preferences are optional. */ }
+      return {canWrite:context.canWrite, preferredScene};
+    },
+  }));
+  disposers.push(registerPluginBridgeMethod(THREE_D_PREVIEWER_PLUGIN_ID, THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, "scene.remember", {
+    handler: (params, identity) => {
+      const p = params as {projectId?:unknown; path?:unknown};
+      if (!p || typeof p.projectId !== "string" || typeof p.path !== "string" || p.projectId.length > 4096 || p.path.length > 4096) throw new Error("Invalid scene preference");
+      try { localStorage.setItem(scenePreferenceKey(identity), JSON.stringify({projectId:p.projectId,path:p.path})); } catch { /* Still usable without storage. */ }
+      return {remembered:true};
+    },
   }));
   disposers.push(registerPluginBridgeMethod(THREE_D_PREVIEWER_PLUGIN_ID, THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, "scene.source", {
     handler: async (params, identity) => {
