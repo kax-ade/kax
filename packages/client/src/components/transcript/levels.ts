@@ -139,6 +139,10 @@ const DEBUG_PHASES: ReadonlySet<string> = new Set([
   "capability",
   "approval",
   "mode",
+  // The claude handshake's command list landing (`claude/adapter.rs`, `harvest_handshake`). It is an
+  // event at all only so the daemon re-advertises `session.commands`; nothing on the row is for a
+  // reader.
+  "vendor_commands",
 ]);
 
 /**
@@ -318,6 +322,7 @@ const PHASE_LABELS: Readonly<Record<string, MessageKey>> = {
   rewound: "session.transcript.log.rewound",
   exited: "session.transcript.log.exited",
   vendor_version: "session.transcript.log.vendorVersion",
+  vendor_commands: "session.transcript.log.vendorCommands",
   api_error: "session.transcript.log.apiError",
   init: "session.transcript.log.init",
   thinking_tokens: "session.transcript.log.thinkingTokens",

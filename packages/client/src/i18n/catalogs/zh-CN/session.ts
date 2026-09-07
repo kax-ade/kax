@@ -527,6 +527,7 @@ export const session = {
       rewound: "对话已回退",
       exited: "代理已退出",
       vendorVersion: "厂商版本",
+      vendorCommands: "已获取厂商命令",
       apiError: "API 错误",
       init: "会话已初始化",
       thinkingTokens: "思考中",
