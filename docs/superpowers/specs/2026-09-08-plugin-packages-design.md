@@ -92,13 +92,18 @@ permissions, settings          // unchanged; permissions are declared, shown, an
 contributions:
   editor | widget: { kind, id, title, entry: "frame/<file>.html" }
   theme:           unchanged
-  service:         { kind, id, name, runtime: "node" | "native",
-                     entry?: "service/<file>.mjs",          // required when runtime is "node";
-                                                            // a native router may also name one
+  service:         { kind, id, name, scope, runtime?: "node" | "daemon",   // absent = node
+                     entry?: "service/<file>.mjs",          // required when runtime is node;
+                                                            // a daemon router may also name one
                                                             // (Asset Studio supervises a Node child)
                      methods?: [{ name, access: "read" | "write", secrets?: boolean }] }
-                                                            // required when runtime is "node"
+                                                            // required when runtime is node
 ```
+
+Every contribution also carries the `scope { min, max }` that landed on `main` with the scope
+model (#640) while this design was in progress; the package format adopts it unchanged. The
+`runtime` vocabulary is likewise `main`'s — `node | daemon`, optional, absent meaning `node` —
+rather than the `native` this design first used; the two words meant the same thing.
 
 `entry` is constrained to a `frame/` or `service/` prefix with a single file name
 (`/^frame\/[A-Za-z0-9._-]+\.html$/`, `/^service\/[A-Za-z0-9._-]+\.mjs$/`). The existing
@@ -106,13 +111,18 @@ contributions:
 files the daemon reads from the package directory and streams over the protocol (§3.2); no URL is
 ever formed from one.
 
-`runtime: "native"` names a service whose router is compiled into the daemon (Asset Studio, Godot
-Play). The loader binds it by plugin id to a router registered in `PluginsShared`; a package
-declaring `native` for an id this build has no router for is refused at install with *"this build
-has no native service for <id>"*. A third party therefore cannot claim a native runtime, and
-turning a native service into a `node` one later is a manifest change plus deleting the router.
-A native router that supervises a Node child (Asset Studio) names its `entry` too, and the daemon
-resolves that child from the package directory like any other.
+The wire schema cannot express "a node service needs `entry` and `methods`" — `PluginContribution`
+is a discriminated union whose arms must stay plain objects for the codegen — so the rule lives in
+`validatePluginManifest()` beside the schema and is **enforced by the daemon's package loader**,
+which reports a package that breaks it as broken.
+
+`runtime: "daemon"` names a service whose router is compiled into the daemon (Asset Studio, Godot
+Play, 3D Asset Studio's scene assets, Gear Zero Sync). The loader binds it by plugin id to a router
+registered in `PluginsShared`; a package declaring `daemon` for an id this build has no router for
+is refused at install with *"this build has no daemon service for <id>"*. A third party therefore
+cannot claim a daemon runtime, and turning a daemon service into a `node` one later is a manifest
+change plus deleting the router. A daemon router that supervises a Node child (Asset Studio) names
+its `entry` too, and the daemon resolves that child from the package directory like any other.
 
 `methods` is the whitelist the generic router enforces (§2.4); `access: "write"` methods are refused
 when the resolved workspace is read-only; `secrets: true` methods receive the plugin's secret settings.
@@ -182,7 +192,7 @@ downloaded one removes its directory and index entry and disables it.
    (`spawn_blocking`, the `unpack_tar_gz` / `unpack_zip` pair from `node_runtime.rs`, both compiled
    on every platform now), then read and validate `manifest.json`: id and version must equal what
    was asked for (registry) or become the identity (url, path); every named entry, style, service
-   entry and icon must exist; `engines.cadre` must admit this daemon; a `native` runtime must have a
+   entry and icon must exist; `engines.cadre` must admit this daemon; a `daemon` runtime must have a
    router. Any failure removes the staging directory and answers the reason; nothing was installed.
 4. **Publish.** `rename` staging → `<id>/<version>/`, update `installed.json`, remove the previous
    version's directory if the id was already installed, settle the previous version's service
@@ -230,7 +240,7 @@ The child's cwd is the package's `service/` directory so bare imports resolve ag
 
 **UI Studio is converted to this router** and `ui_studio.rs` is deleted; its 27 methods and 11
 write methods move into `plugins/ui-studio/manifest.json`. That conversion is the test that the
-generic router is generic. Asset Studio and Godot Play stay `native` — Asset Studio's download-token
+generic router is generic. Asset Studio and Godot Play stay `daemon` — Asset Studio's download-token
 and binary-chunk machinery is its own, and generalising it is the later work that lets it leave the
 bundle.
 
@@ -252,9 +262,11 @@ named entries. One new app command, `pick_plugin_archive`, opens the native file
 ### 3.1 Roster
 
 `pluginRegistry.ts` mirrors the new `MachinePluginState`. `pluginBundles.ts` is deleted; its
-sandbox-token function moves to `pluginFrames.ts` and reads the contribution kind, not the id:
-`allow-scripts`, plus `allow-downloads` for editors (what Asset Studio alone had; a download in a
-sandboxed frame still goes through the host's `download` and the native save dialog).
+sandbox-token function moves to `pluginFrames.ts` unchanged in meaning: `main` already decides it
+from the manifest's `permissions` (`allow-scripts`, plus `allow-downloads` when the plugin declares
+the `downloads` permission), never from the plugin id. `pluginRestore.ts`'s `bundled` fact — "this
+build ships a document for the contribution" — becomes "the machine's roster names an entry for
+it", which is what an installed package makes true.
 
 ### 3.2 Frame code from the daemon
 
@@ -315,7 +327,7 @@ no registration exists and the plugin's manifest declares a service, the call is
 the answer returned as the result — what `assetStudioBridge`'s plain forwards do by hand. Methods
 the manifest does not list are refused by the daemon's whitelist, not the client. The 64 KiB
 envelope ceiling applies; binary transfer for third-party services (the `upload`/`download` pair
-`hostRuntime.ts` types for Asset Studio) stays Asset Studio's until the native router leaves the
+`hostRuntime.ts` types for Asset Studio) stays Asset Studio's until the daemon router leaves the
 bundle. The five built-in bridges remain, re-keyed to the new ids.
 
 ### 3.5 Plugin Store
@@ -438,7 +450,7 @@ Refusals are byte-identical across "no such plugin" and "not yours", the discipl
 
 `plugins/<dir>/` keeps its sources. A plugin's `pnpm build` produces `plugins/<dir>/dist/` in the
 package layout: `manifest.json` copied, `icon.*` copied, `frame/<contribution>.js` (+ `.css`) from
-the library-mode vite build, and for a `node` or `native` service with a Node entry, `service/`
+the library-mode vite build, and for a `node` or `daemon` service with a Node entry, `service/`
 with the entry files and a hoisted `--prod` `node_modules` for the **host** platform (the pnpm
 `supportedArchitectures` install `pack-sidecar.mjs:251-262` does today, moved into
 `scripts/build-plugin-package.mjs` and parameterised by `--target`). `build-plugin-frames.mjs` and
@@ -453,7 +465,7 @@ Every new behaviour has a test that fails without it.
 
 **Rust** (`crates/cadred`): roster from two roots with shadowing and a broken manifest reported;
 `engines.cadre` refusal; install from a path fixture (`.tgz` and `.zip`, on every platform),
-staging removed on each failure class (bad digest, missing entry, foreign id, native without
+staging removed on each failure class (bad digest, missing entry, foreign id, daemon without
 router), atomic publish and previous-version removal; uninstall of bundled (disable only) and
 downloaded (removed); id migration of enabled set, config and secrets; `asset.read` chunking and
 refusal of unnamed paths; generic router over a fake service (whitelist, write refusal, secrets
@@ -496,7 +508,7 @@ and the PR description says which route was used.
 - **Permission enforcement** — Node's `--permission` flags per manifest entry, network disclosure,
   and the install-screen choices. The screen and the manifest field exist; nothing enforces.
 - **Binary transfer for third-party services** — the generic bridge forwards JSON only.
-- **Asset Studio and Godot Play as `node` services** — their native routers stay until the
+- **Asset Studio and Godot Play as `node` services** — their daemon routers stay until the
   download-token machinery is generalised.
 - **Signed registry metadata** — trust in the index rests on TLS to the official host.
 - **Chunked upload of a local archive to a remote machine** — a path source names a file on the

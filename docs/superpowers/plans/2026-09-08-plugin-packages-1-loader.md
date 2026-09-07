@@ -16,6 +16,50 @@
 
 ---
 
+## Post-merge amendments (read before Tasks 6–17)
+
+After Task 5 the branch merged `origin/main` (24 commits, merge `efc38c67`), which had landed the
+plugin **scope model** (#640 and neighbours). Tasks 0–5 were reconciled in that merge; Tasks 6–17
+below were written against the pre-merge tree and must be read with these deltas:
+
+1. **`native` is spelled `daemon`.** `PluginServiceRuntime = "node" | "daemon"`, **optional**
+   (absent = node), generated as `PluginServiceRuntime::{Node, Daemon}`. Wherever a task says
+   `native` for a service runtime, read `daemon`; the node-service rule (entry + methods required)
+   applies to `None | Some(Node)`. `PluginFrameKind`'s `native` (godot-play's editor frame) is
+   unrelated and stays.
+2. **Seven built-ins, not six**: `gear-zero-sync` (daemon-runtime service + one editor frame,
+   `plugins/gear-zero-sync/`, `crates/cadred/src/gear_zero_sync/`, bridge
+   `packages/client/src/plugins/gearZeroSyncBridge.ts`, no icon — do not invent one). Every count,
+   id list and fixture loop gains it. 3d-previewer also gained a **daemon service**
+   (`3d-previewer.service`, `crates/cadred/src/scene_assets.rs`).
+3. **aseprite is gone** (specs, bridge, `legacyPixelContract.ts`, `pixel-legacy.json`, testOnly
+   frames). Drop every aseprite/`testOnly` step from the tasks below.
+4. **Every contribution carries `scope { min, max }`** (`PluginScope`); manifest fixtures in tests
+   must include it. `@cadre/protocol` exports zod-free `plugin-anchors`; Rust has
+   `cadre_protocol::plugin_anchors` and `plugins::scope_refusal` (the relay host applies it before
+   routing) — keep both untouched.
+5. **`pluginPane.ts` is now `pluginPane.tsx`.** The sandbox is already decided from the manifest's
+   `permissions` (`pluginFrameSandbox(permissions)`: `allow-downloads` iff `downloads` is declared) —
+   Task 13 keeps that function's semantics and only moves it to `pluginFrames.ts`; there is no
+   sandbox-by-kind. Tab liveness runs through `pluginRestore.ts` (`pluginTabState(facts)`), whose
+   `bundled: pluginBundleUrl(...) !== undefined` fact becomes "the roster names an entry for this
+   contribution" (`pluginFrameEntry(...) !== undefined`). `pluginScope.ts`'s
+   `bundledPluginManifest()` fallback (static JSON imports of the seven manifests, in
+   `pluginBundles.ts`) may stay as a fallback for an unread roster, but it moves to `pluginFrames.ts`
+   with the rest of what survives from `pluginBundles.ts`.
+6. **`hostInstall.ts`** registers five bridges (`AssetStudio`, `UiStudio`, `ThreeDPreviewer`,
+   `GodotPlay`, `GearZeroSync`); `pluginWorkspace`/`pluginTargetWritable` take a `PluginWriteScope`.
+   Task 12's `setPluginAssetSource` install goes beside those.
+7. **Rust `daemon.rs`** registers `asset_studio`, `ui_studio`, `godot_play`, `scene_assets` and
+   `gear_zero_sync` routers on `PluginsShared`. Task 8 converts **only** `ui_studio` to the generic
+   node router; the other four stay `daemon`.
+8. **`MachinePluginsResult`** carries upstream's `supportedLevels` beside `broken`/`installing`;
+   `result()` fills all three.
+9. `csp.spec.ts` is red on this branch until Task 17 (4 cases: it hard-codes the pre-loader hash
+   list and loads package frames under the shipped policy). Do not patch it before Task 17.
+10. Two upstream `gear_zero_sync::tests` assert Unix file modes and fail on Windows regardless of
+    this branch; they are not this plan's.
+
 ## File structure
 
 **New**
@@ -2371,7 +2415,7 @@ export function setPluginAssetSource(next: PluginAssetSource | undefined): () =>
 }
 
 export function readPluginAsset(machineId: string, pluginId: string, version: string, path: string): Promise<Uint8Array> {
-  const key = `${machineId} ${pluginId} ${version} ${path}`;
+  const key = `${machineId}\u0000${pluginId}\u0000${version}\u0000${path}`;
   const hit = cache.get(key);
   if (hit) return hit;
   const active = source;
