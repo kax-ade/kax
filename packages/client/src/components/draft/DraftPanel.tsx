@@ -13,6 +13,8 @@ import {
 import { openMachineSettings } from "../workspacePages/route.js";
 import { vendorAvailability, VendorUnavailableNote } from "../SpawnModeChoice.js";
 import { COMPOSER_FOCUS_ATTR } from "../transcript/Transcript.js";
+import { SlashCommandMenu } from "../transcript/SlashCommandMenu.js";
+import { parseSlashInput } from "../transcript/slashCommands.js";
 import { useChatListModel } from "../use-chat-list.js";
 import { modelIdToSend, useAvailableModels } from "../useAvailableModels.js";
 import { closeDraftPane } from "../../workbench/openDraft.js";
@@ -21,6 +23,7 @@ import { ATTACH_REASONS, AttachButton, AttachmentChips } from "./DraftAttachment
 import { DraftControls } from "./DraftControls.js";
 import { RecentFolders } from "./RecentFolders.js";
 import { useDraftAttachments, withAttachmentPaths, type AttachBlocker } from "./draftAttach.js";
+import { draftIntent, draftLocalRefusal, useDraftCommands } from "./draftCommands.js";
 import {
   draftBlocker,
   folderHasIsolation,
@@ -243,6 +246,14 @@ export function DraftPanel({ machineId }: { machineId: string }) {
   const selectedModel = models.find((option) => option.id === model);
   const modelToSend = selectedModel === undefined ? undefined : modelIdToSend(selectedModel, longContext);
   const runIn = resolveRunIn(draft?.runIn, worktrees);
+  /*
+    The `/` menu's two inputs. The command list is the machine's answer for this vendor and folder
+    (`commands.list`), CADRE's six until it lands; the model rows are the same list the model control
+    draws, so `/model` cannot complete to an id the control would not show. See `draftCommands.ts`.
+  */
+  const slashCommands = useDraftCommands(controller, machineId, draft?.vendor, folder?.path);
+  const modelChoices = useMemo(() => models.map((option) => ({ id: option.id, label: option.label })), [models]);
+  const localRefusal = useMemo(() => draftLocalRefusal(t), [t]);
   const availability = vendorAvailability(machine, draft?.vendor ?? "claude");
   const blocker = draftBlocker(draft, {
     folder,
@@ -391,6 +402,22 @@ export function DraftPanel({ machineId }: { machineId: string }) {
     setFinished(true);
     setBusy(true);
     setError(undefined);
+    /*
+      **A CADRE command is understood before anything is spawned**, through the same parser the
+      session composer uses — one reading of the string, as `slashCommands.ts` insists. `/model <id>`
+      changes the draft and spawns nothing; `/goal`, `/loop` spawn with no first message and ride the
+      spawn as an intent; the rest is a reason on the line. A vendor command, or plain text, parses to
+      nothing and travels as the first message exactly as before.
+    */
+    const intent = parseSlashInput(text.trim(), slashCommands);
+    const outcome = intent === undefined ? undefined : draftIntent(intent, t);
+    if (outcome !== undefined && outcome.kind !== "spawn") {
+      setFinished(false);
+      setBusy(false);
+      if (outcome.kind === "model") setDraft(machineId, { model: outcome.id, text: "" });
+      else setError(outcome.message);
+      return;
+    }
     try {
       /*
         The bytes go up *now*, inside the same await as the spawn, and the paths they landed at are
@@ -408,7 +435,9 @@ export function DraftPanel({ machineId }: { machineId: string }) {
         model: modelToSend,
         runIn,
         orgProject: active?.orgProject,
-        text: withAttachmentPaths(text.trim(), staged),
+        ...(outcome === undefined
+          ? { text: withAttachmentPaths(text.trim(), staged) }
+          : { text: undefined, firstIntent: outcome.intent }),
         controller,
       });
     } catch (err) {
@@ -446,7 +475,19 @@ export function DraftPanel({ machineId }: { machineId: string }) {
           and a `div` is not focusable, so the card had been drawing no ring at all while the field
           inside it held focus.
         */}
-        <div className={cn("w-full max-w-2xl", COMPOSER_CARD)}>
+        {/*
+          `data-cadre-composer-root` and `relative`, for the `/` menu: the typeahead finds its field by
+          walking up to this attribute (see `composerTypeahead.ts`), and the listbox is positioned
+          against it — above the card, as the session composer's is above its own root.
+        */}
+        <div data-cadre-composer-root className={cn("relative w-full max-w-2xl", COMPOSER_CARD)}>
+          <SlashCommandMenu
+            commands={slashCommands}
+            vendorName={draft?.vendor ?? "claude"}
+            localRefusal={localRefusal}
+            models={modelChoices}
+            disabled={inFlight}
+          />
           <AttachmentChips
             attachments={attachments.attachments}
             disabled={inFlight}
