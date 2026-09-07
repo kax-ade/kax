@@ -179,8 +179,6 @@ pub struct DaemonHost {
     /// Answers an Asset Studio `plugin.call` when set. Optional like every other subsystem here:
     /// the tests that only exercise `daemon.info` build a host with nothing attached.
     asset_studio: Option<crate::asset_studio::Router>,
-    /// Answers a UI Studio `plugin.call` when set; the same shape and the same hazard.
-    ui_studio: Option<crate::ui_studio::Router>,
     /// What a `machine.models.read` should report, which is the whole advertisement — vendor
     /// harvests and custom ids together — and therefore not something this host can compute.
     ///
@@ -207,7 +205,6 @@ impl std::fmt::Debug for DaemonHost {
             .field("fs", &self.fs.is_some())
             .field("shells", &self.shells.is_some())
             .field("asset_studio", &self.asset_studio.is_some())
-            .field("ui_studio", &self.ui_studio.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -243,7 +240,6 @@ impl DaemonHost {
             search: None,
             history: None,
             asset_studio: None,
-            ui_studio: None,
             advertised_models: Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
             plugins: None,
             refresh_models: None,
@@ -269,9 +265,6 @@ impl DaemonHost {
             let shared = crate::plugins::PluginsShared::new(store.state_dir(), self.manager.clone());
             if let Some(studio) = &self.asset_studio {
                 shared.set_service(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio.clone()));
-            }
-            if let Some(ui_studio) = &self.ui_studio {
-                shared.set_service(crate::ui_studio::UI_STUDIO_PLUGIN_ID, Arc::new(ui_studio.clone()));
             }
             if let Some(node) = &self.node_runtime {
                 shared.set_node_runtime(Arc::clone(node));
@@ -315,9 +308,6 @@ impl DaemonHost {
         // disable would leave that child running and its capabilities live.
         if let Some(studio) = &self.asset_studio {
             shared.set_service(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio.clone()));
-        }
-        if let Some(ui_studio) = &self.ui_studio {
-            shared.set_service(crate::ui_studio::UI_STUDIO_PLUGIN_ID, Arc::new(ui_studio.clone()));
         }
         if let Some(node) = &self.node_runtime {
             shared.set_node_runtime(Arc::clone(node));
@@ -404,9 +394,6 @@ impl DaemonHost {
         if let Some(studio) = &self.asset_studio {
             studio.set_enabled(self.plugin_enabled(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID));
         }
-        if let Some(ui_studio) = &self.ui_studio {
-            ui_studio.set_enabled(self.plugin_enabled(crate::ui_studio::UI_STUDIO_PLUGIN_ID));
-        }
     }
 
     /// The router for one service plugin, as the dispatch below needs to see it.
@@ -421,9 +408,6 @@ impl DaemonHost {
         }
         if plugin_id == crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID {
             return self.asset_studio.clone().map(|router| Arc::new(router) as Arc<dyn crate::plugins::ServicePlugin>);
-        }
-        if plugin_id == crate::ui_studio::UI_STUDIO_PLUGIN_ID {
-            return self.ui_studio.clone().map(|router| Arc::new(router) as Arc<dyn crate::plugins::ServicePlugin>);
         }
         None
     }
@@ -443,17 +427,6 @@ impl DaemonHost {
             shared.set_service(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio.clone()));
         }
         self.asset_studio = Some(studio);
-        self.settle_asset_studio();
-        self
-    }
-
-    /// Answer a UI Studio `plugin.call`; see [`Self::with_asset_studio`].
-    #[must_use]
-    pub fn with_ui_studio(mut self, ui_studio: crate::ui_studio::Router) -> Self {
-        if let Some(shared) = &self.plugins {
-            shared.set_service(crate::ui_studio::UI_STUDIO_PLUGIN_ID, Arc::new(ui_studio.clone()));
-        }
-        self.ui_studio = Some(ui_studio);
         self.settle_asset_studio();
         self
     }
@@ -923,6 +896,23 @@ impl SessionHost for DaemonHost {
                 tokio::spawn(work);
                 return;
             }
+            // A service plugin the roster holds and this daemon attached no router for -- a package
+            // that did not load, so `attach_node_services` skipped it. Answered, as the relay host
+            // answers it, rather than passed to the session manager's `_ => {}`: a caller with no
+            // reply waits out its own deadline instead of being told no.
+            if let Some(package) = self
+                .plugins
+                .as_ref()
+                .and_then(|shared| shared.package(&call.plugin_id))
+                .filter(|package| crate::plugins::declares_service(&package.manifest))
+            {
+                crate::asset_studio::router::reply_unroutable(
+                    FsContext::of(ctx).as_ref(),
+                    call,
+                    &format!("This machine cannot run {}.", package.manifest.name),
+                );
+                return;
+            }
         }
         let command = if let Some(fs) = &self.fs {
             if let ClientCommand::RequestCancel(cancel) = &command {
@@ -1174,6 +1164,45 @@ mod tests {
         assert_eq!(generation, 7);
         host.on_disconnect("native-run-view");
         assert_eq!(*disconnected.lock().unwrap(), ["native-run-view"]);
+    }
+
+    /// A service plugin the roster holds and this daemon attached no router for is **answered**, as
+    /// it is over a relay -- not passed to the session manager's `_ => {}`. Reachable now that the
+    /// node routers are attached from the roster: a package that did not load (no built `dist/`)
+    /// gets no router, and a client whose call is dropped waits out its own deadline instead of
+    /// being told this machine cannot run the plugin.
+    #[tokio::test]
+    async fn a_local_call_for_a_service_plugin_with_no_router_is_refused_rather_than_dropped() {
+        let (_, roots) = crate::plugins::test_support::fixture("host-no-router");
+        let host = host_with(Arc::new(Mutex::new(0)));
+        let shared = Arc::new(crate::plugins::PluginsShared::with_roots(roots, host.manager.clone()));
+        let host = host.with_plugins(shared);
+        let call = |plugin_id: &str, contribution_id: &str| cadre_protocol::generated::PluginCall {
+            r#type: "plugin.call".to_owned(),
+            context: cadre_protocol::generated::PluginContextRef {
+                machine_id: "local".to_owned(),
+                session_id: Some("s1".to_owned()),
+                workspace_path: None,
+            },
+            plugin_id: plugin_id.to_owned(),
+            contribution_id: contribution_id.to_owned(),
+            instance_id: Some("tab-1".to_owned()),
+            method: "status".to_owned(),
+            params: Some(serde_json::json!({})),
+            request_id: Some("req-1".to_owned()),
+        };
+        let replies = Arc::new(Collector::default());
+        let ctx = Arc::new(ReplyContext::new("c1".to_owned(), true, Arc::clone(&replies) as Arc<dyn cadre_transport::ReplyChannel>));
+        host.handle(ClientCommand::PluginCall(call("ui-studio", "ui-studio.editor")), &ctx);
+        let events = replies.events.lock().unwrap().clone();
+        let [DaemonEvent::PluginError(error)] = events.as_slice() else { panic!("{events:?}") };
+        assert_eq!(error.message, "This machine cannot run UI Studio.");
+        assert_eq!(error.request_id.as_deref(), Some("req-1"));
+        // A plugin with no service contribution is not this host's business: the page hosts it.
+        let replies = Arc::new(Collector::default());
+        let ctx = Arc::new(ReplyContext::new("c2".to_owned(), true, Arc::clone(&replies) as Arc<dyn cadre_transport::ReplyChannel>));
+        host.handle(ClientCommand::PluginCall(call("desktop-pet", "desktop-pet.widget")), &ctx);
+        assert!(replies.events.lock().unwrap().is_empty());
     }
 
     /// **A bulk path nobody is told about is a bulk path that never runs.**

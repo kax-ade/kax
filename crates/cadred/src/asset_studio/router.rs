@@ -429,7 +429,7 @@ impl<'a> DownloadStream<'a> {
 
 /// `plugin.result` carrying `{ ok: true, value }` or `{ ok: false, error }` — the studio's own
 /// vocabulary, which its UI matches on (`code`, `recoverable`, `denial`). Shared with
-/// `crate::ui_studio`, whose frame maps the same envelope onto the upstream `RpcResult`.
+/// `crate::plugins::node_service`, whose frames map the same envelope onto their own results.
 pub(crate) fn reply(ctx: &dyn ReplyContext, call: &PluginCall, outcome: StudioResult<serde_json::Value>) {
     let result = match outcome {
         Ok(value) => serde_json::json!({ "ok": true, "value": value }),

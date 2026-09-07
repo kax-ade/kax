@@ -1,0 +1,482 @@
+//! The generic host for a package's `node` service (spec 2026-09-08 §2.4).
+//!
+//! This is what `ui_studio.rs` was, with its constants read from the manifest. What a plugin
+//! declares -- its method whitelist, which methods write, which are handed its secrets -- is the
+//! whole of what differs between two Node services, so it is data ([`ServiceSpec`]) and the router
+//! is one. The rest is the studio's own machinery rather than copies of it: its
+//! [`StudioAuthorizer`] for session -> workspace -> role, its [`Supervisor`] and [`NodeLauncher`]
+//! for the child's lifecycle, its error vocabulary and its `plugin.result` envelope.
+//!
+//! The daemon knows no plugin domain. A call's `params` and the service's answer are
+//! `serde_json::Value` and travel untouched: the answer is the package's own result, wrapped as
+//! `{ ok: true, value }` by [`reply`], and its client reads the plugin-level error codes out of
+//! that result. `{ ok: false, error }` is this daemon's own refusal -- a role, an unknown endpoint,
+//! a service that did not answer.
+//!
+//! Ordering rule, as the studio's: **authorise, then frame**. Nothing below an authorisation
+//! failure runs.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use cadre_fs::{FsAccess, ReplyContext};
+use cadre_protocol::generated::{PluginCall, PluginContribution, PluginManifest, PluginServiceAccess, PluginServiceRuntime};
+
+use crate::asset_studio::authz::{StudioAuthorizer, Workspace};
+use crate::asset_studio::router::reply;
+use crate::asset_studio::supervisor::{NodeLauncher, ServiceLocator, Supervisor};
+use crate::asset_studio::{StudioError, StudioResult};
+
+/// How often an idle child is looked for. The studio's sweeper runs on its token TTL; a generic
+/// service mints none, so the period is its own.
+const SWEEP_PERIOD_MS: u64 = 60_000;
+
+/// What the manifest says about one node service: who may be addressed, and what may be asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceSpec {
+    pub plugin_id: String,
+    /// Every contribution id a call may address -- the service's own and the plugin's UI ones, in
+    /// manifest order. A call from an editor tab names the editor, not the service.
+    pub contribution_ids: Vec<String>,
+    /// The endpoint allowlist. The endpoint *is* the `plugin.call` method.
+    pub methods: Vec<MethodSpec>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MethodSpec {
+    pub name: String,
+    /// Authorised for a writing role only; the service refuses it again when the write bit it is
+    /// handed is off.
+    pub write: bool,
+    /// Handed the plugin's secrets map as JSON. Off, the frame carries no secret at all.
+    pub secrets: bool,
+}
+
+impl ServiceSpec {
+    /// `Some` for a manifest with a node service -- `runtime` absent (the schema's default) or
+    /// `node`; `None` for a `daemon` one, which has its own router, or for no service at all.
+    ///
+    /// A node service with no `methods` yields an empty allowlist rather than `None`: the loader
+    /// (`packages::validate`) already refuses such a package, so this never sees one, and a router
+    /// that refuses every method by name is the honest answer if it ever did.
+    #[must_use]
+    pub fn from_manifest(manifest: &PluginManifest) -> Option<Self> {
+        let service = manifest.contributions.iter().find_map(|contribution| match contribution {
+            PluginContribution::PluginContributionService(service)
+                if service.runtime.unwrap_or(PluginServiceRuntime::Node) == PluginServiceRuntime::Node =>
+            {
+                Some(service)
+            }
+            _ => None,
+        })?;
+        let contribution_ids = manifest
+            .contributions
+            .iter()
+            .map(|contribution| match contribution {
+                PluginContribution::PluginContributionEditor(c) => c.id.clone(),
+                PluginContribution::PluginContributionWidget(c) => c.id.clone(),
+                PluginContribution::PluginContributionService(c) => c.id.clone(),
+                PluginContribution::PluginContributionTheme(c) => c.id.clone(),
+            })
+            .collect();
+        let methods = service
+            .methods
+            .iter()
+            .flatten()
+            .map(|method| MethodSpec {
+                name: method.name.clone(),
+                write: method.access == PluginServiceAccess::Write,
+                secrets: method.secrets.unwrap_or(false),
+            })
+            .collect();
+        Some(Self { plugin_id: manifest.id.clone(), contribution_ids, methods })
+    }
+
+    /// The fs access a method is authorised under. An undeclared method reads: it is refused by
+    /// name in `dispatch` regardless, and a read is the narrower thing to have asked for first.
+    #[must_use]
+    pub fn access_of(&self, method: &str) -> FsAccess {
+        match self.method(method) {
+            Some(MethodSpec { write: true, .. }) => FsAccess::Write,
+            _ => FsAccess::Read,
+        }
+    }
+
+    fn method(&self, name: &str) -> Option<&MethodSpec> {
+        self.methods.iter().find(|method| method.name == name)
+    }
+}
+
+/// Who a call resolved to, once identity and authorisation are both settled.
+#[derive(Clone, Debug)]
+pub struct Caller {
+    pub workspace: Workspace,
+    pub session_id: Option<String>,
+    /// The enable generation the caller was admitted under -- carried, never re-read.
+    pub generation: u64,
+}
+
+#[derive(Clone)]
+pub struct Router {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    spec: ServiceSpec,
+    authorizer: StudioAuthorizer,
+    supervisor: Arc<Supervisor>,
+    state_dir: PathBuf,
+    sweeper: std::sync::OnceLock<()>,
+}
+
+impl std::fmt::Debug for Router {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Router")
+            .field("plugin_id", &self.inner.spec.plugin_id)
+            .field("supervisor", &self.inner.supervisor)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Router {
+    /// The production router: a supervisor whose child runs the package's service entry on
+    /// whatever Node `node_runtime` resolves, from wherever `locate` says the package is.
+    #[must_use]
+    pub fn new(
+        spec: ServiceSpec,
+        authorizer: StudioAuthorizer,
+        state_dir: impl Into<PathBuf>,
+        node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>,
+        locate: ServiceLocator,
+    ) -> Self {
+        let launcher = Arc::new(NodeLauncher::new(node_runtime, locate));
+        Self::with_supervisor(spec, authorizer, state_dir, Arc::new(Supervisor::new(launcher)))
+    }
+
+    #[must_use]
+    pub fn with_supervisor(spec: ServiceSpec, authorizer: StudioAuthorizer, state_dir: impl Into<PathBuf>, supervisor: Arc<Supervisor>) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                spec,
+                authorizer,
+                supervisor,
+                state_dir: state_dir.into(),
+                sweeper: std::sync::OnceLock::new(),
+            }),
+        }
+    }
+
+    #[must_use]
+    pub fn spec(&self) -> &ServiceSpec {
+        &self.inner.spec
+    }
+
+    #[must_use]
+    pub fn supervisor(&self) -> &Arc<Supervisor> {
+        &self.inner.supervisor
+    }
+
+    /// See [`Supervisor::generation`]: read beside the enabled check, then carried.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.inner.supervisor.generation()
+    }
+
+    /// Stop an idle child. Returns whether one was stopped.
+    pub async fn sweep(&self) -> bool {
+        self.inner.supervisor.stop_if_idle().await
+    }
+
+    /// The plugin was turned off: stop the child now, and refuse the call in flight. Files stay.
+    pub fn disable(&self) {
+        self.inner.supervisor.disable();
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        if enabled { self.inner.supervisor.enable() } else { self.disable() }
+    }
+
+    fn ensure_sweeper(&self) {
+        if self.inner.sweeper.get().is_some() || tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        if self.inner.sweeper.set(()).is_ok() {
+            let router = self.clone();
+            tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_millis(SWEEP_PERIOD_MS));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    ticker.tick().await;
+                    router.sweep().await;
+                }
+            });
+        }
+    }
+
+    /// Resolve, authorise, run, answer -- reading the generation fresh. Tests and direct callers only;
+    /// a host that checked "enabled" earlier must use [`Self::handle_authorized`].
+    pub async fn handle(&self, call: PluginCall, ctx: Arc<dyn ReplyContext>) {
+        let generation = self.generation();
+        self.handle_authorized(call, ctx, generation).await;
+    }
+
+    /// The same, under the generation the caller read beside its own enabled check, so a
+    /// `disable` that lands between that check and this call is caught rather than borrowed from.
+    pub async fn handle_authorized(&self, call: PluginCall, ctx: Arc<dyn ReplyContext>, generation: u64) {
+        self.ensure_sweeper();
+        let outcome = match self.resolve(&call, ctx.as_ref(), generation).await {
+            Ok(caller) => self.dispatch(&call, &caller).await,
+            Err(denied) => Err(denied),
+        };
+        reply(ctx.as_ref(), &call, outcome);
+    }
+
+    async fn resolve(&self, call: &PluginCall, ctx: &dyn ReplyContext, generation: u64) -> StudioResult<Caller> {
+        let spec = &self.inner.spec;
+        if call.plugin_id != spec.plugin_id {
+            return Err(StudioError::denied("no-policy", &format!("That call is not addressed to {}.", spec.plugin_id)));
+        }
+        if !spec.contribution_ids.contains(&call.contribution_id) {
+            return Err(StudioError::denied("no-policy", &format!("{} has no such contribution.", spec.plugin_id)));
+        }
+        let session_id = call.context.session_id.clone();
+        let requester = cadre_fs::requester_of(ctx);
+        let workspace = self.inner.authorizer.resolve_context(&call.context, &requester, spec.access_of(&call.method)).await?;
+        Ok(Caller { workspace, session_id, generation })
+    }
+
+    /// One frame to the child. Everything authorisation decided is in the workspace and the write
+    /// bit; the plugin's configured settings (`<state_dir>/<plugin_id>.json`, what the Plugin Store
+    /// wrote) ride along as `config`, read per call so a changed setting lands on the next call
+    /// rather than the next daemon. The secrets map goes only where the manifest asked for it.
+    async fn dispatch(&self, call: &PluginCall, caller: &Caller) -> StudioResult<serde_json::Value> {
+        let spec = &self.inner.spec;
+        let Some(method) = spec.method(&call.method) else {
+            return Err(StudioError::new("UNKNOWN_METHOD", format!("{} has no '{}' endpoint.", spec.plugin_id, call.method)));
+        };
+        let params = call.params.clone().unwrap_or(serde_json::Value::Null);
+        let config = serde_json::Value::Object(crate::paths::read_plugin_config(&self.inner.state_dir, &spec.plugin_id));
+        let body = serde_json::json!({ "config": config, "params": params });
+        let secret = method
+            .secrets
+            .then(|| serde_json::to_string(&crate::paths::read_plugin_secrets(&self.inner.state_dir, &spec.plugin_id)).unwrap_or_default());
+        let answered = self
+            .inner
+            .supervisor
+            .call(caller.generation, &method.name, &caller.workspace.root, caller.workspace.can_write(), body, secret, Vec::new())
+            .await?;
+        Ok(answered.value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asset_studio::authz::{SessionWorkspaces, StudioAuthorizer};
+    use crate::asset_studio::supervisor::tests::echo_supervisor;
+    use cadre_fs::{FsAccess, ReplyContext};
+    use cadre_protocol::generated::{DaemonEvent, PluginCall, PluginContextRef, PluginManifest, Role};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Wire {
+        events: Mutex<Vec<DaemonEvent>>,
+    }
+
+    impl ReplyContext for Wire {
+        fn connection_id(&self) -> &str {
+            "c1"
+        }
+        fn reply(&self, event: DaemonEvent) {
+            self.events.lock().unwrap().push(event);
+        }
+    }
+
+    struct OneSession(String);
+
+    impl SessionWorkspaces for OneSession {
+        fn cwd_of(&self, session_id: &str) -> Option<String> {
+            (session_id == "s1").then(|| self.0.clone())
+        }
+    }
+
+    fn call(method: &str, params: serde_json::Value) -> PluginCall {
+        PluginCall {
+            r#type: PluginCall::TYPE.to_string(),
+            context: PluginContextRef { workspace_path: None, machine_id: "m1".into(), session_id: Some("s1".into()) },
+            plugin_id: "ui-studio".into(),
+            contribution_id: "ui-studio.editor".into(),
+            instance_id: Some("tab-1".into()),
+            method: method.into(),
+            params: Some(params),
+            request_id: Some("req-1".into()),
+        }
+    }
+
+    fn result_of(wire: &Wire) -> serde_json::Value {
+        let events = wire.events.lock().unwrap();
+        let DaemonEvent::PluginResult(result) = &events[0] else { panic!("{:?}", events[0]) };
+        result.result.clone().unwrap()
+    }
+
+    /// A hand-written spec standing in for a manifest: three reads, one write, and one method that
+    /// asks for the plugin's secrets -- which the real ui-studio manifest has no example of.
+    fn spec() -> ServiceSpec {
+        ServiceSpec {
+            plugin_id: "ui-studio".into(),
+            contribution_ids: vec!["ui-studio.service".into(), "ui-studio.editor".into()],
+            methods: [
+                ("scene.list", false, false),
+                ("layout.list", false, false),
+                ("design.save", true, false),
+                ("status", false, false),
+                ("secretive", false, true),
+            ]
+            .into_iter()
+            .map(|(name, write, secrets)| MethodSpec { name: name.into(), write, secrets })
+            .collect(),
+        }
+    }
+
+    /// A router over the studio's echo service: one session whose cwd is `dir`, granted as a
+    /// session root, and every requester holding `role`.
+    fn router(dir: &std::path::Path, role: Option<Role>) -> Router {
+        let workspace = dir.to_string_lossy().into_owned();
+        let roots = {
+            let cwd = workspace.clone();
+            cadre_fs::FsRootSources::new().sessions(move || vec![cadre_fs::RootSource::new("s1", cwd.clone())]).build()
+        };
+        let fs = Arc::new(cadre_fs::FsAuthorizer::new(roots, Arc::new(move |_: &cadre_fs::FsRequester| role)));
+        let authorizer = StudioAuthorizer::new(Arc::new(OneSession(workspace)), fs);
+        Router::with_supervisor(spec(), authorizer, dir, echo_supervisor())
+    }
+
+    fn temp_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("cadred-node-service-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[tokio::test]
+    async fn a_read_is_framed_with_the_configured_settings_and_the_workspace_and_no_secret() {
+        let dir = temp_dir("read");
+        std::fs::write(dir.join("ui-studio.json"), r#"{"godotPath":"/opt/godot","renderTimeoutMs":"45000"}"#).unwrap();
+        let router = router(&dir, Some(Role::Owner));
+        let wire = Arc::new(Wire::default());
+        router.handle(call("scene.list", serde_json::json!({ "projectId": "p1" })), wire.clone()).await;
+        let result = result_of(&wire);
+        assert_eq!(result["ok"], true, "{result}");
+        let echoed = &result["value"];
+        assert_eq!(echoed["op"], "scene.list");
+        assert_eq!(echoed["canWrite"], true);
+        assert_eq!(echoed["secret"], serde_json::Value::Null);
+        assert_eq!(echoed["body"]["params"]["projectId"], "p1");
+        assert_eq!(echoed["body"]["config"]["godotPath"], "/opt/godot");
+        assert_eq!(echoed["body"]["config"]["renderTimeoutMs"], "45000");
+        assert_eq!(
+            std::fs::canonicalize(echoed["workspace"].as_str().unwrap()).unwrap(),
+            std::fs::canonicalize(&dir).unwrap()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_project_call_reaches_the_service_without_a_session_id() {
+        let dir = temp_dir("project-context");
+        let router = router(&dir, Some(Role::Owner));
+        let wire = Arc::new(Wire::default());
+        let mut request = call("scene.list", serde_json::json!({}));
+        request.context.session_id = None;
+        request.context.workspace_path = Some(dir.to_string_lossy().into_owned());
+        router.handle(request, wire.clone()).await;
+        assert_eq!(result_of(&wire)["ok"], true);
+        assert_eq!(result_of(&wire)["value"]["workspace"], dir.to_string_lossy().as_ref());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_write_is_refused_for_a_read_only_role_before_the_service_is_asked() {
+        let dir = temp_dir("observer");
+        let router = router(&dir, Some(Role::Observer));
+        let wire = Arc::new(Wire::default());
+        router.handle(call("design.save", serde_json::json!({})), wire.clone()).await;
+        let result = result_of(&wire);
+        assert_eq!(result["ok"], false, "{result}");
+        assert_eq!(result["error"]["denial"], "read-only-role");
+        assert_eq!(router.supervisor().epoch(), 0, "the child was never started");
+        let read = Arc::new(Wire::default());
+        router.handle(call("layout.list", serde_json::json!({})), read.clone()).await;
+        assert_eq!(result_of(&read)["value"]["canWrite"], false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_endpoint_and_a_foreign_plugin_are_refused_by_name() {
+        let dir = temp_dir("unknown");
+        let router = router(&dir, Some(Role::Owner));
+        let wire = Arc::new(Wire::default());
+        router.handle(call("readDownload", serde_json::json!({})), wire.clone()).await;
+        let result = result_of(&wire);
+        assert_eq!(result["error"]["code"], "UNKNOWN_METHOD");
+        assert_eq!(result["error"]["message"], "ui-studio has no 'readDownload' endpoint.");
+        let foreign = Arc::new(Wire::default());
+        let mut other = call("status", serde_json::json!({}));
+        other.plugin_id = "asset-studio".into();
+        router.handle(other, foreign.clone()).await;
+        assert_eq!(result_of(&foreign)["error"]["denial"], "no-policy");
+        let contribution = Arc::new(Wire::default());
+        let mut unknown = call("status", serde_json::json!({}));
+        unknown.contribution_id = "ui-studio.widget".into();
+        router.handle(unknown, contribution.clone()).await;
+        assert_eq!(result_of(&contribution)["error"]["denial"], "no-policy");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The secret travels only where the manifest says it may: a `secrets: true` method is handed
+    /// the plugin's whole secrets map as JSON, and every other method is handed nothing.
+    #[tokio::test]
+    async fn a_method_declared_with_secrets_is_handed_the_plugins_secrets_and_others_are_not() {
+        let dir = temp_dir("secrets");
+        crate::paths::write_plugin_secrets(
+            &dir,
+            "ui-studio",
+            &[("apiKey".to_string(), Some("sk-1".to_string()))].into_iter().collect(),
+        )
+        .unwrap();
+        let router = router(&dir, Some(Role::Owner));
+        let wire = Arc::new(Wire::default());
+        router.handle(call("secretive", serde_json::json!({})), wire.clone()).await;
+        assert_eq!(result_of(&wire)["value"]["secret"], r#"{"apiKey":"sk-1"}"#);
+        let plain = Arc::new(Wire::default());
+        router.handle(call("status", serde_json::json!({})), plain.clone()).await;
+        assert_eq!(result_of(&plain)["value"]["secret"], serde_json::Value::Null);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The shipped ui-studio manifest is the proof that the router is generic: its 27 methods and
+    /// 11 writes used to be constants in `ui_studio.rs`, and now they are read.
+    #[test]
+    fn a_spec_is_read_from_a_manifests_service_contribution() {
+        let manifest: PluginManifest = serde_json::from_str(include_str!("../../../../plugins/ui-studio/manifest.json")).unwrap();
+        let spec = ServiceSpec::from_manifest(&manifest).expect("ui-studio declares a node service");
+        assert_eq!(spec.plugin_id, "ui-studio");
+        assert_eq!(spec.contribution_ids, ["ui-studio.editor", "ui-studio.service"]);
+        assert_eq!(spec.methods.len(), 27);
+        assert_eq!(spec.methods.iter().filter(|m| m.write).count(), 11);
+        assert!(spec.methods.iter().all(|m| !m.secrets), "ui-studio asks for no secrets");
+        assert_eq!(spec.access_of("design.export"), FsAccess::Write);
+        assert_eq!(spec.access_of("scene.preview"), FsAccess::Read);
+        assert_eq!(spec.access_of("no.such.method"), FsAccess::Read, "an unknown method is admitted as a read and refused by name in dispatch");
+        let daemon: PluginManifest = serde_json::from_str(include_str!("../../../../plugins/godot-play/manifest.json")).unwrap();
+        assert!(ServiceSpec::from_manifest(&daemon).is_none(), "a daemon service has no generic spec");
+        let widget: PluginManifest = serde_json::from_str(include_str!("../../../../plugins/desktop-pet/manifest.json")).unwrap();
+        assert!(ServiceSpec::from_manifest(&widget).is_none(), "a plugin with no service has no spec");
+        // A service with no `runtime` is a node service (the schema's default), so it needs the spec too.
+        let mut implicit: serde_json::Value = serde_json::to_value(&manifest).unwrap();
+        let service = implicit["contributions"].as_array_mut().unwrap().iter_mut().find(|c| c["kind"] == "service").unwrap();
+        service.as_object_mut().unwrap().remove("runtime");
+        let implicit: PluginManifest = serde_json::from_value(implicit).unwrap();
+        assert_eq!(ServiceSpec::from_manifest(&implicit), Some(spec));
+    }
+}
