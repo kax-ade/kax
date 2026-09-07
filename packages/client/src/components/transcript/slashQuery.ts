@@ -178,9 +178,14 @@ export function replaceSlashQuery(
 }
 
 /**
- * Choose a row. A command completes the name ({@link replaceSlashQuery}); an argument swaps the
- * word the run covers — `run.start` to `caret` — for the value, with the same one-space rule, so
- * `/loop 5m ` is ready for its prompt and `/loop 5 do it` becomes `/loop 5m do it`.
+ * Choose a row. A command completes the name ({@link replaceSlashQuery}); an argument swaps **the
+ * whole word** the run sits in — `run.start` to the next whitespace — for the value, with the same
+ * one-space rule, so `/loop 5m ` is ready for its prompt and `/loop 5 do it` becomes `/loop 5m do it`.
+ *
+ * The whole word, not just up to the caret, and that is where this differs from the name stage. A
+ * name keeps what follows the caret because an argument may follow it (`/moxx` → `/model xx`); an
+ * argument word is one token, and with the caret moved back inside `5m` the part after it is the
+ * rest of the same word — keeping it produced `/loop 5mm do`. Raised by an independent review.
  */
 export function replaceSlashRow(
   text: string,
@@ -190,7 +195,9 @@ export function replaceSlashRow(
 ): TypeaheadEdit {
   if (row.kind === "command") return replaceSlashQuery(text, run, caret, row.command.name);
   const before = text.slice(0, run.start);
-  const after = text.slice(caret);
+  const rest = text.slice(caret).search(/\s/u);
+  const wordEnd = rest === -1 ? text.length : caret + rest;
+  const after = text.slice(wordEnd);
   const needsSpace = after === "" || !/^\s/u.test(after);
   const inserted = needsSpace ? `${row.value} ` : row.value;
   return { text: `${before}${inserted}${after}`, caret: before.length + inserted.length };

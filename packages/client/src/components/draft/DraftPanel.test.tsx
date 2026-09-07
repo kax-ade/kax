@@ -942,6 +942,77 @@ describe("the / menu in a draft", () => {
     expect(message().value).toBe("");
   });
 
+  /**
+   * The completion path, with a model the machine advertises: the first Enter completes the id from
+   * the argument stage, the second sends. The case above types an id the roster does not hold and so
+   * covers the free-text path; this one covers the row.
+   */
+  it("/model completes an advertised id from the menu, then sets it on send", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().setMachines([{
+      ...STUDIO,
+      models: [
+        { vendor: "claude", id: "default", label: "Default", source: "vendor" },
+        { vendor: "claude", id: "claude-sonnet-5", label: "Sonnet 5", source: "vendor" },
+      ],
+    }]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [PROJECT] });
+    store.getState().setDraft("m-1", { path: PROJECT.path, vendor: "claude", model: "default" });
+    const controller = stubController();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <DraftPanel machineId="m-1" />
+      </AppProvider>,
+    );
+
+    await user.click(message());
+    await user.type(message(), "/model son");
+    await waitFor(() => expect(screen.getByRole("option").textContent).toContain("claude-sonnet-5"));
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(message().value).toBe("/model claude-sonnet-5 "));
+    expect(controller.spawnTo).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(store.getState().drafts["m-1"]?.model).toBe("claude-sonnet-5"));
+    expect(controller.spawnTo).not.toHaveBeenCalled();
+    // And the control now shows what the line set, so the two agree.
+    expect(screen.getByLabelText(/model/i).textContent).toContain("Sonnet 5");
+  });
+
+  /**
+   * A command spawns with no message, and attached files are named in the message — so a command
+   * beside attachments is refused before anything is uploaded, with the files kept. Raised by an
+   * independent review, which found the upload happening and the paths going nowhere.
+   */
+  it("refuses a command while files are attached, and uploads nothing", async () => {
+    const user = userEvent.setup();
+    const writeFile = vi.fn(async () => {});
+    const store = createSessionStore();
+    store.getState().setMachines([{ ...STUDIO, pathStyle: "windows" }]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [NOTES] });
+    store.getState().setDraft("m-1", { path: NOTES.path, vendor: "claude", model: "default" });
+    const controller = stubController({ makeDir: vi.fn(async () => {}), writeFile } as unknown as Partial<Controller>);
+    render(
+      <AppProvider value={{ store, controller }}>
+        <DraftPanel machineId="m-1" />
+      </AppProvider>,
+    );
+
+    await user.upload(
+      document.querySelector("input[type=file]") as HTMLInputElement,
+      new File(["hello"], "notes.txt", { type: "text/plain" }),
+    );
+    expect(screen.getByLabelText("attachments").textContent).toContain("notes.txt");
+    await user.click(message());
+    await user.type(message(), "/goal ship it{Enter}");
+
+    expect(await screen.findByText(/Attached files travel with a message/)).toBeDefined();
+    expect(controller.spawnTo).not.toHaveBeenCalled();
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("attachments").textContent).toContain("notes.txt");
+    expect(message().value).toBe("/goal ship it");
+  });
+
   it("/goal spawns with no first message and the objective as the intent", async () => {
     const { user, controller } = await ready();
     await user.click(message());

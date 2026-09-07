@@ -418,6 +418,18 @@ export function DraftPanel({ machineId }: { machineId: string }) {
       else setError(outcome.message);
       return;
     }
+    /*
+      A command spawns with **no message**, and attached files are named in the message — so files
+      beside a command would be uploaded into the new session's folder and then referred to by
+      nothing. Refused before the upload rather than after it, and with the files kept: the reader
+      chose them. Raised by an independent review.
+    */
+    if (outcome !== undefined && attachments.attachments.length > 0) {
+      setFinished(false);
+      setBusy(false);
+      setError(t("spawn.draft.attachWithCommand"));
+      return;
+    }
     try {
       /*
         The bytes go up *now*, inside the same await as the spawn, and the paths they landed at are

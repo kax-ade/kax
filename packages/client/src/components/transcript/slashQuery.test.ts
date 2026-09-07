@@ -190,10 +190,27 @@ describe("replaceSlashRow", () => {
       .toEqual({ text: "/goal pause ", caret: 12 });
   });
 
-  it("keeps what follows the caret and adds no second space", () => {
+  it("keeps what follows the word and adds no second space", () => {
     const run = findSlashQuery("/loop 5 do it", 7)!;
     expect(replaceSlashRow("/loop 5 do it", run, 7, { kind: "argument", value: "5m" }))
       .toEqual({ text: "/loop 5m do it", caret: 8 });
+  });
+
+  /**
+   * An argument word is one token, so choosing a row replaces **the whole word**, not the part before
+   * the caret. With the caret moved back inside `5m`, choosing `5m` used to produce `/loop 5mm do` —
+   * the tail of the word survived beside the completion. Raised by an independent review. This is
+   * where the argument stage differs from the name stage, which keeps what follows the caret on
+   * purpose (`/moxx` → `/model xx`): a name may be followed by an argument, a word by nothing of its own.
+   */
+  it("replaces the whole word when the caret is inside it", () => {
+    const run = findSlashQuery("/loop 5m do", 7)!;
+    // The existing space after the word is kept, so the caret lands right after `5m`.
+    expect(replaceSlashRow("/loop 5m do", run, 7, { kind: "argument", value: "5m" }))
+      .toEqual({ text: "/loop 5m do", caret: 8 });
+    const inPause = findSlashQuery("/goal pause", 8)!;
+    expect(replaceSlashRow("/goal pause", inPause, 8, { kind: "argument", value: "resume" }))
+      .toEqual({ text: "/goal resume ", caret: 13 });
   });
 
   it("still completes a name the way it did", () => {
