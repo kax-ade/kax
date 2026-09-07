@@ -269,6 +269,8 @@ async fn a_silent_vendor_produces_no_broadcast_at_all() {
     assert!(advertisements(&h.out).is_empty());
 
     h.manager.handle(attach(), &ctx("c-a", Some(ALICE), &h.out)).await;
+    // Exactly the reply, and nothing broadcast on its account.
+    assert_eq!(advertisements(&h.out).len(), 1);
     let names: Vec<String> = latest(&h.out).into_iter().map(|(name, _)| name).collect();
     assert_eq!(cadre_rows(&names), CADRE_ROWS);
 }

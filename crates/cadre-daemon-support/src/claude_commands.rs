@@ -119,11 +119,21 @@ fn non_empty(value: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
+/// How deep a `commands/` tree is followed. The CLI namespaces one level (`dir:name`); anything
+/// deeper is unusual, and a bound is what keeps a planted cycle from recursing for ever.
+const MAX_DEPTH: usize = 4;
+/// How many command files one tree may contribute. Far above any real `.claude/commands`, and
+/// far below what would make a menu unusable.
+const MAX_FILES: usize = 512;
+/// How much of a file is read for its frontmatter, which is at the top by definition. A body
+/// that runs to megabytes is never needed and never loaded.
+const HEAD_BYTES: u64 = 16 * 1024;
+
 /// `*.md` under `dir`, recursively; a file in a subdirectory is `sub:name`, and a plugin prefixes
 /// its own name — `plugin:sub:name` is how the CLI spells it too.
 fn commands_in(dir: &Path, plugin: Option<&str>) -> Vec<SlashCommand> {
     let mut files = Vec::new();
-    walk_md(dir, &mut files);
+    walk_md(dir, 0, &mut files);
     let mut out = Vec::new();
     for file in files {
         let Ok(relative) = file.strip_prefix(dir) else { continue };
@@ -136,21 +146,51 @@ fn commands_in(dir: &Path, plugin: Option<&str>) -> Vec<SlashCommand> {
             parts.insert(0, plugin.to_string());
         }
         let name = parts.join(":");
-        let fm = frontmatter(&fs::read_to_string(&file).unwrap_or_default());
+        let fm = frontmatter(&read_head(&file));
         out.push(vendor(&name, fm.get("argument-hint").cloned(), fm.get("description").cloned()));
     }
     out
 }
 
+/// The first [`HEAD_BYTES`] of a file as text, or nothing. Never a symlink: what a link points at
+/// is not this tree's, and following one is how a read leaves `~/.claude`.
+fn read_head(path: &Path) -> String {
+    use std::io::Read as _;
+    if is_symlink(path) {
+        return String::new();
+    }
+    let Ok(file) = fs::File::open(path) else { return String::new() };
+    let mut bytes = Vec::new();
+    if file.take(HEAD_BYTES).read_to_end(&mut bytes).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
 /// `<dir>/<skill>/SKILL.md`, named by frontmatter `name` and falling back to the directory; a
 /// skill marked `user-invocable: false` is the model's alone and is not a slash command.
 fn skills_in(dir: &Path, plugin: Option<&str>) -> Vec<SlashCommand> {
+    if is_symlink(dir) {
+        return Vec::new();
+    }
     let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
-    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir() && !is_symlink(p))
+        .take(MAX_FILES)
+        .collect();
     dirs.sort();
     let mut out = Vec::new();
     for skill_dir in dirs {
-        let Ok(body) = fs::read_to_string(skill_dir.join("SKILL.md")) else { continue };
+        let body = read_head(&skill_dir.join("SKILL.md"));
+        if body.is_empty() {
+            continue;
+        }
         let fm = frontmatter(&body);
         if fm.get("user-invocable").map(String::as_str) == Some("false") {
             continue;
@@ -169,13 +209,25 @@ fn skills_in(dir: &Path, plugin: Option<&str>) -> Vec<SlashCommand> {
     out
 }
 
-fn walk_md(dir: &Path, out: &mut Vec<PathBuf>) {
+/// Bounded in three ways — depth, count, and no symlinks — because this runs on the daemon over a
+/// directory the daemon does not own. A cycle planted in `.claude/commands` must cost a few
+/// skipped entries, not a stack.
+fn walk_md(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > MAX_DEPTH || out.len() >= MAX_FILES || is_symlink(dir) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else { return };
     let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     paths.sort();
     for path in paths {
+        if out.len() >= MAX_FILES {
+            return;
+        }
+        if is_symlink(&path) {
+            continue;
+        }
         if path.is_dir() {
-            walk_md(&path, out);
+            walk_md(&path, depth + 1, out);
         } else if path.extension().is_some_and(|e| e == "md") {
             out.push(path);
         }
@@ -187,6 +239,11 @@ fn walk_md(dir: &Path, out: &mut Vec<PathBuf>) {
 /// `installed_plugins.json` (v2) keys plugins as `name@marketplace` with one record per scope,
 /// each carrying `installPath`; `settings.json#enabledPlugins` maps the same key to a boolean.
 /// The CLI names the plugin's commands by the part before `@`.
+///
+/// **An `installPath` is only followed inside `~/.claude/plugins`.** The file is the user's own,
+/// but what this reads is serialized onto the wire for every viewer of the session, so a record
+/// pointing anywhere else — a corrupted file, a `..` — is skipped rather than walked. The cost is
+/// a plugin installed from a directory outside the cache waiting for the handshake to be offered.
 fn enabled_plugins(claude_home: &Path) -> Vec<(String, PathBuf)> {
     let read_json = |path: PathBuf| -> serde_json::Value {
         fs::read_to_string(path)
@@ -210,10 +267,23 @@ fn enabled_plugins(claude_home: &Path) -> Vec<(String, PathBuf)> {
         else {
             continue;
         };
+        let install = PathBuf::from(install);
+        if !inside_plugin_cache(claude_home, &install) {
+            continue;
+        }
         let name = key.split('@').next().unwrap_or(key).to_string();
-        out.push((name, PathBuf::from(install)));
+        out.push((name, install));
     }
     out
+}
+
+/// Lexically under `<claude_home>/plugins`, with no `..` anywhere in it. Lexical rather than
+/// canonicalised on purpose: `canonicalize` on Windows yields a `\\?\` path that never matches a
+/// plain one, and the symlink half of the question is answered by the walk, which follows none.
+fn inside_plugin_cache(claude_home: &Path, install: &Path) -> bool {
+    let root = claude_home.join("plugins");
+    install.starts_with(&root)
+        && !install.components().any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
 /// The leading `---` block as flat `key: value` pairs. Quotes stripped, CRLF tolerated, nothing
@@ -325,6 +395,74 @@ mod tests {
         assert!(names(&list).contains(&"onplug:review"));
         assert!(names(&list).contains(&"onplug:plan"));
         assert!(!names(&list).iter().any(|n| n.starts_with("offplug:")));
+    }
+
+    /// What is read here reaches every viewer of the session, so a record that points outside the
+    /// plugin cache — or climbs out of it — is not followed. Raised by an independent review.
+    #[test]
+    fn a_plugin_installed_outside_the_cache_is_not_walked() {
+        let home = TempDir::new("cadre-cmds-home");
+        let cwd = TempDir::new("cadre-cmds-cwd");
+        let elsewhere = TempDir::new("cadre-cmds-elsewhere");
+        write(&elsewhere.path().join("commands/leak.md"), "---\ndescription: outside\n---\n");
+        let climbing = home.path().join(".claude/plugins/cache/../../../elsewhere");
+        write(
+            &home.path().join(".claude/plugins/installed_plugins.json"),
+            &serde_json::json!({ "version": 2, "plugins": {
+                "outside@market": [{ "scope": "user", "installPath": elsewhere.path().to_string_lossy() }],
+                "climb@market": [{ "scope": "user", "installPath": climbing.to_string_lossy() }],
+            }})
+            .to_string(),
+        );
+        write(
+            &home.path().join(".claude/settings.json"),
+            r#"{ "enabledPlugins": { "outside@market": true, "climb@market": true } }"#,
+        );
+        let list = harvest(home.path(), cwd.path());
+        assert!(!names(&list).iter().any(|n| n.starts_with("outside:") || n.starts_with("climb:")));
+    }
+
+    /// The walk is bounded in depth and count, so a tree nobody would build by hand costs a few
+    /// skipped entries rather than a stack or a menu of thousands.
+    #[test]
+    fn the_walk_stops_at_its_depth_and_count_bounds() {
+        let home = TempDir::new("cadre-cmds-home");
+        let cwd = TempDir::new("cadre-cmds-cwd");
+        let mut deep = home.path().join(".claude/commands");
+        for level in 0..MAX_DEPTH {
+            deep = deep.join(format!("d{level}"));
+        }
+        write(&deep.join("reachable.md"), "");
+        write(&deep.join("too-deep").join("unreachable.md"), "");
+        for i in 0..(MAX_FILES + 50) {
+            write(&cwd.path().join(format!(".claude/commands/c{i:04}.md")), "");
+        }
+        let list = harvest(home.path(), cwd.path());
+        assert!(names(&list).iter().any(|n| n.ends_with(":reachable")));
+        assert!(!names(&list).iter().any(|n| n.ends_with(":unreachable")));
+        let project_rows = list
+            .iter()
+            .filter(|c| c.name.len() == 5 && c.name.starts_with('c') && c.name[1..].chars().all(|ch| ch.is_ascii_digit()))
+            .count();
+        assert_eq!(project_rows, MAX_FILES);
+    }
+
+    /// A link is never followed — not a directory, not a file — so a cycle planted in the tree
+    /// ends the walk where it starts and a link out of `~/.claude` reads nothing.
+    #[cfg(unix)]
+    #[test]
+    fn links_are_not_followed() {
+        let home = TempDir::new("cadre-cmds-home");
+        let cwd = TempDir::new("cadre-cmds-cwd");
+        let elsewhere = TempDir::new("cadre-cmds-elsewhere");
+        write(&elsewhere.path().join("secret.md"), "---\ndescription: leaked\n---\n");
+        let commands = home.path().join(".claude/commands");
+        fs::create_dir_all(&commands).unwrap();
+        std::os::unix::fs::symlink(&commands, commands.join("cycle")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), commands.join("out")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path().join("secret.md"), commands.join("file.md")).unwrap();
+        let list = harvest(home.path(), cwd.path());
+        assert!(!names(&list).iter().any(|n| n.contains("cycle") || n.contains("out:") || n == &"file"));
     }
 
     /// The vendor's own list is authoritative on names, so a disk entry that repeats a built-in

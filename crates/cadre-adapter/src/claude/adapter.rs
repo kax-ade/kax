@@ -352,7 +352,7 @@ impl AgentAdapter for ClaudeAdapter {
             tokio::spawn(async move {
                 harvest_handshake(
                     session.initialize_result_within(MODEL_HARVEST_TIMEOUT),
-                    &sink,
+                    |count| sink.emit(EventKind::Status, json!({ "phase": VENDOR_COMMANDS_PHASE, "count": count })),
                     &commands,
                     &catalog,
                     &executable,
@@ -399,7 +399,7 @@ impl AgentAdapter for ClaudeAdapter {
 /// conversation. The client files it at `debug`.
 async fn harvest_handshake(
     handshake: impl std::future::Future<Output = Option<serde_json::Value>>,
-    sink: &EventSink<crate::types::NormalizedEvent>,
+    announce: impl FnOnce(usize),
     commands: &crate::commands::VendorCommands,
     catalog: &crate::models::ModelCatalog,
     executable: &str,
@@ -426,8 +426,9 @@ async fn harvest_handshake(
                 stamp,
                 crate::models::claude_models_from_initialize(&response),
             );
-            // After `set`, so the daemon's poll that this event triggers reads the new revision.
-            sink.emit(EventKind::Status, json!({ "phase": VENDOR_COMMANDS_PHASE, "count": count }));
+            // After `set`, so the daemon's poll that this event triggers reads the new revision. A
+            // callback rather than the sink itself, so a test can observe *when* it is called.
+            announce(count);
         }
         /*
           **The `None` arm is deliberate.** It used to be an empty `if let`, so a handshake that
@@ -1419,34 +1420,47 @@ mod tests {
     /// handshake carried; an attach 40 s later got all 42.
     #[tokio::test]
     async fn the_handshake_landing_is_announced_as_a_status_event() {
-        let (sink, mut events) = queue::channel();
         let commands = crate::commands::VendorCommands::new();
         let catalog = crate::models::ModelCatalog::with_stamp(|_| None);
         let response = json!({ "commands": [
             { "name": "compact", "description": "Free up context", "argumentHint": "" },
             { "name": "context", "description": "Show usage" },
         ]});
-        harvest_handshake(async move { Some(response) }, &sink, &commands, &catalog, "/usr/bin/claude", None)
-            .await;
+        /*
+          What the daemon will see **at the moment the event reaches it**: the announcement is the
+          trigger for its revision poll, so an announcement made before `set` would have it read
+          the old revision and stay silent — the exact defect this closes. Recorded at call time
+          rather than checked afterwards, because afterwards both orders look the same.
+        */
+        let announced = std::cell::Cell::new(None);
+        harvest_handshake(
+            async move { Some(response) },
+            |count| announced.set(Some((count, commands.revision(), commands.get().len()))),
+            &commands,
+            &catalog,
+            "/usr/bin/claude",
+            None,
+        )
+        .await;
 
-        assert_eq!(commands.get().len(), 2, "the list was not filled");
-        let event = events.try_recv().expect("one status event");
-        assert_eq!(event.kind, EventKind::Status);
-        assert_eq!(event.data["phase"], "vendor_commands");
-        assert_eq!(event.data["count"], 2);
-        assert!(events.try_recv().is_none(), "exactly one event, not one per command");
+        assert_eq!(
+            announced.get(),
+            Some((2, 1, 2)),
+            "announced (count, revision at announce, list length at announce)",
+        );
+        assert_eq!(commands.get()[0].name, "compact");
     }
 
     /// A handshake that never answers files its outcome and says nothing to the transcript: there
     /// is no list to announce, and a `vendor_commands` row with `count: 0` would read as a list.
     #[tokio::test]
     async fn a_missed_handshake_announces_nothing() {
-        let (sink, mut events) = queue::channel();
         let commands = crate::commands::VendorCommands::new();
         let catalog = crate::models::ModelCatalog::with_stamp(|_| None);
-        harvest_handshake(async { None }, &sink, &commands, &catalog, "/usr/bin/claude", None).await;
+        let announced = std::cell::Cell::new(false);
+        harvest_handshake(async { None }, |_| announced.set(true), &commands, &catalog, "/usr/bin/claude", None).await;
         assert_eq!(commands.revision(), 0);
-        assert!(events.try_recv().is_none());
+        assert!(!announced.get());
         assert_eq!(
             catalog.harvest_of(Vendor::Claude).map(|h| h.outcome),
             Some(cadre_protocol::generated::ModelHarvestOutcome::TimedOut),
