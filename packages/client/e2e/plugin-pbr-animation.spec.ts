@@ -13,7 +13,7 @@ const EXAMPLES = [
 async function openViewer(page: Page): Promise<Locator> {
   await gotoScenario(page, "buddy-3d-previewer");
   await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-  await openPluginEditor(page, "3d-previewer");
+  await openPluginEditor(page, "3D asset studio");
   const viewer = page.locator("[data-cadre-plugin-pane] iframe").contentFrame().getByTestId("3d-previewer");
   await expect(viewer).toHaveAttribute("data-pbr-ready", "1");
   await expect(viewer).toHaveAttribute("data-pbr-model", EXAMPLES[0]);
