@@ -2071,12 +2071,12 @@ pub fn plugins_path(state_dir: &Path) -> PathBuf {
 
 /// The document `plugins.json` holds: the id of every plugin a person has turned on.
 ///
-/// **A set of enabled ids, not a map of every known plugin to a bool.** The bundled registry
-/// ([`crate::plugins::bundled_manifests`]) is what enumerates every plugin this build ships, and it
-/// changes with the build; this file only has to say which of *whatever a given daemon ships* a
-/// person opted into. That is also why a plugin id no longer bundled is harmless to leave here: it
-/// is simply absent from `machine.plugins.result` the next time it is joined against the registry,
-/// rather than a stale key the registry has to explain.
+/// **A set of enabled ids, not a map of every known plugin to a bool.** The package roster
+/// ([`crate::plugins::packages::load_roster`]) is what enumerates every plugin a daemon can see, and
+/// it changes with the build and with what is installed; this file only has to say which of
+/// *whatever a given daemon holds* a person opted into. That is also why a plugin id no longer
+/// present is harmless to leave here: it is simply absent from `machine.plugins.result` the next
+/// time it is joined against the roster, rather than a stale key the roster has to explain.
 ///
 /// Every plugin starts **disabled**: an id absent from `enabled` — including every id, on a machine
 /// that has never written this file — is off. That is why the type has no separate "unset" state.

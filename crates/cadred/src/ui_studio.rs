@@ -357,10 +357,11 @@ mod tests {
 
     #[test]
     fn the_manifest_and_the_router_agree_on_the_plugin_and_its_contributions() {
-        let manifest = crate::plugins::bundled_manifests()
-            .into_iter()
-            .find(|m| m.id == UI_STUDIO_PLUGIN_ID)
-            .expect("ui-studio is bundled");
+        let manifest = crate::plugins::packages::read_manifest(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/ui-studio/manifest.json"),
+        )
+        .expect("plugins/ui-studio/manifest.json is a PluginManifest");
+        assert_eq!(manifest.id, UI_STUDIO_PLUGIN_ID);
         let mut ids: Vec<String> = manifest
             .contributions
             .iter()

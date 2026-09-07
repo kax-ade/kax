@@ -2,147 +2,149 @@
 //!
 //! # What a plugin is here
 //!
-//! A **bundled** manifest — [`bundled_manifests`] — describes what a plugin contributes and what
-//! it needs; this module never installs one from anywhere else, because there is no download path
-//! yet. What *this* module owns is the other half: whether each bundled plugin is switched on for
-//! one machine, persisted in `~/.cadre/plugins.json` (`crate::paths::set_plugin_enabled`) and
-//! **disabled by default**, the same way a fresh `config.json` advertises no custom models.
+//! A plugin is a **package directory** ([`packages`]): a `manifest.json` describing what it
+//! contributes and what it needs, beside the files the manifest names. The daemon reads them from
+//! two roots -- the packages the app ships and the ones installed under the state dir -- and what
+//! *this* module owns is the other half: whether each one is switched on for one machine, persisted
+//! in `~/.cadre/plugins.json` (`crate::paths::set_plugin_enabled`) and **disabled by default**, the
+//! same way a fresh `config.json` advertises no custom models.
 //!
 //! # Why a command at all, mirroring `crate::models`
 //!
-//! `plugins.json` is read fresh on every local ask rather than cached, and answered through a
-//! command rather than edited by the GUI directly.
+//! Both `plugins.json` and the package roots are read fresh on every ask rather than cached -- so a
+//! toggle, or an install, lands on the next read rather than the next daemon -- and answered
+//! through a command rather than edited by the GUI directly.
 //!
 //! [`answer`] has the same shape as [`crate::models::answer`] on purpose — a pure function of a
 //! store, a write permit and a command, returning the event to send rather than sending it — so it
 //! is used by the local `SessionHost` and, through [`PluginsShared`] and [`RelayPluginsHost`], by
 //! every relay binding -- one revision counter and one studio settlement for both surfaces.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, EventKind, MachinePluginState, MachinePluginsConfigResult, MachinePluginsResult, PluginCall, PluginContribution, PluginManifest, PluginScopeLevel, PluginSettingField, PluginSettingFieldKind, SessionEvent, SessionEventEvent,
+    ClientCommand, DaemonEvent, EventKind, MachinePluginBroken, MachinePluginState, MachinePluginsConfigResult, MachinePluginsResult, PluginCall, PluginContribution, PluginInstallSource, PluginInstalled, PluginManifest, PluginScopeLevel, PluginSettingField, PluginSettingFieldKind, PluginShadowed, SessionEvent, SessionEventEvent,
 };
 
 use crate::host::VCS_SESSION_ID;
 
 pub mod packages;
 
-/// Every plugin this build ships, regardless of whether it is enabled on any machine.
-///
-/// Each manifest is the versioned package's own `manifest.json`, embedded at build
-/// time so the daemon and the bundle it ships beside cannot describe the plugin differently. The
-/// Desktop Pet contributes only a `widget`, the Zero theme only a `theme`, and 3d-previewer one
-/// read-only editor fed through the client's filesystem seam. None sends a `plugin.call`, so their
-/// roster entries are the whole of what the daemon knows about them. Embedding the theme here also
-/// proves, at `cargo test` time, that the manifest deserialises into the generated
-/// `PluginContributionTheme`. Asset Studio and UI Studio each contribute an `editor` and a
-/// `service`, and each has a router (`crate::asset_studio`, `crate::ui_studio`) that answers its
-/// `plugin.call`s. Pixel Studio keeps its private drafts in the client and needs only a roster entry.
-#[must_use]
-pub fn bundled_manifests() -> Vec<PluginManifest> {
-    vec![
-        asset_studio_manifest(),
-        desktop_pet_manifest(),
-        zero_theme_manifest(),
-        three_d_previewer_manifest(),
-        ui_studio_manifest(),
-        serde_json::from_str(include_str!("../../../../plugins/gear-zero-sync/manifest.json"))
-            .expect("plugins/gear-zero-sync/manifest.json is a PluginManifest"),
-        serde_json::from_str(include_str!("../../../../plugins/godot-play/manifest.json"))
-            .expect("plugins/godot-play/manifest.json is a PluginManifest"),
-    ]
-}
+use packages::{LoadedPackage, PackageRoots};
 
-const ASSET_STUDIO_MANIFEST: &str = include_str!("../../../../plugins/asset-studio/manifest.json");
-const DESKTOP_PET_MANIFEST: &str = include_str!("../../../../plugins/desktop-pet/manifest.json");
-const ZERO_THEME_MANIFEST: &str = include_str!("../../../../plugins/zero-theme/manifest.json");
-const UI_STUDIO_MANIFEST: &str = include_str!("../../../../plugins/ui-studio/manifest.json");
-const THREE_D_PREVIEWER_MANIFEST: &str = include_str!("../../../../plugins/3d-previewer/manifest.json");
-
-fn asset_studio_manifest() -> PluginManifest {
-    serde_json::from_str(ASSET_STUDIO_MANIFEST).expect("plugins/asset-studio/manifest.json is a PluginManifest")
-}
-
-fn ui_studio_manifest() -> PluginManifest {
-    serde_json::from_str(UI_STUDIO_MANIFEST).expect("plugins/ui-studio/manifest.json is a PluginManifest")
-}
-
-fn three_d_previewer_manifest() -> PluginManifest {
-    serde_json::from_str(THREE_D_PREVIEWER_MANIFEST).expect("plugins/3d-previewer/manifest.json is a PluginManifest")
-}
-
-fn desktop_pet_manifest() -> PluginManifest {
-    serde_json::from_str(DESKTOP_PET_MANIFEST).expect("plugins/desktop-pet/manifest.json is a PluginManifest")
-}
-
-fn zero_theme_manifest() -> PluginManifest {
-    serde_json::from_str(ZERO_THEME_MANIFEST).expect("plugins/zero-theme/manifest.json is a PluginManifest")
-}
-
+/// The roster and the enable bits, read from disk at every ask.
 #[derive(Debug)]
 pub struct PluginsStore {
-    state_dir: PathBuf,
+    roots: PackageRoots,
+    daemon_version: semver::Version,
+    /// Stamped on bundled entries' `installedAt`: they were "installed" when this daemon started.
+    /// The wire schema wants a timestamp and the loader has none for a package the app shipped.
+    started_at: String,
 }
 
 impl PluginsStore {
+    /// A store over the roots this process can see (`PackageRoots::discover`) and `state_dir`.
     #[must_use]
     pub fn new(state_dir: impl Into<PathBuf>) -> Self {
-        let state_dir = state_dir.into();
-        if let Err(error) = crate::paths::migrate_pixel_studio(&state_dir) {
+        Self::with_roots(PackageRoots::discover(state_dir))
+    }
+
+    /// A store over exactly these roots -- what the tests build, and what [`PluginsShared`] holds.
+    #[must_use]
+    pub fn with_roots(roots: PackageRoots) -> Self {
+        if let Err(error) = crate::paths::migrate_pixel_studio(&roots.state_dir) {
             eprintln!("[cadre] Pixel Studio enablement migration failed; original settings retained: {error}");
         }
-        Self { state_dir }
+        Self { roots, daemon_version: packages::daemon_version(), started_at: now_rfc3339() }
+    }
+
+    /// Report bundled entries as installed at `started_at` rather than at this store's construction.
+    ///
+    /// `PluginsShared` builds a store per ask; without this every read would stamp a fresh moment on
+    /// the same bundled package, and a client comparing two answers would see an install that moves.
+    #[must_use]
+    pub fn installed_since(mut self, started_at: impl Into<String>) -> Self {
+        self.started_at = started_at.into();
+        self
     }
 
     #[must_use]
     pub fn state_dir(&self) -> &Path {
-        &self.state_dir
+        &self.roots.state_dir
     }
 
-    /// Every bundled plugin, each joined with whether this machine has it enabled.
     #[must_use]
-    pub fn list(&self) -> Vec<MachinePluginState> {
-        let enabled = crate::paths::read_enabled_plugins(&self.state_dir);
-        bundled_manifests()
-            .into_iter()
-            .map(|manifest| {
-                let is_enabled = enabled.contains(&manifest.id);
+    pub fn roots(&self) -> &PackageRoots {
+        &self.roots
+    }
+
+    /// Read both roots now. Per call, not cached: an install must land on the next read.
+    #[must_use]
+    pub fn roster(&self) -> packages::Roster {
+        packages::load_roster(&self.roots, &self.daemon_version)
+    }
+
+    /// One package by id, when either root holds it.
+    #[must_use]
+    pub fn package(&self, plugin_id: &str) -> Option<LoadedPackage> {
+        self.roster().packages.remove(plugin_id)
+    }
+
+    /// Every package that loaded, each joined with whether this machine has it enabled and where it
+    /// came from, beside every directory that did not load.
+    #[must_use]
+    pub fn list(&self) -> RosterView {
+        let enabled = crate::paths::read_enabled_plugins(&self.roots.state_dir);
+        let roster = self.roster();
+        let plugins = roster
+            .packages
+            .into_values()
+            .map(|package| {
+                let mut installed = package.installed;
+                if installed.installed_at.is_empty() {
+                    installed.installed_at = self.started_at.clone();
+                }
                 MachinePluginState {
-                    manifest,
-                    enabled: is_enabled,
-                    installed: None,
-                    shadowed: None,
+                    enabled: enabled.contains(&package.manifest.id),
+                    installed: Some(PluginInstalled {
+                        version: installed.version,
+                        source: install_source(&package.manifest.id, &installed.source),
+                        url: installed.url,
+                        sha256: installed.sha256,
+                        installed_at: installed.installed_at,
+                        platform: installed.platform,
+                    }),
+                    shadowed: package.shadowed.map(|version| PluginShadowed { version }),
+                    manifest: package.manifest,
                 }
             })
-            .collect()
+            .collect();
+        RosterView { plugins, broken: roster.broken }
     }
 
     /// Turn one plugin on or off.
     ///
     /// # Errors
     ///
-    /// [`UnknownPlugin`] when `plugin_id` names no manifest in [`bundled_manifests`] — a roster
-    /// entry for a plugin this build cannot join against anything is not a state worth storing, and
-    /// a client toggling a stale id from a page that has not refreshed deserves to be told rather
-    /// than have the toggle silently accepted and then never show up. Otherwise whatever
+    /// [`UnknownPlugin`] when `plugin_id` names no package in either root — a roster entry for a
+    /// plugin this daemon cannot join against anything is not a state worth storing, and a client
+    /// toggling a stale id from a page that has not refreshed deserves to be told rather than have
+    /// the toggle silently accepted and then never show up. Otherwise whatever
     /// `crate::paths::set_plugin_enabled` reports.
     pub fn set_enabled(&self, plugin_id: &str, enabled: bool) -> std::io::Result<()> {
-        if !known_plugin_ids().contains(plugin_id) {
+        if self.package(plugin_id).is_none() {
             return Err(std::io::Error::other(UnknownPlugin(plugin_id.to_string())));
         }
-        crate::paths::set_plugin_enabled(&self.state_dir, plugin_id, enabled)?;
+        crate::paths::set_plugin_enabled(&self.roots.state_dir, plugin_id, enabled)?;
         Ok(())
     }
 
     /// The settings `plugin_id`'s manifest declares, or the unknown-plugin error.
     fn settings_of(&self, plugin_id: &str) -> std::io::Result<Vec<PluginSettingField>> {
-        bundled_manifests()
-            .into_iter()
-            .find(|manifest| manifest.id == plugin_id)
-            .map(|manifest| manifest.settings.unwrap_or_default())
+        self.package(plugin_id)
+            .map(|package| package.manifest.settings.unwrap_or_default())
             .ok_or_else(|| std::io::Error::other(UnknownPlugin(plugin_id.to_string())))
     }
 
@@ -150,8 +152,8 @@ impl PluginsStore {
     /// secret settings that are set. A secret's value never leaves this function.
     pub fn read_config(&self, plugin_id: &str) -> std::io::Result<PluginConfigView> {
         let fields = self.settings_of(plugin_id)?;
-        let stored = crate::paths::read_plugin_config(&self.state_dir, plugin_id);
-        let secrets = crate::paths::read_plugin_secrets(&self.state_dir, plugin_id);
+        let stored = crate::paths::read_plugin_config(&self.roots.state_dir, plugin_id);
+        let secrets = crate::paths::read_plugin_secrets(&self.roots.state_dir, plugin_id);
         let mut view = PluginConfigView::default();
         for field in fields {
             if field.kind == PluginSettingFieldKind::Secret {
@@ -202,9 +204,9 @@ impl PluginsStore {
                 return Err(invalid(format!("\"{key}\" is not a secret setting")));
             }
         }
-        crate::paths::write_plugin_config(&self.state_dir, plugin_id, values)?;
+        crate::paths::write_plugin_config(&self.roots.state_dir, plugin_id, values)?;
         if let Some(secrets) = secrets {
-            crate::paths::write_plugin_secrets(&self.state_dir, plugin_id, secrets)?;
+            crate::paths::write_plugin_secrets(&self.roots.state_dir, plugin_id, secrets)?;
         }
         Ok(())
     }
@@ -215,6 +217,34 @@ impl PluginsStore {
 pub struct PluginConfigView {
     pub values: BTreeMap<String, String>,
     pub secrets_set: Vec<String>,
+}
+
+/// What [`PluginsStore::list`] answers: the packages that loaded, and the directories that did not.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RosterView {
+    pub plugins: Vec<MachinePluginState>,
+    pub broken: Vec<MachinePluginBroken>,
+}
+
+fn now_rfc3339() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// The wire's `source` enum from the record's string.
+///
+/// `installed.json` keeps `source` as a `String` so an index written by a newer build, naming a
+/// source this one does not know, still loads (see `crate::paths::InstalledPluginRecord`). The wire
+/// enum has no "unknown" member, so such a record is reported as `path` -- the source that claims
+/// the least: no registry, no URL, nothing the app shipped -- and the substitution is logged once
+/// per daemon rather than once per read, since every roster answer would otherwise repeat it.
+fn install_source(plugin_id: &str, source: &str) -> PluginInstallSource {
+    serde_json::from_value(serde_json::Value::String(source.to_string())).unwrap_or_else(|_| {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            eprintln!("[cadre] {plugin_id}: installed.json names a source this build does not know ({source:?}); reported as \"path\"");
+        });
+        PluginInstallSource::Path
+    })
 }
 
 /// Is one bundled plugin turned on for this machine, right now?
@@ -233,14 +263,7 @@ pub fn is_enabled(state_dir: &Path, plugin_id: &str) -> bool {
     crate::paths::read_enabled_plugins(state_dir).contains(plugin_id)
 }
 
-fn known_plugin_ids() -> BTreeSet<String> {
-    bundled_manifests()
-        .into_iter()
-        .map(|manifest| manifest.id)
-        .collect()
-}
-
-/// The refusal [`PluginsStore::set_enabled`] makes for an id no bundled manifest has.
+/// The refusal [`PluginsStore::set_enabled`] makes for an id no package in either root has.
 ///
 /// A payload on the `io::Error` rather than an `ErrorKind`, the same reason `StaleModelList` and
 /// `StaleProviderConfig` are: this is a refusal a caller can act on (stop offering the toggle),
@@ -363,6 +386,7 @@ fn config_result(
 }
 
 fn result(store: &PluginsStore, machine_id: String, request_id: Option<String>) -> DaemonEvent {
+    let view = store.list();
     DaemonEvent::MachinePluginsResult(MachinePluginsResult {
         supports_project_context: Some(true),
         // Every level a call can name on the wire. `App` is not a level a daemon serves: an
@@ -372,9 +396,11 @@ fn result(store: &PluginsStore, machine_id: String, request_id: Option<String>) 
         machine_id: Some(machine_id),
         request_id,
         revision: None,
-        plugins: store.list(),
-        broken: None,
-        installing: None,
+        plugins: view.plugins,
+        broken: Some(view.broken),
+        // Nothing downloads yet; `Some(empty)` rather than `None` so a client reading this build
+        // sees "no installs in flight" and not "a daemon that does not report them".
+        installing: Some(Vec::new()),
     })
 }
 
@@ -478,27 +504,19 @@ impl ServicePlugin for crate::ui_studio::Router {
     }
 }
 
-/// A bundled plugin's display name, for a sentence a person reads. Falls back to the id, which is
-/// what a plugin this build does not ship would have to be called anyway.
-#[must_use]
-pub fn plugin_name(plugin_id: &str) -> String {
-    bundled_manifests()
-        .into_iter()
-        .find(|manifest| manifest.id == plugin_id)
-        .map_or_else(|| plugin_id.to_string(), |manifest| manifest.name)
-}
-
 /// The sentence a call below its contribution's `scope.min` is refused with, or `None` to admit it.
 ///
 /// Checked after the enabled bit and before any service sees the call, on both surfaces: a
 /// contribution declares the shallowest level it works at (a directory, a chat), and a client
 /// cannot call a project service with bare machine anchors, whatever else it may do. A
-/// contribution this build does not know is admitted here -- the router decides whether it exists.
+/// contribution the manifest does not declare is admitted here -- the router decides whether it
+/// exists. `manifest` is the roster's entry for `call.plugin_id`, read by the caller
+/// ([`PluginsShared::scope_refusal`]) so the name in the sentence and the scope it is refused by
+/// come from one snapshot of the package.
 #[must_use]
-pub fn scope_refusal(call: &PluginCall) -> Option<String> {
+pub fn scope_refusal(manifest: &PluginManifest, call: &PluginCall) -> Option<String> {
     use cadre_protocol::plugin_anchors::{contribution_scope, level_at_least, plugin_level_of};
-    let manifest = bundled_manifests().into_iter().find(|manifest| manifest.id == call.plugin_id)?;
-    let scope = contribution_scope(&manifest, &call.contribution_id)?;
+    let scope = contribution_scope(manifest, &call.contribution_id)?;
     if level_at_least(plugin_level_of(&call.context), scope.min) {
         return None;
     }
@@ -507,24 +525,17 @@ pub fn scope_refusal(call: &PluginCall) -> Option<String> {
         PluginScopeLevel::Project => "a project directory or a chat",
         PluginScopeLevel::Machine | PluginScopeLevel::App => "a machine",
     };
-    Some(format!("{} needs {needs} for this call.", plugin_name(&call.plugin_id)))
+    Some(format!("{} needs {needs} for this call.", manifest.name))
 }
 
-/// Whether `plugin_id` is a bundled plugin that declares a **service** contribution.
-///
-/// Asked on the one path where it matters: a `plugin.call` naming a service plugin this daemon has
-/// attached no router for. That is a misconfigured composition rather than a routine state, and the
-/// answer decides between refusing it -- which is what the relay path did for both ids before any
-/// router was consulted -- and letting it fall through to a catch-all that answers nothing. A caller
-/// left to its own deadline cannot tell "this machine cannot" from "this machine did not hear".
+/// Does this manifest declare a **service** contribution -- a plugin whose `plugin.call`s a daemon
+/// routes, as opposed to one the page hosts entirely?
 #[must_use]
-pub fn is_bundled_service(plugin_id: &str) -> bool {
-    bundled_manifests().into_iter().any(|manifest| {
-        manifest.id == plugin_id
-            && manifest.contributions.iter().any(|contribution| {
-                matches!(contribution, PluginContribution::PluginContributionService(_))
-            })
-    })
+pub fn declares_service(manifest: &PluginManifest) -> bool {
+    manifest
+        .contributions
+        .iter()
+        .any(|contribution| matches!(contribution, PluginContribution::PluginContributionService(_)))
 }
 
 /// What the local socket and every relay binding share about this machine's plugins, so a roster
@@ -537,7 +548,10 @@ pub fn is_bundled_service(plugin_id: &str) -> bool {
 /// and a disable over a relay that did not settle the studio would leave the service running and
 /// every download token live for a plugin the roster says is off.
 pub struct PluginsShared {
-    state_dir: PathBuf,
+    roots: PackageRoots,
+    /// When this shared half was built -- the daemon's start, in practice -- which is what every
+    /// store built from it stamps on a bundled package's `installedAt`.
+    started_at: String,
     /// Monotonic per daemon lifetime, stamped on every roster answer and bumped by every write.
     revision: std::sync::Mutex<i64>,
     /// The service plugins this daemon can route to, by id. Attached by whichever host is built
@@ -553,7 +567,7 @@ pub struct PluginsShared {
 
 impl std::fmt::Debug for PluginsShared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PluginsShared").field("state_dir", &self.state_dir).finish_non_exhaustive()
+        f.debug_struct("PluginsShared").field("roots", &self.roots).finish_non_exhaustive()
     }
 }
 
@@ -565,15 +579,67 @@ pub struct Answered {
 }
 
 impl PluginsShared {
+    /// Over the roots this process can see (`PackageRoots::discover`) and `state_dir`.
     #[must_use]
     pub fn new(state_dir: impl Into<PathBuf>, manager: cadre_daemon::SessionManager) -> Self {
+        Self::with_roots(PackageRoots::discover(state_dir), manager)
+    }
+
+    /// Over exactly these roots.
+    #[must_use]
+    pub fn with_roots(roots: PackageRoots, manager: cadre_daemon::SessionManager) -> Self {
         Self {
-            state_dir: state_dir.into(),
+            roots,
+            started_at: now_rfc3339(),
             revision: std::sync::Mutex::new(0),
             services: std::sync::Mutex::new(BTreeMap::new()),
             node: std::sync::OnceLock::new(),
             manager,
         }
+    }
+
+    /// A store over this half's roots, stamping bundled entries with this half's start.
+    fn store(&self) -> PluginsStore {
+        PluginsStore::with_roots(self.roots.clone()).installed_since(self.started_at.clone())
+    }
+
+    /// The roster's entry for `plugin_id`, read from both roots now.
+    #[must_use]
+    pub fn package(&self, plugin_id: &str) -> Option<LoadedPackage> {
+        self.store().package(plugin_id)
+    }
+
+    /// A plugin's display name for a sentence a person reads; the id when the roster has no such
+    /// plugin, which is what a plugin this daemon cannot see would have to be called anyway.
+    #[must_use]
+    pub fn plugin_name(&self, plugin_id: &str) -> String {
+        self.package(plugin_id).map_or_else(|| plugin_id.to_string(), |package| package.manifest.name)
+    }
+
+    /// Whether the roster holds `plugin_id` and it declares a service contribution.
+    ///
+    /// Asked on the one path where it matters: a `plugin.call` naming a service plugin this daemon
+    /// has attached no router for. That is a misconfigured composition rather than a routine state,
+    /// and the answer decides between refusing it and letting it fall through to a catch-all that
+    /// answers nothing. A caller left to its own deadline cannot tell "this machine cannot" from
+    /// "this machine did not hear".
+    #[must_use]
+    pub fn is_service_plugin(&self, plugin_id: &str) -> bool {
+        self.package(plugin_id).is_some_and(|package| declares_service(&package.manifest))
+    }
+
+    /// Where `plugin_id`'s service child runs, read from the roster at every ask so a reinstalled
+    /// package's new directory is what the next spawn runs.
+    #[must_use]
+    pub fn service_entry(&self, plugin_id: &str) -> Option<packages::ServiceEntry> {
+        self.package(plugin_id).and_then(|package| package.service_entry())
+    }
+
+    /// [`scope_refusal`] against the roster's manifest for the call's plugin; a plugin the roster
+    /// does not hold is admitted here, for the router to answer.
+    #[must_use]
+    pub fn scope_refusal(&self, call: &PluginCall) -> Option<String> {
+        self.package(&call.plugin_id).and_then(|package| scope_refusal(&package.manifest, call))
     }
 
     /// Attach one service plugin's router under its id.
@@ -609,7 +675,12 @@ impl PluginsShared {
 
     #[must_use]
     pub fn state_dir(&self) -> &Path {
-        &self.state_dir
+        &self.roots.state_dir
+    }
+
+    #[must_use]
+    pub fn roots(&self) -> &PackageRoots {
+        &self.roots
     }
 
     /// The router for `plugin_id`, when this daemon attached one.
@@ -633,7 +704,7 @@ impl PluginsShared {
     /// next call rather than the next daemon.
     #[must_use]
     pub fn plugin_enabled(&self, plugin_id: &str) -> bool {
-        is_enabled(&self.state_dir, plugin_id)
+        is_enabled(&self.roots.state_dir, plugin_id)
     }
 
     /// Apply the roster's enable bit to every attached service: a disable revokes that plugin's live
@@ -658,7 +729,7 @@ impl PluginsShared {
     /// bumps no revision and broadcasts nothing, since the roster every window shows did not change.
     #[must_use]
     pub fn answer_roster(&self, may_write: bool, now: &dyn Fn() -> String, command: &ClientCommand) -> Option<Answered> {
-        let store = PluginsStore::new(&self.state_dir);
+        let store = self.store();
         let is_write = matches!(command, ClientCommand::MachinePluginsSetEnabledCmd(_));
         let event = {
             let mut revision = self.revision.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -831,7 +902,7 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
                 // machine is answered the same way whether or not this daemon happens to run that
                 // plugin, and one that fell through to the refusal below would have this daemon
                 // speaking about a machine it is not.
-                if (self.shared.service(&call.plugin_id).is_some() || is_bundled_service(&call.plugin_id))
+                if (self.shared.service(&call.plugin_id).is_some() || self.shared.is_service_plugin(&call.plugin_id))
                     && call.context.machine_id != self.machine_id
                 {
                     crate::asset_studio::router::reply_unroutable(
@@ -847,10 +918,10 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
                     // socket: a disable that lands between here and the task is caught, not borrowed from.
                     let generation = service.generation();
                     if !self.shared.plugin_enabled(&call.plugin_id) {
-                        service.refuse(ctx.as_ref(), call, &format!("{} is turned off on this machine.", plugin_name(&call.plugin_id)));
+                        service.refuse(ctx.as_ref(), call, &format!("{} is turned off on this machine.", self.shared.plugin_name(&call.plugin_id)));
                         return;
                     }
-                    if let Some(message) = scope_refusal(call) {
+                    if let Some(message) = self.shared.scope_refusal(call) {
                         service.refuse(ctx.as_ref(), call, &message);
                         return;
                     }
@@ -859,15 +930,15 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
                     tokio::spawn(work);
                     return;
                 }
-                if is_bundled_service(&call.plugin_id) {
-                    // A service plugin this build ships and this daemon attached no router for: a
+                if let Some(package) = self.shared.package(&call.plugin_id).filter(|package| declares_service(&package.manifest)) {
+                    // A service plugin the roster holds and this daemon attached no router for: a
                     // misconfigured composition. Answered rather than passed to a catch-all that
                     // says nothing, for the reason the whole relay-decorator family exists -- a
                     // caller with no reply waits out its own deadline instead of being told no.
                     crate::asset_studio::router::reply_unroutable(
                         crate::fs::RelayFsContext::of(caller).as_ref(),
                         call,
-                        &format!("This machine cannot run {}.", plugin_name(&call.plugin_id)),
+                        &format!("This machine cannot run {}.", package.manifest.name),
                     );
                     return;
                 }
@@ -967,20 +1038,72 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
     }
 }
 
+/// The roster the crate's tests read: the seven real manifests, in a bundled root built for one test.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::path::{Path, PathBuf};
+
+    use cadre_protocol::generated::PluginContribution;
+
+    use super::packages::{self, PackageRoots};
+
+    /// A state dir and a bundled root holding **copies of the seven real manifests** with stand-in
+    /// files for everything each one names (icon, frame documents, service scripts), so the tests
+    /// exercise the loader and the shipped manifests together without needing the packages built.
+    ///
+    /// Copies, not the checkout's own `plugins/` root: what the roster holds must not depend on
+    /// whether `plugins/*/dist/` happens to exist on the machine running the suite.
+    pub(crate) fn fixture(name: &str) -> (PathBuf, PackageRoots) {
+        let dir = std::env::temp_dir().join(format!("cadred-plugins-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bundled = dir.join("bundled");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        for entry in std::fs::read_dir(&source).expect("the checkout's plugins/ directory").flatten() {
+            let manifest_path = entry.path().join("manifest.json");
+            if !manifest_path.is_file() {
+                continue;
+            }
+            let manifest = packages::read_manifest(&manifest_path)
+                .unwrap_or_else(|err| panic!("{}: {err}", manifest_path.display()));
+            let out = bundled.join(&manifest.id);
+            std::fs::create_dir_all(&out).expect("package dir");
+            std::fs::copy(&manifest_path, out.join("manifest.json")).expect("copy manifest");
+            if let Some(icon) = manifest.icon {
+                let name = serde_json::to_value(icon).expect("icon").as_str().expect("icon name").to_string();
+                std::fs::write(out.join(name), "<svg/>").expect("icon file");
+            }
+            for contribution in &manifest.contributions {
+                let entry = match contribution {
+                    PluginContribution::PluginContributionEditor(editor) => Some(editor.entry.clone()),
+                    PluginContribution::PluginContributionWidget(widget) => Some(widget.entry.clone()),
+                    PluginContribution::PluginContributionService(service) => service.entry.clone(),
+                    PluginContribution::PluginContributionTheme(_) => None,
+                };
+                if let Some(entry) = entry {
+                    let path = entry.split('/').fold(out.clone(), |path, segment| path.join(segment));
+                    std::fs::create_dir_all(path.parent().expect("entry parent")).expect("entry dir");
+                    std::fs::write(path, "").expect("entry file");
+                }
+            }
+        }
+        let state = dir.join("state");
+        std::fs::create_dir_all(&state).expect("state dir");
+        (state.clone(), PackageRoots { bundled: Some(bundled), state_dir: state })
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_support::fixture;
     use super::*;
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("cadred-plugins-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        dir
-    }
 
     fn now() -> String {
         "2026-09-02T00:00:00.000Z".to_string()
+    }
+
+    /// A store over a fresh fixture, for the cases that never look at the state dir directly.
+    fn store_for(name: &str) -> PluginsStore {
+        PluginsStore::with_roots(fixture(name).1)
     }
 
     fn read_cmd(machine_id: &str) -> ClientCommand {
@@ -1005,19 +1128,20 @@ mod tests {
 
     #[test]
     fn pixel_studio_enablement_moves_once_and_can_be_disabled_afterward() {
-        let dir = temp_dir("pixel-migration");
-        crate::paths::set_plugin_enabled(&dir, "aseprite", true).unwrap();
-        let store = PluginsStore::new(&dir);
-        assert!(!store.list().iter().any(|item| item.manifest.id == "aseprite"));
-        assert!(store.list().iter().any(|item| item.manifest.id == "asset-studio" && item.enabled));
+        let (state, roots) = fixture("pixel-migration");
+        crate::paths::set_plugin_enabled(&state, "aseprite", true).unwrap();
+        let store = PluginsStore::with_roots(roots.clone());
+        assert!(!store.list().plugins.iter().any(|item| item.manifest.id == "aseprite"));
+        assert!(store.list().plugins.iter().any(|item| item.manifest.id == "asset-studio" && item.enabled));
         store.set_enabled("asset-studio", false).unwrap();
-        let reopened = PluginsStore::new(&dir);
-        assert!(!reopened.list().iter().any(|item| item.enabled));
+        let reopened = PluginsStore::with_roots(roots);
+        assert!(!reopened.list().plugins.iter().any(|item| item.enabled));
     }
 
     #[test]
     fn a_fresh_machine_reports_every_bundled_plugin_disabled() {
-        let store = PluginsStore::new(temp_dir("fresh"));
+        let (_, roots) = fixture("fresh");
+        let store = PluginsStore::with_roots(roots);
         let event = answer(&store, true, &now, &read_cmd("m-1")).expect("answered");
         let DaemonEvent::MachinePluginsResult(result) = event else {
             panic!("wrong event")
@@ -1075,8 +1199,8 @@ mod tests {
 
     #[test]
     fn config_write_then_read_reports_values_and_secret_names_but_never_the_secret() {
-        let dir = temp_dir("config-round-trip");
-        let store = PluginsStore::new(&dir);
+        let (dir, roots) = fixture("config-round-trip");
+        let store = PluginsStore::with_roots(roots);
         let written = config_of(
             answer(
                 &store,
@@ -1116,7 +1240,7 @@ mod tests {
 
     #[test]
     fn config_write_refuses_undeclared_keys_secrets_as_values_and_unknown_choices() {
-        let store = PluginsStore::new(temp_dir("config-refusals"));
+        let store = store_for("config-refusals");
         let undeclared = error_message(
             answer(&store, true, &now, &config_write_cmd("asset-studio", &[("bogus", "x")], None)).expect("answered"),
         );
@@ -1138,7 +1262,7 @@ mod tests {
 
     #[test]
     fn config_write_without_permit_is_refused_and_nothing_is_stored() {
-        let store = PluginsStore::new(temp_dir("config-no-permit"));
+        let store = store_for("config-no-permit");
         let message = error_message(
             answer(&store, false, &now, &config_write_cmd("asset-studio", &[("model", "m")], None)).expect("answered"),
         );
@@ -1148,7 +1272,7 @@ mod tests {
 
     #[test]
     fn set_enabled_true_then_a_read_reports_it_enabled() {
-        let store = PluginsStore::new(temp_dir("enable-then-read"));
+        let store = store_for("enable-then-read");
         answer(
             &store,
             true,
@@ -1173,7 +1297,7 @@ mod tests {
     /// data this module holds: the manifest itself, still advertised and still `enabled: false`.
     #[test]
     fn disabling_a_plugin_still_advertises_its_manifest() {
-        let store = PluginsStore::new(temp_dir("disable-retains"));
+        let store = store_for("disable-retains");
         answer(
             &store,
             true,
@@ -1206,12 +1330,13 @@ mod tests {
     /// contribution the client hosts for it. A duplicate id would make `set_enabled` ambiguous.
     #[test]
     fn the_desktop_pet_is_bundled_disabled_and_every_bundled_id_is_distinct() {
-        let manifests = bundled_manifests();
-        let ids: BTreeSet<&str> = manifests.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids.len(), manifests.len(), "bundled plugin ids repeat");
-        let store = PluginsStore::new(temp_dir("pet-bundled"));
-        let pet = store
-            .list()
+        let store = store_for("pet-bundled");
+        let listed = store.list();
+        assert!(listed.broken.is_empty(), "{:?}", listed.broken);
+        let ids: std::collections::BTreeSet<&str> = listed.plugins.iter().map(|p| p.manifest.id.as_str()).collect();
+        assert_eq!(ids.len(), listed.plugins.len(), "bundled plugin ids repeat");
+        let pet = listed
+            .plugins
             .into_iter()
             .find(|s| s.manifest.id == "desktop-pet")
             .expect("desktop-pet is bundled");
@@ -1224,8 +1349,8 @@ mod tests {
 
     #[test]
     fn godot_play_is_bundled_disabled_with_native_service_and_engine_setting() {
-        let store = PluginsStore::new(temp_dir("godot-play-bundled"));
-        let game = store.list().into_iter().find(|s| s.manifest.id == "godot-play")
+        let store = store_for("godot-play-bundled");
+        let game = store.list().plugins.into_iter().find(|s| s.manifest.id == "godot-play")
             .expect("Godot Play must be discoverable in the plugin store");
         assert!(!game.enabled);
         assert_eq!(game.manifest.contributions.len(), 2);
@@ -1240,11 +1365,11 @@ mod tests {
     /// is not a hex literal, fails here rather than in a client that never sees the roster.
     #[test]
     fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
-        let manifests = bundled_manifests();
-        assert_eq!(manifests.len(), 7, "asset-studio, desktop-pet, zero-theme, ui-studio, 3d-previewer, godot-play and gear-zero-sync");
-        let store = PluginsStore::new(temp_dir("zero-theme-bundled"));
+        let store = store_for("zero-theme-bundled");
+        assert_eq!(store.list().plugins.len(), 7, "asset-studio, desktop-pet, zero-theme, ui-studio, 3d-previewer, godot-play and gear-zero-sync");
         let zero = store
             .list()
+            .plugins
             .into_iter()
             .find(|s| s.manifest.id == "zero-theme")
             .expect("zero-theme is bundled");
@@ -1272,9 +1397,10 @@ mod tests {
     /// are what the Plugin Store renders and what the service is handed as `config`.
     #[test]
     fn ui_studio_is_bundled_disabled_with_an_editor_a_service_and_two_settings() {
-        let store = PluginsStore::new(temp_dir("ui-studio-bundled"));
+        let store = store_for("ui-studio-bundled");
         let ui_studio = store
             .list()
+            .plugins
             .into_iter()
             .find(|s| s.manifest.id == "ui-studio")
             .expect("ui-studio is bundled");
@@ -1295,9 +1421,10 @@ mod tests {
 
     #[test]
     fn three_d_previewer_is_bundled_disabled_with_one_read_only_editor() {
-        let store = PluginsStore::new(temp_dir("3d-previewer-bundled"));
+        let store = store_for("3d-previewer-bundled");
         let pbr = store
             .list()
+            .plugins
             .into_iter()
             .find(|s| s.manifest.id == "3d-previewer")
             .expect("3d-previewer is bundled");
@@ -1319,7 +1446,7 @@ mod tests {
 
     #[test]
     fn an_unknown_plugin_id_is_answered_with_an_error_rather_than_silently_accepted() {
-        let store = PluginsStore::new(temp_dir("unknown-id"));
+        let store = store_for("unknown-id");
         let event = answer(
             &store,
             true,
@@ -1335,7 +1462,7 @@ mod tests {
 
     #[test]
     fn without_write_permit_a_set_enabled_is_refused_and_nothing_is_stored() {
-        let store = PluginsStore::new(temp_dir("no-write-permit"));
+        let store = store_for("no-write-permit");
         let event = answer(
             &store,
             false,
@@ -1362,7 +1489,10 @@ mod tests {
     #[test]
     fn the_asset_studio_manifest_declares_only_editor_and_service() {
         use cadre_protocol::generated::PluginContribution;
-        let manifest = asset_studio_manifest();
+        let manifest = store_for("asset-studio-manifest")
+            .package(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID)
+            .expect("asset-studio is bundled")
+            .manifest;
         assert_eq!(manifest.id, crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID);
         let ids: Vec<&str> = manifest
             .contributions
@@ -1378,11 +1508,78 @@ mod tests {
 
     #[test]
     fn an_unrelated_command_is_not_answered() {
-        let store = PluginsStore::new(temp_dir("unrelated"));
+        let store = store_for("unrelated");
         let cmd = ClientCommand::DaemonInfoCmd(cadre_protocol::generated::DaemonInfoCmd {
             r#type: cadre_protocol::generated::DaemonInfoCmd::TYPE.to_string(),
         });
         assert!(answer(&store, true, &now, &cmd).is_none());
+    }
+
+    /// What the roster says about *where a plugin came from* and *what failed to load*: a bundled
+    /// entry reports itself as such with the daemon's start for its install moment (the wire needs a
+    /// timestamp and the loader has none), and a directory that would not load is listed, not dropped.
+    #[test]
+    fn the_roster_reports_installed_provenance_and_broken_directories() {
+        let (_, roots) = fixture("provenance");
+        let bad = roots.bundled.clone().unwrap().join("broken-one");
+        std::fs::create_dir_all(&bad).unwrap();
+        std::fs::write(bad.join("manifest.json"), "nope").unwrap();
+        let store = PluginsStore::with_roots(roots);
+        let listed = store.list();
+        let studio = listed.plugins.iter().find(|p| p.manifest.id == "asset-studio").unwrap();
+        let installed = studio.installed.as_ref().expect("provenance");
+        assert_eq!(installed.source, cadre_protocol::generated::PluginInstallSource::Bundled);
+        assert_eq!(installed.version, studio.manifest.version);
+        assert!(!installed.installed_at.is_empty());
+        assert!(studio.shadowed.is_none());
+        assert_eq!(listed.broken.len(), 1, "{:?}", listed.broken);
+        assert!(listed.broken[0].directory.ends_with("broken-one"), "{}", listed.broken[0].directory);
+        // And the wire event carries both lists, with nothing installing yet.
+        let DaemonEvent::MachinePluginsResult(result) = answer(&store, true, &now, &read_cmd("m-1")).unwrap() else { panic!() };
+        assert_eq!(result.broken.as_deref().map(<[_]>::len), Some(1));
+        assert_eq!(result.installing.as_deref(), Some(&[][..]));
+        assert_eq!(result.plugins.len(), 7);
+    }
+
+    #[test]
+    fn set_enabled_refuses_an_id_the_roster_does_not_hold_and_accepts_one_it_does() {
+        let (_, roots) = fixture("known-ids");
+        let store = PluginsStore::with_roots(roots);
+        assert!(is_unknown_plugin(&store.set_enabled("no-such-plugin", true).unwrap_err()));
+        store.set_enabled("desktop-pet", true).unwrap();
+        assert!(is_enabled(store.state_dir(), "desktop-pet"));
+    }
+
+    /// An `installed.json` record whose `source` this build does not know is still listed -- as
+    /// `path`, the source that claims the least -- rather than dropped or panicked over.
+    #[test]
+    fn an_installed_record_with_an_unknown_source_is_listed_as_path() {
+        let (state, roots) = fixture("unknown-source");
+        let dir = crate::paths::plugin_package_dir(&state, "zero-theme", "9.9.9");
+        std::fs::create_dir_all(&dir).unwrap();
+        let bundled = roots.bundled.clone().unwrap().join("zero-theme").join("manifest.json");
+        let mut manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(bundled).unwrap()).unwrap();
+        manifest["version"] = "9.9.9".into();
+        std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+        std::fs::write(dir.join("icon.svg"), "<svg/>").unwrap();
+        crate::paths::update_installed_plugins(&state, |index| {
+            index.plugins.insert("zero-theme".into(), crate::paths::InstalledPluginRecord {
+                version: "9.9.9".into(),
+                source: "teleported".into(),
+                url: None,
+                sha256: None,
+                installed_at: "2026-09-08T00:00:00Z".into(),
+                platform: "any".into(),
+            });
+            true
+        }).unwrap();
+        let listed = PluginsStore::with_roots(roots).list();
+        assert!(listed.broken.is_empty(), "{:?}", listed.broken);
+        let zero = listed.plugins.iter().find(|p| p.manifest.id == "zero-theme").unwrap();
+        let installed = zero.installed.as_ref().unwrap();
+        assert_eq!(installed.source, cadre_protocol::generated::PluginInstallSource::Path);
+        assert_eq!(installed.installed_at, "2026-09-08T00:00:00Z");
+        assert_eq!(zero.shadowed.as_ref().map(|s| s.version.as_str()), Some("0.1.0"));
     }
 
     // ------------------------------------------------------------------------------------------
@@ -1466,12 +1663,12 @@ mod tests {
     }
 
     fn relay_host(
-        dir: &Path,
+        roots: packages::PackageRoots,
         services: Vec<(&str, Arc<dyn ServicePlugin>)>,
     ) -> (RelayPluginsHost, Arc<Passthrough>, Arc<PluginsShared>) {
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
-        let shared = Arc::new(PluginsShared::new(dir, manager));
+        let shared = Arc::new(PluginsShared::with_roots(roots, manager));
         for (plugin_id, service) in services {
             shared.set_service(plugin_id, service);
         }
@@ -1650,8 +1847,8 @@ mod tests {
     #[tokio::test]
     async fn over_a_relay_the_owner_turns_a_plugin_on_and_the_snapshot_is_numbered_by_the_shared_counter() {
         use cadre_forwarder::ForwarderHost as _;
-        let dir = temp_dir("relay-owner-write");
-        let (host, inner, shared) = relay_host(&dir, Vec::new());
+        let (dir, roots) = fixture("relay-owner-write");
+        let (host, inner, shared) = relay_host(roots, Vec::new());
         let wire = Arc::new(RelayWire::default());
 
         host.handle(set_enabled("asset-studio", true, "w-1"), &wire.caller("owner")).await;
@@ -1671,8 +1868,8 @@ mod tests {
     #[tokio::test]
     async fn over_a_relay_a_collaborator_reads_the_roster_but_may_not_change_it() {
         use cadre_forwarder::ForwarderHost as _;
-        let dir = temp_dir("relay-mate");
-        let (host, inner, _) = relay_host(&dir, Vec::new());
+        let (dir, roots) = fixture("relay-mate");
+        let (host, inner, _) = relay_host(roots, Vec::new());
         let wire = Arc::new(RelayWire::default());
 
         host.handle(read_roster("r-1"), &wire.caller("mate")).await;
@@ -1688,8 +1885,8 @@ mod tests {
     #[tokio::test]
     async fn over_a_relay_a_stranger_with_no_role_falls_through_to_the_inner_host() {
         use cadre_forwarder::ForwarderHost as _;
-        let dir = temp_dir("relay-stranger");
-        let (host, inner, _) = relay_host(&dir, Vec::new());
+        let (_, roots) = fixture("relay-stranger");
+        let (host, inner, _) = relay_host(roots, Vec::new());
         let wire = Arc::new(RelayWire::default());
         host.handle(read_roster("r-1"), &wire.caller("nobody")).await;
         assert!(wire.events().is_empty());
@@ -1703,10 +1900,10 @@ mod tests {
     #[tokio::test]
     async fn over_a_relay_each_service_plugin_is_refused_while_off_and_routed_to_its_own_router_once_on() {
         use cadre_forwarder::ForwarderHost as _;
-        let dir = temp_dir("relay-service-call");
+        let (dir, roots) = fixture("relay-service-call");
         let (studio, ui_studio) = routers(&dir);
         let (host, inner, shared) = relay_host(
-            &dir,
+            roots,
             vec![
                 (crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio) as Arc<dyn ServicePlugin>),
                 (crate::ui_studio::UI_STUDIO_PLUGIN_ID, Arc::new(ui_studio) as Arc<dyn ServicePlugin>),
@@ -1756,8 +1953,8 @@ mod tests {
     #[tokio::test]
     async fn over_a_relay_a_service_plugin_with_no_router_is_refused_rather_than_dropped() {
         use cadre_forwarder::ForwarderHost as _;
-        let dir = temp_dir("relay-no-router");
-        let (host, inner, _) = relay_host(&dir, Vec::new());
+        let (_, roots) = fixture("relay-no-router");
+        let (host, inner, _) = relay_host(roots, Vec::new());
         let wire = Arc::new(RelayWire::default());
         host.handle(studio_call("listProjects"), &wire.caller("mate")).await;
         let events = wire.events();
@@ -1780,10 +1977,10 @@ mod tests {
     #[tokio::test]
     async fn over_a_relay_a_call_below_the_contributions_scope_is_refused_before_the_router() {
         use cadre_forwarder::ForwarderHost as _;
-        let dir = temp_dir("relay-scope-fence");
+        let (dir, roots) = fixture("relay-scope-fence");
         let (studio, _) = routers(&dir);
         let (host, inner, shared) = relay_host(
-            &dir,
+            roots,
             vec![(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio) as Arc<dyn ServicePlugin>)],
         );
         shared.answer_roster(true, &now, &set_enabled("asset-studio", true, "w-1")).expect("enabled");
@@ -1819,10 +2016,10 @@ mod tests {
     #[tokio::test]
     async fn over_a_relay_anything_addressed_to_another_machine_is_refused_by_name() {
         use cadre_forwarder::ForwarderHost as _;
-        let dir = temp_dir("relay-other-machine");
+        let (dir, roots) = fixture("relay-other-machine");
         let recorder = Arc::new(Recorder::default());
         let (host, inner, _) = relay_host(
-            &dir,
+            roots,
             vec![(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(Arc::clone(&recorder)) as Arc<dyn ServicePlugin>)],
         );
 
@@ -1887,10 +2084,10 @@ mod tests {
     #[tokio::test]
     async fn over_a_relay_a_disabled_plugin_is_not_routed_and_an_enabled_one_carries_its_generation() {
         use cadre_forwarder::ForwarderHost as _;
-        let dir = temp_dir("relay-routing-gate");
+        let (_, roots) = fixture("relay-routing-gate");
         let recorder = Arc::new(Recorder::default());
         let (host, _inner, shared) = relay_host(
-            &dir,
+            roots,
             vec![(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(Arc::clone(&recorder)) as Arc<dyn ServicePlugin>)],
         );
 
@@ -1917,11 +2114,11 @@ mod tests {
     #[tokio::test]
     async fn a_roster_write_settles_every_attached_service_whichever_surface_answered_it() {
         use cadre_forwarder::ForwarderHost as _;
-        let dir = temp_dir("relay-settle");
+        let (_, roots) = fixture("relay-settle");
         let studio = Arc::new(Recorder::default());
         let ui_studio = Arc::new(Recorder::default());
         let (host, _inner, shared) = relay_host(
-            &dir,
+            roots,
             vec![
                 (crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(Arc::clone(&studio)) as Arc<dyn ServicePlugin>),
                 (crate::ui_studio::UI_STUDIO_PLUGIN_ID, Arc::new(Arc::clone(&ui_studio)) as Arc<dyn ServicePlugin>),
@@ -1953,8 +2150,8 @@ mod tests {
     #[tokio::test]
     async fn over_a_relay_a_collaborator_reads_the_node_runtime_but_may_not_change_or_install_it() {
         use cadre_forwarder::ForwarderHost as _;
-        let dir = temp_dir("relay-node-role");
-        let (host, _inner, shared) = relay_host(&dir, Vec::new());
+        let (dir, roots) = fixture("relay-node-role");
+        let (host, _inner, shared) = relay_host(roots, Vec::new());
         // A store that finds no Node and can download none: this case is about *who may ask*, and a
         // real prober would make the answer depend on the machine the suite runs on.
         shared.set_node_runtime(Arc::new(crate::node_runtime::NodeRuntimeStore::with_parts(

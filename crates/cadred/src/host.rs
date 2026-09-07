@@ -902,15 +902,18 @@ impl SessionHost for DaemonHost {
             if let Some(service) = self.service_for(&call.plugin_id) {
                 let service_ctx = FsContext::of(ctx);
                 let generation = service.generation();
+                // The name and the scope fence come from the roster the shared half reads. A host
+                // composed without one (a test with routers and no models store) names the plugin by
+                // its id and applies no fence -- the router's own authorization still answers.
                 if !self.plugin_enabled(&call.plugin_id) {
-                    service.refuse(
-                        service_ctx.as_ref(),
-                        call,
-                        &format!("{} is turned off on this machine.", crate::plugins::plugin_name(&call.plugin_id)),
-                    );
+                    let name = self
+                        .plugins
+                        .as_ref()
+                        .map_or_else(|| call.plugin_id.clone(), |shared| shared.plugin_name(&call.plugin_id));
+                    service.refuse(service_ctx.as_ref(), call, &format!("{name} is turned off on this machine."));
                     return;
                 }
-                if let Some(message) = crate::plugins::scope_refusal(call) {
+                if let Some(message) = self.plugins.as_ref().and_then(|shared| shared.scope_refusal(call)) {
                     service.refuse(service_ctx.as_ref(), call, &message);
                     return;
                 }
@@ -1132,7 +1135,9 @@ mod tests {
                 panic!("enabled local service was refused: {message}");
             }
         }
-        let dir = tempfile::tempdir().unwrap();
+        // The seven real manifests in a fixture root: the roster must hold godot-play for the enable
+        // to be accepted, and the checkout's own `plugins/` only does once the packages are built.
+        let (_, roots) = crate::plugins::test_support::fixture("host-native-service");
         let disconnected = Arc::new(Mutex::new(Vec::new()));
         let (calls, mut received) = tokio::sync::mpsc::unbounded_channel();
         let service: Arc<dyn crate::plugins::ServicePlugin> = Arc::new(NativeService {
@@ -1140,10 +1145,10 @@ mod tests {
             disconnected: Arc::clone(&disconnected),
         });
         let host = host_with(Arc::new(Mutex::new(0)));
-        let shared = Arc::new(crate::plugins::PluginsShared::new(dir.path(), host.manager.clone())
+        let shared = Arc::new(crate::plugins::PluginsShared::with_roots(roots.clone(), host.manager.clone())
             .with_service("godot-play", service));
         let host = host.with_plugins(shared);
-        crate::plugins::PluginsStore::new(dir.path()).set_enabled("godot-play", true).unwrap();
+        crate::plugins::PluginsStore::with_roots(roots).set_enabled("godot-play", true).unwrap();
         assert!(host.plugin_enabled("godot-play"));
         let call = cadre_protocol::generated::PluginCall {
             r#type: "plugin.call".to_owned(),
