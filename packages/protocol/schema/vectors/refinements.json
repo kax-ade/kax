@@ -1,65 +1,118 @@
 {
-  "note": "The 4 cross-field constraints. A second-language implementation must reproduce these verdicts. Each constraint carries at least one accepting vector as well as a rejecting one, deliberately: a corpus of only-invalid vectors is satisfied by an implementation that rejects everything.",
+  "note": "The 5 cross-field constraints. A second-language implementation must reproduce these verdicts. Each constraint carries at least one accepting vector as well as a rejecting one, deliberately: a corpus of only-invalid vectors is satisfied by an implementation that rejects everything.",
   "vectors": [
     {
       "schema": "BinaryFrameHeader",
       "label": "shell frame may not carry sessionId",
-      "input": { "type": "shell.output", "requestId": "r1", "sessionId": "s1" },
-      "expect": { "ok": false }
+      "input": {
+        "type": "shell.output",
+        "requestId": "r1",
+        "sessionId": "s1"
+      },
+      "expect": {
+        "ok": false
+      }
     },
     {
       "schema": "BinaryFrameHeader",
       "label": "shell frame without sessionId is fine",
-      "input": { "type": "shell.output", "requestId": "r1" },
-      "expect": { "ok": true }
+      "input": {
+        "type": "shell.output",
+        "requestId": "r1"
+      },
+      "expect": {
+        "ok": true
+      }
     },
     {
       "schema": "BinaryFrameHeader",
       "label": "pty frame may carry sessionId",
-      "input": { "type": "pty.output", "requestId": "r1", "sessionId": "s1" },
-      "expect": { "ok": true }
+      "input": {
+        "type": "pty.output",
+        "requestId": "r1",
+        "sessionId": "s1"
+      },
+      "expect": {
+        "ok": true
+      }
     },
     {
       "schema": "BinaryFrameHeader",
       "label": "the delimiter is part of the prefix: 'shellish.x' is not a shell frame",
-      "input": { "type": "shellish.x", "requestId": "r1", "sessionId": "s1" },
-      "expect": { "ok": true }
+      "input": {
+        "type": "shellish.x",
+        "requestId": "r1",
+        "sessionId": "s1"
+      },
+      "expect": {
+        "ok": true
+      }
     },
     {
       "schema": "BinaryFrameHeader",
       "label": "the prefix is anchored: 'x.shell.y' is not a shell frame",
-      "input": { "type": "x.shell.y", "requestId": "r1", "sessionId": "s1" },
-      "expect": { "ok": true }
+      "input": {
+        "type": "x.shell.y",
+        "requestId": "r1",
+        "sessionId": "s1"
+      },
+      "expect": {
+        "ok": true
+      }
     },
     {
       "schema": "BinaryFrameHeader",
       "label": "the prefix is case-sensitive: 'Shell.output' is not a shell frame",
-      "input": { "type": "Shell.output", "requestId": "r1", "sessionId": "s1" },
-      "expect": { "ok": true }
+      "input": {
+        "type": "Shell.output",
+        "requestId": "r1",
+        "sessionId": "s1"
+      },
+      "expect": {
+        "ok": true
+      }
     },
     {
       "schema": "SessionOccupant",
       "label": "process requires pid",
-      "input": { "kind": "process" },
-      "expect": { "ok": false }
+      "input": {
+        "kind": "process"
+      },
+      "expect": {
+        "ok": false
+      }
     },
     {
       "schema": "SessionOccupant",
       "label": "process with pid",
-      "input": { "kind": "process", "pid": 42 },
-      "expect": { "ok": true }
+      "input": {
+        "kind": "process",
+        "pid": 42
+      },
+      "expect": {
+        "ok": true
+      }
     },
     {
       "schema": "SessionOccupant",
       "label": "unnamed forbids pid",
-      "input": { "kind": "unnamed", "pid": 42 },
-      "expect": { "ok": false }
+      "input": {
+        "kind": "unnamed",
+        "pid": 42
+      },
+      "expect": {
+        "ok": false
+      }
     },
     {
       "schema": "SessionOccupant",
       "label": "unnamed without pid",
-      "input": { "kind": "unnamed" },
-      "expect": { "ok": true }
+      "input": {
+        "kind": "unnamed"
+      },
+      "expect": {
+        "ok": true
+      }
     },
     {
       "schema": "RelayFrame",
@@ -71,7 +124,9 @@
         "nonce": "n",
         "ciphertext": "c"
       },
-      "expect": { "ok": false }
+      "expect": {
+        "ok": false
+      }
     },
     {
       "schema": "RelayFrame",
@@ -84,7 +139,9 @@
         "nonce": "n",
         "ciphertext": "c"
       },
-      "expect": { "ok": true }
+      "expect": {
+        "ok": true
+      }
     },
     {
       "schema": "RelayFrame",
@@ -96,7 +153,9 @@
         "nonce": "n",
         "ciphertext": "c"
       },
-      "expect": { "ok": true }
+      "expect": {
+        "ok": true
+      }
     },
     {
       "schema": "RelayFrame",
@@ -109,43 +168,115 @@
         "nonce": "n",
         "ciphertext": "c"
       },
-      "expect": { "ok": true }
+      "expect": {
+        "ok": true
+      }
     },
     {
       "schema": "WorkspaceArchiveSettingsRequest",
       "label": "org-key requires a non-blank key",
-      "input": { "recoveryMode": "org-key", "orgRecoveryPublicKey": "   " },
-      "expect": { "ok": false }
+      "input": {
+        "recoveryMode": "org-key",
+        "orgRecoveryPublicKey": "   "
+      },
+      "expect": {
+        "ok": false
+      }
     },
     {
       "schema": "WorkspaceArchiveSettingsRequest",
       "label": "org-key with an absent key",
-      "input": { "recoveryMode": "org-key" },
-      "expect": { "ok": false }
+      "input": {
+        "recoveryMode": "org-key"
+      },
+      "expect": {
+        "ok": false
+      }
     },
     {
       "schema": "WorkspaceArchiveSettingsRequest",
       "label": "org-key with a key",
-      "input": { "recoveryMode": "org-key", "orgRecoveryPublicKey": "abc" },
-      "expect": { "ok": true }
+      "input": {
+        "recoveryMode": "org-key",
+        "orgRecoveryPublicKey": "abc"
+      },
+      "expect": {
+        "ok": true
+      }
     },
     {
       "schema": "WorkspaceArchiveSettingsRequest",
       "label": "guardians ignores a blank key",
-      "input": { "recoveryMode": "guardians", "orgRecoveryPublicKey": "   " },
-      "expect": { "ok": true }
+      "input": {
+        "recoveryMode": "guardians",
+        "orgRecoveryPublicKey": "   "
+      },
+      "expect": {
+        "ok": true
+      }
     },
     {
       "schema": "WorkspaceArchiveSettingsRequest",
       "label": "guardians accepts a non-blank key too: the rule is scoped to org-key, not to the key",
-      "input": { "recoveryMode": "guardians", "orgRecoveryPublicKey": "abc" },
-      "expect": { "ok": true }
+      "input": {
+        "recoveryMode": "guardians",
+        "orgRecoveryPublicKey": "abc"
+      },
+      "expect": {
+        "ok": true
+      }
     },
     {
       "schema": "WorkspaceArchiveSettingsRequest",
       "label": "no recoveryMode at all",
       "input": {},
-      "expect": { "ok": true }
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "schema": "PluginScope",
+      "label": "min may equal max",
+      "input": {
+        "min": "project",
+        "max": "project"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "schema": "PluginScope",
+      "label": "app may reach up to session",
+      "input": {
+        "min": "app",
+        "max": "session"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "schema": "PluginScope",
+      "label": "session may not stop at project",
+      "input": {
+        "min": "session",
+        "max": "project"
+      },
+      "expect": {
+        "ok": false
+      }
+    },
+    {
+      "schema": "PluginScope",
+      "label": "machine may not stop at app",
+      "input": {
+        "min": "machine",
+        "max": "app"
+      },
+      "expect": {
+        "ok": false
+      }
     }
   ]
 }

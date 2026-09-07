@@ -1105,6 +1105,9 @@
           "$ref": "#/$defs/MachineModelsWriteCmd"
         },
         {
+          "$ref": "#/$defs/CommandsList"
+        },
+        {
           "$ref": "#/$defs/MachineNameReadCmd"
         },
         {
@@ -1361,6 +1364,69 @@
       "type": "string",
       "minLength": 1
     },
+    "CommandsList": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "commands.list"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "vendor",
+        "cwd",
+        "requestId"
+      ],
+      "additionalProperties": true
+    },
+    "CommandsListResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "commands.list.result"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SlashCommand"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "vendor",
+        "cwd",
+        "commands"
+      ],
+      "additionalProperties": true
+    },
     "ConversationId": {
       "type": "string",
       "minLength": 1
@@ -1448,6 +1514,9 @@
         },
         {
           "$ref": "#/$defs/SessionCommands"
+        },
+        {
+          "$ref": "#/$defs/CommandsListResult"
         },
         {
           "$ref": "#/$defs/Turn"
@@ -4155,6 +4224,12 @@
         "supportsProjectContext": {
           "type": "boolean"
         },
+        "supportedLevels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginScopeLevel"
+          }
+        },
         "broken": {
           "type": "array",
           "items": {
@@ -5473,13 +5548,20 @@
         },
         "entry": {
           "$ref": "#/$defs/PluginEntry"
+        },
+        "scope": {
+          "$ref": "#/$defs/PluginScope"
+        },
+        "frame": {
+          "$ref": "#/$defs/PluginFrameKind"
         }
       },
       "required": [
         "kind",
         "id",
         "title",
-        "entry"
+        "entry",
+        "scope"
       ],
       "additionalProperties": true
     },
@@ -5501,6 +5583,9 @@
         "name": {
           "$ref": "#/$defs/PluginContributionTitle"
         },
+        "scope": {
+          "$ref": "#/$defs/PluginScope"
+        },
         "runtime": {
           "$ref": "#/$defs/PluginServiceRuntime"
         },
@@ -5518,7 +5603,7 @@
         "kind",
         "id",
         "name",
-        "runtime"
+        "scope"
       ],
       "additionalProperties": true
     },
@@ -5585,13 +5670,17 @@
         },
         "entry": {
           "$ref": "#/$defs/PluginEntry"
+        },
+        "scope": {
+          "$ref": "#/$defs/PluginScope"
         }
       },
       "required": [
         "kind",
         "id",
         "title",
-        "entry"
+        "entry",
+        "scope"
       ],
       "additionalProperties": true
     },
@@ -5649,6 +5738,13 @@
         "message"
       ],
       "additionalProperties": true
+    },
+    "PluginFrameKind": {
+      "type": "string",
+      "enum": [
+        "iframe",
+        "native"
+      ]
     },
     "PluginIcon": {
       "type": "string",
@@ -5765,7 +5861,8 @@
       "type": "string",
       "enum": [
         "network",
-        "storage"
+        "storage",
+        "downloads"
       ]
     },
     "PluginPlatform": {
@@ -5804,6 +5901,96 @@
       ],
       "additionalProperties": true
     },
+    "PluginScope": {
+      "type": "object",
+      "properties": {
+        "min": {
+          "$ref": "#/$defs/PluginScopeLevel"
+        },
+        "max": {
+          "$ref": "#/$defs/PluginScopeLevel"
+        }
+      },
+      "required": [
+        "min",
+        "max"
+      ],
+      "additionalProperties": true,
+      "$comment": "src/plugins.ts - scope.min must not exceed scope.max over app < machine < project < session",
+      "if": {
+        "required": [
+          "min"
+        ],
+        "properties": {
+          "min": {
+            "const": "machine"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "max": {
+            "enum": [
+              "machine",
+              "project",
+              "session"
+            ]
+          }
+        }
+      },
+      "else": {
+        "if": {
+          "required": [
+            "min"
+          ],
+          "properties": {
+            "min": {
+              "const": "project"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "max": {
+              "enum": [
+                "project",
+                "session"
+              ]
+            }
+          }
+        },
+        "else": {
+          "if": {
+            "required": [
+              "min"
+            ],
+            "properties": {
+              "min": {
+                "const": "session"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "max": {
+                "enum": [
+                  "session"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "PluginScopeLevel": {
+      "type": "string",
+      "enum": [
+        "app",
+        "machine",
+        "project",
+        "session"
+      ]
+    },
     "PluginServiceAccess": {
       "type": "string",
       "enum": [
@@ -5840,7 +6027,7 @@
       "type": "string",
       "enum": [
         "node",
-        "native"
+        "daemon"
       ]
     },
     "PluginSettingField": {

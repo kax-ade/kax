@@ -1,7 +1,7 @@
 import { choosePluginAgentTarget } from "./agentTarget.js";
 import { isWritable, machineAccessState } from "../components/MachinePermissionIcon.js";
 import { normalize } from "../fs/sandbox.js";
-import { takeoverRefusal, type SessionSummary } from "@cadre/protocol";
+import { pluginLevelOf, takeoverRefusal, type PluginAnchors, type SessionSummary } from "@cadre/protocol";
 /**
  * The production {@link PluginHostRuntime}: what `main.tsx` installs into the seam at boot.
  */
@@ -14,15 +14,15 @@ import type { SessionState } from "../store/store.js";
 import { registerAssetStudioBridge } from "./assetStudioBridge.js";
 import { registerThreeDPreviewerBridge } from "./threeDPreviewerBridge.js";
 import { registerUiStudioBridge } from "./uiStudioBridge.js";
-import { registerAsepriteBridge } from "./asepriteBridge.js";
 import { registerGodotPlayBridge } from "./godotPlayBridge.js";
+import { registerGearZeroSyncBridge } from "./gearZeroSyncBridge.js";
 import { createStagingAttachmentAdapter, placeable, type AttachmentStagingDeps } from "../components/transcript/attachmentAdapter.js";
 import {
   AssetStudioTransfers,
   type AssetStudioDownloadResult,
   type AssetStudioUploadRequest,
 } from "./assetStudioTransfers.js";
-import { setPluginHostRuntime, type PluginHostRuntime } from "./hostRuntime.js";
+import { setPluginHostRuntime, type PluginAnchorState, type PluginHostRuntime } from "./hostRuntime.js";
 import { PluginClient, type PluginIdentity } from "./pluginClient.js";
 
 /**
@@ -67,22 +67,64 @@ export function pluginSessionWritable(state: PluginWriteState, sessionId: string
   return (row?.role ?? "collaborator") !== "observer";
 }
 
-/** A project pane keeps its original directory; selecting another project never retargets it. */
-export function pluginWorkspace(state: PluginWriteState, identity: PluginIdentity): string | undefined {
-  if (identity.contextId !== undefined && identity.contextId !== state.active.contextId) return undefined;
-  if (identity.workspacePath !== undefined) {
-    const machine = state.machines?.get(identity.machineId);
-    return identity.sessionId === undefined && machine && machine.online !== false ? identity.workspacePath : undefined;
+/** The anchors a writability question is asked about, with the connection they were resolved through. */
+export type PluginWriteScope = PluginAnchors & { contextId?: string };
+
+/**
+ * The directory a plugin instance works in, by its scope level. A `session` instance's directory
+ * is the session's own cwd, read live -- the session decides, never a path the instance carried. A
+ * `project` instance keeps its original directory; selecting another project never retargets it.
+ * `machine` and `app` instances have none.
+ */
+export function pluginWorkspace(state: PluginWriteState, scope: PluginWriteScope): string | undefined {
+  if (scope.contextId !== undefined && scope.contextId !== state.active.contextId) return undefined;
+  switch (pluginLevelOf(scope)) {
+    case "session":
+      return pluginSessionWorkspace(state, scope.machineId!, scope.sessionId!);
+    case "project": {
+      const machine = state.machines?.get(scope.machineId!);
+      return machine && machine.online !== false ? scope.workspacePath : undefined;
+    }
+    default:
+      return undefined;
   }
-  return identity.sessionId === undefined ? undefined : pluginSessionWorkspace(state, identity.machineId, identity.sessionId);
 }
 
-export function pluginTargetWritable(state: PluginWriteState, identity: PluginIdentity): boolean {
-  if (identity.contextId !== undefined && identity.contextId !== state.active.contextId) return false;
-  if (identity.workspacePath === undefined) return identity.sessionId !== undefined && pluginSessionWritable(state, identity.sessionId);
-  if (!pluginWorkspace(state, identity)) return false;
-  return isWritable(machineAccessState(state.machineAccess?.get(identity.machineId), state.relayScoped ?? false,
+/**
+ * Whether a scope's machine and chat are here, as of this state. Another connection's anchors are
+ * `unknown`: the store holds only the active connection's rows. A dead chat whose vendor allows a
+ * takeover is still `present` -- the tab may follow it into the resumed session; one whose vendor
+ * refuses is as ended as an ended one.
+ */
+export function pluginAnchorState(state: PluginWriteState, scope: PluginWriteScope): PluginAnchorState {
+  const foreign = scope.contextId !== undefined && scope.contextId !== state.active.contextId;
+  const machineRow = scope.machineId === undefined || foreign ? undefined : state.machines?.get(scope.machineId);
+  const machine = scope.machineId === undefined ? "none" : machineRow === undefined ? "unknown" : machineRow.online === false ? "offline" : "online";
+  const session = state.sessions.get(scope.sessionId ?? "");
+  const sessionState = scope.sessionId === undefined ? "none"
+    : foreign || session === undefined || session.machineId !== scope.machineId ? "unknown"
+    : session.status === "ended" || (session.state === "dead" && takeoverRefusal(session.vendor) !== undefined) ? "ended"
+    : "present";
+  return { machine, session: sessionState };
+}
+
+/**
+ * **May this viewer mutate this scope, as of this state?** By level: an `app` instance writes to
+ * nothing on a machine, so the answer is yes; a `session` instance follows the session's presence
+ * roster; a `project` or `machine` instance follows the viewer's share role on the machine. A
+ * broken chain writes nothing.
+ */
+export function pluginTargetWritable(state: PluginWriteState, scope: PluginWriteScope): boolean {
+  if (scope.contextId !== undefined && scope.contextId !== state.active.contextId) return false;
+  const machineWritable = () => isWritable(machineAccessState(state.machineAccess?.get(scope.machineId!), state.relayScoped ?? false,
     state.machineAccessStatus ?? "pending"));
+  switch (pluginLevelOf(scope)) {
+    case "app": return true;
+    case "session": return pluginSessionWritable(state, scope.sessionId!);
+    case "project": return pluginWorkspace(state, scope) !== undefined && machineWritable();
+    case "machine": return machineWritable();
+    default: return false;
+  }
 }
 
 /** AI destinations must own the same checkout, rather than merely sharing a project name. */
@@ -196,6 +238,9 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
   async function targetSession(identity: PluginIdentity, text: string, signal?: AbortSignal): Promise<string | undefined> {
     if (signal?.aborted || !pluginTargetWritable(store.getState(), identity)) return undefined;
     if (identity.sessionId) return canSend(identity, identity.sessionId) ? identity.sessionId : undefined;
+    // A `machine` or `app` instance has no directory, so there is no chat that owns its checkout to
+    // offer: refused outright rather than opening a picker with nothing in it.
+    if (!identity.workspacePath) return undefined;
     const sessionId = await choosePluginAgentTarget(identity, text, signal);
     if (signal?.aborted || !pluginAgentSessions(store.getState(), identity).some((s) => s.sessionId === sessionId)) return undefined;
     return sessionId;
@@ -206,8 +251,12 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     // reason `canWrite` is a function on the seam. A role change arrives as a `presence` event, and
     // a snapshot taken when a tab opened would go on answering with the role it opened under.
     canWrite(machineId, sessionId, workspacePath, contextId): boolean {
-      return pluginTargetWritable(store.getState(), { machineId, sessionId, workspacePath, contextId, pluginId: "", contributionId: "" });
+      return pluginTargetWritable(store.getState(), { machineId, sessionId, workspacePath, contextId });
     },
+    anchorState: (anchors) => pluginAnchorState(store.getState(), anchors),
+    // Any store change may move a machine or a chat; the pane compares the derived state and acts
+    // only when it changed, so a listener per open tab is cheap.
+    onAnchorStateChanged: (listener) => store.subscribe?.(listener) ?? (() => {}),
     async call(identity: PluginIdentity, method: string, params?: unknown): Promise<unknown> {
       return await client.call(identity, method, params, PLUGIN_HOST_CALL_TIMEOUT_MS);
     },
@@ -256,10 +305,9 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterUiStudio = registerUiStudioBridge();
   const unregisterPbr = registerThreeDPreviewerBridge({
-    workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId, pluginId: "", contributionId: "" }),
+    workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId }),
     fileSystemFor,
   });
-  const unregisterAseprite = import.meta.env?.DEV ? registerAsepriteBridge() : () => {};
   const unregisterGodotPlay = registerGodotPlayBridge({
     isLocal(identity) {
       const state = store.getState();
@@ -268,12 +316,19 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     },
   });
   const unregister = () => {
+    unregisterGearZeroSync();
     unregisterStudio();
     unregisterUiStudio();
     unregisterPbr();
-    unregisterAseprite();
     unregisterGodotPlay();
   };
+  const unregisterGearZeroSync = registerGearZeroSyncBridge({
+    isLocal(identity) {
+      const state = store.getState();
+      return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
+        && pluginWorkspace(state, identity) !== undefined;
+    },
+  });
   let disposed = false;
 
   return {

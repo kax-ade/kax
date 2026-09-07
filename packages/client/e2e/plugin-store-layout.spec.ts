@@ -1,7 +1,7 @@
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
-const names = ["2D Asset Studio", "3D Asset Studio", "UI Studio", "Godot Play", "Desktop Pet", "Gear Zero Theme"];
+const names = ["2D Asset Studio", "3D Asset Studio", "UI Studio", "Godot Play", "Gear Zero Sync", "Desktop Pet", "Gear Zero Theme"];
 
 for (const width of [320, 720, 1280]) {
   test(`store names and actions remain readable at ${width}px`, async ({ page }) => {
@@ -29,7 +29,7 @@ for (const width of [320, 720, 1280]) {
     const installed = page.getByRole("region", { name: "Installed on Studio Workstation" });
     for (const name of names) await expect(installed.getByText(name, { exact: true })).toBeVisible();
     const glyphs = await catalog.locator('button:first-of-type > span[aria-hidden] > svg').evaluateAll((els) => els.map((el) => el.innerHTML));
-    expect(glyphs).toHaveLength(6);
-    expect(new Set(glyphs).size).toBe(6);
+    expect(glyphs).toHaveLength(names.length);
+    expect(new Set(glyphs).size).toBe(names.length);
   });
 }

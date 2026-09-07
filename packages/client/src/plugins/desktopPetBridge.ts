@@ -21,6 +21,8 @@ import { petMood } from "./petMood.js";
 
 /** The slice of the store the pet reads, and the whole of it. */
 export interface DesktopPetStateSource {
+  /** The chat the pet mirrors: it is an `app`-level widget bound to no session, so it follows the active one. */
+  activeSessionId?: string;
   sessions: ReadonlyMap<string, SessionSummary>;
   machines: ReadonlyMap<string, { online?: boolean }>;
   transcripts: ReadonlyMap<string, SessionEventMsg[]>;
@@ -57,8 +59,14 @@ export function registerDesktopPetBridge(source: { getState(): DesktopPetStateSo
   const register = (method: string, handler: Parameters<typeof registerPluginBridgeMethod>[3]["handler"]) =>
     disposers.push(registerPluginBridgeMethod(DESKTOP_PET_PLUGIN_ID, DESKTOP_PET_WIDGET_CONTRIBUTION, method, { handler }));
 
-  register(PET_STATE, (_params, identity) =>
-    petStateFor(source.getState(), identity.machineId, identity.sessionId ?? "", document.documentElement.classList.contains("dark")));
+  register(PET_STATE, (_params, identity) => {
+    // Bound to a session (an older, session-anchored mount) the pet mirrors that one; bound to
+    // nothing -- the `app`-level widget -- it follows whichever chat is active.
+    const state = source.getState();
+    const sessionId = identity.sessionId ?? state.activeSessionId ?? "";
+    const machineId = identity.machineId ?? state.sessions.get(sessionId)?.machineId ?? "";
+    return petStateFor(state, machineId, sessionId, document.documentElement.classList.contains("dark"));
+  });
   register(PET_MOVE, (params, identity) => {
     const { dx, dy } = (params ?? {}) as { dx?: unknown; dy?: unknown };
     const step = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? Math.max(-MAX_STEP_PX, Math.min(MAX_STEP_PX, value)) : 0);

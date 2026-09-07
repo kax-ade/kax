@@ -116,12 +116,11 @@ function pluginFrameFile(url: string): string | undefined {
   }
   // Compatibility shim, removed by Task 13 of the plugin-packages plan: `pluginBundles.ts` still
   // fetches `/plugin-frames/<contribution>.html` at boot, so the flat URL maps to the package frame
-  // that contribution belongs to (`<plugin>.<name>` → `plugins/<plugin>/dist/frame/…`), and to
-  // `dist-plugin/` for a test-only frame that belongs to no package (`aseprite.editor`).
+  // that contribution belongs to (`<plugin>.<name>` → `plugins/<plugin>/dist/frame/…`).
   const flat = /^\/plugin-frames\/([a-z0-9][a-z0-9-]*)\.([A-Za-z0-9_-]+)\.html$/.exec(url);
   if (flat !== null) {
     const dist = builtPackageDir(flat[1]!);
-    return dist === undefined ? resolve(LOADER_DIST, `${flat[1]}.${flat[2]}.html`) : resolve(dist, "frame", `${flat[1]}.${flat[2]}.html`);
+    return dist === undefined ? undefined : resolve(dist, "frame", `${flat[1]}.${flat[2]}.html`);
   }
   return undefined;
 }

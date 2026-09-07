@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { SessionEvent, EventKind, DaemonEvent, OUT_OF_BAND_SEQ, SessionState, SessionSummary, Presence, PresenceViewer, SessionActivityState, SlashCommand, SlashCommandRefusal, StateUpdateData, StopReason, stateFromLegacyClass, takeoverKind } from "./events.js";
 import { openEnumMembers } from "./open-enum.js";
+import { ClientCommand } from "./commands.js";
 
 describe("EventKind", () => {
   it("accepts known kinds and rejects others", () => {
@@ -352,6 +353,24 @@ describe("SessionCommands", () => {
   it("requires a name and a known source", () => {
     expect(SlashCommand.safeParse({ name: "", source: "cadre" }).success).toBe(false);
     expect(SlashCommand.safeParse({ name: "goal", source: "plugin" }).success).toBe(false);
+  });
+
+  /**
+   * A draft has no session to attach to, so it asks by machine, vendor and folder and is answered
+   * with the same list a session would be — replied under its request id, never broadcast.
+   */
+  it("answers a draft's commands.list under its request id", () => {
+    const ask = { type: "commands.list", machineId: "local", vendor: "claude", cwd: "C:\\repo", requestId: "r-1" };
+    expect(ClientCommand.parse(ask)).toEqual(ask);
+    expect(ClientCommand.safeParse({ ...ask, cwd: undefined }).success).toBe(false);
+    const answer = {
+      type: "commands.list.result",
+      requestId: "r-1",
+      vendor: "claude",
+      cwd: "C:\\repo",
+      commands: [{ name: "goal", source: "cadre" }, { name: "compact", source: "vendor", description: "x" }],
+    };
+    expect(DaemonEvent.parse(answer)).toEqual(answer);
   });
 
   /** An empty list is meaningful — it is how a client's menu is told there is nothing left. */

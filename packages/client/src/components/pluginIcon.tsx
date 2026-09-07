@@ -1,4 +1,4 @@
-import { AppWindow, Cog, Grid2X2, LayoutPanelLeft, Paintbrush, Puzzle, createLucideIcon, type LucideIcon } from "lucide-react";
+import { AppWindow, Cog, LayoutPanelLeft, Paintbrush, Puzzle, createLucideIcon, type LucideIcon } from "lucide-react";
 import type { MachinePluginStateMsg } from "@cadre/protocol";
 import { cn } from "../lib/utils.js";
 
@@ -31,7 +31,6 @@ const icons: Readonly<Record<string, LucideIcon>> = {
     ["path", { d: "M12 5a7 7 0 0 1 0 14Z", fill: "currentColor", stroke: "none", key: "ink" }],
     ["path", { d: "M12 1v1M12 22v1M1 12h1M22 12h1", key: "rays" }],
   ]),
-  aseprite: Grid2X2,
 };
 const kinds = { editor: LayoutPanelLeft, widget: AppWindow, theme: Paintbrush, service: Cog };
 export function pluginIcon(plugin: MachinePluginStateMsg): LucideIcon {

@@ -1,4 +1,5 @@
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
+import { pluginAnchorState } from "../plugins/hostInstall.js";
 import { emptyConfigStore } from "../store/configStore.js";
 import { emptyCredentialStore } from "../store/credentials.js";
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
@@ -12,7 +13,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, Vendor, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgProjectNode, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, Vendor, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -35,10 +36,10 @@ import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { setMachinePlugins as mirrorMachinePlugins } from "../workbench/pluginRegistry.js";
 import { setPluginAssetOriginForTest, type PluginAssetOriginState } from "../workbench/pluginAssetOrigin.js";
 import { installAssetStudioFixture } from "./assetStudioFixture.js";
-import { installAsepriteFixture } from "./asepriteFixture.js";
-import asepriteManifest from "./fixtures/pixel-legacy.json" with { type: "json" };
 import { installUiStudioFixture } from "./uiStudioFixture.js";
 import { installGodotPlayFixture } from "./godotPlayFixture.js";
+import { installGearZeroSyncFixture } from "./gearZeroSyncFixture.js";
+import gearZeroSyncManifest from "../../../../plugins/gear-zero-sync/manifest.json" with { type: "json" };
 import godotPlayManifest from "../../../../plugins/godot-play/manifest.json" with { type: "json" };
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
@@ -219,6 +220,10 @@ declare global {
        * needs a way to trigger one mid-session regardless.
        */
       setMachinePluginEnabled(pluginId: string, enabled: boolean): void;
+      /** Test hook: take this scenario's machine offline or bring it back, as a `machine.list` refresh would. */
+      setMachineOnline(online: boolean): void;
+      /** Test hook: end one chat, as a `session.lifecycle` with `change: "ended"` would. */
+      endSession(sessionId: string): void;
       /**
        * Test hook: force the answer `pluginAssetOrigin.ts`'s `resolvePluginAssetOrigin()` would
        * otherwise only ever get from a real Tauri `invoke` -- there is no Tauri runtime under
@@ -733,6 +738,23 @@ function answerProjectAdd(mock: MockSessionTransport): void {
   };
 }
 
+/**
+ * Answer a draft's `commands.list` with `commands`, the way `answerProjectAdd` answers a registration:
+ * the same advertisement a session in that folder would get, so the draft's menu in a shot is the
+ * session's menu. Wrapped over whatever `send` already is, so it stacks with the other answerers.
+ */
+function answerCommandsList(mock: MockSessionTransport, commands: readonly SlashCommand[]): void {
+  const send = mock.send.bind(mock);
+  (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
+    send(command as never);
+    if (command.type !== "commands.list" || typeof command.requestId !== "string") return;
+    const { requestId, vendor, cwd } = command;
+    queueMicrotask(() => {
+      mock.emit({ type: "commands.list.result", requestId, vendor, cwd, commands: [...commands] } as never);
+    });
+  };
+}
+
 function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   const store = createSessionStore();
   activeScenarioStore = store;
@@ -952,7 +974,21 @@ const SLASH_ADVERTISEMENT: readonly SlashCommand[] = [
  * Shared by the `@` and `/` shots: the two differ only in what is typed, and a second copy of this
  * polling would be a second place for the `data-scenario-loading` handshake to go wrong.
  */
-function ScenarioTypeaheadMenu({ sessionId, text }: { sessionId: string; text: string }) {
+/**
+ * Type `text` into whichever composer `children` renders — a session's by default — and hold the
+ * loading marker until the typeahead has opened, so the shot is of the menu and not of the moment
+ * before it. The draft composer carries the same `data-cadre-composer` attribute, which is what lets
+ * one helper serve both.
+ */
+function ScenarioTypeaheadMenu({
+  sessionId,
+  text,
+  children,
+}: {
+  sessionId?: string;
+  text: string;
+  children?: React.ReactNode;
+}) {
   const [typed, setTyped] = useState(false);
   const done = useRef(false);
 
@@ -983,7 +1019,7 @@ function ScenarioTypeaheadMenu({ sessionId, text }: { sessionId: string; text: s
   return (
     <>
       {typed ? null : <span data-scenario-loading hidden />}
-      <SessionPanel sessionId={sessionId} />
+      {children ?? (sessionId === undefined ? null : <SessionPanel sessionId={sessionId} />)}
     </>
   );
 }
@@ -2243,6 +2279,7 @@ function WorkbenchBoot({
       let pinned = scenarioWorkspaceSource();
       /** Filled by `watchEditorPlacement`; see its comment. */
       let placements: string[][][] = [];
+      let rosterWhileOffline: { plugins: readonly MachinePluginStateMsg[]; supportsProjectContext?: boolean; supportedLevels?: PluginScopeLevelMsg[] } | undefined;
       window.__cadreWorkbench = {
         panes: await panes.initSessionPanes(),
         mounted: () => panes.mountedSessionPanes(),
@@ -2276,10 +2313,28 @@ function WorkbenchBoot({
         setMachinePluginEnabled(pluginId: string, enabled: boolean) {
           const current = store.getState().machines.get(machineId)?.plugins ?? [];
           const next = current.map((plugin) => (plugin.manifest.id === pluginId ? { ...plugin, enabled } : plugin));
-          store.getState().setMachinePlugins(machineId, next, store.getState().machines.get(machineId)?.supportsProjectContext);
+          const row = store.getState().machines.get(machineId);
+          store.getState().setMachinePlugins(machineId, next, { supportsProjectContext: row?.supportsProjectContext, supportedLevels: row?.supportedLevels });
           // Both writes `Controller.settlePlugins` would make -- see the note where the plugin
           // roster is first seeded in `workbenchScenario`.
           mirrorMachinePlugins(machineId, next);
+        },
+        setMachineOnline(online: boolean) {
+          // Going offline forgets the roster (the controller does that for real); coming back
+          // re-answers it at once, standing in for the daemon this scenario does not have.
+          const row = store.getState().machines.get(machineId);
+          if (!online && row?.plugins) rosterWhileOffline = { plugins: row.plugins, supportsProjectContext: row.supportsProjectContext, supportedLevels: row.supportedLevels };
+          store.getState().setMachines([...store.getState().machines.values()].map((r) => (r.machineId === machineId ? { ...r, online } : r)));
+          if (online && rosterWhileOffline) {
+            store.getState().setMachinePlugins(machineId, rosterWhileOffline.plugins, { supportsProjectContext: rosterWhileOffline.supportsProjectContext, supportedLevels: rosterWhileOffline.supportedLevels });
+            mirrorMachinePlugins(machineId, rosterWhileOffline.plugins);
+            rosterWhileOffline = undefined;
+          }
+        },
+        endSession(sessionId: string) {
+          const summary = store.getState().sessions.get(sessionId);
+          if (!summary) throw new Error(`no session ${sessionId}`);
+          store.getState().applyEvent({ type: "session.lifecycle", sessionId, change: "ended", summary: { ...summary, status: "ended", state: "dead" } });
         },
         setPluginAssetOrigin: setPluginAssetOriginForTest,
         async runCommand(id: string, ...args: unknown[]) {
@@ -2655,8 +2710,8 @@ function workbenchScenario(
     uiStudioEnabled?: boolean;
     /** With `pluginEnabled`, turn 3d-previewer on too, answered by its in-page model fixture. */
     pbrEnabled?: boolean;
-    asepriteEnabled?: boolean;
     godotPlayEnabled?: boolean;
+    gearZeroSyncEnabled?: boolean;
     godotPlayUnsupported?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
@@ -2695,10 +2750,10 @@ function workbenchScenario(
         || (options.zeroThemeEnabled === true && plugin.manifest.id === "zero-theme")
         || (options.uiStudioEnabled === true && plugin.manifest.id === "ui-studio")
         || (options.pbrEnabled === true && plugin.manifest.id === "3d-previewer")
-        || (options.asepriteEnabled === true && plugin.manifest.id === "aseprite")
-        || (options.godotPlayEnabled === true && plugin.manifest.id === "godot-play"),
+        || (options.godotPlayEnabled === true && plugin.manifest.id === "godot-play")
+        || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "gear-zero-sync"),
     }));
-    store.getState().setMachinePlugins("machine-studio", enabled, true);
+    store.getState().setMachinePlugins("machine-studio", enabled, { supportsProjectContext: true, supportedLevels: ["machine", "project", "session"] });
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
     // paths read this, never the store -- see `pluginRegistry.ts`'s header). A real boot keeps the
     // two in step through `Controller.settlePlugins`; this scenario has no controller round trip
@@ -2712,9 +2767,16 @@ function workbenchScenario(
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
     if (options.uiStudioEnabled) installUiStudioFixture();
     if (options.pbrEnabled) installThreeDPreviewerFixture(store);
-    if (options.asepriteEnabled) installAsepriteFixture();
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported);
-    setPluginHostRuntime({ ...requirePluginHostRuntime(), currentContextId: () => store.getState().active.contextId });
+    if (options.gearZeroSyncEnabled) installGearZeroSyncFixture();
+    // The fixtures' seam, bound to this scenario's store for what only the store knows: the active
+    // connection, and whether a tab's machine and chat are here (the pane's placeholder reads these).
+    setPluginHostRuntime({
+      ...requirePluginHostRuntime(),
+      currentContextId: () => store.getState().active.contextId,
+      anchorState: (anchors) => pluginAnchorState(store.getState(), anchors),
+      onAnchorStateChanged: (listener) => store.subscribe(listener),
+    });
   }
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
@@ -2728,7 +2790,6 @@ function workbenchScenario(
       ...(options.longChatTitle
         ? { name: "Investigate why the relay reconnect handshake drops the first frame after a TURN credential refresh" }
         : {}),
-      ...(options.asepriteEnabled ? { name: "Moonlit Courier · pixel animation" } : {}),
     }),
     { active: true },
   );
@@ -2737,11 +2798,7 @@ function workbenchScenario(
     "session-editor",
     [
       ...(options.mcpRoster ? [{ kind: "mcp_status" as const, data: MCP_ROSTER_SAMPLE }] : []),
-      ...(options.asepriteEnabled ? [
-        { kind: "user_message" as const, data: { text: "Let's create a tiny moonlit world: a fox courier on a hoverboard, a glowing skyline, and fireflies." }, ts: minutesAgo(2) },
-        { kind: "assistant_text" as const, data: { text: "The editable example is open in Pixel Studio.\n\n128 × 96 pixels · 8 animation frames · 5 layers.\n\nTry the timeline, draw on the Moon courier layer, or select a detail and choose Ask. Export the Aseprite project to keep every layer and frame, or a PNG sprite sheet for your game." }, ts: minutesAgo(1) },
-        { kind: "state_update" as const, data: { state: "idle", stopReason: "end_turn" }, ts: minutesAgo(1) },
-      ] : transcriptSample()),
+      ...transcriptSample(),
       /*
         The parent's own delegations, as the two vendors write them: Claude's `Agent` call whose result
         names the child (`agentId`), and Codex's `spawn_agent` whose result carries the child's thread
@@ -3513,13 +3570,13 @@ const MACHINE_MODELS_FRESH: MachineModel[] = [
  * gemini configuration: an empty entry list would claim a look that never happened.
  */
 /**
- * The five real bundled plugins, exactly as `crates/cadred/src/plugins.rs::bundled_manifests`
+ * The bundled plugins, exactly as `crates/cadred/src/plugins.rs::bundled_manifests`
  * describes them -- kept in step by hand rather than generated, the same way every other roster
  * fixture in this file stands in for a daemon this scenario has none of.
  */
 const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
   { manifest: godotPlayManifest as MachinePluginStateMsg["manifest"], enabled: false },
-  { manifest: asepriteManifest as MachinePluginStateMsg["manifest"], enabled: false },
+  { manifest: gearZeroSyncManifest as MachinePluginStateMsg["manifest"], enabled: false },
   {
     manifest: {
       id: "asset-studio",
@@ -3527,10 +3584,10 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       version: "0.2.0",
       engines: { cadre: "*" },
       description: "FluxSprite game asset studio, hosted as an isolated CADRE plugin.",
-      permissions: ["network", "storage"],
+      permissions: ["network", "storage", "downloads"],
       contributions: [
-        { kind: "editor", id: "asset-studio.editor", title: "2D Asset Studio", entry: "asset-studio.html" },
-        { kind: "service", id: "asset-studio.service", name: "Asset Studio Service", runtime: "native" },
+        { kind: "editor", id: "asset-studio.editor", title: "2D Asset Studio", entry: "asset-studio.html", scope: { min: "project", max: "session" } },
+        { kind: "service", id: "asset-studio.service", name: "Asset Studio Service", scope: { min: "project", max: "session" } },
       ],
     },
     // Disabled is the default for every plugin on a fresh machine; the `-enabled` scenario is the
@@ -3545,7 +3602,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       engines: { cadre: "*" },
       description: "A small companion that floats over the workbench and mirrors what the active session's agent is doing.",
       permissions: [],
-      contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "desktop-pet.html" }],
+      contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "desktop-pet.html", scope: { min: "app", max: "app" } }],
     },
     enabled: false,
   },
@@ -3586,7 +3643,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       description: "Upstream PBRRender model viewer for GLB, glTF and FBX assets, hosted as an isolated read-only CADRE plugin.",
       permissions: [],
       contributions: [
-        { kind: "editor", id: "3d-previewer.editor", title: "3D Asset Studio", entry: "3d-previewer.html" },
+        { kind: "editor", id: "3d-previewer.editor", title: "3D Asset Studio", entry: "3d-previewer.html", scope: { min: "project", max: "project" } },
       ],
     },
     enabled: false,
@@ -3600,8 +3657,8 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       description: "Turns the session's Godot 4 project into a visual asset library and an editable screen-design canvas, then hands the agent a strict implementation contract. Project scripts are never executed and source scenes are never edited.",
       permissions: ["storage"],
       contributions: [
-        { kind: "editor", id: "ui-studio.editor", title: "UI Studio", entry: "ui-studio.html" },
-        { kind: "service", id: "ui-studio.service", name: "UI Studio Service", runtime: "native" },
+        { kind: "editor", id: "ui-studio.editor", title: "UI Studio", entry: "ui-studio.html", scope: { min: "project", max: "session" } },
+        { kind: "service", id: "ui-studio.service", name: "UI Studio Service", scope: { min: "project", max: "session" } },
       ],
       settings: [
         { key: "godotPath", kind: "text", label: "Godot executable", labels: { "zh-CN": "Godot 可执行文件" }, placeholder: "/Applications/Godot.app/Contents/MacOS/Godot" },
@@ -3615,7 +3672,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
   "godot-play": { action: "godot-play:godot-play.editor", title: "Godot Play" },
-  aseprite: { action: "aseprite:aseprite.editor", title: "Pixel Studio" },
+  "gear-zero-sync": { action: "gear-zero-sync:gear-zero-sync.editor", title: "Gear Zero Sync" },
   "asset-studio": { action: "asset-studio:asset-studio.editor", title: "2D Asset Studio" },
   "3d-previewer": { action: "3d-previewer:3d-previewer.editor", title: "3D Asset Studio" },
   "ui-studio": { action: "ui-studio:ui-studio.editor", title: "UI Studio" },
@@ -6145,14 +6202,14 @@ export const SCENARIOS: Scenario[] = [
     title: "Plugin checkout isolation",
     description: "Private editor tabs survive chat and project switches with separate drafts.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true,
-      asepriteEnabled: true, secondSession: true, extraPluginProject: true }); },
+      secondSession: true, extraPluginProject: true }); },
   },
   {
     id: "plugin-sidebar-standalone",
     title: "Independent project plugins",
     description: "Four enabled editor plugins, one project and no conversations.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true,
-      asepriteEnabled: true, uiStudioEnabled: true, pbrEnabled: true, noSession: true }); },
+      uiStudioEnabled: true, pbrEnabled: true, noSession: true }); },
   },
   {
     id: "unknown-states",
@@ -6591,6 +6648,57 @@ export const SCENARIOS: Scenario[] = [
         store,
         controller,
         <ScenarioTypeaheadMenu sessionId={sessionId} text="/mo" />,
+      );
+    },
+  },
+  {
+    /**
+     * **The argument stage.** The name is complete and a space typed, so the menu offers what may
+     * follow it — here `/goal`'s three status words — and Enter completes the word rather than
+     * sending. Free text after the name closes it; this is the one shape where it stays open.
+     */
+    id: "composer-slash-menu-argument",
+    title: "Composer - completing a command's argument",
+    description:
+      "Once a command's name is complete, the menu offers its arguments: pause, resume and clear "
+      + "for /goal; intervals and the same three for /loop; the machine's models for /model. "
+      + "Free text closes it, so the prompt after /loop 5m is never typed under a menu.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", mentionTranscriptSample());
+      store.getState().setCommands(sessionId, SLASH_ADVERTISEMENT);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioTypeaheadMenu sessionId={sessionId} text="/goal " />,
+      );
+    },
+  },
+  {
+    /**
+     * **The menu in a new-chat draft**, which had none: the draft is a plain textarea, and before
+     * this it answered `/` with nothing at all. The list is the daemon's answer to `commands.list`
+     * for the draft's machine, vendor and folder — the same advertisement a session there gets —
+     * with the three surfaces greyed, because a session that does not exist yet has nothing to
+     * diff, review or list.
+     */
+    id: "draft-slash-menu",
+    title: "New chat - the / menu before a session exists",
+    description:
+      "A draft asks the machine what it offers for the chosen vendor and folder and shows the same "
+      + "list a session would. /model changes the draft's model; /goal and /loop ride the spawn and "
+      + "run once the session exists; /diff, /review and /mcp are greyed - nothing exists to open yet.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      seedDraft(store, { path: SIDEBAR_PROJECT.path, vendor: "claude", model: "default" });
+      answerCommandsList(mock, SLASH_ADVERTISEMENT);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioTypeaheadMenu text="/">
+          <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />
+        </ScenarioTypeaheadMenu>,
       );
     },
   },
@@ -9010,12 +9118,12 @@ export const SCENARIOS: Scenario[] = [
         }),
       ]);
       store.getState().setMachineAccess([{ machineId: "machine-studio", permission: "write", manage: true }]);
-      // `seedMachineSettings` files this machine in the *local* context, so it is this box -- which
-      // is what makes the link to Settings > Connection appear at all. See `useLocalMachineId`.
+      // The machine's own name is a field on this page now (design 2026-09-07 §D3), answered by the
+      // machine; unset here, so it photographs its placeholder -- the hostname the daemon reports.
       return renderComponent(
         store,
-        controller,
-        <MachineSettingsPage route={machineSettingsRoute("general")} onOpenSettings={() => {}} />,
+        { ...controller, async readMachineName() { return { name: null, hostname: "STUDIO-WS", version: "v1" }; } },
+        <MachineSettingsPage route={machineSettingsRoute("general")} />,
       );
     },
   },
@@ -9236,7 +9344,7 @@ export const SCENARIOS: Scenario[] = [
             return { plugins: BUNDLED_PLUGIN_ROSTER };
           },
         },
-        <PluginStorePage onOpenSettings={() => window.alert("Settings › Connection")} />,
+        <PluginStorePage />,
       );
     },
   },
@@ -9266,7 +9374,7 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: new URLSearchParams(location.search).get("mode") === "dark" ? "dark" : "light" });
       seedMachineSettings(store);
       store.getState().setActiveSession("chat-scratch");
-      const plugins = BUNDLED_PLUGIN_ROSTER.filter((plugin) => plugin.manifest.id !== "aseprite").map((plugin) => ({ ...plugin, enabled: true }));
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: true }));
       store.getState().setMachinePlugins("machine-studio", plugins);
       return renderComponent(
         store,
@@ -10080,10 +10188,11 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "settings-connection-machine-name",
-    title: "Settings - Connection, this machine's name",
+    title: "Settings - This machine > General, this machine's name",
     description:
-      "The daemon-side default, which every workspace that has not renamed the box follows. Beside "
-      + "the display name, which is the person's - the pair the help text exists to keep apart.",
+      "The machine page's General section, rendered for this box inside the app dialog (design "
+      + "2026-09-07): the daemon-side default every workspace that has not renamed the box follows, "
+      + "then the folders. The same component the machine page draws, from the same section list.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);
@@ -10099,7 +10208,38 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         scenarioController,
-        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        <SettingsModal open initialSection="machine" onClose={() => {}} />,
+        scenarioDaemon(daemonRunning("app", true)),
+      );
+    },
+  },
+  {
+    id: "settings-this-machine-providers",
+    title: "Settings - This machine > Providers > Claude",
+    description:
+      "One agent's Providers page for this box, inside the app dialog: the rail nests Claude, Codex "
+      + "and Gemini under Providers under This machine, and the page is the machine page's own.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      store.getState().setTransportMode({ mode: "direct" });
+      const scenarioController: Controller = {
+        ...controller,
+        // The same stub the machine page's providers shot uses: the read is a daemon command and a
+        // scenario has no daemon.
+        readMachineProviders: async () => ({
+          providers: MACHINE_PROVIDERS,
+          models: MACHINE_MODELS_HARVESTED,
+          harvest: MACHINE_HARVEST_FAILED,
+          modelVersions: MACHINE_MODEL_VERSIONS,
+          providerVersions: MACHINE_PROVIDER_VERSIONS,
+          modelDefaults: MACHINE_MODEL_DEFAULTS,
+        }),
+      };
+      return renderComponent(
+        store,
+        scenarioController,
+        <SettingsModal open initialSection="providers" onClose={() => {}} />,
         scenarioDaemon(daemonRunning("app", true)),
       );
     },
@@ -11155,29 +11295,17 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "buddy-aseprite-pane",
-    title: "Buddy - Pixel Studio available in the plugin menu",
-    description: "The real pixel editor can be opened beside the session from its plugins menu.",
-    render() { return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true, asepriteEnabled: true }); },
-  },
-  {
-    id: "buddy-aseprite-open",
-    title: "Buddy - Moonlit Courier in Pixel Studio",
-    description: "An editable eight-frame moonlit pixel animation, with layers, drawing tools, animation playback, export and session-bound ASK.",
-    render() { return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true, asepriteEnabled: true, openPlugin: "aseprite" }); },
-  },
-  {
-    id: "buddy-aseprite-dark",
-    title: "Buddy - Pixel Studio in the dark workbench",
-    description: "The same real editor in a dark Cadre workbench, with local draft recovery.",
-    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, asepriteEnabled: true, openPlugin: "aseprite" }); },
-  },
-  {
     id: "buddy-godot-play-project",
     title: "Godot Play without a chat",
     description: "Local project plugins open from the sidebar, independently of conversations.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true,
       godotPlayEnabled: true, noSession: true, extraPluginProject: true }); },
+  },
+  {
+    id: "buddy-gear-zero-sync",
+    title: "Gear Zero Sync - private staged version",
+    description: "Real plugin frame and bridge with a daemon double. Actual uploads are tested only in staging.",
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroSyncEnabled: true, openPlugin: "gear-zero-sync" }); },
   },
   {
     id: "buddy-godot-play",

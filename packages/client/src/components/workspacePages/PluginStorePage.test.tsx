@@ -29,8 +29,8 @@ const PLUGIN: MachinePluginStateMsg = {
     description: "Generate and manage game assets from within CADRE.",
     permissions: ["network", "storage"],
     contributions: [
-      { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" },
-      { kind: "service", id: "asset-studio.service", name: "Asset Studio Service", runtime: "native" },
+      { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
+      { kind: "service", id: "asset-studio.service", name: "Asset Studio Service", scope: { min: "project", max: "session" } },
     ],
   },
   enabled: false,
@@ -91,7 +91,7 @@ const FUTURE_PLUGIN: MachinePluginStateMsg = {
     engines: { cadre: "*" },
     description: "A future widget contribution.",
     permissions: [],
-    contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "pet.html" }],
+    contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "pet.html", scope: { min: "app", max: "app" } }],
   },
   enabled: false,
 };
@@ -214,10 +214,10 @@ function controller(overrides: Partial<Controller> = {}) {
   } as unknown as Controller;
 }
 
-function mount(store: ReturnType<typeof seed>, activeController = controller(), onOpenSettings?: (section: "connection") => void) {
+function mount(store: ReturnType<typeof seed>, activeController = controller()) {
   render(
     <AppProvider value={{ store, controller: activeController }}>
-      <PluginStorePage onOpenSettings={onOpenSettings} />
+      <PluginStorePage />
     </AppProvider>,
   );
   return activeController;
@@ -232,7 +232,8 @@ it("does not claim the Rust Godot Play service requires Node.js", async () => {
   expect(screen.queryByRole("note", { name: /Godot Play requires Node/ })).toBeNull();
   expect(screen.getByRole("note", { name: /Asset Studio requires Node/ })).toBeDefined();
   await userEvent.setup().click(screen.getByRole("button", { name: "Open Godot Play" }));
-  expect(pluginEditor.open).toHaveBeenCalledWith({ pluginId: "godot-play", contributionId: "godot-play.editor", sessionId: "s-1" }, "m-1", "Godot Play");
+  expect(pluginEditor.open).toHaveBeenCalledWith(
+    expect.objectContaining({ pluginId: "godot-play", contributionId: "godot-play.editor", machineId: "m-1", workspacePath: "/work/game", sessionId: "s-1" }), "m-1", "Godot Play");
 });
 
 beforeEach(() => {
@@ -247,12 +248,12 @@ describe("PluginStorePage", () => {
   /**
    * A plugin with a background service needs a Node on the machine that runs it. The card says so
    * only once the daemon has *reported* that it found none -- an unread resolution is silence, not
-   * a warning -- and the button it offers is the route to where the fix lives.
+   * a warning -- and the button it offers is the route to where the fix lives: that machine's own
+   * Node.js page, for this box as for any other (design 2026-09-07 §D5).
    */
-  it("flags a service plugin when the daemon reports no Node, with a route to Settings, and asks the daemon once", async () => {
+  it("flags a service plugin when the daemon reports no Node, with a route to its Node.js page, and asks the daemon once", async () => {
     const store = seed({ plugins: [PLUGIN, FUTURE_PLUGIN] });
-    const openSettings = vi.fn();
-    const active = mount(store, controller(), openSettings);
+    const active = mount(store, controller());
     await screen.findByRole("button", { name: "View details for Asset Studio" });
     expect(active.readMachineNode).toHaveBeenCalledWith("m-1");
 
@@ -267,7 +268,7 @@ describe("PluginStorePage", () => {
     // Only the plugin with a service: the pet needs no Node and says nothing about it.
     expect(screen.getAllByRole("note")).toHaveLength(1);
     await userEvent.setup().click(screen.getByRole("button", { name: "open Settings to choose or download Node.js" }));
-    expect(openSettings).toHaveBeenCalledWith("connection");
+    expect(getWorkspaceRoute()).toMatchObject({ page: "machine", machineId: "m-1", section: "node" });
 
     // A Node found later takes the flag away.
     act(() => store.getState().setMachineNodeRuntime("m-1", SYSTEM_NODE));
@@ -682,8 +683,9 @@ describe("PluginStorePage", () => {
 
     await userEvent.setup().click(await screen.findByRole("button", { name: "Open Asset Studio" }));
 
+    // Opened with the chat and its directory: the Store stands where the active chat stands.
     expect(pluginEditor.open).toHaveBeenCalledWith(
-      { pluginId: "asset-studio", contributionId: "asset-studio.editor", sessionId: "s-1" },
+      expect.objectContaining({ pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", workspacePath: "/work/game", sessionId: "s-1" }),
       "m-1",
       "Asset Studio",
     );

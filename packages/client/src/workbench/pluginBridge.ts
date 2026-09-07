@@ -7,7 +7,8 @@ export interface PluginBridgeIdentity {
   pluginId: string;
   contributionId: string;
   instanceId: string;
-  machineId: string;
+  /** Absent for an `app`-level frame, which is bound to no machine. */
+  machineId?: string;
   sessionId?: string;
   workspacePath?: string;
   contextId?: string;
@@ -51,6 +52,18 @@ export type PluginBridgeMethodHandler = (
   context: PluginBridgeCallContext,
 ) => Promise<unknown> | unknown;
 
+/**
+ * A frame bound to a machine -- every scope level but `app`. What a bridge that forwards to the
+ * daemon, reads a machine's files or writes to a chat needs from its identity.
+ */
+export type PluginMachineBridgeIdentity = PluginBridgeIdentity & { machineId: string };
+
+export type PluginMachineBridgeMethodHandler = (
+  params: unknown,
+  identity: PluginMachineBridgeIdentity,
+  context: PluginBridgeCallContext,
+) => Promise<unknown> | unknown;
+
 export interface PluginBridgeMethodRegistration {
   handler: PluginBridgeMethodHandler;
   /** Opt in to atomic binary input; still capped by the bridge's 32 MiB ceiling. */
@@ -73,7 +86,7 @@ export interface PluginBridgeCallRequest {
   pluginId: string;
   contributionId: string;
   instanceId: string;
-  machineId: string;
+  machineId?: string;
   sessionId?: string;
   workspacePath?: string;
   contextId?: string;
@@ -86,7 +99,7 @@ interface PluginBridgeCallOutcomeBase {
   pluginId: string;
   contributionId: string;
   instanceId: string;
-  machineId: string;
+  machineId?: string;
   sessionId?: string;
   workspacePath?: string;
   contextId?: string;
@@ -117,7 +130,7 @@ export interface PluginBridgeInit {
   pluginId: string;
   contributionId: string;
   instanceId: string;
-  machineId: string;
+  machineId?: string;
   sessionId?: string;
   workspacePath?: string;
   contextId?: string;
@@ -134,7 +147,7 @@ export interface PluginBridgeBlobFrame {
   pluginId: string;
   contributionId: string;
   instanceId: string;
-  machineId: string;
+  machineId?: string;
   sessionId?: string;
   workspacePath?: string;
   contextId?: string;
@@ -350,7 +363,7 @@ interface PluginBridgeEnvelope {
   pluginId: string;
   contributionId: string;
   instanceId: string;
-  machineId: string;
+  machineId?: string;
   sessionId?: string;
   workspacePath?: string;
   contextId?: string;
@@ -407,7 +420,8 @@ function isCallRequest(raw: unknown): raw is PluginBridgeCallRequest {
     && typeof r.pluginId === "string" && r.pluginId.length > 0
     && typeof r.contributionId === "string" && r.contributionId.length > 0
     && typeof r.instanceId === "string" && r.instanceId.length > 0
-    && typeof r.machineId === "string" && r.machineId.length > 0
+    // `machineId` is optional (an `app` frame has none); `validPluginScope` holds the chain rule.
+    && (r.machineId === undefined || typeof r.machineId === "string")
     && validPluginScope(r)
     && typeof r.method === "string" && r.method.length > 0
   );
@@ -429,7 +443,8 @@ function isBlobFrame(raw: unknown): raw is PluginBridgeBlobFrame {
     && typeof r.pluginId === "string" && r.pluginId.length > 0
     && typeof r.contributionId === "string" && r.contributionId.length > 0
     && typeof r.instanceId === "string" && r.instanceId.length > 0
-    && typeof r.machineId === "string" && r.machineId.length > 0
+    // `machineId` is optional (an `app` frame has none); `validPluginScope` holds the chain rule.
+    && (r.machineId === undefined || typeof r.machineId === "string")
     && validPluginScope(r)
     && typeof r.blobId === "string" && r.blobId.length > 0
     && typeof r.seq === "number" && Number.isInteger(r.seq) && r.seq >= 0
@@ -467,6 +482,26 @@ export function registerPluginBridgeMethod(
   return () => {
     if (methodRegistry.get(key) === registration) methodRegistry.delete(key);
   };
+}
+
+/**
+ * {@link registerPluginBridgeMethod} for a method that needs a machine: the handler receives a
+ * {@link PluginMachineBridgeIdentity}, and a call from a frame with no machine anchor (an `app`
+ * frame) is refused here, before the handler, with the same shape any other refusal takes.
+ */
+export function registerMachinePluginBridgeMethod(
+  pluginId: string,
+  contributionId: string,
+  method: string,
+  registration: Omit<PluginBridgeMethodRegistration, "handler"> & { handler: PluginMachineBridgeMethodHandler },
+): () => void {
+  return registerPluginBridgeMethod(pluginId, contributionId, method, {
+    ...registration,
+    handler: (params, identity, context) => {
+      if (identity.machineId === undefined) throw new Error(`${method} needs a plugin bound to a machine.`);
+      return registration.handler(params, identity as PluginMachineBridgeIdentity, context);
+    },
+  });
 }
 
 function getPluginBridgeMethod(

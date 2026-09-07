@@ -628,6 +628,27 @@ export const MachineModelsRefreshCmd = z.object({
 export type MachineModelsRefreshCmdMsg = z.infer<typeof MachineModelsRefreshCmd>;
 
 /**
+ * What a composer with **no session yet** may offer under `/`.
+ *
+ * A draft is written before `session.spawn`, so there is no `session.commands` to attach to. The
+ * daemon answers with exactly the merge a session of this vendor in this directory would be
+ * advertised: CADRE's own commands (with `/model` refused where the adapter cannot switch in place)
+ * ahead of the vendor's, read from disk because no agent is running to be asked. See
+ * `docs/superpowers/specs/2026-09-08-slash-menu-everywhere-design.md` §3.4.
+ *
+ * `machineId` is required for the reason {@link MachineModelsReadCmd}'s is: a sessionless command
+ * routes by it under fan-out. `cwd` is the draft's chosen folder — project commands live there.
+ */
+export const CommandsList = z.object({
+  type: z.literal("commands.list"),
+  machineId: MachineId,
+  vendor: Vendor,
+  cwd: z.string().min(1),
+  requestId: RequestId,
+});
+export type CommandsListMsg = z.infer<typeof CommandsList>;
+
+/**
  * Replace the user-added model ids for one vendor in `~/.cadre/config.json`.
  *
  * **A whole-list replace rather than an add/remove pair**, for two reasons. The file is the source
@@ -863,6 +884,9 @@ export const ClientCommand = z.discriminatedUnion("type", [
   MachineModelsReadCmd,
   MachineModelsRefreshCmd,
   MachineModelsWriteCmd,
+  // Additive: a daemon that predates it answers nothing, and a draft's `/` menu offers CADRE's
+  // own commands alone — which is what the session composer did before any of this existed.
+  CommandsList,
   // Additive again: a daemon that predates a configurable name answers nothing, and the client
   // hides the field rather than offering a setting that would silently do nothing.
   MachineNameReadCmd,

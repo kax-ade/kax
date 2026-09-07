@@ -971,6 +971,8 @@ pub enum ClientCommand {
     MachineModelsRefreshCmd(MachineModelsRefreshCmd),
     /// `type`: `machine.models.write`
     MachineModelsWriteCmd(MachineModelsWriteCmd),
+    /// `type`: `commands.list`
+    CommandsList(CommandsList),
     /// `type`: `machine.name.read`
     MachineNameReadCmd(MachineNameReadCmd),
     /// `type`: `machine.name.write`
@@ -1149,6 +1151,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("machine.models.write") => serde_json::from_value(value)
                 .map(Self::MachineModelsWriteCmd)
+                .map_err(D::Error::custom),
+            Some("commands.list") => serde_json::from_value(value)
+                .map(Self::CommandsList)
                 .map_err(D::Error::custom),
             Some("machine.name.read") => serde_json::from_value(value)
                 .map(Self::MachineNameReadCmd)
@@ -1403,6 +1408,43 @@ impl ClientHello {
 /// `#/$defs/ClientMsgId`
 pub type ClientMsgId = String;
 
+/// `#/$defs/CommandsList`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CommandsList {
+    pub cwd: String,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl CommandsList {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "commands.list";
+}
+
+/// `#/$defs/CommandsListResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CommandsListResult {
+    pub commands: Vec<SlashCommand>,
+    pub cwd: String,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl CommandsListResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "commands.list.result";
+}
+
 /// `#/$defs/ConversationId`
 pub type ConversationId = String;
 
@@ -1466,6 +1508,8 @@ pub enum DaemonEvent {
     QueueState(QueueState),
     /// `type`: `session.commands`
     SessionCommands(SessionCommands),
+    /// `type`: `commands.list.result`
+    CommandsListResult(CommandsListResult),
     /// `type`: `turn`
     Turn(Turn),
     /// `type`: `pty.snapshot`
@@ -1592,6 +1636,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("session.commands") => serde_json::from_value(value)
                 .map(Self::SessionCommands)
+                .map_err(D::Error::custom),
+            Some("commands.list.result") => serde_json::from_value(value)
+                .map(Self::CommandsListResult)
                 .map_err(D::Error::custom),
             Some("turn") => serde_json::from_value(value)
                 .map(Self::Turn)
@@ -3853,6 +3900,8 @@ pub struct MachinePluginsResult {
     pub request_id: Option<RequestId>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub revision: Option<i64>,
+    #[serde(rename = "supportedLevels", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub supported_levels: Option<Vec<PluginScopeLevel>>,
     #[serde(rename = "supportsProjectContext", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub supports_project_context: Option<bool>,
     pub r#type: String,
@@ -5384,8 +5433,11 @@ impl<'de> serde::Deserialize<'de> for PluginContribution {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PluginContributionEditor {
     pub entry: PluginEntry,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub frame: Option<PluginFrameKind>,
     pub id: PluginContributionId,
     pub kind: String,
+    pub scope: PluginScope,
     pub title: PluginContributionTitle,
 }
 
@@ -5409,7 +5461,9 @@ pub struct PluginContributionService {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub methods: Option<Vec<PluginServiceMethod>>,
     pub name: PluginContributionTitle,
-    pub runtime: PluginServiceRuntime,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub runtime: Option<PluginServiceRuntime>,
+    pub scope: PluginScope,
 }
 
 impl PluginContributionService {
@@ -5451,6 +5505,7 @@ pub struct PluginContributionWidget {
     pub entry: PluginEntry,
     pub id: PluginContributionId,
     pub kind: String,
+    pub scope: PluginScope,
     pub title: PluginContributionTitle,
 }
 
@@ -5491,6 +5546,15 @@ pub struct PluginError {
 impl PluginError {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "plugin.error";
+}
+
+/// `#/$defs/PluginFrameKind`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PluginFrameKind {
+    #[serde(rename = "iframe")]
+    Iframe,
+    #[serde(rename = "native")]
+    Native,
 }
 
 /// `#/$defs/PluginIcon`
@@ -5563,6 +5627,8 @@ pub enum PluginPermission {
     Network,
     #[serde(rename = "storage")]
     Storage,
+    #[serde(rename = "downloads")]
+    Downloads,
 }
 
 /// `#/$defs/PluginPlatform`
@@ -5590,6 +5656,31 @@ pub struct PluginResult {
 impl PluginResult {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "plugin.result";
+}
+
+/// `#/$defs/PluginScope`
+///
+/// **Cross-field constraint the type cannot express**, enforced only by
+/// validating against the artifact: src/plugins.ts - scope.min must not exceed scope.max over app < machine < project < session
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginScope {
+    pub max: PluginScopeLevel,
+    pub min: PluginScopeLevel,
+}
+
+/// `#/$defs/PluginScopeLevel`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PluginScopeLevel {
+    #[serde(rename = "app")]
+    App,
+    #[serde(rename = "machine")]
+    Machine,
+    #[serde(rename = "project")]
+    Project,
+    #[serde(rename = "session")]
+    Session,
 }
 
 /// `#/$defs/PluginServiceAccess`
@@ -5620,8 +5711,8 @@ pub struct PluginServiceMethod {
 pub enum PluginServiceRuntime {
     #[serde(rename = "node")]
     Node,
-    #[serde(rename = "native")]
-    Native,
+    #[serde(rename = "daemon")]
+    Daemon,
 }
 
 /// `#/$defs/PluginSettingField`

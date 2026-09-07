@@ -27,10 +27,10 @@ import {
 } from "@cadre/ui-studio-plugin/contract";
 import {
   pluginBridgeBinaryResult,
-  registerPluginBridgeMethod,
+  registerMachinePluginBridgeMethod,
   type PluginBridgeBinaryResult,
   type PluginBridgeCallContext,
-  type PluginBridgeIdentity,
+  type PluginMachineBridgeIdentity,
 } from "../workbench/pluginBridge.js";
 import { requirePluginHostRuntime } from "./hostRuntime.js";
 import type { PluginIdentity } from "./pluginClient.js";
@@ -46,7 +46,7 @@ export const UI_STUDIO_PAYLOAD_TOO_LARGE = "the staged payload is larger than th
 export const UI_STUDIO_ANSWER_TOO_LARGE = "the answer is not within the transfer size bounds";
 
 /** Exactly the five fields the bridge validated -- the daemon checks the same five. */
-function callIdentity(identity: PluginBridgeIdentity): PluginIdentity {
+function callIdentity(identity: PluginMachineBridgeIdentity): PluginIdentity {
   return {
     machineId: identity.machineId,
     sessionId: identity.sessionId,
@@ -105,12 +105,12 @@ export function encodeEnvelope(envelope: unknown): PluginBridgeBinaryResult {
 
 /**
  * Register every UI Studio method on the editor contribution's bridge; one disposer for the lot.
- * Idempotent: `registerPluginBridgeMethod` keys on (plugin, contribution, method) and replaces.
+ * Idempotent: `registerMachinePluginBridgeMethod` keys on (plugin, contribution, method) and replaces.
  */
 export function registerUiStudioBridge(): () => void {
   const disposers: (() => void)[] = [];
   for (const method of UI_STUDIO_METHODS) {
-    disposers.push(registerPluginBridgeMethod(UI_STUDIO_PLUGIN_ID, UI_STUDIO_EDITOR_CONTRIBUTION, method, {
+    disposers.push(registerMachinePluginBridgeMethod(UI_STUDIO_PLUGIN_ID, UI_STUDIO_EDITOR_CONTRIBUTION, method, {
       requiresWrite: UI_STUDIO_WRITE_METHODS.has(method),
       handler: async (params, identity, context) => {
         const payload = resolvePayload(params, context);
@@ -119,7 +119,7 @@ export function registerUiStudioBridge(): () => void {
     }));
   }
   // A write: the generated task lands in the session's composer and is sent. Observers may not prompt.
-  disposers.push(registerPluginBridgeMethod(UI_STUDIO_PLUGIN_ID, UI_STUDIO_EDITOR_CONTRIBUTION, UI_STUDIO_HOST_SEND_AGENT, {
+  disposers.push(registerMachinePluginBridgeMethod(UI_STUDIO_PLUGIN_ID, UI_STUDIO_EDITOR_CONTRIBUTION, UI_STUDIO_HOST_SEND_AGENT, {
     requiresWrite: true,
     handler: (params, identity, context) => {
       const abort = new AbortController();
@@ -133,7 +133,7 @@ export function registerUiStudioBridge(): () => void {
 }
 
 /** `host.sendAgent`: type `text` into the session this tab is bound to. */
-async function sendAgent(params: unknown, identity: PluginBridgeIdentity, signal?: AbortSignal): Promise<{ sent: boolean }> {
+async function sendAgent(params: unknown, identity: PluginMachineBridgeIdentity, signal?: AbortSignal): Promise<{ sent: boolean }> {
   const text = (params as { text?: unknown } | null)?.text;
   if (typeof text !== "string" || text.trim().length === 0) throw new Error(UI_STUDIO_BAD_PARAMS);
   return { sent: await requirePluginHostRuntime().sendInput(callIdentity(identity), text, signal) };

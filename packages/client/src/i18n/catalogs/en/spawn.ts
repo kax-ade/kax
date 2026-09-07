@@ -85,6 +85,8 @@ export const spawn = {
       "A new worktree does not exist until the chat starts, so there is nowhere to put a file yet. Pick an existing one under “run in” to attach.",
     /** The pathological case: a working directory this client cannot name in a message. */
     attachUnplaceable: "Files cannot be attached to this folder.",
+    /** A CADRE command spawns with no message, so attached files would have nowhere to be named. */
+    attachWithCommand: "Attached files travel with a message, not a command. Remove them or write a message.",
     /** The list of chips under the field, so they are announced as one group. */
     attachmentsAria: "attachments",
     /** `{{name}}` is the file's own name, placed rather than translated. */

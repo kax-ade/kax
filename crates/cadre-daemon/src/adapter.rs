@@ -445,6 +445,21 @@ pub trait AgentAdapter: Send + Sync {
         None
     }
 
+    /// Whether a session this adapter starts can change model in place — what every one of its
+    /// sessions will answer for [`AgentSession::can_set_model`].
+    ///
+    /// Asked of the *adapter* for the one caller that has no session: `commands.list`, which
+    /// prices `/model` for a draft. It is the same registration-time boolean `cadred::adapters`
+    /// fixes per driver, so the draft's menu and the session's menu cannot disagree about it.
+    ///
+    /// This does bend the module's rule that presence of a method *is* the advertisement — but
+    /// no further than the session-level answer already does: the boolean is the registration's,
+    /// and this only lets it be read before a session exists. Defaults to the safe answer, which
+    /// costs a refusal rather than a switch that reports success and changes nothing.
+    fn can_set_model(&self) -> bool {
+        false
+    }
+
     /// Harvest this vendor's model list again, **starting a process if that is what it takes**.
     ///
     /// The daemon's half of `cadre_adapter::types::AgentAdapter::refresh_models`, which carries the

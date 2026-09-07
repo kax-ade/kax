@@ -189,6 +189,7 @@ pub mod daemon;
 pub mod discovery;
 pub mod fs;
 pub mod godot_play;
+pub mod gear_zero_sync;
 pub mod ui_studio;
 pub mod history;
 pub mod host;
@@ -342,3 +343,5 @@ mod build_stamp_tests {
         }
     }
 }
+
+pub mod scene_assets;

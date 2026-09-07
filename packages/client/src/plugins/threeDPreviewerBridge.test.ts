@@ -1,3 +1,4 @@
+import { setPluginHostRuntime, resetPluginHostRuntime } from "./hostRuntime.js";
 /**
  * The host side of 3d-previewer, driven through the real `PluginBridgeSession` so what is checked
  * is what a frame's message becomes: a bounded scan of the workspace, one model's bytes as a
@@ -128,6 +129,7 @@ const gltfBytes = (bufferUri: string, ...imageUris: string[]) =>
 
 afterEach(() => {
   resetPluginBridgeMethods();
+  resetPluginHostRuntime();
 });
 
 describe("scanModelFiles", () => {
@@ -265,6 +267,7 @@ describe("pbr.list", () => {
     expect(noWorkspace.type).toBe("cadre-plugin-bridge.result");
     expect((noWorkspace.result as ViewerRefusal).error).toMatch(/workspace/);
     resetPluginBridgeMethods();
+  resetPluginHostRuntime();
     const unlistable = viewerSession(bytesFileSystem({}));
     const unreadable = (await unlistable.handle(request(PBR_LIST))) as PluginBridgeCallResult;
     expect((unreadable.result as ViewerRefusal).error).toMatch(/could not be listed/);
@@ -644,4 +647,52 @@ describe("the contract's glTF helpers", () => {
     expect(requiredUnsupportedExtensions({ extensionsUsed: ["KHR_draco_mesh_compression"] })).toEqual([]);
     expect(requiredUnsupportedExtensions(undefined)).toEqual([]);
   });
+});
+
+
+describe("scene improvement provenance", () => {
+  it("remembers scenes per workspace and keeps other workspaces independent", async () => {
+    const storage = new Map<string,string>();
+    vi.stubGlobal("localStorage", {getItem:(key:string)=>storage.get(key) ?? null,setItem:(key:string,value:string)=>storage.set(key,value)});
+    try {
+      const first=viewerSession(undefined,{root:"/garden"});
+      await first.handle(request("scene.remember",{projectId:".",path:"res://scenes/garden.tscn"}));
+      expect(await first.handle(request("scene.capabilities",{}))).toMatchObject({result:{preferredScene:{projectId:".",path:"res://scenes/garden.tscn"}}});
+      first.dispose();
+      const second=viewerSession(undefined,{root:"/different-game"});
+      expect(await second.handle(request("scene.capabilities",{}))).toMatchObject({result:{preferredScene:null}});
+      second.dispose();
+    } finally { vi.unstubAllGlobals(); }
+  });
+  it("uses daemon-validated source context and refuses stale scene requests before sending", async () => {
+    const sendInput = vi.fn(async (_identity: unknown, _text: string) => true);
+    const call = vi.fn(async () => ({ok:true,value:{file:".cadre/scene-assets/cache/verified/preview.glb",scripts:["res://build.gd"]}}));
+    setPluginHostRuntime({canWrite:()=>true,call,sendInput,upload:vi.fn(),download:vi.fn()});
+    const session = viewerSession(undefined);
+    const params = {projectId:".",scene:"res://garden.tscn",nodes:["KeyChest"],fingerprint:"v1",file:"untrusted.glb",prompt:"Improve the wood"};
+    const answer = await session.handle(request("scene.improve",params));
+    expect(answer).toMatchObject({result:{sent:true}});
+    expect(sendInput.mock.calls[0]![1]).toContain("cache/verified/preview.glb");
+    expect(sendInput.mock.calls[0]![1]).not.toContain("untrusted.glb");
+    call.mockResolvedValueOnce({ok:false,error:{message:"Scene changed"}} as never);
+    expect(await session.handle(request("scene.improve",params))).toMatchObject({type:"cadre-plugin-bridge.error"});
+    expect(sendInput).toHaveBeenCalledTimes(1);
+    session.dispose();
+  });
+});
+
+it("cancels a pending scene improvement when its frame closes", async () => {
+  let resolve!: (value: unknown) => void;
+  const waiting = new Promise(r => { resolve = r; });
+  const call = vi.fn((_: unknown, method: string) => method === "scene.preview" ? waiting : Promise.resolve({ok:true}));
+  const sendInput = vi.fn(async () => true);
+  setPluginHostRuntime({canWrite:()=>true,call,sendInput,upload:vi.fn(),download:vi.fn()});
+  const session = viewerSession(undefined);
+  const pending = session.handle(request("scene.improve", {projectId:".",scene:"res://garden.tscn",nodes:["Chest"],fingerprint:"v1",prompt:"wood grain"}));
+  await vi.waitFor(() => expect(call).toHaveBeenCalled());
+  session.dispose();
+  resolve({ok:true,value:{file:"preview.glb",scripts:[]}});
+  await pending;
+  expect(sendInput).not.toHaveBeenCalled();
+  expect(call.mock.calls.some(c => c[1] === "scene.cancel")).toBe(true);
 });

@@ -41,6 +41,9 @@ const COMMANDS: SlashCommand[] = [
   { name: "rewind", source: "vendor", argumentHint: "[n]" },
 ];
 
+/** What `/model ` completes to in these cases: one row, id and label. */
+const MODELS = [{ id: "claude-sonnet-5", label: "Sonnet 5" }];
+
 function mount(commands: readonly SlashCommand[] = COMMANDS) {
   const onSubmit = vi.fn();
   const store = createSessionStore();
@@ -55,7 +58,7 @@ function mount(commands: readonly SlashCommand[] = COMMANDS) {
               if (event.key === "Enter") onSubmit();
             }}
           />
-          <SlashCommandMenu commands={commands} vendorName="Codex" />
+          <SlashCommandMenu commands={commands} vendorName="Codex" models={MODELS} />
         </div>
       </AppProvider>
     </PlatformProvider>,
@@ -88,6 +91,63 @@ describe("the / menu", () => {
     await userEvent.click(box);
     await userEvent.type(box, "look at src/foo");
     expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  /**
+   * The argument stage: once the name is complete, the menu offers what may follow it, and Enter
+   * completes the word rather than sending. `/goal ` → `pause resume clear`; `/goal ship` is free
+   * text and closes it.
+   */
+  it("offers goal's words after the name, and Enter completes one without sending", async () => {
+    const { box, onSubmit } = mount();
+    await userEvent.click(box);
+    await userEvent.type(box, "/goal ");
+    await waitFor(() =>
+      expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(
+        expect.arrayContaining([expect.stringContaining("pause")]),
+      ),
+    );
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(box.value).toBe("/goal pause "));
+    expect(onSubmit).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  });
+
+  /**
+   * Completing the name hands straight over to the argument stage. The hook latches the run it
+   * finds after a completion so a menu never reopens on the row just chosen — and a *different*
+   * stage is not that row, so it opens rather than waiting for the reader to type again.
+   */
+  it("opens the argument stage the moment the name is completed", async () => {
+    const { box, onSubmit } = mount();
+    await userEvent.click(box);
+    await userEvent.type(box, "/go");
+    await waitFor(() => expect(screen.getByRole("option").textContent).toContain("/goal"));
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(box.value).toBe("/goal "));
+    await waitFor(() =>
+      expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+        expect.stringContaining("pause"),
+        expect.stringContaining("resume"),
+        expect.stringContaining("clear"),
+      ]),
+    );
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("offers the roster after /model, id and label", async () => {
+    const { box } = mount();
+    await userEvent.click(box);
+    await userEvent.type(box, "/model ");
+    await waitFor(() => expect(screen.getByRole("option").textContent).toContain("claude-sonnet-5"));
+    expect(screen.getByRole("option").textContent).toContain("Sonnet 5");
+  });
+
+  it("closes on free text after the name", async () => {
+    const { box } = mount();
+    await userEvent.click(box);
+    await userEvent.type(box, "/goal ship");
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
   });
 
   it("filters as the name is typed, and closes when nothing matches", async () => {
@@ -139,13 +199,18 @@ describe("the / menu", () => {
     expect(box.selectionStart).toBe("/goal ".length);
   });
 
-  /** And the menu is gone, rather than reopening on the name it just completed. */
-  it("closes once a command is chosen", async () => {
+  /**
+   * And the menu is gone, rather than reopening on the name it just completed. A command with an
+   * argument grammar hands over to its argument stage instead (see "opens the argument stage the
+   * moment the name is completed"), so this is shown on one without.
+   */
+  it("closes once an argumentless command is chosen", async () => {
     const { box } = mount();
     await userEvent.click(box);
-    await userEvent.type(box, "/go");
+    await userEvent.type(box, "/comp");
     await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
     await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(box.value).toBe("/compact "));
     await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
   });
 

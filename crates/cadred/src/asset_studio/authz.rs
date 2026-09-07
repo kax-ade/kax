@@ -80,14 +80,21 @@ impl StudioAuthorizer {
         &self, context: &cadre_protocol::generated::PluginContextRef,
         requester: &FsRequester, access: FsAccess,
     ) -> StudioResult<Workspace> {
+        use cadre_protocol::generated::PluginScopeLevel;
         // Check identity before looking up a directory, including session-backed requests.
         if self.fs.role_of(requester).is_none() {
             return Err(StudioError::denied("no-role", "You have no role on this machine."));
         }
-        match (&context.session_id, &context.workspace_path) {
-            (Some(session), None) => self.resolve(session, requester, access).await,
-            (None, Some(path)) if !path.trim().is_empty() => self.resolve_path(path, requester, access).await,
-            _ => Err(StudioError::recoverable("WORKSPACE_REQUIRED", "Name exactly one session or project directory.")),
+        match cadre_protocol::plugin_anchors::plugin_level_of(context) {
+            // The session's own directory is authoritative; a `workspace_path` sent beside it is
+            // not compared, so a path-normalisation difference cannot become a refusal.
+            PluginScopeLevel::Session => self.resolve(context.session_id.as_deref().unwrap_or_default(), requester, access).await,
+            PluginScopeLevel::Project => self.resolve_path(context.workspace_path.as_deref().unwrap_or_default(), requester, access).await,
+            // Refused upstream by `plugins::scope_refusal` for every bundled service; this is the
+            // defensive answer for a router reached some other way.
+            PluginScopeLevel::Machine | PluginScopeLevel::App => {
+                Err(StudioError::recoverable("WORKSPACE_REQUIRED", "This call needs a project directory or a chat."))
+            }
         }
     }
 
@@ -144,9 +151,12 @@ mod project_tests {
             let mut forged = context.clone();
             forged.workspace_path = Some(root.join("../outside-plugin-root").to_string_lossy().into_owned());
             assert!(auth.resolve_context(&forged, &caller, FsAccess::Read).await.is_err());
+            // A session beside the directory makes this a *session* call: the session decides the
+            // directory, and this daemon knows no such session -- so the granted path is never read.
             forged = context.clone();
             forged.session_id = Some("also-a-session".into());
-            assert!(auth.resolve_context(&forged, &caller, FsAccess::Read).await.is_err());
+            let refused = auth.resolve_context(&forged, &caller, FsAccess::Read).await;
+            assert_eq!(refused.as_ref().err().and_then(|e| e.denial.as_deref()), if role.is_some() { Some("session-unknown") } else { Some("no-role") });
             #[cfg(unix)] {
                 let link = root.join("escape");
                 let _ = std::os::unix::fs::symlink(std::env::temp_dir(), &link);

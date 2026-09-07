@@ -1,19 +1,18 @@
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
-import { canvasPixels, drawPixel } from "./_aseprite.js";
+import { canvasPixels, drawPixel } from "./_pixels.js";
 
 test("chat and project switches preserve the tab and keep each project's saved pixels separate", async ({ page }) => {
   await gotoScenario(page, "plugin-sidebar-isolation");
   const sidebar = page.getByRole("region", { name: "Plugins", exact: true });
-  const open = () => sidebar.getByRole("button", { name: "Open Pixel Studio", exact: true }).click();
+  const open = () => sidebar.getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
   await open();
-  const studio = page.locator('iframe[title="Pixel Studio"]').contentFrame();
+  const studio = page.locator('iframe[title="2D Asset Studio"]').contentFrame();
   const canvas = studio.getByLabel("Pixel canvas", { exact: true });
   const original = await canvasPixels(canvas);
-  await studio.getByRole("button", { name: "Select layer Fireflies", exact: true }).click();
   await studio.getByLabel("Brush color", { exact: true }).fill("#ff007f");
   await drawPixel(canvas, 4, 4);
-  await expect(studio.getByRole("status")).toHaveText("Draft saved to Cadre");
+  await expect(studio.locator(".studio2d-footer")).toContainText("Draft saved");
   const edited = await canvasPixels(canvas);
   expect(edited).not.toEqual(original);
   await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-editor"));
@@ -51,14 +50,14 @@ test("an old session draft is migrated once, without leaking into a second conne
 
 test("another connection's disabled roster cannot close the original project's tab", async ({ page }) => {
   await gotoScenario(page, "plugin-sidebar-standalone");
-  await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open Pixel Studio", exact: true }).click();
-  const frame = page.locator('iframe[title="Pixel Studio"]');
+  await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
+  const frame = page.locator('iframe[title="2D Asset Studio"]');
   await expect(frame.contentFrame().getByLabel("Pixel canvas", { exact: true })).toBeVisible();
   await page.evaluate(async () => {
     const modulePath = "/src/plugins/hostRuntime.ts";
     const host = await import(/* @vite-ignore */ modulePath);
     host.setPluginHostRuntime({ ...host.pluginHostRuntime(), currentContextId: () => "another-connection" });
-    window.__cadreWorkbench!.setMachinePluginEnabled("aseprite", false);
+    window.__cadreWorkbench!.setMachinePluginEnabled("asset-studio", false);
     await window.__cadreWorkbench!.buddySettled();
   });
   await expect(frame).toHaveCount(0);
@@ -68,7 +67,7 @@ test("another connection's disabled roster cannot close the original project's t
     const modulePath = "/src/plugins/hostRuntime.ts";
     const host = await import(/* @vite-ignore */ modulePath);
     host.setPluginHostRuntime({ ...host.pluginHostRuntime(), currentContextId: () => "local" });
-    window.__cadreWorkbench!.setMachinePluginEnabled("aseprite", true);
+    window.__cadreWorkbench!.setMachinePluginEnabled("asset-studio", true);
   });
   await expect(frame.contentFrame().getByLabel("Pixel canvas", { exact: true })).toBeVisible();
 });

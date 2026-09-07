@@ -25,7 +25,7 @@ import { spawnPnpmSync } from "./pnpm-command.mjs";
 
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const PLUGINS_ROOT = resolve(PACKAGE_DIR, "../../plugins");
-/** The app's own frame output: the loader, plus test-only frames when `CADRE_PLUGIN_TEST_FRAMES=1`. */
+/** The app's own frame output: the loader. */
 export const LOADER_DIST = resolve(PACKAGE_DIR, "dist-plugin");
 export const FRAMES = JSON.parse(readFileSync(resolve(PACKAGE_DIR, "plugin-frames.json"), "utf8"));
 /** The service half of `cadre-plugin-ipc`; copied beside each service once Task 10 creates it. */
@@ -90,21 +90,12 @@ export function buildFrame(name, outDir, outFile) {
   });
 }
 
-/**
- * The loader frame the app itself ships, into `dist-plugin/` where the CSP script hashes it. Under
- * `CADRE_PLUGIN_TEST_FRAMES=1` the `testOnly` frames land beside it: they belong to no package
- * (`plugins/aseprite/` has no manifest) and only the dev server and the e2e suite load them.
- */
+/** The loader frame the app itself ships, into `dist-plugin/` where the CSP script hashes it. */
 export function buildLoaderFrame() {
   const loader = Object.entries(FRAMES).find(([, spec]) => spec.loader === true);
   if (loader === undefined) throw new Error("plugin-frames.json names no `loader: true` entry");
   rmSync(LOADER_DIST, { recursive: true, force: true });
   buildFrame(loader[0], LOADER_DIST, `${loader[0]}.html`);
-  if (process.env.CADRE_PLUGIN_TEST_FRAMES === "1") {
-    for (const [name, spec] of Object.entries(FRAMES)) {
-      if (spec.testOnly === true) buildFrame(name, LOADER_DIST, `${name}.html`);
-    }
-  }
 }
 
 /**
@@ -132,8 +123,7 @@ export function verifyServiceFiles(manifest, triple, serviceDir) {
 }
 
 /**
- * One package. A package's declared frames are always built -- `testOnly` frames belong to no
- * package. `manifest.json` is written **last**: a build that dies inside `pnpm install` leaves a
+ * One package. `manifest.json` is written **last**: a build that dies inside `pnpm install` leaves a
  * directory with frames and no `node_modules`, and without its manifest that directory is not a
  * package to anything that reads one (`listPackages` here, `pack-sidecar.mjs`, the daemon).
  */

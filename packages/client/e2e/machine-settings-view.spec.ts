@@ -43,11 +43,11 @@ test("the machine name opens settings, and View carries the order and horizon", 
 
   // Landing section is General, not View: pressing a machine's name means "show me this machine",
   // and General carries both its name and its folders (design 2026-09-02). The rail runs General,
-  // Permissions, the three agents under Providers, then View -- asserted whole, because the order
-  // is the design and a spec that only found each entry would pass with them shuffled.
+  // Permissions, the three agents under Providers, Node.js, then View -- asserted whole, because the
+  // order is the design and a spec that only found each entry would pass with them shuffled.
   await expect(settings.getByRole("button", { name: "General", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(settings.getByRole("navigation", { name: "machine settings sections" }).getByRole("button"))
-    .toHaveText(["General", "Permissions", "Claude", "Codex", "Gemini", "View"]);
+    .toHaveText(["General", "Permissions", "Claude", "Codex", "Gemini", "Node.js", "View"]);
   // The folders are on the landing page, with both ways of adding one; the detected list itself is
   // behind the second button (`machine-settings-detected.spec.ts` drives it).
   await expect(settings.getByRole("heading", { name: "Local folders" })).toBeVisible();
@@ -75,15 +75,15 @@ test("the machine name opens settings, and View carries the order and horizon", 
   await expect(horizon.getByRole("radio", { name: "Last 7 days" })).toHaveAttribute("aria-checked", "false");
 
   /*
-    General, and the one thing about it that only the **whole app** can say.
+    General again, and what is *not* on it any more.
 
-    The link to Settings > Connection is offered for the box this window runs on and nobody else's,
-    because that page edits *this* machine whatever machine is on screen. `machine-studio` is a
-    relay roster row and not this box, so there must be no link here -- and the assertions are paired
-    with a positive one so the absence cannot pass by the section having failed to render at all.
+    The machine's own name used to be a read-only line with a link to Settings > Connection, offered
+    for the box this window runs on and nobody else's. It is a field of this page now, for every
+    machine (design 2026-09-07 §D3) -- so no link, for any machine. Paired with a positive assertion
+    so the absence cannot pass by the section having failed to render at all.
   */
   await settings.getByRole("button", { name: "General", exact: true }).click();
-  await expect(settings.getByLabel("machine's own name")).toBeVisible();
+  await expect(settings.getByLabel("machine name", { exact: true })).toBeVisible();
   await expect(settings.getByRole("button", { name: /Open Settings/ })).toHaveCount(0);
 
   // And Escape puts the chat back, like every other workspace page.

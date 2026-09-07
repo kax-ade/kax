@@ -2,7 +2,7 @@ import {
   GODOT_PLAY_EDITOR_CONTRIBUTION, GODOT_PLAY_METHODS, GODOT_PLAY_PLUGIN_ID, GODOT_PLAY_WRITE_METHODS,
   type GodotPlayEnvelope, type GodotPlayRun, type GodotPlayViewport,
 } from "@cadre/godot-play-plugin/contract";
-import { registerPluginBridgeMethod, type PluginBridgeIdentity } from "../workbench/pluginBridge.js";
+import { registerMachinePluginBridgeMethod, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import { pluginHostRuntime, requirePluginHostRuntime } from "./hostRuntime.js";
 import { godotPlayFrame, tauriGodotNative, type GodotNativeApi } from "./godotPlayNative.js";
 
@@ -33,11 +33,11 @@ function viewportParams(params: unknown): { runId?: string; viewport: GodotPlayV
 }
 
 /** Only the local desktop host may admit native execution; the daemon independently checks ownership. */
-export function registerGodotPlayBridge(options: { isLocal(identity: PluginBridgeIdentity): boolean; native?: GodotNativeApi }): () => void {
+export function registerGodotPlayBridge(options: { isLocal(identity: PluginMachineBridgeIdentity): boolean; native?: GodotNativeApi }): () => void {
   const native = options.native ?? tauriGodotNative;
-  const supported = (identity: PluginBridgeIdentity) => native.supported() && options.isLocal(identity);
+  const supported = (identity: PluginMachineBridgeIdentity) => native.supported() && options.isLocal(identity);
   const disposers: (() => void)[] = [];
-  for (const method of GODOT_PLAY_METHODS) disposers.push(registerPluginBridgeMethod(GODOT_PLAY_PLUGIN_ID, GODOT_PLAY_EDITOR_CONTRIBUTION, method, {
+  for (const method of GODOT_PLAY_METHODS) disposers.push(registerMachinePluginBridgeMethod(GODOT_PLAY_PLUGIN_ID, GODOT_PLAY_EDITOR_CONTRIBUTION, method, {
     requiresWrite: GODOT_PLAY_WRITE_METHODS.has(method),
     handler: async (params, identity, context) => {
       const payload = paramsFor(method, params);
@@ -61,11 +61,11 @@ export function registerGodotPlayBridge(options: { isLocal(identity: PluginBridg
       return answer;
     },
   }));
-  disposers.push(registerPluginBridgeMethod(GODOT_PLAY_PLUGIN_ID, GODOT_PLAY_EDITOR_CONTRIBUTION, "host.capabilities", {
+  disposers.push(registerMachinePluginBridgeMethod(GODOT_PLAY_PLUGIN_ID, GODOT_PLAY_EDITOR_CONTRIBUTION, "host.capabilities", {
     handler: (_params, identity, context) => ({ native: supported(identity), canWrite: context.canWrite,
       ...(!supported(identity) ? { reason: "请在本机 Mac 的 Cadre 桌面端，通过本地连接打开 Godot Play。" } : !context.canWrite ? { reason: "运行游戏需要本机工作区的写入权限。" } : {}) }),
   }));
-  disposers.push(registerPluginBridgeMethod(GODOT_PLAY_PLUGIN_ID, GODOT_PLAY_EDITOR_CONTRIBUTION, "host.viewport", {
+  disposers.push(registerMachinePluginBridgeMethod(GODOT_PLAY_PLUGIN_ID, GODOT_PLAY_EDITOR_CONTRIBUTION, "host.viewport", {
     handler: (params, identity) => {
       const hint = viewportParams(params), frame = godotPlayFrame(identity);
       if (!frame || (hint.runId !== undefined && hint.runId !== frame.runId)) throw new Error("The viewport belongs to another run");

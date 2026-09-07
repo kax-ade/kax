@@ -3,6 +3,7 @@ import type {
   MachineInfo,
   MachinePermission,
   MachinePluginStateMsg,
+  PluginScopeLevelMsg,
   NodeRuntimeResolutionMsg,
   OrgTree,
   PresenceViewer,
@@ -80,10 +81,19 @@ export type ContextId = string;
  * indistinguishable from "nobody has asked yet" and would let the Plugins settings page and the
  * session header's action row render nothing rather than a loading state.
  */
+/** What a machine's daemon said it can do with its plugin roster, from one `machine.plugins.result`. */
+export interface MachinePluginCapability {
+  supportsProjectContext?: boolean;
+  supportedLevels?: PluginScopeLevelMsg[];
+}
+
 export type MachineRow = MachineInfo & {
   unavailable?: VendorUnavailable[];
   plugins?: readonly MachinePluginStateMsg[];
+  /** Older daemons' one capability bit; superseded by `supportedLevels`. */
   supportsProjectContext?: boolean;
+  /** The plugin scope levels the daemon serves a call at, as it advertised them. Absent on older daemons. */
+  supportedLevels?: PluginScopeLevelMsg[];
   pluginsError?: string;
   /**
    * Which Node the daemon would run a plugin service with, from the last `machine.node.result`
