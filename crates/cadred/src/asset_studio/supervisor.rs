@@ -1,12 +1,16 @@
-//! The Node child that runs the versioned Asset Studio package, and its lifecycle.
+//! The Node child that runs a plugin's service, and its lifecycle.
 //!
-//! One child per daemon, started on the first call and stopped after five idle minutes. Calls are
-//! serialised over its stdin/stdout frame (`cadre_plugin_ipc`); a malformed or missing answer
-//! kills the run and the next call starts a fresh one. `disable` kills the child immediately —
-//! even under an in-flight call — and bumps a generation every admitted call is checked against,
-//! so a call authorised before the disable is refused after it.
+//! One child per plugin per daemon, started on the first call and stopped after five idle minutes.
+//! Calls are serialised over its stdin/stdout frame (`cadre_plugin_ipc`); a malformed or missing
+//! answer kills the run and the next call starts a fresh one. `disable` kills the child
+//! immediately — even under an in-flight call — and bumps a generation every admitted call is
+//! checked against, so a call authorised before the disable is refused after it.
+//!
+//! The child runs from the package directory the roster holds for the plugin, located at every
+//! spawn through a [`ServiceLocator`]. Where packages come from is not this module's question:
+//! the bundled-root walk-up lives in `crate::plugins::packages::PackageRoots::discover`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -40,27 +44,34 @@ pub trait Launcher: Send + Sync {
 /// Which Node to run, asked at every spawn. `Err` is the sentence the person sees.
 pub type NodeResolver = Arc<dyn Fn() -> Result<PathBuf, String> + Send + Sync>;
 
-/// `node <service.mjs>`: the Node the runtime store resolves (`crate::node_runtime`), and the
-/// plugin's service from `CADRE_PLUGIN_ROOT` or, in a checkout, relative to the running binary.
+/// Where the service runs, asked at every spawn: the roster's answer for one plugin id, `None`
+/// when the roster no longer holds a package with a service entry.
+pub type ServiceLocator = Arc<dyn Fn() -> Option<crate::plugins::packages::ServiceEntry> + Send + Sync>;
+
+/// `node <entry>` in the package's service directory: the Node the runtime store resolves
+/// (`crate::node_runtime`), and the service the roster locates (`crate::plugins::packages`).
+///
+/// Nothing here knows where packages live. Finding the bundled root -- the environment, the
+/// resources beside the binary, the checkout -- is `PackageRoots::discover`'s, and the launcher
+/// only asks its locator, so a package installed or removed after the daemon started is what the
+/// next spawn runs, or refuses.
 #[derive(Clone)]
 pub struct NodeLauncher {
     node: NodeResolver,
-    service: PathBuf,
-    plugin_id: Option<String>,
+    locate: ServiceLocator,
 }
 
 impl std::fmt::Debug for NodeLauncher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NodeLauncher").field("service", &self.service).finish_non_exhaustive()
+        f.debug_struct("NodeLauncher").finish_non_exhaustive()
     }
 }
 
 impl NodeLauncher {
-    /// The production launcher for one bundled plugin: Node from the store, the service from the
-    /// environment or checkout under `plugin_id`'s directory.
+    /// The production launcher: Node from the runtime store, the service from the roster.
     #[must_use]
-    pub fn new(node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>, plugin_id: &str) -> Self {
-        let mut launcher = Self::with_resolver(
+    pub fn new(node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>, locate: ServiceLocator) -> Self {
+        Self::with_locator(
             Arc::new(move || {
                 node_runtime
                     .resolve()
@@ -68,26 +79,30 @@ impl NodeLauncher {
                     .map(|located| located.path)
                     .ok_or_else(|| crate::node_runtime::NOT_FOUND_MESSAGE.to_string())
             }),
-            configured_service(plugin_id),
-        );
-        launcher.plugin_id = Some(plugin_id.to_string());
-        launcher
+            locate,
+        )
     }
 
     #[must_use]
-    pub fn with_resolver(node: NodeResolver, service: impl Into<PathBuf>) -> Self {
-        Self { node, service: service.into(), plugin_id: None }
+    pub fn with_locator(node: NodeResolver, locate: ServiceLocator) -> Self {
+        Self { node, locate }
     }
 }
 
 impl Launcher for NodeLauncher {
     fn spawn(&self) -> std::io::Result<Child> {
-        // Re-resolve after installation/repair; a missing bundle must not pin a failed path forever.
-        let service = self.plugin_id.as_deref().map(configured_service).unwrap_or_else(|| self.service.clone());
-        if !service.is_file() {
+        // Located per spawn: an install that replaced the package is what the next call runs, and
+        // a package that was removed is refused rather than run from a directory that is gone.
+        let entry = (self.locate)().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no package on this machine provides this plugin's service",
+            )
+        })?;
+        if !entry.script.is_file() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
-                format!("the plugin service is missing: {}", service.display()),
+                format!("the plugin service is missing: {}", entry.script.display()),
             ));
         }
         // Resolved per spawn, not per launcher: a Node chosen or downloaded in Settings has to
@@ -98,7 +113,8 @@ impl Launcher for NodeLauncher {
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
         command
-            .arg(&service)
+            .arg(&entry.script)
+            .current_dir(&entry.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -107,37 +123,6 @@ impl Launcher for NodeLauncher {
             .kill_on_drop(true)
             .spawn()
     }
-}
-
-/// `CADRE_PLUGIN_ROOT/<plugin_id>/service.mjs` -- the app installs every bundled plugin under one
-/// `plugin-bundles/` directory and hands that down -- else `plugins/<plugin_id>/service.mjs` found
-/// by walking up from the binary (`crates/target/<profile>/cadre` → the checkout) and then from the cwd.
-pub(crate) fn configured_service(plugin_id: &str) -> PathBuf {
-    resolve_service(
-        plugin_id,
-        std::env::var_os("CADRE_PLUGIN_ROOT").map(PathBuf::from).as_deref(),
-        &std::env::current_exe().unwrap_or_default(),
-        &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-    )
-}
-
-fn resolve_service(plugin_id: &str, explicit_root: Option<&Path>, exe: &Path, cwd: &Path) -> PathBuf {
-    if let Some(root) = explicit_root {
-        return root.join(plugin_id).join("service.mjs");
-    }
-    // A daemon started directly (or before the desktop) does not inherit Tauri's environment.
-    // Resolve the resources shipped beside this executable, never another installed app.
-    if let Some(bin) = exe.parent() {
-        for root in [bin.join("../Resources/plugin-bundles"), bin.join("plugin-bundles")] {
-            let candidate = root.join(plugin_id).join("service.mjs");
-            if candidate.is_file() { return candidate; }
-        }
-    }
-    let relative = Path::new("plugins").join(plugin_id).join("service.mjs");
-    exe.ancestors().skip(1).take(6).chain(cwd.ancestors().take(3))
-        .map(|root| root.join(&relative))
-        .find(|candidate| candidate.is_file())
-        .unwrap_or_else(|| cwd.join(&relative))
 }
 
 #[derive(Debug)]
@@ -404,30 +389,34 @@ process.stdin.on("data", (chunk) => {
         assert_eq!(values.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["PATH", "Temp"]);
     }
 
-    #[test]
-    fn the_service_script_is_found_from_the_binary_or_the_checkout() {
-        for plugin in ["asset-studio", "ui-studio"] {
-            let service = configured_service(plugin);
-            assert!(service.ends_with(Path::new("plugins").join(plugin).join("service.mjs")));
-            assert!(service.is_file(), "{}", service.display());
-        }
-    }
-
-    #[test]
-    fn packaged_service_resolves_without_environment_from_any_working_directory() {
-        let root = std::env::temp_dir().join(format!("cadre-service-path-{}", uuid::Uuid::new_v4()));
-        let contents = root.join("Gear Cadre.app/Contents");
-        let bundle = contents.join("Resources/plugin-bundles/asset-studio");
-        std::fs::create_dir_all(&bundle).unwrap();
-        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
-        std::fs::write(bundle.join("service.mjs"), "").unwrap();
-        let exe = contents.join("MacOS/cadre");
-        for cwd in [root.join("home/.cadre"), root.join("other-project")] {
-            let service = resolve_service("asset-studio", None, &exe, &cwd);
-            assert_eq!(service.canonicalize().unwrap(), bundle.join("service.mjs").canonicalize().unwrap());
-            let explicit = root.join("explicit");
-            assert_eq!(resolve_service("asset-studio", Some(&explicit), &exe, &cwd), explicit.join("asset-studio/service.mjs"));
-        }
+    #[tokio::test]
+    async fn a_launcher_asks_its_locator_at_every_spawn_and_runs_in_the_service_directory() {
+        let root = std::env::temp_dir().join(format!("cadre-launcher-{}", uuid::Uuid::new_v4()));
+        let service = root.join("pkg").join("service");
+        std::fs::create_dir_all(&service).unwrap();
+        std::fs::write(service.join("service.mjs"), "process.stdout.write(process.cwd())").unwrap();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let locator: ServiceLocator = {
+            let asked = Arc::clone(&asked);
+            let service = service.clone();
+            Arc::new(move || {
+                asked.fetch_add(1, Ordering::SeqCst);
+                Some(crate::plugins::packages::ServiceEntry { script: service.join("service.mjs"), cwd: service.clone() })
+            })
+        };
+        let node = test_node();
+        let launcher = NodeLauncher::with_locator(Arc::new(move || Ok(node.clone())), locator);
+        let child = launcher.spawn().expect("spawned");
+        let out = child.wait_with_output().await.unwrap();
+        assert_eq!(
+            std::fs::canonicalize(String::from_utf8(out.stdout).unwrap().trim()).unwrap(),
+            std::fs::canonicalize(&service).unwrap()
+        );
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        let none: ServiceLocator = Arc::new(|| None);
+        let missing = NodeLauncher::with_locator(Arc::new(|| Ok(PathBuf::from("node"))), none).spawn().unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        assert!(missing.to_string().contains("no package"), "{missing}");
         std::fs::remove_dir_all(root).unwrap();
     }
 
