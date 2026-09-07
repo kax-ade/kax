@@ -617,7 +617,7 @@ export function PluginStorePage({
     && nodeRuntime.node === null
     && plugin.manifest.contributions.some((contribution) => contribution.kind === "service" && (contribution.runtime ?? "node") === "node");
 
-  const actionButtons = (plugin: PluginState) => {
+  const actionButtons = (plugin: PluginState, compact = false) => {
     const editor = editorOf(plugin);
     const busy = busyIds.has(plugin.manifest.id);
     const pendingKey = plugin.enabled
@@ -649,14 +649,17 @@ export function PluginStorePage({
     return (
       <>
         {canOpen ? (
-          <Button size="sm" aria-label={t("workspace.pluginStore.openAria", { plugin: plugin.manifest.name })}
+          <Button size="sm" variant={compact ? "ghost" : "default"}
+            className={compact ? "h-auto rounded-none px-0 py-0 text-xs hover:bg-transparent hover:underline" : undefined}
+            aria-label={t("workspace.pluginStore.openAria", { plugin: plugin.manifest.name })}
             onClick={() => void openEditor(plugin, editor)}>
             {t("workspace.pluginStore.open")}
           </Button>
         ) : null}
         <Button
           size="sm"
-          variant={plugin.enabled ? "ghost" : "outline"}
+          variant={compact || plugin.enabled ? "ghost" : "outline"}
+          className={compact ? "h-auto rounded-none px-0 py-0 text-xs text-muted-foreground hover:bg-transparent hover:underline" : undefined}
           disabled={!writable || offline || busy}
           aria-label={actionAria}
           aria-busy={busy}
@@ -770,7 +773,7 @@ export function PluginStorePage({
               </Button>
             </div>
           ) : (
-            <ul className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr))]" aria-label={t("workspace.page.pluginsTitle")}>
+            <ul className="grid gap-x-8 gap-y-0 [grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr))]" aria-label={t("workspace.page.pluginsTitle")}>
               {visiblePlugins.map((plugin) => {
                 const availability = offline
                   ? t("workspace.pluginStore.offlineBadge")
@@ -778,29 +781,17 @@ export function PluginStorePage({
                     ? t("workspace.pluginStore.unavailable")
                     : undefined;
                 return (
-                  <li key={plugin.manifest.id} className="relative flex min-w-0 flex-col gap-4 rounded-2xl bg-muted/60 p-5 transition-colors hover:bg-muted">
+                  <li key={plugin.manifest.id} className="flex min-w-0 flex-col gap-3 border-b border-border/60 py-6">
                     <span className="sr-only" role="status" aria-live="polite">{statusText(plugin)}</span>
-                    {plugin.enabled ? <CircleCheck className="absolute right-5 top-5 h-6 w-6 text-green-600" aria-hidden /> : null}
                     <button
                       type="button"
-                      className={cn("flex min-w-0 flex-1 flex-col items-start gap-8 rounded-lg text-left", FOCUS_RING)}
+                      className={cn("flex min-w-0 flex-1 items-start gap-3 rounded-lg text-left", FOCUS_RING)}
                       aria-label={t("workspace.pluginStore.details", { plugin: plugin.manifest.name })}
                       onClick={() => setSelectedId(plugin.manifest.id)}
                     >
-                      <PluginIcon plugin={plugin} className="h-10 w-10 bg-none text-indigo-500 shadow-none ring-0 dark:ring-0" />
+                      <PluginIcon plugin={plugin} className="h-14 w-14" />
                       <span className="min-w-0 w-full flex-1">
                         <span className="block text-base font-semibold leading-snug [overflow-wrap:anywhere]">{plugin.manifest.name}</span>
-                        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-                          {plugin.enabled ? (
-                            <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-                              <Check className="h-3 w-3" aria-hidden />
-                              <span>{t("workspace.pluginStore.installed")}</span>
-                            </span>
-                          ) : null}
-                          {availability ? (
-                            <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] text-muted-foreground">{availability}</span>
-                          ) : null}
-                        </span>
                         {/* Its own line, not a badge beside the name: the name row is already the
                             first thing to give way, and a notice that costs the plugin its name is
                             a notice about the wrong thing. */}
@@ -814,11 +805,22 @@ export function PluginStorePage({
                           </span>
                         ) : null}
                         {plugin.manifest.description ? (
-                          <span className="mt-2 block text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{plugin.manifest.description}</span>
+                          <span className="mt-1 line-clamp-2 text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{plugin.manifest.description}</span>
                         ) : null}
+                        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                          {plugin.enabled ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                              <Check className="h-3 w-3" aria-hidden />
+                              <span>{t("workspace.pluginStore.installed")}</span>
+                            </span>
+                          ) : null}
+                          {availability ? (
+                            <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] text-muted-foreground">{availability}</span>
+                          ) : null}
+                        </span>
                       </span>
                     </button>
-                    <div className="mt-auto flex flex-wrap items-center gap-2 pt-1">
+                    <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-2 pl-[4.25rem]">
                       {needsNode(plugin) ? (
                         <Button
                           size="sm"
@@ -831,7 +833,7 @@ export function PluginStorePage({
                           {t("workspace.pluginStore.setUpNode")}
                         </Button>
                       ) : null}
-                      {actionButtons(plugin)}
+                      {actionButtons(plugin, true)}
                     </div>
                   </li>
                 );
