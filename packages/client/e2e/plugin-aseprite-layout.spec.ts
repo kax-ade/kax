@@ -10,7 +10,7 @@ test.describe("Pixel Studio integration and layout", () => {
     await gotoScenario(page, "buddy-aseprite-pane");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     await page.getByRole("button", { name: "Plugins", exact: true }).click();
-    await expect(page.getByRole("menuitem", { name: "Asset Studio", exact: true })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "2D Asset Studio", exact: true })).toBeVisible();
     await page.getByRole("menuitem", { name: "Pixel Studio", exact: true }).click();
     const frame = page.locator('iframe[title="Pixel Studio"]');
     await expect(frame).toHaveCount(1);

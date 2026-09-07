@@ -32,7 +32,7 @@ test.describe("UI Studio editor tab", () => {
 
     // Both editor plugins are enabled, so the menu offers both -- and only opens the one asked for.
     await page.getByRole("button", { name: "Plugins", exact: true }).click();
-    await expect(page.getByRole("menuitem", { name: "Asset Studio", exact: true })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "2D Asset Studio", exact: true })).toBeVisible();
     await expect(page.getByRole("menuitem", { name: "UI Studio", exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
 

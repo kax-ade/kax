@@ -37,7 +37,7 @@ function open(): Promise<IDBDatabase> {
 }
 
 /** Resolve only when the transaction commits: a successful put request can still hit quota. */
-async function transaction(identity: DraftIdentity, draft?: AsepriteDraft, migrate = false): Promise<AsepriteDraft | undefined> {
+async function transaction(identity: DraftIdentity, draft?: AsepriteDraft, migrate = false, preserveLegacy = false): Promise<AsepriteDraft | undefined> {
   const db = await open();
   return await new Promise((resolve, reject) => {
     // Claim an old session draft once, atomically. Leaving it at the legacy key would let
@@ -54,7 +54,7 @@ async function transaction(identity: DraftIdentity, draft?: AsepriteDraft, migra
         request.onsuccess = () => {
           if (request.result === undefined) return;
           store.put(request.result, key);
-          store.delete(legacyKey);
+          if (!preserveLegacy) store.delete(legacyKey);
         };
       };
     }
@@ -64,14 +64,14 @@ async function transaction(identity: DraftIdentity, draft?: AsepriteDraft, migra
   });
 }
 
-export async function readAsepriteDraft(identity: DraftIdentity, confirmLegacy?: () => Promise<boolean>): Promise<AsepriteDraft | undefined> {
+export async function readAsepriteDraft(identity: DraftIdentity, confirmLegacy?: () => Promise<boolean>, preserveLegacy = false): Promise<AsepriteDraft | undefined> {
   const draft = await transaction(identity);
   if (draft || identity.contextId === undefined || identity.sessionId === undefined || !confirmLegacy) return draft;
   // Old records carry no connection provenance. Never expose one to a scoped frame without
   // the user's explicit choice to recover it into this connection.
   const legacy = await transaction({ machineId: identity.machineId, sessionId: identity.sessionId });
   if (!legacy || !(await confirmLegacy())) return undefined;
-  return transaction(identity, undefined, true);
+  return transaction(identity, undefined, true, preserveLegacy);
 }
 export async function writeAsepriteDraft(identity: DraftIdentity, draft: AsepriteDraft): Promise<void> {
   await transaction(identity, draft);

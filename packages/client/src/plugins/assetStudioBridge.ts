@@ -1,3 +1,4 @@
+import { registerStudioWorkspaceBridge } from "./studioWorkspaceBridge.js";
 /**
  * Asset Studio's host-side methods, registered against the generic plugin bridge.
  *
@@ -89,7 +90,7 @@ function isUploadParams(raw: unknown): raw is AssetStudioBridgeUploadParams {
  * Idempotent: `registerPluginBridgeMethod` keys on (plugin, contribution, method) and replaces.
  */
 export function registerAssetStudioBridge(): () => void {
-  const disposers: (() => void)[] = [];
+  const disposers: (() => void)[] = [registerStudioWorkspaceBridge()];
   const register = (method: string, requiresWrite: boolean, handler: Parameters<typeof registerPluginBridgeMethod>[3]["handler"]) =>
     disposers.push(registerPluginBridgeMethod(ASSET_STUDIO_PLUGIN_ID, ASSET_STUDIO_EDITOR_CONTRIBUTION, method, { requiresWrite, handler }));
 

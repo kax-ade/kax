@@ -16,7 +16,7 @@ export const PLUGIN_FRAME_FILE = resolve(PLUGIN_FRAME_DIR, "asset-studio.html");
 
 /** Every built frame document, sorted so the policy is the same whatever order the disk lists them. */
 export function pluginFrameFiles() {
-  return readdirSync(PLUGIN_FRAME_DIR).filter((name) => name.endsWith(".html")).sort().map((name) => resolve(PLUGIN_FRAME_DIR, name));
+  return readdirSync(PLUGIN_FRAME_DIR).filter((name) => name.endsWith(".html") && name !== "aseprite.html").sort().map((name) => resolve(PLUGIN_FRAME_DIR, name));
 }
 export const TAURI_CONF_FILE = resolve(PACKAGE_DIR, "src-tauri", "tauri.conf.json");
 

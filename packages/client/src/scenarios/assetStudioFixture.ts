@@ -1,3 +1,4 @@
+import { withStudioWorkspace } from "./studioWorkspaceFixture.js";
 /**
  * A deterministic Asset Studio back end for the scenario page.
  *
@@ -406,7 +407,7 @@ export function installAssetStudioFixture(): () => void {
     },
   };
 
-  const uninstall = setPluginHostRuntime(runtime);
+  const uninstall = setPluginHostRuntime(withStudioWorkspace(runtime));
   const unregister = registerAssetStudioBridge();
 
   window.__cadreAssetStudioFixture = Object.freeze({

@@ -1,4 +1,4 @@
-import { mountPixelStudio } from "@cadre/aseprite-plugin/browser";
+import { mountPixelStudio } from "../test-support/pixelLegacyFrame.js";
 import "./asepriteFrame.css";
 
 const root = document.getElementById("root");
