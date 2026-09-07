@@ -342,3 +342,5 @@ mod build_stamp_tests {
         }
     }
 }
+
+pub mod scene_assets;

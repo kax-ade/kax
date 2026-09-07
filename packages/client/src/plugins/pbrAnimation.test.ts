@@ -23,7 +23,7 @@ type ThreeEngine = {
   AnimationMixer: { prototype: { stopAllAction(): unknown; uncacheRoot(root: Model): void } };
 };
 type Viewer = HTMLDivElement & { _pbrCleanup?: () => void };
-type Client = { renderFence(container: Viewer, spec: { model: string }): Promise<void> };
+type Client = { renderFence(container: Viewer, spec: { model: string; locale?:string }): Promise<void> };
 type PluginWindow = {
   __PBRRenderAssets__?: { THREE: ThreeEngine; [key: string]: unknown };
   __ModuleLoader__?: { load(module: { factory(require: unknown): Client }): void };
@@ -60,7 +60,7 @@ function harness(format = "glb", animated = true, pending?: Promise<Model>) {
       ...realThree,
       WebGLRenderer: class { constructor() { return renderer; } },
       PMREMGenerator: class {
-        fromScene() { return { texture: new realThree.Texture() }; }
+        fromScene() { const texture = new realThree.Texture(); return { texture, dispose() { texture.dispose(); } }; }
         dispose() {}
       },
     } as ThreeEngine,
@@ -71,7 +71,7 @@ function harness(format = "glb", animated = true, pending?: Promise<Model>) {
       update() {}
       dispose() {}
     },
-    RoomEnvironment: class {},
+    RoomEnvironment: class { dispose() {} },
   };
   let client!: Client;
   browser.__ModuleLoader__ = { load: ({ factory }) => { client = factory(() => undefined); } };
@@ -79,7 +79,7 @@ function harness(format = "glb", animated = true, pending?: Promise<Model>) {
   const container = document.createElement("div") as Viewer;
   document.body.appendChild(container);
   viewers.push(container);
-  const ready = client.renderFence(container, { model: `/__cadre_pbr/model.${format}` });
+  const ready = client.renderFence(container, { model: `/__cadre_pbr/model.${format}`, locale:"zh-CN" });
   const select = (label: string, value: string) => {
     const control = container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
     expect(control).not.toBeNull();

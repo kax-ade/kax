@@ -41,7 +41,7 @@ const PATCHES = {
       count: 1,
     },
     {
-      from: /if \(raw\.startsWith\("\/"\) && raw\.includes\("\/files\/"\)\) return raw;/g,
+      from: /if \(raw\.startsWith\(FILE_BASE \+ "\/"\)\) return raw;/g,
       to: 'if (raw.startsWith("/__cadre_pbr/") || (raw.startsWith("/") && raw.includes("/files/"))) return raw;',
       count: 1,
     },
