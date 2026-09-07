@@ -3584,6 +3584,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       version: "0.2.0",
       description: "FluxSprite game asset studio, hosted as an isolated CADRE plugin.",
       permissions: ["network", "storage", "downloads"],
+      icon: { glyph: "canvas", tone: "violet" },
       contributions: [
         { kind: "editor", id: "asset-studio.editor", title: "2D Asset Studio", entry: "asset-studio.html", scope: { min: "project", max: "session" } },
         { kind: "service", id: "asset-studio.service", name: "Asset Studio Service", scope: { min: "project", max: "session" } },
@@ -3600,6 +3601,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       version: "0.1.0",
       description: "A small companion that floats over the workbench and mirrors what the active session's agent is doing.",
       permissions: [],
+      icon: { glyph: "companion", tone: "amber" },
       contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "desktop-pet.html", scope: { min: "app", max: "app" } }],
     },
     enabled: false,
@@ -3611,6 +3613,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       version: "0.1.0",
       description: "The Gear Zero look: paper and ink, one blue, hard offset shadows on every raised surface. Recommends Space Grotesk and Space Mono, which CADRE bundles; CJK text falls back to the system font.",
       permissions: [],
+      icon: { glyph: "theme", tone: "slate" },
       contributions: [{
         kind: "theme",
         id: "zero-theme.zero",
@@ -3638,6 +3641,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       version: "0.1.0",
       description: "Upstream PBRRender model viewer for GLB, glTF and FBX assets, hosted as an isolated read-only CADRE plugin.",
       permissions: [],
+      icon: { glyph: "volume", tone: "emerald" },
       contributions: [
         { kind: "editor", id: "3d-previewer.editor", title: "3D Asset Studio", entry: "3d-previewer.html", scope: { min: "project", max: "project" } },
       ],
@@ -3651,6 +3655,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       version: "0.6.0",
       description: "Turns the session's Godot 4 project into a visual asset library and an editable screen-design canvas, then hands the agent a strict implementation contract. Project scripts are never executed and source scenes are never edited.",
       permissions: ["storage"],
+      icon: { glyph: "interface", tone: "sky" },
       contributions: [
         { kind: "editor", id: "ui-studio.editor", title: "UI Studio", entry: "ui-studio.html", scope: { min: "project", max: "session" } },
         { kind: "service", id: "ui-studio.service", name: "UI Studio Service", scope: { min: "project", max: "session" } },
