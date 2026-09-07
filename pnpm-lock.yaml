@@ -472,7 +472,11 @@ importers:
 
   plugins/desktop-pet: {}
 
-  plugins/frame-runtime: {}
+  plugins/frame-runtime:
+    dependencies:
+      '@cadre/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
 
   plugins/godot-play:
     dependencies:
