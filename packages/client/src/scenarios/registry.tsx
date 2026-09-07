@@ -3577,12 +3577,12 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
   {
     manifest: {
       id: "3d-previewer",
-      name: "3D asset studio",
+      name: "3D Asset Studio",
       version: "0.1.0",
       description: "Upstream PBRRender model viewer for GLB, glTF and FBX assets, hosted as an isolated read-only CADRE plugin.",
       permissions: [],
       contributions: [
-        { kind: "editor", id: "3d-previewer.editor", title: "3D asset studio", entry: "3d-previewer.html" },
+        { kind: "editor", id: "3d-previewer.editor", title: "3D Asset Studio", entry: "3d-previewer.html" },
       ],
     },
     enabled: false,
@@ -3612,7 +3612,7 @@ const PLUGIN_OPEN_TARGETS = {
   "godot-play": { action: "godot-play:godot-play.editor", title: "Godot Play" },
   aseprite: { action: "aseprite:aseprite.editor", title: "Pixel Studio" },
   "asset-studio": { action: "asset-studio:asset-studio.editor", title: "2D Asset Studio" },
-  "3d-previewer": { action: "3d-previewer:3d-previewer.editor", title: "3D asset studio" },
+  "3d-previewer": { action: "3d-previewer:3d-previewer.editor", title: "3D Asset Studio" },
   "ui-studio": { action: "ui-studio:ui-studio.editor", title: "UI Studio" },
 } as const;
 type PluginOpenTarget = keyof typeof PLUGIN_OPEN_TARGETS;
@@ -9258,10 +9258,10 @@ export const SCENARIOS: Scenario[] = [
     title: "Plugin Store — Asset Studio installed",
     description: "The local catalog after Asset Studio is installed, with Open available for the current chat.",
     render() {
-      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const { store, controller } = createScenarioContext({ themeMode: new URLSearchParams(location.search).get("mode") === "dark" ? "dark" : "light" });
       seedMachineSettings(store);
       store.getState().setActiveSession("chat-scratch");
-      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: true }));
+      const plugins = BUNDLED_PLUGIN_ROSTER.filter((plugin) => plugin.manifest.id !== "aseprite").map((plugin) => ({ ...plugin, enabled: true }));
       store.getState().setMachinePlugins("machine-studio", plugins);
       return renderComponent(
         store,
