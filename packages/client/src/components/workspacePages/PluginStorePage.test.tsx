@@ -300,6 +300,7 @@ describe("PluginStorePage", () => {
     expect(within(row).getByText("Installed")).toBeDefined();
     expect(within(screen.getByRole("button", { name: "View details for Desktop Pet" }).closest("li")!).queryByText("Installed")).toBeNull();
 
+    expect(within(tile).getByText("Asset Studio")).toBeDefined();
     await user.click(tile);
     const dialog = screen.getByRole("dialog", { name: "Asset Studio" });
     expect(within(dialog).getByText("Version 0.2.0")).toBeDefined();
@@ -465,7 +466,7 @@ describe("PluginStorePage", () => {
   it("keeps the cached catalog visible while the machine is offline", async () => {
     const activeController = mount(seed({ plugins: [enabled(true)], online: false, session: true }));
 
-    expect(await screen.findByText("Asset Studio")).toBeDefined();
+    expect(await screen.findByRole("button", { name: "View details for Asset Studio" })).toBeDefined();
     expect(screen.getByText("Installed")).toBeDefined();
     expect(screen.getAllByText("Offline").length).toBeGreaterThan(0);
     expect((screen.getByRole("button", { name: "Uninstall Asset Studio" }) as HTMLButtonElement).disabled).toBe(true);
@@ -749,7 +750,7 @@ describe("PluginStorePage", () => {
 
   it("does not offer Open without a matching current session", async () => {
     mount(seed({ plugins: [enabled(true)] }));
-    await screen.findByText("Asset Studio");
+    await screen.findByRole("button", { name: "View details for Asset Studio" });
 
     expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
     await userEvent.setup().click(screen.getByRole("button", { name: "View details for Asset Studio" }));

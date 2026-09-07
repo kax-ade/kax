@@ -1265,14 +1265,14 @@ mod tests {
             .find(|s| s.manifest.id == "3d-previewer")
             .expect("3d-previewer is bundled");
         assert!(!pbr.enabled);
-        assert_eq!(pbr.manifest.name, "3D asset studio");
+        assert_eq!(pbr.manifest.name, "3D Asset Studio");
         assert!(pbr.manifest.permissions.is_empty());
         assert_eq!(pbr.manifest.contributions.len(), 1);
         let PluginContribution::PluginContributionEditor(editor) = &pbr.manifest.contributions[0] else {
             panic!("3d-previewer contributes an editor");
         };
         assert_eq!(editor.id, "3d-previewer.editor");
-        assert_eq!(editor.title, "3D asset studio");
+        assert_eq!(editor.title, "3D Asset Studio");
         assert_eq!(editor.entry, "3d-previewer.html");
     }
 

@@ -1,4 +1,4 @@
-import { pluginIcon } from "../pluginIcon.js";
+import { PluginIcon } from "../pluginIcon.js";
 import { useChatListModel } from "../use-chat-list.js";
 import { openProjectPlugin, pluginProjectTargets, type PluginProjectTarget } from "../pluginProjects.js";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../ui/dropdown-menu.js";
@@ -298,54 +298,6 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
 }
 
 
-/**
- * The icon a plugin's tile shows and the colour behind it.
- *
- * A manifest carries no artwork -- `PluginManifest` has no icon field, and inventing one would put
- * a manifest-supplied URL into an `<img>` on this page, which `pluginBundles.ts`'s header explains
- * this build never does. So the bundled plugins below get hand-picked glyphs, and any
- * later manifest falls back to the glyph for its first contribution's kind, coloured by a hash of
- * its id so two unknown plugins are still told apart at a glance.
- */
-const TILE_TONES: readonly string[] = [
-  "from-violet-500 to-fuchsia-500",
-  "from-amber-400 to-orange-500",
-  "from-sky-500 to-indigo-500",
-  "from-emerald-500 to-teal-500",
-  "from-rose-500 to-pink-500",
-];
-const KNOWN_TONES: Readonly<Record<string, string>> = {
-  "asset-studio": TILE_TONES[0]!,
-  "desktop-pet": TILE_TONES[1]!,
-  "zero-theme": TILE_TONES[2]!,
-  "3d-previewer": TILE_TONES[3]!,
-};
-
-function toneOf(pluginId: string): string {
-  const known = KNOWN_TONES[pluginId];
-  if (known) return known;
-  let hash = 0;
-  for (const char of pluginId) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return TILE_TONES[hash % TILE_TONES.length]!;
-}
-
-/** The plugin's tile: a rounded gradient square with a glyph, at the size the caller gives it. */
-function PluginIcon({ plugin, className }: { plugin: PluginState; className: string }) {
-  const Icon = pluginIcon(plugin);
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "flex shrink-0 items-center justify-center rounded-xl bg-gradient-to-br text-white shadow-sm",
-        toneOf(plugin.manifest.id),
-        className,
-      )}
-    >
-      <Icon className="h-[52%] w-[52%]" strokeWidth={1.75} />
-    </span>
-  );
-}
-
 /** A section heading in the store: the title on the left, an optional aside on the right, a rule under both. */
 function SectionHeading({ id, title, aside }: { id: string; title: string; aside?: string }) {
   return (
@@ -363,8 +315,8 @@ type KindFilter = Contribution["kind"] | "all";
  * The bundled-plugin catalog. Installation deliberately remains the daemon's existing enable bit.
  *
  * Laid out the way a plugin marketplace reads: a title and a search box, the installed plugins as a
- * strip of tiles, a type filter, then the whole catalog as two-column rows of icon, name, one line
- * of description and one action. The roster the daemon reports *is* the catalog -- every manifest it
+ * strip of labelled tiles, a type filter, then responsive cards with full names and separate actions.
+ * The roster the daemon reports *is* the catalog -- every manifest it
  * knows is one this build bundles -- so there is one list, and an installed plugin appears both in
  * the strip and, with its Open/Uninstall actions, in its row.
  */
@@ -778,17 +730,18 @@ export function PluginStorePage({
               {t("workspace.pluginStore.installedNone")}
             </p>
           ) : (
-            <ul className="flex flex-wrap gap-3">
+            <ul className="flex flex-wrap gap-2">
               {installedPlugins.map((plugin) => (
                 <li key={plugin.manifest.id}>
                   <button
                     type="button"
                     title={plugin.manifest.name}
                     aria-label={t("workspace.pluginStore.installedTileAria", { plugin: plugin.manifest.name })}
-                    className={cn("rounded-2xl p-1 transition-colors hover:bg-accent", FOCUS_RING)}
+                    className={cn("flex h-full w-28 flex-col items-center gap-2 rounded-xl px-2 py-2 text-center transition-colors hover:bg-accent", FOCUS_RING)}
                     onClick={() => setSelectedId(plugin.manifest.id)}
                   >
                     <PluginIcon plugin={plugin} className="h-12 w-12" />
+                    <span className="w-full text-xs font-medium leading-snug [overflow-wrap:anywhere]">{plugin.manifest.name}</span>
                   </button>
                 </li>
               ))}
@@ -852,7 +805,7 @@ export function PluginStorePage({
               </Button>
             </div>
           ) : (
-            <ul className="grid grid-cols-1 gap-x-10 md:grid-cols-2" aria-label={t("workspace.page.pluginsTitle")}>
+            <ul className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr))]" aria-label={t("workspace.page.pluginsTitle")}>
               {visiblePlugins.map((plugin) => {
                 const availability = offline
                   ? t("workspace.pluginStore.offlineBadge")
@@ -860,18 +813,18 @@ export function PluginStorePage({
                     ? t("workspace.pluginStore.unavailable")
                     : undefined;
                 return (
-                  <li key={plugin.manifest.id} className="flex items-center gap-3 py-3">
+                  <li key={plugin.manifest.id} className="flex min-w-0 flex-col gap-4 rounded-2xl border border-border/60 bg-card p-4">
                     <span className="sr-only" role="status" aria-live="polite">{statusText(plugin)}</span>
                     <button
                       type="button"
-                      className={cn("flex min-w-0 flex-1 items-center gap-3 rounded-xl text-left", FOCUS_RING)}
+                      className={cn("flex min-w-0 items-start gap-3 rounded-lg text-left", FOCUS_RING)}
                       aria-label={t("workspace.pluginStore.details", { plugin: plugin.manifest.name })}
                       onClick={() => setSelectedId(plugin.manifest.id)}
                     >
                       <PluginIcon plugin={plugin} className="h-12 w-12" />
                       <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-2">
-                          <span className="truncate font-medium">{plugin.manifest.name}</span>
+                        <span className="block text-base font-semibold leading-snug [overflow-wrap:anywhere]">{plugin.manifest.name}</span>
+                        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
                           {plugin.enabled ? (
                             <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
                               <Check className="h-3 w-3" aria-hidden />
@@ -895,11 +848,11 @@ export function PluginStorePage({
                           </span>
                         ) : null}
                         {plugin.manifest.description ? (
-                          <span className="mt-0.5 block truncate text-sm text-muted-foreground">{plugin.manifest.description}</span>
+                          <span className="mt-2 block text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{plugin.manifest.description}</span>
                         ) : null}
                       </span>
                     </button>
-                    <div className="flex shrink-0 gap-1.5">
+                    <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border/50 pt-3">
                       {needsNode(plugin) && (isThisBox ? onOpenSettings !== undefined : true) ? (
                         <Button
                           size="sm"
