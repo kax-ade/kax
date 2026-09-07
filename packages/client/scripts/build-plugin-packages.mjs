@@ -1,5 +1,6 @@
-#!/usr/bin/env node
 // Build every plugin under `plugins/` into its package directory, `plugins/<dir>/dist/`:
+// (No shebang: `vite.config.ts` imports this file, and Vite's config bundler prepends its own
+// shims to an imported module, which puts a `#!` line where esbuild refuses it.)
 //
 //   manifest.json                copied
 //   icon.svg | icon.png          copied when the manifest names one
@@ -106,18 +107,46 @@ export function buildLoaderFrame() {
   }
 }
 
+/**
+ * The files under `dist/service/` a package must hold to run on `triple`: the manifest's service
+ * entry plus every platform-specific path its `SERVICES` row names. `[]` for a package with no
+ * service entry. `pack-sidecar.mjs` checks the same list before it copies a package, so a build
+ * that died inside `pnpm install` is refused there with the same sentence it would have failed with
+ * here.
+ */
+export function requiredServiceFiles(manifest, triple) {
+  const service = manifest.contributions.find((c) => c.kind === "service" && c.entry !== undefined);
+  if (service === undefined) return [];
+  const table = SERVICES[manifest.id];
+  if (table === undefined) throw new Error(`${manifest.id} declares a service entry but scripts/build-plugin-packages.mjs lists no files for it`);
+  return [service.entry.replace(/^service\//, ""), ...table.required(pnpmArchitecture(triple))];
+}
+
+/** Throws unless every file `requiredServiceFiles` names is under `serviceDir`. */
+export function verifyServiceFiles(manifest, triple, serviceDir) {
+  for (const required of requiredServiceFiles(manifest, triple)) {
+    if (!existsSync(join(serviceDir, required))) {
+      throw new Error(`plugin package ${manifest.id} is missing ${required}; it would not run on ${triple}`);
+    }
+  }
+}
+
+/**
+ * One package. A package's declared frames are always built -- `testOnly` frames belong to no
+ * package. `manifest.json` is written **last**: a build that dies inside `pnpm install` leaves a
+ * directory with frames and no `node_modules`, and without its manifest that directory is not a
+ * package to anything that reads one (`listPackages` here, `pack-sidecar.mjs`, the daemon).
+ */
 export function buildPackage({ id, dir, manifest }, triple) {
   const dist = join(dir, "dist");
   rmSync(dist, { recursive: true, force: true });
   mkdirSync(dist, { recursive: true });
-  cpSync(join(dir, "manifest.json"), join(dist, "manifest.json"));
   if (manifest.icon) cpSync(join(dir, manifest.icon), join(dist, manifest.icon));
   for (const frame of frameOutputs(manifest)) {
-    if (frame.spec.testOnly && process.env.CADRE_PLUGIN_TEST_FRAMES !== "1") continue;
     buildFrame(frame.name, join(dist, "frame"), frame.out.replace(/^frame\//, ""));
   }
-  const service = manifest.contributions.find((c) => c.kind === "service" && c.entry !== undefined);
-  if (service) buildService(id, dir, dist, service, triple);
+  if (requiredServiceFiles(manifest, triple).length > 0) buildService(dir, dist, manifest, triple);
+  cpSync(join(dir, "manifest.json"), join(dist, "manifest.json"));
   console.log(`[cadre] plugin package built: ${id} -> ${dist}`);
 }
 
@@ -129,9 +158,8 @@ export function buildPackage({ id, dir, manifest }, triple) {
  * tree is reinstalled. For a cross-target build a platform-specific binary is resolved for the
  * *target*, and its absence fails the build rather than shipping the host's.
  */
-function buildService(id, dir, dist, service, triple) {
-  const table = SERVICES[id];
-  if (table === undefined) throw new Error(`${id} declares a service entry but scripts/build-plugin-packages.mjs lists no files for it`);
+function buildService(dir, dist, manifest, triple) {
+  const table = SERVICES[manifest.id];
   const arch = pnpmArchitecture(triple);
   const out = join(dist, "service");
   mkdirSync(join(out, "vendor"), { recursive: true });
@@ -167,23 +195,44 @@ function buildService(id, dir, dist, service, triple) {
   // `.bin` holds the only symlinks a hoisted install leaves, and nothing runs them.
   rmSync(join(out, "node_modules", ".bin"), { recursive: true, force: true });
   rmSync(join(out, "pnpm-lock.yaml"), { force: true });
-  const expected = [service.entry.replace(/^service\//, ""), ...table.required(arch)];
-  for (const required of expected) {
-    if (!existsSync(join(out, required))) throw new Error(`plugin package ${id} is missing ${required}; it would not run on ${triple}`);
-  }
+  verifyServiceFiles(manifest, triple, out);
 }
 
 /**
- * The host's target triple, read from `rustc` rather than assembled from `process.platform`, so
- * the string matches what `pack-sidecar.mjs` and `tauri build` use byte for byte.
+ * A target triple for the host, inferred from Node's own view of it, for a machine with no
+ * `rustc` (CI's node and e2e jobs). Only the `{os, cpu}` half is load-bearing -- it is all
+ * `pnpmArchitecture` reads -- but the shape is kept so error messages and `--target` name the same
+ * kind of thing whichever way the host was identified.
+ */
+export function inferredHostTriple(platform = process.platform, arch = process.arch) {
+  const cpu = arch === "arm64" ? "aarch64" : "x86_64";
+  const os = platform === "win32" ? "pc-windows-msvc" : platform === "darwin" ? "apple-darwin" : "unknown-linux-gnu";
+  return `${cpu}-${os}`;
+}
+
+/**
+ * The host's target triple: `rustc`'s when there is one, so the string matches what
+ * `pack-sidecar.mjs` and `tauri build` use byte for byte; else inferred from Node, and said so.
  */
 export function hostTriple() {
-  const line = execFileSync("rustc", ["-vV"], { encoding: "utf8" }).split(/\r?\n/).find((l) => l.startsWith("host:"));
+  let probe;
+  try {
+    probe = execFileSync("rustc", ["-vV"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    const inferred = inferredHostTriple();
+    console.log(`[cadre] rustc is not available; host triple inferred from node as ${inferred}`);
+    return inferred;
+  }
+  const line = probe.split(/\r?\n/).find((l) => l.startsWith("host:"));
   if (line === undefined) throw new Error("rustc -vV printed no host line");
   return line.slice("host:".length).trim();
 }
 
-/** Every package, plus the loader. `TAURI_ENV_TARGET_TRIPLE` is what a `tauri build --target …` sets. */
+/**
+ * Every package, plus the loader. `TAURI_ENV_TARGET_TRIPLE` is what the Tauri CLI sets in the
+ * environment of `beforeBuildCommand` for a `tauri build --target …`, which is how a cross-target
+ * packaging run gets packages for the target rather than the host.
+ */
 export function buildPluginPackages(triple = process.env.TAURI_ENV_TARGET_TRIPLE || hostTriple()) {
   buildLoaderFrame();
   for (const pkg of listPackages()) buildPackage(pkg, triple);

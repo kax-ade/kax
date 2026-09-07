@@ -1,11 +1,13 @@
 // @ts-expect-error plain ESM build helper shared with Tauri's CSP wrapper.
 import { shippedCsp } from './scripts/plugin-frame-csp.mjs';
+// @ts-expect-error plain ESM build helper: the package walk and the loader's output directory.
+import { LOADER_DIST, listPackages } from "./scripts/build-plugin-packages.mjs";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import importMetaUrlPlugin from "@codingame/esbuild-import-meta-url-plugin";
 import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { extname, resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
@@ -89,22 +91,12 @@ const cspMeta: Plugin = {
  *
  * where `<dir>` is whichever package's `dist/manifest.json` carries that id.
  */
-const PLUGINS_ROOT = resolve(__dirname, "../../plugins");
-const LOADER_DIST = resolve(__dirname, "dist-plugin");
 const PLUGIN_FRAME_HINT = "plugin frame not built: run `node scripts/build-plugin-packages.mjs`";
 const PLUGIN_FRAME_LOADER_URL = "/plugin-frames/plugin-frame-loader.html";
 type PluginPackage = { id: string; dir: string; manifest: { id: string; icon?: string; contributions: Array<{ kind: string; id: string; entry?: string }> } };
 
-/** Every `plugins/<dir>/manifest.json`, with its built `dist/` beside it -- the same walk the build script does. */
-function listPluginPackages(): PluginPackage[] {
-  return readdirSync(PLUGINS_ROOT).sort().flatMap((name) => {
-    const dir = resolve(PLUGINS_ROOT, name);
-    const manifestPath = resolve(dir, "manifest.json");
-    if (!statSync(dir).isDirectory() || !existsSync(manifestPath)) return [];
-    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as PluginPackage["manifest"];
-    return [{ id: manifest.id, dir, manifest }];
-  });
-}
+/** The build script's own walk over `plugins/<dir>/manifest.json`, typed for this file. */
+const listPluginPackages = listPackages as () => PluginPackage[];
 
 /** The built package directory whose `dist/manifest.json` carries `pluginId`, if it is built. */
 function builtPackageDir(pluginId: string): string | undefined {
