@@ -714,8 +714,8 @@ export function PluginStorePage({
           {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
         </header>
 
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border/60 px-5 py-3 sm:px-8 sm:py-4">
-          <div role="group" aria-label={t("workspace.pluginStore.filterAria")} className="flex flex-wrap gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-5 border-b border-border/60 px-5 py-3 sm:px-8 sm:py-4">
+          <div role="group" aria-label={t("workspace.pluginStore.filterAria")} className="flex flex-wrap gap-x-1.5 gap-y-3">
             {(["all", ...kinds] as const).map((kind) => (
               <button key={kind} type="button" aria-pressed={!installedOnly && activeKind === kind}
                 className={cn("rounded-full border px-3 py-1 text-xs transition-colors", FOCUS_RING,
