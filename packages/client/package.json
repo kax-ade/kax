@@ -20,6 +20,7 @@
     "test:e2e": "playwright test",
     "test:packaged": "playwright test --config playwright.packaged.config.ts",
     "test:pty-live": "playwright test --config playwright.pty-live.config.ts",
+    "test:loader-proof": "playwright test --config playwright.loader.config.ts",
     "scenarios": "vite --port 3100 --strictPort",
     "tauri": "node scripts/tauri.mjs",
     "bundle:size": "node scripts/installer-size.mjs"
