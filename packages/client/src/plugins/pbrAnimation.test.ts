@@ -36,7 +36,7 @@ const viewers: Viewer[] = [];
 class TestRenderer {
   domElement = document.createElement("canvas");
   loop: ((time: number) => void) | null = null;
-  setSize() {}
+  setSize = vi.fn();
   setPixelRatio() {}
   setAnimationLoop(callback: ((time: number) => void) | null) { this.loop = callback; }
   render = vi.fn();
@@ -223,5 +223,101 @@ describe("vendored PBR animation playback", () => {
     expect(h.renderer.dispose).toHaveBeenCalledOnce();
     expect(geometryDispose).toHaveBeenCalledOnce();
     expect(h.container.querySelector(".pbr-render-animation")).toBeNull();
+  });
+});
+
+
+/**
+ * **A window-edge drag must cost one buffer reallocation per step, not two.** `renderer.setSize`
+ * on an antialiased renderer at pixel ratio 2 reallocates a multisampled buffer of four times the
+ * pane's pixels, so how often the vendored client calls it decides whether the desktop app follows
+ * the mouse. The `0.1.0-cadre.1` client ran it synchronously from *both* a `window` resize listener
+ * and a `ResizeObserver` on the container, with no check that the box had changed - measured on
+ * the `buddy-3d-previewer-open` scenario as 3,175 ms of main thread blocked over a 40-step drag,
+ * one task of 2,498 ms: the "app is not responsive while I resize it" report. `0.1.0-cadre.2` (#630)
+ * dedupes on the measured size, and the same probe reads the previewer pane at the cost of a split
+ * with no previewer in it. These pin that, so the next tarball bump cannot bring the stall back
+ * unnoticed. jsdom has no `ResizeObserver`; a stand-in records the callback so a test can deliver
+ * the same step through both sources, which is what a real drag does.
+ */
+describe("vendored PBR viewer resizing", () => {
+  /** A container whose box the test controls; jsdom's own `clientWidth` is always 0. */
+  function sized(container: HTMLElement, width: number, height: number): void {
+    Object.defineProperty(container, "clientWidth", { value: width, configurable: true });
+    Object.defineProperty(container, "clientHeight", { value: height, configurable: true });
+  }
+
+  /** The stand-in records what was observed too, so a client that stops observing the container is caught. */
+  function observed(): { callbacks: ResizeObserverCallback[]; targets: Element[] } {
+    const callbacks: ResizeObserverCallback[] = [];
+    const targets: Element[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: ResizeObserverCallback) { callbacks.push(callback); }
+      observe(target: Element) { targets.push(target); }
+      unobserve() {}
+      disconnect() {}
+    });
+    return { callbacks, targets };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("resizes the renderer from either source alone, and once when both report one step", async () => {
+    const { callbacks, targets } = observed();
+    const h = harness("glb", false);
+    await h.ready;
+    expect(callbacks).toHaveLength(1);
+    expect(targets).toContain(h.container);
+    h.renderer.setSize.mockClear();
+
+    // Each source on its own drives a resize - the dedupe must not have silenced one of them.
+    sized(h.container, 900, 600);
+    callbacks[0]!([], {} as ResizeObserver);
+    expect(h.renderer.setSize).toHaveBeenCalledTimes(1);
+    expect(h.renderer.setSize.mock.calls[0]![0]).toBe(900);
+    sized(h.container, 880, 600);
+    window.dispatchEvent(new Event("resize"));
+    expect(h.renderer.setSize).toHaveBeenCalledTimes(2);
+    expect(h.renderer.setSize.mock.calls[1]![0]).toBe(880);
+
+    // Both reporting the same step, which is what a real drag delivers: one reallocation, not two.
+    sized(h.container, 860, 600);
+    callbacks[0]!([], {} as ResizeObserver);
+    window.dispatchEvent(new Event("resize"));
+    expect(h.renderer.setSize).toHaveBeenCalledTimes(3);
+
+    // A step that changes only the height is a step: the dedupe keys on both dimensions.
+    sized(h.container, 860, 560);
+    window.dispatchEvent(new Event("resize"));
+    expect(h.renderer.setSize).toHaveBeenCalledTimes(4);
+  });
+
+  it("does not resize the renderer when the box has not changed", async () => {
+    const { callbacks } = observed();
+    const h = harness("glb", false);
+    await h.ready;
+    sized(h.container, 640, 480);
+    window.dispatchEvent(new Event("resize"));
+    const calls = h.renderer.setSize.mock.calls.length;
+
+    // The observer fires again for the same box - a sibling's scrollbar toggling, say.
+    callbacks[0]!([], {} as ResizeObserver);
+    window.dispatchEvent(new Event("resize"));
+    expect(h.renderer.setSize.mock.calls.length).toBe(calls);
+  });
+
+  it("resizes once per distinct step of a forty-step drag", async () => {
+    const { callbacks } = observed();
+    const h = harness("glb", false);
+    await h.ready;
+    h.renderer.setSize.mockClear();
+    for (let step = 1; step <= 40; step += 1) {
+      sized(h.container, 1000 - step * 10, 700 - step * 5);
+      callbacks[0]!([], {} as ResizeObserver);
+      window.dispatchEvent(new Event("resize"));
+    }
+    expect(h.renderer.setSize).toHaveBeenCalledTimes(40);
   });
 });
