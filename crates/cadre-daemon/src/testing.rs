@@ -559,6 +559,10 @@ impl AgentAdapter for FakeAdapter {
         self.options.harvest.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
+    fn can_set_model(&self) -> bool {
+        self.options.can_set_model
+    }
+
     async fn start(&self, opts: SpawnOptions) -> Result<StartedAgent, AgentError> {
         // Recorded before the configured failure, so a test can tell "was never asked" from
         // "was asked and refused" — which is the distinction a spawn gate is made of.

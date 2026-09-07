@@ -1180,6 +1180,7 @@ export const session = {
       rewound: "Conversation rewound",
       exited: "Agent exited",
       vendorVersion: "Vendor version",
+      vendorCommands: "Vendor commands learned",
       apiError: "API error",
       init: "Session initialized",
       thinkingTokens: "Thinking",

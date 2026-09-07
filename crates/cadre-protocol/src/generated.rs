@@ -971,6 +971,8 @@ pub enum ClientCommand {
     MachineModelsRefreshCmd(MachineModelsRefreshCmd),
     /// `type`: `machine.models.write`
     MachineModelsWriteCmd(MachineModelsWriteCmd),
+    /// `type`: `commands.list`
+    CommandsList(CommandsList),
     /// `type`: `machine.name.read`
     MachineNameReadCmd(MachineNameReadCmd),
     /// `type`: `machine.name.write`
@@ -1147,6 +1149,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("machine.models.write") => serde_json::from_value(value)
                 .map(Self::MachineModelsWriteCmd)
+                .map_err(D::Error::custom),
+            Some("commands.list") => serde_json::from_value(value)
+                .map(Self::CommandsList)
                 .map_err(D::Error::custom),
             Some("machine.name.read") => serde_json::from_value(value)
                 .map(Self::MachineNameReadCmd)
@@ -1398,6 +1403,43 @@ impl ClientHello {
 /// `#/$defs/ClientMsgId`
 pub type ClientMsgId = String;
 
+/// `#/$defs/CommandsList`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CommandsList {
+    pub cwd: String,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl CommandsList {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "commands.list";
+}
+
+/// `#/$defs/CommandsListResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CommandsListResult {
+    pub commands: Vec<SlashCommand>,
+    pub cwd: String,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl CommandsListResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "commands.list.result";
+}
+
 /// `#/$defs/ConversationId`
 pub type ConversationId = String;
 
@@ -1461,6 +1503,8 @@ pub enum DaemonEvent {
     QueueState(QueueState),
     /// `type`: `session.commands`
     SessionCommands(SessionCommands),
+    /// `type`: `commands.list.result`
+    CommandsListResult(CommandsListResult),
     /// `type`: `turn`
     Turn(Turn),
     /// `type`: `pty.snapshot`
@@ -1587,6 +1631,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("session.commands") => serde_json::from_value(value)
                 .map(Self::SessionCommands)
+                .map_err(D::Error::custom),
+            Some("commands.list.result") => serde_json::from_value(value)
+                .map(Self::CommandsListResult)
                 .map_err(D::Error::custom),
             Some("turn") => serde_json::from_value(value)
                 .map(Self::Turn)
