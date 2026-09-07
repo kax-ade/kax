@@ -1062,7 +1062,7 @@ function ScenarioOpenUserCard({ sessionId }: { sessionId: string }) {
 }
 
 /** Opens the real Plugin Store details drawer for one plugin and holds the screenshot until its portal is ready. */
-function ScenarioPluginStoreDetails({ plugin = "Asset Studio" }: { plugin?: string }) {
+function ScenarioPluginStoreDetails({ plugin = "2D Asset Studio" }: { plugin?: string }) {
   const [opened, setOpened] = useState(false);
   const clicked = useRef(false);
 
