@@ -252,7 +252,9 @@ change:
 restored ─► resolving ─► live
                │
                ├─► waiting(reason) ──(anchor arrives)──► live
-               │     machine-unknown · machine-offline
+               │     machine-unknown · machine-offline · roster-pending · session-unknown
+               │     (session-unknown also offers "Reopen for project ‹dir›": a chat archived
+               │      out of the list never comes back, and the reader must not be stuck)
                │
                └─► gone(reason)  — terminal, visible, with actions
                      session-ended       → "Reopen for project ‹dir›" (rebinds at project level
@@ -269,9 +271,11 @@ restored ─► resolving ─► live
 `waiting` renders the tab with its title and description, and a centred line: the reason string
 and the anchor it waits for ("Waiting for *Studio PC* to come online"). `gone` renders the same
 with buttons. Durability by level is D3: the `session` → `gone(session-ended)` edge fires only
-when the session's machine has reported a roster **and** the session is absent from
-`state.sessions` for that machine. A `machine`/`project`/`app` tab has no `gone` edge except
-`not-installed`/`no-frame-bundle`.
+when the store holds the session with a terminal status (`ended`, or `dead` for a vendor that
+refuses takeover). A session **absent** from the store waits rather than dying: the store has no
+per-machine "session list arrived" marker, so at startup *absent* cannot be told from *not listed
+yet*, and a wrong `gone` would be exactly the silent drop this design forbids. A
+`machine`/`project`/`app` tab has no `gone` edge except `disabled`/`not-installed`/`no-frame-bundle`.
 
 The dirty-save guard (`pluginSaves.ts`) keys on `PluginInstanceRef`. A dirty tab is never
 serialized as dirty — the guard is in-memory and a restored tab starts clean, as today.

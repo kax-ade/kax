@@ -38,6 +38,7 @@ import { AssetStudioTransfers } from "./assetStudioTransfers.js";
 import {
   PLUGIN_HOST_CALL_TIMEOUT_MS,
   installPluginHost,
+  pluginAnchorState,
   pluginSessionWritable,
   pluginSessionWorkspace,
   type PluginWriteState,
@@ -127,6 +128,39 @@ function writeState(options: {
     ]]),
   };
 }
+
+describe("pluginAnchorState", () => {
+  it("reports the machine as the connection lists it", () => {
+    const state = writeState({});
+    expect(pluginAnchorState(state, {}).machine).toBe("none");
+    expect(pluginAnchorState(state, { machineId: MACHINE }).machine).toBe("unknown");
+    state.machines = new Map([[MACHINE, { machineId: MACHINE, name: "Mac", online: true, capabilities: [], lastSeenAt: "" }]]);
+    expect(pluginAnchorState(state, { machineId: MACHINE }).machine).toBe("online");
+    state.machines.set(MACHINE, { ...state.machines.get(MACHINE)!, online: false });
+    expect(pluginAnchorState(state, { machineId: MACHINE }).machine).toBe("offline");
+  });
+
+  it("reports the session as the store holds it: absent waits, ended is terminal", () => {
+    const state = writeState({});
+    state.machines = new Map([[MACHINE, { machineId: MACHINE, name: "Mac", online: true, capabilities: [], lastSeenAt: "" }]]);
+    expect(pluginAnchorState(state, { machineId: MACHINE }).session).toBe("none");
+    expect(pluginAnchorState(state, { machineId: MACHINE, sessionId: SESSION }).session).toBe("present");
+    expect(pluginAnchorState(state, { machineId: MACHINE, sessionId: "gone" }).session).toBe("unknown");
+    state.sessions.set(SESSION, { ...state.sessions.get(SESSION)!, status: "ended" });
+    expect(pluginAnchorState(state, { machineId: MACHINE, sessionId: SESSION }).session).toBe("ended");
+    // Dead but resumable is still a chat this tab may follow into a takeover.
+    state.sessions.set(SESSION, { ...state.sessions.get(SESSION)!, status: "running", state: "dead" });
+    expect(pluginAnchorState(state, { machineId: MACHINE, sessionId: SESSION }).session).toBe("present");
+    state.sessions.set(SESSION, { ...state.sessions.get(SESSION)!, vendor: "gemini" as never });
+    expect(pluginAnchorState(state, { machineId: MACHINE, sessionId: SESSION }).session).toBe("ended");
+  });
+
+  it("knows nothing about anchors of another connection", () => {
+    const state = writeState({});
+    state.machines = new Map([[MACHINE, { machineId: MACHINE, name: "Mac", online: true, capabilities: [], lastSeenAt: "" }]]);
+    expect(pluginAnchorState(state, { machineId: MACHINE, sessionId: SESSION, contextId: "elsewhere" })).toEqual({ machine: "unknown", session: "unknown" });
+  });
+});
 
 describe("pluginSessionWritable", () => {
   it("lets the owner of this machine write when a direct connection has no roster at all", () => {

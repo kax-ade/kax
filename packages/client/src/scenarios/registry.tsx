@@ -1,4 +1,5 @@
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
+import { pluginAnchorState } from "../plugins/hostInstall.js";
 import { emptyConfigStore } from "../store/configStore.js";
 import { emptyCredentialStore } from "../store/credentials.js";
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
@@ -12,7 +13,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, Vendor, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgProjectNode, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, Vendor, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -219,6 +220,10 @@ declare global {
        * needs a way to trigger one mid-session regardless.
        */
       setMachinePluginEnabled(pluginId: string, enabled: boolean): void;
+      /** Test hook: take this scenario's machine offline or bring it back, as a `machine.list` refresh would. */
+      setMachineOnline(online: boolean): void;
+      /** Test hook: end one chat, as a `session.lifecycle` with `change: "ended"` would. */
+      endSession(sessionId: string): void;
       /**
        * Test hook: force the answer `pluginAssetOrigin.ts`'s `resolvePluginAssetOrigin()` would
        * otherwise only ever get from a real Tauri `invoke` -- there is no Tauri runtime under
@@ -2243,6 +2248,7 @@ function WorkbenchBoot({
       let pinned = scenarioWorkspaceSource();
       /** Filled by `watchEditorPlacement`; see its comment. */
       let placements: string[][][] = [];
+      let rosterWhileOffline: { plugins: readonly MachinePluginStateMsg[]; supportsProjectContext?: boolean; supportedLevels?: PluginScopeLevelMsg[] } | undefined;
       window.__cadreWorkbench = {
         panes: await panes.initSessionPanes(),
         mounted: () => panes.mountedSessionPanes(),
@@ -2281,6 +2287,23 @@ function WorkbenchBoot({
           // Both writes `Controller.settlePlugins` would make -- see the note where the plugin
           // roster is first seeded in `workbenchScenario`.
           mirrorMachinePlugins(machineId, next);
+        },
+        setMachineOnline(online: boolean) {
+          // Going offline forgets the roster (the controller does that for real); coming back
+          // re-answers it at once, standing in for the daemon this scenario does not have.
+          const row = store.getState().machines.get(machineId);
+          if (!online && row?.plugins) rosterWhileOffline = { plugins: row.plugins, supportsProjectContext: row.supportsProjectContext, supportedLevels: row.supportedLevels };
+          store.getState().setMachines([...store.getState().machines.values()].map((r) => (r.machineId === machineId ? { ...r, online } : r)));
+          if (online && rosterWhileOffline) {
+            store.getState().setMachinePlugins(machineId, rosterWhileOffline.plugins, { supportsProjectContext: rosterWhileOffline.supportsProjectContext, supportedLevels: rosterWhileOffline.supportedLevels });
+            mirrorMachinePlugins(machineId, rosterWhileOffline.plugins);
+            rosterWhileOffline = undefined;
+          }
+        },
+        endSession(sessionId: string) {
+          const summary = store.getState().sessions.get(sessionId);
+          if (!summary) throw new Error(`no session ${sessionId}`);
+          store.getState().applyEvent({ type: "session.lifecycle", sessionId, change: "ended", summary: { ...summary, status: "ended", state: "dead" } });
         },
         setPluginAssetOrigin: setPluginAssetOriginForTest,
         async runCommand(id: string, ...args: unknown[]) {
@@ -2715,7 +2738,14 @@ function workbenchScenario(
     if (options.pbrEnabled) installThreeDPreviewerFixture(store);
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported);
     if (options.gearZeroSyncEnabled) installGearZeroSyncFixture();
-    setPluginHostRuntime({ ...requirePluginHostRuntime(), currentContextId: () => store.getState().active.contextId });
+    // The fixtures' seam, bound to this scenario's store for what only the store knows: the active
+    // connection, and whether a tab's machine and chat are here (the pane's placeholder reads these).
+    setPluginHostRuntime({
+      ...requirePluginHostRuntime(),
+      currentContextId: () => store.getState().active.contextId,
+      anchorState: (anchors) => pluginAnchorState(store.getState(), anchors),
+      onAnchorStateChanged: (listener) => store.subscribe(listener),
+    });
   }
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
