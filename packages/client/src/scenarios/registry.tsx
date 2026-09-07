@@ -35,8 +35,6 @@ import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { setMachinePlugins as mirrorMachinePlugins } from "../workbench/pluginRegistry.js";
 import { setPluginAssetOriginForTest, type PluginAssetOriginState } from "../workbench/pluginAssetOrigin.js";
 import { installAssetStudioFixture } from "./assetStudioFixture.js";
-import { installAsepriteFixture } from "./asepriteFixture.js";
-import asepriteManifest from "./fixtures/pixel-legacy.json" with { type: "json" };
 import { installUiStudioFixture } from "./uiStudioFixture.js";
 import { installGodotPlayFixture } from "./godotPlayFixture.js";
 import godotPlayManifest from "../../../../plugins/godot-play/manifest.json" with { type: "json" };
@@ -2655,7 +2653,6 @@ function workbenchScenario(
     uiStudioEnabled?: boolean;
     /** With `pluginEnabled`, turn 3d-previewer on too, answered by its in-page model fixture. */
     pbrEnabled?: boolean;
-    asepriteEnabled?: boolean;
     godotPlayEnabled?: boolean;
     godotPlayUnsupported?: boolean;
     /**
@@ -2695,7 +2692,6 @@ function workbenchScenario(
         || (options.zeroThemeEnabled === true && plugin.manifest.id === "zero-theme")
         || (options.uiStudioEnabled === true && plugin.manifest.id === "ui-studio")
         || (options.pbrEnabled === true && plugin.manifest.id === "3d-previewer")
-        || (options.asepriteEnabled === true && plugin.manifest.id === "aseprite")
         || (options.godotPlayEnabled === true && plugin.manifest.id === "godot-play"),
     }));
     store.getState().setMachinePlugins("machine-studio", enabled, true);
@@ -2712,7 +2708,6 @@ function workbenchScenario(
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
     if (options.uiStudioEnabled) installUiStudioFixture();
     if (options.pbrEnabled) installThreeDPreviewerFixture(store);
-    if (options.asepriteEnabled) installAsepriteFixture();
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported);
     setPluginHostRuntime({ ...requirePluginHostRuntime(), currentContextId: () => store.getState().active.contextId });
   }
@@ -2728,7 +2723,6 @@ function workbenchScenario(
       ...(options.longChatTitle
         ? { name: "Investigate why the relay reconnect handshake drops the first frame after a TURN credential refresh" }
         : {}),
-      ...(options.asepriteEnabled ? { name: "Moonlit Courier · pixel animation" } : {}),
     }),
     { active: true },
   );
@@ -2737,11 +2731,7 @@ function workbenchScenario(
     "session-editor",
     [
       ...(options.mcpRoster ? [{ kind: "mcp_status" as const, data: MCP_ROSTER_SAMPLE }] : []),
-      ...(options.asepriteEnabled ? [
-        { kind: "user_message" as const, data: { text: "Let's create a tiny moonlit world: a fox courier on a hoverboard, a glowing skyline, and fireflies." }, ts: minutesAgo(2) },
-        { kind: "assistant_text" as const, data: { text: "The editable example is open in Pixel Studio.\n\n128 × 96 pixels · 8 animation frames · 5 layers.\n\nTry the timeline, draw on the Moon courier layer, or select a detail and choose Ask. Export the Aseprite project to keep every layer and frame, or a PNG sprite sheet for your game." }, ts: minutesAgo(1) },
-        { kind: "state_update" as const, data: { state: "idle", stopReason: "end_turn" }, ts: minutesAgo(1) },
-      ] : transcriptSample()),
+      ...transcriptSample(),
       /*
         The parent's own delegations, as the two vendors write them: Claude's `Agent` call whose result
         names the child (`agentId`), and Codex's `spawn_agent` whose result carries the child's thread
@@ -3519,7 +3509,6 @@ const MACHINE_MODELS_FRESH: MachineModel[] = [
  */
 const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
   { manifest: godotPlayManifest as MachinePluginStateMsg["manifest"], enabled: false },
-  { manifest: asepriteManifest as MachinePluginStateMsg["manifest"], enabled: false },
   {
     manifest: {
       id: "asset-studio",
@@ -3610,7 +3599,6 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
   "godot-play": { action: "godot-play:godot-play.editor", title: "Godot Play" },
-  aseprite: { action: "aseprite:aseprite.editor", title: "Pixel Studio" },
   "asset-studio": { action: "asset-studio:asset-studio.editor", title: "2D Asset Studio" },
   "3d-previewer": { action: "3d-previewer:3d-previewer.editor", title: "3D Asset Studio" },
   "ui-studio": { action: "ui-studio:ui-studio.editor", title: "UI Studio" },
@@ -6140,14 +6128,14 @@ export const SCENARIOS: Scenario[] = [
     title: "Plugin checkout isolation",
     description: "Private editor tabs survive chat and project switches with separate drafts.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true,
-      asepriteEnabled: true, secondSession: true, extraPluginProject: true }); },
+      secondSession: true, extraPluginProject: true }); },
   },
   {
     id: "plugin-sidebar-standalone",
     title: "Independent project plugins",
     description: "Four enabled editor plugins, one project and no conversations.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true,
-      asepriteEnabled: true, uiStudioEnabled: true, pbrEnabled: true, noSession: true }); },
+      uiStudioEnabled: true, pbrEnabled: true, noSession: true }); },
   },
   {
     id: "unknown-states",
@@ -9261,7 +9249,7 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: new URLSearchParams(location.search).get("mode") === "dark" ? "dark" : "light" });
       seedMachineSettings(store);
       store.getState().setActiveSession("chat-scratch");
-      const plugins = BUNDLED_PLUGIN_ROSTER.filter((plugin) => plugin.manifest.id !== "aseprite").map((plugin) => ({ ...plugin, enabled: true }));
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: true }));
       store.getState().setMachinePlugins("machine-studio", plugins);
       return renderComponent(
         store,
@@ -11180,24 +11168,6 @@ export const SCENARIOS: Scenario[] = [
         openPlugin: "3d-previewer",
       });
     },
-  },
-  {
-    id: "buddy-aseprite-pane",
-    title: "Buddy - Pixel Studio available in the plugin menu",
-    description: "The real pixel editor can be opened beside the session from its plugins menu.",
-    render() { return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true, asepriteEnabled: true }); },
-  },
-  {
-    id: "buddy-aseprite-open",
-    title: "Buddy - Moonlit Courier in Pixel Studio",
-    description: "An editable eight-frame moonlit pixel animation, with layers, drawing tools, animation playback, export and session-bound ASK.",
-    render() { return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true, asepriteEnabled: true, openPlugin: "aseprite" }); },
-  },
-  {
-    id: "buddy-aseprite-dark",
-    title: "Buddy - Pixel Studio in the dark workbench",
-    description: "The same real editor in a dark Cadre workbench, with local draft recovery.",
-    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, asepriteEnabled: true, openPlugin: "aseprite" }); },
   },
   {
     id: "buddy-godot-play-project",

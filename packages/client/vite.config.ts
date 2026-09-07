@@ -103,7 +103,6 @@ const pluginFrames: Plugin = {
   generateBundle() {
     this.emitFile({ type: "asset", fileName: "plugin-frames/pixel-engine-LICENSE.txt", source: readFileSync(resolve(__dirname, "../../plugins/asset-studio/pixel/LICENSE")) });
     for (const [url, file] of Object.entries(PLUGIN_FRAMES)) {
-      if (url.endsWith("/aseprite.html")) continue; // legacy editor fixture is development-only
       if (!existsSync(file)) throw new Error(`${PLUGIN_FRAME_HINT} (${url})`);
       this.emitFile({ type: "asset", fileName: url.slice(1), source: readFileSync(file) });
     }

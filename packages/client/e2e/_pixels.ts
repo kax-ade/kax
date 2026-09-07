@@ -1,19 +1,5 @@
-import type { Download, Locator, Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect } from "./_fixtures.js";
-import { gotoScenario } from "./_ready.js";
-
-export function pixelStudio(page: Page) {
-  return page.locator('iframe[title="Pixel Studio"]').contentFrame();
-}
-
-export async function openPixelStudio(page: Page, scenario = "buddy-aseprite-open") {
-  await gotoScenario(page, scenario);
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-  const studio = pixelStudio(page);
-  await expect(studio.locator(".px-studio")).toBeVisible();
-  await expect(studio.getByLabel("Pixel canvas", { exact: true })).toBeVisible();
-  return studio;
-}
 
 /** Read actual pixels, independent of React state and the export code. */
 export async function canvasPixels(canvas: Locator): Promise<number[]> {
@@ -28,15 +14,6 @@ export async function drawPixel(canvas: Locator, x: number, y: number): Promise<
   const bounds = await canvas.boundingBox();
   if (!bounds) throw new Error("Pixel canvas has no layout box");
   await canvas.click({ position: { x: (x + 0.5) * bounds.width / size.width, y: (y + 0.5) * bounds.height / size.height } });
-}
-
-export async function downloadedBytes(download: Download): Promise<Buffer> {
-  expect(await download.failure()).toBeNull();
-  const stream = await download.createReadStream();
-  if (!stream) throw new Error("Export did not produce a readable download");
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream) chunks.push(Buffer.from(chunk));
-  return Buffer.concat(chunks);
 }
 
 /** Chromium's PNG decoder validates the file and its full pixel content without a new dependency. */

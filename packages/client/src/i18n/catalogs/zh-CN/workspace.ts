@@ -2,9 +2,6 @@
 export const workspace = {
   pluginSidebar: {
     resumeChat: "{{chat}}（发送后继续）",
-    restoreLegacyTitle: "恢复旧版 Pixel Studio 草稿？",
-    restoreLegacyDetail: "该草稿保存时尚未记录所属连接。请确认它属于当前聊天，再恢复到此连接。",
-    restoreLegacy: "恢复草稿",
     toggle: "展开或折叠插件",
     browse: "浏览插件商店",
     heading: "插件",
