@@ -12,11 +12,11 @@ import { fileURLToPath } from "node:url";
 
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const PLUGIN_FRAME_DIR = resolve(PACKAGE_DIR, "dist-plugin");
-export const PLUGIN_FRAME_FILE = resolve(PLUGIN_FRAME_DIR, "asset-studio.html");
+export const PLUGIN_FRAME_FILE = resolve(PLUGIN_FRAME_DIR, "asset-studio.editor.html");
 
 /** Every built frame document, sorted so the policy is the same whatever order the disk lists them. */
 export function pluginFrameFiles() {
-  return readdirSync(PLUGIN_FRAME_DIR).filter((name) => name.endsWith(".html") && name !== "aseprite.html").sort().map((name) => resolve(PLUGIN_FRAME_DIR, name));
+  return readdirSync(PLUGIN_FRAME_DIR).filter((name) => name.endsWith(".html") && name !== "aseprite.editor.html").sort().map((name) => resolve(PLUGIN_FRAME_DIR, name));
 }
 export const TAURI_CONF_FILE = resolve(PACKAGE_DIR, "src-tauri", "tauri.conf.json");
 

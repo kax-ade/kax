@@ -1277,7 +1277,7 @@ mod tests {
         };
         assert_eq!(editor.id, "3d-previewer.editor");
         assert_eq!(editor.title, "3D Asset Studio");
-        assert_eq!(editor.entry, "3d-previewer.html");
+        assert_eq!(editor.entry, "frame/3d-previewer.editor.html");
     }
 
     #[test]

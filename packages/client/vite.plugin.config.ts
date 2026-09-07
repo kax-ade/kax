@@ -33,19 +33,24 @@ const __dirname = fileURLToPath(new URL(".", import.meta.url));
 
 /**
  * Every frame this build ships -- `plugin-frames.json`, the one inventory `vite.config.ts` (serving
- * and emitting) and `scripts/build-plugin-frames.mjs` (building) read too. Keys are the document
- * names under `dist-plugin/` and `/plugin-frames/`.
+ * and emitting) and `scripts/build-plugin-frames.mjs` (building) read too. Keys are the contribution
+ * ids, which are the document names under `dist-plugin/` and `/plugin-frames/`; `entry` is the
+ * source document and `plugin` the package it belongs to.
  */
 const PLUGIN_FRAMES = JSON.parse(readFileSync(resolve(__dirname, "plugin-frames.json"), "utf8")) as Record<string, {
+  plugin?: string;
   entry: string;
   upstream?: string;
   bootstrap?: string[];
   package?: string;
+  loader?: boolean;
+  testOnly?: boolean;
 }>;
 
-const FRAME = process.env.CADRE_PLUGIN_FRAME ?? "asset-studio";
+const FRAME = process.env.CADRE_PLUGIN_FRAME ?? "asset-studio.editor";
 const spec = PLUGIN_FRAMES[FRAME];
-if (spec === undefined) throw new Error(`CADRE_PLUGIN_FRAME=${FRAME} names no plugin frame; one of: ${Object.keys(PLUGIN_FRAMES).join(", ")}`);
+if (spec === undefined || spec.loader) throw new Error(`CADRE_PLUGIN_FRAME=${FRAME} names no plugin frame; one of: ${Object.keys(PLUGIN_FRAMES).filter((name) => !PLUGIN_FRAMES[name]!.loader).join(", ")}`);
+if (spec.plugin === undefined) throw new Error(`plugin frame ${FRAME} names no plugin`);
 
 const singleFile: Plugin = {
   name: "cadre-plugin-frame-single-file",
@@ -94,14 +99,16 @@ const singleFile: Plugin = {
         const override = process.env.CADRE_PLUGIN_UPSTREAM_PATH;
         const upstreamPath = override === undefined ? packageRequire.resolve(spec.upstream) : resolve(override);
         if (override !== undefined) console.log(`[cadre] ${FRAME} frame uses local upstream ${upstreamPath}`);
-        const upstream = patchUpstream(FRAME, await readFile(upstreamPath, "utf8"));
+        const upstream = patchUpstream(spec.plugin, await readFile(upstreamPath, "utf8"));
         scripts.push(upstream.replace(/<\/script/gi, "<\\/script"));
       }
       html = html.replace(/<\/script>/, () => `</script>\n${scripts.map((script) => `<script type="module">${script}</script>`).join("\n")}`);
     }
     if (/<(script|link)\b[^>]*\b(src|href)="\/assets\//.test(html)) throw new Error("plugin frame still references /assets/ after inlining");
     if (/url\((["']?)\/assets\//.test(html)) throw new Error("plugin frame still references an /assets/ file from CSS or JS after inlining");
-    await writeFile(page, html);
+    // Vite names the document after its source file; the shipped name is the inventory key.
+    await writeFile(join(outDir, `${FRAME}.html`), html);
+    if (spec.entry !== `${FRAME}.html`) await rm(page, { force: true });
     for (const file of taken) await rm(file, { force: true });
     await rm(join(outDir, "assets"), { recursive: true, force: true });
     await rm(join(outDir, "favicon.png"), { force: true });

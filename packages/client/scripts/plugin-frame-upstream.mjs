@@ -49,7 +49,7 @@ const PATCHES = {
 };
 
 /**
- * @param {string} frame the plugin frame's name in `plugin-frames.json`
+ * @param {string} frame the frame's `plugin` in `plugin-frames.json`
  * @param {string} source the upstream client script, verbatim
  */
 export function patchUpstream(frame, source) {

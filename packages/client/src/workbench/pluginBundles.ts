@@ -7,7 +7,7 @@ import { ASEPRITE_PLUGIN_ID, ASEPRITE_EDITOR_CONTRIBUTION } from "../plugins/leg
  *
  * `PluginContributionEditor.entry` (`packages/protocol/src/plugins.ts`) is "where the host loads a
  * UI contribution's code from, relative to the plugin's own bundle", and Asset Studio's says
- * `asset-studio.html`. It is tempting to hand that to `iframe.src`, and it would be the single worst
+ * `frame/asset-studio.editor.html`. It is tempting to hand that to `iframe.src`, and it would be the single worst
  * line in this feature: even a malformed local manifest could otherwise choose a URL loaded into
  * this page. `//evil.example/x.js` is a protocol-relative absolute URL that a naive
  * `/plugins/${entry}` join does not defuse, and even a fully sanitised same-origin path is a
@@ -49,16 +49,16 @@ import { ASSET_STUDIO_EDITOR_CONTRIBUTION, ASSET_STUDIO_PLUGIN_ID } from "../plu
  * a rollup input in `vite.config.ts`, so it exists as a real document in both the desktop bundle
  * and the web build.
  */
-export const ASSET_STUDIO_BUNDLE_URL = "/plugin-frames/asset-studio.html";
+export const ASSET_STUDIO_BUNDLE_URL = "/plugin-frames/asset-studio.editor.html";
 /** The bundled Desktop Pet widget document, built by the same config into the same directory. */
-export const DESKTOP_PET_BUNDLE_URL = "/plugin-frames/desktop-pet.html";
+export const DESKTOP_PET_BUNDLE_URL = "/plugin-frames/desktop-pet.widget.html";
 /** The bundled UI Studio editor document: the host runtime plus the upstream design client. */
-export const UI_STUDIO_BUNDLE_URL = "/plugin-frames/ui-studio.html";
+export const UI_STUDIO_BUNDLE_URL = "/plugin-frames/ui-studio.editor.html";
 /** Upstream PBRRender, hosted as a sandboxed editor and fed over the plugin byte bridge. */
-export const THREE_D_PREVIEWER_BUNDLE_URL = "/plugin-frames/3d-previewer.html";
+export const THREE_D_PREVIEWER_BUNDLE_URL = "/plugin-frames/3d-previewer.editor.html";
 /** Every frame document this build ships; `pluginAssetOrigin.ts` fetches each once at boot. */
-export const ASEPRITE_BUNDLE_URL = "/plugin-frames/aseprite.html";
-export const GODOT_PLAY_BUNDLE_URL = "/plugin-frames/godot-play.html";
+export const ASEPRITE_BUNDLE_URL = "/plugin-frames/aseprite.editor.html";
+export const GODOT_PLAY_BUNDLE_URL = "/plugin-frames/godot-play.editor.html";
 export const PLUGIN_BUNDLE_URLS: readonly string[] = [
   ASSET_STUDIO_BUNDLE_URL, DESKTOP_PET_BUNDLE_URL, UI_STUDIO_BUNDLE_URL, THREE_D_PREVIEWER_BUNDLE_URL, ...(import.meta.env?.DEV ? [ASEPRITE_BUNDLE_URL] : []), GODOT_PLAY_BUNDLE_URL,
 ];
