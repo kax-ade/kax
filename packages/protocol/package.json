@@ -12,6 +12,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./plugin-anchors": {
+      "types": "./dist/plugin-anchors.d.ts",
+      "import": "./dist/plugin-anchors.js"
     }
   },
   "files": ["dist", "schema/generated"],

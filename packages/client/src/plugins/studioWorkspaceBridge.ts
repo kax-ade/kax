@@ -1,5 +1,5 @@
 import { saveStudioExport } from "../platform/studio-export.js";
-import { registerPluginBridgeMethod, pluginBridgeBinaryResult, type PluginBridgeIdentity } from '../workbench/pluginBridge.js';
+import { registerMachinePluginBridgeMethod, pluginBridgeBinaryResult, type PluginMachineBridgeIdentity } from '../workbench/pluginBridge.js';
 import { pluginScopeKey } from '../workbench/pluginContext.js';
 import { beginPluginSave, finishPluginSave } from '../workbench/pluginSaves.js';
 import { requirePluginHostRuntime } from './hostRuntime.js';
@@ -11,8 +11,8 @@ type Draft = { bytes: Uint8Array; name: string; path: string; workspace: string;
 const recovered = new Map<string, Draft>();
 const recoveredLatest = new Map<string, string>();
 let database: Promise<IDBDatabase> | undefined;
-const scope = (identity: PluginBridgeIdentity) => pluginScopeKey(identity);
-const draftKey = (identity: PluginBridgeIdentity, path: string, workspace: string) => JSON.stringify([scope(identity), identity.machineId, identity.sessionId, workspace, path]);
+const scope = (identity: PluginMachineBridgeIdentity) => pluginScopeKey(identity);
+const draftKey = (identity: PluginMachineBridgeIdentity, path: string, workspace: string) => JSON.stringify([scope(identity), identity.machineId, identity.sessionId, workspace, path]);
 function db(): Promise<IDBDatabase> {
   return database ??= new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open('cadre.asset-studio.documents', 1);
@@ -38,13 +38,13 @@ export function registerStudioWorkspaceBridge(): () => void {
   type Transfer = { controller: AbortController; bytes: Uint8Array; offset: number; total: number; meta: Record<string, any>; scope: string; timer: ReturnType<typeof setTimeout>; finish?: (ok: boolean) => void };
   const transfers = new Map<string, Transfer>(); let reserved = 0;
   function drop(id: string, ok = false) { const item = transfers.get(id); if (!item) return; transfers.delete(id); reserved -= item.total; clearTimeout(item.timer); item.controller.abort(); item.finish?.(ok); }
-  function allocate(id: string, identity: PluginBridgeIdentity, total: number, meta: Record<string, any>, bytes?: Uint8Array): Transfer {
+  function allocate(id: string, identity: PluginMachineBridgeIdentity, total: number, meta: Record<string, any>, bytes?: Uint8Array): Transfer {
     if (!Number.isSafeInteger(total) || total < 1 || total > LIMIT || reserved + total > BUDGET || transfers.has(id)) throw new Error('Studio transfer memory budget exceeded.');
     const result = { controller: new AbortController(), bytes: bytes ?? new Uint8Array(total), offset: 0, total, meta, scope: scope(identity), timer: setTimeout(() => drop(id), 600_000) };
     transfers.set(id, result); reserved += total; return result;
   }
-  function own(id: string, identity: PluginBridgeIdentity): Transfer { const item = transfers.get(id); if (!item || item.scope !== scope(identity)) throw new Error('Transfer expired.'); return item; }
-  const register = (method: string, options: Parameters<typeof registerPluginBridgeMethod>[3]) => disposers.push(registerPluginBridgeMethod('asset-studio', 'asset-studio.editor', method, options));
+  function own(id: string, identity: PluginMachineBridgeIdentity): Transfer { const item = transfers.get(id); if (!item || item.scope !== scope(identity)) throw new Error('Transfer expired.'); return item; }
+  const register = (method: string, options: Parameters<typeof registerMachinePluginBridgeMethod>[3]) => disposers.push(registerMachinePluginBridgeMethod('asset-studio', 'asset-studio.editor', method, options));
   register('host.appearance', { handler: () => ({ dark: document.documentElement.classList.contains('dark') }) });
   register('host.bytes.put', { inputBytesLimit: CHUNK, retainOnReload: true, handler: async (raw, identity, context) => {
     const p = object(raw), id = `${scope(identity)}:${string(p.id)}`, bytes = context.bytes;

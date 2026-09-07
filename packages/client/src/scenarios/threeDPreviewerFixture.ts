@@ -255,7 +255,7 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
   if (installed !== undefined) return installed;
   const rendered: ViewerRendered[] = [];
   const unregister = registerThreeDPreviewerBridge({
-    workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId, pluginId: "3d-previewer", contributionId: "3d-previewer.editor" }),
+    workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId }),
     fileSystemFor: workbenchFileSystem,
     onRendered: (_identity, report) => { rendered.push(report); },
   });

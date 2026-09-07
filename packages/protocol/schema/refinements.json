@@ -1,26 +1,159 @@
 {
   "BinaryFrameHeader": {
     "$comment": "src/binary.ts:74 - a shell.* frame may never carry sessionId",
-    "if": { "required": ["type"], "properties": { "type": { "type": "string", "pattern": "^shell\\." } } },
-    "then": { "properties": { "sessionId": false } }
+    "if": {
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "pattern": "^shell\\."
+        }
+      }
+    },
+    "then": {
+      "properties": {
+        "sessionId": false
+      }
+    }
   },
   "SessionOccupant": {
     "$comment": "src/events.ts:192 - (kind===\"process\") === (pid!==undefined)",
-    "if": { "required": ["kind"], "properties": { "kind": { "const": "process" } } },
-    "then": { "required": ["pid"], "properties": { "pid": true } },
-    "else": { "properties": { "pid": false } }
+    "if": {
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "const": "process"
+        }
+      }
+    },
+    "then": {
+      "required": [
+        "pid"
+      ],
+      "properties": {
+        "pid": true
+      }
+    },
+    "else": {
+      "properties": {
+        "pid": false
+      }
+    }
   },
   "RelayFrame": {
     "$comment": "src/relay.ts:287 - scope===\"session\" requires sessionId",
-    "if": { "required": ["scope"], "properties": { "scope": { "const": "session" } } },
-    "then": { "required": ["sessionId"], "properties": { "sessionId": true } }
+    "if": {
+      "required": [
+        "scope"
+      ],
+      "properties": {
+        "scope": {
+          "const": "session"
+        }
+      }
+    },
+    "then": {
+      "required": [
+        "sessionId"
+      ],
+      "properties": {
+        "sessionId": true
+      }
+    }
   },
   "WorkspaceArchiveSettingsRequest": {
     "$comment": "src/relay.ts:883 - recoveryMode===\"org-key\" requires a non-blank orgRecoveryPublicKey",
-    "if": { "required": ["recoveryMode"], "properties": { "recoveryMode": { "const": "org-key" } } },
+    "if": {
+      "required": [
+        "recoveryMode"
+      ],
+      "properties": {
+        "recoveryMode": {
+          "const": "org-key"
+        }
+      }
+    },
     "then": {
-      "required": ["orgRecoveryPublicKey"],
-      "properties": { "orgRecoveryPublicKey": { "type": "string", "pattern": "\\S" } }
+      "required": [
+        "orgRecoveryPublicKey"
+      ],
+      "properties": {
+        "orgRecoveryPublicKey": {
+          "type": "string",
+          "pattern": "\\S"
+        }
+      }
+    }
+  },
+  "PluginScope": {
+    "$comment": "src/plugins.ts - scope.min must not exceed scope.max over app < machine < project < session",
+    "if": {
+      "required": [
+        "min"
+      ],
+      "properties": {
+        "min": {
+          "const": "machine"
+        }
+      }
+    },
+    "then": {
+      "properties": {
+        "max": {
+          "enum": [
+            "machine",
+            "project",
+            "session"
+          ]
+        }
+      }
+    },
+    "else": {
+      "if": {
+        "required": [
+          "min"
+        ],
+        "properties": {
+          "min": {
+            "const": "project"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "max": {
+            "enum": [
+              "project",
+              "session"
+            ]
+          }
+        }
+      },
+      "else": {
+        "if": {
+          "required": [
+            "min"
+          ],
+          "properties": {
+            "min": {
+              "const": "session"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "max": {
+              "enum": [
+                "session"
+              ]
+            }
+          }
+        }
+      }
     }
   }
 }

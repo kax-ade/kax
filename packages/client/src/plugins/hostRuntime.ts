@@ -51,7 +51,7 @@ export interface PluginHostRuntime {
    * See `pluginBridge.ts`'s `PluginBridgeSession` for where it is consulted.
    */
   currentContextId?(): string;
-  canWrite(machineId: string, sessionId?: string, workspacePath?: string, contextId?: string): boolean;
+  canWrite(machineId: string | undefined, sessionId?: string, workspacePath?: string, contextId?: string): boolean;
   /** One `plugin.call`, bound to exactly the identity the bridge validated. Resolves the result. */
   call(identity: PluginIdentity, method: string, params?: unknown): Promise<unknown>;
   /** Bulk bytes out, over the binary frame path. Resolves with the `plugin.result` payload. */

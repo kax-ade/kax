@@ -910,6 +910,10 @@ impl SessionHost for DaemonHost {
                     );
                     return;
                 }
+                if let Some(message) = crate::plugins::scope_refusal(call) {
+                    service.refuse(service_ctx.as_ref(), call, &message);
+                    return;
+                }
                 let call = call.clone();
                 // Admit synchronously: disconnect must see even work not yet polled.
                 let work = service.handle_authorized(call, service_ctx, generation);

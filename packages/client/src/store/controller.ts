@@ -10,6 +10,7 @@ import type {
   MachineModelVersion,
   LoopSchedule,
   MachinePluginStateMsg,
+  PluginScopeLevelMsg,
   NodeRuntimeResolutionMsg,
   MachineProvider,
   MentionRef,
@@ -214,6 +215,7 @@ export interface MachineModelsSnapshot {
  */
 export interface MachinePluginsSnapshot {
   supportsProjectContext?: boolean;
+  supportedLevels?: PluginScopeLevelMsg[];
   plugins: readonly MachinePluginStateMsg[];
 }
 
@@ -2590,7 +2592,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if ((pluginsApplied.get(machineId) ?? 0) >= seq) return;
       pluginsApplied.set(machineId, seq);
     }
-    store.getState().setMachinePlugins(machineId, snapshot.plugins, snapshot.supportsProjectContext, store.getState().active.contextId);
+    store.getState().setMachinePlugins(machineId, snapshot.plugins, { supportsProjectContext: snapshot.supportsProjectContext, supportedLevels: snapshot.supportedLevels }, store.getState().active.contextId);
     mirrorMachinePlugins(machineId, snapshot.plugins);
     pluginRoster.set(machineId, { phase: "known" });
   }
@@ -3133,7 +3135,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       });
     }
     if (event.type === "machine.plugins.result") {
-      settlePlugins(event.requestId, event.machineId, event.revision, { plugins: event.plugins, supportsProjectContext: event.supportsProjectContext });
+      settlePlugins(event.requestId, event.machineId, event.revision, { plugins: event.plugins, supportsProjectContext: event.supportsProjectContext, supportedLevels: event.supportedLevels });
     }
     if (event.type === "machine.plugins.config.result") {
       settlePluginConfig(event);
