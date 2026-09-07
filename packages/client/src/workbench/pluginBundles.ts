@@ -45,6 +45,7 @@ import uiStudioManifest from "../../../../plugins/ui-studio/manifest.json" with 
 import threeDPreviewerManifest from "../../../../plugins/3d-previewer/manifest.json" with { type: "json" };
 import godotPlayManifest from "../../../../plugins/godot-play/manifest.json" with { type: "json" };
 import zeroThemeManifest from "../../../../plugins/zero-theme/manifest.json" with { type: "json" };
+import gearZeroSyncManifest from "../../../../plugins/gear-zero-sync/manifest.json" with { type: "json" };
 
 /**
  * The bundled Asset Studio editor document.
@@ -92,7 +93,7 @@ const BUNDLES = new Map<string, string>([
  * here rather than from a hand-written table keyed on id.
  */
 const MANIFESTS: ReadonlyMap<string, PluginManifestMsg> = new Map(
-  [assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest]
+  [assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest, gearZeroSyncManifest]
     .map((manifest) => [manifest.id, manifest as PluginManifestMsg] as const),
 );
 
