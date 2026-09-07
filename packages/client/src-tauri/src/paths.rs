@@ -21,9 +21,10 @@ pub struct Paths {
     pub native_cli: Option<String>,
     pub state_dir: String,
     pub is_dev: bool,
-    /// The packaged plugin bundles (one `service.mjs` and `node_modules` per service plugin, under
-    /// `plugin-bundles/`), handed to the daemon as `CADRE_PLUGIN_ROOT`. `null` in dev, where the
-    /// daemon finds the checkout's copies itself.
+    /// The packaged plugin bundles (one package directory per bundled plugin under
+    /// `plugin-bundles/`, each with its `manifest.json`), handed to the daemon as
+    /// `CADRE_PLUGIN_ROOT`. `null` in dev, where the daemon reads the checkout's
+    /// `plugins/*/dist` itself.
     ///
     /// No Node runtime rides with it: the daemon finds one on the machine, or the person chooses or
     /// downloads one from Settings (`crates/cadred/src/node_runtime.rs`). The 30 MB sidecar this
@@ -144,32 +145,39 @@ pub fn resolve_native_cli(
     exists(&resource).then_some(resource)
 }
 
-/// Where the plugin bundles were installed, relative to the resource directory. One directory per
-/// bundled service plugin sits under it (`asset-studio/`, `ui-studio/`), each holding that
-/// plugin's `service.mjs` and `node_modules`; the daemon joins `<plugin id>/service.mjs` itself.
+/// Where the plugin bundles were installed, relative to the resource directory. One package
+/// directory per bundled plugin sits under it (`scripts/pack-sidecar.mjs` copies each
+/// `plugins/<dir>/dist/` there as `<id>/`), each holding that plugin's `manifest.json`, its frame
+/// documents, its icon and -- for a service -- `service/` with its `node_modules`; the daemon reads
+/// the manifests itself.
 pub const PLUGIN_BUNDLES_DIR: &str = "plugin-bundles";
 
-/// The service plugins `scripts/pack-sidecar.mjs` installs there -- what proves the directory is a
-/// real bundle rather than the empty placeholder `build.rs` creates for a debug build.
-pub const PLUGIN_BUNDLE_IDS: [&str; 2] = ["asset-studio", "ui-studio"];
-
-/// The packaged plugin bundles: `<resources>/plugin-bundles`, when at least one bundled plugin's
-/// `service.mjs` is there. `None` in dev (the daemon resolves the checkout itself) and when no
-/// bundle is present — the daemon then reports the plugins unavailable rather than running a
-/// checkout's copy from an installed app.
+/// The packaged plugin bundles: `<resources>/plugin-bundles`, when at least one package's
+/// `manifest.json` is there -- which is what proves the directory is a real bundle rather than the
+/// empty placeholder `build.rs` creates for a debug build. `None` in dev (the daemon reads the
+/// checkout's `plugins/*/dist`) and when no package is present -- the daemon then reports the
+/// plugins unavailable rather than running a checkout's copy from an installed app.
+///
+/// `has_manifest` is asked of the *root*, not of a list of ids: which plugins are bundled is decided
+/// by what the packer copied, and a compiled roster here would be a second list to keep in step.
 pub fn resolve_plugin_bundle(
     is_dev: bool,
     resource_dir: Option<&Path>,
-    exists: &dyn Fn(&Path) -> bool,
+    has_manifest: &dyn Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
     if is_dev {
         return None;
     }
     let root = without_verbatim_prefix(resource_dir?).join(PLUGIN_BUNDLES_DIR);
-    PLUGIN_BUNDLE_IDS
-        .iter()
-        .any(|plugin| exists(&root.join(plugin).join("service.mjs")))
-        .then_some(root)
+    has_manifest(&root).then_some(root)
+}
+
+/// Whether any immediate child of `root` is a package: a directory with a `manifest.json` in it.
+/// The predicate `main.rs` hands to [`resolve_plugin_bundle`]; an unreadable root is no bundle.
+pub fn any_child_has_manifest(root: &Path) -> bool {
+    std::fs::read_dir(root)
+        .map(|entries| entries.flatten().any(|entry| entry.path().join("manifest.json").is_file()))
+        .unwrap_or(false)
 }
 
 /// Strip Windows' **verbatim** prefix (`\\?\`) from a path, leaving one that can be spawned.
@@ -265,9 +273,8 @@ fn unrepresentable_in_win32(component: &std::path::Component<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        resolve_native_cli, resolve_plugin_bundle, state_dir_from, without_verbatim_prefix,
-        DEV_NATIVE_CLI_DIRS,
-        NATIVE_CLI_STEM,
+        any_child_has_manifest, resolve_native_cli, resolve_plugin_bundle, state_dir_from,
+        without_verbatim_prefix, DEV_NATIVE_CLI_DIRS, NATIVE_CLI_STEM,
     };
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -986,21 +993,43 @@ mod tests {
         }
     }
 
+    /// The bundle root is handed down when the predicate finds a package in it, and only then: the
+    /// resolver asks about the *root* (so which plugins are bundled is the packer's decision, not a
+    /// compiled list), never resolves in dev, and needs a resource directory to look under.
     #[test]
-    fn the_plugin_bundle_needs_its_service_and_never_resolves_in_dev() {
+    fn the_plugin_bundle_needs_a_package_manifest_and_never_resolves_in_dev() {
         let resource = if cfg!(windows) {
             Path::new(r"C:\Program Files\Gear Cadre\resources")
         } else {
             Path::new("/Applications/Gear Cadre.app/Contents/Resources")
         };
         let root = resource.join("plugin-bundles");
-        let studio = root.join("asset-studio/service.mjs").to_string_lossy().into_owned();
-        let ui_studio = root.join("ui-studio/service.mjs").to_string_lossy().into_owned();
-        assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[&studio, &ui_studio])), Some(root.clone()));
-        // One bundle is enough to hand the directory down; the daemon reports the other missing.
-        assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[&ui_studio])), Some(root.clone()));
-        assert_eq!(resolve_plugin_bundle(true, Some(resource), &only(&[&studio])), None);
+        let root_text = root.to_string_lossy().into_owned();
+        let asked = std::cell::RefCell::new(Vec::<PathBuf>::new());
+        let has_manifest = |path: &Path| {
+            asked.borrow_mut().push(path.to_path_buf());
+            only(&[&root_text])(path)
+        };
+        assert_eq!(resolve_plugin_bundle(false, Some(resource), &has_manifest), Some(root.clone()));
+        assert_eq!(asked.borrow().as_slice(), &[root.clone()], "the predicate is asked of the bundle root");
+        assert_eq!(resolve_plugin_bundle(true, Some(resource), &has_manifest), None);
         assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[])), None);
-        assert_eq!(resolve_plugin_bundle(false, None, &only(&[&studio])), None);
+        assert_eq!(resolve_plugin_bundle(false, None, &has_manifest), None);
+    }
+
+    /// The real predicate against a real directory: a package is a child with a `manifest.json`; a
+    /// child without one, a bare file, an empty root and a missing root are not.
+    #[test]
+    fn a_bundle_root_is_recognised_by_a_child_package_manifest() {
+        let root = std::env::temp_dir().join(format!("cadre-plugin-bundles-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        assert!(!any_child_has_manifest(&root), "a missing root holds no package");
+        fs::create_dir_all(root.join("leftover")).unwrap();
+        fs::write(root.join("manifest.json"), "{}").unwrap();
+        assert!(!any_child_has_manifest(&root), "a manifest at the root itself is not a package");
+        fs::create_dir_all(root.join("asset-studio")).unwrap();
+        fs::write(root.join("asset-studio").join("manifest.json"), "{}").unwrap();
+        assert!(any_child_has_manifest(&root));
+        fs::remove_dir_all(&root).unwrap();
     }
 }

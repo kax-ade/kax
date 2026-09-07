@@ -1,0 +1,195 @@
+#!/usr/bin/env node
+// Build every plugin under `plugins/` into its package directory, `plugins/<dir>/dist/`:
+//
+//   manifest.json                copied
+//   icon.svg | icon.png          copied when the manifest names one
+//   frame/<contribution>.html    one `vite build -c vite.plugin.config.ts` per editor/widget
+//                                contribution (Rollup allows `inlineDynamicImports` for one input)
+//   service/…                    the service files, the shared IPC helper, and a hoisted --prod
+//                                node_modules for `--target` (the host by default)
+//
+// `dist/` is what the dev daemon reads (`crates/cadred/src/plugins/packages.rs` walks up to the
+// checkout's `plugins/*/dist`), what `pack-sidecar.mjs` copies into the app's `plugin-bundles/`,
+// and what `cadre plugin pack` archives. One layout, three consumers.
+//
+// The app itself ships one frame document that is not a package's: the loader
+// (`plugin-frames.json`'s `loader: true` entry), built into `dist-plugin/` where
+// `plugin-frame-csp.mjs` hashes it. Package frames run through the loader as `blob:` modules, so
+// the loader is the only inline script the shipped policy has to name (spec 2026-09-08 §3.3).
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawnPnpmSync } from "./pnpm-command.mjs";
+
+const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+export const PLUGINS_ROOT = resolve(PACKAGE_DIR, "../../plugins");
+/** The app's own frame output: the loader, plus test-only frames when `CADRE_PLUGIN_TEST_FRAMES=1`. */
+export const LOADER_DIST = resolve(PACKAGE_DIR, "dist-plugin");
+export const FRAMES = JSON.parse(readFileSync(resolve(PACKAGE_DIR, "plugin-frames.json"), "utf8"));
+/** The service half of `cadre-plugin-ipc`; copied beside each service once Task 10 creates it. */
+const IPC_HELPER = resolve(PLUGINS_ROOT, "frame-runtime/service-ipc.mjs");
+
+/**
+ * Every service's files beyond its entry, and what its node_modules must hold to run. `required`
+ * are paths relative to `service/` whose absence means the package would not run on the target --
+ * checked after the install rather than trusted to it.
+ */
+const SERVICES = {
+  "asset-studio": {
+    files: ["service.mjs", "storage.mjs", "workspace.mjs", "images.mjs", "pixel/ase-codec.js", "pixel/editor.js", "pixel/LICENSE"],
+    // `sharp` is native and per-platform: the *target's* binary, or the build fails.
+    required: (arch) => [join("node_modules", "@img", arch.sharp), join("node_modules", "saxes", "saxes.js")],
+  },
+  "ui-studio": {
+    files: ["service.mjs"],
+    // Pure JS (`pngjs`), plus the GDScript worker the service launches inside Godot.
+    required: () => [join("node_modules", "ui-studio", "godot", "worker.gd"), join("node_modules", "pngjs", "package.json")],
+  },
+};
+
+/** `{ id, dir, manifest }` for every `plugins/<dir>/manifest.json`. */
+export function listPackages(root = PLUGINS_ROOT) {
+  return readdirSync(root).sort().flatMap((name) => {
+    const dir = join(root, name);
+    const manifestPath = join(dir, "manifest.json");
+    if (!statSync(dir).isDirectory() || !existsSync(manifestPath)) return [];
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    return [{ id: manifest.id, dir, manifest }];
+  });
+}
+
+/** Which `plugin-frames.json` entry builds each editor/widget contribution, and where it lands. */
+export function frameOutputs(manifest, frames = FRAMES) {
+  return manifest.contributions.filter((c) => c.kind === "editor" || c.kind === "widget").map((c) => {
+    const spec = frames[c.id];
+    if (spec === undefined || spec.plugin !== manifest.id) throw new Error(`no plugin-frames.json entry builds ${c.id}`);
+    return { name: c.id, entry: spec.entry, spec, out: c.entry };
+  });
+}
+
+/** pnpm's `supportedArchitectures` vocabulary for a target triple, so `sharp` resolves for it. */
+export function pnpmArchitecture(tripleName) {
+  const os = tripleName.includes("windows") ? "win32" : tripleName.includes("darwin") ? "darwin" : "linux";
+  const cpu = tripleName.startsWith("aarch64") ? "arm64" : "x64";
+  return { os, cpu, sharp: `sharp-${os}-${cpu}` };
+}
+
+function run(argv, opts) {
+  const result = spawnPnpmSync(argv, { stdio: "inherit", ...opts });
+  if (result.error !== undefined) throw result.error;
+  if (result.status !== 0) throw new Error(`pnpm ${argv.join(" ")} exited ${result.status}`);
+}
+
+/** One single-file frame document, `outDir/outFile`, from the `plugin-frames.json` entry `name`. */
+export function buildFrame(name, outDir, outFile) {
+  run(["exec", "vite", "build", "-c", "vite.plugin.config.ts"], {
+    cwd: PACKAGE_DIR,
+    env: { ...process.env, CADRE_PLUGIN_FRAME: name, CADRE_PLUGIN_FRAME_OUT: outDir, CADRE_PLUGIN_FRAME_FILE: outFile },
+  });
+}
+
+/**
+ * The loader frame the app itself ships, into `dist-plugin/` where the CSP script hashes it. Under
+ * `CADRE_PLUGIN_TEST_FRAMES=1` the `testOnly` frames land beside it: they belong to no package
+ * (`plugins/aseprite/` has no manifest) and only the dev server and the e2e suite load them.
+ */
+export function buildLoaderFrame() {
+  const loader = Object.entries(FRAMES).find(([, spec]) => spec.loader === true);
+  if (loader === undefined) throw new Error("plugin-frames.json names no `loader: true` entry");
+  rmSync(LOADER_DIST, { recursive: true, force: true });
+  buildFrame(loader[0], LOADER_DIST, `${loader[0]}.html`);
+  if (process.env.CADRE_PLUGIN_TEST_FRAMES === "1") {
+    for (const [name, spec] of Object.entries(FRAMES)) {
+      if (spec.testOnly === true) buildFrame(name, LOADER_DIST, `${name}.html`);
+    }
+  }
+}
+
+export function buildPackage({ id, dir, manifest }, triple) {
+  const dist = join(dir, "dist");
+  rmSync(dist, { recursive: true, force: true });
+  mkdirSync(dist, { recursive: true });
+  cpSync(join(dir, "manifest.json"), join(dist, "manifest.json"));
+  if (manifest.icon) cpSync(join(dir, manifest.icon), join(dist, manifest.icon));
+  for (const frame of frameOutputs(manifest)) {
+    if (frame.spec.testOnly && process.env.CADRE_PLUGIN_TEST_FRAMES !== "1") continue;
+    buildFrame(frame.name, join(dist, "frame"), frame.out.replace(/^frame\//, ""));
+  }
+  const service = manifest.contributions.find((c) => c.kind === "service" && c.entry !== undefined);
+  if (service) buildService(id, dir, dist, service, triple);
+  console.log(`[cadre] plugin package built: ${id} -> ${dist}`);
+}
+
+/**
+ * `dist/service/`: the entry and its sibling files, the versioned upstream tarball and a hoisted
+ * `node_modules` (no symlinks -- Tauri's resource bundler does not preserve them). A standalone
+ * install rather than `pnpm deploy`: deploy records its `--prod` and linker settings in the
+ * workspace's own `node_modules`, and every later `pnpm` command then refuses to run until the
+ * tree is reinstalled. For a cross-target build a platform-specific binary is resolved for the
+ * *target*, and its absence fails the build rather than shipping the host's.
+ */
+function buildService(id, dir, dist, service, triple) {
+  const table = SERVICES[id];
+  if (table === undefined) throw new Error(`${id} declares a service entry but scripts/build-plugin-packages.mjs lists no files for it`);
+  const arch = pnpmArchitecture(triple);
+  const out = join(dist, "service");
+  mkdirSync(join(out, "vendor"), { recursive: true });
+  for (const file of table.files) {
+    mkdirSync(dirname(join(out, file)), { recursive: true });
+    cpSync(join(dir, file), join(out, file));
+  }
+  // Task 10 creates the helper; until then a service carries its own copy of the framing code.
+  if (existsSync(IPC_HELPER)) cpSync(IPC_HELPER, join(out, "cadre-ipc.mjs"));
+  const vendor = join(dir, "vendor");
+  if (existsSync(vendor)) {
+    for (const tarball of readdirSync(vendor)) cpSync(join(vendor, tarball), join(out, "vendor", tarball));
+  }
+  // Only what the service needs. `react` is the browser half's peer, the upstream package's own
+  // peers are the DSH host it came from, and a `workspace:` dependency is the frame runtime the
+  // browser half imports -- none of which this directory has or needs.
+  const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+  const dependencies = Object.fromEntries(
+    Object.entries(pkg.dependencies ?? {}).filter(([, spec]) => !String(spec).startsWith("workspace:")),
+  );
+  const installable = { name: pkg.name, version: pkg.version, private: true, type: "module", dependencies };
+  writeFileSync(join(out, "package.json"), `${JSON.stringify(installable, null, 2)}\n`);
+  const argv = [
+    "install", "--prod", "--ignore-workspace", "--prefer-offline",
+    "--config.node-linker=hoisted",
+    "--config.auto-install-peers=false",
+    "--config.strict-peer-dependencies=false",
+    `--config.supportedArchitectures.os=${arch.os}`,
+    `--config.supportedArchitectures.cpu=${arch.cpu}`,
+  ];
+  console.log(`pnpm ${argv.join(" ")} (in ${out})`);
+  run(argv, { cwd: out, env: { ...process.env, CI: "true" } });
+  // `.bin` holds the only symlinks a hoisted install leaves, and nothing runs them.
+  rmSync(join(out, "node_modules", ".bin"), { recursive: true, force: true });
+  rmSync(join(out, "pnpm-lock.yaml"), { force: true });
+  const expected = [service.entry.replace(/^service\//, ""), ...table.required(arch)];
+  for (const required of expected) {
+    if (!existsSync(join(out, required))) throw new Error(`plugin package ${id} is missing ${required}; it would not run on ${triple}`);
+  }
+}
+
+/**
+ * The host's target triple, read from `rustc` rather than assembled from `process.platform`, so
+ * the string matches what `pack-sidecar.mjs` and `tauri build` use byte for byte.
+ */
+export function hostTriple() {
+  const line = execFileSync("rustc", ["-vV"], { encoding: "utf8" }).split(/\r?\n/).find((l) => l.startsWith("host:"));
+  if (line === undefined) throw new Error("rustc -vV printed no host line");
+  return line.slice("host:".length).trim();
+}
+
+/** Every package, plus the loader. `TAURI_ENV_TARGET_TRIPLE` is what a `tauri build --target …` sets. */
+export function buildPluginPackages(triple = process.env.TAURI_ENV_TARGET_TRIPLE || hostTriple()) {
+  buildLoaderFrame();
+  for (const pkg of listPackages()) buildPackage(pkg, triple);
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const target = process.argv.indexOf("--target");
+  buildPluginPackages(target >= 0 ? process.argv[target + 1] : undefined);
+}

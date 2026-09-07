@@ -27,8 +27,12 @@ export default function globalSetup(): void {
   buildPluginFrame();
 }
 
-/** `dist-plugin/*.html`: the vite dev server serves them and the plugin pane and widgets load them. */
+/**
+ * The plugin packages (`plugins/<dir>/dist/`) and the loader (`dist-plugin/`): the vite dev server
+ * serves their frames and the plugin pane and widgets load them. `CADRE_PLUGIN_TEST_FRAMES` adds
+ * the test-only frames the aseprite specs open.
+ */
 function buildPluginFrame(): void {
-  const result = spawnSync("node", ["scripts/build-plugin-frames.mjs"], { stdio: "inherit", env: { ...process.env, CADRE_PLUGIN_TEST_FRAMES: "1" } });
-  if (result.status !== 0) throw new Error(`the plugin frames did not build (exit ${result.status})`);
+  const result = spawnSync("node", ["scripts/build-plugin-packages.mjs"], { stdio: "inherit", env: { ...process.env, CADRE_PLUGIN_TEST_FRAMES: "1" } });
+  if (result.status !== 0) throw new Error(`the plugin packages did not build (exit ${result.status})`);
 }

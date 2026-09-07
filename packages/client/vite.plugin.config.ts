@@ -1,16 +1,22 @@
 /**
- * A plugin frame as **one self-contained HTML file** in `dist-plugin/` -- one frame per build,
- * chosen by `CADRE_PLUGIN_FRAME` (`scripts/build-plugin-frames.mjs` runs this once per frame, since
- * Rollup refuses `inlineDynamicImports` with more than one input).
+ * A plugin frame as **one self-contained HTML file** -- one frame per build, chosen by
+ * `CADRE_PLUGIN_FRAME` (`scripts/build-plugin-packages.mjs` runs this once per frame, since Rollup
+ * refuses `inlineDynamicImports` with more than one input), written to
+ * `CADRE_PLUGIN_FRAME_OUT/CADRE_PLUGIN_FRAME_FILE`: a package's `plugins/<dir>/dist/frame/
+ * <contribution>.html`, or `dist-plugin/plugin-frame-loader.html` for the loader.
  *
  * The frame is `sandbox="allow-scripts"` and loaded through `iframe.srcdoc`, so its document has an
  * opaque origin: it cannot fetch this origin's chunks (`'self'` matches nothing for an opaque origin),
  * cannot fetch a `blob:` this page minted (blob URLs are origin-bound), and a loopback `http://`
- * server is mixed content under WebKit's secure `tauri://` page. What it *can* run is an inline
- * module script whose hash the shipped CSP names -- `scripts/plugin-frame-csp.mjs` computes that
- * hash from this file's output and `scripts/tauri.mjs` hands it to Tauri. Hence one file: every
- * chunk inlined (`inlineDynamicImports`), the stylesheet inlined, every asset a `data:` URL, nothing
- * left to fetch.
+ * server is mixed content under WebKit's secure `tauri://` page. Hence one file: every chunk inlined
+ * (`inlineDynamicImports`), the stylesheet inlined, every asset a `data:` URL, nothing left to fetch.
+ *
+ * What the frame *can* run is an inline module script the shipped CSP admits. The **loader** is the
+ * one document whose inline script the policy names by hash -- `scripts/plugin-frame-csp.mjs`
+ * computes that hash from `dist-plugin/` and `scripts/tauri.mjs` hands it to Tauri. A package frame
+ * is not hashed: the loader receives its document from the host and runs each of its
+ * `<script type="module">`s as a `blob:` import, which the policy admits with `script-src blob:`
+ * (spec 2026-09-08 §3.3). The two are built by this same config; only the destination differs.
  *
  * Upstream clients are side-effect scripts that register themselves through
  * `window.__ModuleLoader__` as it runs, so it cannot be bundled: inlining a dynamic `import()` of it
@@ -32,10 +38,10 @@ import { patchUpstream } from "./scripts/plugin-frame-upstream.mjs";
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 
 /**
- * Every frame this build ships -- `plugin-frames.json`, the one inventory `vite.config.ts` (serving
- * and emitting) and `scripts/build-plugin-frames.mjs` (building) read too. Keys are the contribution
- * ids, which are the document names under `dist-plugin/` and `/plugin-frames/`; `entry` is the
- * source document and `plugin` the package it belongs to.
+ * Every frame this build knows how to make -- `plugin-frames.json`, the one inventory
+ * `scripts/build-plugin-packages.mjs` (building) reads too. Keys are the contribution ids; `entry`
+ * is the source document and `plugin` the package it belongs to. The `loader` entry has neither a
+ * plugin nor an upstream: it is the host's own document.
  */
 const PLUGIN_FRAMES = JSON.parse(readFileSync(resolve(__dirname, "plugin-frames.json"), "utf8")) as Record<string, {
   plugin?: string;
@@ -47,10 +53,13 @@ const PLUGIN_FRAMES = JSON.parse(readFileSync(resolve(__dirname, "plugin-frames.
   testOnly?: boolean;
 }>;
 
-const FRAME = process.env.CADRE_PLUGIN_FRAME ?? "asset-studio.editor";
+const FRAME = process.env.CADRE_PLUGIN_FRAME ?? "plugin-frame-loader";
 const spec = PLUGIN_FRAMES[FRAME];
-if (spec === undefined || spec.loader) throw new Error(`CADRE_PLUGIN_FRAME=${FRAME} names no plugin frame; one of: ${Object.keys(PLUGIN_FRAMES).filter((name) => !PLUGIN_FRAMES[name]!.loader).join(", ")}`);
-if (spec.plugin === undefined) throw new Error(`plugin frame ${FRAME} names no plugin`);
+if (spec === undefined) throw new Error(`CADRE_PLUGIN_FRAME=${FRAME} names no plugin frame; one of: ${Object.keys(PLUGIN_FRAMES).join(", ")}`);
+if (spec.plugin === undefined && !spec.loader) throw new Error(`plugin frame ${FRAME} names no plugin`);
+/** Where the assembled document goes; the build script points each frame at its package. */
+const OUT_DIR = process.env.CADRE_PLUGIN_FRAME_OUT ?? resolve(__dirname, "dist-plugin");
+const OUT_FILE = process.env.CADRE_PLUGIN_FRAME_FILE ?? `${FRAME}.html`;
 
 const singleFile: Plugin = {
   name: "cadre-plugin-frame-single-file",
@@ -60,7 +69,7 @@ const singleFile: Plugin = {
   // `__VITE_PRELOAD__` in `generateBundle` *after* user plugins, so the assembly reads the finished
   // files from disk rather than the in-memory chunks.
   async closeBundle() {
-    const outDir = resolve(__dirname, "dist-plugin");
+    const outDir = OUT_DIR;
     const page = join(outDir, spec.entry);
     let html = await readFile(page, "utf8");
     const taken: string[] = [];
@@ -106,12 +115,12 @@ const singleFile: Plugin = {
     }
     if (/<(script|link)\b[^>]*\b(src|href)="\/assets\//.test(html)) throw new Error("plugin frame still references /assets/ after inlining");
     if (/url\((["']?)\/assets\//.test(html)) throw new Error("plugin frame still references an /assets/ file from CSS or JS after inlining");
-    // Vite names the document after its source file; the shipped name is the inventory key.
-    await writeFile(join(outDir, `${FRAME}.html`), html);
-    if (spec.entry !== `${FRAME}.html`) await rm(page, { force: true });
+    // Vite names the document after its source file; the shipped name is what the build script
+    // asked for (the manifest's `frame/<contribution>.html`, or the loader's own name).
+    await writeFile(join(outDir, OUT_FILE), html);
+    if (spec.entry !== OUT_FILE) await rm(page, { force: true });
     for (const file of taken) await rm(file, { force: true });
     await rm(join(outDir, "assets"), { recursive: true, force: true });
-    await rm(join(outDir, "favicon.png"), { force: true });
   },
 };
 
@@ -127,10 +136,12 @@ export default defineConfig(async (env) => {
       alias: { ...config.resolve?.alias, "dsh-aseprite/cadre": resolve(process.env.CADRE_ASEPRITE_SOURCE) },
     } : config.resolve,
     plugins: [...(config.plugins ?? []).flat().filter((plugin) => plugin && (plugin as Plugin).name !== "cadre-plugin-frames"), singleFile],
+    // The app's `public/` (its favicon) is not part of a plugin package; nothing is copied.
+    publicDir: false,
     build: {
       ...config.build,
-      outDir: "dist-plugin",
-      // `build-plugin-frames.mjs` empties the directory once, before the first frame.
+      outDir: OUT_DIR,
+      // `build-plugin-packages.mjs` empties each destination once, before its first frame.
       emptyOutDir: false,
       cssCodeSplit: false,
       // Every asset inlined: the frame can fetch nothing, so a sprite sheet has to be a `data:` URL.
