@@ -37,6 +37,10 @@ test("asset thumbnails use real geometry without disturbing the selected preview
   await expect(frame.getByRole("textbox",{name:"资产改进要求"})).toBeHidden();
   await frame.getByRole("button",{name:"KeyChest",exact:true}).click();
   await expect(frame.getByRole("textbox",{name:"资产改进要求"})).toBeVisible();
+  // HDR loading continues after model readiness and can change lighting between captures.
+  // The procedural room also cancels an in-flight HDR switch, keeping this pixel oracle static.
+  await frame.locator('[data-env="room"]').click();
+  await expect(frame.locator('[data-env="room"]')).toHaveAttribute("aria-pressed","true");
   const canvas=frame.locator(".pbr-stage > canvas");
   let before!: Buffer;
   await expect(async()=>{
