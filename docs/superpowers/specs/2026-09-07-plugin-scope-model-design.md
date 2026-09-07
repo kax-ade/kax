@@ -69,27 +69,36 @@ Recorded before the design because each one was a choice with a rejected alterna
 
 ```ts
 export const PluginScopeLevel = z.enum(["app", "machine", "project", "session"]);
-
-/** The anchors one instance holds. Each field requires the one above it (D1). */
-export const PluginAnchors = z.object({
-  machineId: MachineId.optional(),
-  workspacePath: z.string().min(1).max(4096).optional(), // requires machineId
-  sessionId: SessionId.optional(),                        // requires workspacePath
-});
-
 export const PluginScope = z.object({ min: PluginScopeLevel, max: PluginScopeLevel }); // min ≤ max
 ```
 
-Two pure functions, exported from a **zod-free module** (`packages/protocol/src/plugin-anchors.ts`)
-so `plugins/frame-runtime` can import them without pulling zod into every frame document:
+The anchors themselves are a plain interface, not a schema — they never travel as a unit:
 
-- `pluginLevelOf(anchors): PluginScopeLevel | undefined` — `undefined` for a partial chain
-  (`sessionId` without `workspacePath`, `workspacePath` without `machineId`).
+```ts
+/** The anchors one instance holds. `sessionId` and `workspacePath` each require `machineId` (D1). */
+interface PluginAnchors { machineId?: string; workspacePath?: string; sessionId?: string }
+```
+
+The level is read off the deepest link present: `sessionId` → `session`, else `workspacePath` →
+`project`, else `machineId` → `machine`, else `app`. A `session` instance *carries* its
+`workspacePath` (the resolver fills it from the session's cwd, so a `project..session` frame knows
+its directory), but the rule does not *require* it: the daemon takes a session's directory from the
+session itself, and an older client that sends `{machineId, sessionId}` alone is still a valid
+`session` call.
+
+Two pure functions in a **zod-free module**, `packages/protocol/src/plugin-anchors.ts`, exported
+from the barrel *and* as the subpath `@cadre/protocol/plugin-anchors` (a second `tsup` entry) so
+`plugins/frame-runtime` can import them without pulling zod into every frame document:
+
+- `pluginLevelOf(anchors): PluginScopeLevel | undefined` — `undefined` for a broken chain
+  (`sessionId` or `workspacePath` without `machineId`, or an empty string in any link).
 - `truncatePluginAnchors(anchors, level): PluginAnchors` — drop the links below `level`.
 
 These replace every hand-written XOR. `PluginContextRef` on `plugin.call`/`plugin.result`/
-`plugin.error` becomes `PluginAnchors` with the same three field names — the existing session and
-project cases are wire-compatible; `{}` and `{machineId}` are the two new shapes. `contextId` (which
+`plugin.error` keeps its shape and its **required** `machineId` — a call always targets a machine
+(an `app` contribution has no service), and the transport routes by it — so both existing wire
+forms stay valid and the Rust consumers keep a non-optional `machine_id`. What changes is the rule
+its doc comment states: `sessionId` and `workspacePath` are no longer exclusive. `contextId` (which
 connection reaches the machine) is *not* on the wire; it stays client-side and joins the persisted
 ref because restore needs it to find the machine row.
 
@@ -114,11 +123,17 @@ Every per-id branch in the host becomes a declared field, validated by the schem
 | `godot-play` retained DOM container (`pluginPane.ts:563-589`) | editor `frame: "iframe" \| "native"` (default `iframe`); native frames get the retained-container lifecycle |
 | `allow-downloads` for `asset-studio` (`pluginBundles.ts:86-91`) | `permissions` gains `"downloads"`; the iframe `sandbox` attribute is computed from the plugin's permissions — the first consumer `permissions` has had |
 | `PluginStorePage.tsx:608` `!== "godot-play"` ("Godot Play runs in Rust") | service `runtime: "node" \| "daemon"` (default `node`); the Store's "needs Node" hint reads it |
-| `pluginIcon.tsx` per-id icon and gradient tables | manifest `icon: { name, gradient }` where `name` is a key into the bundled icon set — a *name*, never a URL, for the same reason `entry` is never read |
-| `aseprite` rewrite, maximize, dialog string, draft store | deleted (D7) |
+| `pluginIcon.tsx` per-id icon and gradient tables | manifest `icon: { name, tone }` where `name` is a key into the bundled glyph set and `tone` a named gradient — a *name*, never a URL, for the same reason `entry` is never read (PR 3) |
+| `aseprite` rewrite, maximize, dialog string | deleted (D7) |
 
 `entry` stays as it is — declared, never read; the frame bundle table remains the build's own.
 `permissions` stays a closed enum.
+
+**The client bundles the manifests it ships frames for.** `pluginBundles.ts` imports each bundled
+plugin's `manifest.json` beside its frame URL. That is what gives an `app`-level plugin a manifest
+with no daemon in reach (browser mode, local daemon down), and it is also the compatibility answer
+for a roster from a daemon whose manifests predate `scope`: the client completes the roster entry
+from its own copy of the same file, keyed by plugin id — no hand-written table.
 
 ### 3. Availability: one function, one reason vocabulary
 
@@ -279,17 +294,19 @@ serialized as dirty — the guard is in-memory and a restored tab starts clean, 
   is read by the client only when `supportedLevels` is absent: absent + `true` → `["project",
   "session"]`; absent + absent → `["session"]`.
 - A roster from a daemon whose manifests predate `scope` (the field is absent) is completed by the
-  client from a table keyed on plugin id — the **one** remaining id table, in
-  `packages/client/src/plugins/compat/legacyScopes.ts`, with a removal note naming the daemon
-  version that makes it dead.
+  client from its bundled copy of the same manifest (§2); a plugin the client does not bundle and
+  the daemon does not scope is treated as `session..session`, the only level the old daemon served.
+- The session level ignores `workspace_path` on the wire: the session's own cwd is authoritative,
+  and comparing the two would turn path-normalisation differences into refusals.
 - Enablement, config, secrets, `RelayPluginsHost`: unchanged.
 
 ### 8. Cleanup this makes possible
 
-- Delete Pixel Studio (D7): `asepriteBridge.ts`, `asepriteDrafts.ts`, `legacyPixelContract.ts`,
-  `src-tauri/src/aseprite_export.rs`, the dev-only bundle entry, its e2e specs, and the
-  `aseprite` branches in `pluginPane.ts`/`pluginBundles.ts`/`pluginIcon.tsx`.
-  `paths.rs::migrate_pixel_studio` stays one more release to clean `plugins.json`.
+- Delete Pixel Studio (D7): `asepriteBridge.ts`, `legacyPixelContract.ts`, `asepriteFrame.tsx`,
+  `pixelLegacyFrame.tsx`, the `pixel-legacy.json` fixture, `src-tauri/src/aseprite_export.rs`, the
+  `testOnly` frame entry, its three e2e specs and scenarios, and the `aseprite` branches in
+  `pluginPane.ts`/`pluginBundles.ts`/`pluginIcon.tsx`/`hostInstall.ts`. What stays is listed
+  under PR 0 in §10.
 - Delete `pluginProjects.ts`, `pluginHeaderActions.ts`' second filter, the Store's two open paths,
   `pluginContext.ts`'s `validPluginScope`.
 - A build-time check (a vitest case in `pluginBundles.test.ts` that reads `plugins/*/manifest.json`)
@@ -316,17 +333,28 @@ serialized as dirty — the guard is in-memory and a restored tab starts clean, 
   "Reopen for project". An `app`-level widget survives a restart with no daemon. Every new or
   changed behaviour has a test that fails without it.
 
-### 10. Delivery: three PRs
+### 10. Delivery: a preparatory PR and three PRs
 
-1. **Vocabulary, manifest, resolver** — §1, §2, §4, §5, §7 (authz + `supportedLevels`), the
-   `legacyScopes` compat table, and D7's deletion (it is in the way of every file PR 1 touches).
-   No user-visible change beyond menus being computed from `scope` and the pet no longer
-   reloading on chat switch.
+0. **Delete Pixel Studio** (D7) — its frame, bridge, fixture manifest, scenarios, e2e specs, and
+   the `aseprite` branches in `pluginPane.ts`, `pluginBundles.ts`, `pluginIcon.tsx` and
+   `hostInstall.ts`. Three things that carry its name are *not* Pixel Studio and stay:
+   `asepriteDrafts.ts` (the legacy IndexedDB store Asset Studio migrates drafts *from*, with a
+   passing e2e test), `paths.rs::migrate_pixel_studio` (a `plugins.json` data migration), and
+   the `.aseprite` file-format code under `plugins/asset-studio/pixel/`. The browser download
+   fallback in `platform/aseprite-export.ts` is renamed, not removed — Asset Studio's web export
+   goes through it. Separate because it is in the way of every file PR 1 touches and reviews
+   better as pure deletion.
+1. **Vocabulary, manifest, resolver** — §1, §2 (except `icon`), §4, §5, §7 (authz +
+   `supportedLevels`), and the bundled-manifest compat rule. No user-visible change beyond menus
+   being computed from `scope` and the pet no longer reloading on chat switch. Until PR 3, an
+   `app`-level widget is still gated by the active session's machine roster (the only enablement
+   there is), through an explicit `rosterMachineId` on the frame target rather than by giving the
+   widget a machine anchor it does not have.
 2. **Persistence** — §6. The user's first priority, but it serializes PR 1's identity, so it goes
    second rather than serializing the XOR and migrating a week later.
 3. **Availability layers and cleanup** — §3's `installedPlugins` with seeding, the Store UI, the
-   `pluginWidgets` move, `contributionAvailability` replacing the remaining checks, and §8's
-   build-time registry test.
+   `pluginWidgets` move, `contributionAvailability` replacing the remaining checks, the manifest
+   `icon` field replacing `pluginIcon.tsx`'s tables, and §8's build-time registry test.
 
 Each PR follows the repo's loop: own review, then an independent Codex pass on the pasted diff,
 triage, then `gh pr merge` once `mergeable=MERGEABLE`.
