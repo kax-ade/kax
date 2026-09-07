@@ -1,5 +1,17 @@
 /** workspace strings, zh-CN. Shape is checked against `en` by the `: Catalog` annotation on the index. */
 export const workspace = {
+  pluginTab: {
+    waitingMachineUnknown: "等待 {{machine}} 出现在此连接上。",
+    waitingMachineOffline: "等待 {{machine}} 上线。",
+    waitingRoster: "等待 {{machine}} 的插件列表。",
+    waitingSession: "等待此标签页所属的聊天。",
+    goneDisabled: "{{plugin}} 在 {{machine}} 上已关闭。",
+    goneNoBundle: "此版本的 CADRE 无法显示 {{plugin}}。",
+    goneSessionEnded: "此标签页所属的聊天已结束。",
+    openStore: "打开插件商店",
+    reopenForProject: "为 {{directory}} 重新打开",
+    close: "关闭",
+  },
   pluginSidebar: {
     resumeChat: "{{chat}}（发送后继续）",
     toggle: "展开或折叠插件",

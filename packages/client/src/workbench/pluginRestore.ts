@@ -39,8 +39,13 @@ export interface PluginTabFacts {
 export function pluginTabState(facts: PluginTabFacts): PluginTabState {
   // No frame document can ever appear, whatever the machine says: the tab cannot be shown by this build.
   if (!facts.bundled) return { kind: "gone", reason: "no-bundle" };
-  // An app tab is bound to nothing that could be missing.
-  if (facts.level === "app") return { kind: "live" };
+  // An app tab is bound to no machine that could be missing; only the roster that gates it (an
+  // app-level widget is still switched on per machine until the app-wide installed set exists) speaks.
+  if (facts.level === "app") {
+    if (facts.roster === "unknown") return { kind: "waiting", reason: "roster-pending" };
+    if (facts.roster === "disabled") return { kind: "gone", reason: "disabled" };
+    return { kind: "live" };
+  }
   // A machine that is not here has not said no; it has said nothing. Offline outranks a roster that
   // was read while it was up, and a roster still on the wire outranks anything the roster could say.
   if (facts.machine === "unknown" || facts.machine === "none") return { kind: "waiting", reason: "machine-unknown" };

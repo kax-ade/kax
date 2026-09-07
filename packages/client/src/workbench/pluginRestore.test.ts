@@ -13,8 +13,10 @@ describe("pluginTabState", () => {
     expect(pluginTabState({ ...live, bundled: false, machine: "unknown" })).toEqual({ kind: "gone", reason: "no-bundle" });
   });
 
-  it("an app tab is live with no machine in sight", () => {
-    expect(pluginTabState({ level: "app", bundled: true, roster: "unknown", machine: "none", session: "none" })).toEqual({ kind: "live" });
+  it("an app tab needs no machine, only the roster that gates it", () => {
+    expect(pluginTabState({ level: "app", bundled: true, roster: "enabled", machine: "none", session: "none" })).toEqual({ kind: "live" });
+    expect(pluginTabState({ level: "app", bundled: true, roster: "unknown", machine: "none", session: "none" })).toEqual({ kind: "waiting", reason: "roster-pending" });
+    expect(pluginTabState({ level: "app", bundled: true, roster: "disabled", machine: "none", session: "none" })).toEqual({ kind: "gone", reason: "disabled" });
   });
 
   it("waits for its machine, naming what it waits for", () => {

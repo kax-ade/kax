@@ -15,6 +15,8 @@ import {
   PluginFrameController,
   pluginPaneRefFromResource,
   pluginPaneResource,
+  serializePluginEditor,
+  deserializePluginEditor,
   type PluginFrameTarget,
 } from "./pluginPane.js";
 import {
@@ -52,7 +54,36 @@ import {
   setPluginAssetOriginForTest,
 } from "./pluginAssetOrigin.js";
 import { registerPluginBridgeMethod, resetPluginBridgeMethods } from "./pluginBridge.js";
-import { resetPluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
+import { resetPluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
+import type { PluginTabState } from "./pluginRestore.js";
+
+describe("plugin editor serializer", () => {
+  const base = { pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", title: "2D Asset Studio" };
+
+  it("round-trips a tab at every level it can be bound at", () => {
+    for (const ref of [
+      { ...base },
+      { ...base, workspacePath: "/game", contextId: "local", scopeLabel: "Mac · /game" },
+      { ...base, workspacePath: "/game", sessionId: "s-1", contextId: "local" },
+      { ...base, sessionId: "s-1" },
+    ]) {
+      expect(deserializePluginEditor(serializePluginEditor(ref)), JSON.stringify(ref)).toEqual(ref);
+    }
+  });
+
+  it("declines what it cannot read rather than guessing", () => {
+    expect(deserializePluginEditor("not json")).toBeUndefined();
+    expect(deserializePluginEditor(JSON.stringify({ v: 2, ref: base }))).toBeUndefined();
+    expect(deserializePluginEditor(JSON.stringify({ v: 1, ref: { ...base, machineId: "" } }))).toBeUndefined();
+    expect(deserializePluginEditor(JSON.stringify({ v: 1, ref: { ...base, title: undefined } }))).toBeUndefined();
+    expect(deserializePluginEditor(JSON.stringify({ v: 1, ref: { ...base, sessionId: 42 } }))).toBeUndefined();
+  });
+
+  it("carries nothing but the ref: a dirty flag or an instance id never lands in the memento", () => {
+    const raw = serializePluginEditor({ ...base, sessionId: "s-1", instanceId: "i", dirty: true } as never);
+    expect(Object.keys(JSON.parse(raw).ref).sort()).toEqual(["contributionId", "machineId", "pluginId", "sessionId", "title"]);
+  });
+});
 
 describe("plugin pane resource URI", () => {
   it("is exactly cadre-plugin:/<plugin-id>/<contribution-id>/<encoded-session-id>", () => {
@@ -192,12 +223,17 @@ describe("PluginFrameController", () => {
     host: HTMLElement;
     rejected: PluginFrameTarget[];
     frames: () => HTMLIFrameElement[];
+    /** Every `show`/`hide` the controller asked of its placeholder, in order. */
+    shown: (PluginTabState | "hidden")[];
   } {
     const rejected: PluginFrameTarget[] = [];
-    const controller = new PluginFrameController((target) => rejected.push(target));
+    const shown: (PluginTabState | "hidden")[] = [];
+    const controller = new PluginFrameController((target) => rejected.push(target), {
+      placeholder: { show: (state) => shown.push(state), hide: () => shown.push("hidden") },
+    });
     const host = document.createElement("div");
     controller.attachTo(host);
-    return { controller, host, rejected, frames: () => [...host.querySelectorAll("iframe")] };
+    return { controller, host, rejected, frames: () => [...host.querySelectorAll("iframe")], shown };
   }
 
   /**
@@ -240,7 +276,7 @@ describe("PluginFrameController", () => {
    * The other seam methods are unreachable from here by construction -- nothing in this file
    * registers a bridge method that calls one -- so they throw rather than pretending to answer.
    */
-  function installRuntime(answer: () => boolean): { asked: [string, string][] } {
+  function installRuntime(answer: () => boolean, extra: Partial<PluginHostRuntime> = {}): { asked: [string, string][] } {
     const asked: [string, string][] = [];
     const unreachable = (): never => {
       throw new Error("this test reaches no seam method but canWrite");
@@ -254,6 +290,7 @@ describe("PluginFrameController", () => {
       upload: unreachable,
       download: unreachable,
       sendInput: unreachable,
+      ...extra,
     });
     return { asked };
   }
@@ -415,11 +452,13 @@ describe("PluginFrameController", () => {
     controller.dispose();
   });
 
-  it("closes an unbundled tab whose roster says disabled, exactly as it would a bundled one", () => {
-    const { controller, rejected } = mount();
+  it("an unbundled tab is gone for good, whatever its roster says, and is never closed by the host", () => {
+    const { controller, rejected, shown } = mount();
     controller.setTarget(UNBUNDLED_TARGET);
+    expect(shown).toEqual([{ kind: "gone", reason: "no-bundle" }]);
     setMachinePlugins("m-1", []);
-    expect(rejected).toEqual([UNBUNDLED_TARGET]);
+    expect(shown).toEqual([{ kind: "gone", reason: "no-bundle" }]);
+    expect(rejected).toEqual([]);
     controller.dispose();
   });
 
@@ -442,48 +481,97 @@ describe("PluginFrameController", () => {
     controller.dispose();
   });
 
-  it("closes a pending tab without ever loading it when the roster arrives disabled", () => {
-    const { controller, rejected, frames } = mount();
+  it("shows a pending tab as waiting for its roster, and never loads it when the roster arrives disabled", () => {
+    const { controller, rejected, frames, shown } = mount();
     controller.setTarget(TARGET);
+    expect(shown).toEqual([{ kind: "waiting", reason: "roster-pending" }]);
 
     setMachinePlugins("m-1", [assetStudio(false)]);
     expect(frames()).toHaveLength(0); // Never built one, and did not build one on the way out.
     expect(controller.frame).toBeUndefined();
-    expect(rejected).toEqual([TARGET]);
+    // The tab stays and says so; nothing asks for it to close.
+    expect(shown.at(-1)).toEqual({ kind: "gone", reason: "disabled" });
+    expect(rejected).toEqual([]);
     controller.dispose();
   });
 
-  it("closes a pending tab whose plugin is simply absent from the first roster", () => {
-    const { controller, rejected } = mount();
+  it("a plugin simply absent from the first roster is gone the same way", () => {
+    const { controller, rejected, shown } = mount();
     controller.setTarget(TARGET);
     setMachinePlugins("m-1", []);
-    expect(rejected).toEqual([TARGET]);
+    expect(shown.at(-1)).toEqual({ kind: "gone", reason: "disabled" });
+    expect(rejected).toEqual([]);
     controller.dispose();
   });
 
-  it("tears the frame down and asks for the tab to close when an enabled plugin is disabled", () => {
+  it("tears the frame down and shows the tab as gone when an enabled plugin is disabled, then back when re-enabled", () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
-    const { controller, host, rejected, frames } = mount();
+    const { controller, host, rejected, frames, shown } = mount();
     controller.setTarget(TARGET);
     expect(frames()).toHaveLength(1);
+    expect(shown).toEqual(["hidden"]);
 
     setMachinePlugins("m-1", [assetStudio(false)]);
     expect(frames()).toHaveLength(0);
     expect(host.childElementCount).toBe(0);
     expect(controller.frame).toBeUndefined();
-    expect(rejected).toEqual([TARGET]);
+    expect(shown.at(-1)).toEqual({ kind: "gone", reason: "disabled" });
+    expect(rejected).toEqual([]);
+
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    expect(frames()).toHaveLength(1);
+    expect(shown.at(-1)).toBe("hidden");
     controller.dispose();
   });
 
   it("treats a manifest that dropped this contribution exactly like a disabled plugin", () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
-    const { controller, rejected, frames } = mount();
+    const { controller, rejected, frames, shown } = mount();
     controller.setTarget(TARGET);
     expect(frames()).toHaveLength(1);
 
     setMachinePlugins("m-1", [assetStudio(true, ["asset-studio.other"])]);
     expect(frames()).toHaveLength(0);
-    expect(rejected).toEqual([TARGET]);
+    expect(shown.at(-1)).toEqual({ kind: "gone", reason: "disabled" });
+    expect(rejected).toEqual([]);
+    controller.dispose();
+  });
+
+  it("waits for its machine through the anchors seam, and loads the moment it is back", () => {
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    let machine: "offline" | "online" = "offline";
+    const listeners = new Set<() => void>();
+    installRuntime(() => true, {
+      anchorState: () => ({ machine, session: "present" }),
+      onAnchorStateChanged: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
+    });
+    const { controller, frames, shown } = mount();
+    controller.setTarget(TARGET);
+    expect(frames()).toHaveLength(0);
+    expect(shown).toEqual([{ kind: "waiting", reason: "machine-offline" }]);
+
+    machine = "online";
+    for (const listener of listeners) listener();
+    expect(frames()).toHaveLength(1);
+    expect(shown.at(-1)).toBe("hidden");
+    controller.dispose();
+    expect(listeners.size).toBe(0);
+  });
+
+  it("a session tab is gone once its chat ended, and waits while the chat is not listed", () => {
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    let session: "unknown" | "present" | "ended" = "unknown";
+    installRuntime(() => true, { anchorState: () => ({ machine: "online", session }) });
+    const { controller, frames, shown } = mount();
+    controller.setTarget(TARGET);
+    expect(shown).toEqual([{ kind: "waiting", reason: "session-unknown" }]);
+    session = "present";
+    controller.setTarget(TARGET);
+    expect(frames()).toHaveLength(1);
+    session = "ended";
+    controller.setTarget(TARGET);
+    expect(frames()).toHaveLength(0);
+    expect(shown.at(-1)).toEqual({ kind: "gone", reason: "session-ended" });
     controller.dispose();
   });
 

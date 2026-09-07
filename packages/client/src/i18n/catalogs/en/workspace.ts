@@ -21,6 +21,18 @@
  * a capability, in every locale.
  */
 export const workspace = {
+  pluginTab: {
+    waitingMachineUnknown: "Waiting for {{machine}} to appear on this connection.",
+    waitingMachineOffline: "Waiting for {{machine}} to come online.",
+    waitingRoster: "Waiting for {{machine}}'s plugins.",
+    waitingSession: "Waiting for the chat this tab belongs to.",
+    goneDisabled: "{{plugin}} is turned off on {{machine}}.",
+    goneNoBundle: "This build of CADRE cannot show {{plugin}}.",
+    goneSessionEnded: "The chat this tab belonged to has ended.",
+    openStore: "Open Plugin Store",
+    reopenForProject: "Reopen for {{directory}}",
+    close: "Close",
+  },
   pluginSidebar: {
     resumeChat: "{{chat}} (resumes on send)",
     toggle: "Toggle plugin shortcuts",
