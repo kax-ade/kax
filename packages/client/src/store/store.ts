@@ -56,7 +56,7 @@ import {
   scopeKey,
   type SelectionMemory,
 } from "./selectionMemory.js";
-import type { PluginWidgetPrefs } from "../workbench/pluginWidgets.js";
+import { readPluginWidgetPrefs, type PluginWidgetPrefs } from "../workbench/pluginWidgets.js";
 import {
   clearDraft,
   draftIsDurable,
@@ -1064,18 +1064,6 @@ function loadInstalledPlugins(value: unknown): string[] | undefined {
   return value.filter((id): id is string => typeof id === "string" && id.length > 0);
 }
 
-function loadPluginWidgets(value: unknown): Record<string, PluginWidgetPrefs> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  const clamp = (n: unknown) => (typeof n === "number" && Number.isFinite(n) ? Math.max(-20_000, Math.min(20_000, n)) : 0);
-  const out: Record<string, PluginWidgetPrefs> = {};
-  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (!entry || typeof entry !== "object") continue;
-    const e = entry as { hidden?: unknown; dx?: unknown; dy?: unknown };
-    out[key] = { hidden: e.hidden === true, dx: clamp(e.dx), dy: clamp(e.dy) };
-  }
-  return out;
-}
-
 function loadCollapsedMachines(value: unknown): Record<string, true> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const collapsed: Record<string, true> = {};
@@ -1355,7 +1343,7 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       // here. Both are validated entry by entry and a bad entry costs that entry.
       collapsedMachines: loadCollapsedMachines(parsed.collapsedMachines),
       installedPlugins: loadInstalledPlugins(parsed.installedPlugins),
-      pluginWidgets: loadPluginWidgets(parsed.pluginWidgets),
+      pluginWidgets: readPluginWidgetPrefs(parsed.pluginWidgets),
       roundMemory: loadRoundMemory(parsed.roundMemory),
       machineNames: loadMachineNames(parsed.machineNames),
       machineSessionViews: loadMachineSessionViews(parsed.machineSessionViews),

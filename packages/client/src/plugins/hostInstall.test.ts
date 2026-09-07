@@ -38,12 +38,15 @@ import { AssetStudioTransfers } from "./assetStudioTransfers.js";
 import {
   PLUGIN_HOST_CALL_TIMEOUT_MS,
   installPluginHost,
+  LEGACY_WIDGET_PREFS_KEY,
+  installWidgetPrefs,
   pluginAnchorState,
   pluginSessionWritable,
   pluginSessionWorkspace,
   type PluginWriteState,
 } from "./hostInstall.js";
 import { pluginHostRuntime, resetPluginHostRuntime } from "./hostRuntime.js";
+import { pluginWidgetPrefs, resetPluginWidgetPrefsForTest, setPluginWidgetHidden, type PluginWidgetPrefs } from "../workbench/pluginWidgets.js";
 import {
   PLUGIN_CALL_DEFAULT_TIMEOUT_MS,
   PLUGIN_CALL_DISPOSED_MESSAGE,
@@ -764,4 +767,31 @@ it("a machine reconnect cannot revive an outstanding project send", async () => 
     expect(pluginAgentTarget()).toBeUndefined();
     expect(sendInput).not.toHaveBeenCalled();
   } finally { host.dispose(); resetPluginBridgeMethods(); resetPluginHostRuntime(); }
+});
+
+describe("installWidgetPrefs", () => {
+  afterEach(() => { globalThis.localStorage?.removeItem(LEGACY_WIDGET_PREFS_KEY); resetPluginWidgetPrefsForTest(); });
+
+  it("adopts the old localStorage document once, then removes the key", () => {
+    globalThis.localStorage?.setItem(LEGACY_WIDGET_PREFS_KEY, JSON.stringify({ [JSON.stringify(["desktop-pet", "desktop-pet.widget"])]: { hidden: true, dx: -12, dy: 3 } }));
+    let held: Record<string, PluginWidgetPrefs> = {};
+    const store = { getState: () => ({ pluginWidgets: held, setPluginWidgets: (next: Record<string, PluginWidgetPrefs>) => { held = next; } }) };
+    const uninstall = installWidgetPrefs(store);
+    expect(held).toEqual({ [JSON.stringify(["desktop-pet", "desktop-pet.widget"])]: { hidden: true, dx: -12, dy: 3 } });
+    expect(globalThis.localStorage?.getItem(LEGACY_WIDGET_PREFS_KEY)).toBeNull();
+    // The seam now writes to the store, and reads from it.
+    expect(pluginWidgetPrefs("desktop-pet", "desktop-pet.widget")).toEqual({ hidden: true, dx: -12, dy: 3 });
+    setPluginWidgetHidden("desktop-pet", "desktop-pet.widget", false);
+    expect(held[JSON.stringify(["desktop-pet", "desktop-pet.widget"])]?.hidden).toBe(false);
+    uninstall();
+  });
+
+  it("leaves a store that already holds preferences alone, and still removes the key", () => {
+    globalThis.localStorage?.setItem(LEGACY_WIDGET_PREFS_KEY, JSON.stringify({ [JSON.stringify(["p", "c"])]: { hidden: true, dx: 0, dy: 0 } }));
+    let held: Record<string, PluginWidgetPrefs> = { [JSON.stringify(["p", "c"])]: { hidden: false, dx: 7, dy: 7 } };
+    const uninstall = installWidgetPrefs({ getState: () => ({ pluginWidgets: held, setPluginWidgets: (next) => { held = next; } }) });
+    expect(held).toEqual({ [JSON.stringify(["p", "c"])]: { hidden: false, dx: 7, dy: 7 } });
+    expect(globalThis.localStorage?.getItem(LEGACY_WIDGET_PREFS_KEY)).toBeNull();
+    uninstall();
+  });
 });
