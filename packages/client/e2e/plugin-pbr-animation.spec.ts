@@ -140,7 +140,8 @@ test.describe("PBR model animations", () => {
     await page.mouse.move(x + width - 200, y, { steps: 10 });
     await page.mouse.up();
     await expect.poll(async () => (await canvas.boundingBox())!.width).toBeLessThan(220);
-    const stage = (await canvas.boundingBox())!;
+    // The renderer reserves space beside its canvas for wrapped controls.
+    const stage = (await viewer.locator(".pbr-stage").boundingBox())!;
     expect(stage.width).toBeGreaterThan(190);
     await expect.poll(async () => {
       const env = (await viewer.locator(".pbr-render-envs").boundingBox())!;
@@ -148,7 +149,8 @@ test.describe("PBR model animations", () => {
       return animation.y - (env.y + env.height);
     }).toBeGreaterThan(0);
     const controls = viewer.locator(".pbr-render-footer button, .pbr-render-footer select, .pbr-render-footer output");
-    await expect(controls).toHaveCount(10);
+    // Environment controls plus reset view, animation transport and output.
+    await expect(controls).toHaveCount(11);
     for (const control of await controls.all()) {
       await expect(control).toBeVisible();
       const box = (await control.boundingBox())!;
