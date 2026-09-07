@@ -33,8 +33,8 @@ export function setMachinePlugins(machineId: string, plugins: readonly MachinePl
 
 /**
  * Forget one connection-scoped roster and notify panes so an already-running frame loses its
- * machine write authority immediately. Most frames revoke their bridge; Pixel Studio preserves
- * its private local draft. `unknown` is still not a disable decision.
+ * machine write authority immediately -- every frame revokes its bridge. `unknown` is still not a
+ * disable decision.
  */
 export function clearMachinePlugins(machineId: string): void {
   if (!byMachine.delete(machineId)) return;
