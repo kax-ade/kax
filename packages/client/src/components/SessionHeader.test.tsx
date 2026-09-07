@@ -7,7 +7,7 @@ import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { seedSession } from "../scenarios/seed.js";
 import { SessionHeader } from "./SessionHeader.js";
-import { getWorkspaceRoute, resetWorkspacePage } from "./workspacePages/route.js";
+import { resetWorkspacePage } from "./workspacePages/route.js";
 
 /**
  * `registerPluginEditor()` reaches for the VS Code service graph, which this file never stands
@@ -682,33 +682,8 @@ describe("SessionHeader - plugins menu", () => {
     resetWorkspacePage();
   });
 
-  it("lists no plugin before any roster has been read, and says so", async () => {
-    const user = mountWith(undefined);
-    await user.click(screen.getByRole("button", { name: "Plugins" }));
-    expect(screen.queryByRole("menuitem", { name: "Asset Studio" })).toBeNull();
-    expect(screen.getByText("No plugins are enabled on this machine.")).toBeDefined();
-  });
-
-  it("lists a bundled-but-disabled plugin nowhere, and routes to the plugin store instead", async () => {
-    const user = mountWith([assetStudioPlugin(false)]);
-    await user.click(screen.getByRole("button", { name: "Plugins" }));
-    expect(screen.queryByRole("menuitem", { name: "Asset Studio" })).toBeNull();
-
-    await user.click(screen.getByRole("menuitem", { name: "Manage plugins…" }));
-    expect(getWorkspaceRoute()).toMatchObject({ page: "plugins", machineId: "m-1" });
-    expect(pluginEditorOpen).not.toHaveBeenCalled();
-  });
-
-  it("opens the editor contribution under its own title once the plugin is enabled", async () => {
-    const user = mountWith([assetStudioPlugin(true)]);
-    await user.click(screen.getByRole("button", { name: "Plugins" }));
-    await user.click(screen.getByRole("menuitem", { name: "Asset Studio" }));
-
-    // The header stands at the session level: machine, the chat's directory and the chat all travel.
-    expect(pluginEditorOpen).toHaveBeenCalledWith(
-      expect.objectContaining({ pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", workspacePath: "/notes", sessionId: "s-plugin", contextId: "local" }),
-      "m-1",
-      "Asset Studio",
-    );
+  it.each([undefined, [assetStudioPlugin(false)], [assetStudioPlugin(true)]])("does not expose a plugin selector for roster %s", (plugins) => {
+    mountWith(plugins);
+    expect(screen.queryByRole("button", { name: "Plugins" })).toBeNull();
   });
 });

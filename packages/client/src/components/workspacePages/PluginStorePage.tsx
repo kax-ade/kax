@@ -1,3 +1,5 @@
+import { usePluginWidgetPrefs } from "../PluginWidgetLayer.js";
+import { setPluginWidgetHidden } from "../../workbench/pluginWidgets.js";
 import { PluginIcon } from "../pluginIcon.js";
 import { useChatListModel } from "../use-chat-list.js";
 import { pluginProjectTargets } from "../PluginSidebar.js";
@@ -6,6 +8,7 @@ import { contributionAvailability, openPlugin, type PluginUnavailableReason } fr
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
+  CircleCheck,
   Puzzle,
   Search,
   Settings2,
@@ -319,17 +322,20 @@ function SectionHeading({ id, title, aside }: { id: string; title: string; aside
   );
 }
 
+function WidgetVisibility({ pluginId, contributionId, title }: { pluginId: string; contributionId: string; title: string }) {
+  const prefs = usePluginWidgetPrefs(pluginId, contributionId);
+  return <input type="checkbox" aria-label={title} checked={!prefs.hidden}
+    onChange={(event) => setPluginWidgetHidden(pluginId, contributionId, !event.target.checked)} />;
+}
+
 const KIND_ORDER: readonly Contribution["kind"][] = ["editor", "widget", "theme", "service"];
 type KindFilter = Contribution["kind"] | "all";
 
 /**
  * The bundled-plugin catalog. Installation deliberately remains the daemon's existing enable bit.
  *
- * Laid out the way a plugin marketplace reads: a title and a search box, the installed plugins as a
- * strip of labelled tiles, a type filter, then responsive cards with full names and separate actions.
- * The roster the daemon reports *is* the catalog -- every manifest it
- * knows is one this build bundles -- so there is one list, and an installed plugin appears both in
- * the strip and, with its Open/Uninstall actions, in its row.
+ * A searchable card catalog with contribution and installation filters. Installation and
+ * settings use the existing machine-scoped daemon controls.
  */
 export function PluginStorePage({
   preferredMachineId,
@@ -391,6 +397,7 @@ export function PluginStorePage({
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedId, setSelectedId] = useState<string>();
   const [query, setQuery] = useState("");
+  const [installedOnly, setInstalledOnly] = useState(false);
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const searchBox = useRef<HTMLInputElement>(null);
   const generation = useRef(0);
@@ -480,7 +487,12 @@ export function PluginStorePage({
     setBusyIds((current) => new Set(current).add(plugin.manifest.id));
     setError(undefined);
     const action = { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title };
-    const known = activeSession?.machineId === machineId
+    // The store replaces the project sidebar: project-capable tools must survive chat switches.
+    const projectKey = store.getState().activeProjectKey;
+    const hasProject = contributionOffered(plugin, editor.id, "project")
+      && projectTargets.some((target) => target.machineId === machineId
+        && contributionAvailability(store.getState(), action, { machineId, workspacePath: target.workspacePath }) === undefined);
+    const known = !hasProject && activeSession?.machineId === machineId
       ? { machineId, workspacePath: activeSession.cwd || undefined, sessionId: activeSession.sessionId }
       : { machineId };
     try {
@@ -488,7 +500,9 @@ export function PluginStorePage({
         contextId,
         projects: projectTargets.filter((target) => target.machineId === machineId),
         // The reader left this page, or the chat this open was for is no longer the one in front of them.
-        stillWanted: (state) => getWorkspaceRoute() === requestedFrom && (known.sessionId === undefined || state.activeSessionId === known.sessionId),
+        stillWanted: (state) => getWorkspaceRoute() === requestedFrom
+          && (!hasProject || state.activeProjectKey === projectKey)
+          && (known.sessionId === undefined || state.activeSessionId === known.sessionId),
       });
       if (getWorkspaceRoute() !== requestedFrom) return;
       if (outcome === "opened") closeWorkspacePage();
@@ -558,6 +572,7 @@ export function PluginStorePage({
   const activeKind: KindFilter = kindFilter !== "all" && kinds.includes(kindFilter) ? kindFilter : "all";
   const needle = query.trim().toLocaleLowerCase();
   const visiblePlugins = catalogPlugins.filter((plugin) => {
+    if (installedOnly && !plugin.enabled) return false;
     if (activeKind !== "all" && !plugin.manifest.contributions.some((c) => c.kind === activeKind)) return false;
     if (needle.length === 0) return true;
     const haystack = [
@@ -665,11 +680,11 @@ export function PluginStorePage({
   );
 
   return (
-    <div className="scrollbar-monaco h-full overflow-y-auto px-4 py-6 sm:px-8 sm:py-8">
-      <div className="mx-auto grid max-w-4xl gap-7">
-        <header className="grid gap-1">
+    <div className="scrollbar-monaco h-full overflow-y-auto bg-muted/30 px-3 py-6 sm:px-8 sm:py-10">
+      <div className="mx-auto grid max-w-4xl overflow-hidden rounded-2xl bg-card">
+        <header className="grid gap-2 border-b border-border/60 p-5 sm:p-8">
           <div className="flex flex-wrap items-center gap-3">
-            <h2 className="text-2xl font-semibold tracking-tight">{t("workspace.pluginStore.title")}</h2>
+            <h2 className="text-2xl font-semibold tracking-tight">{t("workspace.page.pluginsTitle")}</h2>
             {offline ? (
               <span className="rounded-full bg-accent px-2 py-0.5 text-xs text-muted-foreground">
                 {t("workspace.pluginStore.offlineBadge")}
@@ -696,75 +711,32 @@ export function PluginStorePage({
           {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
         </header>
 
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-          <Input
-            ref={searchBox}
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={t("workspace.pluginStore.searchPlaceholder")}
-            aria-label={t("workspace.pluginStore.searchPlaceholder")}
-            className="h-11 rounded-full pl-11 pr-4 text-sm"
-          />
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border/60 p-5 sm:px-8 sm:py-6">
+          <div role="group" aria-label={t("workspace.pluginStore.filterAria")} className="flex flex-wrap gap-2">
+            {(["all", ...kinds] as const).map((kind) => (
+              <button key={kind} type="button" aria-pressed={!installedOnly && activeKind === kind}
+                className={cn("rounded-full border px-4 py-2 text-sm transition-colors", FOCUS_RING,
+                  !installedOnly && activeKind === kind ? "border-foreground bg-foreground text-background" : "border-border hover:bg-accent")}
+                onClick={() => { setKindFilter(kind); setInstalledOnly(false); }}>
+                {kind === "all" ? t("workspace.pluginStore.filterAll") : t(KIND_KEYS[kind])}
+              </button>
+            ))}
+            <button type="button" aria-pressed={installedOnly}
+              className={cn("inline-flex items-center gap-2 rounded-full border px-4 py-2 text-sm transition-colors", FOCUS_RING,
+                installedOnly ? "border-foreground bg-foreground text-background" : "border-border hover:bg-accent")}
+              onClick={() => { setInstalledOnly(true); setKindFilter("all"); }}>
+              <CircleCheck className="h-4 w-4" aria-hidden />{t("workspace.pluginStore.installed")} {"·"}
+              <span className="opacity-60">{installedPlugins.length}</span>
+            </button>
+          </div>
+          <div className="relative min-w-0 flex-1 basis-56 sm:max-w-72">
+            <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <Input ref={searchBox} type="search" value={query} onChange={(event) => setQuery(event.target.value)}
+              placeholder={t("workspace.pluginStore.searchPlaceholder")} aria-label={t("workspace.pluginStore.searchPlaceholder")}
+              className="h-10 rounded-full pl-10 pr-4 text-sm" />
+          </div>
         </div>
-
-        <section aria-labelledby="plugin-store-installed" className="grid gap-4">
-          <SectionHeading
-            id="plugin-store-installed"
-            title={t("workspace.pluginStore.installedSection", { machine: machineName })}
-            aside={installedPlugins.length > 0
-              ? t("workspace.pluginStore.installedCount", { count: installedPlugins.length })
-              : undefined}
-          />
-          {installedPlugins.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-border px-4 py-5 text-center text-sm text-muted-foreground">
-              {t("workspace.pluginStore.installedNone")}
-            </p>
-          ) : (
-            <ul className="flex flex-wrap gap-2">
-              {installedPlugins.map((plugin) => (
-                <li key={plugin.manifest.id}>
-                  <button
-                    type="button"
-                    title={plugin.manifest.name}
-                    aria-label={t("workspace.pluginStore.installedTileAria", { plugin: plugin.manifest.name })}
-                    className={cn("flex h-full w-28 flex-col items-center gap-2 rounded-xl px-2 py-2 text-center transition-colors hover:bg-accent", FOCUS_RING)}
-                    onClick={() => setSelectedId(plugin.manifest.id)}
-                  >
-                    <PluginIcon plugin={plugin} className="h-12 w-12" />
-                    <span className="w-full text-xs font-medium leading-snug [overflow-wrap:anywhere]">{plugin.manifest.name}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        <section aria-labelledby="plugin-store-catalog" className="grid gap-4">
-          {kinds.length > 1 ? (
-            <div role="group" aria-label={t("workspace.pluginStore.filterAria")} className="flex flex-wrap gap-1">
-              {(["all", ...kinds] as const).map((kind) => {
-                const active = activeKind === kind;
-                return (
-                  <button
-                    key={kind}
-                    type="button"
-                    aria-pressed={active}
-                    className={cn(
-                      "rounded-lg px-3 py-1.5 text-sm transition-colors",
-                      FOCUS_RING,
-                      active ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
-                    )}
-                    onClick={() => setKindFilter(kind)}
-                  >
-                    {kind === "all" ? t("workspace.pluginStore.filterAll") : t(KIND_KEYS[kind])}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-
+        <section aria-labelledby="plugin-store-catalog" className="grid gap-5 p-5 sm:p-8">
           <SectionHeading
             id="plugin-store-catalog"
             title={t("workspace.pluginStore.catalogSection")}
@@ -789,6 +761,7 @@ export function PluginStorePage({
                 variant="ghost"
                 onClick={() => {
                   setQuery("");
+                  setInstalledOnly(false);
                   setKindFilter("all");
                   searchBox.current?.focus();
                 }}
@@ -797,7 +770,7 @@ export function PluginStorePage({
               </Button>
             </div>
           ) : (
-            <ul className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr))]" aria-label={t("workspace.page.pluginsTitle")}>
+            <ul className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr))]" aria-label={t("workspace.page.pluginsTitle")}>
               {visiblePlugins.map((plugin) => {
                 const availability = offline
                   ? t("workspace.pluginStore.offlineBadge")
@@ -805,16 +778,17 @@ export function PluginStorePage({
                     ? t("workspace.pluginStore.unavailable")
                     : undefined;
                 return (
-                  <li key={plugin.manifest.id} className="flex min-w-0 flex-col gap-4 rounded-2xl border border-border/60 bg-card p-4">
+                  <li key={plugin.manifest.id} className="relative flex min-w-0 flex-col gap-4 rounded-2xl bg-muted/60 p-5 transition-colors hover:bg-muted">
                     <span className="sr-only" role="status" aria-live="polite">{statusText(plugin)}</span>
+                    {plugin.enabled ? <CircleCheck className="absolute right-5 top-5 h-6 w-6 text-green-600" aria-hidden /> : null}
                     <button
                       type="button"
-                      className={cn("flex min-w-0 items-start gap-3 rounded-lg text-left", FOCUS_RING)}
+                      className={cn("flex min-w-0 flex-1 flex-col items-start gap-8 rounded-lg text-left", FOCUS_RING)}
                       aria-label={t("workspace.pluginStore.details", { plugin: plugin.manifest.name })}
                       onClick={() => setSelectedId(plugin.manifest.id)}
                     >
-                      <PluginIcon plugin={plugin} className="h-12 w-12" />
-                      <span className="min-w-0 flex-1">
+                      <PluginIcon plugin={plugin} className="h-10 w-10 bg-none text-indigo-500 shadow-none ring-0 dark:ring-0" />
+                      <span className="min-w-0 w-full flex-1">
                         <span className="block text-base font-semibold leading-snug [overflow-wrap:anywhere]">{plugin.manifest.name}</span>
                         <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
                           {plugin.enabled ? (
@@ -844,7 +818,7 @@ export function PluginStorePage({
                         ) : null}
                       </span>
                     </button>
-                    <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border/50 pt-3">
+                    <div className="mt-auto flex flex-wrap items-center gap-2 pt-1">
                       {needsNode(plugin) ? (
                         <Button
                           size="sm"
@@ -921,6 +895,9 @@ export function PluginStorePage({
                         <span className="min-w-0 truncate">{contributionName(contribution)}</span>
                         <span className="flex shrink-0 items-center gap-2">
                           <span className="text-muted-foreground">{t(KIND_KEYS[contribution.kind])}</span>
+                          {selected.enabled && contribution.kind === "widget" ? (
+                            <WidgetVisibility pluginId={selected.manifest.id} contributionId={contribution.id} title={contributionName(contribution)} />
+                          ) : null}
                           {theme ? (
                             <Button
                               size="sm"

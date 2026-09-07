@@ -280,27 +280,21 @@ describe("PluginStorePage", () => {
     expect(screen.getByText("2 available")).toBeDefined();
     // The type filter offers only the kinds the catalog has: no Theme pill for a build without one.
     const filter = screen.getByRole("group", { name: "Filter by contribution type" });
-    expect(within(filter).getAllByRole("button").map((b) => b.textContent)).toEqual(["All", "Editor", "Widget", "Service"]);
+    expect(within(filter).getAllByRole("button").map((b) => b.textContent)).toEqual(["All", "Editor", "Widget", "Service", "Installed ·0"]);
     // A bundled widget plugin is offered too: this page is the only place a plugin can be turned on.
     expect(screen.getByText("Desktop Pet")).toBeDefined();
-    // Nothing is on yet, so the installed strip says so rather than standing empty.
-    expect(screen.getByText("Nothing installed yet. Pick a plugin below to get started.")).toBeDefined();
+    // Nothing is installed yet, so the filter reports zero.
+    expect(screen.getByRole("button", { name: "Installed · 0" })).toBeDefined();
     expect(activeController.readMachinePlugins).toHaveBeenCalledWith("m-1");
   });
 
-  it("shows installed plugins as a strip of tiles that open the same details drawer", async () => {
+  it("filters installed plugins and opens their details", async () => {
     mount(seed({ plugins: [enabled(true), FUTURE_PLUGIN] }));
     const user = userEvent.setup();
 
-    expect(await screen.findByRole("heading", { name: "Installed on Studio" })).toBeDefined();
-    expect(screen.getByText("1 plugin")).toBeDefined();
-    const tile = screen.getByRole("button", { name: "Asset Studio, installed. View details" });
-    expect(screen.queryByRole("button", { name: "Desktop Pet, installed. View details" })).toBeNull();
-    // The row keeps its own state mark, so the strip and the row agree.
-    const row = screen.getByRole("button", { name: "View details for Asset Studio" }).closest("li")!;
-    expect(within(row).getByText("Installed")).toBeDefined();
-    expect(within(screen.getByRole("button", { name: "View details for Desktop Pet" }).closest("li")!).queryByText("Installed")).toBeNull();
-
+    await user.click(await screen.findByRole("button", { name: "Installed · 1" }));
+    const tile = screen.getByRole("button", { name: "View details for Asset Studio" });
+    expect(screen.queryByRole("button", { name: "View details for Desktop Pet" })).toBeNull();
     expect(within(tile).getByText("Asset Studio")).toBeDefined();
     await user.click(tile);
     const dialog = screen.getByRole("dialog", { name: "Asset Studio" });
@@ -687,6 +681,24 @@ describe("PluginStorePage", () => {
       "Asset Studio",
     );
     expect(getWorkspaceRoute()).toBeUndefined();
+  });
+
+  it.each([false, true])("uses project scope only when the daemon supports it (%s)", async (supportsProjectContext) => {
+    const store = seed({ plugins: [enabled(true)], session: true });
+    store.getState().applyEvent({ type: "project.list.result", projects: [{
+      projectId: "p-1", machineId: "m-1", name: "Game", path: "/work/game", health: "ok",
+      vcs: { kind: "none", config: {}, capabilities: { isolation: "none", branches: false, aheadBehind: false,
+        merge: false, fileStatus: false, stage: false, needsConnection: false }, refKind: "none" },
+    }] });
+    store.getState().setMachinePlugins("m-1", [enabled(true)], supportsProjectContext);
+    openPluginStore("m-1");
+    mount(store);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Open Asset Studio" }));
+    expect(pluginEditor.open).toHaveBeenCalledTimes(1);
+    expect(pluginEditor.open).toHaveBeenCalledWith(
+      supportsProjectContext ? expect.not.objectContaining({ sessionId: "s-1" }) : expect.objectContaining({ sessionId: "s-1" }),
+      "m-1", "Asset Studio",
+    );
   });
 
   it("does not open a captured session after registration outlives the route and session", async () => {

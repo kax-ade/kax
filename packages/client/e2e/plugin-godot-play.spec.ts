@@ -1,3 +1,4 @@
+import { openPluginEditor } from "./_plugin-menu.js";
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 import { EDITOR_FILE_PATH } from "../src/scenarios/seed.js";
@@ -37,8 +38,8 @@ test("Godot's native layer hides behind host menus and a closing frame stops its
   const frame = iframe.contentFrame();
   await frame.getByRole("button", { name: "▶ 运行", exact: true }).click();
   await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.filter(call => call.method === "viewport").at(-1)?.rect?.visible)).toBe(true);
-  await page.getByRole("button", { name: "Plugins", exact: true }).click();
-  await expect(page.getByRole("menuitem", { name: "Godot Play", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "active workspace", exact: true }).click();
+  await expect(page.getByRole("menu")).toBeVisible();
   await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.filter(call => call.method === "viewport").at(-1)?.rect?.visible)).toBe(false);
   await page.keyboard.press("Escape");
   await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.filter(call => call.method === "viewport").at(-1)?.rect?.visible)).toBe(true);
@@ -65,16 +66,12 @@ test("a browser or remote connection gets a clear unsupported state", async ({ p
 
 for (const scope of ["session", "project"] as const) test(`${scope}: switching through plugin and file tabs keeps the same game and lease alive until the tab closes`, async ({ page }) => {
   await gotoScenario(page, scope === "project" ? "buddy-godot-play-project" : "buddy-godot-play");
-  if (scope === "project") await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open Godot Play", exact: true }).click();
+  if (scope === "project") await openPluginEditor(page, "Godot Play");
   const iframe = page.locator('[data-cadre-plugin-pane] iframe[title="Godot Play"]');
   await iframe.contentFrame().getByRole("button", { name: "▶ 运行", exact: true }).click();
   await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.some(call => call.method === "attach"))).toBe(true);
   await iframe.evaluate(element => { element.dataset.keptFrame = "original"; });
-  if (scope === "project") await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
-  else {
-    await page.getByRole("button", { name: "Plugins", exact: true }).click();
-    await page.getByRole("menuitem", { name: "2D Asset Studio", exact: true }).click();
-  }
+  await openPluginEditor(page, "2D Asset Studio");
   await expect(iframe).toBeHidden();
   await expect(iframe).toHaveCount(1);
   await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.filter(call => call.method === "viewport").at(-1)?.rect?.visible)).toBe(false);
@@ -117,9 +114,9 @@ for (const scope of ["session", "project"] as const) test(`${scope}: switching t
 
 test("project sidebar keeps different checkouts and their native runs isolated, then revokes on connection change", async ({ page }) => {
   await gotoScenario(page, "buddy-godot-play-project");
-  const sidebar = page.getByRole("region", { name: "Plugins", exact: true });
+
   await expect(page.getByRole("region", { name: "chats", exact: true }).getByRole("button", { name: /open session/ })).toHaveCount(0);
-  const open = () => sidebar.getByRole("button", { name: "Open Godot Play", exact: true }).click();
+  const open = () => openPluginEditor(page, "Godot Play");
   await open();
   const original = page.locator('iframe[title="Godot Play"]').first();
   await original.contentFrame().getByRole("button", { name: "▶ 运行", exact: true }).click();
