@@ -1,22 +1,27 @@
-// The plugin frame's inline script hashes, and the shipped CSP with them appended.
+// The plugin frame loader's inline script hash, and the shipped CSP with it appended.
 //
-// Every `dist-plugin/*.html` (built by `vite.plugin.config.ts`) is loaded through a sandboxed
-// `iframe.srcdoc`, so it inherits the main document's policy. An inline module script under
-// `script-src 'self' 'wasm-unsafe-eval'` runs only if that policy also names its hash -- which is
-// what `scripts/tauri.mjs` adds for `tauri dev|build`, and what `e2e/csp.spec.ts` adds to the policy
-// it serves, from this one function so the two cannot disagree.
+// Every plugin frame is loaded through a sandboxed `iframe.srcdoc`, so it inherits the main
+// document's policy, and an inline module script under `script-src 'self' 'wasm-unsafe-eval'` runs
+// only if that policy also names its hash. Only **one** document is hashed: the loader,
+// `dist-plugin/plugin-frame-loader.html` (built by `vite.plugin.config.ts` through
+// `scripts/build-plugin-packages.mjs`). A package's frame is never hashed -- it may have been
+// installed at runtime, after the policy was compiled into the app -- so the loader receives it as a
+// document from the host and runs each of its module scripts as a `blob:` import, which the policy
+// admits with `script-src blob:` (spec 2026-09-08 §3.3). `scripts/tauri.mjs` adds the hash for
+// `tauri dev|build`, and `e2e/csp.spec.ts` adds it to the policy it serves, from this one function
+// so the two cannot disagree.
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const PLUGIN_FRAME_DIR = resolve(PACKAGE_DIR, "dist-plugin");
-export const PLUGIN_FRAME_FILE = resolve(PLUGIN_FRAME_DIR, "asset-studio.editor.html");
+export const PLUGIN_FRAME_LOADER_FILE = resolve(PLUGIN_FRAME_DIR, "plugin-frame-loader.html");
 
-/** Every built frame document, sorted so the policy is the same whatever order the disk lists them. */
+/** The documents the policy hashes: the loader when it is built, else nothing. */
 export function pluginFrameFiles() {
-  return readdirSync(PLUGIN_FRAME_DIR).filter((name) => name.endsWith(".html") && name !== "aseprite.editor.html").sort().map((name) => resolve(PLUGIN_FRAME_DIR, name));
+  return existsSync(PLUGIN_FRAME_LOADER_FILE) ? [PLUGIN_FRAME_LOADER_FILE] : [];
 }
 export const TAURI_CONF_FILE = resolve(PACKAGE_DIR, "src-tauri", "tauri.conf.json");
 
@@ -30,12 +35,12 @@ export function inlineScriptHashes(html) {
   return hashes;
 }
 
-/** `csp` with every frame's script hashes appended to `script-src`. Throws on a frame with no inline script. */
+/** `csp` with every document's script hashes appended to `script-src`. Throws on a document with no inline script. */
 export function cspWithPluginFrame(csp, html) {
   const documents = Array.isArray(html) ? html : [html];
   const hashes = documents.flatMap((document) => {
     const found = inlineScriptHashes(document);
-    if (found.length === 0) throw new Error("a plugin frame has no inline script to hash; is dist-plugin/*.html a single-file build?");
+    if (found.length === 0) throw new Error("a plugin frame has no inline script to hash; is dist-plugin/plugin-frame-loader.html a single-file build?");
     return found;
   });
   return csp
@@ -46,10 +51,10 @@ export function cspWithPluginFrame(csp, html) {
     .join("; ");
 }
 
-/** The policy the packaged app ships: `tauri.conf.json`'s, plus every built frame's hashes. */
+/** The policy the packaged app ships: `tauri.conf.json`'s, plus the loader's hash. */
 export function shippedCsp() {
   const conf = JSON.parse(readFileSync(TAURI_CONF_FILE, "utf8"));
   const files = pluginFrameFiles();
-  if (files.length === 0) throw new Error("no plugin frame is built; run `node scripts/build-plugin-frames.mjs`");
+  if (files.length === 0) throw new Error("the plugin frame loader is not built; run `node scripts/build-plugin-packages.mjs`");
   return cspWithPluginFrame(conf.app.security.csp, files.map((file) => readFileSync(file, "utf8")));
 }

@@ -103,7 +103,10 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
             path.is_file()
         });
 
-    let plugin_root = paths::resolve_plugin_bundle(is_dev, resource_dir.as_deref(), &|path| path.is_file());
+    // A bundle is a directory with at least one package (`<id>/manifest.json`) in it; the packer
+    // decides which, so nothing here names them.
+    let plugin_root =
+        paths::resolve_plugin_bundle(is_dev, resource_dir.as_deref(), &paths::any_child_has_manifest);
 
     Ok(paths::Paths {
         native_cli: native_cli.map(|path| path.to_string_lossy().into_owned()),
@@ -141,11 +144,12 @@ fn cadre_exec(
         .as_deref()
         .ok_or_else(|| cli_missing(resolved.is_dev))?;
     // The one thing handed down: where the packaged plugin bundles are. `cadre up` detaches a
-    // daemon that inherits this environment, which is how each supervisor finds its
-    // `<plugin id>/service.mjs` without a path baked into either binary. Absent in dev, where the
-    // daemon walks up from its own executable to the checkout's `plugins/<id>/service.mjs`. Which *Node* runs it is the daemon's own
-    // business -- found on the machine, or chosen or downloaded from Settings -- and no longer
-    // travels in this environment.
+    // daemon that inherits this environment, which is how the daemon finds each bundled package
+    // (`<plugin id>/manifest.json`, and its `service/` where there is one) without a path baked
+    // into either binary. Absent in dev, where the daemon walks up from its own executable to the
+    // checkout's `plugins/`. Which *Node* runs a service is the daemon's own business -- found on
+    // the machine, or chosen or downloaded from Settings -- and no longer travels in this
+    // environment.
     let plugin_env: Vec<(std::ffi::OsString, std::ffi::OsString)> = match &resolved.plugin_root {
         Some(root) => vec![("CADRE_PLUGIN_ROOT".into(), root.into())],
         None => Vec::new(),

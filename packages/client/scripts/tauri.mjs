@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// `pnpm tauri <args>`: build the plugin frames, then run the Tauri CLI with the shipped CSP extended
-// by their inline-script hashes.
+// `pnpm tauri <args>`: build the plugin packages and the frame loader, then run the Tauri CLI with
+// the shipped CSP extended by the loader's inline-script hash.
 //
 // The hash has to be known when the CLI starts -- `app.security.csp` is compiled into the binary
-// before `beforeBuildCommand` runs -- so the frame is built here first, and the policy is passed as
-// a `--config` overlay rather than written into `tauri.conf.json` (which would change a tracked file
-// on every build). See `scripts/plugin-frame-csp.mjs`.
+// before `beforeBuildCommand` runs -- so the loader is built here first, and the policy is passed
+// as a `--config` overlay rather than written into `tauri.conf.json` (which would change a tracked
+// file on every build). See `scripts/plugin-frame-csp.mjs`.
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildPluginFrames } from "./build-plugin-frames.mjs";
+import { buildPluginPackages } from "./build-plugin-packages.mjs";
 import { shippedCsp } from "./plugin-frame-csp.mjs";
 import { spawnPnpmSync } from "./pnpm-command.mjs";
 
@@ -23,7 +23,7 @@ function runPnpm(argv) {
 
 const extra = [];
 if (args[0] === "dev" || args[0] === "build") {
-  buildPluginFrames();
+  buildPluginPackages();
   extra.push("--config", JSON.stringify({ app: { security: { csp: shippedCsp() } } }));
 }
 runPnpm(["exec", "tauri", ...args, ...extra]);
