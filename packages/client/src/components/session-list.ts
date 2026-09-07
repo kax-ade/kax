@@ -113,26 +113,7 @@ export interface HostGroup {
    * capabilities, no owner to ask, and a `+` on it would aim a spawn at an id nothing can confirm.
    */
   known: boolean;
-  /**
-   * This machine, offered *before* it has a relay identity at all.
-   *
-   * The one row whose `machineId` is a local sentinel rather than a relay id
-   * ({@link PENDING_LOCAL_MACHINE_ID}), because there is nothing to name yet: clicking it enrols the
-   * box first and spawns second. `known` is false for the same reason it is false on a synthetic
-   * group -- the roster does not have this id -- but the two are opposites in intent, so callers must
-   * branch on `pending` rather than on `known`. A synthetic row is a report; this is an offer.
-   */
-  pending?: true;
 }
-
-/**
- * The `machineId` of the pending row.
- *
- * A sentinel rather than a real id, and it has to be unmistakable: every relay machine id is minted
- * by the relay, so a `:` keeps this out of that space and makes an accidental spawn against it fail
- * loudly at the daemon rather than silently address someone else's machine.
- */
-export const PENDING_LOCAL_MACHINE_ID = "pending:this-machine";
 
 /**
  * **The machine roster, split by liveness and sorted by name** -- the order the chat list draws.
@@ -152,12 +133,7 @@ export const PENDING_LOCAL_MACHINE_ID = "pending:this-machine";
  * sidebar chooses to stack rows. Ordering for display is a presentation concern, so it is computed
  * from `hosts` rather than baked into it, and `hosts` keeps saying what it has always said.
  *
- * # Three buckets, because `online: false` is not one fact
- *
- * `pending` is checked **first and separately**. It is the offer to enrol *this* box, whose id is a
- * local sentinel and whose `online: false` exists only because the field is a boolean -- it has no
- * liveness to report, so putting it under OFFLINE would be a claim about a machine the relay has
- * never heard of. It sorts last, after both categories, as an offer rather than a row.
+ * # Two buckets; setup is not a third liveness state
  *
  * A **synthetic or checkout-only** row (`known: false`) does go under OFFLINE, and this is the one
  * concession the split makes: the honest answer for it is "we were never told". The category is a
@@ -181,45 +157,21 @@ export const PENDING_LOCAL_MACHINE_ID = "pending:this-machine";
 export interface HostCategories {
   online: HostGroup[];
   offline: HostGroup[];
-  /** The enrol offer, drawn after both categories. At most one, and often none. */
-  pending: HostGroup[];
 }
 
 export function categorizeHosts(hosts: HostGroup[]): HostCategories {
   const online: HostGroup[] = [];
   const offline: HostGroup[] = [];
-  const pending: HostGroup[] = [];
   for (const host of hosts) {
-    (host.pending === true ? pending : host.online ? online : offline).push(host);
+    (host.online ? online : offline).push(host);
   }
   const byName = (a: HostGroup, b: HostGroup) =>
     a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.machineId.localeCompare(b.machineId);
   online.sort(byName);
   offline.sort(byName);
-  pending.sort(byName);
-  return { online, offline, pending };
+  return { online, offline };
 }
 
-
-/**
- * What the client knows about a local machine that is not on this relay yet.
- *
- * Supplied by `useEnrolThisMachine`, which owns the decision: it is set only when the active context
- * is a relay and `bindingState` (see `daemon/enrolment.ts`) came back `"unbound"`. `"unknown"` must
- * not produce a row -- offering to enrol a machine that is already enrolled creates a second relay
- * row for the same box.
- */
-export interface PendingLocalMachine {
-  /** What to call it before the relay names it. This machine's hostname, in practice. */
-  name: string;
-  /**
-   * Machine ids the local daemon holds bindings for on *this relay*, whatever workspace they are
-   * scoped to. Suppresses the offer when one of them is already listed: a box enrolled for a sibling
-   * workspace is `"unbound"` for this one, and drawing it twice under one relay reads as two
-   * machines.
-   */
-  enrolledMachineIds?: string[];
-}
 
 /**
  * Whether a machine belongs to a workspace, from the client's point of view.
@@ -322,12 +274,6 @@ export interface ChatListInput {
   org?: OrgTree;
   /** The active workspace. Falls back to the tree's first, the way the explorer does. */
   workspaceId?: string;
-  /**
-   * This machine, when it could be added to the active workspace but has not been. Renders one extra
-   * host row; see {@link PendingLocalMachine} for who decides and {@link HostGroup.pending} for what
-   * the row means.
-   */
-  pendingLocalMachine?: PendingLocalMachine;
   /**
    * Which context the window is on, deciding whether unclaimed folders are offered as projects.
    *
@@ -824,7 +770,7 @@ function orgMatchForGroup(index: OrgIndex, group: ProjectGroup, machineId: strin
  */
 export function buildChatListModel(input: ChatListInput): ChatListModel {
   const {
-    machines, machineNames = {}, projects, transcripts, liveEventAt, activeKey, org, workspaceId, pendingLocalMachine,
+    machines, machineNames = {}, projects, transcripts, liveEventAt, activeKey, org, workspaceId,
     contextKind = "local",
   } = input;
   // A subagent is listed under the chat that started it (`SubagentStrip`, the previewer's empty
@@ -1074,8 +1020,8 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
     rather than to drop the project's only checkout.
 
     `known` is false, so `MachineSpawnButton` refuses with the sentence it already has for a machine
-    the workspace list does not carry. Offline for the same reason the pending row is: liveness is the
-    relay's statement, and there is no row here making one.
+    the workspace list does not carry. It is placed offline because liveness is the relay's statement,
+    and there is no roster row here making one.
   */
   for (const [machineId, paths] of candidates) {
     if (hosts.some((host) => host.machineId === machineId)) continue;
@@ -1086,36 +1032,6 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
       known: roster.has(machineId),
       sessions: [],
       paths,
-    });
-  }
-
-  /*
-    And one row for this machine, when it is not on this relay yet.
-
-    Gated on the same `orgProject` the workspace arm uses: the offer is "start working in this
-    project on your own box", so without a relay project there is no sentence for it to finish. A
-    machine that already has a row here -- enrolled for a sibling workspace on the same relay -- is
-    already visible, so it is not offered twice. Discoverability when the workspace has no projects
-    at all is `MachinesSection`'s job, not this list's.
-  */
-  if (
-    pendingLocalMachine !== undefined
-    && activeEntry?.orgProject !== undefined
-    && !hosts.some((host) => (pendingLocalMachine.enrolledMachineIds ?? []).includes(host.machineId))
-  ) {
-    hosts.push({
-      machineId: PENDING_LOCAL_MACHINE_ID,
-      name: pendingLocalMachine.name,
-      // Online is what the *relay* sees, and the relay has never heard of this machine. Claiming
-      // otherwise would put a green dot on a row that cannot be reached until it is enrolled.
-      online: false,
-      known: false,
-      pending: true,
-      sessions: [],
-      // No paths: the workspace's projects are virtual until a checkout exists here, so the spawn
-      // flow asks for a directory -- which is what it already does for an enrolled machine with
-      // nothing checked out.
-      paths: [],
     });
   }
 

@@ -18,9 +18,8 @@ import { ChatList } from "./ChatList.js";
  * The click the whole of #51 exists for: join a server, join a workspace, add your own box, work.
  *
  * These render the real `ChatList` rather than the button alone, because the interesting part is not
- * the button - it is that the offer appears at all, and that one click both enrols and opens the spawn
- * dialog. The dialog is the half that a row-owned component could not deliver: enrolment succeeding is
- * what removes the row that started it.
+ * the button - it is that enrollment is offered without pretending the unregistered box is a machine
+ * in the roster, and that one click both enrols it and opens a draft.
  */
 
 const RELAY_URL = "http://relay.test";
@@ -179,12 +178,13 @@ function renderChats(
 
 beforeEach(() => localStorage.clear());
 
-describe("the pending This machine row", () => {
-  it("offers this box where the workspace lists no machines at all", () => {
+describe("the add-this-machine callout", () => {
+  it("offers enrollment without adding a machine row to an empty roster", () => {
     renderChats();
 
-    expect(screen.getAllByText("This machine").length).toBeGreaterThan(0);
+    expect(screen.getByText("Work from this machine")).toBeDefined();
     expect(screen.getByLabelText("add this machine to the workspace")).toBeDefined();
+    expect(screen.queryByRole("heading", { level: 3, name: "This machine" })).toBeNull();
   });
 
   /*
@@ -201,7 +201,7 @@ describe("the pending This machine row", () => {
     Absence of the groups rather than document position, because with nothing else on the roster there
     is no group to be positioned after -- and that is the state this row exists for.
   */
-  it("files the offer under neither category rather than reporting it offline", () => {
+  it("keeps the enrollment flow outside both machine categories", () => {
     renderChats();
 
     for (const group of ["online machines", "offline machines"]) {
@@ -209,6 +209,16 @@ describe("the pending This machine row", () => {
     }
     expect(screen.queryByLabelText("machine offline")).toBeNull();
     expect(screen.queryByLabelText("not on this server yet")).toBeNull();
+  });
+
+  it("keeps the callout outside a populated machine roster", () => {
+    renderChats(controls(), relayStore({ machineIds: ["m-other"] }));
+
+    const callout = screen.getByRole("complementary", { name: "Work from this machine" });
+    const online = screen.getByRole("group", { name: "online machines" });
+    expect(online.contains(callout)).toBe(false);
+    expect(screen.getByText("Studio")).toBeDefined();
+    expect(screen.queryByRole("heading", { level: 3, name: "This machine" })).toBeNull();
   });
 
   it("offers nothing on a machine the relay already lists for this box", () => {
@@ -266,7 +276,17 @@ describe("the pending This machine row", () => {
     expect(daemon.stop).not.toHaveBeenCalled();
   });
 
-  it("shows the CLI's own refusal and leaves the row clickable again", async () => {
+  it("announces enrollment while it is in progress", async () => {
+    const user = userEvent.setup();
+    const daemon = controls({ addThisMachine: vi.fn(() => new Promise<MachineAdded>(() => {})) });
+    renderChats(daemon);
+
+    await user.click(screen.getByLabelText("add this machine to the workspace"));
+
+    expect(screen.getByRole("status").textContent).toBe("Adding this machine…");
+  });
+
+  it("shows the CLI's own refusal beside the callout and leaves it clickable again", async () => {
     const user = userEvent.setup();
     const daemon = controls({
       actionError: "only an owner or admin can mint a workspace auth key",
@@ -276,9 +296,14 @@ describe("the pending This machine row", () => {
 
     await user.click(screen.getByLabelText("add this machine to the workspace"));
 
-    expect(screen.getByRole("alert").textContent).toContain("owner or admin");
+    const button = screen.getByLabelText("add this machine to the workspace");
+    const alert = screen.getByRole("alert");
+    const callout = screen.getByRole("complementary", { name: "Work from this machine" });
+    expect(alert.textContent).toContain("owner or admin");
+    expect(callout.contains(alert)).toBe(true);
+    expect(button.getAttribute("aria-describedby")).toBe(alert.id);
     expect(screen.queryByRole("dialog")).toBeNull();
     // Re-enabled: a button that stayed disabled after a refusal makes the retry impossible.
-    expect((screen.getByLabelText("add this machine to the workspace") as HTMLButtonElement).disabled).toBe(false);
+    expect((button as HTMLButtonElement).disabled).toBe(false);
   });
 });
