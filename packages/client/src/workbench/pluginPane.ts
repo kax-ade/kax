@@ -13,7 +13,6 @@ import { pluginAssetOriginState, whenPluginAssetOriginResolved } from "./pluginA
 import { onMachinePluginsChanged, pluginContributionStatus } from "./pluginRegistry.js";
 import { pluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginSaveDirty, onPluginSaveChanged, confirmPluginClose, guardPluginNavigation } from "./pluginSaves.js";
-import { forgetAsepriteDraft } from "../plugins/asepriteDrafts.js";
 import { registerGodotPlayFrame, type GodotPlayFrame } from "../plugins/godotPlayNative.js";
 
 export const PLUGIN_PANE_SCHEME = "cadre-plugin";
@@ -257,11 +256,9 @@ export class PluginFrameController {
       return;
     }
     const status = pluginContributionStatus(target.machineId, target.pluginId, target.contributionId);
-    // A private Pixel Studio draft needs no machine connection. Preserve an already-admitted
-    // editor while its roster reconnects; canWriteNow denies all session writes until it returns.
-    // Unknown still grants no new frame. Other plugins retain their existing revocation behavior.
+    // Unknown grants no frame: the roster is the authority on whether this tab may load, and a
+    // frame already built is torn down until the roster is back to vouch for it.
     if (status === "unknown") {
-      if (target.pluginId === "aseprite" && target.contributionId === "aseprite.editor" && this.iframe) return;
       this.teardownFrame();
       return;
     }
@@ -433,7 +430,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
     const { EditorPane, SimpleEditorInput, registerEditorPane, ConfirmResult } = await import(
       "@codingame/monaco-vscode-views-service-override"
     );
-    const { getService, IEditorService, IEditorGroupsService, GroupsArrangement } = await import("@codingame/monaco-vscode-api");
+    const { getService, IEditorService, IEditorGroupsService } = await import("@codingame/monaco-vscode-api");
     const { IDialogService } = await import("@codingame/monaco-vscode-api/services");
 
     class PluginEditorInput extends SimpleEditorInput {
@@ -468,11 +465,10 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
               const dialog = await getService(IDialogService);
               const result = await dialog.confirm({
                 type: "warning",
-                message: "This Pixel Studio draft has not been saved.",
+                message: "This draft has not been saved.",
                 detail: "Keep editing to retry saving or export a copy. Closing without saving may lose your latest changes. A browser download cannot confirm that a file was saved.",
                 primaryButton: "Close without saving", cancelButton: "Keep editing",
               });
-              if (result.confirmed) forgetAsepriteDraft(this);
               return result.confirmed;
             });
             return canClose ? ConfirmResult.DONT_SAVE : ConfirmResult.CANCEL;
@@ -712,9 +708,6 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
 
     return {
       async open(ref, machineId, title) {
-        if (!import.meta.env?.DEV && ref.pluginId === "aseprite" && ref.contributionId === "aseprite.editor") {
-          ref = { ...ref, pluginId: "asset-studio", contributionId: "asset-studio.editor" }; title = "2D Asset Studio";
-        }
         ref = { ...ref, machineId, contextId: ref.contextId ?? pluginHostRuntime()?.currentContextId?.() };
         if (!validPluginScope(ref)) throw new Error("A plugin needs exactly one session or project context.");
         if (ref.contextId !== undefined && ref.contextId !== pluginHostRuntime()?.currentContextId?.()) return;
@@ -729,10 +722,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         // .ts`'s `describe()` -- so it is a "reference" by the same default every file and preview
         // pane already gets) into the right column, making it if it does not exist. See
         // `previewPane.tsx`'s `open` for the same reasoning.
-        const opened = await editorService.openEditor(input as never, { pinned: true } as never);
-        if (opened && ref.pluginId === "aseprite" && window.innerWidth <= 800) {
-          groupsService.arrangeGroups(GroupsArrangement.MAXIMIZE, opened.group);
-        }
+        await editorService.openEditor(input as never, { pinned: true } as never);
       },
       dispose() {
         for (const entry of registrations) entry.dispose();

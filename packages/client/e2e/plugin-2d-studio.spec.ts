@@ -1,6 +1,6 @@
 import { test, expect } from './_fixtures.js';
 import { gotoScenario } from './_ready.js';
-import { canvasPixels, drawPixel, decodePng } from './_aseprite.js';
+import { canvasPixels, drawPixel, decodePng } from './_pixels.js';
 import type { Page } from '@playwright/test';
 async function studio(page: Page) {
   await gotoScenario(page, 'buddy-plugin-pane-open');

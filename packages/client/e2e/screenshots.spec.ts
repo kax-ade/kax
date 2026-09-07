@@ -32,7 +32,6 @@ for (const mode of ['light', 'dark']) for (const width of [1920, 800]) {
   test(`captures 2d-studio-${mode}-${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 });
     await gotoScenario(page, 'plugin-sidebar-standalone', { query: { mode } });
-    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled('aseprite', false));
     await page.getByRole('region', { name: 'Plugins', exact: true }).getByRole('button', { name: 'Open 2D Asset Studio', exact: true }).click();
     const view = page.locator('iframe[title="2D Asset Studio"]').contentFrame();
     await view.getByLabel('Pixel canvas', { exact: true }).waitFor();

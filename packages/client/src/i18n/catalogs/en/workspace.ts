@@ -23,9 +23,6 @@
 export const workspace = {
   pluginSidebar: {
     resumeChat: "{{chat}} (resumes on send)",
-    restoreLegacyTitle: "Recover an older Pixel Studio draft?",
-    restoreLegacyDetail: "This draft was saved before Cadre recorded its connection. Recover it into this connection only if it belongs to this chat.",
-    restoreLegacy: "Recover draft",
     toggle: "Toggle plugin shortcuts",
     browse: "Browse Plugin Store",
     heading: "Plugins",

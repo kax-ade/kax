@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { beginPluginSave, completePluginExport, finishPluginSave, pluginSaveDirty, waitForPluginSave, guardPluginNavigation, discardPluginSave, confirmPluginClose } from "./pluginSaves.js";
 
-const ref = { machineId: "m1", pluginId: "aseprite", contributionId: "aseprite.editor", sessionId: "s1", instanceId: "i1" };
+const ref = { machineId: "m1", pluginId: "asset-studio", contributionId: "asset-studio.editor", sessionId: "s1", instanceId: "i1" };
 const cleanups = new Set<() => void>();
 const registerCleanup = (callback: () => void) => { cleanups.add(callback); return () => { cleanups.delete(callback); }; };
 afterEach(() => { for (const cleanup of [...cleanups]) cleanup(); discardPluginSave(ref); cleanups.clear(); vi.useRealTimers(); });

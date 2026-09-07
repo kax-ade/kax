@@ -14,7 +14,6 @@ import type { SessionState } from "../store/store.js";
 import { registerAssetStudioBridge } from "./assetStudioBridge.js";
 import { registerThreeDPreviewerBridge } from "./threeDPreviewerBridge.js";
 import { registerUiStudioBridge } from "./uiStudioBridge.js";
-import { registerAsepriteBridge } from "./asepriteBridge.js";
 import { registerGodotPlayBridge } from "./godotPlayBridge.js";
 import { createStagingAttachmentAdapter, placeable, type AttachmentStagingDeps } from "../components/transcript/attachmentAdapter.js";
 import {
@@ -259,7 +258,6 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId, pluginId: "", contributionId: "" }),
     fileSystemFor,
   });
-  const unregisterAseprite = import.meta.env?.DEV ? registerAsepriteBridge() : () => {};
   const unregisterGodotPlay = registerGodotPlayBridge({
     isLocal(identity) {
       const state = store.getState();
@@ -271,7 +269,6 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     unregisterStudio();
     unregisterUiStudio();
     unregisterPbr();
-    unregisterAseprite();
     unregisterGodotPlay();
   };
   let disposed = false;

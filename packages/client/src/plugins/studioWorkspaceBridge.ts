@@ -4,7 +4,7 @@ import { pluginScopeKey } from '../workbench/pluginContext.js';
 import { beginPluginSave, finishPluginSave } from '../workbench/pluginSaves.js';
 import { requirePluginHostRuntime } from './hostRuntime.js';
 import { DownloadToken } from './assetStudioContract.js';
-import { readAsepriteDraft, recoveredAsepriteDraft } from './asepriteDrafts.js';
+import { readAsepriteDraft } from './asepriteDrafts.js';
 
 const LIMIT = 160 * 1024 * 1024, CHUNK = 8 * 1024 * 1024, BUDGET = 320 * 1024 * 1024;
 type Draft = { bytes: Uint8Array; name: string; path: string; workspace: string; fingerprint: string | null; changed: boolean };
@@ -106,7 +106,7 @@ export function registerStudioWorkspaceBridge(): () => void {
       if (!draft || !draft.bytes.length) return { empty: true, path: draft?.path };
       bytes = draft.bytes; const { bytes: _, ...rest } = draft; metadata = rest;
     } else if (p.kind === 'legacy') {
-      const draft = recoveredAsepriteDraft(identity) ?? await readAsepriteDraft(identity, async () => {
+      const draft = await readAsepriteDraft(identity, async () => {
         const { getService, IDialogService } = await import('@codingame/monaco-vscode-api');
         const dialog = await getService(IDialogService);
         return (await dialog.confirm({ type: 'question', message: 'Recover the legacy Pixel Studio draft into this connection?', detail: 'Older drafts have no connection identity. The original draft will be retained.', primaryButton: 'Recover copy' })).confirmed;

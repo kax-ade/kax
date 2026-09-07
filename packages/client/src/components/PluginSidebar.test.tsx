@@ -6,7 +6,7 @@ import type { Controller } from "../store/controller.js";
 import { AppProvider } from "../react/context.js";
 import { PluginSidebar } from "./PluginSidebar.js";
 import { resetWorkspacePage } from "./workspacePages/route.js";
-import manifest from "../scenarios/fixtures/pixel-legacy.json";
+import manifest from "../../../../plugins/asset-studio/manifest.json" with { type: "json" };
 import { MachinePluginState } from "@cadre/protocol";
 
 const open = vi.fn(async () => {});
@@ -39,26 +39,26 @@ beforeEach(() => { register.mockReset(); open.mockClear(); register.mockResolved
 it("opens an enabled editor for a project with no chats", async () => {
   const { store } = mount();
   expect(store.getState().sessions.size).toBe(0);
-  await userEvent.click(screen.getByRole("button", { name: "Open Pixel Studio" }));
-  expect(open).toHaveBeenCalledWith(expect.objectContaining({ workspacePath: "/game", contextId: "local" }), "m1", "Pixel Studio");
+  await userEvent.click(screen.getByRole("button", { name: "Open 2D Asset Studio" }));
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({ workspacePath: "/game", contextId: "local" }), "m1", "2D Asset Studio");
 });
 it("reflects disable and exposes the store when empty", async () => {
   const { store } = mount();
   act(() => store.getState().setMachinePlugins("m1", [{ ...plugin, enabled: false }], true));
-  expect(screen.queryByRole("button", { name: "Open Pixel Studio" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Open 2D Asset Studio" })).toBeNull();
   expect(screen.getByRole("link", { name: "Browse Plugin Store" })).toBeTruthy();
 });
 it("explains an old daemon instead of opening an empty editor", async () => {
   const { store } = mount();
   act(() => store.getState().setMachinePlugins("m1", [plugin]));
-  expect(screen.getByRole("button", { name: "Open Pixel Studio" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "Open 2D Asset Studio" }).hasAttribute("disabled")).toBe(true);
   expect(screen.getByText(/Update this machine/)).toBeTruthy();
 });
 it("does not open after the chosen project changes during registration", async () => {
   let finish!: (api: { open: typeof open }) => void;
   register.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
   const { store } = mount();
-  await userEvent.click(screen.getByRole("button", { name: "Open Pixel Studio" }));
+  await userEvent.click(screen.getByRole("button", { name: "Open 2D Asset Studio" }));
   act(() => store.getState().setActiveProjectKey("another-project"));
   await act(async () => finish({ open }));
   expect(open).not.toHaveBeenCalled();
@@ -66,15 +66,15 @@ it("does not open after the chosen project changes during registration", async (
 it("collapses and expands with a keyboard accessible button", async () => {
   mount();
   await userEvent.click(screen.getByRole("button", { name: "Toggle plugin shortcuts", expanded: true }));
-  expect(screen.queryByRole("button", { name: "Open Pixel Studio" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Open 2D Asset Studio" })).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Toggle plugin shortcuts", expanded: false }));
-  expect(screen.getByRole("button", { name: "Open Pixel Studio" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Open 2D Asset Studio" })).toBeTruthy();
 });
 
 it("asks for a machine and directory and restores keyboard focus on cancel", async () => {
   const { store } = mount(true);
   act(() => store.getState().setMachinePlugins("m2", [plugin], true));
-  const button = screen.getByRole("button", { name: "Open Pixel Studio" });
+  const button = screen.getByRole("button", { name: "Open 2D Asset Studio" });
   await userEvent.click(button);
   expect(screen.getByRole("dialog")).toBeTruthy();
   expect(open).not.toHaveBeenCalled();
@@ -82,7 +82,7 @@ it("asks for a machine and directory and restores keyboard focus on cancel", asy
   expect(document.activeElement).toBe(button);
   await userEvent.click(button);
   await userEvent.click(screen.getByRole("button", { name: "PC /pc/game" }));
-  expect(open).toHaveBeenCalledWith(expect.objectContaining({ workspacePath: "/pc/game" }), "m2", "Pixel Studio");
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({ workspacePath: "/pc/game" }), "m2", "2D Asset Studio");
 });
 it("explains a missing project, offline machine and a failed roster", () => {
   const { store } = mount();
@@ -97,7 +97,7 @@ it("does not open a directory removed while registration was in flight", async (
   let finish!: (api: { open: typeof open }) => void;
   register.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
   const { store } = mount();
-  await userEvent.click(screen.getByRole("button", { name: "Open Pixel Studio" }));
+  await userEvent.click(screen.getByRole("button", { name: "Open 2D Asset Studio" }));
   act(() => store.getState().applyEvent({ type: "project.lifecycle", change: "removed", project }));
   await act(async () => finish({ open }));
   expect(open).not.toHaveBeenCalled();

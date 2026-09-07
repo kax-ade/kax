@@ -296,7 +296,7 @@ const TOKEN: DownloadTokenMsg = {
   expiresAt: "2026-09-02T00:00:00.000Z",
 };
 
-describe("Pixel Studio image delivery", () => {
+describe("plugin image delivery", () => {
   afterEach(() => { resetPluginBridgeMethods(); resetPluginHostRuntime(); vi.unstubAllGlobals(); });
 
   it("uploads the exact image to the session workspace before sending its path", async () => {
