@@ -603,9 +603,12 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
      * rename lands.
      */
     function mountPlaceholder(column: HTMLElement, titleOf: () => string): PluginPlaceholder & { dispose(): void } {
+      // Over the frame host rather than beside it: the frame host keeps its room while empty, so a
+      // sibling would get half the column. The column is positioned for exactly this.
       const host = document.createElement("div");
-      host.style.cssText = "flex:1;min-height:0;display:none";
+      host.style.cssText = "position:absolute;inset:0;display:none;background:var(--vscode-editor-background)";
       host.setAttribute("data-cadre-plugin-placeholder-host", "");
+      if (getComputedStyle(column).position === "static") column.style.position = "relative";
       column.appendChild(host);
       let portal: PortalHandle | undefined;
       return {
