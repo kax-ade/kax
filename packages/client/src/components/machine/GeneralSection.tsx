@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useController } from "../../react/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
+import { useLocalDaemonControls } from "../../daemon/context.js";
 import { useMachineAccessState, useMachineManageable, type MachineWriteAccess } from "../MachinePermissionIcon.js";
-import { useLocalMachineId } from "../../store/localMachine.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
@@ -49,14 +49,21 @@ export function renameBlock(
 }
 
 /**
- * **What this workspace calls a machine** — the one field, and the reset beside it.
+ * **What a machine is called** — its own name, and what this workspace calls it.
  *
- * # Two names, and this section edits the outer one
+ * # Two names, both edited here
  *
  * A machine has a *default* name, which its daemon advertises to every relay it is bound to, and it
- * may have an *override* per workspace. This section writes the override; the daemon's default is
- * edited in the app's own settings, on the box it belongs to, because that is the only place it is
- * this machine.
+ * may have an *override* per workspace. This section edits both: the default through
+ * `machine.name.write`, which the daemon answers over the local socket for the person at the
+ * keyboard and over a relay for the machine's owner; the override through the relay's
+ * `PATCH /machines/{id}`.
+ *
+ * The default used to be edited in the app's own settings and shown here read-only with a button
+ * that opened that dialog -- for this box only, because the dialog could only ever address this box.
+ * That made one setting live in two places chosen by which machine you were looking at, and needed
+ * a "which box is this" heuristic with a documented failure direction just to decide which place to
+ * show (design 2026-09-07 §D3). The command was always addressed by `machineId`; now the field is.
  *
  * The distinction is the whole feature and the reason both are on screen here: a workspace that has
  * not renamed the machine **follows** the default and moves when it moves, which is a promise the
@@ -88,21 +95,15 @@ export function renameBlock(
 export function GeneralSection({
   machineId,
   machineName,
-  onOpenSettings,
 }: {
   machineId: string;
   machineName: string;
-  /**
-   * Open the app's own settings at a section — supplied by `AppShell`, which owns the dialog.
-   *
-   * Optional because a caller that renders this page directly (the scenarios, the tests) has no
-   * dialog to open, and the link is then simply absent rather than a button that does nothing.
-   */
-  onOpenSettings?: (section: "connection") => void;
 }) {
   const t = useT();
   const controller = useController();
   const manageable = useMachineManageable(machineId);
+  /* Per instance, for the reason `DefaultNameField` gives: two of these can be mounted at once. */
+  const nameFieldId = useId();
   /*
     The roster row rather than the route's `machineName`, so the field and the helper line update
     when a rename lands — including one this reader just made, which comes back as a broadcast. The
@@ -128,15 +129,6 @@ export function GeneralSection({
     old relay would greet every page open with the wrong sentence.
   */
   const relayKnowsRenames = machine === undefined || defaultName !== undefined;
-  /*
-    Whether the machine on this page is the box this window is running on.
-
-    It decides the *link* below and nothing else. The default name lives in that machine's own
-    config, so Settings > Connection here edits **this** box -- sending somebody there to change a
-    colleague's machine would quietly edit the wrong one. See `useLocalMachineId` for why a false
-    negative (the same box under a second binding's id) is the safe direction to be wrong in.
-  */
-  const isThisBox = useLocalMachineId() === machineId;
   const access = useMachineAccessState(machineId);
   const blocked = renameBlock(access, manageable, relayKnowsRenames);
   const [rechecking, setRechecking] = useState(false);
@@ -202,8 +194,22 @@ export function GeneralSection({
 
   return (
     <div className="grid gap-4">
+      {/*
+        The machine's own name first: it is what every workspace that has not renamed the machine is
+        called, and what Reset below returns to. The workspace's override is the exception to it, so
+        it reads second.
+      */}
+      {/*
+        Keyed on the machine, so an identity change is a remount rather than a prop change. The local
+        row's id moves once ("local" -> the daemon's real id), and a prop change would leave one render
+        in which the field addressed the new id while still holding the previous read's CAS token;
+        keying makes "the token belongs to the machine addressed" true by construction rather than by a
+        generation guard that only catches up in an effect. Raised by an independent review.
+      */}
+      <DefaultNameField key={machineId} machineId={machineId} mayEdit={access === "local" || manageable} />
+
       <div className="flex flex-col gap-1">
-        <Label htmlFor="machine-name" className="text-xs font-medium text-muted-foreground">
+        <Label htmlFor={nameFieldId} className="text-xs font-medium text-muted-foreground">
           {t("machine.settings.nameLabel")}
         </Label>
         <form
@@ -214,7 +220,7 @@ export function GeneralSection({
           }}
         >
           <Input
-            id="machine-name"
+            id={nameFieldId}
             aria-label={t("machine.settings.nameAria")}
             className="max-w-xs"
             value={name}
@@ -308,50 +314,164 @@ export function GeneralSection({
           </p>
         ) : null}
       </div>
+    </div>
+  );
+}
 
-      {/*
-        **The machine's own name, as a field of its own.**
+/**
+ * **The machine's own name** — the default its daemon advertises to every relay it is bound to.
+ *
+ * Addressed at `machineId`, whichever machine that is: `machine.name.read` and `.write` are
+ * answered by that machine's daemon, unconditionally over the local socket and for the owner over a
+ * relay. `mayEdit` is the client's honest rendering of that rule, not its enforcement -- a daemon
+ * still refuses a write this gets wrong, and the refusal is shown.
+ *
+ * # Clearing it does not rename anything back
+ *
+ * An unconfigured daemon advertises no name at all, which leaves every relay's stored name exactly
+ * where it is. The alternative — treating "unset" as "advertise my hostname" — would rename every
+ * machine that was enrolled with `cadre login --name` the moment its daemon was upgraded. The help
+ * text says so, because a Clear that quietly means "stop steering" is otherwise indistinguishable
+ * from one that means "undo".
+ *
+ * # Hidden when the daemon cannot answer
+ *
+ * A daemon too old to know the command times out, and the field simply never appears. Silence is
+ * the right rendering: the setting genuinely does not exist on that daemon, and an enabled box that
+ * saved nothing would be worse than no box. A *transient* failure is not hidden for ever: the read
+ * is retried when the local daemon's state moves, which is the one signal that asking again is
+ * worth it.
+ */
+function DefaultNameField({ machineId, mayEdit }: { machineId: string; mayEdit: boolean }) {
+  const t = useT();
+  const controller = useController();
+  const daemon = useLocalDaemonControls();
+  /*
+    A per-instance id for the label, not a fixed one: the app dialog can render this box's General
+    over a machine page that has its own mounted, and two `htmlFor`s naming one id would let a screen
+    reader announce the wrong field. Raised by an independent review.
+  */
+  const fieldId = useId();
 
-        It was only ever inside the helper sentence above, which reads as prose about a rule rather
-        than as the value it names -- and the value is half the model: this is what every workspace
-        that has not renamed the machine is called, and it is what Reset returns to. Somebody who has
-        just set it in Settings > Connection comes here to see that it took.
+  const [value, setValue] = useState("");
+  const [hostname, setHostname] = useState("");
+  const [version, setVersion] = useState<string | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [saved, setSaved] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  /**
+   * Which read or write is the live one -- the one that started last. A read that lands after a
+   * daemon restart has re-issued it, or a save that resolves after the component is gone, must not
+   * write its answer over the newer state. (The machine id itself cannot move under this component:
+   * the parent keys it on `machineId`, so a different machine is a different instance.)
+   */
+  const generation = useRef(0);
+  const daemonState = daemon.status?.state;
 
-        Read-only, and pointing at where it *is* set rather than offering a second editor: it lives
-        in the daemon's own config, so the only place it can be written is the app running on that
-        box. Two editors for one value is how they come to disagree.
-      */}
-      <div className="flex flex-col gap-1">
-        <Label className="text-xs font-medium text-muted-foreground">
-          {t("machine.settings.defaultNameLabel")}
-        </Label>
-        <p aria-label={t("machine.settings.defaultNameAria")} className="text-sm">
-          {defaultName ?? t("machine.settings.defaultNameUnknown")}
+  useEffect(() => {
+    const mine = ++generation.current;
+    // Cleared first, so a stale value is never on screen while a re-read is in flight -- and so a
+    // save cannot go out carrying a token the daemon has since moved past.
+    setLoaded(false);
+    setVersion(undefined);
+    void controller
+      .readMachineName(machineId)
+      .then((snapshot) => {
+        if (generation.current !== mine) return;
+        setValue(snapshot.name ?? "");
+        setHostname(snapshot.hostname);
+        setVersion(snapshot.version);
+        setLoaded(true);
+      })
+      .catch(() => undefined);
+    return () => {
+      generation.current += 1;
+    };
+  }, [controller, machineId, daemonState]);
+
+  const save = useCallback(
+    async (next: string | null) => {
+      const mine = ++generation.current;
+      setBusy(true);
+      setError(undefined);
+      setSaved(false);
+      try {
+        const snapshot = await controller.writeMachineName(machineId, next, version);
+        if (generation.current !== mine) return;
+        setValue(snapshot.name ?? "");
+        setHostname(snapshot.hostname);
+        // The token from the answer describes the state the answer describes, which is what lets a
+        // second edit happen without a second read.
+        setVersion(snapshot.version);
+        setSaved(true);
+      } catch (err: unknown) {
+        if (generation.current !== mine) return;
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (generation.current === mine) setBusy(false);
+      }
+    },
+    [controller, machineId, version],
+  );
+
+  if (!loaded) return null;
+
+  const trimmed = value.trim();
+  const locked = !mayEdit || busy;
+
+  return (
+    <div className="flex flex-col gap-1">
+      <Label htmlFor={fieldId} className="text-xs font-medium text-muted-foreground">
+        {t("machine.settings.defaultNameLabel")}
+      </Label>
+      <form
+        className="flex items-center gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          // A cleared box is the clear, spelled as `null` on the wire: the daemon refuses `""`
+          // rather than reading it as a reset, so the two intents stay different requests.
+          void save(trimmed === "" ? null : trimmed);
+        }}
+      >
+        <Input
+          id={fieldId}
+          aria-label={t("machine.settings.defaultNameAria")}
+          className="max-w-xs"
+          // The machine's own fallback, not this window's: on a remote box the reader's hostname
+          // would be somebody else's entirely, and the daemon reports its own for that reason.
+          placeholder={hostname}
+          value={value}
+          disabled={locked}
+          onChange={(event) => setValue(event.target.value)}
+        />
+        <Button
+          type="submit"
+          variant="outline"
+          aria-label={t("machine.settings.defaultNameSaveAria")}
+          disabled={locked}
+          title={mayEdit ? undefined : t("machine.settings.defaultNameDenied")}
+        >
+          {t("machine.settings.defaultNameSave")}
+        </Button>
+      </form>
+      <span className="text-[10px] text-muted-foreground">{t("machine.settings.defaultNameHint")}</span>
+      {/* Said on the page, not only in the button's `title` -- the same argument the rename makes. */}
+      {mayEdit ? null : (
+        <p role="status" className="text-xs text-muted-foreground">
+          {t("machine.settings.defaultNameDenied")}
         </p>
-        <span className="text-[10px] text-muted-foreground">
-          {isThisBox ? t("machine.settings.defaultNameHintHere") : t("machine.settings.defaultNameHint")}
-        </span>
-        {/*
-          The way *to* the page that sets it, and only for the box that page would set it on.
-
-          A button rather than an anchor because the destination is a dialog this app owns rather
-          than a document with an address -- there is no URL to give a link, and `role="link"` on
-          something that navigates nowhere would promise one.
-        */}
-        {isThisBox && onOpenSettings !== undefined ? (
-          <div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="mt-1"
-              onClick={() => onOpenSettings("connection")}
-            >
-              {t("machine.settings.defaultNameOpenSettings")}
-            </Button>
-          </div>
-        ) : null}
-      </div>
+      )}
+      {error === undefined ? null : (
+        <p aria-label={t("machine.settings.defaultNameErrorAria")} className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
+      {saved && error === undefined ? (
+        <p role="status" className="text-[10px] text-muted-foreground">
+          {t("machine.settings.defaultNameSaved")}
+        </p>
+      ) : null}
     </div>
   );
 }

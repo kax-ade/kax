@@ -1,7 +1,7 @@
 import { hasTauriBridge } from '../store/credentials.js';
-import { saveAsepriteExport } from './aseprite-export.js';
+import { saveBrowserDownload } from './browser-download.js';
 export async function saveStudioExport(name: string, mime: string, bytes: Uint8Array): Promise<{ saved: boolean; confirmed: boolean }> {
-  if (!hasTauriBridge()) return saveAsepriteExport(name, mime, bytes);
+  if (!hasTauriBridge()) return saveBrowserDownload(name, mime, bytes);
   const { invoke } = await import('@tauri-apps/api/core');
   const id = await invoke<string | null>('studio_export_begin', { name, total: bytes.length });
   if (!id) return { saved: false, confirmed: false };

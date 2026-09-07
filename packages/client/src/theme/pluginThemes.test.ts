@@ -60,7 +60,7 @@ describe("pluginThemes", () => {
     {
       manifest: {
         id: "asset-studio", name: "Asset Studio", version: "0.2.0", engines: { cadre: "*" }, permissions: ["network", "storage"],
-        contributions: [{ kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "asset-studio.html" }],
+        contributions: [{ kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "frame/asset-studio.editor.html", scope: { min: "project", max: "session" } }],
       },
       enabled: true,
     },

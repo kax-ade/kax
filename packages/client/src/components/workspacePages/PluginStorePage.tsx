@@ -1,7 +1,8 @@
 import { PluginIcon } from "../pluginIcon.js";
 import { useChatListModel } from "../use-chat-list.js";
-import { openProjectPlugin, pluginProjectTargets, type PluginProjectTarget } from "../pluginProjects.js";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../ui/dropdown-menu.js";
+import { pluginProjectTargets } from "../PluginSidebar.js";
+import { contributionOffered } from "../../workbench/pluginScope.js";
+import { contributionAvailability, openPlugin, type PluginUnavailableReason } from "../openPlugin.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
@@ -18,7 +19,6 @@ import { useLocale, useT, type MessageKey } from "../../i18n/index.js";
 import { Input } from "../ui/input.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { cn } from "../../lib/utils.js";
-import { registerPluginEditor } from "../../workbench/pluginPane.js";
 import { pluginThemeOf } from "../../theme/pluginThemes.js";
 import { selectAvailableThemes } from "../../theme/availableThemes.js";
 import type { Theme } from "../../theme/schema.js";
@@ -54,9 +54,20 @@ const KIND_KEYS: Record<Contribution["kind"], MessageKey> = {
   service: "workspace.pluginStore.kindService",
 };
 
+/** Why the Store could not open a plugin, in the reader's words. */
+const REFUSAL_KEYS = {
+  "disabled-on-machine": "workspace.pluginStore.refusedDisabled",
+  "machine-offline": "workspace.pluginStore.refusedOffline",
+  "machine-unknown": "workspace.pluginStore.refusedOffline",
+  "level-out-of-range": "workspace.pluginStore.refusedNoProject",
+  "no-frame-bundle": "workspace.pluginStore.refusedNoBundle",
+  "daemon-too-old": "workspace.pluginStore.refusedOutdated",
+} as const satisfies Record<PluginUnavailableReason, MessageKey>;
+
 const PERMISSION_KEYS = {
   network: "workspace.pluginStore.permissionNetwork",
   storage: "workspace.pluginStore.permissionStorage",
+  downloads: "workspace.pluginStore.permissionDownloads",
 } as const satisfies Record<PluginState["manifest"]["permissions"][number], MessageKey>;
 
 function contributionName(contribution: Contribution): string {
@@ -322,11 +333,8 @@ type KindFilter = Contribution["kind"] | "all";
  */
 export function PluginStorePage({
   preferredMachineId,
-  onOpenSettings,
 }: {
   preferredMachineId?: string;
-  /** Opens the app's Settings on Connection, where the Node runtime section lives. */
-  onOpenSettings?: (section: "connection") => void;
 }) {
   const t = useT();
   const controller = useController();
@@ -460,46 +468,31 @@ export function PluginStorePage({
     }
   }
 
-  async function openStandalone(plugin: PluginState, editor: Extract<Contribution, { kind: "editor" }>, target: PluginProjectTarget) {
-    const mine = generation.current;
-    setBusyIds((current) => new Set(current).add(plugin.manifest.id));
-    setError(undefined);
-    try { await openProjectPlugin(store, target, { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title }); }
-    catch { if (mine === generation.current) setError(t("workspace.pluginSidebar.openFailed")); }
-    finally { if (mine === generation.current) setBusyIds((current) => { const next = new Set(current); next.delete(plugin.manifest.id); return next; }); }
-  }
-
-  async function openPlugin(plugin: PluginState, editor: Extract<Contribution, { kind: "editor" }>) {
-    if (!machineId || !activeSession || activeSession.machineId !== machineId) return;
+  /**
+   * Open an editor from the Store, standing wherever this page stands: with the active chat when it
+   * lives on this page's machine, else on the machine alone -- and `openPlugin` fills in a project
+   * from the active project's checkouts here, asking which when several could serve.
+   */
+  async function openEditor(plugin: PluginState, editor: Extract<Contribution, { kind: "editor" }>) {
+    if (!machineId) return;
     const requestedFrom = getWorkspaceRoute();
     const mine = generation.current;
     setBusyIds((current) => new Set(current).add(plugin.manifest.id));
     setError(undefined);
+    const action = { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title };
+    const known = activeSession?.machineId === machineId
+      ? { machineId, workspacePath: activeSession.cwd || undefined, sessionId: activeSession.sessionId }
+      : { machineId };
     try {
-      const api = await registerPluginEditor();
-      const current = store.getState();
-      const currentSession = current.activeSessionId
-        ? current.sessions.get(current.activeSessionId)
-        : undefined;
-      const currentMachine = current.machines.get(machineId);
-      const stillEnabled = currentMachine
-        ?.plugins?.find((candidate) => candidate.manifest.id === plugin.manifest.id)
-        ?.enabled === true;
-      if (
-        getWorkspaceRoute() !== requestedFrom
-        || current.active.contextId !== contextId
-        || !current.machines.has(machineId)
-        || currentSession?.sessionId !== activeSession.sessionId
-        || currentSession.machineId !== machineId
-        || currentMachine?.online === false
-        || !stillEnabled
-      ) return;
-      await api.open(
-        { pluginId: plugin.manifest.id, contributionId: editor.id, sessionId: activeSession.sessionId },
-        machineId,
-        editor.title,
-      );
-      if (getWorkspaceRoute() === requestedFrom) closeWorkspacePage();
+      const outcome = await openPlugin({ store }, action, known, {
+        contextId,
+        projects: projectTargets.filter((target) => target.machineId === machineId),
+        // The reader left this page, or the chat this open was for is no longer the one in front of them.
+        stillWanted: (state) => getWorkspaceRoute() === requestedFrom && (known.sessionId === undefined || state.activeSessionId === known.sessionId),
+      });
+      if (getWorkspaceRoute() !== requestedFrom) return;
+      if (outcome === "opened") closeWorkspacePage();
+      else if (typeof outcome === "object") setError(t(REFUSAL_KEYS[outcome.refused], { plugin: plugin.manifest.name }));
     } catch (reason) {
       if (getWorkspaceRoute() === requestedFrom) {
         setError(reason instanceof Error ? reason.message : String(reason));
@@ -603,12 +596,11 @@ export function PluginStorePage({
   const editorOf = (plugin: PluginState) => plugin.manifest.contributions.find(
     (contribution): contribution is Extract<Contribution, { kind: "editor" }> => contribution.kind === "editor",
   );
-  /** Godot Play runs in Rust; the other bundled background services use Node. */
+  /** A service declares what runs it; only a Node service is short of anything when the machine has no Node. */
   const needsNode = (plugin: PluginState) =>
-    plugin.manifest.id !== "godot-play"
-    && nodeRuntime !== undefined
+    nodeRuntime !== undefined
     && nodeRuntime.node === null
-    && plugin.manifest.contributions.some((contribution) => contribution.kind === "service");
+    && plugin.manifest.contributions.some((contribution) => contribution.kind === "service" && (contribution.runtime ?? "node") === "node");
 
   const actionButtons = (plugin: PluginState) => {
     const editor = editorOf(plugin);
@@ -628,25 +620,25 @@ export function PluginStorePage({
         plugin.enabled ? "workspace.pluginStore.uninstallAria" : "workspace.pluginStore.installAria",
         { plugin: plugin.manifest.name },
       );
-    const standaloneTargets = machine?.supportsProjectContext ? projectTargets.filter((target) => target.machineId === machineId) : [];
+    // Offerable from where this page stands: with the active chat (session level), or for one of
+    // the active project's checkouts on this machine (project level) -- the resolver asks which.
+    const state = store.getState();
     const sessionMatches = activeSession?.machineId === machineId;
-    const canOpen = plugin.enabled
-      && !offline
-      && !busy
-      && editor !== undefined
-      && (sessionMatches || standaloneTargets.length > 0);
+    const withChat = machineId !== undefined && sessionMatches && editor !== undefined && contributionOffered(plugin, editor.id, "session")
+      && contributionAvailability(state, { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title },
+        { machineId, workspacePath: activeSession.cwd || undefined, sessionId: activeSession.sessionId }) === undefined;
+    const forProject = machineId !== undefined && editor !== undefined && contributionOffered(plugin, editor.id, "project")
+      && projectTargets.some((target) => target.machineId === machineId && contributionAvailability(state,
+        { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title }, { machineId, workspacePath: target.workspacePath }) === undefined);
+    const canOpen = !busy && editor !== undefined && (withChat || forProject);
     return (
       <>
-        {canOpen ? (!sessionMatches && standaloneTargets.length > 1 ? (
-          <DropdownMenu><DropdownMenuTrigger asChild><Button size="sm" aria-label={t("workspace.pluginStore.openAria", { plugin: plugin.manifest.name })}>{t("workspace.pluginStore.open")}</Button></DropdownMenuTrigger>
-            <DropdownMenuContent>{standaloneTargets.map((target) => <DropdownMenuItem key={target.workspacePath} onSelect={() => void openStandalone(plugin, editor, target)}>{target.machineName} · {target.workspacePath}</DropdownMenuItem>)}</DropdownMenuContent>
-          </DropdownMenu>
-        ) : (
+        {canOpen ? (
           <Button size="sm" aria-label={t("workspace.pluginStore.openAria", { plugin: plugin.manifest.name })}
-            onClick={() => void (sessionMatches ? openPlugin(plugin, editor) : openStandalone(plugin, editor, standaloneTargets[0]!))}>
+            onClick={() => void openEditor(plugin, editor)}>
             {t("workspace.pluginStore.open")}
           </Button>
-        )) : null}
+        ) : null}
         <Button
           size="sm"
           variant={plugin.enabled ? "ghost" : "outline"}
@@ -853,17 +845,14 @@ export function PluginStorePage({
                       </span>
                     </button>
                     <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border/50 pt-3">
-                      {needsNode(plugin) && (isThisBox ? onOpenSettings !== undefined : true) ? (
+                      {needsNode(plugin) ? (
                         <Button
                           size="sm"
                           variant="outline"
                           aria-label={t("workspace.pluginStore.setUpNodeAria")}
-                          // Where the runtime is configured: this box's in Settings › Connection, a
-                          // remote machine's on its own Machine Settings page.
-                          onClick={() => {
-                            if (isThisBox) onOpenSettings?.("connection");
-                            else openMachineSettings({ machineId, machineName, section: "general" });
-                          }}
+                          // Where the runtime is configured: the machine's own Node.js page, for
+                          // this box as for any other (design 2026-09-07 §D5).
+                          onClick={() => openMachineSettings({ machineId, machineName, section: "node" })}
                         >
                           {t("workspace.pluginStore.setUpNode")}
                         </Button>

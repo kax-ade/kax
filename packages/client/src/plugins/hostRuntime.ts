@@ -36,6 +36,16 @@
 import type { DownloadTokenMsg } from "./assetStudioContract.js";
 import type { AssetStudioDownloadResult, AssetStudioUploadRequest } from "./assetStudioTransfers.js";
 import type { PluginIdentity } from "./pluginClient.js";
+import type { PluginAnchors } from "@cadre/protocol";
+
+/**
+ * What the host knows about a tab's anchors, for `pluginRestore.ts`'s state machine. `unknown` is
+ * "the store does not hold it" -- for a session, indistinguishable at startup from "not listed yet".
+ */
+export interface PluginAnchorState {
+  machine: "none" | "unknown" | "offline" | "online";
+  session: "none" | "unknown" | "present" | "ended";
+}
 
 /**
  * Everything a plugin bridge method may reach. Implemented once, in `main.tsx`, over the live
@@ -51,7 +61,7 @@ export interface PluginHostRuntime {
    * See `pluginBridge.ts`'s `PluginBridgeSession` for where it is consulted.
    */
   currentContextId?(): string;
-  canWrite(machineId: string, sessionId?: string, workspacePath?: string, contextId?: string): boolean;
+  canWrite(machineId: string | undefined, sessionId?: string, workspacePath?: string, contextId?: string): boolean;
   /** One `plugin.call`, bound to exactly the identity the bridge validated. Resolves the result. */
   call(identity: PluginIdentity, method: string, params?: unknown): Promise<unknown>;
   /** Bulk bytes out, over the binary frame path. Resolves with the `plugin.result` payload. */
@@ -63,6 +73,10 @@ export interface PluginHostRuntime {
   sendInput(identity: PluginIdentity, text: string, signal?: AbortSignal): boolean | Promise<boolean>;
   /** Stage a PNG on this exact session's machine before sending its path with the prompt. */
   sendImage?(identity: PluginIdentity, text: string, image: { fileName: string; bytes: Uint8Array }, signal?: AbortSignal): Promise<boolean>;
+  /** Whether a tab's machine and chat are here, for a pane deciding between a frame and a placeholder. */
+  anchorState?(anchors: PluginAnchors & { contextId?: string }): PluginAnchorState;
+  /** Fires when anything that could change an `anchorState` answer changed; listeners re-read. */
+  onAnchorStateChanged?(listener: () => void): () => void;
 }
 
 let runtime: PluginHostRuntime | undefined;

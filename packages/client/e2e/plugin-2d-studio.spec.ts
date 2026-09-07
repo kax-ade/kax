@@ -1,6 +1,6 @@
 import { test, expect } from './_fixtures.js';
 import { gotoScenario } from './_ready.js';
-import { canvasPixels, drawPixel, decodePng } from './_aseprite.js';
+import { canvasPixels, drawPixel, decodePng } from './_pixels.js';
 import type { Page } from '@playwright/test';
 async function studio(page: Page) {
   await gotoScenario(page, 'buddy-plugin-pane-open');
@@ -155,7 +155,8 @@ test('recovers a legacy Pixel Studio draft as an editable copy and retains its o
   const view = await studio(page);
   const seeded = await page.evaluate(async () => {
     const fixture = window.__cadre2dFixture!, bytes = fixture.files.get('courier.aseprite')!.bytes, identity = fixture.identity!;
-    const key = identity.contextId === undefined ? [identity.machineId, identity.sessionId!] : ['scope', JSON.stringify([identity.contextId, identity.machineId, identity.workspacePath === undefined ? 'session' : 'project', identity.workspacePath ?? identity.sessionId])];
+    // The store key's layout (`pluginScopeKey`): a session tab keys by its chat even though it now carries its directory too.
+    const key = identity.contextId === undefined ? [identity.machineId, identity.sessionId!] : ['scope', JSON.stringify([identity.contextId, identity.machineId, identity.sessionId !== undefined ? 'session' : 'project', identity.sessionId ?? identity.workspacePath])];
     await new Promise<void>((resolve, reject) => {
       const request = indexedDB.open('cadre.aseprite', 1);
       request.onupgradeneeded = () => request.result.createObjectStore('drafts');

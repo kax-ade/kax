@@ -27,13 +27,12 @@
     ],
     "package": "@cadre/3d-previewer-plugin"
   },
-  "aseprite.editor": {
-    "plugin": "aseprite",
-    "entry": "aseprite.html",
-    "testOnly": true
-  },
   "godot-play.editor": {
     "plugin": "godot-play",
     "entry": "godot-play.html"
+  },
+  "gear-zero-sync.editor": {
+    "plugin": "gear-zero-sync",
+    "entry": "gear-zero-sync.html"
   }
 }

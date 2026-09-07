@@ -1,4 +1,3 @@
-import { ASEPRITE_PLUGIN_ID, ASEPRITE_EDITOR_CONTRIBUTION } from "../plugins/legacyPixelContract.js";
 /**
  * Where a plugin editor contribution's code is loaded from -- **a URL this build chose, never one
  * a manifest supplied.**
@@ -39,6 +38,14 @@ import { THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, THREE_D_PREVIEWER_PLUGIN_ID } fr
 import { UI_STUDIO_EDITOR_CONTRIBUTION, UI_STUDIO_PLUGIN_ID } from "@cadre/ui-studio-plugin/contract";
 import { GODOT_PLAY_EDITOR_CONTRIBUTION, GODOT_PLAY_PLUGIN_ID } from "@cadre/godot-play-plugin/contract";
 import { ASSET_STUDIO_EDITOR_CONTRIBUTION, ASSET_STUDIO_PLUGIN_ID } from "../plugins/assetStudioContract.js";
+import type { PluginManifestMsg, PluginPermission } from "@cadre/protocol";
+import assetStudioManifest from "../../../../plugins/asset-studio/manifest.json" with { type: "json" };
+import desktopPetManifest from "../../../../plugins/desktop-pet/manifest.json" with { type: "json" };
+import uiStudioManifest from "../../../../plugins/ui-studio/manifest.json" with { type: "json" };
+import threeDPreviewerManifest from "../../../../plugins/3d-previewer/manifest.json" with { type: "json" };
+import godotPlayManifest from "../../../../plugins/godot-play/manifest.json" with { type: "json" };
+import zeroThemeManifest from "../../../../plugins/zero-theme/manifest.json" with { type: "json" };
+import gearZeroSyncManifest from "../../../../plugins/gear-zero-sync/manifest.json" with { type: "json" };
 
 /**
  * The bundled Asset Studio editor document.
@@ -56,11 +63,12 @@ export const DESKTOP_PET_BUNDLE_URL = "/plugin-frames/desktop-pet.widget.html";
 export const UI_STUDIO_BUNDLE_URL = "/plugin-frames/ui-studio.editor.html";
 /** Upstream PBRRender, hosted as a sandboxed editor and fed over the plugin byte bridge. */
 export const THREE_D_PREVIEWER_BUNDLE_URL = "/plugin-frames/3d-previewer.editor.html";
-/** Every frame document this build ships; `pluginAssetOrigin.ts` fetches each once at boot. */
-export const ASEPRITE_BUNDLE_URL = "/plugin-frames/aseprite.editor.html";
 export const GODOT_PLAY_BUNDLE_URL = "/plugin-frames/godot-play.editor.html";
+export const GEAR_ZERO_SYNC_BUNDLE_URL = "/plugin-frames/gear-zero-sync.editor.html";
+/** Every frame document this build ships; `pluginAssetOrigin.ts` fetches each once at boot. */
 export const PLUGIN_BUNDLE_URLS: readonly string[] = [
-  ASSET_STUDIO_BUNDLE_URL, DESKTOP_PET_BUNDLE_URL, UI_STUDIO_BUNDLE_URL, THREE_D_PREVIEWER_BUNDLE_URL, ...(import.meta.env?.DEV ? [ASEPRITE_BUNDLE_URL] : []), GODOT_PLAY_BUNDLE_URL,
+  GEAR_ZERO_SYNC_BUNDLE_URL,
+  ASSET_STUDIO_BUNDLE_URL, DESKTOP_PET_BUNDLE_URL, UI_STUDIO_BUNDLE_URL, THREE_D_PREVIEWER_BUNDLE_URL, GODOT_PLAY_BUNDLE_URL,
 ];
 
 /**
@@ -68,8 +76,8 @@ export const PLUGIN_BUNDLE_URLS: readonly string[] = [
  * values: nothing is computed, so there is no input to this table at all.
  */
 const BUNDLES = new Map<string, string>([
+  ["gear-zero-sync gear-zero-sync.editor", GEAR_ZERO_SYNC_BUNDLE_URL],
   [`${GODOT_PLAY_PLUGIN_ID} ${GODOT_PLAY_EDITOR_CONTRIBUTION}`, GODOT_PLAY_BUNDLE_URL],
-  [`${ASEPRITE_PLUGIN_ID} ${ASEPRITE_EDITOR_CONTRIBUTION}`, ASEPRITE_BUNDLE_URL],
   [`${ASSET_STUDIO_PLUGIN_ID} ${ASSET_STUDIO_EDITOR_CONTRIBUTION}`, ASSET_STUDIO_BUNDLE_URL],
   [`${DESKTOP_PET_PLUGIN_ID} ${DESKTOP_PET_WIDGET_CONTRIBUTION}`, DESKTOP_PET_BUNDLE_URL],
   [`${UI_STUDIO_PLUGIN_ID} ${UI_STUDIO_EDITOR_CONTRIBUTION}`, UI_STUDIO_BUNDLE_URL],
@@ -77,17 +85,33 @@ const BUNDLES = new Map<string, string>([
 ]);
 
 /**
- * The `sandbox` tokens one (plugin, contribution) frame is created with. `allow-scripts` for every
- * frame and never `allow-same-origin`; `allow-downloads` only for Asset Studio's editor, which saves
- * its exports from its own document. A widget that only reads state and moves itself gets nothing
- * beyond scripts -- the least a frame can run with is the default, not the most -- and neither does
- * UI Studio, whose exports are written into the project by the service rather than downloaded.
+ * The manifests this build ships frames for -- the same `manifest.json` files the daemon embeds
+ * (`crates/cadred/src/plugins.rs::bundled_manifests`), so the two cannot describe a plugin
+ * differently. Two things read this rather than the roster: an `app`-level plugin, which has a
+ * manifest with no daemon in reach at all (browser mode, local daemon down); and a roster entry
+ * from a daemon whose manifests predate `scope`, which `pluginScope.ts` completes from the copy
+ * here rather than from a hand-written table keyed on id.
  */
-export function pluginFrameSandbox(pluginId: string, contributionId: string): string {
-  if (pluginId === ASSET_STUDIO_PLUGIN_ID && contributionId === ASSET_STUDIO_EDITOR_CONTRIBUTION) {
-    return "allow-scripts allow-downloads";
-  }
-  return "allow-scripts";
+const MANIFESTS: ReadonlyMap<string, PluginManifestMsg> = new Map(
+  [assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest, gearZeroSyncManifest]
+    .map((manifest) => [manifest.id, manifest as PluginManifestMsg] as const),
+);
+
+/** This build's own copy of a bundled plugin's manifest, or `undefined` for a plugin it does not ship. */
+export function bundledPluginManifest(pluginId: string): PluginManifestMsg | undefined {
+  return MANIFESTS.get(pluginId);
+}
+
+/**
+ * The `sandbox` tokens a frame is created with. `allow-scripts` for every frame and never
+ * `allow-same-origin`; `allow-downloads` only for a plugin whose manifest declares the `downloads`
+ * permission -- Asset Studio's editor saves its exports from its own document. A widget that only
+ * reads state and moves itself gets nothing beyond scripts (the least a frame can run with is the
+ * default, not the most), and neither does UI Studio, whose exports are written into the project by
+ * the service. This is the one place `permissions` changes what a frame can do.
+ */
+export function pluginFrameSandbox(permissions: readonly PluginPermission[]): string {
+  return permissions.includes("downloads") ? "allow-scripts allow-downloads" : "allow-scripts";
 }
 
 /**
@@ -98,6 +122,5 @@ export function pluginFrameSandbox(pluginId: string, contributionId: string): st
  * lists the plugin and Machine Settings still shows it; what it does not get is a frame.
  */
 export function pluginBundleUrl(pluginId: string, contributionId: string): string | undefined {
-  if (pluginId === ASEPRITE_PLUGIN_ID && !import.meta.env?.DEV) return undefined;
   return BUNDLES.get(`${pluginId} ${contributionId}`);
 }

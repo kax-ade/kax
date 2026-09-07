@@ -2,45 +2,16 @@ import { useState } from "react";
 import type { Vendor } from "@cadre/protocol";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
-import { GeneralSection } from "../machine/GeneralSection.js";
-import { NodeRuntimeSettings } from "../settings/NodeRuntimeSettings.js";
-import { useLocalMachineId } from "../../store/localMachine.js";
-import { LocalFoldersSection } from "../machine/LocalFoldersSection.js";
-import { ProvidersSection } from "../machine/ProvidersSection.js";
-import { PermissionsSection } from "../machine/PermissionsSection.js";
-import { ViewSection } from "../machine/ViewSection.js";
-import type { MachineSettingsRoute, MachineSettingsSection } from "./route.js";
+import { MachineSectionBody } from "../machine/MachineSectionBody.js";
+import { MACHINE_SECTIONS, PROVIDER_VENDORS, VENDOR_LABELS, type MachineSettingsSection } from "../machine/sections.js";
+import type { MachineSettingsRoute } from "./route.js";
 
 /**
- * Keys, not labels, and for the reason `SettingsModal` gives: the array is module scope, so
- * resolving the text here would translate it once at import and pin the rail to the launch language.
+ * The rail's entries live in `machine/sections.ts`, shared with App Settings › This machine (design
+ * 2026-09-07 §D1): this page draws every section, the dialog the daemon-owned ones, and neither
+ * keeps a list of its own to drift from the other.
  */
-const SECTIONS = [
-  // First, and it carries the folders as well as the name (design 2026-09-02): "what is this
-  // machine called" and "what do I work on there" are the two halves of what a machine *is*, and a
-  // rail that split them put the substantive half third and left the first entry a place nobody
-  // arrived at. Every caller lands here.
-  { id: "general", labelKey: "machine.settings.general" },
-  // Then who may use it, then how it signs in to each agent -- the order somebody setting a machine
-  // up for other people reads them in. View last: it is the machine's own list order and horizon,
-  // reached from here only because the row's `...` is gone.
-  { id: "permissions", labelKey: "machine.settings.permissions" },
-  { id: "providers", labelKey: "machine.settings.providers" },
-  { id: "view", labelKey: "machine.settings.view" },
-] as const satisfies readonly {
-  id: MachineSettingsSection;
-  labelKey: MessageKey;
-}[];
-
-/**
- * The agents, in the order the rail lists them — and *all three* even where a machine cannot run
- * one, for the reason `ProvidersSection` gives: configuration is exactly what somebody does before a
- * vendor has ever run here.
- */
-const PROVIDER_VENDORS: readonly Vendor[] = ["claude", "codex", "gemini"];
-
-/** Product names, spelled the same in every language. `SessionPanel` keeps the same map. */
-const VENDOR_LABELS: Record<Vendor, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
+const SECTIONS = MACHINE_SECTIONS;
 
 /**
  * Per-machine settings, as a page in the editor area.
@@ -82,17 +53,13 @@ const VENDOR_LABELS: Record<Vendor, string> = { claude: "Claude", codex: "Codex"
 export function MachineSettingsPage({
   route,
   fetchImpl,
-  onOpenSettings,
 }: {
   route: MachineSettingsRoute;
   /** A test seam, forwarded to the one section that talks to the relay over REST. */
   fetchImpl?: typeof fetch;
-  /** Open the app's own settings. Forwarded to General, which links there for *this* box only. */
-  onOpenSettings?: (section: "connection") => void;
 }) {
   const t = useT();
   const { machineId, machineName } = route;
-  const localMachineId = useLocalMachineId();
   const [section, setSection] = useState<MachineSettingsSection>(route.section);
   /**
    * Which agent's page is open under Providers.
@@ -218,49 +185,14 @@ export function MachineSettingsPage({
           </span>
         </div>
         <div className="scrollbar-monaco flex-1 overflow-y-auto p-4">
-          {/*
-            Always cheap to mount: both halves read state this window already holds -- the roster,
-            the project list, the chat-list model -- and send no command, unlike the two lazy
-            sections below.
-          */}
-          {current.id === "general" ? (
-            <div className="flex flex-col gap-6">
-              <GeneralSection machineId={machineId} machineName={machineName} onOpenSettings={onOpenSettings} />
-              {/*
-                The folders, under the name: two components on one page rather than one component,
-                because the rename logic and the registration pipeline are each long enough to want
-                their own file, and the page is the thing that decided they belong on one screen.
-              */}
-              <LocalFoldersSection machineId={machineId} machineName={machineName} />
-              {/*
-                Which Node that machine's daemon runs plugin services with. For a *remote* machine
-                only: this box's lives in Settings › Connection, which the General section already
-                points at, and two copies of one setting on one screen would be the pair a reader
-                edits in the wrong place.
-              */}
-              {machineId !== localMachineId ? <NodeRuntimeSettings machineId={machineId} /> : null}
-            </div>
-          ) : null}
-          {current.id === "view" ? <ViewSection machineId={machineId} machineName={machineName} /> : null}
-          {/*
-            Mounted only while one of its pages is current, which is what makes its read lazy: the
-            section fires `machine.providers.read` on mount, and rendering both sections would send
-            that command to every machine whose settings anybody ever opened.
-
-            **One element for all three agents, not one per rail entry.** Only `vendor` changes as
-            the rail moves inside the group, so React reconciles rather than remounts and the read
-            happens once for the whole group -- which is what the tab strip this replaced gave for
-            free and a page-per-agent would otherwise have thrown away. The host keys this component
-            on the machine alone for the same reason; see its note.
-          */}
-          {providers ? (
-            <ProvidersSection machineId={machineId} machineName={machineName} vendor={vendor} />
-          ) : null}
-          {/* Lazy for the same reason: this one reads the relay on mount, and an always-mounted
-              copy would ask about every machine whose settings anybody ever opened. */}
-          {current.id === "permissions" ? (
-            <PermissionsSection machineId={machineId} machineName={machineName} fetchImpl={fetchImpl} />
-          ) : null}
+          {/* The sections themselves, shared with the app dialog; the mount rules are documented there. */}
+          <MachineSectionBody
+            machineId={machineId}
+            machineName={machineName}
+            section={current.id}
+            vendor={vendor}
+            fetchImpl={fetchImpl}
+          />
         </div>
       </div>
     </div>

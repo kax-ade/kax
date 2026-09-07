@@ -1,19 +1,14 @@
-/** Private editor drafts live in the host's IndexedDB; opaque plugin frames cannot reach it. */
+/**
+ * The legacy Pixel Studio draft store: `cadre.aseprite` in the host's IndexedDB. Pixel Studio is
+ * gone; this remains so 2D Asset Studio can recover a draft it left behind (`host.bytes.open` with
+ * `kind: "legacy"` in `studioWorkspaceBridge.ts`), once, into the connection the person confirms.
+ */
 export interface AsepriteDraft { name: string; bytes: Uint8Array }
 import { pluginScopeKey, type PluginScope } from "../workbench/pluginContext.js";
 type DraftIdentity = PluginScope & { machineId: string };
 
-// A complete accepted edit survives a frame reload even when IndexedDB cannot commit it. This is
-// recovery for the current app lifetime, not a durable-save acknowledgement.
-const recovery = new Map<string, AsepriteDraft>();
 const draftKey = (identity: DraftIdentity) => identity.contextId === undefined
   ? [identity.machineId, identity.sessionId!] : ["scope", pluginScopeKey(identity)];
-const key = (identity: DraftIdentity) => JSON.stringify(draftKey(identity));
-export const recoveredAsepriteDraft = (identity: DraftIdentity): AsepriteDraft | undefined => recovery.get(key(identity));
-export const retainAsepriteDraft = (identity: DraftIdentity, draft: AsepriteDraft): void => { recovery.set(key(identity), draft); };
-export function forgetAsepriteDraft(identity: DraftIdentity, expected?: AsepriteDraft): void {
-  if (!expected || recovery.get(key(identity)) === expected) recovery.delete(key(identity));
-}
 
 let database: Promise<IDBDatabase> | undefined;
 

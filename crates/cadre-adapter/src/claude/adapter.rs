@@ -346,41 +346,19 @@ impl AgentAdapter for ClaudeAdapter {
             // stamped with the *new* build's identity would read as current forever. (Raised by an
             // independent review.)
             let stamp = catalog.stamp_of(&executable);
+            // The transcript sink, so the landing is an event the daemon hears. See
+            // `harvest_handshake` for why that is the fix and not decoration.
+            let sink = sink.clone();
             tokio::spawn(async move {
-                // **The `None` arm is the fix.** It used to be an empty `if let`, so a handshake
-                // that never answered left the catalog exactly as a machine that had never launched
-                // claude leaves it — and the client said "nothing harvested yet" over a harvest that
-                // had run and timed out. Nothing about the *session* changes: the task is still
-                // detached, still bounded, still unable to fail a spawn. It just says what happened.
-                match session.initialize_result_within(MODEL_HARVEST_TIMEOUT).await {
-                    Some(response) => {
-                        /*
-                          The commands ride the same response, so they cost this task nothing extra
-                          — and taking them here rather than on demand is what lets the daemon poll
-                          for changes with an atomic load.
-
-                          Filled **before** the model list is recorded, so a client woken by the
-                          model advertisement cannot find the commands still missing. They are
-                          independent facts from one document; the order only decides which
-                          incomplete moment is reachable, and this is the one nobody can observe.
-                        */
-                        commands.set(crate::commands::claude_commands_from_initialize(&response));
-                        catalog.record(
-                            Vendor::Claude,
-                            &executable,
-                            stamp,
-                            crate::models::claude_models_from_initialize(&response),
-                        );
-                    }
-                    None => catalog.record_outcome(
-                        Vendor::Claude,
-                        cadre_protocol::generated::ModelHarvestOutcome::TimedOut,
-                        Some(format!(
-                            "claude did not answer control_request/initialize within {}s",
-                            MODEL_HARVEST_TIMEOUT.as_secs()
-                        )),
-                    ),
-                }
+                harvest_handshake(
+                    session.initialize_result_within(MODEL_HARVEST_TIMEOUT),
+                    |count| sink.emit(EventKind::Status, json!({ "phase": VENDOR_COMMANDS_PHASE, "count": count })),
+                    &commands,
+                    &catalog,
+                    &executable,
+                    stamp,
+                )
+                .await;
             });
         }
 
@@ -403,6 +381,76 @@ impl AgentAdapter for ClaudeAdapter {
         ))
     }
 }
+
+/// What the detached handshake task does once `initialize` answers, or does not.
+///
+/// A free function over a future rather than over a `Session`, so the one behaviour that matters
+/// — **the list is filled, then the transcript is told** — is reachable from a test without a
+/// child process. `handshake` is `Session::initialize_result_within(MODEL_HARVEST_TIMEOUT)` in
+/// production.
+///
+/// The status event is the fix for a measured defect. `State::on_agent_event` is the only place
+/// the daemon polls `commands_pending`, and a freshly spawned claude emits nothing between its
+/// `vendor_version` status and the reader's first turn. The handshake used to land in that
+/// silence, so a client attached at `created` was advertised CADRE's commands alone and never
+/// told otherwise — 6 rows where a client attaching a minute later got 42. Riding the numbered
+/// stream is deliberate: it is the mechanism the daemon already trusts, and `spawned` /
+/// `vendor_version` set the precedent for a phase that describes the machinery rather than the
+/// conversation. The client files it at `debug`.
+async fn harvest_handshake(
+    handshake: impl std::future::Future<Output = Option<serde_json::Value>>,
+    announce: impl FnOnce(usize),
+    commands: &crate::commands::VendorCommands,
+    catalog: &crate::models::ModelCatalog,
+    executable: &str,
+    stamp: Option<crate::models::Stamp>,
+) {
+    match handshake.await {
+        Some(response) => {
+            /*
+              The commands ride the same response, so they cost this task nothing extra — and
+              taking them here rather than on demand is what lets the daemon poll for changes with
+              an atomic load.
+
+              Filled **before** the model list is recorded, so a client woken by the model
+              advertisement cannot find the commands still missing. They are independent facts
+              from one document; the order only decides which incomplete moment is reachable, and
+              this is the one nobody can observe.
+            */
+            let list = crate::commands::claude_commands_from_initialize(&response);
+            let count = list.len();
+            commands.set(list);
+            catalog.record(
+                Vendor::Claude,
+                executable,
+                stamp,
+                crate::models::claude_models_from_initialize(&response),
+            );
+            // After `set`, so the daemon's poll that this event triggers reads the new revision. A
+            // callback rather than the sink itself, so a test can observe *when* it is called.
+            announce(count);
+        }
+        /*
+          **The `None` arm is deliberate.** It used to be an empty `if let`, so a handshake that
+          never answered left the catalog exactly as a machine that had never launched claude
+          leaves it — and the client said "nothing harvested yet" over a harvest that had run and
+          timed out. Nothing about the *session* changes: the task is still detached, still
+          bounded, still unable to fail a spawn. It just says what happened. And it says nothing
+          to the transcript, because there is no list to announce.
+        */
+        None => catalog.record_outcome(
+            Vendor::Claude,
+            cadre_protocol::generated::ModelHarvestOutcome::TimedOut,
+            Some(format!(
+                "claude did not answer control_request/initialize within {}s",
+                MODEL_HARVEST_TIMEOUT.as_secs()
+            )),
+        ),
+    }
+}
+
+/// The status phase that says the vendor's command list has landed. See [`harvest_handshake`].
+const VENDOR_COMMANDS_PHASE: &str = "vendor_commands";
 
 /// Stamp each row of an `mcp_status` roster with where its server was declared.
 ///
@@ -1362,6 +1410,60 @@ mod tests {
         assert_eq!(
             adapter.harvest().expect("still claude's").outcome,
             cadre_protocol::generated::ModelHarvestOutcome::TimedOut
+        );
+    }
+
+    /// **The daemon only re-reads the list on an agent event**, and a fresh session says nothing
+    /// between its spawn and the reader's first turn — so the handshake landing has to *be* an
+    /// event, or the menu offers CADRE's commands alone until somebody types. Measured on `main`
+    /// against claude 2.1.251: an attach at `created` got 6 rows and never heard the 36 the
+    /// handshake carried; an attach 40 s later got all 42.
+    #[tokio::test]
+    async fn the_handshake_landing_is_announced_as_a_status_event() {
+        let commands = crate::commands::VendorCommands::new();
+        let catalog = crate::models::ModelCatalog::with_stamp(|_| None);
+        let response = json!({ "commands": [
+            { "name": "compact", "description": "Free up context", "argumentHint": "" },
+            { "name": "context", "description": "Show usage" },
+        ]});
+        /*
+          What the daemon will see **at the moment the event reaches it**: the announcement is the
+          trigger for its revision poll, so an announcement made before `set` would have it read
+          the old revision and stay silent — the exact defect this closes. Recorded at call time
+          rather than checked afterwards, because afterwards both orders look the same.
+        */
+        let announced = std::cell::Cell::new(None);
+        harvest_handshake(
+            async move { Some(response) },
+            |count| announced.set(Some((count, commands.revision(), commands.get().len()))),
+            &commands,
+            &catalog,
+            "/usr/bin/claude",
+            None,
+        )
+        .await;
+
+        assert_eq!(
+            announced.get(),
+            Some((2, 1, 2)),
+            "announced (count, revision at announce, list length at announce)",
+        );
+        assert_eq!(commands.get()[0].name, "compact");
+    }
+
+    /// A handshake that never answers files its outcome and says nothing to the transcript: there
+    /// is no list to announce, and a `vendor_commands` row with `count: 0` would read as a list.
+    #[tokio::test]
+    async fn a_missed_handshake_announces_nothing() {
+        let commands = crate::commands::VendorCommands::new();
+        let catalog = crate::models::ModelCatalog::with_stamp(|_| None);
+        let announced = std::cell::Cell::new(false);
+        harvest_handshake(async { None }, |_| announced.set(true), &commands, &catalog, "/usr/bin/claude", None).await;
+        assert_eq!(commands.revision(), 0);
+        assert!(!announced.get());
+        assert_eq!(
+            catalog.harvest_of(Vendor::Claude).map(|h| h.outcome),
+            Some(cadre_protocol::generated::ModelHarvestOutcome::TimedOut),
         );
     }
 

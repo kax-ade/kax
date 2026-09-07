@@ -76,8 +76,10 @@ function stubController(): Controller {
   return {
     removeProject: vi.fn(),
     addDaemonProject: vi.fn(async (_m: string, path: string) => ({ projectId: "p-new", path })),
-    // The Node runtime section a remote machine's General tab now mounts asks this; it is not what these cases are about.
+    // The Node.js page asks this; it is not what these cases are about.
     readMachineNode: vi.fn(async () => ({ resolution: { node: null, configured: null, system: null, systemError: null, managed: null, managedVersion: "22.12.0", minimumMajor: 22 }, version: "v0", installing: false })),
+    // General's default-name field asks this on mount; not what these cases are about either.
+    readMachineName: vi.fn(async () => ({ name: null, hostname: "studio-host", version: "v1" })),
     readMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: [], modelDefaults: [] })),
     writeMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: [], modelDefaults: [] })),
     readMachineProviders: vi.fn(async () => SNAPSHOT),

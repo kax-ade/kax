@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { test } from "./_fixtures.js";
+import { expect, test } from "./_fixtures.js";
 import { SCENARIO_IDS } from "../src/scenarios/registry";
 import { gotoScenario } from "./_ready";
 
@@ -32,7 +32,6 @@ for (const mode of ['light', 'dark']) for (const width of [1920, 800]) {
   test(`captures 2d-studio-${mode}-${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 });
     await gotoScenario(page, 'plugin-sidebar-standalone', { query: { mode } });
-    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled('aseprite', false));
     await page.getByRole('region', { name: 'Plugins', exact: true }).getByRole('button', { name: 'Open 2D Asset Studio', exact: true }).click();
     const view = page.locator('iframe[title="2D Asset Studio"]').contentFrame();
     await view.getByLabel('Pixel canvas', { exact: true }).waitFor();
@@ -41,6 +40,27 @@ for (const mode of ['light', 'dark']) for (const width of [1920, 800]) {
       await view.getByRole('button', { name: 'AI & History', exact: true }).click();
       await page.screenshot({ path: `screenshots/2d-studio-${mode}-${width}-drawer.png` });
     }
+  });
+}
+
+for (const mode of ["light", "dark"]) {
+  test(`captures plugin-tab-waiting-${mode}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await gotoScenario(page, "plugin-sidebar-standalone", { query: { mode } });
+    await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
+    await expect(page.locator('[data-cadre-plugin-pane] iframe[title="2D Asset Studio"]')).toBeVisible();
+    await page.evaluate(() => window.__cadreWorkbench!.setMachineOnline(false));
+    await expect(page.locator('[data-cadre-plugin-placeholder="waiting"]')).toBeVisible();
+    await page.screenshot({ path: `screenshots/plugin-tab-waiting-${mode}.png` });
+  });
+
+  test(`captures plugin-tab-gone-${mode}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await gotoScenario(page, "buddy-plugin-pane-open", { query: { mode } });
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__cadreWorkbench!.endSession("session-editor"));
+    await expect(page.locator('[data-cadre-plugin-placeholder="gone"]')).toBeVisible();
+    await page.screenshot({ path: `screenshots/plugin-tab-gone-${mode}.png` });
   });
 }
 

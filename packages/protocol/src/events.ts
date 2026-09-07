@@ -1429,6 +1429,20 @@ export const SessionCommands = z.object({
 });
 export type SessionCommandsMsg = z.infer<typeof SessionCommands>;
 
+/**
+ * The answer to `commands.list` (`commands.ts`): what a draft's `/` menu may offer before any
+ * session exists. Replied to the asker under its request id, never broadcast — a draft is one
+ * person's, and nobody else's composer is looking at that folder with that vendor.
+ */
+export const CommandsListResult = z.object({
+  type: z.literal("commands.list.result"),
+  requestId: RequestId,
+  vendor: Vendor,
+  cwd: z.string().min(1),
+  commands: z.array(SlashCommand),
+});
+export type CommandsListResultMsg = z.infer<typeof CommandsListResult>;
+
 export const Turn = z.object({
   type: z.literal("turn"),
   sessionId: SessionId,
@@ -1945,6 +1959,8 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   // message like any other text, which is what it did before this event existed. What it loses is
   // the menu, not the ability to run anything.
   SessionCommands,
+  // Additive: only ever sent in answer to a `commands.list` this client asked for.
+  CommandsListResult,
   Turn,
   // The terminal channel of `pty` mode — its own stream, never `session.event` (I4).
   PtySnapshot,

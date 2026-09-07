@@ -125,6 +125,7 @@ describe("the 3d-previewer fixture", () => {
   it("lays the models, their resources and the decoys out under the root", () => {
     const files = threeDPreviewerFixtureFiles("C:/work/cadre");
     expect(Object.keys(files).sort()).toEqual([
+      "C:/work/cadre/.cadre/scene-assets/fixture.glb",
       "C:/work/cadre/.git/objects/skip.glb",
       "C:/work/cadre/assets/examples/01-orbital-engine.glb",
       "C:/work/cadre/assets/examples/02-neon-bot.glb",

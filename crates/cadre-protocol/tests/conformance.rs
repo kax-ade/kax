@@ -41,8 +41,9 @@ use std::path::Path;
 
 use cadre_protocol::generated::{
     BinaryFrameHeader, DaemonInfoResult, DeviceAuthPollResponse, FsError, FsListDirResult,
-    MachineInfo, PlanEntry, PtyInput, PtyOutput, PtyTarget, RelayFrame, SessionErrorData,
-    SessionOccupant, SessionSummary, ToolCallData, UplinkHello, WorkspaceArchiveSettingsRequest,
+    MachineInfo, PlanEntry, PluginScope, PtyInput, PtyOutput, PtyTarget, RelayFrame,
+    SessionErrorData, SessionOccupant, SessionSummary, ToolCallData, UplinkHello,
+    WorkspaceArchiveSettingsRequest,
 };
 use cadre_protocol::{artifact_path, legacy, vectors_dir, CODEGEN_ARTIFACT, PERMISSIVE_ARTIFACT};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -109,6 +110,10 @@ const WANT_DIRECT: &[&str] = &[
     "RelayFrame/machine scope may still carry sessionId: the rule is one-way",
     "RelayFrame/session scope requires sessionId",
     "RelayFrame/session scope with sessionId",
+    "PluginScope/min may equal max",
+    "PluginScope/app may reach up to session",
+    "PluginScope/session may not stop at project",
+    "PluginScope/machine may not stop at app",
     "SessionOccupant/process requires pid",
     "SessionOccupant/process with pid",
     "SessionOccupant/unnamed forbids pid",
@@ -789,6 +794,7 @@ fn round_trip(schema: &str, source: Source) -> Result<Value, String> {
         "FsListDirResult" => reserialise::<FsListDirResult>(&source),
         "MachineInfo" => reserialise::<MachineInfo>(&source),
         "PlanEntry" => reserialise::<PlanEntry>(&source),
+        "PluginScope" => reserialise::<PluginScope>(&source),
         "PtyInput" => reserialise::<PtyInput>(&source),
         "PtyOutput" => reserialise::<PtyOutput>(&source),
         "PtyTarget" => reserialise::<PtyTarget>(&source),
@@ -1172,7 +1178,7 @@ fn the_corpus_is_the_size_both_other_runners_pin() {
             ("numbers.json", 5),
             ("open-enum.json", 10),
             ("path-style.json", 9),
-            ("refinements.json", 20),
+            ("refinements.json", 24),
             ("session-state.json", 15),
             ("unions.json", 6)
         ])

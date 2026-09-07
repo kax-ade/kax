@@ -4,7 +4,7 @@
 //! names beside it (`frame/<contribution>.html`, `service/<entry>.mjs`, `icon.*`). The **bundled
 //! root** is what the app ships (`CADRE_PLUGIN_ROOT`, or the checkout's `plugins/*/dist`); the
 //! **installed root** is `<state_dir>/plugins/<id>/<version>/` (`crate::paths::plugins_dir`). One
-//! loader reads both, so the six bundled plugins exercise the same code as a download.
+//! loader reads both, so the seven bundled plugins exercise the same code as a download.
 //!
 //! An installed id **shadows** a bundled one whatever the versions: the person chose it. A
 //! directory that fails to load is reported in the roster's `broken` list with its reason rather
@@ -100,7 +100,7 @@ pub struct LoadedPackage {
 impl LoadedPackage {
     /// The service contribution's script, when the package has one that names an entry.
     ///
-    /// A `native` service may name an entry too (its compiled-in router supervises a Node child),
+    /// A `daemon` service may name an entry too (its compiled-in router supervises a Node child),
     /// so this is "the entry, if any" rather than "the node service's entry".
     #[must_use]
     pub fn service_entry(&self) -> Option<ServiceEntry> {
@@ -153,7 +153,8 @@ pub fn read_manifest(path: &Path) -> Result<PluginManifest, String> {
 
 /// The rules a parsed manifest still has to meet against the directory it sits in.
 ///
-/// 1. A `node` service names its `entry` and lists its `methods`. This is the rule
+/// 1. A `node` service (the default when `runtime` is absent) names its `entry` and lists its
+///    `methods`. This is the rule
 ///    `packages/protocol/src/plugins.ts::validatePluginManifest` states; it lives here as well
 ///    because the wire schema keeps both fields optional (a plain object, for the codegen's sake),
 ///    so the generated type cannot refuse a manifest that would leave the generic router with
@@ -173,7 +174,7 @@ pub fn validate_package(dir: &Path, manifest: &PluginManifest) -> Result<(), Str
             PluginContribution::PluginContributionWidget(widget) => named.push(&widget.entry),
             PluginContribution::PluginContributionTheme(_) => {}
             PluginContribution::PluginContributionService(service) => {
-                if service.runtime == PluginServiceRuntime::Node {
+                if matches!(service.runtime, None | Some(PluginServiceRuntime::Node)) {
                     let place = format!("contributions[{index}] ({})", service.id);
                     if service.entry.is_none() {
                         return Err(format!("{place}: a node service names its entry under service/"));
@@ -366,7 +367,8 @@ mod tests {
         std::fs::write(dir.join("manifest.json"), format!(r#"{{
             "id": "{id}", "name": "Pkg {id}", "version": "{version}", "engines": {{ "cadre": "{engines}" }},
             "icon": "icon.svg", "permissions": [],
-            "contributions": [{{ "kind": "editor", "id": "{id}.editor", "title": "E", "entry": "frame/{id}.editor.html" }}]
+            "contributions": [{{ "kind": "editor", "id": "{id}.editor", "title": "E", "entry": "frame/{id}.editor.html",
+                "scope": {{ "min": "project", "max": "session" }} }}]
         }}"#)).unwrap();
         std::fs::write(dir.join("icon.svg"), "<svg/>").unwrap();
         if with_frame {
@@ -431,12 +433,13 @@ mod tests {
         let bundled = root.join("bundled");
         let dir = bundled.join("svc");
         std::fs::create_dir_all(dir.join("service")).unwrap();
-        let manifest = |methods: &str| format!(r#"{{
+        let manifest = |runtime: &str, methods: &str| format!(r#"{{
             "id": "svc", "name": "S", "version": "1.0.0", "engines": {{ "cadre": "*" }}, "permissions": [],
-            "contributions": [{{ "kind": "service", "id": "svc.service", "name": "S", "runtime": "node",
+            "contributions": [{{ "kind": "service", "id": "svc.service", "name": "S", "scope": {{ "min": "project", "max": "session" }},{runtime}
                 "entry": "service/service.mjs"{methods} }}]
         }}"#);
-        std::fs::write(dir.join("manifest.json"), manifest(r#", "methods": [{ "name": "status", "access": "read" }]"#)).unwrap();
+        let methods = r#", "methods": [{ "name": "status", "access": "read" }]"#;
+        std::fs::write(dir.join("manifest.json"), manifest(r#" "runtime": "node","#, methods)).unwrap();
         let roots = PackageRoots { bundled: Some(bundled.clone()), state_dir: root.join("state") };
         let missing = load_roster(&roots, &version());
         assert!(missing.broken[0].reason.contains("service/service.mjs"), "{:?}", missing.broken);
@@ -447,10 +450,23 @@ mod tests {
         assert_eq!(entry.cwd, dir.join("service"));
         // The wire schema cannot express "a node service needs entry and methods" (it is a plain object
         // for the codegen's sake); the loader is where that rule is enforced on the daemon.
-        std::fs::write(dir.join("manifest.json"), manifest("")).unwrap();
+        std::fs::write(dir.join("manifest.json"), manifest(r#" "runtime": "node","#, "")).unwrap();
         let no_methods = load_roster(&roots, &version());
         assert!(no_methods.packages.is_empty());
         assert!(no_methods.broken[0].reason.contains("methods"), "{:?}", no_methods.broken);
+        // An absent `runtime` is a node service, so the same rule applies to it.
+        std::fs::write(dir.join("manifest.json"), manifest("", "")).unwrap();
+        let absent_runtime = load_roster(&roots, &version());
+        assert!(absent_runtime.packages.is_empty());
+        assert!(absent_runtime.broken[0].reason.contains("methods"), "{:?}", absent_runtime.broken);
+        std::fs::write(dir.join("manifest.json"), manifest("", methods)).unwrap();
+        assert!(load_roster(&roots, &version()).packages.contains_key("svc"));
+        // A `daemon` service is bound to a router compiled into the daemon; it may name an entry
+        // (a router that supervises a Node child) and needs no method list.
+        std::fs::write(dir.join("manifest.json"), manifest(r#" "runtime": "daemon","#, "")).unwrap();
+        let daemon = load_roster(&roots, &version());
+        assert!(daemon.broken.is_empty(), "{:?}", daemon.broken);
+        assert!(daemon.packages["svc"].service_entry().is_some());
     }
 
     /// What `asset.read` will serve is whatever `readable_paths` names, so a manifest that names a
@@ -463,7 +479,7 @@ mod tests {
         std::fs::create_dir_all(bundled.join("escape")).unwrap();
         std::fs::write(bundled.join("escape").join("manifest.json"), r#"{
             "id": "escape", "name": "E", "version": "1.0.0", "engines": { "cadre": "*" }, "permissions": [],
-            "contributions": [{ "kind": "editor", "id": "escape.editor", "title": "E", "entry": "../secret.html" }]
+            "contributions": [{ "kind": "editor", "id": "escape.editor", "title": "E", "entry": "../secret.html", "scope": { "min": "project", "max": "session" } }]
         }"#).unwrap();
         std::fs::write(bundled.join("secret.html"), "<html/>").unwrap();
         write_package(&bundled.join("twin-1"), "twin", "1.0.0", "*", true);
@@ -499,6 +515,6 @@ mod tests {
             ids.push(parsed.id);
         }
         ids.sort();
-        assert_eq!(ids, ["3d-previewer", "asset-studio", "desktop-pet", "godot-play", "ui-studio", "zero-theme"]);
+        assert_eq!(ids, ["3d-previewer", "asset-studio", "desktop-pet", "gear-zero-sync", "godot-play", "ui-studio", "zero-theme"]);
     }
 }

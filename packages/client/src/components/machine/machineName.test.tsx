@@ -8,7 +8,8 @@ import { createSessionStore } from "../../store/store.js";
 import { MachineSettingsPage } from "../workspacePages/MachineSettingsPage.js";
 
 /**
- * **Naming a machine inside a workspace**, and the two gates that decide who may.
+ * **Naming a machine** -- what a workspace calls it, and what it calls itself -- and the gates that
+ * decide who may change each.
  *
  * The one worth breaking the build over is the permission split: the relay's rename route is
  * `CanManage` while `machineAccess` is `CanWrite`, so a plain workspace member is `write` and not
@@ -43,57 +44,51 @@ const RELAY_USER = {
   relayOnly: true,
 };
 
+const NAME_SNAPSHOT = { name: null, hostname: "STUDIO-HOST", version: "v1" };
+
+function stubController(overrides: Partial<Controller> = {}): Controller {
+  return {
+    renameMachine: vi.fn(async () => {}),
+    // General's default-name field reads and writes this, for whichever machine the page is about.
+    readMachineName: vi.fn(async () => NAME_SNAPSHOT),
+    writeMachineName: vi.fn(async () => NAME_SNAPSHOT),
+    ...overrides,
+  } as unknown as Controller;
+}
+
 /**
  * The page for a machine that is **not** this box: the viewed machine lives in a relay context and
- * the local roster holds a different one.
- *
- * The default mount below puts its machine in the *local* context, which makes it this box — fine
- * for every other case here and exactly wrong for the link, whose whole question is which box the
- * settings page would edit.
+ * the local roster holds a different one. `manage` says whether the relay counts this reader as one
+ * who may administer it.
  */
-function mountSomebodyElsesMachine(row: MachineInfo, onOpenSettings: (section: "connection") => void) {
+function mountSomebodyElsesMachine(row: MachineInfo, manage: boolean, controller = stubController()) {
   const store = createSessionStore();
   store.getState().setMachines([machineRow({ machineId: "m-this-box", name: "Mine" })], "local");
   store.getState().addServer(RELAY_USER);
   store.getState().ensureContextForServer(RELAY_USER);
   store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId: "ws-1" });
   store.getState().setMachines([row], SERVER_ID);
-  store.getState().setMachineAccess([{ machineId: row.machineId, permission: "write", manage: true }], SERVER_ID);
+  store.getState().setMachineAccess([{ machineId: row.machineId, permission: "write", manage }], SERVER_ID);
   render(
-    <AppProvider
-      value={{
-        store,
-        controller: {
-          renameMachine: vi.fn(async () => {}),
-          // The Node runtime section a remote machine's General tab mounts asks this; not what this case is about.
-          readMachineNode: vi.fn(async () => ({
-            resolution: { node: null, configured: null, system: null, systemError: null, managed: null, managedVersion: "22.12.0", minimumMajor: 22 },
-            version: "v0",
-            installing: false,
-          })),
-        } as unknown as Controller,
-      }}
-    >
+    <AppProvider value={{ store, controller }}>
       <MachineSettingsPage
         route={{ page: "machine", machineId: row.machineId, machineName: row.name, section: "general", nonce: 1 }}
-        onOpenSettings={onOpenSettings}
       />
     </AppProvider>,
   );
+  return controller;
 }
 
-function mount(row: MachineInfo, manage: boolean, onOpenSettings?: (section: "connection") => void) {
+function mount(row: MachineInfo, manage: boolean, controller = stubController()) {
   const store = createSessionStore();
   store.getState().setMachines([row]);
   // `write` in both cases: the point is that the *manage* set is what moves, so a test that also
   // varied the permission would not be measuring the split.
   store.getState().setMachineAccess([{ machineId: row.machineId, permission: "write", manage }]);
-  const controller = { renameMachine: vi.fn(async () => {}) } as unknown as Controller;
   render(
     <AppProvider value={{ store, controller }}>
       <MachineSettingsPage
         route={{ page: "machine", machineId: row.machineId, machineName: row.name, section: "general", nonce: 1 }}
-        onOpenSettings={onOpenSettings}
       />
     </AppProvider>,
   );
@@ -102,6 +97,7 @@ function mount(row: MachineInfo, manage: boolean, onOpenSettings?: (section: "co
 
 const renameButton = () => screen.getByLabelText("rename machine") as HTMLButtonElement;
 const nameField = () => screen.getByLabelText("machine name") as HTMLInputElement;
+const defaultNameField = async () => (await screen.findByLabelText("default machine name")) as HTMLInputElement;
 
 describe("machine settings, general", () => {
   it("renames the machine and reports it", async () => {
@@ -251,29 +247,106 @@ describe("machine settings, general", () => {
   });
 
   /**
-   * The way *to* the page that sets the default — offered only for the box that page would set it
-   * on, because Settings > Connection edits **this** machine whatever machine is on screen.
+   * **The machine's own name is edited here, for whichever machine the page is about** (design
+   * 2026-09-07 §D3). It used to be a read-only line with a button that opened the app dialog -- for
+   * this box only, because the dialog could only address this box. The command was always addressed
+   * by `machineId`; now the field is, and the local-box distinction is gone from this page.
    */
-  it("links to the settings page for the box this window runs on", async () => {
+  it("edits the machine's own name through the machine command, with the token from the read", async () => {
     const user = userEvent.setup();
-    const opened = vi.fn();
-    mount(machineRow({ defaultName: "Studio", nameOverridden: false }), true, opened);
+    const { controller } = mount(machineRow({ defaultName: "Studio", nameOverridden: false }), true);
 
-    await user.click(screen.getByText("Open Settings > Connection"));
-    expect(opened).toHaveBeenCalledWith("connection");
+    const field = await defaultNameField();
+    // The machine's own hostname as the placeholder, not the reader's: on a remote box the reader's
+    // would be somebody else's entirely.
+    expect(field.placeholder).toBe("STUDIO-HOST");
+    expect(controller.readMachineName).toHaveBeenCalledWith("m-1");
+    await user.type(field, "build box");
+    await waitFor(() => { expect((screen.getByLabelText("default machine name") as HTMLInputElement).value).toBe("build box"); });
+    await user.click(screen.getByLabelText("save default machine name"));
+    expect(controller.writeMachineName).toHaveBeenCalledWith("m-1", "build box", "v1");
+    await waitFor(() => { expect(screen.getByText("Saved.")).toBeTruthy(); });
+    // And no way to the app dialog any more: this *is* where it is set.
+    expect(screen.queryByText(/Open Settings/)).toBeNull();
+  });
+
+  /** An empty box is a *clear*, spelled `null`: the daemon refuses `""` rather than reading it as a reset. */
+  it("clears the machine's own name with null rather than an empty string", async () => {
+    const user = userEvent.setup();
+    const { controller } = mount(
+      machineRow({ defaultName: "Studio", nameOverridden: false }),
+      true,
+      stubController({ readMachineName: vi.fn(async () => ({ name: "Studio", hostname: "STUDIO-HOST", version: "v1" })) }),
+    );
+    await waitFor(async () => { expect((await defaultNameField()).value).toBe("Studio"); });
+    await user.clear(await defaultNameField());
+    await user.click(screen.getByLabelText("save default machine name"));
+    expect(controller.writeMachineName).toHaveBeenCalledWith("m-1", null, "v1");
   });
 
   /**
-   * And **not** for anybody else's machine, which is the half that matters: the link would open a
-   * page that edits this box while claiming to be about theirs, and report success.
+   * Somebody else's machine, which this reader may manage: the field is offered, addressed at that
+   * machine. The relay answers `machine.name.write` for the owner, and the daemon's refusal is what a
+   * manager who is not the owner sees -- the honest rendering, not the enforcement.
    */
-  it("offers no link for a machine that is not this box", () => {
-    const opened = vi.fn();
-    mountSomebodyElsesMachine(machineRow({ defaultName: "Studio", nameOverridden: false }), opened);
+  it("offers the machine's own name on somebody else's machine to a reader who may manage it", async () => {
+    const controller = mountSomebodyElsesMachine(machineRow({ defaultName: "Studio", nameOverridden: false }), true);
+    expect((await defaultNameField()).disabled).toBe(false);
+    expect(controller.readMachineName).toHaveBeenCalledWith("m-1");
+  });
 
-    expect(screen.queryByText("Open Settings > Connection")).toBeNull();
-    // The line still says where it is set, naming *that* machine rather than this app's settings.
-    expect(screen.getByText(/Set on that machine, in its own Settings/)).toBeTruthy();
+  it("disables the machine's own name, with the reason on the page, for a reader who may not manage it", async () => {
+    mountSomebodyElsesMachine(machineRow({ defaultName: "Studio", nameOverridden: false }), false);
+    expect((await defaultNameField()).disabled).toBe(true);
+    expect((screen.getByLabelText("save default machine name") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("Only the machine's owner can change what it calls itself.")).toBeTruthy();
+  });
+
+  /**
+   * Two General sections can be on screen at once: the app dialog renders this box's over a machine
+   * page that has its own mounted (design 2026-09-07). Fixed element ids would give both fields one
+   * id, and a label's `htmlFor` would then resolve to whichever came first. Raised by an independent
+   * review.
+   */
+  it("gives each mounted General its own field ids, so two at once do not share a label", async () => {
+    const store = createSessionStore();
+    store.getState().setMachines([machineRow(), machineRow({ machineId: "m-2", name: "Lab" })]);
+    store.getState().setMachineAccess([
+      { machineId: "m-1", permission: "write", manage: true },
+      { machineId: "m-2", permission: "write", manage: true },
+    ]);
+    render(
+      <AppProvider value={{ store, controller: stubController() }}>
+        <MachineSettingsPage route={{ page: "machine", machineId: "m-1", machineName: "Studio", section: "general", nonce: 1 }} />
+        <MachineSettingsPage route={{ page: "machine", machineId: "m-2", machineName: "Lab", section: "general", nonce: 1 }} />
+      </AppProvider>,
+    );
+    const own = await screen.findAllByLabelText("default machine name");
+    const workspace = screen.getAllByLabelText("machine name");
+    expect(own).toHaveLength(2);
+    expect(workspace).toHaveLength(2);
+    const ids = [...own, ...workspace].map((el) => el.id);
+    expect(ids.every((id) => id !== "")).toBe(true);
+    expect(new Set(ids).size).toBe(4);
+    // And each label reaches its own field: clicking the text focuses the input beside it, not the
+    // first one with that id in the document.
+    for (const label of screen.getAllByText("Machine's own name")) {
+      expect(document.getElementById(label.getAttribute("for") ?? "")).toBe(
+        label.parentElement?.querySelector("input"),
+      );
+    }
+  });
+
+  /** A daemon too old to answer never resolves the read, and the field simply never appears. */
+  it("hides the machine's own name when its daemon cannot answer", async () => {
+    mount(
+      machineRow({ defaultName: "Studio", nameOverridden: false }),
+      true,
+      stubController({ readMachineName: vi.fn(async () => { throw new Error("timeout"); }) }),
+    );
+    // The workspace name is still there; only the daemon's field is absent.
+    expect(nameField()).toBeTruthy();
+    await waitFor(() => { expect(screen.queryByLabelText("default machine name")).toBeNull(); });
   });
 
   /** A failed rename is reported where the reader is looking, and does not claim success. */
@@ -282,9 +355,9 @@ describe("machine settings, general", () => {
     const store = createSessionStore();
     store.getState().setMachines([machineRow({ defaultName: "Studio", nameOverridden: false })]);
     store.getState().setMachineAccess([{ machineId: "m-1", permission: "write", manage: true }]);
-    const controller = {
+    const controller = stubController({
       renameMachine: vi.fn(async () => { throw new Error("that name is taken"); }),
-    } as unknown as Controller;
+    });
     render(
       <AppProvider value={{ store, controller }}>
         <MachineSettingsPage

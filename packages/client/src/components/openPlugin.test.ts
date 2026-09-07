@@ -1,0 +1,132 @@
+import { afterEach, describe, expect, it } from "vitest";
+import type { MachinePluginStateMsg } from "@cadre/protocol";
+import { createSessionStore } from "../store/store.js";
+import { claudeSession, seedSession } from "../scenarios/seed.js";
+import { setMachinePlugins as mirrorMachinePlugins, resetPluginRegistry } from "../workbench/pluginRegistry.js";
+import { machineSupportedLevels, openPlugin, type OpenPluginDeps } from "./openPlugin.js";
+import { pluginTargetRequest } from "./pluginTarget.js";
+
+const studio: MachinePluginStateMsg = {
+  enabled: true,
+  manifest: {
+    id: "asset-studio", name: "2D Asset Studio", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [
+      { kind: "editor", id: "asset-studio.editor", title: "2D Asset Studio", entry: "asset-studio.html", scope: { min: "project", max: "session" } },
+    ],
+  },
+};
+const previewer: MachinePluginStateMsg = {
+  enabled: true,
+  manifest: {
+    id: "3d-previewer", name: "3D Asset Studio", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [
+      { kind: "editor", id: "3d-previewer.editor", title: "3D Asset Studio", entry: "3d-previewer.html", scope: { min: "project", max: "project" } },
+    ],
+  },
+};
+const STUDIO = { pluginId: "asset-studio", contributionId: "asset-studio.editor", title: "2D Asset Studio" };
+const PREVIEWER = { pluginId: "3d-previewer", contributionId: "3d-previewer.editor", title: "3D Asset Studio" };
+const project = (machineId: string, projectId: string, path: string) => ({
+  projectId, machineId, name: "Game", path, health: "ok" as const,
+  vcs: { kind: "none", config: {}, capabilities: { isolation: "none" as const, branches: false, aheadBehind: false, merge: false, fileStatus: false, stage: false, needsConnection: false }, refKind: "none" as const },
+});
+
+function setup(options: { projects?: ReturnType<typeof project>[]; plugins?: MachinePluginStateMsg[]; offline?: boolean } = {}) {
+  const store = createSessionStore();
+  const plugins = options.plugins ?? [studio, previewer];
+  store.getState().setMachines([
+    { machineId: "m1", name: "Mac", online: !options.offline, capabilities: [], lastSeenAt: "" },
+    { machineId: "m2", name: "PC", online: true, capabilities: [], lastSeenAt: "" },
+  ]);
+  for (const id of ["m1", "m2"]) {
+    store.getState().setMachinePlugins(id, plugins, true);
+    mirrorMachinePlugins(id, plugins);
+  }
+  store.getState().applyEvent({ type: "project.list.result", projects: options.projects ?? [project("m1", "p1", "/game")] });
+  seedSession(store, claudeSession("s1", "/game", { machineId: "m1" }), { active: true });
+  const opened: { ref: Record<string, unknown>; machineId: string }[] = [];
+  const deps: OpenPluginDeps = { store, open: async (ref, machineId) => { opened.push({ ref: { ...ref }, machineId }); } };
+  return { store, deps, opened };
+}
+
+afterEach(() => { pluginTargetRequest()?.finish(); resetPluginRegistry(); });
+
+describe("openPlugin", () => {
+  it("opens at the entry point's level when it is within the contribution's range", async () => {
+    const { deps, opened } = setup();
+    expect(await openPlugin(deps, STUDIO, { machineId: "m1", workspacePath: "/game", sessionId: "s1" })).toBe("opened");
+    expect(opened[0]).toMatchObject({ machineId: "m1", ref: { machineId: "m1", workspacePath: "/game", sessionId: "s1", contextId: "local" } });
+  });
+
+  it("truncates to the contribution's max", async () => {
+    // The previewer is project..project; a session header supplies a session.
+    const { deps, opened } = setup();
+    expect(await openPlugin(deps, PREVIEWER, { machineId: "m1", workspacePath: "/game", sessionId: "s1" })).toBe("opened");
+    expect(opened[0]!.ref).toMatchObject({ machineId: "m1", workspacePath: "/game" });
+    expect(opened[0]!.ref.sessionId).toBeUndefined();
+    expect(opened[0]!.ref.scopeLabel).toBe("Mac · /game");
+  });
+
+  it("fills a single missing project without asking", async () => {
+    const { deps, opened } = setup();
+    expect(await openPlugin(deps, STUDIO, { machineId: "m1" })).toBe("opened");
+    expect(pluginTargetRequest()).toBeUndefined();
+    expect(opened[0]!.ref).toMatchObject({ machineId: "m1", workspacePath: "/game" });
+  });
+
+  it("prompts for the project when several could serve, and re-checks after the pick", async () => {
+    const { deps, opened } = setup({ projects: [project("m1", "p1", "/game"), project("m2", "p2", "/pc/game")] });
+    const pending = openPlugin(deps, STUDIO, {});
+    await Promise.resolve();
+    const request = pluginTargetRequest();
+    expect(request?.link).toBe("project");
+    expect(request?.options.map((option) => option.subtitle)).toEqual(["/game", "/pc/game"]);
+    request!.finish(request!.options[1]!.key);
+    expect(await pending).toBe("opened");
+    expect(opened[0]).toMatchObject({ machineId: "m2", ref: { machineId: "m2", workspacePath: "/pc/game", scopeLabel: "PC · /pc/game" } });
+  });
+
+  it("restricts the candidates to the machine it was given", async () => {
+    const { deps, opened } = setup({ projects: [project("m1", "p1", "/game"), project("m2", "p2", "/pc/game")] });
+    expect(await openPlugin(deps, STUDIO, { machineId: "m2" })).toBe("opened");
+    expect(opened[0]!.ref).toMatchObject({ machineId: "m2", workspacePath: "/pc/game" });
+  });
+
+  it("is cancelled when the picker is dismissed", async () => {
+    const { deps, opened } = setup({ projects: [project("m1", "p1", "/game"), project("m2", "p2", "/pc/game")] });
+    const pending = openPlugin(deps, STUDIO, {});
+    await Promise.resolve();
+    pluginTargetRequest()!.finish(undefined);
+    expect(await pending).toBe("cancelled");
+    expect(opened).toHaveLength(0);
+  });
+
+  it("refuses without prompting when the plugin is off on that machine", async () => {
+    const { deps } = setup({ plugins: [{ ...studio, enabled: false }, previewer] });
+    expect(await openPlugin(deps, STUDIO, { machineId: "m1", workspacePath: "/game", sessionId: "s1" })).toEqual({ refused: "disabled-on-machine" });
+    expect(await openPlugin(deps, STUDIO, { machineId: "m1" })).toEqual({ refused: "level-out-of-range" });
+    expect(pluginTargetRequest()).toBeUndefined();
+  });
+
+  it("refuses an offline machine and a daemon that does not serve the level", async () => {
+    const { deps, store } = setup({ offline: true });
+    expect(await openPlugin(deps, STUDIO, { machineId: "m1", workspacePath: "/game", sessionId: "s1" })).toEqual({ refused: "machine-offline" });
+    store.getState().setMachines([{ machineId: "m1", name: "Mac", online: true, capabilities: [], lastSeenAt: "" }]);
+    // An older daemon: no supportedLevels and no project support -> session only.
+    store.getState().setMachinePlugins("m1", [studio, previewer], false);
+    expect(await openPlugin(deps, STUDIO, { machineId: "m1", workspacePath: "/game" })).toEqual({ refused: "daemon-too-old" });
+    expect(await openPlugin(deps, STUDIO, { machineId: "m1", workspacePath: "/game", sessionId: "s1" })).toBe("opened");
+  });
+
+  it("refuses a broken chain", async () => {
+    const { deps } = setup();
+    expect(await openPlugin(deps, STUDIO, { sessionId: "s1" })).toEqual({ refused: "level-out-of-range" });
+  });
+});
+
+describe("machineSupportedLevels", () => {
+  it("reads the advertised levels, then the older boolean, then assumes session only", () => {
+    expect(machineSupportedLevels({ supportedLevels: ["machine", "project", "session"] })).toEqual(["machine", "project", "session"]);
+    expect(machineSupportedLevels({ supportsProjectContext: true })).toEqual(["project", "session"]);
+    expect(machineSupportedLevels({ supportsProjectContext: false })).toEqual(["session"]);
+    expect(machineSupportedLevels(undefined)).toEqual(["session"]);
+  });
+});

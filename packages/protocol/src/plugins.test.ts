@@ -8,10 +8,14 @@ import {
   PLUGIN_ASSET_CHUNK,
   PluginCall,
   PluginContribution,
+  PluginContributionEditor,
+  PluginContributionService,
+  PluginContributionTheme,
   PluginError,
   PluginManifest,
   PluginPermission,
   PluginResult,
+  PluginScope,
   validatePluginManifest,
 } from "./plugins.js";
 
@@ -20,13 +24,15 @@ const editorContribution = {
   id: "asset-studio.editor",
   title: "Asset Studio",
   entry: "frame/asset-studio.editor.html",
+  scope: { min: "project", max: "session" },
 };
 
 const serviceContribution = {
   kind: "service",
   id: "asset-studio.service",
   name: "Asset Studio Service",
-  runtime: "native",
+  scope: { min: "project", max: "session" },
+  runtime: "daemon",
 };
 
 const midnightPalette = {
@@ -113,6 +119,44 @@ describe("PluginContribution", () => {
   });
 });
 
+describe("plugin scope", () => {
+  it("requires scope on editor, widget and service contributions, and has none on a theme", () => {
+    const { scope: _editorScope, ...editor } = editorContribution;
+    expect(PluginContributionEditor.safeParse(editor).success).toBe(false);
+    expect(PluginContributionEditor.safeParse(editorContribution).success).toBe(true);
+    const { scope: _serviceScope, ...service } = serviceContribution;
+    expect(PluginContributionService.safeParse(service).success).toBe(false);
+    expect(PluginContribution.safeParse({ kind: "widget", id: "w", title: "W", entry: "frame/w.html" }).success).toBe(false);
+    expect(PluginContribution.safeParse({ kind: "widget", id: "w", title: "W", entry: "frame/w.html", scope: { min: "app", max: "app" } }).success).toBe(true);
+    expect("scope" in PluginContributionTheme.shape).toBe(false);
+  });
+
+  it("refuses min above max", () => {
+    expect(PluginScope.safeParse({ min: "session", max: "project" }).success).toBe(false);
+    expect(PluginScope.safeParse({ min: "machine", max: "app" }).success).toBe(false);
+    expect(PluginScope.safeParse({ min: "app", max: "session" }).success).toBe(true);
+    expect(PluginScope.safeParse({ min: "project", max: "project" }).success).toBe(true);
+  });
+
+  it("declares frame, runtime and the downloads permission", () => {
+    expect(PluginContributionEditor.safeParse({ ...editorContribution, frame: "native" }).success).toBe(true);
+    expect(PluginContributionEditor.safeParse({ ...editorContribution, frame: "popup" }).success).toBe(false);
+    expect(PluginContributionService.safeParse({ ...serviceContribution, runtime: "daemon" }).success).toBe(true);
+    expect(PluginContributionService.safeParse({ ...serviceContribution, runtime: "wasm" }).success).toBe(false);
+    expect(PluginPermission.safeParse("downloads").success).toBe(true);
+  });
+
+  it("every bundled manifest parses", async () => {
+    const fs = await import("node:fs/promises");
+    for (const id of ["asset-studio", "desktop-pet", "zero-theme", "3d-previewer", "ui-studio", "godot-play", "gear-zero-sync"]) {
+      const raw = JSON.parse(await fs.readFile(new URL(`../../../plugins/${id}/manifest.json`, import.meta.url), "utf8"));
+      const parsed = PluginManifest.safeParse(raw);
+      expect(parsed.success, `${id}: ${parsed.success ? "" : JSON.stringify(parsed.error.issues)}`).toBe(true);
+      if (parsed.success) expect(validatePluginManifest(parsed.data), id).toEqual([]);
+    }
+  });
+});
+
 describe("PluginManifest", () => {
   it("parses a manifest with mixed contributions", () => {
     expect(PluginManifest.parse(assetStudioManifest)).toEqual(assetStudioManifest);
@@ -136,7 +180,7 @@ describe("PluginManifest as a package manifest", () => {
     version: "0.3.0",
     engines: { cadre: ">=0.2.0" },
     permissions: [],
-    contributions: [{ kind: "editor", id: "asset-studio.editor", title: "2D", entry: "frame/asset-studio.editor.html" }],
+    contributions: [{ kind: "editor", id: "asset-studio.editor", title: "2D", entry: "frame/asset-studio.editor.html", scope: { min: "project", max: "session" } }],
   };
 
   it("accepts a flat id and a publisher.name id, and refuses anything else", () => {
@@ -169,27 +213,38 @@ describe("PluginManifest as a package manifest", () => {
     expect(PluginManifest.safeParse({ ...base, icon: "frame/icon.png" }).success).toBe(false);
   });
 
-  it("a node service names an entry and its methods; a native one may omit both", () => {
+  it("a node service names an entry and its methods; a daemon one may omit both", () => {
     // The shape is zod's; the cross-field rule is `validatePluginManifest`'s (see its comment for
     // why it is a function rather than a `.superRefine`). A manifest is good only when both agree.
+    const scope = { min: "project", max: "session" };
     const service = (extra: object) => {
-      const parsed = PluginManifest.safeParse({ ...base, contributions: [{ kind: "service", id: "x.service", name: "X", ...extra }] });
+      const parsed = PluginManifest.safeParse({ ...base, contributions: [{ kind: "service", id: "x.service", name: "X", scope, ...extra }] });
       return { success: parsed.success && validatePluginManifest(parsed.data).length === 0 };
     };
-    expect(service({ runtime: "native" }).success).toBe(true);
-    expect(service({ runtime: "native", entry: "service/service.mjs" }).success).toBe(true);
+    expect(service({ runtime: "daemon" }).success).toBe(true);
+    expect(service({ runtime: "daemon", entry: "service/service.mjs" }).success).toBe(true);
     expect(service({ runtime: "node", entry: "service/service.mjs", methods: [{ name: "status", access: "read" }] }).success).toBe(true);
     expect(service({ runtime: "node", methods: [{ name: "status", access: "read" }] }).success).toBe(false);
     expect(service({ runtime: "node", entry: "service/service.mjs" }).success).toBe(false);
     expect(service({ runtime: "node", entry: "service/service.mjs", methods: [{ name: "status", access: "read", secrets: true }] }).success).toBe(true);
     expect(service({ runtime: "node", entry: "../service.mjs", methods: [] }).success).toBe(false);
-    expect(service({}).success).toBe(false);
+    expect(service({ runtime: "native" }).success).toBe(false);
+  });
+
+  it("an absent runtime is a node service, so it needs an entry and methods too", () => {
+    const scope = { min: "project", max: "session" };
+    const service = (extra: object) => {
+      const parsed = PluginManifest.safeParse({ ...base, contributions: [{ kind: "service", id: "x.service", name: "X", scope, ...extra }] });
+      return { parsed: parsed.success, problems: parsed.success ? validatePluginManifest(parsed.data) : null };
+    };
+    expect(service({})).toEqual({ parsed: true, problems: expect.arrayContaining([expect.stringMatching(/entry/), expect.stringMatching(/methods/)]) });
+    expect(service({ entry: "service/service.mjs", methods: [{ name: "status", access: "read" }] })).toEqual({ parsed: true, problems: [] });
   });
 
   it("validatePluginManifest names the contribution that broke the node-service rule", () => {
     const manifest = PluginManifest.parse({
       ...base,
-      contributions: [...base.contributions, { kind: "service", id: "x.service", name: "X", runtime: "node" }],
+      contributions: [...base.contributions, { kind: "service", id: "x.service", name: "X", scope: { min: "machine", max: "session" }, runtime: "node" }],
     });
     const problems = validatePluginManifest(manifest);
     expect(problems).toHaveLength(2);

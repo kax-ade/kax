@@ -1,0 +1,884 @@
+import { pluginLevelOf } from "@cadre/protocol";
+import { samePluginScope, validPluginScope, type PluginScope } from "./pluginContext.js";
+/**
+ * The generic plugin editor tab -- one per connection, machine and session/project scope -- and its resource
+ * identity.
+ */
+
+import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
+import { isWorkbenchStarted } from "./host.js";
+import { attachPluginBridge, randomPluginInstanceId, type PluginBridgeHost } from "./pluginBridge.js";
+import { pluginEditorMatches, type PluginEditorRef } from "./pluginEditorInput.js";
+import { bundledPluginManifest, pluginBundleUrl, pluginFrameSandbox } from "./pluginBundles.js";
+import { pluginAssetOriginState, whenPluginAssetOriginResolved } from "./pluginAssetOrigin.js";
+import { machinePlugin, onMachinePluginsChanged, pluginContributionStatus, type PluginContributionStatus } from "./pluginRegistry.js";
+import { pluginHostRuntime } from "../plugins/hostRuntime.js";
+import { pluginSaveDirty, onPluginSaveChanged, confirmPluginClose, guardPluginNavigation } from "./pluginSaves.js";
+import { pluginTabState, samePluginTabState, type PluginTabState } from "./pluginRestore.js";
+import { registerGodotPlayFrame, type GodotPlayFrame } from "../plugins/godotPlayNative.js";
+import { addPortal, type PortalHandle } from "./portals.js";
+import { PluginTabPlaceholder } from "../components/PluginTabPlaceholder.js";
+
+export const PLUGIN_PANE_SCHEME = "cadre-plugin";
+export const PLUGIN_EDITOR_TYPE_ID = "cadre.pluginEditor";
+
+/** The plugin and bound session or checkout a `cadre-plugin:` resource names. */
+export interface PluginPaneRef extends PluginScope {
+  machineId?: string;
+  scopeLabel?: string;
+  pluginId: string;
+  contributionId: string;
+}
+
+/**
+ * `cadre-plugin:/<plugin-id>/<contribution-id>/<encoded-session-id>` -- "encoded" describing the
+ * **wire form**, not a manual step this function performs. `URI.from` is what does the encoding
+ * (exactly as `panes.tsx`'s `sessionResource` documents: "a path segment is preserved verbatim, and
+ * percent-encoded where it has to be"), and it has to be the one that does: `URI.parse` decodes a
+ * percent-escape the moment it reads one (`URI.parse("cadre-plugin:/a/b/a%2Fb").path === "/a/b/a/b"`,
+ * measured against this package's own build), so a caller that percent-encodes by hand before
+ * handing a string to `URI.parse` only produces a string that decodes right back into the
+ * ambiguous form it was trying to avoid.
+ */
+export function pluginPaneResource(ref: PluginPaneRef): URI {
+  return URI.from({
+    scheme: PLUGIN_PANE_SCHEME,
+    path: `/${ref.pluginId}/${ref.contributionId}/${ref.sessionId ?? ""}`,
+    query: ref.contextId || ref.workspacePath || ref.machineId
+      ? JSON.stringify({ contextId: ref.contextId, machineId: ref.machineId, workspacePath: ref.workspacePath }) : undefined,
+  });
+}
+
+/**
+ * The inverse of {@link pluginPaneResource}, strict about shape the same way
+ * `panes.tsx`'s `sessionRefFromResource` is: authorities, fragments and unknown query fields are refused
+ * rather than ignored, because `globMatchesResource`-style matching only ever compares `scheme:path` and a
+ * laxer reader here would let two different resource strings alias one tab.
+ */
+export function pluginPaneRefFromResource(resource: URI): PluginPaneRef | undefined {
+  if (resource.scheme !== PLUGIN_PANE_SCHEME) return undefined;
+  if (resource.authority || resource.fragment) return undefined;
+  let scope: PluginScope & { machineId?: string } = {};
+  if (resource.query) {
+    try {
+      const raw = JSON.parse(resource.query);
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)
+        || Object.keys(raw).some((key) => !["machineId", "workspacePath", "contextId"].includes(key))
+        || Object.values(raw).some((value) => typeof value !== "string" || !value)) return undefined;
+      scope = raw;
+    } catch { return undefined; }
+  }
+  if (!resource.path.startsWith("/")) return undefined;
+  const rest = resource.path.slice(1);
+  const firstSlash = rest.indexOf("/");
+  if (firstSlash <= 0) return undefined;
+  const pluginId = rest.slice(0, firstSlash);
+  const afterPlugin = rest.slice(firstSlash + 1);
+  const secondSlash = afterPlugin.indexOf("/");
+  if (secondSlash <= 0) return undefined;
+  const contributionId = afterPlugin.slice(0, secondSlash);
+  const sessionId = afterPlugin.slice(secondSlash + 1);
+  const ref = { pluginId, contributionId, ...(sessionId ? { sessionId } : {}), ...scope };
+  return validPluginScope(ref) ? ref : undefined;
+}
+
+interface Disposable {
+  dispose(): void;
+}
+
+/** The persisted tab, versioned so a payload this build cannot read is declined rather than guessed. */
+export function serializePluginEditor(ref: PluginEditorRef): string {
+  const { pluginId, contributionId, machineId, workspacePath, sessionId, contextId, title, scopeLabel } = ref;
+  return JSON.stringify({ v: 1, ref: { pluginId, contributionId, machineId, workspacePath, sessionId, contextId, title, scopeLabel } });
+}
+
+/** `undefined` unless the payload is version 1, names its ids, and its anchors form a valid chain. */
+export function deserializePluginEditor(raw: string): PluginEditorRef | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null || (parsed as { v?: unknown }).v !== 1) return undefined;
+  const ref = (parsed as { ref?: unknown }).ref;
+  if (typeof ref !== "object" || ref === null) return undefined;
+  const r = ref as Record<string, unknown>;
+  const str = (key: string): string | undefined => (typeof r[key] === "string" && (r[key] as string).length > 0 ? (r[key] as string) : undefined);
+  const pluginId = str("pluginId"), contributionId = str("contributionId"), machineId = str("machineId"), title = str("title");
+  if (!pluginId || !contributionId || !machineId || !title) return undefined;
+  // An optional link that is present but empty is refused, not dropped: dropping `sessionId: ""`
+  // would quietly turn a chat's tab into its project's.
+  for (const key of ["workspacePath", "sessionId", "contextId", "scopeLabel"]) {
+    if (r[key] !== undefined && (typeof r[key] !== "string" || (r[key] as string).length === 0)) return undefined;
+  }
+  const out: PluginEditorRef = { pluginId, contributionId, machineId, title };
+  if (str("workspacePath")) out.workspacePath = str("workspacePath");
+  if (str("sessionId")) out.sessionId = str("sessionId");
+  if (str("contextId")) out.contextId = str("contextId");
+  if (str("scopeLabel")) out.scopeLabel = str("scopeLabel");
+  return validPluginScope(out) ? out : undefined;
+}
+
+/**
+ * Everything one pane needs to decide whether it may load.
+ *
+ * **No `canWrite`.** It used to be here, captured when the tab opened, and both of its values were
+ * wrong at some point in a tab's life: a tab opened before its roster had a role to capture (so it
+ * defaulted to `false` and stayed there), and a captured `true` outlived a downgrade to `observer`. The question
+ * is now asked per call, through the runtime seam -- see this module's header.
+ */
+export interface PluginFrameTarget extends PluginPaneRef {
+  /**
+   * The machine whose roster gates this frame when the frame itself has no machine anchor -- an
+   * `app`-level widget, which until the app-wide installed set exists is still switched on per
+   * machine. Never sent to the frame: it is the gate, not an anchor.
+   */
+  rosterMachineId?: string;
+  /** Human-readable frame title for accessibility; it is not bridge identity. */
+  title?: string;
+}
+
+/**
+ * The manifest that describes this frame's plugin: the gating machine's roster entry, else this
+ * build's bundled copy (an `app` frame with no machine, or a roster not yet read).
+ */
+function frameManifest(target: { machineId?: string; rosterMachineId?: string; pluginId: string }) {
+  const gate = target.rosterMachineId ?? target.machineId;
+  return (gate ? machinePlugin(gate, target.pluginId)?.manifest : undefined) ?? bundledPluginManifest(target.pluginId);
+}
+
+/**
+ * Whether this frame may load, as the roster of its gating machine says. A frame with no gate at
+ * all -- an `app` frame with nothing to consult -- is admitted when this build bundles the
+ * contribution: there is no machine whose roster could say otherwise.
+ */
+function frameStatus(target: { machineId?: string; rosterMachineId?: string; pluginId: string; contributionId: string }): PluginContributionStatus {
+  const gate = target.rosterMachineId ?? target.machineId;
+  if (gate !== undefined) return pluginContributionStatus(gate, target.pluginId, target.contributionId);
+  return bundledPluginManifest(target.pluginId)?.contributions.some((c) => c.id === target.contributionId) ? "enabled" : "disabled";
+}
+
+/** How the editor's document is hosted, as its manifest declares; a plain iframe unless it says `native`. */
+function frameKindOf(target: { machineId?: string; rosterMachineId?: string; pluginId: string; contributionId: string }): "iframe" | "native" {
+  const contribution = frameManifest(target)?.contributions.find((c) => c.id === target.contributionId);
+  return contribution?.kind === "editor" && contribution.frame === "native" ? "native" : "iframe";
+}
+
+/**
+ * **May this viewer mutate this target right now?** Read live, on every mutating bridge call.
+ */
+function canWriteNow(target: PluginFrameTarget): boolean {
+  return frameStatus(target) === "enabled"
+    && (pluginHostRuntime()?.canWrite(target.machineId, target.sessionId, target.workspacePath, target.contextId) ?? false);
+}
+
+/** Everything a frame must name to close **itself**, and nothing that would let it close another. */
+export interface PluginCloseRequest extends PluginFrameTarget {
+  instanceId: string;
+}
+
+/**
+ * Live plugin frames that may be closed on their own request, keyed by instance id.
+ */
+const closeRegistry = new Map<string, { target: PluginCloseRequest; close: () => void }>();
+
+/**
+ * Publish `close` as the way to close the tab `target` names. Returns a disposer.
+ *
+ * Replacing an entry for the same instance id is *not* expected -- ids are minted per frame -- but
+ * is harmless and last-write-wins. The disposer removes only its own registration, so a teardown
+ * running out of order cannot unregister a frame that replaced it.
+ */
+export function registerPluginInstanceClose(target: PluginCloseRequest, close: () => void): () => void {
+  const entry = { target, close };
+  closeRegistry.set(target.instanceId, entry);
+  return () => {
+    if (closeRegistry.get(target.instanceId) === entry) closeRegistry.delete(target.instanceId);
+  };
+}
+
+/**
+ * Close the tab `request` names, and answer whether there was one.
+ *
+ * Every field must match the registration, not just the key. See {@link closeRegistry}.
+ */
+export function requestPluginInstanceClose(request: PluginCloseRequest): boolean {
+  const entry = closeRegistry.get(request.instanceId);
+  if (entry === undefined) return false;
+  const target = entry.target;
+  if (
+    target.pluginId !== request.pluginId
+    || target.contributionId !== request.contributionId
+    || !samePluginScope(target, request)
+    || target.machineId !== request.machineId
+  ) {
+    return false;
+  }
+  entry.close();
+  return true;
+}
+
+/** Test hook: forget every registration, so one case cannot close another's tab. */
+export function resetPluginCloseRegistry(): void {
+  closeRegistry.clear();
+}
+
+/**
+ * How many times, within {@link PLUGIN_FRAME_REBUILD_WINDOW_MS}, a pane rebuilds a frame whose
+ * document reloaded under it before it stops and leaves the revoked frame where it is.
+ *
+ * A reload the pane did not ask for is one of two things: the DOM re-parented the iframe -- VS
+ * Code's gridview does that on every group collapse and layout toggle, and a `srcdoc` frame reloads
+ * each time -- or the document navigated itself. The bridge revokes either way (`attachPluginBridge`
+ * cannot tell them apart), and the pane answers by building a fresh frame, which is safe in both
+ * cases: a new element loads the trusted `srcdoc` this code sets and nothing else, so a hostile
+ * document gains nothing by having been replaced. What it *could* gain is a loop -- reload, rebuild,
+ * reload -- and this budget is what denies it that. Five in ten seconds is more layout changes than a
+ * person makes and fewer than a script does.
+ */
+export const PLUGIN_FRAME_REBUILD_BUDGET = 5;
+export const PLUGIN_FRAME_REBUILD_WINDOW_MS = 10_000;
+
+/** What a pane shows in place of a frame that cannot be built yet, or ever. See `pluginRestore.ts`. */
+export interface PluginPlaceholder {
+  show(state: Exclude<PluginTabState, { kind: "live" }>, target: PluginFrameTarget): void;
+  hide(): void;
+}
+
+export interface PluginFrameControllerOptions {
+  /** Absent: a host that wants nothing drawn while the frame is not there (the widget layer). */
+  placeholder?: PluginPlaceholder;
+}
+
+/**
+ * The load/teardown half of a plugin editor pane, kept out of the async body below so it can be
+ * tested at all -- the same split `pluginEditorInput.ts`'s header describes, applied to the part
+ * that owns an iframe. Nothing here imports the VS Code service graph; it needs a DOM element, the
+ * roster, the anchors seam, and a way to say "this tab must go".
+ *
+ * Whether a frame may exist is `pluginTabState`'s verdict over the facts gathered here: the
+ * roster of the gating machine, whether this build ships the document, and -- through the runtime
+ * seam -- whether the machine and the chat the tab is bound to are here. `live` builds the frame;
+ * anything else tears it down and hands the state to the placeholder, so a tab whose anchor is
+ * missing says so instead of showing nothing, and is never closed by the host (spec §6, D3).
+ */
+export class PluginFrameController {
+  private host: HTMLElement | undefined;
+  private target: PluginFrameTarget | undefined;
+  private iframe: HTMLIFrameElement | undefined;
+  private bridge: PluginBridgeHost | undefined;
+  private nativeFrame: GodotPlayFrame | undefined;
+  private visible = true;
+  private reloadNotice: HTMLElement | undefined;
+  private unregisterClose: (() => void) | undefined;
+  private unsubscribe: (() => void) | undefined;
+  private unsubscribeAnchors: (() => void) | undefined;
+  /** The last state handed to the placeholder, so a store tick that changes nothing redraws nothing. */
+  private shown: PluginTabState | undefined;
+  private disposed = false;
+  /** Set while a `whenPluginAssetOriginResolved()` wait is outstanding, so `reconcile` does not
+   * attach a second waiter for every roster write that arrives before the first one settles. */
+  private awaitingAssetOrigin = false;
+  /** When each recent rebuild happened -- the sliding window {@link PLUGIN_FRAME_REBUILD_BUDGET} is spent against. */
+  private rebuilds: number[] = [];
+
+  /**
+   * @param closeTab Called when the frame itself asked for its tab to be closed. The host never
+   *   closes a tab on its own account any more: a roster that says no, a machine that left, a chat
+   *   that ended all become a placeholder the reader closes, or not.
+   */
+  constructor(
+    private readonly closeTab: (target: PluginFrameTarget) => void,
+    private readonly options: PluginFrameControllerOptions = {},
+  ) {}
+
+  /** The element the frame is appended to. Reconciles, because the target may already be enabled. */
+  attachTo(host: HTMLElement): void {
+    if (this.disposed) return;
+    this.host = host;
+    this.reconcile();
+  }
+
+  /** Point this pane at a (plugin, contribution, session, machine) tab, replacing any previous one. */
+  setTarget(target: PluginFrameTarget): void {
+    if (this.disposed) return;
+    // A pane widget is reused across inputs, so the previous tab's frame and bridge must not
+    // survive into the next one even when both are enabled: the identity the bridge validates
+    // against would otherwise be the old tab's.
+    this.teardownFrame();
+    this.target = target;
+    this.shown = undefined;
+    this.unsubscribe ??= onMachinePluginsChanged((machineId) => {
+      if (machineId === (this.target?.rosterMachineId ?? this.target?.machineId)) this.reconcile();
+    });
+    this.unsubscribeAnchors ??= pluginHostRuntime()?.onAnchorStateChanged?.(() => this.reconcile());
+    this.reconcile();
+  }
+
+  /** No tab is showing: drop the frame, the bridge, the placeholder and the subscriptions. */
+  clear(): void {
+    this.teardownFrame();
+    this.hidePlaceholder();
+    this.target = undefined;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    this.unsubscribeAnchors?.();
+    this.unsubscribeAnchors = undefined;
+  }
+
+  private hidePlaceholder(): void {
+    if (this.shown !== undefined && this.shown.kind !== "live") this.options.placeholder?.hide();
+    this.shown = undefined;
+  }
+
+  /** Permanent. Every later edge -- a roster write, a late `attachTo` -- is a no-op. */
+  dispose(): void {
+    this.disposed = true;
+    this.clear();
+  }
+
+  /** The live sandboxed frame, or `undefined` while pending, rejected or empty. */
+  get frame(): HTMLIFrameElement | undefined {
+    return this.iframe;
+  }
+
+  setVisible(visible: boolean): void {
+    this.visible = visible;
+    this.nativeFrame?.setVisible(visible);
+  }
+
+  /** The verdict for the current target, from the roster, the bundle table and the anchors seam. */
+  private stateOf(target: PluginFrameTarget): PluginTabState {
+    const runtime = pluginHostRuntime();
+    const foreign = target.contextId !== undefined && target.contextId !== runtime?.currentContextId?.();
+    // A seam that cannot answer (tests, the widget layer's early boot) is read as "here": the roster
+    // alone decides, which is exactly what it did before the seam existed.
+    const anchors = foreign ? { machine: "unknown" as const, session: "unknown" as const }
+      : runtime?.anchorState?.(target) ?? { machine: target.machineId === undefined ? "none" as const : "online" as const, session: target.sessionId === undefined ? "none" as const : "present" as const };
+    return pluginTabState({
+      level: pluginLevelOf(target) ?? "session",
+      bundled: pluginBundleUrl(target.pluginId, target.contributionId) !== undefined,
+      roster: frameStatus(target),
+      ...anchors,
+    });
+  }
+
+  private reconcile(): void {
+    if (this.disposed) return;
+    const target = this.target;
+    if (!target) return;
+    let state = this.stateOf(target);
+    // `live` implies a bundle (`pluginTabState` says `gone(no-bundle)` otherwise); read for its URL.
+    const relativeSrc = pluginBundleUrl(target.pluginId, target.contributionId);
+    /*
+      The frame's actual document origin, resolved once at boot (`pluginAssetOrigin.ts`) and never
+      guessed at in the meantime: a packaged build must not create this frame at `relativeSrc` --
+      `tauri://localhost` -- while still waiting to learn the isolated loopback URL, because that
+      is precisely the origin the isolation exists to keep this frame off. Folded into the verdict
+      so the tab is never blank: `"pending"` is one more thing to wait for, and `"blocked"` is a
+      document this build will never show -- the same fate as no bundle at all.
+    */
+    const assetOrigin = state.kind === "live" && relativeSrc !== undefined ? pluginAssetOriginState(relativeSrc) : undefined;
+    if (assetOrigin?.kind === "blocked") state = { kind: "gone", reason: "no-bundle" };
+    else if (assetOrigin?.kind === "pending") {
+      state = { kind: "waiting", reason: "document-pending" };
+      if (!this.awaitingAssetOrigin) {
+        this.awaitingAssetOrigin = true;
+        void whenPluginAssetOriginResolved(relativeSrc!).then(() => {
+          this.awaitingAssetOrigin = false;
+          this.reconcile();
+        });
+      }
+    }
+    if (state.kind !== "live") {
+      // No frame while the tab cannot load, whatever it was showing: a machine that left takes its
+      // frame's authority with it, and the placeholder says what is being waited for.
+      this.teardownFrame();
+      if (this.shown === undefined || !samePluginTabState(this.shown, state)) this.options.placeholder?.show(state, target);
+      this.shown = state;
+      return;
+    }
+    if (this.shown === undefined || this.shown.kind !== "live") {
+      this.options.placeholder?.hide();
+      this.shown = state;
+    }
+    if (!this.host || this.iframe || relativeSrc === undefined || assetOrigin?.kind !== "ready") return;
+    // The self-contained frame document `pluginAssetOrigin.ts` fetched -- as `srcdoc`, never a URL
+    // on this window's own origin, which Tauri's IPC would treat as local.
+    this.createFrame(target, assetOrigin.srcdoc);
+  }
+
+  private createFrame(target: PluginFrameTarget, srcdoc: string): void {
+    const iframe = document.createElement("iframe");
+    // `allow-scripts`, plus `allow-downloads` only where the plugin's manifest declares that
+    // permission (see `pluginFrameSandbox`) -- never `allow-same-origin`, which is what makes this
+    // an opaque origin with no access to this page's DOM, storage or Tauri globals. Set as an
+    // attribute rather than the `sandbox` IDL property for the same reason every value here is a
+    // plain string: there is no ambiguity about how it serialises.
+    iframe.setAttribute("sandbox", pluginFrameSandbox(frameManifest(target)?.permissions ?? []));
+    iframe.title = target.title ?? target.pluginId;
+    iframe.style.width = "100%";
+    iframe.style.height = "100%";
+    iframe.style.border = "0";
+    const identity = {
+      pluginId: target.pluginId,
+      contributionId: target.contributionId,
+      // Per frame. Only its first document receives a `MessageChannel`; a later load revokes it
+      // and receives no replacement (see `attachPluginBridge`) -- the pane builds a *new* frame
+      // with a new id instead (`replaceRevokedFrame`). The id identifies the open tab, which is
+      // what `PluginCall.instanceId` is for.
+      instanceId: randomPluginInstanceId(),
+      machineId: target.machineId,
+      sessionId: target.sessionId,
+      workspacePath: target.workspacePath,
+      contextId: target.contextId,
+    };
+    /*
+      Attached **before** the src is set and before the element is in the document, so the `load`
+      listener exists by the time any load can fire. With `srcdoc` the ordering was academic (a load
+      event is always a task later); with a fetched document it is not something to leave to
+      scheduling, and setting `src` before insertion is also what stops the browser committing an
+      `about:blank` document first and firing a load for it.
+    */
+    this.nativeFrame = registerGodotPlayFrame(iframe, this.host!, identity);
+    this.nativeFrame?.setVisible(this.visible);
+    this.bridge = attachPluginBridge(iframe, identity, () => canWriteNow(target), {
+      onRevoked: () => this.replaceRevokedFrame(iframe),
+      isCurrent: () => target.contextId === undefined || target.contextId === pluginHostRuntime()?.currentContextId?.(),
+      onReloadBlocked: () => {
+        if (this.disposed || this.iframe !== iframe || !this.host || this.reloadNotice) return;
+        const notice = document.createElement("div");
+        notice.setAttribute("role", "alert");
+        notice.style.cssText = "position:absolute;inset:0;padding:24px;background:var(--vscode-editor-background);color:var(--vscode-editor-foreground);font:14px/1.5 system-ui;z-index:1";
+        notice.textContent = "The editor is waiting to recover changes from its previous frame. Keep this tab open to finish recovery. If it does not recover, close and reopen it to use the last saved draft.";
+        this.host.style.position = "relative";
+        this.host.appendChild(notice);
+        this.reloadNotice = notice;
+      },
+    });
+    /*
+      Published now, alongside the bridge, and withdrawn with it in `teardownFrame`. The pairing is
+      the point: the frame's ability to close its own tab lasts exactly as long as the port it would
+      ask over, so a frame that has been replaced (a reload rebuilds both) or torn down cannot close
+      the tab that took its place. See `registerPluginInstanceClose`.
+    */
+    this.unregisterClose = registerPluginInstanceClose({ ...target, instanceId: identity.instanceId }, () => {
+      this.closeTab(target);
+    });
+    iframe.srcdoc = srcdoc;
+    this.host?.appendChild(iframe);
+    this.iframe = iframe;
+  }
+
+  /**
+   * The bridge revoked `iframe` because its document loaded a second time. Build a fresh frame in
+   * its place, within {@link PLUGIN_FRAME_REBUILD_BUDGET}; past it, leave the revoked element alone.
+   *
+   * The identity check comes first: a `load` on an element this pane already tore down or replaced
+   * -- `clear`, `setTarget`, or an earlier rebuild -- is not this pane's business any more, and
+   * acting on it would rebuild a frame for a tab that may no longer be showing.
+   */
+  private replaceRevokedFrame(iframe: HTMLIFrameElement): void {
+    if (this.disposed || this.iframe !== iframe) return;
+    const now = Date.now();
+    this.rebuilds = this.rebuilds.filter((at) => now - at < PLUGIN_FRAME_REBUILD_WINDOW_MS);
+    if (this.rebuilds.length >= PLUGIN_FRAME_REBUILD_BUDGET) return;
+    this.rebuilds.push(now);
+    this.teardownFrame();
+    // Through the same gate every other frame passes: the roster and the asset origin decide, again.
+    this.reconcile();
+  }
+
+  private teardownFrame(): void {
+    this.nativeFrame?.dispose();
+    this.nativeFrame = undefined;
+    this.reloadNotice?.remove();
+    this.reloadNotice = undefined;
+    // The close registration goes first: after this line no frame can ask to close this tab, which
+    // is what makes a stale instance id a lookup miss rather than a race against the teardown.
+    this.unregisterClose?.();
+    this.unregisterClose = undefined;
+    this.bridge?.dispose();
+    this.bridge = undefined;
+    this.iframe?.remove();
+    this.iframe = undefined;
+  }
+}
+
+export interface PluginEditorApi extends Disposable {
+  /**
+   * Open this (plugin, contribution, session) tab, or focus it if it is already open.
+   *
+   * Takes no permission argument. The caller used to pass one and it is gone on purpose: a
+   * permission handed over at open time is a permission read once, and this tab outlives that
+   * reading -- a role change during its life must take effect without the user closing and
+   * reopening it. The bridge asks the runtime seam per
+   * call instead. See this module's header.
+   */
+  open(ref: PluginPaneRef, machineId: string, title: string): Promise<void>;
+}
+
+const INERT: PluginEditorApi = { open: async () => {}, dispose() {} };
+
+let registration: Promise<PluginEditorApi> | undefined;
+
+/**
+ * Register the plugin editor pane (deliberately without a serializer -- see inside), and start
+ * listening for a plugin turning off.
+ *
+ * Called from `initSessionPanes()` so the pane type exists before anything can ask for it, and
+ * directly by `SessionHeader`'s menu, which is safe because of the memo -- the same shape
+ * `registerPreviewPane` uses for the same two callers.
+ */
+export function registerPluginEditor(): Promise<PluginEditorApi> {
+  if (!isWorkbenchStarted()) return Promise.resolve(INERT);
+  registration ??= (async (): Promise<PluginEditorApi> => {
+    const { EditorPane, SimpleEditorInput, registerEditorPane, registerEditorSerializer, ConfirmResult } = await import(
+      "@codingame/monaco-vscode-views-service-override"
+    );
+    const { getService, IEditorService, IEditorGroupsService } = await import("@codingame/monaco-vscode-api");
+    const { IDialogService } = await import("@codingame/monaco-vscode-api/services");
+
+    class PluginEditorInput extends SimpleEditorInput {
+      static readonly ID = PLUGIN_EDITOR_TYPE_ID;
+      readonly pluginId: string;
+      readonly contributionId: string;
+      readonly sessionId?: string;
+      readonly workspacePath?: string;
+      readonly contextId?: string;
+      readonly machineId: string;
+      /** The whole ref, as the serializer persists it. */
+      readonly ref: PluginEditorRef;
+
+      constructor(ref: PluginEditorRef) {
+        super(pluginPaneResource(ref));
+        this.ref = ref;
+        this.pluginId = ref.pluginId;
+        this.contributionId = ref.contributionId;
+        this.sessionId = ref.sessionId;
+        this.workspacePath = ref.workspacePath;
+        this.contextId = ref.contextId;
+        this.machineId = ref.machineId;
+        this.setName(ref.title);
+        // A project tab names its checkout; a session tab belongs to the chat beside it and says nothing.
+        if (pluginLevelOf(ref) === "project") this.setDescription(ref.scopeLabel ?? `${ref.machineId} · ${ref.workspacePath}`);
+        const refresh = () => this.setDirty(pluginSaveDirty(this));
+        this._register({ dispose: onPluginSaveChanged(refresh) });
+        refresh();
+        this.closeHandler = {
+          showConfirm: () => this.isDirty(),
+          confirm: async () => {
+            // Disabling a plugin revokes its authority immediately, regardless of a pending draft.
+            if ((this.contextId === undefined || this.contextId === pluginHostRuntime()?.currentContextId?.())
+              && pluginContributionStatus(this.machineId, this.pluginId, this.contributionId) === "disabled") return ConfirmResult.DONT_SAVE;
+            const canClose = await confirmPluginClose(this, async () => {
+              const dialog = await getService(IDialogService);
+              const result = await dialog.confirm({
+                type: "warning",
+                message: "This draft has not been saved.",
+                detail: "Keep editing to retry saving or export a copy. Closing without saving may lose your latest changes. A browser download cannot confirm that a file was saved.",
+                primaryButton: "Close without saving", cancelButton: "Keep editing",
+              });
+              return result.confirmed;
+            });
+            return canClose ? ConfirmResult.DONT_SAVE : ConfirmResult.CANCEL;
+          },
+        };
+      }
+
+      get typeId(): string {
+        return PluginEditorInput.ID;
+      }
+
+      override matches(other: unknown): boolean {
+        if (other === this) return true;
+        return other instanceof PluginEditorInput && pluginEditorMatches(this, other);
+      }
+    }
+
+    /**
+     * The placeholder for one frame host: a sibling the frame host's parent column holds, shown while
+     * the controller has no frame and hidden the moment it builds one. React through a portal, so the
+     * component reads the store like any other -- and `title` is read from the input each time, so a
+     * rename lands.
+     */
+    function mountPlaceholder(column: HTMLElement, titleOf: () => string): PluginPlaceholder & { dispose(): void } {
+      // Over the frame host rather than beside it: the frame host keeps its room while empty, so a
+      // sibling would get half the column. The column is positioned for exactly this.
+      const host = document.createElement("div");
+      host.style.cssText = "position:absolute;inset:0;display:none;background:var(--vscode-editor-background)";
+      host.setAttribute("data-cadre-plugin-placeholder-host", "");
+      if (getComputedStyle(column).position === "static") column.style.position = "relative";
+      column.appendChild(host);
+      let portal: PortalHandle | undefined;
+      return {
+        show(state, target) {
+          const node = <PluginTabPlaceholder state={state} target={target} title={titleOf()} onClose={() => { void closePluginTab(target); }} />;
+          if (portal) portal.update(node); else portal = addPortal(host, node);
+          host.style.display = "flex";
+        },
+        hide() {
+          portal?.dispose();
+          portal = undefined;
+          host.style.display = "none";
+        },
+        dispose() { this.hide(); host.remove(); },
+      };
+    }
+
+    class PluginEditorPane extends EditorPane {
+      private host: HTMLElement | undefined;
+      private nativeParent: HTMLElement | undefined;
+      /**
+       * Editors whose manifest says `frame: "native"`, each kept in its own retained container: a
+       * native view must stay DOM-connected to keep its MessagePort and lease alive, so these are
+       * hidden and shown rather than rebuilt when the tab changes.
+       */
+      private readonly nativeFrames = new Map<PluginEditorInput, { container: HTMLElement; frames: PluginFrameController; close: Disposable }>();
+      private activeNative: PluginEditorInput | undefined;
+      private editorVisible = true;
+      private contextLabel: HTMLElement | undefined;
+      private placeholder: (PluginPlaceholder & { dispose(): void }) | undefined;
+      /**
+       * Owns the iframe, the bridge and this pane's roster subscription -- everything that decides
+       * *whether* this tab may load, as opposed to where it sits. Constructed per pane widget and
+       * disposed with it, so the registry holds no reference to a pane VS Code has thrown away. The
+       * placeholder is handed over lazily: the pane's DOM does not exist until `createEditor`.
+       */
+      private readonly frames = new PluginFrameController((target) => {
+        void closePluginTab(target);
+      }, { placeholder: { show: (state, target) => this.placeholder?.show(state, target), hide: () => this.placeholder?.hide() } });
+
+      constructor(group: ConstructorParameters<typeof EditorPane>[1]) {
+        super(PLUGIN_EDITOR_TYPE_ID, group);
+        this._register(group.onDidCloseEditor(event => {
+          if (event.editor instanceof PluginEditorInput) this.disposeNative(event.editor);
+        }));
+      }
+
+      protected createEditor(parent: HTMLElement): void {
+        const column = document.createElement("div");
+        column.style.cssText = "height:100%;display:flex;flex-direction:column;overflow:hidden";
+        const contextLabel = document.createElement("div");
+        contextLabel.className = "shrink-0 truncate border-b border-border px-3 py-1 text-xs text-muted-foreground";
+        contextLabel.setAttribute("data-cadre-plugin-context", "");
+        contextLabel.hidden = true;
+        const host = document.createElement("div");
+        host.style.flex = "1";
+        host.style.minHeight = "0";
+        host.style.width = "100%";
+        host.style.overflow = "hidden";
+        host.setAttribute("data-cadre-plugin-pane", "");
+        column.append(contextLabel, host);
+        parent.appendChild(column);
+        this.contextLabel = contextLabel;
+        this.host = host;
+        this.placeholder = mountPlaceholder(column, () => this.input?.getName() ?? "");
+        this.frames.attachTo(host);
+        // EditorPanes removes its .editor-instance on a switch to a file editor. A native frame
+        // must remain connected to keep its MessagePort and lease alive, so retain it beside that
+        // removable container, inside the same editor group's stable content area.
+        this.nativeParent = parent.parentElement!;
+      }
+
+      override async setInput(
+        input: Parameters<InstanceType<typeof EditorPane>["setInput"]>[0],
+        options: Parameters<InstanceType<typeof EditorPane>["setInput"]>[1],
+        context: Parameters<InstanceType<typeof EditorPane>["setInput"]>[2],
+        token: Parameters<InstanceType<typeof EditorPane>["setInput"]>[3],
+      ): Promise<void> {
+        await super.setInput(input, options, context, token);
+        if (!(input instanceof PluginEditorInput)) return;
+        for (const retained of this.nativeFrames.values()) {
+          retained.frames.setVisible(false);
+          retained.container.style.display = "none";
+        }
+        this.activeNative = undefined;
+        if (this.contextLabel) {
+          this.contextLabel.hidden = pluginLevelOf(input) !== "project";
+          this.contextLabel.textContent = input.getDescription() ?? "";
+          this.contextLabel.title = input.getDescription() ?? "";
+        }
+        const target = {
+          pluginId: input.pluginId, contributionId: input.contributionId, sessionId: input.sessionId,
+          workspacePath: input.workspacePath, contextId: input.contextId,
+          machineId: input.machineId, title: input.getName(),
+        };
+        if (frameKindOf(input) === "native") {
+          this.frames.clear();
+          let retained = this.nativeFrames.get(input);
+          if (!retained) {
+            const container = document.createElement("div");
+            container.style.cssText = "position:absolute;inset:0;overflow:hidden;display:none;flex-direction:column";
+            // Keep the project label in the retained column so it cannot sit beneath the game.
+            container.appendChild(this.contextLabel!.cloneNode(true));
+            const pane = document.createElement("div");
+            pane.style.cssText = "flex:1;min-height:0;overflow:hidden";
+            pane.setAttribute("data-cadre-plugin-pane", "");
+            container.appendChild(pane);
+            if (getComputedStyle(this.nativeParent!).position === "static") this.nativeParent!.style.position = "relative";
+            this.nativeParent!.appendChild(container);
+            const placeholder = mountPlaceholder(container, () => input.getName());
+            const frames = new PluginFrameController(target => { void closePluginTab(target); }, { placeholder });
+            frames.setVisible(false);
+            frames.attachTo(pane);
+            const close = input.onWillDispose(() => this.disposeNative(input));
+            retained = { container, frames, close: { dispose() { close.dispose(); placeholder.dispose(); } } };
+            this.nativeFrames.set(input, retained);
+            frames.setTarget(target);
+          }
+          this.contextLabel!.hidden = true;
+          this.activeNative = input;
+          retained.container.style.display = this.editorVisible ? "flex" : "none";
+          retained.frames.setVisible(this.editorVisible);
+          return;
+        }
+        this.frames.setTarget(target);
+      }
+
+      override clearInput(): void {
+        this.frames.clear();
+        for (const retained of this.nativeFrames.values()) {
+          retained.frames.setVisible(false);
+          retained.container.style.display = "none";
+        }
+        this.activeNative = undefined;
+        if (this.contextLabel) { this.contextLabel.hidden = true; this.contextLabel.textContent = ""; }
+        super.clearInput();
+      }
+
+      protected override setEditorVisible(visible: boolean): void {
+        super.setEditorVisible(visible);
+        this.editorVisible = visible;
+        this.frames?.setVisible(visible);
+        const retained = this.activeNative && this.nativeFrames.get(this.activeNative);
+        if (retained) {
+          retained.frames.setVisible(visible);
+          retained.container.style.display = visible ? "flex" : "none";
+        }
+      }
+
+      private disposeNative(input: PluginEditorInput): void {
+        const retained = this.nativeFrames.get(input);
+        if (!retained) return;
+        this.nativeFrames.delete(input);
+        retained.close.dispose();
+        retained.frames.dispose();
+        retained.container.remove();
+        if (this.activeNative === input) this.activeNative = undefined;
+      }
+
+      override layout(dimension: { width: number; height: number }): void {
+        if (!this.host) return;
+        this.host.style.width = `${dimension.width}px`;
+        this.host.style.height = `${dimension.height}px`;
+      }
+
+      override dispose(): void {
+        for (const input of this.nativeFrames.keys()) this.disposeNative(input);
+        this.frames.dispose();
+        this.placeholder?.dispose();
+        super.dispose();
+      }
+    }
+
+    /*
+      A serializer, as every other pane has. An earlier build registered none on purpose, because a
+      cold-restored plugin tab "opened as an empty pane until the plugin roster and the frame
+      document arrived". That was the defect, and the placeholder is its fix: a restored tab now says
+      what it waits for, and goes live the moment it can. The tab's own group and column come back
+      from the layout memento like any file's -- which is what restoring means.
+    */
+    const registrations: Disposable[] = [
+      registerEditorPane(PLUGIN_EDITOR_TYPE_ID, "Plugin", PluginEditorPane, [PluginEditorInput]),
+      registerEditorSerializer(
+        PLUGIN_EDITOR_TYPE_ID,
+        class {
+          canSerialize(): boolean {
+            return true;
+          }
+          serialize(editor: unknown): string {
+            return serializePluginEditor((editor as PluginEditorInput).ref);
+          }
+          /** Restores whatever it can read; the pane's placeholder explains a tab whose anchor is not here. */
+          deserialize(_instantiationService: unknown, raw: string) {
+            const ref = deserializePluginEditor(raw);
+            return ref ? new PluginEditorInput(ref) : undefined;
+          }
+        } as unknown as Parameters<typeof registerEditorSerializer>[1],
+      ),
+    ];
+
+    const editorService = await getService(IEditorService);
+    const groupsService = await getService(IEditorGroupsService);
+    await groupsService.mainPart.whenRestored;
+
+    const navigationGuards = new Map<(typeof groupsService.groups)[number], () => void>();
+    const guardGroup = (group: (typeof groupsService.groups)[number]) => {
+      if (!navigationGuards.has(group)) navigationGuards.set(group, guardPluginNavigation(group,
+        (input) => input instanceof PluginEditorInput ? input : undefined));
+    };
+    for (const group of groupsService.groups) guardGroup(group);
+    registrations.push(
+      groupsService.onDidAddGroup(guardGroup),
+      groupsService.onDidRemoveGroup((group) => { navigationGuards.get(group)?.(); navigationGuards.delete(group); }),
+      { dispose: () => { for (const dispose of navigationGuards.values()) dispose(); navigationGuards.clear(); } },
+    );
+
+    function findInput(ref: PluginPaneRef): PluginEditorInput | undefined {
+      for (const group of groupsService.groups) {
+        for (const editor of group.editors) {
+          if (editor instanceof PluginEditorInput && pluginEditorMatches(editor, ref)) return editor;
+        }
+      }
+      return undefined;
+    }
+
+    /** Close one specific tab -- what a pane's own controller asks for when its target is refused. */
+    async function closePluginTab(target: PluginPaneRef): Promise<void> {
+      for (const group of groupsService.groups) {
+        const matching = group.editors.filter(
+          (editor: unknown) =>
+            editor instanceof PluginEditorInput
+            && editor.machineId === target.machineId
+            && pluginEditorMatches(editor, target),
+        );
+        if (matching.length > 0) await group.closeEditors(matching);
+      }
+    }
+
+    return {
+      async open(ref, machineId, title) {
+        ref = { ...ref, machineId, contextId: ref.contextId ?? pluginHostRuntime()?.currentContextId?.() };
+        if (!validPluginScope(ref)) throw new Error("A plugin needs a well-formed scope: a chat or a directory must name its machine.");
+        if (ref.contextId !== undefined && ref.contextId !== pluginHostRuntime()?.currentContextId?.()) return;
+        // A known no is refused before a tab exists at all, rather than opened and then closed a
+        // tick later by the controller. `unknown` still opens: the roster is the authority on
+        // whether it may *load*, and the pane withholds the frame on its own until it answers.
+        if (pluginContributionStatus(machineId, ref.pluginId, ref.contributionId) === "disabled") return;
+        const existing = findInput(ref);
+        const input = existing ?? new PluginEditorInput({ ...ref, machineId, title });
+        // No group is named: `directBuddyOpens` routes a reference (this input carries no
+        // `sessionId` property VS Code's buddy adapter reads as one -- see `buddyLayout.workbench
+        // .ts`'s `describe()` -- so it is a "reference" by the same default every file and preview
+        // pane already gets) into the right column, making it if it does not exist. See
+        // `previewPane.tsx`'s `open` for the same reasoning.
+        await editorService.openEditor(input as never, { pinned: true } as never);
+      },
+      dispose() {
+        for (const entry of registrations) entry.dispose();
+        registration = undefined;
+      },
+    };
+  })().catch((err: unknown) => {
+    registration = undefined;
+    throw err;
+  });
+  return registration;
+}
+
+/** Test hook: forget the memoised registration, so a fresh workbench can register again. */
+export function resetPluginEditorRegistration(): void {
+  registration = undefined;
+}

@@ -240,6 +240,12 @@ impl dm::AgentAdapter for BridgedAdapter {
         self.inner.harvest()
     }
 
+    /// The registration-site answer (see the module docs), readable before a session exists. It
+    /// is the same field every session of this adapter is handed, so the two cannot disagree.
+    fn can_set_model(&self) -> bool {
+        self.can_set_model
+    }
+
     /// Forwarded verbatim, with **no provider profile applied** — unlike `start` below.
     ///
     /// That asymmetry is deliberate. A session is started under the machine's active profile because
@@ -1084,6 +1090,22 @@ mod tests {
         let registered: Vec<String> =
             registrations().iter().map(|a| dm::AgentAdapter::id(a).to_string()).collect();
         assert_eq!(registered, vec!["claude", "codex-app-server", "gemini-acp"]);
+    }
+
+    /// `commands.list` prices `/model` for a session that does not exist yet, so the *adapter* has
+    /// to answer the question its sessions will — and through the daemon's trait, which is the
+    /// only view the manager has of it. Same registration-time boolean, read two ways.
+    #[test]
+    fn the_adapter_answers_can_set_model_as_its_sessions_will() {
+        for adapter in registrations() {
+            assert_eq!(
+                dm::AgentAdapter::can_set_model(&adapter),
+                adapter.claims_in_place_model_change(),
+                "{} answers the trait differently from its registration",
+                dm::AgentAdapter::id(&adapter),
+            );
+        }
+        assert!(registrations().iter().any(|a| dm::AgentAdapter::can_set_model(a)), "nobody claims it, so the comparison proves nothing");
     }
 
     /// **D9's gate, asserted where it is applied.** `claude-pty` is absent from the registration

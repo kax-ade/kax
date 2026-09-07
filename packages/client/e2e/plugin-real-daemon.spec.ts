@@ -9,7 +9,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { canvasPixels, drawPixel, decodePng } from "./_aseprite.js";
+import { canvasPixels, drawPixel, decodePng } from "./_pixels.js";
 import type { Page } from "@playwright/test";
 import { test, expect } from "./_fixtures.js";
 import { startDistServer, type DistServer } from "./_dist-server.js";

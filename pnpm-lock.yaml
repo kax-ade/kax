@@ -52,6 +52,9 @@ importers:
       '@cadre/desktop-pet-plugin':
         specifier: workspace:*
         version: link:../../plugins/desktop-pet
+      '@cadre/gear-zero-sync-plugin':
+        specifier: workspace:*
+        version: link:../../plugins/gear-zero-sync
       '@cadre/godot-play-plugin':
         specifier: workspace:*
         version: link:../../plugins/godot-play
@@ -439,8 +442,8 @@ importers:
         specifier: workspace:*
         version: link:../frame-runtime
       pbr-render:
-        specifier: file:vendor/pbr-render-0.1.0-cadre.1.tgz
-        version: file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.1.tgz
+        specifier: file:vendor/pbr-render-0.1.0-cadre.8.tgz
+        version: file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.8.tgz
 
   plugins/asset-studio:
     dependencies:
@@ -470,9 +473,27 @@ importers:
         specifier: ^18.3.0
         version: 18.3.7(@types/react@18.3.31)
 
-  plugins/desktop-pet: {}
+  plugins/desktop-pet:
+    dependencies:
+      '@cadre/plugin-frame-runtime':
+        specifier: workspace:*
+        version: link:../frame-runtime
 
-  plugins/frame-runtime: {}
+  plugins/frame-runtime:
+    dependencies:
+      '@cadre/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+
+  plugins/gear-zero-sync:
+    dependencies:
+      '@cadre/plugin-frame-runtime':
+        specifier: workspace:*
+        version: link:../frame-runtime
+    devDependencies:
+      jsdom:
+        specifier: ^24.0.0
+        version: 24.1.3
 
   plugins/godot-play:
     dependencies:
@@ -3541,9 +3562,9 @@ packages:
   pathval@1.1.1:
     resolution: {integrity: sha512-Dp6zGqpTdETdR63lehJYPeIOqpiNBNtc7BpWSLrOje7UaIsE5aY92r/AunQA7rsXvet3lrJ3JnZX29UPTKXyKQ==}
 
-  pbr-render@file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.1.tgz:
-    resolution: {integrity: sha512-Z+VuNDQHWCVK5Gpclde5pKTJqUiDx6/jqXvfrJiDtR45iECnY4t3TgH6s70MJW86sN5v3jYhZMWdkRZxgGQ7xQ==, tarball: file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.1.tgz}
-    version: 0.1.0-cadre.1
+  pbr-render@file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.8.tgz:
+    resolution: {integrity: sha512-ARFfAEEK74E/9VCMQ0ghg/C3yCOiPI7+gC9XD/yIcnQgdLCckpvODpdmHbqBXbAOjqW1Bla4KNpFNM2fWdG4qQ==, tarball: file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.8.tgz}
+    version: 0.1.0-cadre.8
 
   picocolors@1.1.1:
     resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
@@ -7424,7 +7445,7 @@ snapshots:
 
   pathval@1.1.1: {}
 
-  pbr-render@file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.1.tgz:
+  pbr-render@file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.8.tgz:
     dependencies:
       fflate: 0.8.3
       three: 0.185.1

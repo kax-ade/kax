@@ -1,0 +1,720 @@
+//! Snapshot and merge files without touching the user's Git index or history.
+use super::{fail, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+pub const CONFIG: &str = "gear-zero.build.json";
+pub const MAX_FILE: u64 = 256 * 1024 * 1024;
+pub const MAX_TOTAL: u64 = 512 * 1024 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct File {
+    pub path: String,
+    pub sha256: String,
+    pub size: u64,
+    #[serde(default = "default_mode")]
+    pub mode: String,
+}
+fn default_mode() -> String {
+    "100644".into()
+}
+pub fn set_mode(path: &Path, mode: &str) -> Result<()> {
+    if !matches!(mode, "100644" | "100755") {
+        return Err(fail("FILE_MODE", "不支持的文件权限。"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            path,
+            std::fs::Permissions::from_mode(if mode == "100755" { 0o755 } else { 0o644 }),
+        )
+        .map_err(io)?;
+    }
+    Ok(())
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Build {
+    pub kind: String,
+    pub output_dir: String,
+}
+
+pub fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+pub fn io(e: std::io::Error) -> super::Error {
+    fail("PROJECT_IO", &e.to_string())
+}
+pub fn safe(path: &str) -> Result<()> {
+    if path.is_empty()
+        || path.len() > 512
+        || path.contains(['\\', ':'])
+        || path.chars().any(char::is_control)
+        || path.split('/').any(|p| {
+            matches!(
+                p.to_lowercase().as_str(),
+                "" | "."
+                    | ".."
+                    | ".git"
+                    | ".godot"
+                    | ".cadre"
+                    | ".gear-zero"
+                    | "node_modules"
+                    | ".ssh"
+                    | ".aws"
+                    | ".gnupg"
+            )
+        })
+    {
+        return Err(fail(
+            "INVALID_PATH",
+            "路径必须位于项目内，且不能包含缓存或凭据目录。",
+        ));
+    }
+    if secret(path) {
+        return Err(fail("SENSITIVE_FILE", "凭据文件和 submodule 不能同步。"));
+    }
+    Ok(())
+}
+fn secret(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    name == ".env"
+        || (name.starts_with(".env.") && !matches!(name.as_str(), ".env.example" | ".env.sample"))
+        || matches!(
+            name.as_str(),
+            ".npmrc" | ".pypirc" | ".netrc" | "id_rsa" | "id_ed25519" | ".gitmodules"
+        )
+        || [".pem", ".p12", ".pfx", ".key"]
+            .iter()
+            .any(|s| name.ends_with(s))
+}
+pub fn check_build(build: &Build) -> Result<()> {
+    if !matches!(build.kind.as_str(), "godot" | "static" | "npm" | "pnpm") {
+        return Err(fail("BUILD_KIND", "选择 Godot、静态 HTML、npm 或 pnpm。"));
+    }
+    if build.output_dir != "." {
+        safe(&build.output_dir)?;
+    }
+    Ok(())
+}
+pub fn contained(root: &Path, relative: &str) -> Result<PathBuf> {
+    if relative != "." {
+        safe(relative)?;
+    }
+    let root = root.canonicalize().map_err(io)?;
+    let mut cursor = root.clone();
+    for part in relative.split('/').filter(|p| *p != ".") {
+        cursor.push(part);
+        if std::fs::symlink_metadata(&cursor)
+            .map_err(io)?
+            .file_type()
+            .is_symlink()
+        {
+            return Err(fail("SYMLINK", "不支持符号链接，请选择实际项目目录。"));
+        }
+    }
+    let path = cursor.canonicalize().map_err(io)?;
+    if !path.starts_with(root) {
+        return Err(fail("INVALID_PATH", "项目路径越界。"));
+    }
+    Ok(path)
+}
+
+pub fn scan(root: &Path, build: &Build, playable: bool) -> Result<Vec<File>> {
+    check_build(build)?;
+    let mut out = Vec::new();
+    let mut queue = vec![root.to_owned()];
+    let mut seen = BTreeSet::new();
+    let mut total = 0;
+    while let Some(dir) = queue.pop() {
+        for entry in std::fs::read_dir(&dir).map_err(io)? {
+            let entry = entry.map_err(io)?;
+            let path = entry.path();
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_str()
+                .ok_or_else(|| fail("PATH_ENCODING", "文件名必须是 UTF-8。"))?
+                .replace('\\', "/");
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if !playable
+                && (matches!(
+                    name.as_str(),
+                    ".git"
+                        | ".godot"
+                        | ".cadre"
+                        | ".gear-zero"
+                        | "node_modules"
+                        | "target"
+                        | ".cache"
+                        | ".ds_store"
+                        | ".ssh"
+                        | ".aws"
+                        | ".gnupg"
+                ) || secret(&rel) && name != ".gitmodules"
+                    || build.kind != "static" && rel == build.output_dir && build.output_dir != ".")
+            {
+                continue;
+            }
+            safe(&rel)?;
+            let kind = entry.file_type().map_err(io)?;
+            if kind.is_symlink() {
+                return Err(fail("SYMLINK", &format!("不能同步符号链接：{rel}")));
+            }
+            if kind.is_dir() {
+                if rel.split('/').count() > 32 {
+                    return Err(fail("PROJECT_TOO_DEEP", "项目目录过深。"));
+                }
+                queue.push(path);
+                continue;
+            }
+            if !kind.is_file() {
+                return Err(fail("SPECIAL_FILE", "只支持普通文件。"));
+            }
+            let size = entry.metadata().map_err(io)?.len();
+            total += size;
+            if size > MAX_FILE
+                || total > MAX_TOTAL
+                || out.len() >= if playable { 2000 } else { 20000 }
+            {
+                return Err(fail("PROJECT_TOO_LARGE", "项目超过上传文件或大小上限。"));
+            }
+            if !seen.insert(rel.to_lowercase()) {
+                return Err(fail("CASE_COLLISION", "文件名仅大小写不同，无法安全同步。"));
+            }
+            let bytes = std::fs::read(&path).map_err(io)?;
+            if bytes.starts_with(b"version https://git-lfs.github.com/spec/v1\n") {
+                return Err(fail("LFS_UNSUPPORTED", "首版不支持 Git LFS。"));
+            }
+            let mut mode = default_mode();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if entry.metadata().map_err(io)?.permissions().mode() & 0o111 != 0 {
+                    mode = "100755".into();
+                }
+            }
+            out.push(File {
+                path: rel,
+                sha256: digest(&bytes),
+                size: bytes.len() as u64,
+                mode,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+pub fn copy_snapshot(root: &Path, destination: &Path, files: &[File]) -> Result<()> {
+    std::fs::create_dir_all(destination).map_err(io)?;
+    for file in files {
+        let from = contained(root, &file.path)?;
+        let data = std::fs::read(from).map_err(io)?;
+        if digest(&data) != file.sha256 {
+            return Err(fail("LOCAL_CHANGED", "打包时文件发生变化，请重试。"));
+        }
+        let to = destination.join(&file.path);
+        std::fs::create_dir_all(to.parent().unwrap()).map_err(io)?;
+        std::fs::write(&to, data).map_err(io)?;
+        set_mode(&to, &file.mode)?;
+    }
+    Ok(())
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<std::process::Output> {
+    let mut cmd = Command::new("git");
+    for (k, _) in std::env::vars().filter(|(k, _)| k.starts_with("GIT_")) {
+        cmd.env_remove(k);
+    }
+    cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "Gear Zero Sync")
+        .env("GIT_AUTHOR_EMAIL", "sync@gear-zero.invalid")
+        .env("GIT_COMMITTER_NAME", "Gear Zero Sync")
+        .env("GIT_COMMITTER_EMAIL", "sync@gear-zero.invalid")
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "commit.gpgsign=false",
+            "-C",
+        ])
+        .arg(root)
+        .args(args);
+    cmd.output().map_err(io)
+}
+fn run(root: &Path, args: &[&str]) -> Result<String> {
+    let out = git(root, args)?;
+    if !out.status.success() {
+        return Err(fail("GIT_FAILED", &String::from_utf8_lossy(&out.stderr)));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+fn replace_tree(root: &Path, source: &Path, files: &[File]) -> Result<()> {
+    for entry in std::fs::read_dir(root).map_err(io)? {
+        let entry = entry.map_err(io)?;
+        if entry.file_name() == ".git" {
+            continue;
+        }
+        if entry.file_type().map_err(io)?.is_dir() {
+            std::fs::remove_dir_all(entry.path()).map_err(io)?;
+        } else {
+            std::fs::remove_file(entry.path()).map_err(io)?;
+        }
+    }
+    copy_snapshot(source, root, files)?;
+    run(root, &["add", "--all", "--force", "."])?;
+    run(
+        root,
+        &["commit", "--quiet", "--allow-empty", "-m", "snapshot"],
+    )?;
+    Ok(())
+}
+
+/// All three trees are explicit snapshots; this repository is never the user's.
+pub fn merge(
+    base: &Path,
+    local: &Path,
+    cloud: &Path,
+    result: &Path,
+    build: &Build,
+) -> Result<Vec<String>> {
+    std::fs::create_dir_all(result).map_err(io)?;
+    run(result, &["init", "--quiet"])?;
+    replace_tree(result, base, &scan(base, build, false)?)?;
+    run(result, &["branch", "cloud"])?;
+    run(result, &["branch", "-M", "local"])?;
+    replace_tree(result, local, &scan(local, build, false)?)?;
+    run(result, &["checkout", "--quiet", "cloud"])?;
+    replace_tree(result, cloud, &scan(cloud, build, false)?)?;
+    run(result, &["checkout", "--quiet", "local"])?;
+    let out = git(
+        result,
+        &["merge", "--no-commit", "--no-ff", "--no-stat", "cloud"],
+    )?;
+    let unmerged = git(result, &["diff", "--name-only", "--diff-filter=U", "-z"])?;
+    let conflicts: Vec<_> = unmerged
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect();
+    if !out.status.success() && conflicts.is_empty() {
+        return Err(fail("MERGE_FAILED", "源码合并失败，原项目未更改。"));
+    }
+    let mut paths = BTreeSet::new();
+    let mut moved: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let candidates = scan(local, build, false)?
+        .into_iter()
+        .chain(scan(cloud, build, false)?)
+        .collect::<Vec<_>>();
+    for path in conflicts {
+        if local.join(&path).exists() || cloud.join(&path).exists() {
+            paths.insert(path);
+            continue;
+        }
+        // Git preserves a file/directory conflict as `path~cloud` or
+        // `path~local`. Present the real path and retain the displaced names
+        // until an explicit whole-file/directory choice is made.
+        let original = candidates
+            .iter()
+            .filter(|f| {
+                path.starts_with(&format!("{}~", f.path))
+                    && (local.join(&f.path).is_dir() || cloud.join(&f.path).is_dir())
+            })
+            .max_by_key(|f| f.path.len());
+        let Some(original) = original else {
+            return Err(fail(
+                "STRUCTURAL_CONFLICT",
+                "Git 返回无法安全映射的路径冲突；请重命名冲突文件后重试。原项目未更改。",
+            ));
+        };
+        paths.insert(original.path.clone());
+        moved.entry(original.path.clone()).or_default().push(path);
+    }
+    super::save(&result.join(".gear-zero/conflicts.json"), &moved)?;
+    Ok(paths.into_iter().collect())
+}
+
+pub fn clear_conflict_artifacts(merged: &Path, path: &str) -> Result<()> {
+    let file = merged.join(".gear-zero/conflicts.json");
+    if file.exists() {
+        let moved: BTreeMap<String, Vec<String>> = super::load(&file)?;
+        for (_, paths) in moved
+            .iter()
+            .filter(|(key, _)| *key == path || key.starts_with(&format!("{path}/")))
+        {
+            for path in paths {
+                safe(path)?;
+                if merged.join(path).is_file() {
+                    std::fs::remove_file(merged.join(path)).map_err(io)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+pub fn remove_merged_path(merged: &Path, path: &str) -> Result<()> {
+    safe(path)?;
+    let target = merged.join(path);
+    if target.is_dir() {
+        std::fs::remove_dir_all(target).map_err(io)?;
+    } else if target.exists() {
+        std::fs::remove_file(target).map_err(io)?;
+    }
+    Ok(())
+}
+pub fn choose_tree(merged: &Path, source: &Path, path: &str, build: &Build) -> Result<()> {
+    let prefix = format!("{path}/");
+    let files: Vec<_> = scan(source, build, false)?
+        .into_iter()
+        .filter(|f| f.path == path || f.path.starts_with(&prefix))
+        .collect();
+    remove_merged_path(merged, path)?;
+    copy_snapshot(source, merged, &files)?;
+    clear_conflict_artifacts(merged, path)
+}
+
+#[derive(Serialize, Deserialize)]
+struct Journal {
+    before: Vec<File>,
+    after: Vec<File>,
+    applied: Vec<String>,
+    #[serde(default)]
+    backups: BTreeMap<String, String>,
+    #[serde(default)]
+    restoring: BTreeMap<String, RestoreStep>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct RestoreStep {
+    expected: Option<File>,
+    desired: Option<File>,
+    source: PathBuf,
+    backup: String,
+}
+
+fn file_state(path: &Path, relative: &str) -> Result<Option<File>> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
+        Err(e) => return Err(io(e)),
+    };
+    if !meta.is_file() {
+        return Err(fail("LOCAL_CHANGED", "文件已变为目录或符号链接。"));
+    }
+    let mode = default_mode();
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 != 0 {
+            "100755".into()
+        } else {
+            mode
+        }
+    };
+    Ok(Some(File {
+        path: relative.into(),
+        sha256: digest(&std::fs::read(path).map_err(io)?),
+        size: meta.len(),
+        mode,
+    }))
+}
+
+/// Keep backups and a journal until every conditional write completes. Recovery
+/// refuses to overwrite a file edited since the interrupted write.
+pub fn apply(
+    root: &Path,
+    before_root: &Path,
+    after_root: &Path,
+    dir: &Path,
+    build: &Build,
+) -> Result<()> {
+    let before = scan(before_root, build, false)?;
+    let after = scan(after_root, build, false)?;
+    if scan(root, build, false)? != before {
+        return Err(fail("LOCAL_CHANGED", "本地文件已变化，请重新拉取并合并。"));
+    }
+    let mut journal = Journal {
+        before,
+        after,
+        applied: vec![],
+        backups: BTreeMap::new(),
+        restoring: BTreeMap::new(),
+    };
+    let old: BTreeMap<_, _> = journal
+        .before
+        .iter()
+        .map(|f| (f.path.clone(), f.clone()))
+        .collect();
+    let new: BTreeMap<_, _> = journal
+        .after
+        .iter()
+        .map(|f| (f.path.clone(), f.clone()))
+        .collect();
+    let paths: BTreeSet<_> = old.keys().chain(new.keys()).cloned().collect();
+    let mut paths: Vec<_> = paths.into_iter().collect();
+    // Delete children before replacing a directory with a file. Only empty
+    // directories are removed, so excluded/untracked contents stay protected.
+    paths.sort_by(|a, b| {
+        new.contains_key(a)
+            .cmp(&new.contains_key(b))
+            .then_with(|| b.len().cmp(&a.len()))
+    });
+    let journal_file = dir.join("apply.json");
+    for path in paths {
+        if old.get(&path) == new.get(&path) {
+            continue;
+        }
+        // Write-ahead: recovery can distinguish old bytes, new bytes, and user edits.
+        journal.applied.push(path.clone());
+        let backup = recovery_path(root)?;
+        journal.backups.insert(
+            path.clone(),
+            backup
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        );
+        super::save(&journal_file, &journal)?;
+        conditional_write(
+            root,
+            &path,
+            old.get(&path),
+            new.get(&path),
+            &after_root.join(&path),
+            &backup,
+        )?;
+    }
+    if journal_file.exists() {
+        std::fs::remove_file(journal_file).map_err(io)?;
+    }
+    Ok(())
+}
+fn conditional_write(
+    root: &Path,
+    path: &str,
+    old: Option<&File>,
+    new: Option<&File>,
+    source: &Path,
+    backup: &Path,
+) -> Result<()> {
+    safe(path)?;
+    let target = root.join(path);
+    if target.exists() {
+        contained(root, path)?;
+        if target.is_dir() && old.is_none() {
+            std::fs::remove_dir(&target).map_err(io)?;
+        } else if file_state(&target, path)?.as_ref() != old {
+            return Err(fail("LOCAL_CHANGED", &format!("文件已变化：{path}")));
+        }
+    } else if old.is_some() {
+        return Err(fail("LOCAL_CHANGED", &format!("文件已删除：{path}")));
+    }
+    if let Some(new) = new {
+        // Resolve each existing parent before creating any missing directories.
+        let mut parent = root.to_owned();
+        for part in path.split('/').take(path.split('/').count() - 1) {
+            parent.push(part);
+            if parent.exists()
+                && std::fs::symlink_metadata(&parent)
+                    .map_err(io)?
+                    .file_type()
+                    .is_symlink()
+            {
+                return Err(fail("SYMLINK", "写回目录含符号链接。"));
+            }
+            std::fs::create_dir_all(&parent).map_err(io)?;
+        }
+        let data = std::fs::read(source).map_err(io)?;
+        if digest(&data) != new.sha256 {
+            return Err(fail("SNAPSHOT_CHANGED", "合并快照已变化。"));
+        }
+        std::fs::write(backup, data).map_err(io)?;
+        set_mode(backup, &new.mode)?;
+        // Stage before the final check. The atomic exchange retains the exact
+        // displaced inode, including an editor save racing this check.
+        if let Some(old) = old {
+            contained(root, path)?;
+            if file_state(&target, path)?.as_ref() != Some(old) {
+                return Err(fail("LOCAL_CHANGED", &format!("文件已变化：{path}")));
+            }
+            #[cfg(target_os = "macos")]
+            rustix::fs::renameat_with(
+                rustix::fs::CWD,
+                backup,
+                rustix::fs::CWD,
+                &target,
+                rustix::fs::RenameFlags::EXCHANGE,
+            )
+            .map_err(|e| io(e.into()))?;
+            #[cfg(not(target_os = "macos"))]
+            {
+                std::fs::rename(&target, backup.with_extension("old")).map_err(io)?;
+                std::fs::rename(backup, &target).map_err(io)?;
+                std::fs::rename(backup.with_extension("old"), backup).map_err(io)?;
+            }
+            if file_state(backup, path)?.as_ref() != Some(old) {
+                return Err(fail(
+                    "LOCAL_CHANGED",
+                    &format!("检测到并发保存；更新的原文件已保留，请恢复：{path}"),
+                ));
+            }
+        } else {
+            // Linking cannot overwrite a file created since the earlier scan.
+            std::fs::hard_link(backup, &target).map_err(io)?;
+            std::fs::remove_file(backup).map_err(io)?;
+        }
+    } else {
+        std::fs::rename(&target, backup).map_err(io)?;
+        if file_state(backup, path)?.as_ref() != old {
+            let _ = std::fs::hard_link(backup, &target);
+            return Err(fail(
+                "LOCAL_CHANGED",
+                &format!("检测到并发保存；原文件已保留，请恢复：{path}"),
+            ));
+        }
+        let mut parent = target.parent();
+        while let Some(path) = parent.filter(|p| *p != root) {
+            if std::fs::remove_dir(path).is_err() {
+                break;
+            }
+            parent = path.parent();
+        }
+    }
+    Ok(())
+}
+fn recovery_path(root: &Path) -> Result<PathBuf> {
+    let mut directory = root.to_owned();
+    for name in [".gear-zero", "sync-recovery"] {
+        directory.push(name);
+        if let Ok(meta) = std::fs::symlink_metadata(&directory) {
+            if !meta.is_dir() || meta.file_type().is_symlink() {
+                return Err(fail("RECOVERY_PATH", "恢复目录必须是项目内普通目录。"));
+            }
+        }
+        std::fs::create_dir_all(&directory).map_err(io)?;
+    }
+    Ok(directory.join(uuid::Uuid::new_v4().simple().to_string()))
+}
+pub fn recover(root: &Path, before_root: &Path, dir: &Path) -> Result<()> {
+    let file = dir.join("apply.json");
+    if !file.exists() {
+        return Ok(());
+    }
+    let mut journal: Journal = super::load(&file)?;
+    let paths = journal.applied.clone();
+    for path in paths.iter().rev() {
+        safe(path)?;
+        let before = journal.before.iter().find(|f| &f.path == path).cloned();
+        let mut expected = journal.after.iter().find(|f| &f.path == path).cloned();
+        let restored_directory = before.is_none()
+            && journal
+                .before
+                .iter()
+                .any(|f| f.path.starts_with(&format!("{path}/")))
+            && std::fs::symlink_metadata(root.join(path)).is_ok_and(|meta| meta.is_dir());
+        let actual = if restored_directory {
+            None
+        } else {
+            file_state(&root.join(path), path)?
+        };
+        let checked_backup = |relative: &str| -> Result<PathBuf> {
+            let parts: Vec<_> = relative.split('/').collect();
+            if parts.len() != 3
+                || parts[0] != ".gear-zero"
+                || parts[1] != "sync-recovery"
+                || parts[2].len() != 32
+                || !parts[2].bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err(fail("RECOVERY_PATH", "恢复记录损坏。"));
+            }
+            let backup = root.join(relative);
+            let mut checked = root.to_owned();
+            for part in parts {
+                checked.push(part);
+                if let Ok(meta) = std::fs::symlink_metadata(&checked) {
+                    if meta.file_type().is_symlink() {
+                        return Err(fail("RECOVERY_PATH", "恢复路径含符号链接。"));
+                    }
+                }
+            }
+            Ok(backup)
+        };
+        let mut restored = before.clone();
+        let mut source = before_root.join(path);
+        if let Some(step) = journal.restoring.get(path) {
+            // A recovery is itself a write-ahead operation. If its exchange
+            // displaced another editor save, retain that exact file as the
+            // next desired state, even across a second daemon interruption.
+            let backup = checked_backup(&step.backup)?;
+            let displaced = file_state(&backup, path)?;
+            if actual == step.desired {
+                if displaced == step.expected || displaced == step.desired || displaced.is_none() {
+                    continue;
+                }
+                expected = step.desired.clone();
+                restored = displaced;
+                source = backup;
+            } else if actual == step.expected {
+                expected = step.expected.clone();
+                restored = step.desired.clone();
+                source = step.source.clone();
+            } else {
+                return Err(fail(
+                    "LOCAL_CHANGED",
+                    &format!("恢复期间文件再次变化，已保留备份：{path}"),
+                ));
+            }
+        } else {
+            if actual == before {
+                continue;
+            }
+            if before.is_some() {
+                if let Some(relative) = journal.backups.get(path) {
+                    let backup = checked_backup(relative)?;
+                    if let Some(displaced) = file_state(&backup, path)? {
+                        restored = Some(displaced);
+                        source = backup;
+                    }
+                }
+            }
+            if actual == restored {
+                continue;
+            }
+        }
+        let backup = recovery_path(root)?;
+        journal.restoring.insert(
+            path.clone(),
+            RestoreStep {
+                expected: expected.clone(),
+                desired: restored.clone(),
+                source: source.clone(),
+                backup: backup
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            },
+        );
+        super::save(&file, &journal)?;
+        conditional_write(
+            root,
+            path,
+            expected.as_ref(),
+            restored.as_ref(),
+            &source,
+            &backup,
+        )?;
+    }
+    std::fs::remove_file(file).map_err(io)?;
+    Ok(())
+}

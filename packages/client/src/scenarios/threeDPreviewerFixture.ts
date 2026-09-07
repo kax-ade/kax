@@ -1,3 +1,4 @@
+import { registerPluginBridgeMethod } from "../workbench/pluginBridge.js";
 /**
  * A deterministic workspace of models for the 3d-previewer scenarios.
  *
@@ -181,6 +182,18 @@ export function buildCubeGlb(name = "crate", color: [number, number, number] = [
   return out;
 }
 
+function sceneFixtureGlb(): Uint8Array {
+  const original = buildCubeGlb();
+  const jsonSize = new DataView(original.buffer).getUint32(12,true);
+  const document = JSON.parse(new TextDecoder().decode(original.slice(20,20+jsonSize)));
+  document.nodes = ["KeyChest/Lid","TreeTrunk","TreeCanopy"].map((path,index)=>({mesh:0,name:"CadreNode_"+[...new TextEncoder().encode(path)].map(b=>b.toString(16).padStart(2,"0")).join(""),translation:[index*2,index===2?2:0,0]}));
+  document.scenes = [{nodes:[0,1,2]}];
+  const json = new TextEncoder().encode(JSON.stringify(document)); const padded = json.length + pad4(json.length);
+  const binChunk = original.slice(20+jsonSize); const output = new Uint8Array(20+padded+binChunk.length);
+  output.set(original.slice(0,20)); const view = new DataView(output.buffer); view.setUint32(8,output.length,true);view.setUint32(12,padded,true);
+  output.set(json,20);output.fill(32,20+json.length,20+padded);output.set(binChunk,20+padded);return output;
+}
+
 /** The same kind of cube as a `.gltf` text document pointing at an external `.bin` and `.png`, plus both. */
 export function buildCubeGltfSet(
   binName: string,
@@ -212,6 +225,7 @@ export function threeDPreviewerFixtureFiles(root: string): Record<string, Uint8A
     [`${root}/${THREE_D_PREVIEWER_FIXTURE_PNG}`]: robot.image,
     [`${root}/${THREE_D_PREVIEWER_FIXTURE_DECOY}`]: buildCubeGlb("skip"),
     [`${root}/.git/objects/skip.glb`]: buildCubeGlb("skip"),
+    [`${root}/.cadre/scene-assets/fixture.glb`]: sceneFixtureGlb(),
   };
 }
 
@@ -241,10 +255,25 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
   if (installed !== undefined) return installed;
   const rendered: ViewerRendered[] = [];
   const unregister = registerThreeDPreviewerBridge({
-    workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId, pluginId: "3d-previewer", contributionId: "3d-previewer.editor" }),
+    workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId }),
     fileSystemFor: workbenchFileSystem,
     onRendered: (_identity, report) => { rendered.push(report); },
   });
+  const sceneGroups: {name:string; nodes:string[]; fingerprint:string; category?:string}[] = [];
+  const sceneDisposers: (()=>void)[] = [];
+  const sceneNodes = [
+    {path:"KeyChest",name:"KeyChest",type:"StaticBody3D",meshes:1,visible:true,materials:[]},
+    {path:"KeyChest/Lid",name:"Lid",type:"MeshInstance3D",meshes:1,visible:true,materials:["wood"]},
+    {path:"TreeTrunk",name:"TreeTrunk",type:"MeshInstance3D",meshes:1,visible:true,materials:["bark"]},
+    {path:"TreeCanopy",name:"TreeCanopy",type:"MeshInstance3D",meshes:1,visible:true,materials:["leaves"]},
+  ];
+  const sceneMethod = (method:string, handler:(params:any)=>unknown) => sceneDisposers.push(registerPluginBridgeMethod("3d-previewer","3d-previewer.editor",method,{handler}));
+  sceneMethod("scene.list",()=>({ok:true,value:{scenes:[{projectId:".",path:"res://scenes/garden.tscn",name:"garden.tscn",isMain:true}],truncated:false}}));
+  sceneMethod("scene.preview",()=>({ok:true,value:{file:".cadre/scene-assets/fixture.glb",fingerprint:"fixture-v1",nodes:sceneNodes,total:4,next:null,warnings:[],groups:sceneGroups,scripts:[]}}));
+  sceneMethod("scene.cancel",()=>({ok:true,value:{cancelled:true}}));
+  sceneMethod("scene.capabilities",()=>({canWrite:true}));
+  sceneMethod("scene.group.save",(p)=>{sceneGroups.push({name:p.name,nodes:p.nodes,fingerprint:p.fingerprint,category:p.category});return {ok:true,value:{groups:sceneGroups}};});
+  sceneMethod("scene.improve",()=>({sent:true}));
   window.__cadreThreeDPreviewerFixture = Object.freeze({
     get rendered(): readonly ViewerRendered[] {
       return [...rendered];
@@ -252,6 +281,7 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
   });
   installed = () => {
     unregister();
+    for (const dispose of sceneDisposers) dispose();
     if (window.__cadreThreeDPreviewerFixture !== undefined) delete window.__cadreThreeDPreviewerFixture;
     installed = undefined;
   };

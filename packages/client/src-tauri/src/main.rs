@@ -2,7 +2,6 @@
 
 mod studio_export;
 mod argv;
-mod aseprite_export;
 mod browser;
 mod config;
 mod credentials;
@@ -335,7 +334,6 @@ fn main() {
             reveal_path,
             open_external_url,
             save_recovery_kit,
-            aseprite_export::save_aseprite_export,
             studio_export::studio_export_begin, studio_export::studio_export_chunk, studio_export::studio_export_cancel,
             update::cadre_update_check,
             update::cadre_update_install,

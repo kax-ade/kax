@@ -121,3 +121,49 @@ describe("the automation verbs the / menu dispatches", () => {
     expect(status.store.getState().sendFailures.get("s-1")?.draft).toBeUndefined();
   });
 });
+
+/**
+ * A draft has no session to attach to, so its `/` menu asks the machine directly — the same merge
+ * a session there would be advertised, read from the machine's disk. These prove the ask goes to the
+ * machine named, and that the answer finds the promise that asked.
+ */
+describe("commands.list for a draft", () => {
+  const listSent = (engine: { sent: ClientCommandMsg[] }) =>
+    engine.sent.filter((c): c is Extract<ClientCommandMsg, { type: "commands.list" }> => c.type === "commands.list");
+
+  it("asks the named machine and resolves with the answer under its request id", async () => {
+    const { engine, controller } = harness();
+    const answer = controller.listCommands("m-1", "claude", "C:/repo");
+    const [sent] = listSent(engine);
+    expect(sent).toMatchObject({ machineId: "m-1", vendor: "claude", cwd: "C:/repo" });
+    engine.fire({ type: "commands.list.result", requestId: sent!.requestId, vendor: "claude", cwd: "C:/repo", commands: [GOAL, COMPACT] });
+    await expect(answer).resolves.toEqual([GOAL, COMPACT]);
+  });
+
+  it("keeps two asks apart by request id", async () => {
+    const { engine, controller } = harness();
+    const first = controller.listCommands("m-1", "claude", "/a");
+    const second = controller.listCommands("m-1", "codex", "/b");
+    const [a, b] = listSent(engine);
+    expect(a!.requestId).not.toBe(b!.requestId);
+    // Answered out of order, on purpose.
+    engine.fire({ type: "commands.list.result", requestId: b!.requestId, vendor: "codex", cwd: "/b", commands: [GOAL] });
+    engine.fire({ type: "commands.list.result", requestId: a!.requestId, vendor: "claude", cwd: "/a", commands: [GOAL, COMPACT] });
+    await expect(first).resolves.toEqual([GOAL, COMPACT]);
+    await expect(second).resolves.toEqual([GOAL]);
+  });
+
+  /** An answer nobody here asked for — another window's, a stale one — is dropped, not thrown on. */
+  it("ignores an answer to a request it did not make", () => {
+    const { engine } = harness();
+    expect(() =>
+      engine.fire({ type: "commands.list.result", requestId: "r-zz", vendor: "claude", cwd: "/x", commands: [] }),
+    ).not.toThrow();
+  });
+
+  /** No connection is a rejection now, not a promise that never settles: the caller falls back. */
+  it("rejects when the command does not leave", async () => {
+    const { controller } = harness(false);
+    await expect(controller.listCommands("m-1", "claude", "/x")).rejects.toThrow(/not sent/);
+  });
+});

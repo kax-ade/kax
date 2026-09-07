@@ -353,6 +353,10 @@ export class MultiMachineTransport implements SessionTransport {
       case "machine.node.read":
       case "machine.node.write":
       case "machine.node.install":
+      // A draft's `/` menu asks the machine the draft would spawn on: the answer is read from
+      // *that* machine's disk (its `~/.claude/commands`, the folder's `.claude/`), so a broadcast
+      // would return several lists a caller could not attribute to the folder it named.
+      case "commands.list":
       case "fs.listDir":
       case "fs.roots":
       // D1's root-scoped operations address a machine, never a session: the daemon serves its own
