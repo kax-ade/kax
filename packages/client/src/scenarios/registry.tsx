@@ -2274,7 +2274,8 @@ function WorkbenchBoot({
         setMachinePluginEnabled(pluginId: string, enabled: boolean) {
           const current = store.getState().machines.get(machineId)?.plugins ?? [];
           const next = current.map((plugin) => (plugin.manifest.id === pluginId ? { ...plugin, enabled } : plugin));
-          store.getState().setMachinePlugins(machineId, next, store.getState().machines.get(machineId)?.supportsProjectContext);
+          const row = store.getState().machines.get(machineId);
+          store.getState().setMachinePlugins(machineId, next, { supportsProjectContext: row?.supportsProjectContext, supportedLevels: row?.supportedLevels });
           // Both writes `Controller.settlePlugins` would make -- see the note where the plugin
           // roster is first seeded in `workbenchScenario`.
           mirrorMachinePlugins(machineId, next);
@@ -2694,7 +2695,7 @@ function workbenchScenario(
         || (options.pbrEnabled === true && plugin.manifest.id === "3d-previewer")
         || (options.godotPlayEnabled === true && plugin.manifest.id === "godot-play"),
     }));
-    store.getState().setMachinePlugins("machine-studio", enabled, true);
+    store.getState().setMachinePlugins("machine-studio", enabled, { supportsProjectContext: true, supportedLevels: ["machine", "project", "session"] });
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
     // paths read this, never the store -- see `pluginRegistry.ts`'s header). A real boot keeps the
     // two in step through `Controller.settlePlugins`; this scenario has no controller round trip
