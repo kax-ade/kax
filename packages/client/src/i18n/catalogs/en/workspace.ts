@@ -161,7 +161,7 @@ export const workspace = {
     lead: "Extend CADRE on {{machine}} with editors, widgets and services.",
     searchPlaceholder: "Search plugins",
     /** The strip of tiles for what is turned on, named for the machine because that is where "installed" holds. */
-    installedSection: "Installed on {{machine}}",
+    installedSection: "Installed plugins",
     installedCount_one: "{{count}} plugin",
     installedCount_other: "{{count}} plugins",
     installedNone: "Nothing installed yet. Pick a plugin below to get started.",

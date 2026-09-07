@@ -100,7 +100,7 @@ export const workspace = {
     title: "插件",
     lead: "在 {{machine}} 上为 CADRE 添加编辑器、小组件和服务。",
     searchPlaceholder: "搜索插件",
-    installedSection: "已安装于 {{machine}}",
+    installedSection: "已安装的插件",
     installedCount_one: "{{count}} 个插件",
     installedCount_other: "{{count}} 个插件",
     installedNone: "尚未安装任何插件。从下方选一个开始吧。",

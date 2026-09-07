@@ -296,7 +296,8 @@ describe("PluginStorePage", () => {
     mount(seed({ plugins: [enabled(true), FUTURE_PLUGIN] }));
     const user = userEvent.setup();
 
-    expect(await screen.findByRole("heading", { name: "Installed on Studio" })).toBeDefined();
+    // Installed is the app-wide layer (spec §3): the strip names no machine.
+    expect(await screen.findByRole("heading", { name: "Installed plugins" })).toBeDefined();
     expect(screen.getByText("1 plugin")).toBeDefined();
     const tile = screen.getByRole("button", { name: "Asset Studio, installed. View details" });
     expect(screen.queryByRole("button", { name: "Desktop Pet, installed. View details" })).toBeNull();

@@ -765,7 +765,7 @@ export function PluginStorePage({
         <section aria-labelledby="plugin-store-installed" className="grid gap-4">
           <SectionHeading
             id="plugin-store-installed"
-            title={t("workspace.pluginStore.installedSection", { machine: machineName })}
+            title={t("workspace.pluginStore.installedSection")}
             aside={installedPlugins.length > 0
               ? t("workspace.pluginStore.installedCount", { count: installedPlugins.length })
               : undefined}
