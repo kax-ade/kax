@@ -214,7 +214,21 @@ Each fails before the change:
 Plus screenshots: the dialog on General and on Providers › Claude; the machine page on Node.js.
 Existing e2e specs that look for the machine-name field on Engine move to General.
 
-## 6. Non-goals, recorded so they are not mistaken for oversights
+## 6. Review triage
+
+One independent Codex pass over the product diff (pasted inline; it cannot read files on this
+machine) returned two findings. Both confirmed against the source and fixed, each with a test.
+
+| # | finding | verdict |
+|---|---|---|
+| 1 | `DefaultNameField` clears its CAS token in an effect when `machineId` changes, so one render can pair the new id with the old token. Reachable once, when the local row moves from `"local"` to the daemon's real id | **confirmed, fixed** — the field is keyed on `machineId`, so an identity change is a remount and the invariant holds by construction |
+| 2 | both name fields used fixed element ids; the dialog can render this box's General over a machine page that has its own mounted, so two labels named one id | **confirmed, fixed** — `useId()` per instance; a test mounts two Generals and fails with fixed ids |
+
+It also checked, and did not fault: the three `normalizeSection` aliases, the no-local-machine
+sentence, the machine page for a machine that is not this box, Providers staying one element across
+vendor clicks in the dialog, and `aria-current` uniqueness.
+
+## 7. Non-goals, recorded so they are not mistaken for oversights
 
 - **Storage.** `models.custom.<vendor>` in `config.json` and per-profile `models` in
   `providers.json` are two lists that feed one picker, under two CAS tokens and two locks. The
