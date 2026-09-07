@@ -86,7 +86,7 @@ export interface PluginBridgeCallRequest {
   pluginId: string;
   contributionId: string;
   instanceId: string;
-  machineId: string;
+  machineId?: string;
   sessionId?: string;
   workspacePath?: string;
   contextId?: string;
@@ -99,7 +99,7 @@ interface PluginBridgeCallOutcomeBase {
   pluginId: string;
   contributionId: string;
   instanceId: string;
-  machineId: string;
+  machineId?: string;
   sessionId?: string;
   workspacePath?: string;
   contextId?: string;
@@ -147,7 +147,7 @@ export interface PluginBridgeBlobFrame {
   pluginId: string;
   contributionId: string;
   instanceId: string;
-  machineId: string;
+  machineId?: string;
   sessionId?: string;
   workspacePath?: string;
   contextId?: string;
@@ -363,7 +363,7 @@ interface PluginBridgeEnvelope {
   pluginId: string;
   contributionId: string;
   instanceId: string;
-  machineId: string;
+  machineId?: string;
   sessionId?: string;
   workspacePath?: string;
   contextId?: string;
@@ -420,7 +420,8 @@ function isCallRequest(raw: unknown): raw is PluginBridgeCallRequest {
     && typeof r.pluginId === "string" && r.pluginId.length > 0
     && typeof r.contributionId === "string" && r.contributionId.length > 0
     && typeof r.instanceId === "string" && r.instanceId.length > 0
-    && typeof r.machineId === "string" && r.machineId.length > 0
+    // `machineId` is optional (an `app` frame has none); `validPluginScope` holds the chain rule.
+    && (r.machineId === undefined || typeof r.machineId === "string")
     && validPluginScope(r)
     && typeof r.method === "string" && r.method.length > 0
   );
@@ -442,7 +443,8 @@ function isBlobFrame(raw: unknown): raw is PluginBridgeBlobFrame {
     && typeof r.pluginId === "string" && r.pluginId.length > 0
     && typeof r.contributionId === "string" && r.contributionId.length > 0
     && typeof r.instanceId === "string" && r.instanceId.length > 0
-    && typeof r.machineId === "string" && r.machineId.length > 0
+    // `machineId` is optional (an `app` frame has none); `validPluginScope` holds the chain rule.
+    && (r.machineId === undefined || typeof r.machineId === "string")
     && validPluginScope(r)
     && typeof r.blobId === "string" && r.blobId.length > 0
     && typeof r.seq === "number" && Number.isInteger(r.seq) && r.seq >= 0

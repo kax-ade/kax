@@ -1,14 +1,17 @@
 /**
  * Plugin widgets floating over the workbench: one sandboxed frame per enabled, shown `widget`
- * contribution of the active session's machine, following that session as the reader moves between
- * chats.
+ * contribution. A widget is an `app`-level instance -- bound to no machine and no chat -- that
+ * *observes* the active session through its host methods, so switching chats never rebuilds it.
  *
  * Every security decision is the editor pane's, reused rather than restated: `PluginFrameController`
  * owns the iframe, the bridge and the roster's tri-state load rule (`workbench/pluginPane.ts`), so a
- * widget is granted a frame under exactly the conditions a tab is. What this layer adds is *where* it
- * sits -- a fixed box anchored to the bottom-right corner, moved by the frame's own drag gesture
- * through `pet.move` and remembered per viewer (`workbench/pluginWidgets.ts`) -- and the pet's
- * host methods, registered here because this is the only thing that mounts a widget.
+ * widget is granted a frame under exactly the conditions a tab is. Until an app-wide installed set
+ * exists, the roster that gates it is the active session's machine's (`rosterMachineId`) -- the one
+ * enablement there is -- but that machine is the gate, not an anchor the frame is told about. What
+ * this layer adds is *where* it sits -- a fixed box anchored to the bottom-right corner, moved by
+ * the frame's own drag gesture through `pet.move` and remembered per viewer
+ * (`workbench/pluginWidgets.ts`) -- and the pet's host methods, registered here because this is the
+ * only thing that mounts a widget.
  */
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
@@ -47,8 +50,7 @@ export function PluginWidgetLayer() {
           target={{
             pluginId: action.pluginId,
             contributionId: action.contributionId,
-            sessionId: activeSessionId,
-            machineId,
+            rosterMachineId: machineId,
             title: action.title,
           }}
         />
@@ -90,7 +92,7 @@ function PluginWidget({ target }: { target: PluginFrameTarget }) {
 
   useEffect(() => {
     controller.current?.setTarget(target);
-  }, [prefs.hidden, fits, target.pluginId, target.contributionId, target.sessionId, target.machineId, target.title]);
+  }, [prefs.hidden, fits, target.pluginId, target.contributionId, target.rosterMachineId, target.title]);
 
   if (prefs.hidden || !fits) return null;
   const { right, bottom } = widgetPlacement(prefs, viewportSize);
