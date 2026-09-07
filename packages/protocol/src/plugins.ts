@@ -12,11 +12,16 @@ import { MachineId, RequestId, SessionId } from "./primitives.js";
  */
 
 /**
- * Bounded, unlike `MachineId`/`SessionId`: a plugin id comes from a bundled manifest rather than
- * the daemon's session-id generator. `min(1)` keeps "absent" out of band; `max(128)` prevents an
- * invalid manifest from carrying an unbounded string through every local message that names it.
+ * `name` or `publisher.name`: lower-case, digits and dashes, one optional dot. The namespace is
+ * optional until the registry lands (spec 2026-09-08 §1.3); bounded because the id names files and
+ * directories on the daemon's disk (`<state_dir>/<id>.json`, `<state_dir>/plugins/<id>/`).
  */
-export const PluginId = z.string().min(1).max(128);
+export const PluginId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}(?:\.[a-z0-9][a-z0-9-]{0,63})?$/);
+/** Semver with an optional pre-release, no build metadata: what `engines.cadre` ranges compare. */
+export const PluginVersion = z.string().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
+/** The CADRE versions a package works with, as a semver range (`>=0.2.0`, `^0.2`, `*`). */
+export const PluginEngines = z.object({ cadre: z.string().min(1).max(64) });
+export type PluginEnginesMsg = z.infer<typeof PluginEngines>;
 
 /**
  * What a plugin may do once enabled. Closed rather than an open enum (contrast
@@ -38,8 +43,15 @@ export type PluginPermission = z.infer<typeof PluginPermission>;
  */
 export const PluginContributionId = z.string().min(1).max(128);
 export const PluginContributionTitle = z.string().min(1).max(200);
-/** Where the host loads a UI contribution's code from, relative to the plugin's own bundle. */
-export const PluginEntry = z.string().min(1).max(512);
+/**
+ * A file in the package the daemon reads and streams (`machine.plugins.asset.read`); never a URL.
+ * One file name under `frame/`, so a manifest cannot name a path outside its own directory.
+ */
+export const PluginEntry = z.string().regex(/^frame\/[A-Za-z0-9._-]+\.html$/);
+/** A Node service's entry: one file name under `service/`. */
+export const PluginServiceEntry = z.string().regex(/^service\/[A-Za-z0-9._-]+\.mjs$/);
+/** The icon file at the package root. Two names, nothing else, so an `<img>` never gets a path. */
+export const PluginIcon = z.enum(["icon.png", "icon.svg"]);
 /**
  * One running instantiation of a contribution — an open editor tab, a mounted widget — as
  * distinct from the contribution itself. A contribution is declared once in a manifest; a
@@ -127,11 +139,33 @@ export const PluginContributionTheme = z.object({
 });
 export type PluginContributionThemeMsg = z.infer<typeof PluginContributionTheme>;
 
-/** A background capability the daemon can route a `plugin.call` to; it has no UI of its own. */
+export const PluginServiceRuntime = z.enum(["node", "native"]);
+export type PluginServiceRuntime = z.infer<typeof PluginServiceRuntime>;
+export const PluginServiceAccess = z.enum(["read", "write"]);
+/** One method the generic router admits: its name, whether it writes, and whether it is handed the plugin's secrets. */
+export const PluginServiceMethod = z.object({
+  name: z.string().min(1).max(128),
+  access: PluginServiceAccess,
+  secrets: z.boolean().optional(),
+});
+export type PluginServiceMethodMsg = z.infer<typeof PluginServiceMethod>;
+
+/**
+ * A background capability the daemon routes a `plugin.call` to. `node` runs `entry` under the
+ * generic router with `methods` as its whitelist; `native` binds to a router compiled into the
+ * daemon by plugin id (a package cannot claim one this build does not have), and may still name
+ * an `entry` when that router supervises a Node child.
+ *
+ * `entry` and `methods` are required when `runtime` is `node`. That rule is not in this schema:
+ * see `validatePluginManifest`.
+ */
 export const PluginContributionService = z.object({
   kind: z.literal("service"),
   id: PluginContributionId,
   name: PluginContributionTitle,
+  runtime: PluginServiceRuntime,
+  entry: PluginServiceEntry.optional(),
+  methods: z.array(PluginServiceMethod).optional(),
 });
 export type PluginContributionServiceMsg = z.infer<typeof PluginContributionService>;
 
@@ -182,20 +216,77 @@ export type PluginSettingFieldMsg = z.infer<typeof PluginSettingField>;
 export const PluginManifest = z.object({
   id: PluginId,
   name: z.string().min(1).max(200),
-  version: z.string().min(1).max(64),
+  version: PluginVersion,
+  engines: PluginEngines,
   description: z.string().min(1).max(2000).optional(),
+  icon: PluginIcon.optional(),
   permissions: z.array(PluginPermission),
   contributions: z.array(PluginContribution),
   settings: z.array(PluginSettingField).optional(),
 });
 export type PluginManifestMsg = z.infer<typeof PluginManifest>;
 
-/** One plugin as a machine reports it: its manifest, and whether it is currently enabled there. */
+/**
+ * The one cross-field rule a manifest has: a `node` service must name its `entry` and its
+ * `methods`, or the generic router has nothing to run and nothing to admit. Returns each violation
+ * as a sentence naming the contribution, empty when the manifest is good.
+ *
+ * A function rather than a `.superRefine` on `PluginManifest`, deliberately. A refinement is
+ * invisible to the JSON Schema emitter, so `schema/fence.test.ts` requires every one to be
+ * transcribed into `refinements.json` as `if`/`then`/`else`, fuzzed, vectored and run by the Go
+ * conformance runner — and the generated Rust struct could still not carry it, since both fields
+ * stay `Option` whatever `runtime` says. The daemon validates a package on load and at install
+ * (spec 2026-09-08 §2.1, §2.2) and applies this rule there in Rust; the client applies it here
+ * before it trusts a roster entry. Run it after `PluginManifest.parse`, never instead of it.
+ */
+export const validatePluginManifest = (manifest: PluginManifestMsg): string[] => {
+  const problems: string[] = [];
+  manifest.contributions.forEach((contribution, index) => {
+    if (contribution.kind !== "service" || contribution.runtime !== "node") return;
+    const where = `contributions[${index}] (${contribution.id})`;
+    if (contribution.entry === undefined) {
+      problems.push(`${where}: a node service must name its entry under service/`);
+    }
+    if (contribution.methods === undefined) {
+      problems.push(`${where}: a node service must list the methods the router may admit`);
+    }
+  });
+  return problems;
+};
+
+/** Where a package on a machine came from. `bundled` ships with the app; the others were installed. */
+export const PluginInstallSource = z.enum(["bundled", "registry", "url", "path"]);
+export type PluginInstallSource = z.infer<typeof PluginInstallSource>;
+/** `<os>-<cpu>` from `{win32,darwin,linux}-{x64,arm64}`, or `any` for a package with no native code. */
+export const PluginPlatform = z.string().regex(/^(?:any|(?:win32|darwin|linux)-(?:x64|arm64))$/);
+export const PluginInstalled = z.object({
+  version: PluginVersion,
+  source: PluginInstallSource,
+  url: z.string().max(2048).optional(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  installedAt: z.string().min(1),
+  platform: PluginPlatform,
+});
+export type PluginInstalledMsg = z.infer<typeof PluginInstalled>;
+/** A bundled copy hidden by a user-installed one of the same id. */
+export const PluginShadowed = z.object({ version: PluginVersion });
+
+/** One plugin as a machine reports it: its manifest, whether it is enabled, and where it came from. */
 export const MachinePluginState = z.object({
   manifest: PluginManifest,
   enabled: z.boolean(),
+  /** Absent only from a pre-package daemon; new daemons always send it. */
+  installed: PluginInstalled.optional(),
+  shadowed: PluginShadowed.optional(),
 });
 export type MachinePluginStateMsg = z.infer<typeof MachinePluginState>;
+
+/** A package directory the daemon could not load, and why. Reported, never silently dropped. */
+export const MachinePluginBroken = z.object({
+  directory: z.string().min(1).max(4096),
+  reason: z.string().min(1).max(2000),
+});
+export type MachinePluginBrokenMsg = z.infer<typeof MachinePluginBroken>;
 
 /**
  * What a `plugin.call` runs against: always a machine, and a session when the call is scoped
@@ -357,5 +448,28 @@ export const MachinePluginsResult = z.object({
   plugins: z.array(MachinePluginState),
   /** Absent on older daemons that require a session for editor calls. */
   supportsProjectContext: z.boolean().optional(),
+  broken: z.array(MachinePluginBroken).optional(),
+  /** Ids with an install in flight (plan 2 fills this; empty until then). */
+  installing: z.array(PluginId).optional(),
 });
 export type MachinePluginsResultMsg = z.infer<typeof MachinePluginsResult>;
+
+/**
+ * Read one file of an installed or bundled package: a frame document or the icon. The daemon
+ * refuses any `path` the manifest does not name (an entry or the icon) — a package directory is not
+ * a file server — and answers with `plugin.asset.chunk` binary frames, 256 KiB each, `seq`-numbered,
+ * the last marked `final`, as `fs.readFile` does. A refusal is the out-of-band error event.
+ */
+export const PluginAssetPath = z.string().regex(/^(?:frame\/[A-Za-z0-9._-]+\.html|icon\.png|icon\.svg)$/);
+export const MachinePluginsAssetReadCmd = z.object({
+  type: z.literal("machine.plugins.asset.read"),
+  machineId: MachineId,
+  pluginId: PluginId,
+  path: PluginAssetPath,
+  requestId: RequestId,
+});
+export type MachinePluginsAssetReadCmdMsg = z.infer<typeof MachinePluginsAssetReadCmd>;
+/** The `BinaryFrameHeader.type` of an asset read's chunks. */
+export const PLUGIN_ASSET_CHUNK = "plugin.asset.chunk";
+/** The largest package file the daemon will stream. */
+export const PLUGIN_ASSET_MAX_BYTES = 64 * 1024 * 1024;

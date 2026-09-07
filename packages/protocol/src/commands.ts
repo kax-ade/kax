@@ -14,6 +14,7 @@ import { SessionTaskOutputCmd } from "./task-output.js";
 // live there beside the statuses they narrow, which is the only place the subset relation is visible.
 import { GoalStatusRequest, LoopSchedule, LoopStatusRequest } from "./events.js";
 import {
+  MachinePluginsAssetReadCmd,
   MachinePluginsConfigReadCmd,
   MachinePluginsConfigWriteCmd,
   MachinePluginsReadCmd,
@@ -968,6 +969,9 @@ export const ClientCommand = z.discriminatedUnion("type", [
   MachinePluginsSetEnabledCmd,
   MachinePluginsConfigReadCmd,
   MachinePluginsConfigWriteCmd,
+  // Additive: a daemon that predates packages drops it, and the client that asked for a frame
+  // document gets no chunks — the same silence as a roster it never receives.
+  MachinePluginsAssetReadCmd,
   PluginCall,
   // Additive, with the same failure mode as the roster: a daemon without a Node runtime store
   // drops these, and the Settings section that asked simply does not appear.

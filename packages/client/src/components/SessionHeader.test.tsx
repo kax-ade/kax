@@ -40,7 +40,7 @@ function makeController(): Controller {
     removeQueued: vi.fn(),
     clearQueued: vi.fn(),
     flushQueued: vi.fn(),
-    decide: vi.fn(),
+    decide: vi.fn(),
     answerQuestion: vi.fn(),
     takeover: vi.fn(),
     grantRole: vi.fn(),
@@ -118,6 +118,7 @@ function assetStudioPlugin(enabled: boolean): MachinePluginStateMsg {
       id: "asset-studio",
       name: "Asset Studio",
       version: "0.1.0",
+      engines: { cadre: "*" },
       permissions: ["network", "storage"],
       contributions: [
         { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" },

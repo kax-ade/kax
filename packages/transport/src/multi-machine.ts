@@ -347,6 +347,9 @@ export class MultiMachineTransport implements SessionTransport {
       case "machine.plugins.setEnabled":
       case "machine.plugins.config.read":
       case "machine.plugins.config.write":
+      // A package file is read from the one machine that holds the package; broadcasting would
+      // make every machine in the pool stream its own copy back at the same `requestId`.
+      case "machine.plugins.asset.read":
       case "machine.node.read":
       case "machine.node.write":
       case "machine.node.install":

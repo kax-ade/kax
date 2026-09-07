@@ -1309,6 +1309,9 @@
           "$ref": "#/$defs/MachinePluginsConfigWriteCmd"
         },
         {
+          "$ref": "#/$defs/MachinePluginsAssetReadCmd"
+        },
+        {
           "$ref": "#/$defs/PluginCall"
         },
         {
@@ -3927,6 +3930,26 @@
       ],
       "additionalProperties": false
     },
+    "MachinePluginBroken": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "directory",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
     "MachinePluginState": {
       "type": "object",
       "properties": {
@@ -3935,11 +3958,46 @@
         },
         "enabled": {
           "type": "boolean"
+        },
+        "installed": {
+          "$ref": "#/$defs/PluginInstalled"
+        },
+        "shadowed": {
+          "$ref": "#/$defs/PluginShadowed"
         }
       },
       "required": [
         "manifest",
         "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "MachinePluginsAssetReadCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.plugins.asset.read"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "pluginId": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "path": {
+          "$ref": "#/$defs/PluginAssetPath"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "pluginId",
+        "path",
+        "requestId"
       ],
       "additionalProperties": false
     },
@@ -4096,6 +4154,18 @@
         },
         "supportsProjectContext": {
           "type": "boolean"
+        },
+        "broken": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MachinePluginBroken"
+          }
+        },
+        "installing": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginId"
+          }
         }
       },
       "required": [
@@ -5310,6 +5380,10 @@
         "completed"
       ]
     },
+    "PluginAssetPath": {
+      "type": "string",
+      "pattern": "^(?:frame\\/[A-Za-z0-9._-]+\\.html|icon\\.png|icon\\.svg)$"
+    },
     "PluginCall": {
       "type": "object",
       "properties": {
@@ -5426,12 +5500,25 @@
         },
         "name": {
           "$ref": "#/$defs/PluginContributionTitle"
+        },
+        "runtime": {
+          "$ref": "#/$defs/PluginServiceRuntime"
+        },
+        "entry": {
+          "$ref": "#/$defs/PluginServiceEntry"
+        },
+        "methods": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginServiceMethod"
+          }
         }
       },
       "required": [
         "kind",
         "id",
-        "name"
+        "name",
+        "runtime"
       ],
       "additionalProperties": false
     },
@@ -5508,10 +5595,23 @@
       ],
       "additionalProperties": false
     },
+    "PluginEngines": {
+      "type": "object",
+      "properties": {
+        "cadre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "cadre"
+      ],
+      "additionalProperties": false
+    },
     "PluginEntry": {
       "type": "string",
-      "minLength": 1,
-      "maxLength": 512
+      "pattern": "^frame\\/[A-Za-z0-9._-]+\\.html$"
     },
     "PluginError": {
       "type": "object",
@@ -5550,10 +5650,58 @@
       ],
       "additionalProperties": false
     },
+    "PluginIcon": {
+      "type": "string",
+      "enum": [
+        "icon.png",
+        "icon.svg"
+      ]
+    },
     "PluginId": {
       "type": "string",
-      "minLength": 1,
-      "maxLength": 128
+      "pattern": "^[a-z0-9][a-z0-9-]{0,63}(?:\\.[a-z0-9][a-z0-9-]{0,63})?$"
+    },
+    "PluginInstallSource": {
+      "type": "string",
+      "enum": [
+        "bundled",
+        "registry",
+        "url",
+        "path"
+      ]
+    },
+    "PluginInstalled": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/PluginVersion"
+        },
+        "source": {
+          "$ref": "#/$defs/PluginInstallSource"
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "installedAt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "platform": {
+          "$ref": "#/$defs/PluginPlatform"
+        }
+      },
+      "required": [
+        "version",
+        "source",
+        "installedAt",
+        "platform"
+      ],
+      "additionalProperties": false
     },
     "PluginInstanceId": {
       "type": "string",
@@ -5572,14 +5720,18 @@
           "maxLength": 200
         },
         "version": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
+          "$ref": "#/$defs/PluginVersion"
+        },
+        "engines": {
+          "$ref": "#/$defs/PluginEngines"
         },
         "description": {
           "type": "string",
           "minLength": 1,
           "maxLength": 2000
+        },
+        "icon": {
+          "$ref": "#/$defs/PluginIcon"
         },
         "permissions": {
           "type": "array",
@@ -5604,6 +5756,7 @@
         "id",
         "name",
         "version",
+        "engines",
         "permissions",
         "contributions"
       ],
@@ -5615,6 +5768,10 @@
         "network",
         "storage"
       ]
+    },
+    "PluginPlatform": {
+      "type": "string",
+      "pattern": "^(?:any|(?:win32|darwin|linux)-(?:x64|arm64))$"
     },
     "PluginResult": {
       "type": "object",
@@ -5647,6 +5804,45 @@
         "contributionId"
       ],
       "additionalProperties": false
+    },
+    "PluginServiceAccess": {
+      "type": "string",
+      "enum": [
+        "read",
+        "write"
+      ]
+    },
+    "PluginServiceEntry": {
+      "type": "string",
+      "pattern": "^service\\/[A-Za-z0-9._-]+\\.mjs$"
+    },
+    "PluginServiceMethod": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "access": {
+          "$ref": "#/$defs/PluginServiceAccess"
+        },
+        "secrets": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "access"
+      ],
+      "additionalProperties": false
+    },
+    "PluginServiceRuntime": {
+      "type": "string",
+      "enum": [
+        "node",
+        "native"
+      ]
     },
     "PluginSettingField": {
       "type": "object",
@@ -5738,6 +5934,18 @@
       "required": [
         "value",
         "label"
+      ],
+      "additionalProperties": false
+    },
+    "PluginShadowed": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/PluginVersion"
+        }
+      },
+      "required": [
+        "version"
       ],
       "additionalProperties": false
     },
@@ -5837,6 +6045,10 @@
         }
       },
       "additionalProperties": false
+    },
+    "PluginVersion": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$"
     },
     "Presence": {
       "type": "object",

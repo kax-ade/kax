@@ -263,6 +263,7 @@ describe("MultiMachineTransport", () => {
       { type: "machine.plugins.setEnabled", machineId: "b", pluginId: "asset-studio", enabled: true, requestId: "r-2" },
       { type: "machine.plugins.config.read", machineId: "b", pluginId: "asset-studio", requestId: "r-3" },
       { type: "machine.plugins.config.write", machineId: "b", pluginId: "asset-studio", values: { model: "gpt-image-1" }, requestId: "r-4" },
+      { type: "machine.plugins.asset.read", machineId: "b", pluginId: "asset-studio", path: "frame/asset-studio.editor.html", requestId: "r-4b" },
       { type: "machine.node.read", machineId: "b", requestId: "r-5" },
       { type: "machine.node.write", machineId: "b", path: "/usr/bin/node", requestId: "r-6" },
       { type: "machine.node.install", machineId: "b", requestId: "r-7" },

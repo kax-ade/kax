@@ -109,6 +109,8 @@ impl PluginsStore {
                 MachinePluginState {
                     manifest,
                     enabled: is_enabled,
+                    installed: None,
+                    shadowed: None,
                 }
             })
             .collect()
@@ -364,6 +366,8 @@ fn result(store: &PluginsStore, machine_id: String, request_id: Option<String>) 
         request_id,
         revision: None,
         plugins: store.list(),
+        broken: None,
+        installing: None,
     })
 }
 

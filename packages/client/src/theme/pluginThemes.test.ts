@@ -59,7 +59,7 @@ describe("pluginThemes", () => {
     { ...ZERO_THEME_PLUGIN, enabled: true },
     {
       manifest: {
-        id: "asset-studio", name: "Asset Studio", version: "0.2.0", permissions: ["network", "storage"],
+        id: "asset-studio", name: "Asset Studio", version: "0.2.0", engines: { cadre: "*" }, permissions: ["network", "storage"],
         contributions: [{ kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "asset-studio.html" }],
       },
       enabled: true,
