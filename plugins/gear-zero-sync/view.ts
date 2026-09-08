@@ -109,6 +109,19 @@ export class SyncView {
     this.el<HTMLButtonElement>("cloud-download").disabled = true;
     this.el("cloud-status").textContent = message;
   }
+  private async checkCloudIdentity() {
+    const identity = this.cloudIdentity, request = this.cloudRequest;
+    if (!identity) return;
+    try {
+      const status = await this.call("status");
+      if (request !== this.cloudRequest || this.disposed) return;
+      if (!status.connected || status.server !== identity.server || status.accountId !== identity.accountId) {
+        this.clearGames("账号或环境已变化，请刷新游戏列表。");
+        this.el("environment").textContent = String(status.server);
+        this.el("account").textContent = status.connected ? `已连接：${status.name ?? "Gear Zero"}` : "尚未连接账号";
+      }
+    } catch (error) { if (request === this.cloudRequest && !this.disposed) this.clearGames(String(error)); }
+  }
   private async loadGames() {
     if (this.active || this.selecting) return;
     this.clearGames("正在加载当前账号的游戏…");
@@ -295,6 +308,8 @@ export class SyncView {
       const project = this.project, wasActive = this.active, previousHead = this.state?.head;
       void this.call("task.poll").then(async result => {
         if (this.disposed || this.selecting || project !== this.project) return;
+        await this.checkCloudIdentity();
+        if (this.disposed || this.selecting || project !== this.project) return;
         this.changesPending ||= wasActive || previousHead !== result.state?.head;
         if (!result.active && this.changesPending) {
           const inspected = await this.call("project.inspect");
@@ -309,7 +324,7 @@ export class SyncView {
     if (this.disposed) return;
     this.authTimer = setTimeout(() => { void this.call("auth.poll").then(data => {
       if (data.status === "pending") this.pollAuth();
-      else { this.el("account").textContent = `已连接：${data.name}`; this.el("device-code").textContent = "账号已连接，可以上传。"; }
+      else { this.clearGames("账号已连接，请刷新游戏列表。"); this.el("account").textContent = `已连接：${data.name}`; this.el("device-code").textContent = "账号已连接，可以上传。"; }
     }).catch(error => this.notice(String(error))); }, 3000);
   }
   dispose() { this.disposed = true; ++this.directoryRequest; ++this.cloudRequest; clearTimeout(this.timer); clearTimeout(this.authTimer); this.bridge.dispose(); }

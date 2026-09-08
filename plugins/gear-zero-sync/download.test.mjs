@@ -29,7 +29,7 @@ async function setup(t, respond = () => undefined) {
   const el = id => document.getElementById(id);
   const click = async id => { el(id).click(); await tick(); };
   const change = (id, value, event = "change") => { el(id).value = value; el(id).dispatchEvent(new dom.window.Event(event)); };
-  return { el, click, change, calls, complete() { state = { ...state, phase: "ready", head: "a".repeat(40), build: { kind: "godot", outputDir: "build" } }; } };
+  return { view, el, click, change, calls, complete() { state = { ...state, phase: "ready", head: "a".repeat(40), build: { kind: "godot", outputDir: "build" } }; } };
 }
 
 test("cloud selection works despite oversized workspace and downloads into a new child", async t => {
@@ -86,4 +86,20 @@ test("directory collision preserves the current project and chosen folder name",
   await click("cloud-open"); change("cloud-games", "game_native123"); change("cloud-name", "custom-folder"); await click("cloud-download");
   assert.equal(el("project").value, "."); assert.equal(el("cloud-name").value, "custom-folder");
   assert.match(el("notice").textContent, /已存在/); assert.equal(el("cloud-download").disabled, false);
+});
+
+test("an account switched in another view invalidates an already visible list", async t => {
+  let switched = false;
+  const { view, el, click } = await setup(t, method => method === "status" && switched ? { ok: true, value: { server, accountId: "other", name: "Other", connected: true } } : undefined);
+  await click("cloud-open"); assert.equal(el("cloud-games").options.length, 3);
+  switched = true; await view.checkCloudIdentity();
+  assert.equal(el("cloud-games").options.length, 0); assert.equal(el("cloud-download").disabled, true);
+  assert.match(el("account").textContent, /Other/);
+});
+
+test("device approval clears games opened while sign-in was pending", async t => {
+  const { view, el, click } = await setup(t, method => method === "auth.poll" ? { ok: true, value: { name: "Other" } } : undefined);
+  await click("cloud-open"); assert.equal(el("cloud-games").options.length, 3);
+  view.pollAuth(); await new Promise(resolve => setTimeout(resolve, 3100));
+  assert.equal(el("cloud-games").options.length, 0); assert.equal(el("cloud-download").disabled, true);
 });
