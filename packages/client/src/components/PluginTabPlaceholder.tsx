@@ -42,7 +42,7 @@ export function PluginTabPlaceholder({ state, target, title, onClose }: PluginTa
           : state.reason === "document-pending" ? t("workspace.pluginTab.waitingDocument", { plugin: title })
             : t("workspace.pluginTab.waitingSession")
     : state.reason === "disabled" ? t("workspace.pluginTab.goneDisabled", { plugin: title, machine: machineName })
-      : state.reason === "no-bundle" ? t("workspace.pluginTab.goneNoBundle", { plugin: title })
+      : state.reason === "no-document" ? t("workspace.pluginTab.goneNoDocument", { plugin: title })
         : t("workspace.pluginTab.goneSessionEnded");
 
   const reopen = () => {

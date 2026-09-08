@@ -74,6 +74,18 @@ describe("planDocument", () => {
     expect(planDocument({ ...ok, html: SELF_CONTAINED + filler }).kind).toBe("run");
     expect(planDocument({ ...ok, html: `${SELF_CONTAINED + filler}x` })).toEqual({ kind: "refuse", reason: "document too large" });
   });
+
+  it("measures the cap in UTF-8 bytes, not string length", () => {
+    // Three bytes per character: a document of a third the cap in characters is right at it in bytes.
+    const room = PLUGIN_FRAME_MAX_BYTES - SELF_CONTAINED.length;
+    const filler = "中".repeat(Math.floor(room / 3)) + "x".repeat(room % 3);
+    expect(new TextEncoder().encode(SELF_CONTAINED + filler).byteLength).toBe(PLUGIN_FRAME_MAX_BYTES);
+    expect(planDocument({ ...ok, html: SELF_CONTAINED + filler }).kind).toBe("run");
+    // One more character is three more bytes and over, though the string is far shorter than the cap.
+    const over = `${SELF_CONTAINED + filler}中`;
+    expect(over.length).toBeLessThan(PLUGIN_FRAME_MAX_BYTES);
+    expect(planDocument({ ...ok, html: over })).toEqual({ kind: "refuse", reason: "document too large" });
+  });
 });
 
 function parse(html: string): Document {
@@ -242,6 +254,23 @@ describe("runLoader", () => {
     await settled();
     expect(parent.postMessage).toHaveBeenCalledTimes(1);
     expect(parent.postMessage).toHaveBeenCalledWith({ type: PLUGIN_FRAME_LOADED_MESSAGE, error: "Failed to fetch dynamically imported module" }, "*");
+  });
+
+  it("posts loaded with an error when setting the document itself throws, rather than staying silent", async () => {
+    const { win, parent, doc, deliver } = fakeWindow();
+    Object.defineProperty(doc.documentElement, "innerHTML", {
+      configurable: true,
+      set() {
+        throw new Error("refused by the parser");
+      },
+    });
+    const importer = vi.fn(async () => {});
+    runLoader(win, importer);
+    deliver(document1);
+    await settled();
+    expect(importer).not.toHaveBeenCalled();
+    expect(parent.postMessage).toHaveBeenCalledTimes(1);
+    expect(parent.postMessage).toHaveBeenCalledWith({ type: PLUGIN_FRAME_LOADED_MESSAGE, error: "refused by the parser" }, "*");
   });
 
   it("stringifies a non-Error rejection", async () => {

@@ -7,7 +7,7 @@ export const workspace = {
     waitingSession: "等待此标签页所属的聊天。",
     waitingDocument: "正在加载 {{plugin}}…",
     goneDisabled: "{{plugin}} 在 {{machine}} 上已关闭。",
-    goneNoBundle: "此版本的 CADRE 无法显示 {{plugin}}。",
+    goneNoDocument: "{{plugin}} 没有 CADRE 可在此显示的文档。",
     goneSessionEnded: "此标签页所属的聊天已结束。",
     openStore: "打开插件商店",
     reopenForProject: "为 {{directory}} 重新打开",

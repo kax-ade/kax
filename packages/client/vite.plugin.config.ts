@@ -140,6 +140,10 @@ export default defineConfig(async (env) => {
       cssCodeSplit: false,
       // Every asset inlined: the frame can fetch nothing, so a sprite sheet has to be a `data:` URL.
       assetsInlineLimit: 16 * 1024 * 1024,
+      // No `<link rel="modulepreload">` survives the single-file assembly (`singleFile` strips them),
+      // so the polyfill that would honour them has nothing to fetch and is only bytes -- in the
+      // loader, bytes inside the one script the CSP hashes.
+      modulePreload: { polyfill: false },
       rollupOptions: {
         ...rollup,
         input: { [FRAME]: resolve(__dirname, spec.entry) },

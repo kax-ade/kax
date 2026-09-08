@@ -14,7 +14,7 @@ import type { PluginScopeLevelMsg } from "@cadre/protocol";
 import type { PluginContributionStatus } from "./pluginRegistry.js";
 
 export type PluginTabWaiting = "machine-unknown" | "machine-offline" | "roster-pending" | "session-unknown" | "document-pending";
-export type PluginTabGone = "disabled" | "no-bundle" | "session-ended";
+export type PluginTabGone = "disabled" | "no-document" | "session-ended";
 export type PluginTabState =
   | { kind: "live" }
   | { kind: "waiting"; reason: PluginTabWaiting }
@@ -22,8 +22,13 @@ export type PluginTabState =
 
 export interface PluginTabFacts {
   level: PluginScopeLevelMsg;
-  /** This build ships the contribution's frame document. */
-  bundled: boolean;
+  /**
+   * The gating machine's roster names a frame document for this contribution -- an editor or widget
+   * `entry` in the package the machine holds (`pluginFrames.ts`'s `pluginFrameEntry`). Read only once
+   * `roster` has answered: before that the roster entry does not exist to be read, so the fact is
+   * `false` for the same reason the roster is `unknown`, and says nothing about the contribution.
+   */
+  hasDocument: boolean;
   /** The gating machine's roster, as `pluginRegistry` mirrors it. */
   roster: PluginContributionStatus;
   /** `none` for a tab with no machine anchor; `unknown` for a machine the active connection does not list. */
@@ -37,13 +42,14 @@ export interface PluginTabFacts {
 
 /** First matching rule wins; the order is the argument for each verdict. */
 export function pluginTabState(facts: PluginTabFacts): PluginTabState {
-  // No frame document can ever appear, whatever the machine says: the tab cannot be shown by this build.
-  if (!facts.bundled) return { kind: "gone", reason: "no-bundle" };
   // An app tab is bound to no machine that could be missing; only the roster that gates it (an
   // app-level widget is still switched on per machine until the app-wide installed set exists) speaks.
   if (facts.level === "app") {
     if (facts.roster === "unknown") return { kind: "waiting", reason: "roster-pending" };
     if (facts.roster === "disabled") return { kind: "gone", reason: "disabled" };
+    // Enabled, and yet nothing to show: the roster declares the contribution but names no frame
+    // document for it (a service, a theme). Terminal for as long as that roster stands.
+    if (!facts.hasDocument) return { kind: "gone", reason: "no-document" };
     return { kind: "live" };
   }
   // A machine that is not here has not said no; it has said nothing. Offline outranks a roster that
@@ -52,6 +58,7 @@ export function pluginTabState(facts: PluginTabFacts): PluginTabState {
   if (facts.machine === "offline") return { kind: "waiting", reason: "machine-offline" };
   if (facts.roster === "unknown") return { kind: "waiting", reason: "roster-pending" };
   if (facts.roster === "disabled") return { kind: "gone", reason: "disabled" };
+  if (!facts.hasDocument) return { kind: "gone", reason: "no-document" };
   if (facts.level === "session") {
     if (facts.session === "ended") return { kind: "gone", reason: "session-ended" };
     if (facts.session !== "present") return { kind: "waiting", reason: "session-unknown" };

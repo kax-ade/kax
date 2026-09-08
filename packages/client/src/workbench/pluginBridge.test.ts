@@ -23,6 +23,9 @@ import {
   PLUGIN_BRIDGE_MAX_STAGED_BLOBS,
   PLUGIN_BRIDGE_REQUEST_TTL_MS,
   PLUGIN_BRIDGE_BINARY_RESULT,
+  PLUGIN_BRIDGE_DOCUMENT_FAILED,
+  PLUGIN_BRIDGE_DOCUMENT_TIMED_OUT,
+  PLUGIN_BRIDGE_LOADED_TIMEOUT_MS,
   PluginBridgeSession,
   attachPluginBridge,
   pluginBridgeBinaryResult,
@@ -34,6 +37,7 @@ import {
   type PluginBridgeCallRequest,
   type PluginBridgeCallResult,
 } from "./pluginBridge.js";
+import { PLUGIN_FRAME_DOCUMENT_MESSAGE, PLUGIN_FRAME_LOADED_MESSAGE } from "../plugins/frameLoader.js";
 
 afterEach(() => {
   resetPluginBridgeMethods();
@@ -1164,6 +1168,157 @@ describe("attachPluginBridge", () => {
     iframe.dispatchEvent(new Event("load"));
     expect(seen).toEqual(["revoked:1"]);
     document.body.removeChild(iframe);
+  });
+
+  /*
+    With a `document`, the frame's own `srcdoc` is the loader (`plugins/frameLoader.ts`): the first
+    `load` is the loader's, the plugin's document is posted across, and the port is granted only once
+    the loader says the document ran. These simulate the loader's half by dispatching its `loaded`
+    on this window with the frame's `contentWindow` as `source`, which is what a real one looks like.
+  */
+  describe("with a document for the loader", () => {
+    const DOCUMENT = '<html><body><script type="module">connect()</script></body></html>';
+
+    function recordPosts(iframe: HTMLIFrameElement): { data: unknown; transfer: Transferable[] | undefined }[] {
+      const contentWindow = iframe.contentWindow!;
+      const posted: { data: unknown; transfer: Transferable[] | undefined }[] = [];
+      const original = contentWindow.postMessage.bind(contentWindow);
+      contentWindow.postMessage = ((data: unknown, origin: string, transfer?: Transferable[]) => {
+        posted.push({ data, transfer });
+        return original(data, origin, transfer as never);
+      }) as typeof contentWindow.postMessage;
+      return posted;
+    }
+
+    function loaderSays(iframe: HTMLIFrameElement, data: unknown, source: Window | null = iframe.contentWindow): void {
+      window.dispatchEvent(new MessageEvent("message", { data, source: source as Window }));
+    }
+
+    it("posts the document on the first load and grants nothing until the loader answers loaded", () => {
+      const iframe = fakeIframe();
+      const posted = recordPosts(iframe);
+      const blocked = vi.fn();
+      const host = attachPluginBridge(iframe, IDENTITY, () => true, { document: DOCUMENT, onBlocked: blocked });
+      iframe.dispatchEvent(new Event("load"));
+
+      expect(posted).toHaveLength(1);
+      expect(posted[0].data).toEqual({ type: PLUGIN_FRAME_DOCUMENT_MESSAGE, html: DOCUMENT });
+      expect(posted[0].transfer).toBeUndefined();
+      // Not loaded yet: the loader has the document but has not said it ran.
+      expect(iframe.dataset.cadrePluginDocument).toBe("loading");
+
+      loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE });
+      expect(posted).toHaveLength(2);
+      expect(posted[1].data).toMatchObject({ type: "cadre-plugin-bridge.init", instanceId: IDENTITY.instanceId });
+      expect(posted[1].transfer).toHaveLength(1);
+      expect(posted[1].transfer![0]).toBeInstanceOf(MessagePort);
+      expect(iframe.dataset.cadrePluginDocument).toBe("loaded");
+      expect(blocked).not.toHaveBeenCalled();
+
+      // A second `loaded` is not a second grant.
+      loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE });
+      expect(posted).toHaveLength(2);
+      host.dispose();
+      document.body.removeChild(iframe);
+    });
+
+    it("blocks with the fixed sentence, never the loader's text, when the document failed to run", () => {
+      const iframe = fakeIframe();
+      const posted = recordPosts(iframe);
+      const blocked = vi.fn();
+      const host = attachPluginBridge(iframe, IDENTITY, () => true, { document: DOCUMENT, onBlocked: blocked });
+      iframe.dispatchEvent(new Event("load"));
+      loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE, error: "TypeError: secret /home/me/token was refused" });
+
+      expect(blocked).toHaveBeenCalledTimes(1);
+      expect(blocked).toHaveBeenCalledWith(PLUGIN_BRIDGE_DOCUMENT_FAILED);
+      expect(blocked.mock.calls[0][0]).not.toContain("token");
+      expect(posted).toHaveLength(1); // the document; no init, no port
+      expect(iframe.dataset.cadrePluginDocument).toBe("loading");
+      // Too late to change its mind.
+      loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE });
+      expect(posted).toHaveLength(1);
+      host.dispose();
+      document.body.removeChild(iframe);
+    });
+
+    it("blocks when the loader says nothing within the timeout, and grants nothing after it", () => {
+      vi.useFakeTimers();
+      try {
+        const iframe = fakeIframe();
+        const posted = recordPosts(iframe);
+        const blocked = vi.fn();
+        const host = attachPluginBridge(iframe, IDENTITY, () => true, { document: DOCUMENT, onBlocked: blocked });
+        iframe.dispatchEvent(new Event("load"));
+        vi.advanceTimersByTime(PLUGIN_BRIDGE_LOADED_TIMEOUT_MS - 1);
+        expect(blocked).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(blocked).toHaveBeenCalledWith(PLUGIN_BRIDGE_DOCUMENT_TIMED_OUT);
+        // A `loaded` arriving after the deadline is refused: the frame was marked blocked.
+        loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE });
+        expect(posted).toHaveLength(1);
+        host.dispose();
+        document.body.removeChild(iframe);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("ignores a loaded whose source is not this frame's window, and one of another type", () => {
+      const iframe = fakeIframe();
+      const other = fakeIframe();
+      const posted = recordPosts(iframe);
+      const blocked = vi.fn();
+      const host = attachPluginBridge(iframe, IDENTITY, () => true, { document: DOCUMENT, onBlocked: blocked });
+      iframe.dispatchEvent(new Event("load"));
+      loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE }, other.contentWindow);
+      loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE }, null);
+      loaderSays(iframe, { type: "cadre-plugin-bridge.something-else" });
+      loaderSays(iframe, "loaded");
+      expect(posted).toHaveLength(1);
+      expect(blocked).not.toHaveBeenCalled();
+      loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE });
+      expect(posted).toHaveLength(2);
+      host.dispose();
+      document.body.removeChild(iframe);
+      document.body.removeChild(other);
+    });
+
+    it("stops listening on dispose, and a later load still revokes a frame that never got its port", () => {
+      vi.useFakeTimers();
+      try {
+        const iframe = fakeIframe();
+        const posted = recordPosts(iframe);
+        const blocked = vi.fn();
+        const revoked = vi.fn();
+        const host = attachPluginBridge(iframe, IDENTITY, () => true, { document: DOCUMENT, onBlocked: blocked, onRevoked: revoked });
+        iframe.dispatchEvent(new Event("load"));
+        // The loader reloaded (or navigated) before answering: revoked, the wait is over, no grant.
+        iframe.dispatchEvent(new Event("load"));
+        expect(revoked).toHaveBeenCalledTimes(1);
+        expect(iframe.dataset.cadrePluginDocument).toBe("revoked");
+        loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE });
+        vi.advanceTimersByTime(PLUGIN_BRIDGE_LOADED_TIMEOUT_MS);
+        expect(posted).toHaveLength(1);
+        expect(blocked).not.toHaveBeenCalled();
+        host.dispose();
+        document.body.removeChild(iframe);
+
+        const second = fakeIframe();
+        const secondPosted = recordPosts(second);
+        const secondBlocked = vi.fn();
+        const secondHost = attachPluginBridge(second, IDENTITY, () => true, { document: DOCUMENT, onBlocked: secondBlocked });
+        second.dispatchEvent(new Event("load"));
+        secondHost.dispose();
+        loaderSays(second, { type: PLUGIN_FRAME_LOADED_MESSAGE });
+        vi.advanceTimersByTime(PLUGIN_BRIDGE_LOADED_TIMEOUT_MS);
+        expect(secondPosted).toHaveLength(1);
+        expect(secondBlocked).not.toHaveBeenCalled();
+        document.body.removeChild(second);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it("routes a request that arrives on the transferred port through the session", async () => {

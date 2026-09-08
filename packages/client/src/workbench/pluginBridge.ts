@@ -1,4 +1,5 @@
 import { samePluginScope, validPluginScope } from "./pluginContext.js";
+import { PLUGIN_FRAME_DOCUMENT_MESSAGE, PLUGIN_FRAME_LOADED_MESSAGE } from "../plugins/frameLoader.js";
 /**
  * The generic host-side half of a plugin editor's message bridge.
  */
@@ -936,10 +937,41 @@ export interface PluginBridgeHostOptions {
   onRevoked?: () => void;
   /** Missing terminal fence: show recovery guidance while continuing to accept queued snapshots. */
   onReloadBlocked?: () => void;
+  /**
+   * The package's frame document, when the iframe's own `srcdoc` is the **loader**
+   * (`plugins/frameLoader.ts`) rather than the plugin's document. On the first `load` the bridge
+   * posts this to the loader as a `document` message and grants the channel only once the loader
+   * answers `loaded` without an error -- the plugin's entry has run and its `message` listener
+   * exists by then, so the `init` that follows is the same `init` a frame sees today. Absent, the
+   * first `load` is the plugin's document itself and the channel is granted at once.
+   */
+  document?: string;
+  /**
+   * Told once when the loader did not run the document -- it reported an error, or said nothing
+   * within {@link PLUGIN_BRIDGE_LOADED_TIMEOUT_MS} -- with a fixed sentence for the pane to show.
+   * Nothing was granted: the frame has no port and never will.
+   */
+  onBlocked?: (reason: string) => void;
 }
 
 /** A warning deadline, never evidence of a drained queue and never a reason to discard it. */
 const PLUGIN_BRIDGE_RELOAD_WARNING_MS = 2000;
+
+/**
+ * How long the host waits for the loader's `loaded` after posting the document. Generous: the
+ * loader runs every module script of a document that may be a megabyte of upstream client, and a
+ * slow machine is not an attack. Past it the frame is blocked, never granted late.
+ */
+export const PLUGIN_BRIDGE_LOADED_TIMEOUT_MS = 10_000;
+
+/**
+ * The two sentences {@link PluginBridgeHostOptions.onBlocked} can say. Fixed, and the loader's own
+ * error text is never forwarded, for the reason {@link PLUGIN_BRIDGE_GENERIC_FAILURE} gives: that
+ * text is the plugin's, and a message crossing out of a sandboxed frame is not shown to the reader
+ * as if it were the host's.
+ */
+export const PLUGIN_BRIDGE_DOCUMENT_FAILED = "the plugin's document failed to load";
+export const PLUGIN_BRIDGE_DOCUMENT_TIMED_OUT = "the plugin's document did not load in time";
 
 /**
  * Wire one {@link PluginBridgeSession} to one iframe: build the `MessageChannel` after its first
@@ -958,10 +990,14 @@ export function attachPluginBridge(
   let admittedDocument = false;
   let revoked = false;
   let reloadTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Undoes the wait for the loader's `loaded`: the window listener and its deadline. */
+  let cancelLoadedWait: (() => void) | undefined;
 
   const closeChannel = (): void => {
     clearTimeout(reloadTimer);
     reloadTimer = undefined;
+    cancelLoadedWait?.();
+    cancelLoadedWait = undefined;
     session?.dispose();
     session = undefined;
     if (port) {
@@ -993,6 +1029,53 @@ export function attachPluginBridge(
     }
     closeChannel();
     admittedDocument = true;
+    const contentWindow = iframe.contentWindow;
+    if (!contentWindow) return;
+    if (options.document === undefined) {
+      grantChannel(contentWindow);
+      return;
+    }
+    /*
+      The loader is what just loaded, not the plugin's document. Hand it the document and grant
+      nothing until it says the document ran: a port posted now would arrive before the plugin's
+      entry has registered its listener, and be lost. `event.source` is the frame's own window --
+      the same filter the loader applies to us -- so a sibling frame cannot answer for it, and the
+      `loaded` is consumed once: a second, or one after a later `load` revoked the frame, is nobody's.
+    */
+    let settled = false;
+    const onLoaded = (event: MessageEvent): void => {
+      if (event.source !== contentWindow) return;
+      const data = event.data as { type?: unknown; error?: unknown } | null;
+      if (typeof data !== "object" || data === null || data.type !== PLUGIN_FRAME_LOADED_MESSAGE) return;
+      cancelLoadedWait?.();
+      cancelLoadedWait = undefined;
+      if (settled || disposed) return;
+      settled = true;
+      if (typeof data.error === "string") {
+        options.onBlocked?.(PLUGIN_BRIDGE_DOCUMENT_FAILED);
+        return;
+      }
+      grantChannel(contentWindow);
+    };
+    const loadedTimer = setTimeout(() => {
+      cancelLoadedWait?.();
+      cancelLoadedWait = undefined;
+      if (settled || disposed) return;
+      settled = true;
+      options.onBlocked?.(PLUGIN_BRIDGE_DOCUMENT_TIMED_OUT);
+    }, PLUGIN_BRIDGE_LOADED_TIMEOUT_MS);
+    cancelLoadedWait = () => {
+      window.removeEventListener("message", onLoaded);
+      clearTimeout(loadedTimer);
+    };
+    window.addEventListener("message", onLoaded);
+    // The document is the package's own bytes, read from its machine; the loader checks it before
+    // running anything (`planDocument`). `"*"` for the reason `init` below gives.
+    contentWindow.postMessage({ type: PLUGIN_FRAME_DOCUMENT_MESSAGE, html: options.document }, "*");
+  };
+
+  /** The channel and the `init` that carries its port -- the grant, made exactly once per frame. */
+  const grantChannel = (contentWindow: Window): void => {
     const channel = new MessageChannel();
     // Captured in locals as well as in the mutable slots: a handler still awaiting when a later
     // `load` swaps both must answer on -- and be checked against -- the pair it began under, and
@@ -1029,8 +1112,6 @@ export function attachPluginBridge(
       });
     };
     boundPort.start();
-    const contentWindow = iframe.contentWindow;
-    if (!contentWindow) return;
     const init: PluginBridgeInit = {
       type: "cadre-plugin-bridge.init",
       pluginId: identity.pluginId,
@@ -1047,7 +1128,8 @@ export function attachPluginBridge(
     // intercept this postMessage already shares this page's process.
     contentWindow.postMessage(init, "*", [channel.port2]);
     // Host-observable readiness for layout/screenshot settling. This says only that the document
-    // loaded and received its private port; it grants no authority and reads no opaque-frame DOM.
+    // loaded (through the loader, that the plugin's document ran) and received its private port; it
+    // grants no authority and reads no opaque-frame DOM.
     iframe.dataset.cadrePluginDocument = "loaded";
   };
   iframe.addEventListener("load", onLoad);

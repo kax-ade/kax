@@ -28,7 +28,7 @@ export const workspace = {
     waitingSession: "Waiting for the chat this tab belongs to.",
     waitingDocument: "Loading {{plugin}}…",
     goneDisabled: "{{plugin}} is turned off on {{machine}}.",
-    goneNoBundle: "This build of CADRE cannot show {{plugin}}.",
+    goneNoDocument: "{{plugin}} has no document CADRE can show here.",
     goneSessionEnded: "The chat this tab belonged to has ended.",
     openStore: "Open Plugin Store",
     reopenForProject: "Reopen for {{directory}}",

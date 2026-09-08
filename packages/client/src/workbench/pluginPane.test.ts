@@ -25,9 +25,13 @@ import {
   resetPluginRegistry,
   setMachinePlugins,
 } from "./pluginRegistry.js";
-import { ASSET_STUDIO_BUNDLE_URL } from "./pluginBundles.js";
+import { PLUGIN_FRAME_DOCUMENT_MESSAGE, PLUGIN_FRAME_LOADED_MESSAGE } from "../plugins/frameLoader.js";
 
-const FRAME_DOC = "<!doctype html><title>plugin frame fixture</title>";
+/** The loader document this build ships, as the boot fetch would have resolved it. */
+const LOADER_DOC = "<!doctype html><title>plugin frame loader fixture</title>";
+/** The package's own frame document, as its machine serves it. */
+const PACKAGE_DOC = '<!doctype html><title>asset studio package fixture</title><script type="module">connect()</script>';
+const ENTRY = "frame/asset-studio.editor.html";
 
 /*
   jsdom navigates an iframe to `about:blank` and fires `load` the moment `srcdoc` is assigned, which
@@ -53,9 +57,32 @@ import {
   resetPluginFrameLoaderForTest,
   setPluginFrameLoaderForTest,
 } from "./pluginFrameLoader.js";
+import { resetPluginAssetsForTest, setPluginAssetSource, type PluginAssetSource } from "./pluginAssets.js";
 import { registerPluginBridgeMethod, resetPluginBridgeMethods } from "./pluginBridge.js";
 import { resetPluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 import type { PluginTabState } from "./pluginRestore.js";
+
+/**
+ * Let the pane's document read come back. `readPluginAssetText` is a promise even when the source
+ * answers synchronously, and the pane only builds a frame from inside the `reconcile` that read
+ * schedules -- so a frame is never there the instant `setTarget` returns.
+ */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 8; i += 1) await Promise.resolve();
+}
+
+/** An asset source that serves `PACKAGE_DOC` at `ENTRY` and fails everything else, recording each read. */
+function packageSource(): PluginAssetSource & { reads: string[] } {
+  const reads: string[] = [];
+  return {
+    reads,
+    async read(machineId, pluginId, path) {
+      reads.push(`${machineId} ${pluginId} ${path}`);
+      if (path !== ENTRY) throw new Error(`no such asset: ${path}`);
+      return new TextEncoder().encode(PACKAGE_DOC);
+    },
+  };
+}
 
 describe("plugin editor serializer", () => {
   const base = { pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", title: "2D Asset Studio" };
@@ -175,13 +202,15 @@ describe("plugin pane resource URI", () => {
  * closing).
  */
 describe("PluginFrameController", () => {
-  // Every case below assumes the frame document has already been fetched, as it would be in any
-  // dev, web or test target by the time a tab opens. The document-gating behaviour itself --
-  // "pending" holding the frame back, "blocked" refusing forever -- is its own describe block
-  // below. Until Task 13 of the plugin-packages plan the pane keys on the built-in's own bundled
-  // frame URL, so that is the entry these cases force.
+  // Every case below assumes the loader document has already been fetched, as it would be in any
+  // dev, web or test target by the time a tab opens, and that the machine serves the package's
+  // frame document. The loader-gating behaviour itself -- "pending" holding the frame back,
+  // "blocked" refusing forever -- is its own describe block below.
+  let source: ReturnType<typeof packageSource>;
   beforeEach(() => {
-    setPluginFrameLoaderForTest({ kind: "ready", srcdoc: FRAME_DOC }, ASSET_STUDIO_BUNDLE_URL);
+    setPluginFrameLoaderForTest({ kind: "ready", srcdoc: LOADER_DOC });
+    source = packageSource();
+    setPluginAssetSource(source);
   });
 
   afterEach(() => {
@@ -189,6 +218,7 @@ describe("PluginFrameController", () => {
     resetPluginBridgeMethods();
     resetPluginHostRuntime();
     resetPluginFrameLoaderForTest();
+    resetPluginAssetsForTest();
     vi.unstubAllGlobals();
     document.body.replaceChildren();
   });
@@ -212,7 +242,7 @@ describe("PluginFrameController", () => {
           kind: "editor" as const,
           id,
           title: "Asset Studio",
-          entry: "editor/index.js",
+          entry: ENTRY,
           scope: { min: "project" as const, max: "session" as const },
         })),
       },
@@ -252,8 +282,12 @@ describe("PluginFrameController", () => {
     return mounted;
   }
 
-  /** A plugin other than Asset Studio: enabled, declaring a contribution this build ships no bundle for. */
-  function unbundledPlugin(): MachinePluginStateMsg {
+  /**
+   * A plugin whose contribution is a **service**: enabled, declared, and with no frame document to
+   * show -- the one shape of "the roster names nothing for this tab" left now that a document is
+   * the package's rather than this build's.
+   */
+  function documentlessPlugin(): MachinePluginStateMsg {
     return {
       manifest: {
         id: "other-plugin",
@@ -261,15 +295,15 @@ describe("PluginFrameController", () => {
         version: "9.0.0",
         engines: { cadre: "*" },
         permissions: [],
-        contributions: [{ kind: "editor" as const, id: "other.editor", title: "Newer", entry: "editor/index.js", scope: { min: "project", max: "session" } }],
+        contributions: [{ kind: "service" as const, id: "other.service", name: "Newer", runtime: "daemon" as const, scope: { min: "project", max: "session" } }],
       },
       enabled: true,
     };
   }
 
-  const UNBUNDLED_TARGET: PluginFrameTarget = {
+  const DOCUMENTLESS_TARGET: PluginFrameTarget = {
     pluginId: "other-plugin",
-    contributionId: "other.editor",
+    contributionId: "other.service",
     sessionId: "s-1",
     machineId: "m-1",
   };
@@ -303,35 +337,71 @@ describe("PluginFrameController", () => {
   interface LoadedFrame {
     port: MessagePort;
     init: { pluginId: string; contributionId: string; instanceId: string; machineId: string; sessionId: string };
+    /** The package document the bridge handed the loader, before any `init`. */
+    document: string;
+  }
+
+  /** Wait, a macrotask at a time, until `ready` -- or fail after a generous number of them. */
+  async function until(ready: () => boolean, what: string): Promise<void> {
+    for (let i = 0; i < 50; i += 1) {
+      if (ready()) return;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    throw new Error(`gave up waiting for ${what}`);
   }
 
   /**
-   * Fire the frame's `load` and keep both halves of the handshake.
+   * The document the bridge posted to the frame, as the frame's window receives it.
+   *
+   * jsdom fires an attached iframe's `load` two microtasks after it is appended -- before `settle()`
+   * has returned -- so by the time a test looks, the bridge has already posted the `document`
+   * message. jsdom delivers `postMessage` on a macrotask, though, so a listener on the frame's own
+   * window still sees it arrive; that is what a real loader's `message` listener would see.
+   */
+  function documentHandedTo(iframe: HTMLIFrameElement): Promise<string> {
+    return new Promise((resolve) => {
+      iframe.contentWindow!.addEventListener("message", (event: MessageEvent) => {
+        const message = event.data as { type?: unknown; html?: unknown } | null;
+        if (message?.type === PLUGIN_FRAME_DOCUMENT_MESSAGE) resolve(message.html as string);
+      });
+    });
+  }
+
+  /** The loader's answer, from the frame's own window, as a real one's arrives at the host. */
+  function loaderAnswers(iframe: HTMLIFrameElement, data: unknown): void {
+    window.dispatchEvent(new MessageEvent("message", { data, source: iframe.contentWindow }));
+  }
+
+  /**
+   * Play the loader's half of the handshake, and keep what the frame got.
    *
    * The port is captured the way `pluginBridge.test.ts` explains at length -- jsdom does not deliver
    * a transferred port to the receiving side's `message` event, so it is read out of the
    * `postMessage` call that carried it -- and the `init` payload beside it is the only place the
    * frame side learns its `instanceId`, which the pane mints per frame and the bridge then requires
-   * every call to match. The `load` event is dispatched by hand because jsdom fetches no
-   * subresources, so nothing here ever loads on its own.
+   * every call to match. The frame's `srcdoc` is the **loader**, so what its `load` produces is the
+   * bridge's `document` message (`documentHandedTo`); the loader would run the document and answer
+   * `loaded`, which this does for it, and only then does the `init` with the port follow. A frame
+   * outside the document gets its `load` dispatched by hand, since jsdom fires none for it.
    */
   async function loadFrame(iframe: HTMLIFrameElement): Promise<LoadedFrame> {
     const contentWindow = iframe.contentWindow!;
     const original = contentWindow.postMessage.bind(contentWindow);
-    let loaded: LoadedFrame | undefined;
+    let loaded: Omit<LoadedFrame, "document"> | undefined;
     contentWindow.postMessage = ((data: unknown, origin: string, transfer?: Transferable[]) => {
       const sent = transfer?.[0];
       if (sent instanceof MessagePort) loaded = { port: sent, init: data as LoadedFrame["init"] };
       return original(data, origin, transfer as never);
     }) as typeof contentWindow.postMessage;
-    if (iframe.isConnected) {
-      // Attached: jsdom's own `load` is on its way, and a second one would read as a replaced document.
-      await new Promise<void>((resolve) => iframe.addEventListener("load", () => resolve(), { once: true }));
-    } else {
-      iframe.dispatchEvent(new Event("load"));
-    }
+    const handed = documentHandedTo(iframe);
+    if (!iframe.isConnected) iframe.dispatchEvent(new Event("load"));
+    const html = await handed;
+    expect(html, "the bridge hands the loader the package document on load").toBe(PACKAGE_DOC);
+    expect(loaded, "no port before the loader has answered").toBeUndefined();
+    loaderAnswers(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE });
+    await until(() => loaded !== undefined, "the init the bridge grants once the loader answers loaded");
     loaded!.port.start();
-    return loaded!;
+    return { ...loaded!, document: html };
   }
 
   /**
@@ -350,7 +420,7 @@ describe("PluginFrameController", () => {
     return reply;
   }
 
-  it("grants a pending tab nothing at all -- no frame, no channel, no rejection", () => {
+  it("grants a pending tab nothing at all -- no frame, no channel, no rejection, no read", async () => {
     const channels = vi.fn();
     vi.stubGlobal("MessageChannel", class extends MessageChannel { constructor() { super(); channels(); } });
     const { controller, host, rejected, frames } = mount();
@@ -358,35 +428,43 @@ describe("PluginFrameController", () => {
     // No `setMachinePlugins` for m-1: the tab exists (opened before the roster answered) and the
     // roster still has not. Nothing may be built on that.
     controller.setTarget(TARGET);
+    await settle();
     expect(controller.frame).toBeUndefined();
     expect(frames()).toHaveLength(0);
     expect(host.childElementCount).toBe(0);
     expect(rejected).toEqual([]);
     expect(channels).not.toHaveBeenCalled();
+    expect(source.reads).toEqual([]);
 
     // Another machine answering is not this machine answering.
     setMachinePlugins("m-2", [assetStudio(true)]);
+    await settle();
     expect(controller.frame).toBeUndefined();
     expect(rejected).toEqual([]);
+    expect(source.reads).toEqual([]);
     controller.dispose();
   });
 
-  it("loads at once when the roster already says enabled, in a frame sandboxed to scripts only", () => {
+  it("loads once the roster says enabled, from the machine's package, in a sandboxed frame", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     const { controller, rejected, frames } = mount();
     controller.setTarget(TARGET);
+    await settle();
 
     expect(frames()).toHaveLength(1);
     expect(controller.frame).toBe(frames()[0]);
     expect(frames()[0]!.getAttribute("sandbox")).toBe("allow-scripts allow-downloads");
+    // Exactly the file the manifest names, from the machine the tab is bound to, once.
+    expect(source.reads).toEqual([`m-1 asset-studio ${ENTRY}`]);
     expect(rejected).toEqual([]);
     controller.dispose();
   });
 
-  it("revokes a running frame when its connection-scoped roster becomes unknown, without closing the tab", () => {
+  it("revokes a running frame when its connection-scoped roster becomes unknown, without closing the tab", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     const { controller, host, rejected, frames } = mount();
     controller.setTarget(TARGET);
+    await settle();
     expect(frames()).toHaveLength(1);
 
     clearMachinePlugins("m-1");
@@ -397,27 +475,70 @@ describe("PluginFrameController", () => {
     controller.dispose();
   });
 
-  it("points the frame at the bundled document this build ships, root-relative", () => {
+  it("gives the frame the loader as srcdoc and hands it the package document over the bridge", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
-    const { controller, frames } = mount();
+    const { controller, frames } = mountInDocument();
     controller.setTarget(TARGET);
+    await settle();
 
     const iframe = frames()[0]!;
-    // The document the origin seam resolved, as `srcdoc`; no `src` at all, so nothing on this
-    // origin is ever the frame's URL.
-    expect(iframe.srcdoc).toBe(FRAME_DOC);
+    // The loader this build ships, as `srcdoc`; no `src` at all, so nothing on this origin is ever
+    // the frame's URL -- and not the package's document either, which the CSP would refuse to run.
+    expect(iframe.srcdoc).toBe(LOADER_DOC);
     expect(iframe.getAttribute("src")).toBeNull();
     expect(iframe.getAttribute("title")).toBe("asset-studio");
-    expect(ASSET_STUDIO_BUNDLE_URL).toBe("/plugin-frames/asset-studio.editor.html");
-    // Nothing from a manifest reaches it: `entry` is "editor/index.js" on every roster in this file.
-    expect(iframe.srcdoc).not.toContain("editor/index.js");
+    expect(iframe.srcdoc).not.toContain(ENTRY);
+    // The package's document reaches the loader as a message, on load, before any `init`.
+    const loaded = await loadFrame(iframe);
+    expect(loaded.document).toBe(PACKAGE_DOC);
+    expect(iframe.dataset.cadrePluginDocument).toBe("loaded");
     controller.dispose();
   });
 
-  it("sandboxes the frame to allow-scripts and allow-downloads and nothing else", () => {
+  it("marks the frame loaded only once the loader reports the document ran", async () => {
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    const { controller, frames } = mountInDocument();
+    controller.setTarget(TARGET);
+    await settle();
+    const iframe = frames()[0]!;
+    const posted: unknown[] = [];
+    const contentWindow = iframe.contentWindow!;
+    const original = contentWindow.postMessage.bind(contentWindow);
+    contentWindow.postMessage = ((data: unknown, origin: string, transfer?: Transferable[]) => {
+      posted.push(data);
+      return original(data, origin, transfer as never);
+    }) as typeof contentWindow.postMessage;
+    expect(await documentHandedTo(iframe)).toBe(PACKAGE_DOC);
+    expect(posted).toEqual([]); // The document went out before this spy; nothing else has.
+    expect(iframe.dataset.cadrePluginDocument).toBe("loading");
+    loaderAnswers(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE });
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ type: "cadre-plugin-bridge.init", pluginId: "asset-studio" });
+    expect(iframe.dataset.cadrePluginDocument).toBe("loaded");
+    controller.dispose();
+  });
+
+  it("shows a notice and keeps the frame ungranted when the loader reports the document failed", async () => {
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    const { controller, host, frames } = mountInDocument();
+    controller.setTarget(TARGET);
+    await settle();
+    const iframe = frames()[0]!;
+    await documentHandedTo(iframe);
+    loaderAnswers(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE, error: "import failed: /secret/path" });
+    const notice = host.querySelector('[role="alert"]');
+    expect(notice?.textContent).toContain("the plugin's document failed to load");
+    expect(notice?.textContent).not.toContain("/secret/path");
+    expect(iframe.dataset.cadrePluginDocument).toBe("loading");
+    expect(controller.frame).toBe(iframe);
+    controller.dispose();
+  });
+
+  it("sandboxes the frame to allow-scripts and allow-downloads and nothing else", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     const { controller, frames } = mount();
     controller.setTarget(TARGET);
+    await settle();
 
     const iframe = frames()[0]!;
     // Exactly one token. `allow-same-origin` is what would hand the frame this page's DOM, storage
@@ -428,50 +549,81 @@ describe("PluginFrameController", () => {
     controller.dispose();
   });
 
-  it("grants allow-downloads only to a plugin whose manifest declares the downloads permission", () => {
+  it("grants allow-downloads only to a plugin whose manifest declares the downloads permission", async () => {
     setMachinePlugins("m-1", [assetStudio(true, ["asset-studio.editor"], ["network", "storage"])]);
     const { controller, frames } = mount();
     controller.setTarget(TARGET);
+    await settle();
     expect(frames()[0]!.getAttribute("sandbox")).toBe("allow-scripts");
     controller.dispose();
   });
 
-  it("builds nothing for a contribution this build ships no bundle for, enabled or pending", () => {
+  it("shows a notice and builds no frame when the machine cannot serve the document", async () => {
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    setPluginAssetSource({ read: async () => { throw new Error("asset.read refused"); } });
     const channels = vi.fn();
     vi.stubGlobal("MessageChannel", class extends MessageChannel { constructor() { super(); channels(); } });
-    const { controller, host, rejected, frames } = mount();
-
-    // Pending *and* unbundled: the ordinary state of a plugin a newer daemon knows about.
-    controller.setTarget(UNBUNDLED_TARGET);
+    const { controller, host, frames, shown } = mount();
+    controller.setTarget(TARGET);
+    await settle();
     expect(frames()).toHaveLength(0);
+    expect(controller.frame).toBeUndefined();
+    expect(channels).not.toHaveBeenCalled();
+    const notice = host.querySelector('[role="alert"]');
+    expect(notice?.textContent).toContain("This plugin's editor could not be loaded from its machine.");
+    // Waiting while the read was out, then the notice in the placeholder's place -- never both, never neither.
+    expect(shown).toEqual([{ kind: "waiting", reason: "document-pending" }, "hidden"]);
+    controller.dispose();
+  });
 
-    // Enabled and unbundled is handled the same way -- no frame pointed at a 404, and no tab closed
-    // on the strength of a version skew. Nothing executes, and nothing is granted a channel.
-    setMachinePlugins("m-1", [unbundledPlugin()]);
+  it("says it is loading while the document is read, and the frame replaces the placeholder", async () => {
+    let release!: (bytes: Uint8Array) => void;
+    setPluginAssetSource({ read: () => new Promise<Uint8Array>((resolve) => { release = resolve; }) });
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    const { controller, frames, shown } = mount();
+    controller.setTarget(TARGET);
+    await settle();
+    expect(frames()).toHaveLength(0);
+    expect(shown).toEqual([{ kind: "waiting", reason: "document-pending" }]);
+    release(new TextEncoder().encode(PACKAGE_DOC));
+    await settle();
+    expect(frames()).toHaveLength(1);
+    expect(shown).toEqual([{ kind: "waiting", reason: "document-pending" }, "hidden"]);
+    controller.dispose();
+  });
+
+  it("builds nothing for a contribution the roster names no document for, and says the tab is gone", async () => {
+    const channels = vi.fn();
+    vi.stubGlobal("MessageChannel", class extends MessageChannel { constructor() { super(); channels(); } });
+    const { controller, host, rejected, frames, shown } = mount();
+
+    // Pending: an unread roster names nothing yet, and that is the roster's absence, not a verdict.
+    controller.setTarget(DOCUMENTLESS_TARGET);
+    await settle();
+    expect(frames()).toHaveLength(0);
+    expect(shown).toEqual([{ kind: "waiting", reason: "roster-pending" }]);
+
+    // Enabled, declared, and a service: no frame, no read, and no tab closed on the strength of it.
+    setMachinePlugins("m-1", [documentlessPlugin()]);
+    await settle();
     expect(frames()).toHaveLength(0);
     expect(controller.frame).toBeUndefined();
     expect(host.childElementCount).toBe(0);
+    expect(shown.at(-1)).toEqual({ kind: "gone", reason: "no-document" });
     expect(rejected).toEqual([]);
     expect(channels).not.toHaveBeenCalled();
+    expect(source.reads).toEqual([]);
     controller.dispose();
   });
 
-  it("an unbundled tab is gone for good, whatever its roster says, and is never closed by the host", () => {
-    const { controller, rejected, shown } = mount();
-    controller.setTarget(UNBUNDLED_TARGET);
-    expect(shown).toEqual([{ kind: "gone", reason: "no-bundle" }]);
-    setMachinePlugins("m-1", []);
-    expect(shown).toEqual([{ kind: "gone", reason: "no-bundle" }]);
-    expect(rejected).toEqual([]);
-    controller.dispose();
-  });
-
-  it("creates exactly one frame when a pending tab's roster arrives enabled, and no more after that", () => {
+  it("creates exactly one frame when a pending tab's roster arrives enabled, and no more after that", async () => {
     const { controller, rejected, frames } = mount();
     controller.setTarget(TARGET);
+    await settle();
     expect(frames()).toHaveLength(0);
 
     setMachinePlugins("m-1", [assetStudio(true)]);
+    await settle();
     expect(frames()).toHaveLength(1);
     const first = frames()[0];
 
@@ -479,18 +631,21 @@ describe("PluginFrameController", () => {
     // `load` mints a fresh `MessageChannel`, so rebuilding would revoke the port the frame holds.
     setMachinePlugins("m-1", [assetStudio(true)]);
     setMachinePlugins("m-1", [assetStudio(true)]);
+    await settle();
     expect(frames()).toHaveLength(1);
     expect(frames()[0]).toBe(first);
+    expect(source.reads).toHaveLength(1);
     expect(rejected).toEqual([]);
     controller.dispose();
   });
 
-  it("shows a pending tab as waiting for its roster, and never loads it when the roster arrives disabled", () => {
+  it("shows a pending tab as waiting for its roster, and never loads it when the roster arrives disabled", async () => {
     const { controller, rejected, frames, shown } = mount();
     controller.setTarget(TARGET);
     expect(shown).toEqual([{ kind: "waiting", reason: "roster-pending" }]);
 
     setMachinePlugins("m-1", [assetStudio(false)]);
+    await settle();
     expect(frames()).toHaveLength(0); // Never built one, and did not build one on the way out.
     expect(controller.frame).toBeUndefined();
     // The tab stays and says so; nothing asks for it to close.
@@ -499,21 +654,23 @@ describe("PluginFrameController", () => {
     controller.dispose();
   });
 
-  it("a plugin simply absent from the first roster is gone the same way", () => {
+  it("a plugin simply absent from the first roster is gone the same way", async () => {
     const { controller, rejected, shown } = mount();
     controller.setTarget(TARGET);
     setMachinePlugins("m-1", []);
+    await settle();
     expect(shown.at(-1)).toEqual({ kind: "gone", reason: "disabled" });
     expect(rejected).toEqual([]);
     controller.dispose();
   });
 
-  it("tears the frame down and shows the tab as gone when an enabled plugin is disabled, then back when re-enabled", () => {
+  it("tears the frame down and shows the tab as gone when an enabled plugin is disabled, then back when re-enabled", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     const { controller, host, rejected, frames, shown } = mount();
     controller.setTarget(TARGET);
+    await settle();
     expect(frames()).toHaveLength(1);
-    expect(shown).toEqual(["hidden"]);
+    expect(shown).toEqual([{ kind: "waiting", reason: "document-pending" }, "hidden"]);
 
     setMachinePlugins("m-1", [assetStudio(false)]);
     expect(frames()).toHaveLength(0);
@@ -523,15 +680,33 @@ describe("PluginFrameController", () => {
     expect(rejected).toEqual([]);
 
     setMachinePlugins("m-1", [assetStudio(true)]);
+    await settle();
     expect(frames()).toHaveLength(1);
     expect(shown.at(-1)).toBe("hidden");
     controller.dispose();
   });
 
-  it("treats a manifest that dropped this contribution exactly like a disabled plugin", () => {
+  it("does not build a frame from a read that comes back after the roster said no", async () => {
+    let release!: (bytes: Uint8Array) => void;
+    setPluginAssetSource({ read: () => new Promise<Uint8Array>((resolve) => { release = resolve; }) });
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    const { controller, frames, shown } = mount();
+    controller.setTarget(TARGET);
+    await settle();
+    expect(frames()).toHaveLength(0); // still reading
+    setMachinePlugins("m-1", [assetStudio(false)]);
+    release(new TextEncoder().encode(PACKAGE_DOC));
+    await settle();
+    expect(frames()).toHaveLength(0);
+    expect(shown.at(-1)).toEqual({ kind: "gone", reason: "disabled" });
+    controller.dispose();
+  });
+
+  it("treats a manifest that dropped this contribution exactly like a disabled plugin", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     const { controller, rejected, frames, shown } = mount();
     controller.setTarget(TARGET);
+    await settle();
     expect(frames()).toHaveLength(1);
 
     setMachinePlugins("m-1", [assetStudio(true, ["asset-studio.other"])]);
@@ -541,7 +716,7 @@ describe("PluginFrameController", () => {
     controller.dispose();
   });
 
-  it("waits for its machine through the anchors seam, and loads the moment it is back", () => {
+  it("waits for its machine through the anchors seam, and loads the moment it is back", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     let machine: "offline" | "online" = "offline";
     const listeners = new Set<() => void>();
@@ -551,18 +726,21 @@ describe("PluginFrameController", () => {
     });
     const { controller, frames, shown } = mount();
     controller.setTarget(TARGET);
+    await settle();
     expect(frames()).toHaveLength(0);
     expect(shown).toEqual([{ kind: "waiting", reason: "machine-offline" }]);
+    expect(source.reads).toEqual([]); // Nothing is read from a machine that is not here.
 
     machine = "online";
     for (const listener of listeners) listener();
+    await settle();
     expect(frames()).toHaveLength(1);
     expect(shown.at(-1)).toBe("hidden");
     controller.dispose();
     expect(listeners.size).toBe(0);
   });
 
-  it("a session tab is gone once its chat ended, and waits while the chat is not listed", () => {
+  it("a session tab is gone once its chat ended, and waits while the chat is not listed", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     let session: "unknown" | "present" | "ended" = "unknown";
     installRuntime(() => true, { anchorState: () => ({ machine: "online", session }) });
@@ -571,35 +749,41 @@ describe("PluginFrameController", () => {
     expect(shown).toEqual([{ kind: "waiting", reason: "session-unknown" }]);
     session = "present";
     controller.setTarget(TARGET);
+    await settle();
     expect(frames()).toHaveLength(1);
     session = "ended";
     controller.setTarget(TARGET);
+    await settle();
     expect(frames()).toHaveLength(0);
     expect(shown.at(-1)).toEqual({ kind: "gone", reason: "session-ended" });
     controller.dispose();
   });
 
-  it("loads when the host arrives after the target, rather than waiting for another roster write", () => {
+  it("loads when the host arrives after the target, rather than waiting for another roster write", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     const rejected: PluginFrameTarget[] = [];
     const controller = new PluginFrameController((target) => rejected.push(target));
     controller.setTarget(TARGET);
+    await settle();
     expect(controller.frame).toBeUndefined(); // Nowhere to put it yet.
 
     const host = document.createElement("div");
     controller.attachTo(host);
+    await settle();
     expect(host.querySelectorAll("iframe")).toHaveLength(1);
     expect(rejected).toEqual([]);
     controller.dispose();
   });
 
-  it("replaces the frame when the pane is reused for a different tab", () => {
+  it("replaces the frame when the pane is reused for a different tab", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     const { controller, frames } = mount();
     controller.setTarget(TARGET);
+    await settle();
     const first = frames()[0];
 
     controller.setTarget({ ...TARGET, sessionId: "s-2" });
+    await settle();
     expect(frames()).toHaveLength(1);
     // A new element: the bridge identity is bound at construction, so the previous tab's frame and
     // its authority must not carry into this one.
@@ -607,14 +791,16 @@ describe("PluginFrameController", () => {
     controller.dispose();
   });
 
-  it("does nothing on a roster update after the pane is disposed", () => {
+  it("does nothing on a roster update after the pane is disposed", async () => {
     const { controller, host, rejected, frames } = mount();
     controller.setTarget(TARGET);
     controller.dispose();
 
     setMachinePlugins("m-1", [assetStudio(true)]);
+    await settle();
     expect(frames()).toHaveLength(0);
     expect(host.childElementCount).toBe(0);
+    expect(source.reads).toEqual([]);
     setMachinePlugins("m-1", [assetStudio(false)]);
     expect(rejected).toEqual([]);
     // A disposed controller is not merely inert -- it is unreachable from the registry.
@@ -637,6 +823,7 @@ describe("PluginFrameController", () => {
     const { asked } = installRuntime(() => canWrite);
     const { controller } = mountInDocument();
     controller.setTarget(TARGET);
+    await settle();
     const frame = await loadFrame(controller.frame!);
 
     expect(await call(frame, "n-observer")).toMatchObject({
@@ -670,6 +857,7 @@ describe("PluginFrameController", () => {
     // write could reach. See `canWriteNow`.
     const { controller } = mountInDocument();
     controller.setTarget(TARGET);
+    await settle();
     const frame = await loadFrame(controller.frame!);
 
     expect(await call(frame, "n-no-runtime")).toMatchObject({
@@ -685,6 +873,7 @@ describe("PluginFrameController", () => {
     installRuntime(() => true);
     const { controller, host } = mountInDocument();
     controller.setTarget(TARGET);
+    await settle();
     const first = await loadFrame(controller.frame!);
     expect(await call(first, "n-live")).toMatchObject({ type: "cadre-plugin-bridge.result" });
 
@@ -698,6 +887,7 @@ describe("PluginFrameController", () => {
     // The same on the unload path: a pane that stops showing this tab revokes it too.
     setMachinePlugins("m-1", [assetStudio(true)]);
     controller.setTarget(TARGET);
+    await settle();
     const second = await loadFrame(controller.frame!);
     expect(await call(second, "n-live-again")).toMatchObject({ type: "cadre-plugin-bridge.result" });
     controller.clear();
@@ -720,6 +910,7 @@ describe("PluginFrameController", () => {
     installRuntime(() => true);
     const { controller, host } = mountInDocument();
     controller.setTarget(TARGET);
+    await settle();
     const original = controller.frame!;
     const first = await loadFrame(original);
     expect(await call(first, "n-before")).toMatchObject({ type: "cadre-plugin-bridge.result" });
@@ -729,12 +920,14 @@ describe("PluginFrameController", () => {
     expect(original.dataset.cadrePluginDocument).toBe("revoked");
     expect(original.isConnected).toBe(false);
 
-    // A new element in the same host, with its own identity and its own grant. Its `load` is
-    // already on its way (the element is in the document), so the handshake is captured now.
+    // A new element in the same host, at once -- the document read for this tab is kept, so the
+    // rebuild does not wait on the machine -- with its own identity and its own grant. Its `load`
+    // is already on its way (the element is in the document), so the handshake is captured now.
     const rebuilt = controller.frame!;
     expect(rebuilt).not.toBe(original);
     expect(host.childElementCount).toBe(1);
     expect(host.firstElementChild).toBe(rebuilt);
+    expect(source.reads).toHaveLength(1);
     const secondLoading = loadFrame(rebuilt);
     // The replaced document holds nothing: its port is answered by nobody.
     expect(await call(first, "n-after-reload")).toBeUndefined();
@@ -749,6 +942,7 @@ describe("PluginFrameController", () => {
     installRuntime(() => true);
     const { controller, host } = mountInDocument();
     controller.setTarget(TARGET);
+    await settle();
 
     // Within the budget every reload is answered with a rebuild...
     for (let i = 0; i < PLUGIN_FRAME_REBUILD_BUDGET; i += 1) {
@@ -771,6 +965,7 @@ describe("PluginFrameController", () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     const { controller, host } = mountInDocument();
     controller.setTarget(TARGET);
+    await settle();
     const original = controller.frame!;
     await loadFrame(original);
     controller.clear();
@@ -782,7 +977,7 @@ describe("PluginFrameController", () => {
     controller.dispose();
   });
 
-  it("subscribes once while it holds a target and leaks nothing when cleared or disposed", () => {
+  it("subscribes once while it holds a target and leaks nothing when cleared or disposed", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     expect(pluginRegistryListenerCount()).toBe(0);
 
@@ -792,6 +987,7 @@ describe("PluginFrameController", () => {
     controller.setTarget(TARGET);
     controller.setTarget({ ...TARGET, sessionId: "s-2" });
     controller.setTarget({ ...TARGET, sessionId: "s-3" });
+    await settle();
     expect(pluginRegistryListenerCount()).toBe(1); // One per controller, not one per target.
 
     controller.clear();
@@ -806,6 +1002,7 @@ describe("PluginFrameController", () => {
     // Disposed for good: no later call may resurrect it.
     controller.setTarget(TARGET);
     controller.attachTo(document.createElement("div"));
+    await settle();
     expect(pluginRegistryListenerCount()).toBe(0);
     expect(controller.frame).toBeUndefined();
   });
@@ -813,15 +1010,20 @@ describe("PluginFrameController", () => {
 
 /**
  * The gate `pluginFrameLoader.ts` adds on top of the roster: a tab may exist and be *enabled* and
- * still get no frame, because a packaged build must never create this iframe at the same-origin
- * fallback path while it is still waiting for the frame document -- see `pluginFrameLoader.ts`'s
- * header for why that would transiently reopen the exact defect the `srcdoc` design exists to close.
+ * still get no frame, because a packaged build must never create this iframe at any URL of its own
+ * while it is still waiting for the loader document -- see `pluginFrameLoader.ts`'s header for why
+ * that would transiently reopen the exact defect the `srcdoc` design exists to close.
  */
-describe("PluginFrameController against the plugin frame document", () => {
+describe("PluginFrameController against the plugin frame loader", () => {
+  beforeEach(() => {
+    setPluginAssetSource(packageSource());
+  });
+
   afterEach(() => {
     resetPluginRegistry();
     resetPluginHostRuntime();
     resetPluginFrameLoaderForTest();
+    resetPluginAssetsForTest();
     document.body.replaceChildren();
   });
 
@@ -840,7 +1042,7 @@ describe("PluginFrameController against the plugin frame document", () => {
         version: "0.1.0",
         engines: { cadre: "*" },
         permissions: ["network", "storage"],
-        contributions: [{ kind: "editor" as const, id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } }],
+        contributions: [{ kind: "editor" as const, id: "asset-studio.editor", title: "Asset Studio", entry: ENTRY, scope: { min: "project", max: "session" } }],
       },
       enabled,
     };
@@ -853,10 +1055,11 @@ describe("PluginFrameController against the plugin frame document", () => {
     return { controller, host, frames: () => [...host.querySelectorAll("iframe")] };
   }
 
-  it("builds no frame while the origin is still resolving, even for an already-enabled roster", () => {
+  it("builds no frame while the loader is still resolving, even for an already-enabled roster", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     const { controller, frames } = mount();
     controller.setTarget(TARGET);
+    await settle();
     expect(frames()).toHaveLength(0);
     controller.dispose();
   });
@@ -865,24 +1068,27 @@ describe("PluginFrameController against the plugin frame document", () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     const { controller, frames } = mount();
     controller.setTarget(TARGET);
+    await settle();
     expect(frames()).toHaveLength(0);
 
-    setPluginFrameLoaderForTest({ kind: "ready", srcdoc: FRAME_DOC }, ASSET_STUDIO_BUNDLE_URL);
+    setPluginFrameLoaderForTest({ kind: "ready", srcdoc: LOADER_DOC });
     // `whenPluginFrameLoaderResolved()`'s waiters are woken through a real `.then()`, which is a
     // microtask even when the promise it is chained off was already resolved -- so the retried
-    // `reconcile()` has not run yet the instant `setPluginFrameLoaderForTest` returns.
-    await Promise.resolve();
+    // `reconcile()` has not run yet the instant `setPluginFrameLoaderForTest` returns, and the
+    // document read it starts is another.
+    await settle();
     expect(frames()).toHaveLength(1);
-    expect(frames()[0]!.srcdoc).toBe(FRAME_DOC);
+    expect(frames()[0]!.srcdoc).toBe(LOADER_DOC);
     controller.dispose();
   });
 
-  it("gives the frame exactly the document the origin seam resolved, and never a URL", () => {
+  it("gives the frame exactly the loader document the boot fetch resolved, and never a URL", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
-    const other = "<!doctype html><p>another build</p>";
-    setPluginFrameLoaderForTest({ kind: "ready", srcdoc: other }, ASSET_STUDIO_BUNDLE_URL);
+    const other = "<!doctype html><p>another build's loader</p>";
+    setPluginFrameLoaderForTest({ kind: "ready", srcdoc: other });
     const { controller, frames } = mount();
     controller.setTarget(TARGET);
+    await settle();
 
     expect(frames()).toHaveLength(1);
     expect(frames()[0]!.srcdoc).toBe(other);
@@ -890,16 +1096,17 @@ describe("PluginFrameController against the plugin frame document", () => {
     controller.dispose();
   });
 
-  it("never builds a frame once the document is reported blocked, even though the roster says enabled", () => {
+  it("never builds a frame once the loader is reported blocked, even though the roster says enabled", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
-    setPluginFrameLoaderForTest({ kind: "blocked" }, ASSET_STUDIO_BUNDLE_URL);
+    setPluginFrameLoaderForTest({ kind: "blocked" });
     const { controller, frames } = mount();
     controller.setTarget(TARGET);
+    await settle();
     expect(frames()).toHaveLength(0);
     controller.dispose();
   });
 
-  it("is never blank: the origin wait is a waiting state, and a blocked origin is a gone one", async () => {
+  it("is never blank: the loader wait is a waiting state, and a blocked loader is a gone one", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     const shown: unknown[] = [];
     const controller = new PluginFrameController(() => {}, { placeholder: { show: (state) => shown.push(state), hide: () => shown.push("hidden") } });
@@ -908,26 +1115,31 @@ describe("PluginFrameController against the plugin frame document", () => {
     controller.setTarget(TARGET);
     expect(shown).toEqual([{ kind: "waiting", reason: "document-pending" }]);
 
-    setPluginFrameLoaderForTest({ kind: "ready", srcdoc: FRAME_DOC }, ASSET_STUDIO_BUNDLE_URL);
-    await Promise.resolve();
+    setPluginFrameLoaderForTest({ kind: "ready", srcdoc: LOADER_DOC });
+    await settle();
     expect(shown.at(-1)).toBe("hidden");
     expect(host.querySelectorAll("iframe")).toHaveLength(1);
     controller.dispose();
 
-    setPluginFrameLoaderForTest({ kind: "blocked" }, ASSET_STUDIO_BUNDLE_URL);
+    setPluginFrameLoaderForTest({ kind: "blocked" });
     const blocked: unknown[] = [];
     const again = new PluginFrameController(() => {}, { placeholder: { show: (state) => blocked.push(state), hide: () => blocked.push("hidden") } });
     again.attachTo(document.createElement("div"));
     again.setTarget(TARGET);
-    expect(blocked).toEqual([{ kind: "gone", reason: "no-bundle" }]);
+    await settle();
+    expect(blocked).toEqual([{ kind: "gone", reason: "no-document" }]);
     again.dispose();
   });
 
-  it("still refuses no-bundle contributions without ever waiting on the asset origin", () => {
-    // "pending" forever in this case: if the wait were entered, this test would hang rather than
-    // fail, which is exactly the bug a bundle check ordered after it would risk.
-    const { controller, frames } = mount();
-    controller.setTarget({ pluginId: "other-plugin", contributionId: "other.editor", sessionId: "s-1", machineId: "m-1" });
+  it("refuses a contribution with no document without ever waiting on the loader", async () => {
+    // "pending" forever in this case: if the wait were entered, the placeholder would say
+    // `document-pending` rather than the terminal verdict, which is exactly the bug a document check
+    // ordered after it would risk.
+    const shown: unknown[] = [];
+    const controller = new PluginFrameController(() => {}, { placeholder: { show: (state) => shown.push(state), hide: () => shown.push("hidden") } });
+    const host = document.createElement("div");
+    controller.attachTo(host);
+    controller.setTarget({ pluginId: "other-plugin", contributionId: "other.service", sessionId: "s-1", machineId: "m-1" });
     setMachinePlugins("m-1", [
       {
         manifest: {
@@ -936,12 +1148,14 @@ describe("PluginFrameController against the plugin frame document", () => {
           version: "9.0.0",
           engines: { cadre: "*" },
           permissions: [],
-          contributions: [{ kind: "editor" as const, id: "other.editor", title: "Newer", entry: "editor/index.js", scope: { min: "project", max: "session" } }],
+          contributions: [{ kind: "service" as const, id: "other.service", name: "Newer", runtime: "daemon" as const, scope: { min: "project", max: "session" } }],
         },
         enabled: true,
       },
     ]);
-    expect(frames()).toHaveLength(0);
+    await settle();
+    expect(host.querySelectorAll("iframe")).toHaveLength(0);
+    expect(shown.at(-1)).toEqual({ kind: "gone", reason: "no-document" });
     controller.dispose();
   });
 });
