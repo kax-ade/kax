@@ -8750,6 +8750,42 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "settings-account-approvals",
+    title: "Settings - Account (machine waiting)",
+    description: "A second machine waiting to be added, with the code to compare against its screen.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      const signedIn: JoinedServer = { ...RELAY_USER, usk: accountKey.secretKey, deviceId: "d-self" };
+      store.setState({ servers: [signedIn] });
+      // The panel lists over a bearer token from *this membership's* context, so a row with no
+      // token renders the "sign in on this server" line instead of the list.
+      store.getState().ensureContextForServer(signedIn);
+      store.getState().patchContext(signedIn.serverId, (ctx) => {
+        if (ctx.identity) ctx.identity.accessToken = "scenario-token";
+      });
+      // A fixed key, so the six digits in the screenshot are the same every run -- a random one
+      // changes the image on every capture and reviews as a diff.
+      const joinerKey = "5dc35fmmk4uBIQAfDTw2u4FkTvQrd20HV5oGbEslO4c=";
+      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
+        provisioned: true,
+        recoveryPublicKey: accountKey.publicKey,
+        devicesMissingWrap: ["d-2"],
+        rootWrapKinds: ["code", "password"],
+        secure: false,
+      });
+      const listImpl: AccountSettingsProps["listImpl"] = async () => [
+        { deviceId: "d-self", publicKey: RELAY_USER.publicKey, name: "This machine", revokedAt: null },
+        { deviceId: "d-2", publicKey: joinerKey, name: "Ada's laptop", revokedAt: null },
+      ];
+      return renderComponent(
+        store,
+        controller,
+        <AccountSettings statusImpl={statusImpl} listImpl={listImpl} />,
+      );
+    },
+  },
+  {
     id: "recovery-ceremony",
     title: "Recovery Ceremony",
     description: "Manual quorum share entry for guardian or org-key recovery.",

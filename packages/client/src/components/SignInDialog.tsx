@@ -12,6 +12,7 @@ import { CredentialsStep, type Credentials } from "./signin/CredentialsStep.js";
 import { RelayStep } from "./signin/RelayStep.js";
 import { RelayCheckStep } from "./signin/RelayCheckStep.js";
 import { RecoverWithCode, ShowRecoveryCode } from "./signin/RecoveryStep.js";
+import { AwaitApproval } from "./signin/AwaitApproval.js";
 
 /**
  * Joining a server: name it, prove who you are, enrol this device.
@@ -70,6 +71,7 @@ export function SignInDialog({
   enrolmentDeps,
   initialRelayUrl,
   officialRelayUrl,
+  approvalPollMs,
 }: {
   onClose: () => void;
   onSignedIn: (server: JoinedServer) => void;
@@ -104,6 +106,11 @@ export function SignInDialog({
    * there is no official relay to offer and the address box is the front door.
    */
   officialRelayUrl?: string;
+  /**
+   * How often the approval screen re-checks. Only tests and screenshots pass it — a screenshot that
+   * kept polling on the real interval would still be issuing requests when it was captured.
+   */
+  approvalPollMs?: number;
 }) {
   const t = useT();
   /*
@@ -314,14 +321,39 @@ export function SignInDialog({
         ) : null}
 
         {step.kind === "recover" ? (
-          <RecoverWithCode
-            server={step.server}
-            token={step.token}
-            status={step.status}
-            fetchImpl={fetchImpl}
-            onRecovered={(server) => onSignedIn(server)}
-            onSkipped={() => onSignedIn(step.server)}
-          />
+          <div className="grid gap-3">
+            {/*
+              Two ways through, in the order most people will take them, and both on one screen.
+
+              Approval is first because it is the one that needs nothing kept: a machine you are
+              already signed in on can let this one in, whereas the code has to have been written
+              down when the account was created. Presenting them as a choice rather than a fallback
+              matters -- `enrolDevice` already checked for an approval and found none, so this screen
+              is reached with *neither* available yet, and stacking them as "try this, else that"
+              would suggest the code is a consolation prize for a failed approval.
+            */}
+            <AwaitApproval
+              server={step.server}
+              fetchImpl={fetchImpl}
+              // Taken off the same bag the enrolment chain uses, rather than a prop of its own: a
+              // test that stubbed one and not the other would have this screen polling a real relay
+              // while the chain above it was fully faked.
+              claimImpl={enrolmentDeps?.claimApproval}
+              pollMs={approvalPollMs}
+              // No `live` guard here: the same reasoning as `RecoverWithCode` applies, and
+              // `AwaitApproval` holds its own -- it stops polling when it unmounts, so this can
+              // only fire from a mounted tree.
+              onApproved={(server) => onSignedIn(server)}
+            />
+            <RecoverWithCode
+              server={step.server}
+              token={step.token}
+              status={step.status}
+              fetchImpl={fetchImpl}
+              onRecovered={(server) => onSignedIn(server)}
+              onSkipped={() => onSignedIn(step.server)}
+            />
+          </div>
         ) : null}
 
         {step.kind === "failed" ? (

@@ -365,13 +365,51 @@ confidentiality and the UI cannot present two contradictory switches.
    migration of existing accounts to normal mode on next sign-in by a root-holder, and enforcement
    point 2.
 3. **Device certificates + UPK pinning** — protocol, relay storage, `refresh_grantees` verification.
-4. **The approval handshake** — pending requests, SAS, deletion of `fulfilMissingWraps`, and wiring
-   `getRecoveryWrap` / `openUskFromDeviceWrap`. **Not before slice 3**: wiring the read half without
-   the approval gate converts today's dead code into a live auto-escrow.
+4. **The approval handshake** — SAS, deletion of `fulfilMissingWraps`, wiring `getRecoveryWrap` /
+   `openUskFromDeviceWrap`, and the flip from warning to refusing. **Not before slice 3**: wiring
+   the read half without the approval gate converts today's dead code into a live auto-escrow.
 5. **Relay-URL identity collapse** (§1.2) — key membership on the relay's own identity rather than the
    URL used to reach it.
 
 Slice ordering is a security constraint, not a preference: 4 must not precede 3.
+
+### 10.1 What slice 4 settled that this document had left open
+
+Three things were decided while building it, and each is a change to what is written above.
+
+**No pending-request table.** §5 assumed the relay would grow one. It does not need to: a device
+that has registered its key and holds no wrap **is** the request, and the relay already reports
+exactly that set as `devicesMissingWrap`. A second piece of server state saying the same thing
+would only give the two a way to disagree. The cost is that the approver's list cannot show
+"requested at 14:32"; the benefit is that it cannot show a request for a device that does not
+exist. Slice 4 therefore needed **no relay change at all** — `PUT /auth/devices/{id}/cert` and
+`POST /auth/recovery/wrap` are both gated on *ownership* rather than self, which is what an
+approver acting on another of its user's devices requires.
+
+**Refusal is gated on the pin, not on a certified peer.** §3's warn-before-refuse migration left
+the trigger unstated, and the obvious reading — refuse once some device on the account is certified
+— is *defeatable by omission*: that condition is computed from the relay's own directory answer, so
+a relay that wants uncertified keys admitted leaves the certified rows out, and the condition never
+binds on the one party it exists to bind. An independent review found this. The trigger is
+`Binding.ownerRecoveryPublicKey` instead: written locally when an operator enrols the machine, so
+the relay has no say in whether it exists, and it is the right signal by construction because the
+field arrived *with* certificates. The migration is consequently **per machine** rather than per
+account — existing machines stay permissive until re-enrolled, new ones are strict from their first
+connection — and no operator has to know to turn anything on. `devices: None` and `devices: []` are
+refused on a pinned machine for the same reason: both take `devices_of`'s legacy single-key
+fallback, so either would otherwise be a one-field bypass of the whole mechanism.
+
+**Skipping recovery now costs something, and is told so.** A device that takes *Continue without
+recovery* holds no root, so it can never self-certify and can only be admitted by approval. Before
+the flip that cost only recovery; now it costs session data on any account whose machines are
+pinned. The sentence beside the button says so, because the alternative is a machine whose sign-in
+plainly succeeded and whose sessions quietly never arrive.
+
+**Still open after slice 4:** sharee devices are not certificate-checked. Only the *owner's*
+directory answer is filtered, because certifying a sharee's device needs that sharee's root and the
+daemon has no enrolment-time moment at which to pin their UPK. The same relay-inserted-device
+attack therefore remains available against shared sessions, and closing it is its own design
+question rather than an oversight here.
 
 ## 11. Remediation for the affected account
 

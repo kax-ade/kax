@@ -44,6 +44,7 @@ pub enum CertVerdict {
     Ok,
     /// No certificate at all. **Not invalid**: every device enrolled before certificates existed
     /// has none, and no backfill is possible because only a device holding the root can sign one.
+    /// Refused only once the account has some other certified device — see [`admit_owner_devices`].
     NoCert,
     /// Issued for a different account. Only reachable when two accounts share a root, which is why
     /// signing `userId` is not enough on its own — it takes this comparison.
@@ -129,39 +130,74 @@ fn loggable(value: &str) -> String {
     cleaned
 }
 
-/// What an owner's device set looks like against the root this machine pinned, as log lines.
+/// The owner's device set, with the keys this machine will not seal to removed.
+///
+/// [`OwnerAdmission::owner`] is the directory answer to hand on to the grantee map; `lines` is what
+/// to write to the log. One function rather than an audit beside a filter, because two of those
+/// drift: a report that says "refused" while the filter still seals is worse than either.
+#[derive(Debug, Clone)]
+pub struct OwnerAdmission {
+    /// The directory answer with refused devices dropped. Otherwise the input, unchanged.
+    pub owner: MachineOwnerResponse,
+    /// What to log about it. Never includes key material — an id and a reason are the whole line.
+    pub lines: Vec<String>,
+}
+
+/// Decide which of an owner's device keys may be sealed to, and what to say about the rest.
 ///
 /// # A pure function, returning lines rather than emitting them
 ///
 /// The alternative was a method on the forwarder that logged directly, and it would have been
-/// untestable without standing up a relay — so the one thing worth asserting (that the audit says
-/// the right thing about a given directory answer) would have gone uncovered. This takes the two
-/// inputs and answers with the output; the forwarder's only job is to emit what comes back.
+/// untestable without standing up a relay — so the one thing worth asserting (that this reaches the
+/// right verdict about a given directory answer) would have gone uncovered. This takes the inputs
+/// and answers with the output; the forwarder's only job is to act on what comes back.
 ///
-/// # Why it only reports
+/// # When an uncertified key is refused, and why it is not simply always
 ///
-/// Every device enrolled before certificates existed has none, and no backfill is possible — only a
-/// device holding the account root can sign one. On the day this ships the whole fleet is
-/// uncertified, so a daemon that refused an uncertified key would stop sealing to every device at
-/// once. Refusing belongs with the approval flow that covers the devices which *cannot*
-/// self-certify; until then the useful thing is to make the state visible.
+/// Every device enrolled before certificates existed has none, and **no backfill is possible** —
+/// only a device holding the account root can sign one. So a daemon that refused every uncertified
+/// key would, on the day this ships, stop sealing to every device on every account at once. That is
+/// not a security posture, it is an outage.
 ///
-/// # What the pin adds
+/// A certificate that is *present and wrong* is therefore always refused, and a **missing** one is
+/// refused only when this machine is in **strict** mode:
 ///
-/// The relay serves both the certificates and the root they are checked against, so with no pin
-/// this only asks the relay whether it agrees with itself. A pin is recorded at enrolment, at a
-/// moment an operator chose, and from then on a substituted root is a mismatch rather than the
-/// truth. With no pin the audit still runs against the relay's claim, because the other verdicts —
-/// a certificate for the wrong device, or one that does not verify — are meaningful even from a
-/// source that could have chosen the root.
+/// ```text
+/// strict = this machine pinned an owner root at enrolment
+///        || some device in this answer is validly certified
+/// ```
 ///
-/// Never includes key material: an id and a reason are the whole of each line.
+/// # Why the pin is the load-bearing half of that condition
+///
+/// The second clause alone was the first version of this rule, and an independent review showed it
+/// is **defeatable at will**: it is computed from the relay's own answer, so a relay that wants
+/// uncertified keys admitted simply omits the certified rows. The condition would then read as a
+/// migration allowance while in fact never binding on the one party it is meant to bind.
+///
+/// The pin is not defeatable that way, because it is *local*: `Binding.ownerRecoveryPublicKey` is
+/// written when an operator enrols the machine, and the relay has no say in whether it exists. It
+/// also happens to be exactly the right signal — the field arrived with certificates, so a machine
+/// with a pin was enrolled by a build that knows about them, and a machine without one predates the
+/// whole mechanism. That makes the migration *per machine* rather than per account: existing
+/// machines stay permissive until they are re-enrolled, new ones are strict from their first
+/// connection, and no operator has to know to turn anything on.
+///
+/// The second clause is kept because it is strictly additional: an unpinned machine that can see a
+/// certified device has learned the same thing about the account, and there is no reason to admit an
+/// uncertified key beside it.
+///
+/// # It cannot leave an account with nothing
+///
+/// A non-strict machine refuses nothing missing, and a strict machine's owner is the person who
+/// enrolled it — whose client certifies itself at sign-in whenever it holds the root, and can be
+/// approved when it does not. The one who is refused is a device that took *Continue without
+/// recovery*, which is what the sentence beside that button now says.
 #[must_use]
-pub fn audit_owner_devices(
+pub fn admit_owner_devices(
     pinned: Option<&str>,
     machine_id: &str,
     owner: &MachineOwnerResponse,
-) -> Vec<String> {
+) -> OwnerAdmission {
     let mut lines = Vec::new();
     let reported = owner.upk.as_deref().unwrap_or_default();
     let pinned = pinned.unwrap_or_default();
@@ -189,29 +225,135 @@ pub fn audit_owner_devices(
     // Prefer the pin; fall back to the relay's claim so the other verdicts still mean something on
     // a machine enrolled before the field existed.
     let root = if pinned.is_empty() { reported } else { pinned };
+    let unchanged = || OwnerAdmission {
+        owner: owner.clone(),
+        lines: lines.clone(),
+    };
     if root.is_empty() {
-        return lines;
+        return unchanged();
     }
-    for device in owner.devices.iter().flatten() {
-        let verdict = verify_device_cert(
-            root,
-            &owner.user_id,
-            device.device_id.as_deref(),
-            &device.public_key,
-            device.cert.as_ref(),
-            device.sig.as_deref(),
-        );
-        if verdict.accepted() {
-            continue;
+    /*
+     * `None` is a relay that cannot enumerate devices, and what to do about it depends on whether
+     * this machine is strict.
+     *
+     * `grants::devices_of` reads `None` as "fall back to the single `publicKey`" -- a key this same
+     * relay chose, with no certificate anywhere near it. Raised in review, and the finding is right:
+     * passing `None` through unconditionally is a one-field bypass of everything below, and the most
+     * convenient one for a hostile relay to use.
+     *
+     * On a machine with no pin it is passed through anyway, because that machine predates
+     * certificates and refusing would be the outage the doc comment describes. On a pinned machine
+     * it is a downgrade -- the relay served this machine an enumerated, root-bearing answer once,
+     * which is where the pin came from -- and it is refused as one.
+     */
+    let strict_by_pin = !pinned.is_empty();
+    let Some(devices) = owner.devices.as_ref() else {
+        if !strict_by_pin {
+            return unchanged();
         }
         lines.push(format!(
-            "relay: an owner device key is not certified by the account root ({}); sealing to it \
-             anyway for now (machine={machine_id} device={})",
-            verdict.reason(),
-            loggable(device.device_id.as_deref().unwrap_or("<unnamed>")),
+            "relay: this relay served no owner device list at all, on a machine that pinned an \
+             owner root at enrolment (machine={machine_id}); refusing to fall back to the single \
+             key it reports, because nothing certifies it",
         ));
+        return OwnerAdmission {
+            owner: MachineOwnerResponse {
+                devices: Some(Vec::new()),
+                // Cleared for the reason given below: an empty list alone takes the same legacy
+                // fallback, so the key has to go with it or the refusal is decorative.
+                public_key: String::new(),
+                ..owner.clone()
+            },
+            lines,
+        };
+    };
+
+    let verdicts: Vec<CertVerdict> = devices
+        .iter()
+        .map(|device| {
+            verify_device_cert(
+                root,
+                &owner.user_id,
+                device.device_id.as_deref(),
+                &device.public_key,
+                device.cert.as_ref(),
+                device.sig.as_deref(),
+            )
+        })
+        .collect();
+    /*
+     * Strict, and the two clauses are not interchangeable.
+     *
+     * `any_certified` is derived from the relay's own answer, so on its own it is defeatable by
+     * omission -- a relay that wants uncertified keys admitted just leaves the certified rows out,
+     * and the condition never binds on the one party it exists to bind. That was the first version
+     * of this rule and an independent review broke it. `strict_by_pin` is local and the relay has no
+     * say in it, which is what makes the gate hold; `any_certified` stays because it is strictly
+     * additional information about the account.
+     */
+    let strict = strict_by_pin || verdicts.iter().any(|verdict| verdict.accepted());
+
+    let mut admitted = Vec::with_capacity(devices.len());
+    for (device, verdict) in devices.iter().zip(&verdicts) {
+        let refuse = match verdict {
+            CertVerdict::Ok => false,
+            CertVerdict::NoCert => strict,
+            _ => true,
+        };
+        let id = loggable(device.device_id.as_deref().unwrap_or("<unnamed>"));
+        if refuse {
+            lines.push(format!(
+                "relay: refusing to seal to an owner device key ({}); it will receive no session \
+                 keys until it is certified by the account root, which signing in on it does \
+                 (machine={machine_id} device={id})",
+                verdict.reason(),
+            ));
+            continue;
+        }
+        if !verdict.accepted() {
+            lines.push(format!(
+                "relay: an owner device key is not certified by the account root ({}); sealing to \
+                 it anyway, because this machine predates certificates and no device on this \
+                 account is certified yet (machine={machine_id} device={id})",
+                verdict.reason(),
+            ));
+        }
+        admitted.push(device.clone());
     }
-    lines
+
+    /*
+     * Nothing admitted needs `public_key` cleared as well, and that is not belt-and-braces.
+     *
+     * `grants::devices_of` takes the legacy fallback on an **empty** list as well as an absent one --
+     * a documented decision there, so that an owner served a malformed answer degrades to the
+     * pre-#180 single-key shape rather than losing every grant. Left alone, that fallback would seal
+     * to `owner.public_key`, which for a modern relay is `devices[0].publicKey` -- the very key just
+     * refused. Clearing it hands that fallback the one shape its own doc comment accounts for: a
+     * grantee with an empty key, which `seal_key_to` refuses with a line. So "seal to nobody" is
+     * expressed in the vocabulary that already exists, at the cost of one more log line per publish.
+     *
+     * **Unconditional on `admitted.is_empty()`**, not qualified by the input having been non-empty.
+     * Raised in review: the first version carried `&& !devices.is_empty()`, which left the key in
+     * place for an answer of `Some([])` -- and since `devices_of` takes the legacy fallback on an
+     * empty list too, a relay could bypass every check above by sending an empty list beside a key
+     * it controls. There is nothing to preserve in the other direction: `devices_of`'s own doc notes
+     * that a relay deriving `publicKey` from `devices[0]` must send `""` for an empty list, so
+     * clearing it changes nothing for an honest one.
+     */
+    let public_key = if admitted.is_empty() {
+        String::new()
+    } else {
+        owner.public_key.clone()
+    };
+
+    OwnerAdmission {
+        owner: MachineOwnerResponse {
+            devices: Some(admitted),
+            public_key,
+            ..owner.clone()
+        },
+        lines,
+    }
 }
 
 /// Check a device key against the root this daemon pinned at enrolment.
