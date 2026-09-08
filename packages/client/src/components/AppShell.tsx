@@ -1,4 +1,3 @@
-import { PluginSidebar } from "./PluginSidebar.js";
 import { GearZeroSyncNotice } from "./GearZeroSyncNotice.js";
 import { PluginAgentTargetDialog } from "./PluginAgentTargetDialog.js";
 import { PluginTargetDialog } from "./PluginTargetDialog.js";
@@ -605,7 +604,6 @@ export function AppShell() {
             Members are somewhere you go rather than a mode that covers the app.
           */}
           <WorkspaceNav />
-          <PluginSidebar />
           <PluginAgentTargetDialog />
           <PluginTargetDialog />
           {/* Beside `SpawnFailureNotice` because it is there for the same reason: the failures

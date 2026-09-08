@@ -1,11 +1,12 @@
+import { openPluginEditor } from "./_plugin-menu.js";
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
 for (const name of ["2D Asset Studio", "UI Studio", "3D Asset Studio"]) {
   test(`${name} opens without a chat and repeated clicks focus the same tab`, async ({ page }) => {
     await gotoScenario(page, "plugin-sidebar-standalone");
-    const sidebar = page.getByRole("region", { name: "Plugins", exact: true });
-    await sidebar.getByRole("button", { name: `Open ${name}`, exact: true }).click();
+    await expect(page.getByRole("region", { name: "Plugins", exact: true })).toHaveCount(0);
+    await openPluginEditor(page, name);
     const frame = page.locator(`[data-cadre-plugin-pane] iframe[title="${name}"]`);
     await expect(frame).toBeVisible();
     await expect(page.locator("[data-cadre-plugin-context]:visible")).toHaveText("Studio Workstation · C:/work/cadre");
@@ -23,7 +24,7 @@ for (const name of ["2D Asset Studio", "UI Studio", "3D Asset Studio"]) {
       await expect(viewer).toHaveAttribute("data-pbr-resources", "2");
       await expect(viewer).not.toHaveAttribute("data-pbr-error", /.+/);
     }
-    await sidebar.getByRole("button", { name: `Open ${name}`, exact: true }).click();
+    await openPluginEditor(page, name);
     const tabs = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
     expect(tabs.flatMap((group) => group.typeIds).filter((type) => type === "cadre.pluginEditor")).toHaveLength(1);
     await expect(page.getByRole("region", { name: "chats", exact: true }).getByRole("button", { name: /open session/ })).toHaveCount(0);

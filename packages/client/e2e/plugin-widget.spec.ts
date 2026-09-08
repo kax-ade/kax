@@ -1,3 +1,4 @@
+import { openPluginStore } from "./_plugin-menu.js";
 /**
  * The plugin widget layer, end to end: the Desktop Pet's `widget` contribution floating over the
  * workbench in a sandboxed frame that actually rendered its sprite, hidden and shown again from the
@@ -89,19 +90,19 @@ test.describe("plugin widget", () => {
     expect(grown).toBe(160 + Math.ceil(bubble!.height) + 6); // the bubble plus its 6px margin
   });
 
-  test("the plugins menu lists the widget as a checkbox that hides it and shows it again", async ({ page }) => {
+  test("the store details list the widget as a checkbox that hides it and shows it again", async ({ page }) => {
     await openScenario(page);
     await expect(widget(page)).toHaveCount(1);
 
-    await page.getByRole("button", { name: "Plugins", exact: true }).click();
-    const toggle = page.getByRole("menuitemcheckbox", { name: "Desktop Pet", exact: true });
-    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    await openPluginStore(page);
+    if (!(await page.getByRole("dialog").isVisible())) await page.getByRole("button", { name: "View details for Desktop Pet" }).click();
+    const toggle = page.getByRole("checkbox", { name: "Desktop Pet", exact: true });
+    await expect(toggle).toBeChecked();
     await toggle.click();
     await expect(widget(page)).toHaveCount(0);
 
-    await page.getByRole("button", { name: "Plugins", exact: true }).click();
-    await expect(page.getByRole("menuitemcheckbox", { name: "Desktop Pet", exact: true })).toHaveAttribute("aria-checked", "false");
-    await page.getByRole("menuitemcheckbox", { name: "Desktop Pet", exact: true }).click();
+    await expect(page.getByRole("checkbox", { name: "Desktop Pet", exact: true })).not.toBeChecked();
+    await page.getByRole("checkbox", { name: "Desktop Pet", exact: true }).click();
     await expect(widget(page)).toHaveCount(1);
     await expect(widget(page).locator("iframe").contentFrame().getByTestId("desktop-pet")).toBeVisible();
   });
@@ -111,8 +112,7 @@ test.describe("plugin widget", () => {
     await expect(widget(page)).toHaveCount(1);
     await page.evaluate(() => window.__cadreWorkbench!.setPluginInstalled("desktop-pet", false));
     await expect(widget(page)).toHaveCount(0);
-    await page.getByRole("button", { name: "Plugins", exact: true }).click();
-    await expect(page.getByRole("menuitemcheckbox", { name: "Desktop Pet", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("checkbox", { name: "Desktop Pet", exact: true })).toHaveCount(0);
   });
 
   test("an app-level widget needs no daemon: it stays through the machine going offline and its roster switch turning off", async ({ page }) => {
@@ -123,7 +123,8 @@ test.describe("plugin widget", () => {
     // A frame still alive after both is the proof: neither the roster nor the machine was consulted.
     await expect(widget(page)).toHaveCount(1);
     await expect(widget(page).locator("iframe").contentFrame().getByTestId("desktop-pet")).toBeVisible();
-    await page.getByRole("button", { name: "Plugins", exact: true }).click();
-    await expect(page.getByRole("menuitemcheckbox", { name: "Desktop Pet", exact: true })).toHaveAttribute("aria-checked", "true");
+    await openPluginStore(page);
+    await page.getByRole("button", { name: "View details for Desktop Pet" }).click();
+    await expect(page.getByRole("checkbox", { name: "Desktop Pet", exact: true })).toBeChecked();
   });
 });

@@ -54,3 +54,20 @@ describe("pluginWidgets", () => {
       .toEqual({ a: { hidden: true, dx: 1, dy: 2 }, c: { hidden: false, dx: 0, dy: 0 } });
   });
 });
+
+
+it("persists app-level disable separately and clears it on uninstall", () => {
+  const store = createSessionStore();
+  store.getState().setPluginInstalled("desktop-pet", true);
+  store.getState().setAppPluginEnabled("desktop-pet", false);
+  const saved = settingsFromDocument(globalThis.localStorage?.getItem("cadre.settings") ?? undefined);
+  expect(saved.installedPlugins).toEqual(["desktop-pet"]);
+  expect(saved.disabledAppPlugins).toEqual(["desktop-pet"]);
+  const reopened = createSessionStore({ settings: saved });
+  expect(reopened.getState().disabledAppPlugins).toEqual(["desktop-pet"]);
+  reopened.getState().setAppPluginEnabled("desktop-pet", true);
+  expect(reopened.getState().disabledAppPlugins).toEqual([]);
+  reopened.getState().setAppPluginEnabled("desktop-pet", false);
+  reopened.getState().setPluginInstalled("desktop-pet", false);
+  expect(reopened.getState().disabledAppPlugins).toEqual([]);
+});

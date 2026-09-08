@@ -49,3 +49,16 @@ it("mounts an app-level widget once and keeps its host through a chat switch", (
   expect(container.querySelector("[data-cadre-plugin-widget]")).toBe(host);
   expect(targets.length).toBe(before);
 });
+
+
+it("hides a disabled app widget without uninstalling it and restores it on Enable", () => {
+  const store = createSessionStore();
+  store.getState().setPluginInstalled("desktop-pet", true);
+  const { container } = render(<AppProvider value={{ store, controller: {} as Controller }}><PluginWidgetLayer /></AppProvider>);
+  expect(container.querySelector("[data-cadre-plugin-widget]")).not.toBeNull();
+  act(() => store.getState().setAppPluginEnabled("desktop-pet", false));
+  expect(store.getState().installedPlugins).toContain("desktop-pet");
+  expect(container.querySelector("[data-cadre-plugin-widget]")).toBeNull();
+  act(() => store.getState().setAppPluginEnabled("desktop-pet", true));
+  expect(container.querySelector("[data-cadre-plugin-widget]")).not.toBeNull();
+});

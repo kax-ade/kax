@@ -1,3 +1,4 @@
+import { selectEnabledAppPlugins } from "../store/enabledAppPlugins.js";
 /**
  * Plugin widgets floating over the workbench: one sandboxed frame per installed, shown `widget`
  * contribution. A widget is an `app`-level instance -- bound to no machine and no chat, gated by the
@@ -33,7 +34,7 @@ export function usePluginWidgetPrefs(pluginId: string, contributionId: string): 
 
 export function PluginWidgetLayer() {
   const store = useStoreApi();
-  const installed = useSessionState((s) => s.installedPlugins);
+  const installed = useSessionState(selectEnabledAppPlugins);
   // Registered once per layer, for as long as it lives: the frame's identity names this plugin and
   // contribution, so no other frame can reach these handlers.
   useEffect(() => registerDesktopPetBridge(store), [store]);

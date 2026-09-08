@@ -1,0 +1,101 @@
+import type { StoreApi } from "zustand/vanilla";
+import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import { createEngine, type Engine } from "../../engine/engine.js";
+import type { SessionState } from "../../store/store.js";
+import type { Controller } from "../../store/controller.js";
+
+/** A local control connection that never replaces the workspace's session transport. */
+export function createLocalPluginController(store: StoreApi<SessionState>, base: Controller, engine: Engine = createEngine()) {
+  let connection: Promise<void> | undefined;
+  let machineId: string | undefined;
+  let sequence = 0;
+  let applied = 0;
+  let revision = -1;
+  let disposed = false;
+  const cancel = new Set<() => void>();
+  function request<T extends DaemonEventMsg["type"]>(command: ClientCommandMsg, type: T): Promise<Extract<DaemonEventMsg, { type: T }>> {
+    if (disposed) return Promise.reject(new Error("Plugin Store closed"));
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const requestId = `local-plugins-${++sequence}`;
+      const finish = (error?: Error, event?: DaemonEventMsg) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer); unsubscribe(); cancel.delete(abort);
+        if (error) reject(error); else resolve(event as Extract<DaemonEventMsg, { type: T }>);
+      };
+      const abort = () => finish(new Error("Plugin Store closed"));
+      const unsubscribe = engine.onEvent((event) => {
+        if (type === "daemon.info.result" && event.type === type) { finish(undefined, event); return; }
+        if (!("requestId" in event) || event.requestId !== requestId) return;
+        if (event.type === "session.event" && event.event.kind === "error") finish(new Error(String((event.event.data as { message?: unknown }).message ?? "The daemon refused the change.")));
+        else if (event.type === type) finish(undefined, event);
+      });
+      const timer = setTimeout(() => finish(new Error("This machine did not respond. Try again.")), 15_000);
+      cancel.add(abort);
+      const state = store.getState();
+      if (engine.status() === "disconnected") { connection = undefined; revision = -1; applied = 0; }
+      connection ??= engine.connect(state.daemonUrl, { handshake: () => ({ type: "client.hello", userId: state.userId, name: state.name }) });
+      void connection.then(() => {
+        if (disposed || settled) return;
+        if (!engine.send({ ...command, requestId } as ClientCommandMsg)) finish(new Error("Could not reach this machine."));
+      }).catch((error: unknown) => { connection = undefined; finish(error instanceof Error ? error : new Error(String(error))); });
+    });
+  }
+  async function requireLocal(id: string) {
+    if (!machineId || id !== machineId) throw new Error("Plugins can only be managed on this machine.");
+    const info = await request({ type: "daemon.info" }, "daemon.info.result");
+    if (info.machineId !== id) throw new Error("The local engine identity changed. Reopen Plugin Store.");
+  }
+  function applyRoster(result: Extract<DaemonEventMsg, { type: "machine.plugins.result" }>, seq: number) {
+    if (disposed || !machineId || (result.machineId !== undefined && result.machineId !== machineId)) return;
+    if (result.revision !== undefined) {
+      if (result.revision < revision) return;
+      revision = result.revision;
+    } else if (seq <= applied) return;
+    applied = Math.max(seq, applied);
+    store.getState().seedInstalledPlugins(result.plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.manifest.id));
+    store.getState().setMachinePlugins(machineId, result.plugins, { supportsProjectContext: result.supportsProjectContext, supportedLevels: result.supportedLevels }, "local");
+  }
+  const unsubscribeBroadcast = engine.onEvent((event) => {
+    if (event.type === "machine.plugins.result" && event.requestId === undefined && event.revision !== undefined) applyRoster(event, ++sequence);
+  });
+  async function roster(command: ClientCommandMsg) {
+    const seq = sequence + 1;
+    const result = await request(command, "machine.plugins.result");
+    if (result.machineId !== undefined && result.machineId !== machineId) throw new Error("Unexpected plugin machine.");
+    applyRoster(result, seq);
+    return result;
+  }
+  return {
+    async load() {
+      const info = await request({ type: "daemon.info" }, "daemon.info.result");
+      if (!info.machineId) throw new Error("Update the local engine to manage plugins from a shared workspace.");
+      const id = info.machineId;
+      machineId = id;
+      const previous = store.getState().contexts.get("local")?.machines.get(id);
+      store.getState().setMachines([{ ...previous, machineId: id, name: previous?.name ?? "This machine", online: true, capabilities: info.capabilities, lastSeenAt: info.startedAt }], "local");
+    },
+    dispose() { disposed = true; unsubscribeBroadcast(); for (const abort of [...cancel]) abort(); void engine.disconnect(); },
+    controller: {
+      ...base,
+      async readMachinePlugins(id) { await requireLocal(id); return roster({ type: "machine.plugins.read", machineId: id }); },
+      async setMachinePluginEnabled(id, pluginId, enabled) {
+        await requireLocal(id);
+        return roster({ type: "machine.plugins.setEnabled", machineId: id, pluginId, enabled });
+      },
+      async readMachineNode(id) {
+        await requireLocal(id);
+        const result = await request({ type: "machine.node.read", machineId: id }, "machine.node.result");
+        store.getState().setMachineNodeRuntime(id, result.resolution);
+        return result;
+      },
+      async readPluginConfig(id, pluginId) {
+        await requireLocal(id); return request({ type: "machine.plugins.config.read", machineId: id, pluginId }, "machine.plugins.config.result");
+      },
+      async writePluginConfig(id, pluginId, values, secrets) {
+        await requireLocal(id); return request({ type: "machine.plugins.config.write", machineId: id, pluginId, values: { ...values }, ...(secrets === undefined ? {} : { secrets: { ...secrets } }) }, "machine.plugins.config.result");
+      },
+    } satisfies Controller,
+  };
+}
