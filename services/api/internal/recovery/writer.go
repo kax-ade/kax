@@ -292,6 +292,27 @@ func (s *Session) ReplaceUserRecoveryCodeWrap(ctx context.Context, userID, recov
 		// neither does `GET /auth/recovery/code-wrap`'s 404 on the same path.
 		return fmt.Errorf("%w: no recovery key to re-wrap", ErrNotFound)
 	}
+	/*
+	 * The pairing, in the other direction -- and without it this route silently stops working.
+	 *
+	 * Repository.RootWraps prefers the *table*, so an update that touched only the column would
+	 * leave the pre-migration wrap winning: the relay would keep answering the old wrap, the code
+	 * the user has just written down would open nothing, and the only symptom would arrive the day
+	 * they tried to recover with it. Rotation is exactly the flow reached by someone who has
+	 * already lost their other options.
+	 *
+	 * `UpsertRootWrap` is not reused here: it re-runs HasRecoveryKey, whose `FOR UPDATE` the
+	 * statement above has already taken, and it would map its own miss to ErrNotFound after this
+	 * function has already established the precondition.
+	 */
+	if _, err := s.tx.ExecContext(ctx,
+		`INSERT INTO public."UserRootWrap" ("userId", kind, wrap)
+		 VALUES ($1, $2, $3)
+		 ON CONFLICT ("userId", kind) DO UPDATE
+		   SET wrap = EXCLUDED.wrap, "updatedAt" = CURRENT_TIMESTAMP`,
+		userID, string(RootWrapCode), recoveryCodeWrap); err != nil {
+		return fmt.Errorf("recovery: pairing a rotated code wrap to the root wrap table: %w", err)
+	}
 	return nil
 }
 

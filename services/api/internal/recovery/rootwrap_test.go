@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/AlayaCapybara/gear-cadre/services/api/internal/db"
 	"github.com/AlayaCapybara/gear-cadre/services/api/internal/dbtest"
 )
 
@@ -30,6 +31,18 @@ and the named test was seen **failing**; the mutation was then reverted.
 | the `total <= 1` check dropped from `DeleteRootWrap` | `TestDeleteRootWrapRefusesTheLastWrap` |
 | `HasRecoveryKey` gate dropped from `UpsertRootWrap` | `TestUpsertRootWrapRefusesAnUnprovisionedAccount` |
 */
+
+// newRepositoryOver opens a read-only Repository over an already-built fixture database, for the
+// tests that write through a Session and then have to read back the way a route would.
+func newRepositoryOver(t *testing.T, dsn string) *Repository {
+	t.Helper()
+	database, err := db.Open(testContext(t), db.Config{URL: dsn, Schema: writerTestSchema})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	return NewRepository(database.Reader)
+}
 
 // provisionedUser seeds a user with a root (a `recoveryPublicKey`) and a legacy code wrap, which
 // is what every account looked like before migration 00013.
@@ -247,6 +260,34 @@ func TestDeleteRootWrapClearsTheLegacyColumnForACodeWrap(t *testing.T) {
 	}
 	if column != nil {
 		t.Errorf("legacy column %q, want NULL: the retired code must not keep working after a rollback", *column)
+	}
+}
+
+// Rotating the recovery code must reach the *table*, not only the legacy column.
+//
+// This is a regression the read-through introduced and it is worth naming precisely. `RootWraps`
+// prefers the table, so an update touching only the column leaves the pre-migration wrap winning:
+// the relay keeps answering the old wrap, the code the user has just written down opens nothing,
+// and the only symptom arrives the day they try to recover with it -- which is the day they had
+// already run out of other options.
+func TestReplacingTheCodeWrapReachesTheRootWrapTable(t *testing.T) {
+	writer, _, dsn, ctx := newFixture(t, "rootwrap_rotation_pair")
+	provisionedUser(t, dsn, "u-1")
+	dbtest.SeedUserRootWrap(t, dsn, "u-1", "code", "OLD-WRAP")
+
+	if _, err := inOneWrite(ctx, writer, func(ctx context.Context, s *Session) (bool, error) {
+		return true, s.ReplaceUserRecoveryCodeWrap(ctx, "u-1", "ROTATED")
+	}); err != nil {
+		t.Fatalf("ReplaceUserRecoveryCodeWrap: %v", err)
+	}
+
+	repo := newRepositoryOver(t, dsn)
+	wraps, err := repo.RootWraps(ctx, "u-1")
+	if err != nil {
+		t.Fatalf("RootWraps: %v", err)
+	}
+	if len(wraps) != 1 || wraps[0].Wrap != "ROTATED" {
+		t.Errorf("wraps %+v, want the rotated wrap: the new code would otherwise open nothing", wraps)
 	}
 }
 
