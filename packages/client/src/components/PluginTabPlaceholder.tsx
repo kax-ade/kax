@@ -42,9 +42,10 @@ export function PluginTabPlaceholder({ state, target, title, onClose }: PluginTa
           : state.reason === "document-pending" ? t("workspace.pluginTab.waitingDocument", { plugin: title })
             : t("workspace.pluginTab.waitingSession")
     : state.reason === "disabled" ? t("workspace.pluginTab.goneDisabled", { plugin: title, machine: machineName })
-      : state.reason === "no-document" ? t("workspace.pluginTab.goneNoDocument", { plugin: title })
-        : state.reason === "no-loader" ? t("workspace.pluginTab.goneNoLoader", { plugin: title })
-          : t("workspace.pluginTab.goneSessionEnded");
+      : state.reason === "not-installed" ? t("workspace.pluginTab.goneNotInstalled", { plugin: title })
+        : state.reason === "no-document" ? t("workspace.pluginTab.goneNoDocument", { plugin: title })
+          : state.reason === "no-loader" ? t("workspace.pluginTab.goneNoLoader", { plugin: title })
+            : t("workspace.pluginTab.goneSessionEnded");
 
   const reopen = () => {
     void openPlugin({ store }, { pluginId: target.pluginId, contributionId: target.contributionId, title }, { machineId: target.machineId, workspacePath: target.workspacePath })
@@ -56,7 +57,7 @@ export function PluginTabPlaceholder({ state, target, title, onClose }: PluginTa
       className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground">
       <p className="max-w-md">{message}</p>
       <div className="flex flex-wrap justify-center gap-2">
-        {(state.kind === "gone" && state.reason === "disabled") && (
+        {(state.kind === "gone" && (state.reason === "disabled" || state.reason === "not-installed")) && (
           <Button size="sm" variant="outline" onClick={() => openPluginStore(target.machineId)}>{t("workspace.pluginTab.openStore")}</Button>
         )}
         {((state.kind === "gone" && state.reason === "session-ended") || (state.kind === "waiting" && state.reason === "session-unknown")) && canReopenForProject && (

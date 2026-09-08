@@ -4028,6 +4028,9 @@
         "enabled": {
           "type": "boolean"
         },
+        "iconFile": {
+          "$ref": "#/$defs/PluginIconFile"
+        },
         "installed": {
           "$ref": "#/$defs/PluginInstalled"
         },
@@ -5747,10 +5750,48 @@
       ]
     },
     "PluginIcon": {
+      "type": "object",
+      "properties": {
+        "glyph": {
+          "$ref": "#/$defs/PluginIconGlyph"
+        },
+        "tone": {
+          "$ref": "#/$defs/PluginIconTone"
+        }
+      },
+      "required": [
+        "glyph",
+        "tone"
+      ],
+      "additionalProperties": false
+    },
+    "PluginIconFile": {
       "type": "string",
       "enum": [
-        "icon.png",
-        "icon.svg"
+        "icon.svg",
+        "icon.png"
+      ]
+    },
+    "PluginIconGlyph": {
+      "type": "string",
+      "enum": [
+        "canvas",
+        "volume",
+        "interface",
+        "play",
+        "companion",
+        "theme"
+      ]
+    },
+    "PluginIconTone": {
+      "type": "string",
+      "enum": [
+        "violet",
+        "emerald",
+        "sky",
+        "rose",
+        "amber",
+        "slate"
       ]
     },
     "PluginId": {
@@ -5825,9 +5866,6 @@
           "minLength": 1,
           "maxLength": 2000
         },
-        "icon": {
-          "$ref": "#/$defs/PluginIcon"
-        },
         "permissions": {
           "type": "array",
           "items": {
@@ -5845,6 +5883,9 @@
           "items": {
             "$ref": "#/$defs/PluginSettingField"
           }
+        },
+        "icon": {
+          "$ref": "#/$defs/PluginIcon"
         }
       },
       "required": [

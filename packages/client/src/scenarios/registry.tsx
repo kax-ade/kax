@@ -221,6 +221,8 @@ declare global {
       setMachinePluginEnabled(pluginId: string, enabled: boolean): void;
       /** Test hook: take this scenario's machine offline or bring it back, as a `machine.list` refresh would. */
       setMachineOnline(online: boolean): void;
+      /** Test hook: the app-wide layer -- what the Plugin Store's Install/Uninstall records. */
+      setPluginInstalled(pluginId: string, installed: boolean): void;
       /** Test hook: end one chat, as a `session.lifecycle` with `change: "ended"` would. */
       endSession(sessionId: string): void;
       /**
@@ -2320,6 +2322,9 @@ function WorkbenchBoot({
           // roster is first seeded in `workbenchScenario`.
           mirrorMachinePlugins(machineId, next);
         },
+        setPluginInstalled(pluginId: string, installed: boolean) {
+          store.getState().setPluginInstalled(pluginId, installed);
+        },
         setMachineOnline(online: boolean) {
           // Going offline forgets the roster (the controller does that for real); coming back
           // re-answers it at once, standing in for the daemon this scenario does not have.
@@ -2754,7 +2759,7 @@ function workbenchScenario(
         || (options.godotPlayEnabled === true && plugin.manifest.id === "godot-play")
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "gear-zero-sync"),
     }));
-    store.getState().setMachinePlugins("machine-studio", enabled, { supportsProjectContext: true, supportedLevels: ["machine", "project", "session"] });
+    seedPluginRoster(store, "machine-studio", enabled, { supportsProjectContext: true, supportedLevels: ["machine", "project", "session"] });
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
     // paths read this, never the store -- see `pluginRegistry.ts`'s header). A real boot keeps the
     // two in step through `Controller.settlePlugins`; this scenario has no controller round trip
@@ -3562,6 +3567,16 @@ const MACHINE_MODELS_FRESH: MachineModel[] = [
   { vendor: "gemini", id: "gemini-3.7-flash", label: "Gemini 3.7 Flash", source: "vendor" },
   { vendor: "gemini", id: "gemini-3-pro", label: "gemini-3-pro", source: "custom" },
 ];
+
+/**
+ * Seed one machine's roster the way `Controller.applyPlugins` lands a real `machine.plugins.result`:
+ * the roster row, and -- once, for a store that never recorded one -- the app-wide installed set from
+ * what is enabled there (spec §3). Scenarios must do both, or nothing is offered anywhere.
+ */
+function seedPluginRoster(store: StoreApi<SessionState>, machineId: string, plugins: readonly MachinePluginStateMsg[], capability?: Parameters<SessionState["setMachinePlugins"]>[2]): void {
+  store.getState().setMachinePlugins(machineId, plugins, capability);
+  store.getState().seedInstalledPlugins(plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.manifest.id));
+}
 
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
@@ -9210,13 +9225,21 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
+      // The roster this machine answers with, flipped in place by the enable write below: the two
+      // layers (spec §3) are only provable when Install can land its machine half without a daemon.
+      let roster: readonly MachinePluginStateMsg[] = BUNDLED_PLUGIN_ROSTER;
       return renderComponent(
         store,
         {
           ...controller,
           readMachinePlugins: async (machineId) => {
-            store.getState().setMachinePlugins(machineId, BUNDLED_PLUGIN_ROSTER);
-            return { plugins: BUNDLED_PLUGIN_ROSTER, broken: [] };
+            seedPluginRoster(store, machineId, roster);
+            return { plugins: roster, broken: [] };
+          },
+          setMachinePluginEnabled: async (machineId, pluginId, enabled) => {
+            roster = roster.map((plugin) => (plugin.manifest.id === pluginId ? { ...plugin, enabled } : plugin));
+            store.getState().setMachinePlugins(machineId, roster);
+            return { plugins: roster, broken: [] };
           },
         },
         <PluginStorePage />,
@@ -9241,7 +9264,7 @@ export const SCENARIOS: Scenario[] = [
         {
           ...controller,
           readMachinePlugins: async (machineId) => {
-            store.getState().setMachinePlugins(machineId, BUNDLED_PLUGIN_ROSTER);
+            seedPluginRoster(store, machineId, BUNDLED_PLUGIN_ROSTER);
             return { plugins: BUNDLED_PLUGIN_ROSTER, broken: [] };
           },
         },
@@ -9256,7 +9279,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
-      store.getState().setMachinePlugins("machine-studio", BUNDLED_PLUGIN_ROSTER);
+      seedPluginRoster(store, "machine-studio", BUNDLED_PLUGIN_ROSTER);
       return renderComponent(
         store,
         {
@@ -9276,7 +9299,7 @@ export const SCENARIOS: Scenario[] = [
       seedMachineSettings(store);
       store.getState().setActiveSession("chat-scratch");
       const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: true }));
-      store.getState().setMachinePlugins("machine-studio", plugins);
+      seedPluginRoster(store, "machine-studio", plugins);
       return renderComponent(
         store,
         {
@@ -9309,7 +9332,7 @@ export const SCENARIOS: Scenario[] = [
         { directory: "/home/ada/.cadre/plugins/sprite-tools", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")" },
         { directory: "/home/ada/.cadre/plugins/legacy-pixel", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)" },
       ];
-      store.getState().setMachinePlugins("machine-studio", plugins, { broken });
+      seedPluginRoster(store, "machine-studio", plugins, { broken });
       return renderComponent(
         store,
         {
@@ -9328,7 +9351,7 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
       const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: plugin.manifest.id === "zero-theme" }));
-      store.getState().setMachinePlugins("machine-studio", plugins);
+      seedPluginRoster(store, "machine-studio", plugins);
       return renderComponent(
         store,
         {
@@ -9347,7 +9370,7 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: "light", themeId: "zero-theme-zero", fonts: ZERO_FONTS });
       seedMachineSettings(store);
       const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: true }));
-      store.getState().setMachinePlugins("machine-studio", plugins);
+      seedPluginRoster(store, "machine-studio", plugins);
       return renderComponent(
         store,
         {

@@ -56,6 +56,7 @@ import {
   scopeKey,
   type SelectionMemory,
 } from "./selectionMemory.js";
+import { readPluginWidgetPrefs, type PluginWidgetPrefs } from "../workbench/pluginWidgets.js";
 import {
   clearDraft,
   draftIsDurable,
@@ -253,6 +254,22 @@ export interface SessionState {
    * {@link selectionMemory}.
    */
   collapsedMachines: Record<string, true>;
+  /**
+   * The plugins this app has installed -- the app-wide layer of plugin enablement, over the
+   * per-machine `enabled` bit each daemon holds (spec §3, D5). An `app`-level contribution (a theme,
+   * the pet) is offerable iff its plugin is here; a machine-level one iff it is here **and** enabled
+   * on the machine. `undefined` means this install has never recorded an answer: nothing is
+   * installed, and the first roster to arrive seeds the set from what was enabled there, so an
+   * existing user keeps their plugins. Strict rather than permissive on purpose: "everything until
+   * told otherwise" would flash the pet at every fresh boot until the roster landed.
+   */
+  installedPlugins?: string[];
+  /**
+   * Where each plugin widget sits and whether it is showing, keyed by `JSON.stringify([pluginId,
+   * contributionId])`. Lived in its own `localStorage` key before the GUI document existed;
+   * `hostInstall.ts` adopts that key once. See `workbench/pluginWidgets.ts`.
+   */
+  pluginWidgets: Record<string, PluginWidgetPrefs>;
   /**
    * Which rounds of which conversations the reader has opened or folded **by hand**.
    *
@@ -811,6 +828,12 @@ export interface SessionState {
   /** Forget every past query. The list is a record of what the user typed, so it must be erasable. */
   clearRecentSearches(): void;
   setMachineCollapsed(machineId: string, collapsed: boolean): void;
+  /** Add or remove one plugin from the app-wide installed set (spec §3). Persists. */
+  setPluginInstalled(pluginId: string, installed: boolean): void;
+  /** Record the installed set for an install that never had one; a no-op once any answer exists. */
+  seedInstalledPlugins(pluginIds: readonly string[]): void;
+  /** Replace the widget preferences wholesale; `workbench/pluginWidgets.ts` is the only writer. */
+  setPluginWidgets(prefs: Record<string, PluginWidgetPrefs>): void;
   /**
    * Record the reader's expansion choice for one round, or withdraw it with `undefined`.
    *
@@ -896,6 +919,8 @@ interface PersistedSettings {
   keybindings: KeyBindings;
   selectionMemory: SelectionMemory;
   collapsedMachines: Record<string, true>;
+  installedPlugins?: string[];
+  pluginWidgets: Record<string, PluginWidgetPrefs>;
   roundMemory: RoundMemory;
   machineNames: Record<string, string>;
   machineSessionViews: Record<string, MachineSessionView>;
@@ -978,6 +1003,7 @@ function defaultSettings(): PersistedSettings {
     keybindings: DEFAULT_KEYBINDINGS,
     selectionMemory: emptySelectionMemory(),
     collapsedMachines: {},
+    pluginWidgets: {},
     roundMemory: {},
     machineNames: {},
     machineSessionViews: {},
@@ -1032,6 +1058,12 @@ function loadRecentSearches(value: unknown): string[] {
  * a machine id the roster no longer has costs one dead entry, and dropping it here would forget the
  * fold on a machine that is merely offline.
  */
+/** `undefined` for anything but an array: absence is the "never recorded" state and must not be invented. */
+function loadInstalledPlugins(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((id): id is string => typeof id === "string" && id.length > 0);
+}
+
 function loadCollapsedMachines(value: unknown): Record<string, true> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const collapsed: Record<string, true> = {};
@@ -1310,6 +1342,8 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       // Same rule: `parsed` is a cast rather than a parse, so a hand-edited file could put anything
       // here. Both are validated entry by entry and a bad entry costs that entry.
       collapsedMachines: loadCollapsedMachines(parsed.collapsedMachines),
+      installedPlugins: loadInstalledPlugins(parsed.installedPlugins),
+      pluginWidgets: readPluginWidgetPrefs(parsed.pluginWidgets),
       roundMemory: loadRoundMemory(parsed.roundMemory),
       machineNames: loadMachineNames(parsed.machineNames),
       machineSessionViews: loadMachineSessionViews(parsed.machineSessionViews),
@@ -1684,6 +1718,8 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     recentSearches: s.recentSearches,
     selectionMemory: s.selectionMemory,
     collapsedMachines: s.collapsedMachines,
+    installedPlugins: s.installedPlugins,
+    pluginWidgets: s.pluginWidgets,
     roundMemory: s.roundMemory,
     machineNames: s.machineNames,
     machineSessionViews: s.machineSessionViews,
@@ -1986,6 +2022,8 @@ export function createSessionStore(options: {
     lastServerId: initial.lastServerId,
     selectionMemory: initial.selectionMemory,
     collapsedMachines: initial.collapsedMachines,
+    installedPlugins: initial.installedPlugins,
+    pluginWidgets: initial.pluginWidgets,
     roundMemory: initial.roundMemory,
     machineNames: initial.machineNames,
     machineSessionViews: initial.machineSessionViews,
@@ -2711,6 +2749,21 @@ export function createSessionStore(options: {
      * again" are one state. The alternative accumulates an entry per machine the user has ever
      * clicked, in a document that is rewritten whole on every write.
      */
+    setPluginInstalled: (pluginId, installed) => {
+      const current = get().installedPlugins ?? [];
+      if (current.includes(pluginId) === installed) return;
+      set({ installedPlugins: installed ? [...current, pluginId] : current.filter((id) => id !== pluginId) });
+      saveSettings(currentSettings(get));
+    },
+    seedInstalledPlugins: (pluginIds) => {
+      if (get().installedPlugins !== undefined) return;
+      set({ installedPlugins: [...new Set(pluginIds)] });
+      saveSettings(currentSettings(get));
+    },
+    setPluginWidgets: (prefs) => {
+      set({ pluginWidgets: prefs });
+      saveSettings(currentSettings(get));
+    },
     setMachineCollapsed: (machineId, collapsed) => {
       const current = get().collapsedMachines;
       if ((current[machineId] === true) === collapsed) return;

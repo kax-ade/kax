@@ -211,16 +211,22 @@ describe("PluginManifest as a package manifest", () => {
     expect(PluginManifest.safeParse({ ...base, engines: { cadre: "" } }).success).toBe(false);
   });
 
-  it("constrains entries to frame/ and service/ file names and the icon to the two root names", () => {
+  it("constrains entries to frame/ and service/ file names", () => {
     const editor = (entry: string) => PluginManifest.safeParse({ ...base, contributions: [{ ...base.contributions[0], entry }] }).success;
     expect(editor("frame/x.html")).toBe(true);
     expect(editor("x.html")).toBe(false);
     expect(editor("frame/../x.html")).toBe(false);
     expect(editor("frame/a/b.html")).toBe(false);
     expect(editor("frame/x.js")).toBe(false);
-    expect(PluginManifest.safeParse({ ...base, icon: "icon.svg" }).success).toBe(true);
-    expect(PluginManifest.safeParse({ ...base, icon: "icon.png" }).success).toBe(true);
-    expect(PluginManifest.safeParse({ ...base, icon: "frame/icon.png" }).success).toBe(false);
+  });
+
+  it("declares its icon as a glyph and a tone, never a file name", () => {
+    expect(PluginManifest.safeParse({ ...base, icon: { glyph: "canvas", tone: "violet" } }).success).toBe(true);
+    // The file at the package root is discovered by the daemon and reported on the roster
+    // (`MachinePluginState.iconFile`); a manifest naming one would be a manifest picking bytes.
+    expect(PluginManifest.safeParse({ ...base, icon: "icon.svg" }).success).toBe(false);
+    expect(PluginManifest.safeParse({ ...base, icon: { glyph: "canvas" } }).success).toBe(false);
+    expect(PluginManifest.safeParse({ ...base, icon: { glyph: "sprite", tone: "violet" } }).success).toBe(false);
   });
 
   it("a node service names an entry and its methods; a daemon one may omit both", () => {
@@ -271,6 +277,7 @@ describe("the roster and the asset read", () => {
       enabled: false,
       installed: { version: "1.0.0", source: "bundled", installedAt: "2026-09-08T00:00:00Z", platform: "win32-x64" },
       shadowed: { version: "0.9.0" },
+      iconFile: "icon.svg",
     });
     expect(state.success).toBe(true);
     const result = MachinePluginsResult.safeParse({
@@ -283,8 +290,22 @@ describe("the roster and the asset read", () => {
     expect(result.success).toBe(true);
   });
 
+  it("reports only the icon file the daemon saw, and only the two root names", () => {
+    const withIcon = (iconFile: unknown) =>
+      MachinePluginState.safeParse({
+        manifest: { id: "a", name: "A", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [] },
+        enabled: true,
+        iconFile,
+      }).success;
+    expect(withIcon("icon.svg")).toBe(true);
+    expect(withIcon("icon.png")).toBe(true);
+    expect(withIcon("frame/icon.png")).toBe(false);
+    expect(withIcon("icon.jpg")).toBe(false);
+  });
+
   it("machine.plugins.asset.read names a machine, a plugin and a package-relative path", () => {
     expect(MachinePluginsAssetReadCmd.safeParse({ type: "machine.plugins.asset.read", machineId: "m", pluginId: "a", path: "frame/a.editor.html", requestId: "r" }).success).toBe(true);
+    expect(MachinePluginsAssetReadCmd.safeParse({ type: "machine.plugins.asset.read", machineId: "m", pluginId: "a", path: "icon.svg", requestId: "r" }).success).toBe(true);
     expect(MachinePluginsAssetReadCmd.safeParse({ type: "machine.plugins.asset.read", machineId: "m", pluginId: "a", path: "../x", requestId: "r" }).success).toBe(false);
     expect(PLUGIN_ASSET_CHUNK).toBe("plugin.asset.chunk");
   });

@@ -1,7 +1,8 @@
 //! Where plugins come from: package directories, under two roots.
 //!
 //! A **package** is a directory with a `manifest.json` at its root and the files the manifest
-//! names beside it (`frame/<contribution>.html`, `service/<entry>.mjs`, `icon.*`). The **bundled
+//! names beside it (`frame/<contribution>.html`, `service/<entry>.mjs`) plus an optional `icon.svg`
+//! or `icon.png` at its root, which nothing declares and the loader probes for. The **bundled
 //! root** is what the app ships (`CADRE_PLUGIN_ROOT`, or the checkout's `plugins/*/dist`); the
 //! **installed root** is `<state_dir>/plugins/<id>/<version>/` (`crate::paths::plugins_dir`). One
 //! loader reads both, so the seven bundled plugins exercise the same code as a download.
@@ -16,7 +17,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use cadre_protocol::generated::{
-    MachinePluginBroken, PluginContribution, PluginIcon, PluginManifest, PluginServiceRuntime,
+    MachinePluginBroken, PluginContribution, PluginIconFile, PluginManifest, PluginServiceRuntime,
 };
 
 use crate::paths::InstalledPluginRecord;
@@ -95,6 +96,13 @@ pub struct LoadedPackage {
     pub installed: InstalledPluginRecord,
     /// The bundled version this installed package hides, when it hides one.
     pub shadowed: Option<String>,
+    /// The icon file **seen at the package root**, `icon.svg` before `icon.png`, or `None`.
+    ///
+    /// Discovered rather than declared. A manifest's `icon` is a glyph and a tone the client draws
+    /// from art it bundles (`PluginIcon`); the file is a separate, optional thing that only exists
+    /// if it is on disk, so a third-party manifest cannot claim one that is not — the daemon reports
+    /// what it found, and `readable_paths` serves exactly that.
+    pub icon_file: Option<PluginIconFile>,
 }
 
 impl LoadedPackage {
@@ -120,7 +128,7 @@ impl LoadedPackage {
     /// and the daemon-side code a service runs is not that.
     #[must_use]
     pub fn readable_paths(&self) -> Vec<String> {
-        let mut paths: Vec<String> = self.manifest.icon.map(icon_file_name).map(str::to_string).into_iter().collect();
+        let mut paths: Vec<String> = self.icon_file.map(icon_file_name).map(str::to_string).into_iter().collect();
         for contribution in &self.manifest.contributions {
             match contribution {
                 PluginContribution::PluginContributionEditor(editor) => paths.push(editor.entry.clone()),
@@ -206,7 +214,10 @@ pub fn validate_package(dir: &Path, manifest: &PluginManifest) -> Result<(), Str
     if !is_plugin_id(&manifest.id) {
         return Err(format!("id {:?} is not a plugin id", manifest.id));
     }
-    let mut named: Vec<&str> = manifest.icon.map(icon_file_name).into_iter().collect();
+    // The icon is not in this list: nothing declares it any more. It is probed off the directory
+    // (`discovered_icon_file`), so it exists by construction and a package without one is fine --
+    // the client falls back to the manifest's glyph, then to the contribution kind.
+    let mut named: Vec<&str> = Vec::new();
     let mut services = 0;
     for (index, contribution) in manifest.contributions.iter().enumerate() {
         match contribution {
@@ -338,9 +349,10 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
                                 continue;
                             }
                             let installed = bundled_record(&manifest);
+                            let icon_file = discovered_icon_file(&dir);
                             roster
                                 .packages
-                                .insert(manifest.id.clone(), LoadedPackage { manifest, dir, installed, shadowed: None });
+                                .insert(manifest.id.clone(), LoadedPackage { manifest, dir, installed, shadowed: None, icon_file });
                         }
                         Err(reason) => roster.broken.push(broken(&dir, reason)),
                     }
@@ -387,7 +399,8 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
         match loaded {
             Ok(manifest) => {
                 let shadowed = roster.packages.get(id).map(|bundled| bundled.manifest.version.clone());
-                roster.packages.insert(id.clone(), LoadedPackage { manifest, dir, installed: record.clone(), shadowed });
+                let icon_file = discovered_icon_file(&dir);
+                roster.packages.insert(id.clone(), LoadedPackage { manifest, dir, installed: record.clone(), shadowed, icon_file });
             }
             Err(reason) => roster.broken.push(broken(&dir, reason)),
         }
@@ -484,11 +497,22 @@ fn bundled_record(manifest: &PluginManifest) -> InstalledPluginRecord {
     }
 }
 
-/// The file an `icon` declaration names, at the package root.
-pub(crate) fn icon_file_name(icon: PluginIcon) -> &'static str {
+/// Which icon file a package directory actually holds, `icon.svg` before `icon.png`.
+///
+/// A probe, not a lookup: nothing declares this name. `icon.svg` wins because it is the one the
+/// bundled packages ship and the one that scales, and the client's package build probes in the same
+/// order (`packages/client/scripts/build-plugin-packages.mjs::packageIconFile`), so the file the
+/// daemon reports is the file the build copied.
+#[must_use]
+pub fn discovered_icon_file(dir: &Path) -> Option<PluginIconFile> {
+    [PluginIconFile::IconSvg, PluginIconFile::IconPng].into_iter().find(|icon| dir.join(icon_file_name(*icon)).is_file())
+}
+
+/// The name of a discovered icon file, at the package root.
+pub(crate) fn icon_file_name(icon: PluginIconFile) -> &'static str {
     match icon {
-        PluginIcon::IconPng => "icon.png",
-        PluginIcon::IconSvg => "icon.svg",
+        PluginIconFile::IconPng => "icon.png",
+        PluginIconFile::IconSvg => "icon.svg",
     }
 }
 
@@ -541,12 +565,13 @@ mod tests {
         dir
     }
 
-    /// A minimal editor package: manifest, icon, one frame document.
+    /// A minimal editor package: manifest, an `icon.svg` the manifest does not mention, one frame
+    /// document. The icon is on disk only -- `discovered_icon_file` is what finds it.
     fn write_package(dir: &Path, id: &str, version: &str, engines: &str, with_frame: bool) {
         std::fs::create_dir_all(dir.join("frame")).unwrap();
         std::fs::write(dir.join("manifest.json"), format!(r#"{{
             "id": "{id}", "name": "Pkg {id}", "version": "{version}", "engines": {{ "cadre": "{engines}" }},
-            "icon": "icon.svg", "permissions": [],
+            "permissions": [],
             "contributions": [{{ "kind": "editor", "id": "{id}.editor", "title": "E", "entry": "frame/{id}.editor.html",
                 "scope": {{ "min": "project", "max": "session" }} }}]
         }}"#)).unwrap();
@@ -676,6 +701,30 @@ mod tests {
         assert_eq!(roster.packages.keys().collect::<Vec<_>>(), ["twin"]);
         assert_eq!(roster.packages["twin"].dir, bundled.join("twin-1"));
         assert_eq!(roster.packages["twin"].readable_paths(), ["icon.svg", "frame/twin.editor.html"]);
+    }
+
+    /// The icon is what the loader **saw**, never what a manifest said: nothing declares it, so a
+    /// package with no icon file loads and simply has none to serve, and `icon.svg` wins over
+    /// `icon.png` the way the client's package build picks one.
+    #[test]
+    fn the_icon_file_is_probed_off_the_directory_and_svg_wins() {
+        let root = temp("icons");
+        let bundled = root.join("bundled");
+        write_package(&bundled.join("bare"), "bare", "1.0.0", "*", true);
+        std::fs::remove_file(bundled.join("bare").join("icon.svg")).unwrap();
+        write_package(&bundled.join("png"), "png", "1.0.0", "*", true);
+        std::fs::remove_file(bundled.join("png").join("icon.svg")).unwrap();
+        std::fs::write(bundled.join("png").join("icon.png"), "PNG").unwrap();
+        write_package(&bundled.join("both"), "both", "1.0.0", "*", true);
+        std::fs::write(bundled.join("both").join("icon.png"), "PNG").unwrap();
+
+        let roster = load_roster(&PackageRoots { bundled: Some(bundled), state_dir: root.join("state") }, &version());
+        assert!(roster.broken.is_empty(), "a package with no icon file still loads: {:?}", roster.broken);
+        assert_eq!(roster.packages["bare"].icon_file, None);
+        assert_eq!(roster.packages["bare"].readable_paths(), ["frame/bare.editor.html"]);
+        assert_eq!(roster.packages["png"].icon_file, Some(PluginIconFile::IconPng));
+        assert_eq!(roster.packages["png"].readable_paths(), ["icon.png", "frame/png.editor.html"]);
+        assert_eq!(roster.packages["both"].icon_file, Some(PluginIconFile::IconSvg));
     }
 
     /// A manifest with `id` and one editor entry as given, the frame file present at the path a

@@ -89,8 +89,13 @@ export const PluginContributionTitle = z.string().min(1).max(200);
 export const PluginEntry = z.string().regex(/^frame\/[A-Za-z0-9._-]+\.html$/);
 /** A Node service's entry: one file name under `service/`. */
 export const PluginServiceEntry = z.string().regex(/^service\/[A-Za-z0-9._-]+\.mjs$/);
-/** The icon file at the package root. Two names, nothing else, so an `<img>` never gets a path. */
-export const PluginIcon = z.enum(["icon.png", "icon.svg"]);
+/**
+ * The icon file the daemon found at a package root. A *discovered* name, not a declared one: it
+ * belongs to `MachinePluginState`, never to `PluginManifest`, so a third-party manifest cannot
+ * claim a file that is not on disk. Two names, nothing else, so an `<img>` never gets a path.
+ */
+export const PluginIconFile = z.enum(["icon.svg", "icon.png"]);
+export type PluginIconFileMsg = z.infer<typeof PluginIconFile>;
 /**
  * One running instantiation of a contribution — an open editor tab, a mounted widget — as
  * distinct from the contribution itself. A contribution is declared once in a manifest; a
@@ -266,16 +271,32 @@ export const PluginSettingField = z.object({
 });
 export type PluginSettingFieldMsg = z.infer<typeof PluginSettingField>;
 
+/**
+ * A plugin's artwork, as two *names* into sets the client bundles -- never a URL or a path, for the
+ * same reason `entry` is never read as one: a manifest is data, and data must not pick which bytes
+ * the host loads. A name this build does not know draws the fallback.
+ */
+export const PluginIconGlyph = z.enum(["canvas", "volume", "interface", "play", "companion", "theme"]);
+export type PluginIconGlyphMsg = z.infer<typeof PluginIconGlyph>;
+export const PluginIconTone = z.enum(["violet", "emerald", "sky", "rose", "amber", "slate"]);
+export type PluginIconToneMsg = z.infer<typeof PluginIconTone>;
+export const PluginIcon = z.object({
+  glyph: PluginIconGlyph,
+  tone: PluginIconTone,
+});
+export type PluginIconMsg = z.infer<typeof PluginIcon>;
+
 export const PluginManifest = z.object({
   id: PluginId,
   name: z.string().min(1).max(200),
   version: PluginVersion,
   engines: PluginEngines,
   description: z.string().min(1).max(2000).optional(),
-  icon: PluginIcon.optional(),
   permissions: z.array(PluginPermission),
   contributions: z.array(PluginContribution),
   settings: z.array(PluginSettingField).optional(),
+  /** Absent: the client falls back to the package's own icon file, then to the first contribution kind. */
+  icon: PluginIcon.optional(),
 });
 export type PluginManifestMsg = z.infer<typeof PluginManifest>;
 
@@ -330,6 +351,13 @@ export const PluginShadowed = z.object({ version: PluginVersion });
 export const MachinePluginState = z.object({
   manifest: PluginManifest,
   enabled: z.boolean(),
+  /**
+   * Which icon file the daemon actually saw at the package root -- `icon.svg` if it is there, else
+   * `icon.png`, else absent. Discovered rather than declared so a third-party manifest cannot name
+   * a file that is not on disk; a client may read it through `machine.plugins.asset.read`, whose
+   * `PluginAssetPath` already admits both names.
+   */
+  iconFile: PluginIconFile.optional(),
   /**
    * Optional because today's daemon does not send it: the package loader (spec 2026-09-08 §2.1)
    * is what fills it, for bundled and installed packages alike. A client reading a roster without

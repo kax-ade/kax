@@ -1,6 +1,11 @@
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import type { MachinePluginStateMsg } from "@cadre/protocol";
-import { bundledPluginManifest, pluginFrameEntry, pluginFrameSandbox } from "./pluginFrames.js";
+import { PluginManifest, type MachinePluginStateMsg } from "@cadre/protocol";
+import { bundledPluginManifest, bundledPluginManifests, pluginFrameEntry, pluginFrameSandbox } from "./pluginFrames.js";
+
+const PLUGINS_DIR = resolve(fileURLToPath(import.meta.url), "../../../../../plugins");
 
 const PALETTE = { bg: "#000000", surface: "#000000", fg: "#ffffff", muted: "#888888", border: "#444444", accent: "#00ff00", accentFg: "#000000", ok: "#00ff00", warn: "#ffff00", err: "#ff0000" };
 
@@ -68,5 +73,80 @@ describe("bundledPluginManifest", () => {
         expect(pluginFrameEntry({ manifest, enabled: true }, frame.id)?.entry, `${id} ${frame.id}`).toMatch(/^frame\/[A-Za-z0-9._-]+\.html$/);
       }
     }
+  });
+});
+
+/**
+ * The three registries a plugin lives in -- the manifest files on disk (what the daemon's package
+ * loader reads), this build's own copies of them, and `plugin-frames.json` (what actually builds a
+ * frame document into each package) -- must agree, and nothing at build time enforced it: a mismatch
+ * degraded silently to a tab with no frame. This is the fence. Ported from `pluginBundles.test.ts`
+ * when frame documents stopped being a URL table in this build and became files in a package.
+ */
+describe("bundled plugin registries agree", () => {
+  const FRAMES = JSON.parse(readFileSync(resolve(fileURLToPath(import.meta.url), "../../../plugin-frames.json"), "utf8")) as Record<string, { plugin?: string; loader?: boolean }>;
+  const manifestDirs = readdirSync(PLUGINS_DIR, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && readdirSync(resolve(PLUGINS_DIR, entry.name)).includes("manifest.json"))
+    .map((entry) => entry.name);
+
+  it("every manifest on disk is bundled by the client, byte for byte, and parses", () => {
+    expect(manifestDirs.length).toBeGreaterThan(0);
+    for (const dir of manifestDirs) {
+      const onDisk = JSON.parse(readFileSync(resolve(PLUGINS_DIR, dir, "manifest.json"), "utf8"));
+      expect(PluginManifest.safeParse(onDisk).success, dir).toBe(true);
+      expect(bundledPluginManifest(onDisk.id), `${dir}: bundled by the client`).toEqual(onDisk);
+    }
+    expect(bundledPluginManifests().map((manifest) => manifest.id).sort()).toEqual(
+      manifestDirs.map((dir) => JSON.parse(readFileSync(resolve(PLUGINS_DIR, dir, "manifest.json"), "utf8")).id as string).sort(),
+    );
+  });
+
+  it("every editor and widget contribution has a frame document built for it, and every built frame has a contribution", () => {
+    const declared = new Set<string>();
+    for (const manifest of bundledPluginManifests()) {
+      for (const contribution of manifest.contributions) {
+        if (contribution.kind !== "editor" && contribution.kind !== "widget") continue;
+        const entry = pluginFrameEntry({ manifest, enabled: true }, contribution.id);
+        expect(entry, `${manifest.id} ${contribution.id}: a frame document`).toBeDefined();
+        // `build-plugin-packages.mjs` builds `frame/<name>.html` from the `plugin-frames.json` key
+        // named for the contribution; without that entry the package would ship no document.
+        expect(FRAMES, `${contribution.id}: built by build-plugin-packages.mjs`).toHaveProperty(contribution.id);
+        expect(FRAMES[contribution.id]!.plugin, `${contribution.id}: built into its own package`).toBe(manifest.id);
+        declared.add(contribution.id);
+      }
+    }
+    // The reverse: a frame nothing declares is a document this build ships for no one. The loader is
+    // the one frame that is the app's rather than a package's, so it is excluded by name.
+    expect(Object.entries(FRAMES).filter(([, spec]) => spec.loader !== true).map(([name]) => name).sort()).toEqual([...declared].sort());
+  });
+
+  it("every declared icon names a glyph and a tone the client draws", () => {
+    for (const manifest of bundledPluginManifests()) {
+      if (!manifest.icon) continue;
+      expect(["canvas", "volume", "interface", "play", "companion", "theme"], `${manifest.id}: glyph`).toContain(manifest.icon.glyph);
+      expect(["violet", "emerald", "sky", "rose", "amber", "slate"], `${manifest.id}: tone`).toContain(manifest.icon.tone);
+    }
+  });
+
+  it("keeps the icon file the third-party path leans on beside every manifest that draws a glyph", () => {
+    /*
+      Two icon paths, and this holds the second one honest. A bundled manifest draws its `glyph`
+      from art this build ships, so its `icon.svg` is never *needed* by the app -- but the file is
+      what proves a stranger's package can have artwork at all: the daemon reports the file it found
+      (`MachinePluginState.iconFile`) and `PluginIcon` renders those bytes for a manifest with no
+      glyph. Deleting the six files would leave that path with nothing exercising it here.
+      gear-zero-sync has neither, deliberately, and draws its first contribution's kind.
+    */
+    for (const dir of manifestDirs) {
+      const manifest = JSON.parse(readFileSync(resolve(PLUGINS_DIR, dir, "manifest.json"), "utf8")) as { icon?: unknown };
+      if (manifest.icon === undefined) continue;
+      const hasFile = existsSync(resolve(PLUGINS_DIR, dir, "icon.svg")) || existsSync(resolve(PLUGINS_DIR, dir, "icon.png"));
+      expect(hasFile, `${dir}: an icon file on disk`).toBe(true);
+    }
+  });
+
+  it("computes the sandbox from permissions alone", () => {
+    expect(pluginFrameSandbox(["network", "storage"])).toBe("allow-scripts");
+    expect(pluginFrameSandbox(["downloads"])).toBe("allow-scripts allow-downloads");
   });
 });

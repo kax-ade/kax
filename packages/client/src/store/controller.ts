@@ -2688,6 +2688,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       pluginsApplied.set(machineId, seq);
     }
     store.getState().setMachinePlugins(machineId, snapshot.plugins, { supportsProjectContext: snapshot.supportsProjectContext, supportedLevels: snapshot.supportedLevels, broken: snapshot.broken }, store.getState().active.contextId);
+    // The app-wide installed set is seeded once, from the first roster this install ever sees: an
+    // existing user keeps the plugins they had enabled, and a fresh install records an empty answer.
+    // Nothing after that first answer re-seeds (spec §3).
+    store.getState().seedInstalledPlugins(snapshot.plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.manifest.id));
     mirrorMachinePlugins(machineId, snapshot.plugins);
     pluginRoster.set(machineId, { phase: "known" });
   }

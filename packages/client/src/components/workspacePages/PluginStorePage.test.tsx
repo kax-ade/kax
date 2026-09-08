@@ -160,6 +160,8 @@ function seed(options: {
   /** Whether the relay says this viewer may manage the remote machine -- what installs there need. */
   remoteManage?: boolean;
 } = {}) {
+  // A new store reads the document the last test's store wrote; every case starts unrecorded.
+  globalThis.localStorage?.clear();
   const store = createSessionStore();
   if (options.remote) {
     store.getState().addServer(SERVER);
@@ -177,6 +179,8 @@ function seed(options: {
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
     ...(options.broken === undefined ? {} : { pluginsBroken: options.broken }),
   }], options.remote ? SERVER.serverId : undefined);
+  // What the first roster would have seeded: the app-wide installed set mirrors what is enabled.
+  store.getState().seedInstalledPlugins((options.plugins ?? []).filter((plugin) => plugin.enabled).map((plugin) => plugin.manifest.id));
   if (options.remote) {
     // The relay's own answer about this viewer's role on the machine, as `GET /machines/access` files it.
     store.getState().setMachineAccess(
@@ -298,7 +302,8 @@ describe("PluginStorePage", () => {
     mount(seed({ plugins: [enabled(true), FUTURE_PLUGIN] }));
     const user = userEvent.setup();
 
-    expect(await screen.findByRole("heading", { name: "Installed on Studio" })).toBeDefined();
+    // Installed is the app-wide layer (spec §3): the strip names no machine.
+    expect(await screen.findByRole("heading", { name: "Installed plugins" })).toBeDefined();
     expect(screen.getByText("1 plugin")).toBeDefined();
     const tile = screen.getByRole("button", { name: "Asset Studio, installed. View details" });
     expect(screen.queryByRole("button", { name: "Desktop Pet, installed. View details" })).toBeNull();
@@ -454,7 +459,25 @@ describe("PluginStorePage", () => {
     expect(write).not.toHaveBeenCalled();
   });
 
-  it("uninstalls only after the daemon's roster changes", async () => {
+  /** Uninstalling is the app layer alone: recorded at once, no daemon write, the machine's bit left as it was. */
+  it("uninstalls app-wide at once, touching no machine", async () => {
+    const store = seed({ plugins: [enabled(true)], session: true });
+    const write = vi.fn(async () => ({ plugins: [enabled(true)], broken: [] }));
+    mount(store, controller({ setMachinePluginEnabled: write }));
+    const uninstall = await screen.findByRole("button", { name: "Uninstall Asset Studio" });
+
+    await userEvent.setup().click(uninstall);
+    expect(write).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByText("Installed")).toBeNull());
+    expect(store.getState().installedPlugins).toEqual([]);
+    expect(screen.getByRole("button", { name: "Install Asset Studio" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
+    // The machine still has it on; reinstalling needs no daemon round trip.
+    expect(store.getState().machines.get("m-1")?.plugins?.[0]?.enabled).toBe(true);
+  });
+
+  /** The per-machine layer: the switch writes to the daemon and reflects only what the daemon answered. */
+  it("turns a plugin off on the machine only after the daemon's roster changes", async () => {
     const store = seed({ plugins: [enabled(true)], session: true });
     let finish!: () => void;
     const pending = new Promise<void>((resolve) => { finish = resolve; });
@@ -465,16 +488,19 @@ describe("PluginStorePage", () => {
       return { plugins, broken: [] };
     });
     mount(store, controller({ setMachinePluginEnabled: write }));
-    const uninstall = await screen.findByRole("button", { name: "Uninstall Asset Studio" });
+    const off = await screen.findByRole("button", { name: "Turn Asset Studio off for Studio" });
+    expect(off.getAttribute("aria-pressed")).toBe("true");
 
-    await userEvent.setup().click(uninstall);
+    await userEvent.setup().click(off);
     expect(write).toHaveBeenCalledWith("m-1", "asset-studio", false);
     expect(screen.getByText("Installed")).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Turn Asset Studio off for Studio" }).getAttribute("aria-pressed")).toBe("true");
     act(() => finish());
 
-    await waitFor(() => expect(screen.queryByText("Installed")).toBeNull());
-    expect(screen.getByRole("button", { name: "Install Asset Studio" })).toBeDefined();
+    const on = await screen.findByRole("button", { name: "Turn Asset Studio on for Studio" });
+    expect(on.getAttribute("aria-pressed")).toBe("false");
+    // Still installed app-wide; only this machine says no, so nothing opens here.
+    expect(screen.getByText("Installed")).toBeDefined();
     expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
   });
 
@@ -540,7 +566,9 @@ describe("PluginStorePage", () => {
     expect(await screen.findByRole("button", { name: "View details for Asset Studio" })).toBeDefined();
     expect(screen.getByText("Installed")).toBeDefined();
     expect(screen.getAllByText("Offline").length).toBeGreaterThan(0);
-    expect((screen.getByRole("button", { name: "Uninstall Asset Studio" }) as HTMLButtonElement).disabled).toBe(true);
+    // The app layer needs no machine; the machine's own switch does.
+    expect((screen.getByRole("button", { name: "Uninstall Asset Studio" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Turn Asset Studio off for Studio" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
     expect(activeController.readMachinePlugins).not.toHaveBeenCalled();
   });
@@ -855,11 +883,17 @@ describe("PluginStorePage", () => {
    * plugin on (`RelayPluginsHost`), and of the relay's verdicts `manage` is the one that tracks
    * that. A workspace member who may write to the machine's sessions gets a read-only store.
    */
-  it("shows a remote machine's catalog read-only to a viewer who may write but not manage it", async () => {
+  it("lets a viewer who may write but not manage a remote machine install app-wide, but not switch it on there", async () => {
     openPluginStore();
-    mount(seed({ plugins: [PLUGIN], remote: true, remotePermission: "write", remoteManage: false }));
+    const write = vi.fn(async () => ({ plugins: [PLUGIN], broken: [] }));
+    mount(seed({ plugins: [PLUGIN], remote: true, remotePermission: "write", remoteManage: false }), controller({ setMachinePluginEnabled: write }));
     const install = await screen.findByRole("button", { name: "Install Asset Studio" });
-    expect((install as HTMLButtonElement).disabled).toBe(true);
+    expect((install as HTMLButtonElement).disabled).toBe(false);
     expect(screen.getByText("Unavailable")).toBeDefined();
+    await userEvent.setup().click(install);
+    // Installed for this app; the machine's bit is the owner's to flip, and nothing was sent.
+    expect(write).not.toHaveBeenCalled();
+    expect(await screen.findByText("Installed")).toBeDefined();
+    expect((screen.getByRole("button", { name: "Turn Asset Studio on for Studio" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

@@ -1,4 +1,4 @@
-import { pluginLevelOf } from "@cadre/protocol";
+import { pluginLevelOf, type MachinePluginStateMsg } from "@cadre/protocol";
 import { samePluginScope, validPluginScope, type PluginScope } from "./pluginContext.js";
 /**
  * The generic plugin editor tab -- one per connection, machine and session/project scope -- and its resource
@@ -130,12 +130,6 @@ export function deserializePluginEditor(raw: string): PluginEditorRef | undefine
  * is now asked per call, through the runtime seam -- see this module's header.
  */
 export interface PluginFrameTarget extends PluginPaneRef {
-  /**
-   * The machine whose roster gates this frame when the frame itself has no machine anchor -- an
-   * `app`-level widget, which until the app-wide installed set exists is still switched on per
-   * machine. Never sent to the frame: it is the gate, not an anchor.
-   */
-  rosterMachineId?: string;
   /** Human-readable frame title for accessibility; it is not bridge identity. */
   title?: string;
 }
@@ -146,8 +140,8 @@ function frameGate(target: { machineId?: string; rosterMachineId?: string }): st
 }
 
 /**
- * The manifest that describes this frame's plugin: the gating machine's roster entry, else this
- * build's bundled copy (an `app` frame with no machine, or a roster not yet read).
+ * The manifest that describes this frame's plugin: the machine's roster entry, else this build's
+ * bundled copy (an `app` frame with no machine, or a roster not yet read).
  */
 function frameManifest(target: { machineId?: string; rosterMachineId?: string; pluginId: string }) {
   const gate = frameGate(target);
@@ -157,12 +151,8 @@ function frameManifest(target: { machineId?: string; rosterMachineId?: string; p
 /**
  * Whether this frame may load, as the roster of its gating machine says. A frame with no gate at
  * all -- an `app` frame with nothing to consult -- is admitted when this build's own copy of the
- * manifest declares the contribution: there is no machine whose roster could say otherwise. (No
- * such frame exists yet: a widget is gated by the active session's machine, `rosterMachineId`, and
- * its document is that machine's, so a gateless frame would have nowhere to read it from.) Note
- * the two facts then come from different sources -- this `roster` from the bundled copy, but
- * `hasDocument` from the roster entry alone (`stateOf`), which a gateless frame has none of -- so
- * such a frame is `gone(no-document)`, not live, until a source for its document exists.
+ * manifest declares the contribution: there is no machine whose roster could say otherwise. The
+ * app-wide installed set is a separate fact and is not read here; see `pluginTabState`.
  */
 function frameStatus(target: { machineId?: string; rosterMachineId?: string; pluginId: string; contributionId: string }): PluginContributionStatus {
   const gate = frameGate(target);
@@ -171,7 +161,7 @@ function frameStatus(target: { machineId?: string; rosterMachineId?: string; plu
 }
 
 /** How the editor's document is hosted, as its manifest declares; a plain iframe unless it says `native`. */
-function frameKindOf(target: { machineId?: string; rosterMachineId?: string; pluginId: string; contributionId: string }): "iframe" | "native" {
+function frameKindOf(target: { machineId?: string; pluginId: string; contributionId: string }): "iframe" | "native" {
   const contribution = frameManifest(target)?.contributions.find((c) => c.id === target.contributionId);
   return contribution?.kind === "editor" && contribution.frame === "native" ? "native" : "iframe";
 }
@@ -388,6 +378,21 @@ export class PluginFrameController {
     return gate === undefined ? undefined : machinePlugin(gate, target.pluginId);
   }
 
+  /**
+   * The roster entry, else a stand-in built from this build's own copy of the manifest.
+   *
+   * The fallback is what lets an `app`-level contribution answer "is there a document for this?"
+   * with no daemon in reach at all -- the same fallback `frameManifest` makes, for the same reason.
+   * It cannot mislead a `machine`-level tab or deeper: those are only asked once `roster` has
+   * answered, and a roster that answered has an entry of its own.
+   */
+  private manifestEntry(target: PluginFrameTarget): MachinePluginStateMsg | undefined {
+    const entry = this.rosterEntry(target);
+    if (entry !== undefined) return entry;
+    const manifest = bundledPluginManifest(target.pluginId);
+    return manifest === undefined ? undefined : { manifest, enabled: true };
+  }
+
   /** The verdict for the current target, from the roster, its frame entry and the anchors seam. */
   private stateOf(target: PluginFrameTarget): PluginTabState {
     const runtime = pluginHostRuntime();
@@ -398,7 +403,8 @@ export class PluginFrameController {
       : runtime?.anchorState?.(target) ?? { machine: target.machineId === undefined ? "none" as const : "online" as const, session: target.sessionId === undefined ? "none" as const : "present" as const };
     return pluginTabState({
       level: pluginLevelOf(target) ?? "session",
-      hasDocument: pluginFrameEntry(this.rosterEntry(target), target.contributionId) !== undefined,
+      hasDocument: pluginFrameEntry(this.manifestEntry(target), target.contributionId) !== undefined,
+      installed: runtime?.isPluginInstalled?.(target.pluginId) ?? true,
       roster: frameStatus(target),
       ...anchors,
     });
@@ -435,9 +441,14 @@ export class PluginFrameController {
       /*
         The package's own document, read from its machine. The same waiting state as the loader's,
         for the same reason: the tab is never blank while something it needs is still on the wire.
-        `live` implies the roster answered and names a frame document (`pluginTabState` says
-        `gone(no-document)` otherwise); read again here for the entry itself and the version, and
-        take the entry from the roster as it stands now -- permissions and all -- not from the read.
+        `live` implies a frame document is named (`pluginTabState` says `gone(no-document)`
+        otherwise); read again here for the entry itself and the version, and take the entry from
+        the roster as it stands now -- permissions and all -- not from the read.
+
+        The **roster** entry, not `manifestEntry`'s fallback: bytes come from a machine's package,
+        so a plugin whose roster this build has only its own copy of has nowhere to read them from
+        and stays on `live` with no frame until one answers. The fallback exists to keep an
+        `app`-level tab out of `gone`, not to invent a document.
       */
       const plugin = this.rosterEntry(target);
       const frame = pluginFrameEntry(plugin, target.contributionId);

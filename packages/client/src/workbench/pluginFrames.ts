@@ -56,6 +56,15 @@ export function bundledPluginManifest(pluginId: string): PluginManifestMsg | und
 }
 
 /**
+ * Every manifest this build ships, in a fixed order -- what an `app`-level surface enumerates
+ * instead of a roster. Widgets are drawn from here and themes from the installed set, so both work
+ * with no daemon in reach (spec §3, D5).
+ */
+export function bundledPluginManifests(): readonly PluginManifestMsg[] {
+  return [...MANIFESTS.values()];
+}
+
+/**
  * The `sandbox` tokens a frame is created with. `allow-scripts` for every frame and never
  * `allow-same-origin`; `allow-downloads` only for a plugin whose manifest declares the `downloads`
  * permission -- Asset Studio's editor saves its exports from its own document. A widget that only

@@ -40,6 +40,7 @@ function setup(options: { projects?: ReturnType<typeof project>[]; plugins?: Mac
     store.getState().setMachinePlugins(id, plugins, true);
     mirrorMachinePlugins(id, plugins);
   }
+  for (const id of ["asset-studio", "3d-previewer"]) store.getState().setPluginInstalled(id, true);
   store.getState().applyEvent({ type: "project.list.result", projects: options.projects ?? [project("m1", "p1", "/game")] });
   seedSession(store, claudeSession("s1", "/game", { machineId: "m1" }), { active: true });
   const opened: { ref: Record<string, unknown>; machineId: string }[] = [];
@@ -114,6 +115,12 @@ describe("openPlugin", () => {
     store.getState().setMachinePlugins("m1", [studio, previewer], false);
     expect(await openPlugin(deps, STUDIO, { machineId: "m1", workspacePath: "/game" })).toEqual({ refused: "daemon-too-old" });
     expect(await openPlugin(deps, STUDIO, { machineId: "m1", workspacePath: "/game", sessionId: "s1" })).toBe("opened");
+  });
+
+  it("refuses a plugin the app has not installed, whatever the machine says", async () => {
+    const { deps, store } = setup();
+    store.getState().setPluginInstalled("asset-studio", false);
+    expect(await openPlugin(deps, STUDIO, { machineId: "m1", workspacePath: "/game", sessionId: "s1" })).toEqual({ refused: "not-installed" });
   });
 
   it("refuses a broken chain", async () => {

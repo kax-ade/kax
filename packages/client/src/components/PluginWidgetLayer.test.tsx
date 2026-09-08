@@ -8,7 +8,7 @@ import { claudeSession, seedSession } from "../scenarios/seed.js";
 import { PluginWidgetLayer } from "./PluginWidgetLayer.js";
 import { resetPluginRegistry, setMachinePlugins as mirrorMachinePlugins } from "../workbench/pluginRegistry.js";
 
-const targets = vi.hoisted(() => [] as { pluginId: string; machineId?: string; rosterMachineId?: string; sessionId?: string }[]);
+const targets = vi.hoisted(() => [] as { pluginId: string; machineId?: string; sessionId?: string }[]);
 vi.mock("../workbench/pluginPane.js", () => ({
   PluginFrameController: class {
     attachTo(): void {}
@@ -30,8 +30,7 @@ afterEach(() => { targets.length = 0; resetPluginRegistry(); });
 it("mounts an app-level widget once and keeps its host through a chat switch", () => {
   const store = createSessionStore();
   store.getState().setMachines([{ machineId: "m1", name: "Mac", online: true, capabilities: [], lastSeenAt: "" }]);
-  store.getState().setMachinePlugins("m1", [pet], true);
-  mirrorMachinePlugins("m1", [pet]);
+  store.getState().setPluginInstalled("desktop-pet", true);
   seedSession(store, claudeSession("s1", "/game", { machineId: "m1" }), { active: true });
   seedSession(store, claudeSession("s2", "/game", { machineId: "m1" }));
   const controller = {} as unknown as Controller;
@@ -39,8 +38,8 @@ it("mounts an app-level widget once and keeps its host through a chat switch", (
 
   const host = container.querySelector("[data-cadre-plugin-widget]");
   expect(host).not.toBeNull();
-  // Bound to no session and no machine: the roster of the active chat's machine is only the gate.
-  expect(targets.at(-1)).toMatchObject({ pluginId: "desktop-pet", rosterMachineId: "m1" });
+  // Bound to no session and no machine: the installed set alone put it here.
+  expect(targets.at(-1)).toMatchObject({ pluginId: "desktop-pet" });
   expect(targets.at(-1)!.machineId).toBeUndefined();
   expect(targets.at(-1)!.sessionId).toBeUndefined();
 

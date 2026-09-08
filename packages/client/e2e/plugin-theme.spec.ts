@@ -1,8 +1,10 @@
 /**
  * The Zero theme plugin, end to end: a `theme` contribution from an enabled plugin becomes the
  * window's theme, paints its tokens onto `<html>`, and the pop surface style reaches a real button
- * as a 2px border and a hard offset shadow. Disabling the plugin drops the window back to a
- * built-in without touching the saved choice, and re-enabling it restores the look.
+ * as a 2px border and a hard offset shadow. Uninstalling the plugin drops the window back to a
+ * built-in without touching the saved choice, and installing it again restores the look. A theme is
+ * an `app`-level contribution (spec §3): the app-wide *installed* set alone offers it, so neither a
+ * machine's roster switch nor the machine going offline may take it away.
  *
  * Computed styles rather than the inline variables alone, as `palette-alpha.spec.ts` does: a token
  * written to `<html>` proves the resolver ran, and only `getComputedStyle` on a button proves the
@@ -62,12 +64,12 @@ test.describe("plugin theme", () => {
     expect(page_font).toContain("Space Grotesk");
   });
 
-  test("disabling the plugin falls back to a built-in and re-enabling restores the saved choice", async ({ page }) => {
+  test("uninstalling the plugin falls back to a built-in and installing it again restores the saved choice", async ({ page }) => {
     await gotoScenario(page, "buddy-zero-theme");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     expect(await rootVar(page, "--background")).toBe(ZERO_LIGHT_BG);
 
-    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled("zero-theme", false));
+    await page.evaluate(() => window.__cadreWorkbench!.setPluginInstalled("zero-theme", false));
     await expect.poll(() => rootVar(page, "--background")).not.toBe(ZERO_LIGHT_BG);
     expect(await rootVar(page, "--shadow-pop")).toBe("0 0 #0000");
     expect(await rootVar(page, "--surface-border-width")).toBe("0px");
@@ -75,8 +77,22 @@ test.describe("plugin theme", () => {
     const shadow = await anyPopButton(page).evaluate((el) => getComputedStyle(el).boxShadow);
     expect(shadow).not.toMatch(/4px 4px 0/);
 
-    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled("zero-theme", true));
+    await page.evaluate(() => window.__cadreWorkbench!.setPluginInstalled("zero-theme", true));
     await expect.poll(() => rootVar(page, "--background")).toBe(ZERO_LIGHT_BG);
+    expect(await rootSurface(page)).toBe("pop");
+  });
+
+  test("an app-level theme needs no daemon: the roster switch and the machine going offline leave it painted", async ({ page }) => {
+    await gotoScenario(page, "buddy-zero-theme");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    expect(await rootVar(page, "--background")).toBe(ZERO_LIGHT_BG);
+
+    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled("zero-theme", false));
+    await page.evaluate(() => window.__cadreWorkbench!.setMachineOnline(false));
+    // Settle a render, then read: a fallback to a built-in would have landed by now (the test above
+    // observes it within one poll), so a still-painted token is the theme surviving, not a race.
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await rootVar(page, "--background")).toBe(ZERO_LIGHT_BG);
     expect(await rootSurface(page)).toBe("pop");
   });
 
