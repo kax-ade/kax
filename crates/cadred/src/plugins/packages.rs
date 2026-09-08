@@ -139,32 +139,63 @@ pub struct Roster {
     pub broken: Vec<MachinePluginBroken>,
 }
 
+/// The most a `manifest.json` may be. The seven bundled ones are under 4 KiB; a manifest is a
+/// description, and one a thousand times that size is not a manifest but a file the loader would
+/// otherwise read whole and hand to the JSON parser -- from a package directory the daemon did not
+/// write (an explicit `CADRE_PLUGIN_ROOT`, or plan 2's unpacked archive).
+pub const MANIFEST_MAX_BYTES: u64 = 1024 * 1024;
+
 /// Parse one `manifest.json` through the generated type.
 ///
 /// # Errors
 ///
-/// The file could not be read, or is not a `PluginManifest`. Both name the file, because the
-/// sentence ends up beside a directory path in a `broken` entry and "expected `,` at line 3" on
-/// its own does not say which file.
+/// The file could not be read, is over [`MANIFEST_MAX_BYTES`], or is not a `PluginManifest`. All
+/// name the file, because the sentence ends up beside a directory path in a `broken` entry and
+/// "expected `,` at line 3" on its own does not say which file.
 pub fn read_manifest(path: &Path) -> Result<PluginManifest, String> {
-    let raw = std::fs::read_to_string(path).map_err(|err| format!("manifest.json could not be read: {err}"))?;
+    use std::io::Read as _;
+    let could_not = |err: std::io::Error| format!("manifest.json could not be read: {err}");
+    let file = std::fs::File::open(path).map_err(could_not)?;
+    // The size from the open handle, then a read bounded at the cap plus one byte: the file checked
+    // is the file read, and a length that grows under the handle still cannot exceed the bound.
+    if file.metadata().map_err(could_not)?.len() > MANIFEST_MAX_BYTES {
+        return Err(format!("manifest.json is larger than {MANIFEST_MAX_BYTES} bytes"));
+    }
+    let mut raw = String::new();
+    file.take(MANIFEST_MAX_BYTES + 1).read_to_string(&mut raw).map_err(could_not)?;
+    if raw.len() as u64 > MANIFEST_MAX_BYTES {
+        return Err(format!("manifest.json is larger than {MANIFEST_MAX_BYTES} bytes"));
+    }
     serde_json::from_str(&raw).map_err(|err| format!("manifest.json is not a plugin manifest: {err}"))
 }
 
 /// The rules a parsed manifest still has to meet against the directory it sits in.
 ///
+/// 0. The `id` is one plain name in the Zod grammar (`PluginId`: lower-case, digits, `-`, at most
+///    one `.`). The generated type carries it as a bare `String`, and the id becomes a **path
+///    segment** on this side -- `<state_dir>/<id>.json` for its settings and secrets,
+///    `<state_dir>/plugins/<id>/` for an install -- so an id the schema would refuse is refused
+///    here before it can name a file outside the plugin's own.
 /// 1. A `node` service (the default when `runtime` is absent) names its `entry` and lists its
 ///    `methods`. This is the rule
 ///    `packages/protocol/src/plugins.ts::validatePluginManifest` states; it lives here as well
 ///    because the wire schema keeps both fields optional (a plain object, for the codegen's sake),
 ///    so the generated type cannot refuse a manifest that would leave the generic router with
-///    nothing to launch or nothing to admit.
+///    nothing to launch or nothing to admit. And there is at most **one** service contribution:
+///    routers are attached by plugin id (`PluginsShared::set_service`), so a second service would
+///    have no router to reach, and [`LoadedPackage::service_entry`] and
+///    `node_service::ServiceSpec::from_manifest` could otherwise pick different ones.
 /// 2. Every file the manifest names exists, and is *inside* the package. A missing frame document
 ///    is the package's defect, found now rather than as a blank pane later; a path with `..` in it
-///    would let a manifest name a file the daemon then serves from outside its directory. This
+///    would let a manifest name a file the daemon then serves from outside its directory. The
+///    path is held to the Zod grammar segment by segment (`[A-Za-z0-9._-]+`, joined by `/`),
+///    which is stricter than "no parent component": it also refuses a `\` or a `:` inside a
+///    segment, which `Path::components` reads as an ordinary name but a Windows `join` reads as a
+///    separator or a drive -- so the path checked here is the path [`package_file`] builds. This
 ///    checks the *path*, not what it resolves to: a symlink planted inside the package is the
 ///    unpacker's job to refuse (plan 2 rejects symlink entries), since by the time a directory is
-///    loaded here it is either the app's own bundle or something that unpacker admitted.
+///    loaded here it is either the app's own bundle or something that unpacker admitted, and
+///    `asset.read` canonicalizes what it serves in any case.
 ///
 /// # Errors
 ///
@@ -172,13 +203,21 @@ pub fn read_manifest(path: &Path) -> Result<PluginManifest, String> {
 /// `validatePluginManifest`'s own, word for word, so a person who meets one in the Plugin Store and
 /// again in a client-side check is reading one rule, not two.
 pub fn validate_package(dir: &Path, manifest: &PluginManifest) -> Result<(), String> {
+    if !is_plugin_id(&manifest.id) {
+        return Err(format!("id {:?} is not a plugin id", manifest.id));
+    }
     let mut named: Vec<&str> = manifest.icon.map(icon_file_name).into_iter().collect();
+    let mut services = 0;
     for (index, contribution) in manifest.contributions.iter().enumerate() {
         match contribution {
             PluginContribution::PluginContributionEditor(editor) => named.push(&editor.entry),
             PluginContribution::PluginContributionWidget(widget) => named.push(&widget.entry),
             PluginContribution::PluginContributionTheme(_) => {}
             PluginContribution::PluginContributionService(service) => {
+                services += 1;
+                if services > 1 {
+                    return Err(format!("contributions[{index}] ({}): a package declares at most one service", service.id));
+                }
                 if matches!(service.runtime, None | Some(PluginServiceRuntime::Node)) {
                     let place = format!("contributions[{index}] ({})", service.id);
                     if service.entry.is_none() {
@@ -459,9 +498,36 @@ fn package_file(dir: &Path, relative: &str) -> PathBuf {
     relative.split('/').fold(dir.to_path_buf(), |path, segment| path.join(segment))
 }
 
-/// Only plain segments: no root, no prefix, no `..`, no `.`.
+/// `/`-joined segments of `[A-Za-z0-9._-]+`, none of them `.` or `..` -- the character class the
+/// Zod `PluginEntry` / `PluginServiceEntry` / `PluginIcon` grammars admit, applied per segment so
+/// the check agrees with [`package_file`]'s split. Deliberately **not** `Path::components`: on
+/// Windows that reads `frame/C:\x.html` as three ordinary names, while `join("C:\x.html")` would
+/// restart the path at the drive.
 fn stays_inside(relative: &str) -> bool {
-    !relative.is_empty() && Path::new(relative).components().all(|component| matches!(component, Component::Normal(_)))
+    !relative.is_empty()
+        && relative.split('/').all(|segment| {
+            !segment.is_empty()
+                && segment != "."
+                && segment != ".."
+                && segment.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        })
+}
+
+/// The Zod `PluginId` grammar: `^[a-z0-9][a-z0-9-]{0,63}(\.[a-z0-9][a-z0-9-]{0,63})?$`. One or two
+/// names of lower-case letters, digits and `-`, each starting with a letter or digit, joined by a
+/// single `.` -- and therefore one plain path segment with no separator, no `..`, no drive.
+fn is_plugin_id(id: &str) -> bool {
+    let name = |part: &str| {
+        part.len() <= 64
+            && part.bytes().next().is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
+            && part.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    };
+    let mut parts = id.split('.');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(first), None, None) => name(first),
+        (Some(first), Some(second), None) => name(first) && name(second),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -610,6 +676,104 @@ mod tests {
         assert_eq!(roster.packages.keys().collect::<Vec<_>>(), ["twin"]);
         assert_eq!(roster.packages["twin"].dir, bundled.join("twin-1"));
         assert_eq!(roster.packages["twin"].readable_paths(), ["icon.svg", "frame/twin.editor.html"]);
+    }
+
+    /// A manifest with `id` and one editor entry as given, the frame file present at the path a
+    /// naive join would reach, so that only the *check* can refuse it.
+    fn write_manifest_with(dir: &Path, id: &str, entry: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("manifest.json"), format!(r#"{{
+            "id": "{}", "name": "P", "version": "1.0.0", "engines": {{ "cadre": "*" }}, "permissions": [],
+            "contributions": [{{ "kind": "editor", "id": "p.editor", "title": "E", "entry": "{}",
+                "scope": {{ "min": "project", "max": "session" }} }}]
+        }}"#, id.replace('\\', "\\\\"), entry.replace('\\', "\\\\"))).unwrap();
+    }
+
+    /// `stays_inside` and `package_file` must read a path the same way. `Path::components` calls
+    /// `C:` inside `frame/C:\x.html` an ordinary name on every platform, while a Windows `join` of
+    /// that segment restarts at the drive -- so the grammar is checked per `/`-segment, and a `\`
+    /// or `:` is refused everywhere rather than only where it happens to be a separator.
+    #[test]
+    fn a_segment_a_windows_join_would_read_as_a_drive_or_separator_is_refused_on_every_platform() {
+        let root = temp("segments");
+        for entry in ["frame/C:\\outside.html", "frame\\x.html", "frame/x:y.html", "frame//x.html", "frame/./x.html", "/frame/x.html"] {
+            let dir = root.join("pkg");
+            let _ = std::fs::remove_dir_all(&dir);
+            write_manifest_with(&dir, "p", entry);
+            // The file a naive join might reach exists, so only the grammar can be what refuses it.
+            std::fs::create_dir_all(dir.join("frame")).unwrap();
+            std::fs::write(dir.join("frame").join("x.html"), "<html/>").unwrap();
+            let manifest = read_manifest(&dir.join("manifest.json")).unwrap();
+            let refused = validate_package(&dir, &manifest).unwrap_err();
+            assert!(refused.contains("not a path inside the package"), "{entry}: {refused}");
+        }
+        // The grammar admits what the Zod schema admits: letters, digits, `.`, `_`, `-`.
+        assert!(stays_inside("frame/asset-studio.editor_v2.html"));
+        assert!(stays_inside("icon.svg"));
+        assert!(!stays_inside("frame/../x.html"));
+        assert!(!stays_inside(""));
+    }
+
+    /// The generated type carries `id` as a bare string, and the id is joined into the state dir
+    /// for settings, secrets and installs -- so the loader holds it to the Zod grammar itself.
+    #[test]
+    fn an_id_outside_the_plugin_id_grammar_is_refused_before_it_can_name_a_path() {
+        let root = temp("ids");
+        for id in ["../x", "a/b", "Evil", "a.b.c", "-a", ".a", "a..b", "a b", "", "C:"] {
+            let dir = root.join("pkg");
+            let _ = std::fs::remove_dir_all(&dir);
+            write_manifest_with(&dir, id, "frame/x.html");
+            std::fs::create_dir_all(dir.join("frame")).unwrap();
+            std::fs::write(dir.join("frame").join("x.html"), "<html/>").unwrap();
+            let manifest = read_manifest(&dir.join("manifest.json")).unwrap();
+            let refused = validate_package(&dir, &manifest).unwrap_err();
+            assert!(refused.contains("is not a plugin id"), "{id:?}: {refused}");
+        }
+        for id in ["asset-studio", "cadre.asset-studio", "3d-previewer", "a", "a0.b1"] {
+            assert!(is_plugin_id(id), "{id}");
+        }
+        assert!(!is_plugin_id(&"a".repeat(65)));
+        assert!(is_plugin_id(&"a".repeat(64)));
+    }
+
+    /// Routers attach by plugin id, so a second service could never be reached -- and the launcher
+    /// (`service_entry`) and the router (`ServiceSpec::from_manifest`) could otherwise choose
+    /// different contributions. One service per package, refused at load.
+    #[test]
+    fn a_package_declaring_two_services_is_refused() {
+        let root = temp("two-services");
+        let dir = root.join("pkg");
+        std::fs::create_dir_all(dir.join("service")).unwrap();
+        std::fs::write(dir.join("service").join("a.mjs"), "").unwrap();
+        std::fs::write(dir.join("service").join("b.mjs"), "").unwrap();
+        std::fs::write(dir.join("manifest.json"), r#"{
+            "id": "two", "name": "Two", "version": "1.0.0", "engines": { "cadre": "*" }, "permissions": [],
+            "contributions": [
+                { "kind": "service", "id": "two.daemon", "name": "D", "runtime": "daemon", "entry": "service/a.mjs", "scope": { "min": "project", "max": "session" } },
+                { "kind": "service", "id": "two.node", "name": "N", "entry": "service/b.mjs", "methods": [{ "name": "x", "access": "read" }], "scope": { "min": "project", "max": "session" } }
+            ]
+        }"#).unwrap();
+        let manifest = read_manifest(&dir.join("manifest.json")).unwrap();
+        assert_eq!(
+            validate_package(&dir, &manifest).unwrap_err(),
+            "contributions[1] (two.node): a package declares at most one service"
+        );
+    }
+
+    /// A manifest is a few kilobytes; one over the cap is refused from its size, before it is read
+    /// whole or parsed.
+    #[test]
+    fn a_manifest_over_the_size_cap_is_refused_before_it_is_parsed() {
+        let root = temp("huge-manifest");
+        let dir = root.join("pkg");
+        std::fs::create_dir_all(&dir).unwrap();
+        let padding = " ".repeat(MANIFEST_MAX_BYTES as usize + 1);
+        std::fs::write(dir.join("manifest.json"), format!("{padding}{{}}")).unwrap();
+        let refused = read_manifest(&dir.join("manifest.json")).unwrap_err();
+        assert!(refused.contains("larger than"), "{refused}");
+        let roster = load_roster(&PackageRoots { bundled: Some(root.clone()), state_dir: root.join("state") }, &version());
+        assert!(roster.packages.is_empty());
+        assert!(roster.broken[0].reason.contains("larger than"), "{:?}", roster.broken);
     }
 
     fn manifest_needing(range: &str) -> PluginManifest {
