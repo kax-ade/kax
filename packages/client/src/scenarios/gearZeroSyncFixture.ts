@@ -3,6 +3,7 @@ import { registerGearZeroSyncBridge } from "../plugins/gearZeroSyncBridge.js";
 import { pluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 
 let installed = false;
+declare global { interface Window { __gearZeroSyncFixture?: (patch: Partial<State>, active: boolean) => void } }
 /** Product iframe and host bridge, with a daemon double. No network or build side effects. */
 export function installGearZeroSyncFixture() {
   if (installed) return;
@@ -14,6 +15,8 @@ export function installGearZeroSyncFixture() {
     head: "b718c04503e86219a661cb8d92b1706c90a05a81", conflicts: [],
     binding: { gameId: "fixture_game", title: "鱼塘小馆 · 云端游戏", roomPath: "/coop/fixture", versionId: "fixture_version" },
     log: ["已复制 24 个源码文件", "npm ci · npm run build", "已上传源码和试玩 · 私有版本 3", "可以打开私有房间继续开发。"] };
+  let active = false;
+  window.__gearZeroSyncFixture = (patch, running) => { Object.assign(state, patch); active = running; };
   const runtime: PluginHostRuntime = {
     canWrite: (...args) => previous?.canWrite(...args) ?? true,
     async call(identity, method, params) {
@@ -42,7 +45,7 @@ export function installGearZeroSyncFixture() {
       if (method === "project.configure") state.configured = true;
       if (method === "project.unbind") { state.binding = undefined; state.head = undefined; }
       if (method === "task.start") state.phase = "ready";
-      return { ok: true, value: { state, active: false, localChanges: 0, cloudChanged: false,
+      return { ok: true, value: { state: structuredClone(state), active, localChanges: 0, cloudChanged: false,
         files: ["index.html", "package.json", "package-lock.json", "src/game.ts", "vite.config.ts"].map(path => ({ path, size: 1024 })) } };
     },
     async upload(identity, request, bytes) { if (previous) return previous.upload(identity, request, bytes); throw new Error("No fixture uploads"); },
