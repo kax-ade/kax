@@ -3922,6 +3922,8 @@ pub struct MachinePluginsResult {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub broken: Option<Vec<MachinePluginBroken>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub installed: Option<PluginInstallOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub installing: Option<Vec<PluginId>>,
     #[serde(rename = "machineId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub machine_id: Option<MachineId>,
@@ -5662,6 +5664,18 @@ pub enum PluginIconTone {
 
 /// `#/$defs/PluginId`
 pub type PluginId = String;
+
+/// `#/$defs/PluginInstallOutcome`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginInstallOutcome {
+    #[serde(rename = "pluginId")]
+    pub plugin_id: PluginId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub replaced: Option<PluginVersion>,
+    pub version: PluginVersion,
+}
 
 /// `#/$defs/PluginInstallRequest`
 ///

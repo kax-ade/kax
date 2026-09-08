@@ -539,6 +539,28 @@ export const MachinePluginsConfigResult = z.object({
 });
 export type MachinePluginsConfigResultMsg = z.infer<typeof MachinePluginsConfigResult>;
 
+/**
+ * The package one `machine.plugins.install` put there — the daemon's own answer to "what did that
+ * do", rather than something a caller works out for itself.
+ *
+ * It exists because the reply to an install is the **whole roster**, which is right for every other
+ * reader of it and useless for naming the one package that arrived. Both clients used to reconstruct
+ * this by difference: the Plugin Store diffed the ids it held before the call, and `cadre plugin
+ * install` read the roster twice on one connection and compared `(version, installedAt, source)`.
+ * Both are heuristics for a fact the daemon already had, and both are wrong in the same case — a
+ * reinstall of a version that was already there changes no id and, on a coarse clock, no stamp.
+ *
+ * `replaced` is the version that was installed before, when this install replaced one. Absent for a
+ * first install, and absent for a reinstall of the identical version only if nothing was recorded.
+ */
+export const PluginInstallOutcome = z.object({
+  pluginId: PluginId,
+  version: PluginVersion,
+  /** The version this replaced, when it replaced one. */
+  replaced: PluginVersion.optional(),
+});
+export type PluginInstallOutcomeMsg = z.infer<typeof PluginInstallOutcome>;
+
 export const MachinePluginsResult = z.object({
   type: z.literal("machine.plugins.result"),
   /**
@@ -565,6 +587,17 @@ export const MachinePluginsResult = z.object({
   broken: z.array(MachinePluginBroken).optional(),
   /** Ids with an install in flight (plan 2 fills this; empty until then). */
   installing: z.array(PluginId).optional(),
+  /**
+   * The package a `machine.plugins.install` just installed, named by the daemon that installed it.
+   *
+   * **Optional because most results have no installed package to name.** A `machine.plugins.read`,
+   * a `machine.plugins.setEnabled`, an *uninstall* and the uncorrelated post-write broadcast all
+   * answer with this same message type, and none of them installed anything — so absent means "this
+   * result is not an install's answer", never "an install that did not say what it did". A caller
+   * that wants the id of a package that arrived reads it only off the reply correlated to its own
+   * install request.
+   */
+  installed: PluginInstallOutcome.optional(),
 });
 export type MachinePluginsResultMsg = z.infer<typeof MachinePluginsResult>;
 

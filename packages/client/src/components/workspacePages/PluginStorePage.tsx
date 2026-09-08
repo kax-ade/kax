@@ -606,10 +606,12 @@ export function PluginStorePage({
    * writes that. An install that skipped it would leave the package installed, enabled, and offered
    * by no surface in the product -- which reads exactly like an install that silently failed.
    *
-   * Which id to record is read out of the roster the daemon answers with, by difference: whatever
-   * this machine now provides that it did not before. That covers the case the caller cannot know in
-   * advance -- nobody in this window has opened the archive, so the id is the daemon's to report --
-   * and it deliberately does *not* re-record an id that was already there, because a person who
+   * Which id to record is the daemon's own answer (`installed.pluginId`), not a guess: nobody in
+   * this window has opened the archive, so only the machine that unpacked it knows which plugin was
+   * inside. This used to be worked out by difference -- whatever the roster now held that it did not
+   * before -- which was a heuristic standing in for a fact the daemon already had.
+   *
+   * It deliberately does *not* re-record an id that was already there, because a person who
    * uninstalled a plugin app-wide and then updated its package did not ask for it back.
    */
   async function addPackage(source: PluginInstallRequestMsg) {
@@ -626,9 +628,11 @@ export function PluginStorePage({
     try {
       const snapshot = await controller.installMachinePlugin(machineId, source);
       if (generation.current !== mine || store.getState().active.contextId !== contextId) return;
-      for (const plugin of snapshot.plugins) {
-        if (!before.has(plugin.manifest.id)) store.getState().setPluginInstalled(plugin.manifest.id, true);
-      }
+      // Absent only from a daemon that predates the field. Nothing is recorded then, rather than a
+      // guess: the roster is the whole machine's, and the wrong id recorded here offers a plugin the
+      // person did not add.
+      const added = snapshot.installed?.pluginId;
+      if (added !== undefined && !before.has(added)) store.getState().setPluginInstalled(added, true);
     } catch (reason) {
       if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
     } finally {

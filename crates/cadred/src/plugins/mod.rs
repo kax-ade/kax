@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cadre_protocol::generated::{
-    BinaryFrameHeader, ClientCommand, DaemonEvent, EventKind, MachinePluginBroken, MachinePluginState, MachinePluginsAssetReadCmd, MachinePluginsConfigResult, MachinePluginsInstallCmd, MachinePluginsResult, MachinePluginsUninstallCmd, PluginCall, PluginInstallRequest, PluginInstallSource, PluginInstalled, PluginManifest, PluginScopeLevel, PluginSettingField, PluginSettingFieldKind, PluginShadowed, SessionEvent, SessionEventEvent,
+    BinaryFrameHeader, ClientCommand, DaemonEvent, EventKind, MachinePluginBroken, MachinePluginState, MachinePluginsAssetReadCmd, MachinePluginsConfigResult, MachinePluginsInstallCmd, MachinePluginsResult, MachinePluginsUninstallCmd, PluginCall, PluginInstallOutcome, PluginInstallRequest, PluginInstallSource, PluginInstalled, PluginManifest, PluginScopeLevel, PluginSettingField, PluginSettingFieldKind, PluginShadowed, SessionEvent, SessionEventEvent,
 };
 
 use crate::host::VCS_SESSION_ID;
@@ -485,6 +485,11 @@ fn result(store: &PluginsStore, machine_id: Option<String>, request_id: Option<S
         // stamps this on every answer it makes. `Some(empty)` rather than `None` so a client reading
         // a store-only answer sees "no installs in flight" and not "a daemon that does not report them".
         installing: Some(Vec::new()),
+        // Absent unless an install's own reply fills it in ([`PluginsShared::roster_snapshot`]): a
+        // `PluginsStore` read installed nothing, and this field names the package one install put
+        // there. `None` rather than a placeholder, since absent is what the wire means by "not an
+        // install's answer".
+        installed: None,
     })
 }
 
@@ -1152,8 +1157,16 @@ impl PluginsShared {
             return refuse("this machine cannot install plugin packages");
         };
         match self.install(requested_source(&cmd.source), deps).await {
-            Ok(_) => Answered {
-                event: self.roster_snapshot(Some(cmd.machine_id.clone()), Some(cmd.request_id.clone())),
+            // The outcome is put **on the reply** rather than left for the caller to work out. The
+            // roster is the whole machine's, so an id in it is not an answer to "what did this
+            // install put there"; both clients used to reconstruct one by difference, and both were
+            // wrong for a reinstall of a version that was already recorded. The daemon knew.
+            Ok(outcome) => Answered {
+                event: self.roster_snapshot(
+                    Some(cmd.machine_id.clone()),
+                    Some(cmd.request_id.clone()),
+                    Some(outcome),
+                ),
                 changed: true,
             },
             Err(message) => refuse(&message),
@@ -1189,8 +1202,10 @@ impl PluginsShared {
             (None, None) => return refuse("an uninstall names a plugin or a package directory"),
         };
         match self.uninstall(target).await {
+            // `None`: an uninstall installed nothing, and the wire's `installed` says which package
+            // an install put there. Naming the one just removed would read as the opposite.
             Ok(()) => Answered {
-                event: self.roster_snapshot(Some(cmd.machine_id.clone()), Some(cmd.request_id.clone())),
+                event: self.roster_snapshot(Some(cmd.machine_id.clone()), Some(cmd.request_id.clone()), None),
                 changed: true,
             },
             Err(message) => refuse(&message),
@@ -1205,18 +1220,33 @@ impl PluginsShared {
     /// *after* the broadcast every other window already received -- which a client comparing the two
     /// would read as the broadcast being the older state.
     ///
+    /// `installed` is the package an install put there, and it is on the **correlated reply only**:
+    /// the uncorrelated broadcast [`Self::publish_roster`] sends carries none, because a window that
+    /// did not ask for the install has no request to attribute it to and must not read another
+    /// window's install as its own answer.
+    ///
     /// **The same critical section [`Self::answer_roster`] holds, and for its reason**: the revision and
     /// the roster read under it are one moment. Taking the snapshot outside the lock would stamp a
     /// number from after a concurrent write onto a list from before it -- a reply that says "this is
     /// revision 4" while describing revision 3, which is worse than either. With no other write in
     /// between this is exactly the snapshot that was broadcast; if another one did land, the reply is
     /// *newer* than the broadcast rather than older, which is the direction a client can absorb.
-    fn roster_snapshot(&self, machine_id: Option<String>, request_id: Option<String>) -> DaemonEvent {
+    fn roster_snapshot(
+        &self,
+        machine_id: Option<String>,
+        request_id: Option<String>,
+        installed: Option<install::InstallOutcome>,
+    ) -> DaemonEvent {
         let revision = self.revision.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut event = result(&self.store(), machine_id, request_id);
         if let DaemonEvent::MachinePluginsResult(result) = &mut event {
             result.revision = Some(*revision);
             result.installing = Some(self.installing());
+            result.installed = installed.map(|outcome| PluginInstallOutcome {
+                plugin_id: outcome.plugin_id,
+                version: outcome.version,
+                replaced: outcome.replaced,
+            });
         }
         event
     }
@@ -3067,7 +3097,7 @@ mod tests {
     // ------------------------------------------------------------------------------------------
 
     use super::install::tests::{
-        hello_frame_tgz, hello_frame_with_node_service_tgz, install_deps, scratch, FakeDownloader,
+        hello_frame_tgz, hello_frame_version_tgz, hello_frame_with_node_service_tgz, install_deps, scratch, FakeDownloader,
     };
     use crate::node_runtime::Downloader;
 
@@ -3174,6 +3204,17 @@ mod tests {
         assert!(reply.plugins.iter().any(|p| p.manifest.id == "hello-frame"), "the reply carries the new package");
         assert_eq!(reply.installing.as_deref(), Some(&[][..]), "and nothing is still in flight");
         assert!(is_enabled(&state, "hello-frame"), "an installed plugin is switched on");
+        // The whole roster says *what this machine has*; `installed` says what this command did.
+        // Without it both clients had to work the second out of the first by difference.
+        assert_eq!(
+            reply.installed,
+            Some(PluginInstallOutcome {
+                plugin_id: "hello-frame".into(),
+                version: "1.0.0".into(),
+                replaced: None,
+            }),
+            "the reply names the package it installed"
+        );
 
         let broadcast = broadcasts.lock().unwrap().clone();
         let [copy] = broadcast.as_slice() else { panic!("expected one uncorrelated broadcast, got {broadcast:?}") };
@@ -3181,6 +3222,58 @@ mod tests {
         assert_eq!(copy.request_id, None, "the broadcast is uncorrelated");
         assert_eq!(copy.revision, reply.revision, "one write, one number -- both copies of one snapshot");
         assert!(copy.plugins.iter().any(|p| p.manifest.id == "hello-frame"));
+        assert_eq!(
+            copy.installed, None,
+            "and it names no installed package: a window that did not ask has no request to attribute one to"
+        );
+    }
+
+    /// `installed` is on an install's reply and **nowhere else**: an upgrade names the version it
+    /// replaced, and a read and an uninstall -- which answer with this same message type -- carry
+    /// none. A client that read it off any snapshot would report another window's install, or an
+    /// uninstall, as a package it had just added.
+    #[tokio::test]
+    async fn only_an_installs_reply_names_a_package_and_an_upgrade_names_the_one_it_replaced() {
+        let (state, shared, _) = shared_and_broadcasts("packages-installed-field");
+        let first = archive_for("installed-field-v1", hello_frame_tgz());
+        let newer = archive_for("installed-field-v11", hello_frame_version_tgz("1.1.0"));
+
+        // A read, before anything: the same message type, and no installed package to name.
+        let read = roster_of(shared.answer_roster(false, &now, &read_roster("r-0")).expect("answered").event);
+        assert_eq!(read.installed, None, "a read installed nothing");
+
+        shared.answer_packages(true, &now, &from_path(&first, "i-1")).await.expect("answered");
+        let upgraded = shared.answer_packages(true, &now, &from_path(&newer, "i-2")).await.expect("answered");
+        assert_eq!(
+            roster_of(upgraded.event).installed,
+            Some(PluginInstallOutcome {
+                plugin_id: "hello-frame".into(),
+                version: "1.1.0".into(),
+                replaced: Some("1.0.0".into()),
+            }),
+            "an upgrade names both versions"
+        );
+
+        // A *reinstall* of the version already recorded: the case the client's difference and the
+        // CLI's `(version, installedAt, source)` key were both there to paper over. The id and the
+        // version are the same in both rosters, so nothing about the roster says what happened --
+        // and this field says it exactly.
+        let again = shared.answer_packages(true, &now, &from_path(&newer, "i-3")).await.expect("answered");
+        assert_eq!(
+            roster_of(again.event).installed,
+            Some(PluginInstallOutcome {
+                plugin_id: "hello-frame".into(),
+                version: "1.1.0".into(),
+                replaced: Some("1.1.0".into()),
+            })
+        );
+
+        let removed = shared
+            .answer_packages(true, &now, &uninstall_cmd(Some("hello-frame"), None, "u-1"))
+            .await
+            .expect("answered");
+        assert_eq!(roster_of(removed.event).installed, None, "an uninstall installed nothing");
+        assert!(!crate::paths::read_installed_plugins(&state).plugins.contains_key("hello-frame"));
     }
 
     /// **Every refusal is answered**, correlated, with the reason -- the rule [`answer`] states, for
