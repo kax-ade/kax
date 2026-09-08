@@ -600,15 +600,18 @@ fn unpack_zip(bytes: &[u8], into: &Path) -> std::io::Result<()> {
 /// Both of the above, through the daemon's one unpacker ([`crate::plugins::unpack`]).
 ///
 /// There were two unpackers here before this call -- this one and the plugin installer's -- and the
-/// refusals they disagreed on were a hole nobody could see from either call site. What this loses is
-/// worth saying: `tar`'s own `unpack` *created* symlinks (safely, since 0.4.36) and this passes over
-/// them, because [`LinkPolicy::Skip`] is what keeps the download working at all. nodejs.org's Unix
-/// tarball ships `bin/npm` and `bin/npx` as relative symlinks into `lib/node_modules/npm`, so the
-/// default refusal would fail the Settings download button on macOS and Linux over two entries this
-/// daemon does not use -- it probes and runs `bin/node`, and `gear_zero_sync` runs `npm` from PATH,
-/// never from here. A managed install therefore has no `npm`/`npx` shim beside its `node`.
+/// refusals they disagreed on were a hole nobody could see from either call site. Consolidating them
+/// was meant to unify the *refusals*, not to change what a Node install contains, so this asks for
+/// [`LinkPolicy::Create`]: nodejs.org's Unix tarball ships `bin/npm` and `bin/npx` as relative
+/// symlinks into `lib/node_modules/npm`, and a managed runtime without them is a Node with no npm --
+/// a break that would surface long after this code, the first time anything pointed a tool at it.
+/// The links are created only after their targets are proved to resolve inside the unpacked tree,
+/// which is the property `tar`'s own `unpack` gave this caller and the reason it was safe.
+///
+/// A plugin package gets no such permission: [`unpack_archive`](crate::plugins::unpack::unpack_archive)
+/// refuses every link, and only this call opts out.
 fn unpack_managed(bytes: &[u8], kind: ArchiveKind, into: &Path) -> std::io::Result<()> {
-    unpack_archive_with(bytes, kind, into, MAX_UNPACKED_BYTES, LinkPolicy::Skip)
+    unpack_archive_with(bytes, kind, into, MAX_UNPACKED_BYTES, LinkPolicy::Create)
         .map(|_written| ())
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
 }
