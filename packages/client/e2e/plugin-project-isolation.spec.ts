@@ -1,11 +1,11 @@
+import { openPluginEditor } from "./_plugin-menu.js";
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 import { canvasPixels, drawPixel } from "./_pixels.js";
 
 test("chat and project switches preserve the tab and keep each project's saved pixels separate", async ({ page }) => {
   await gotoScenario(page, "plugin-sidebar-isolation");
-  const sidebar = page.getByRole("region", { name: "Plugins", exact: true });
-  const open = () => sidebar.getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
+  const open = () => openPluginEditor(page, "2D Asset Studio");
   await open();
   const studio = page.locator('iframe[title="2D Asset Studio"]').contentFrame();
   const canvas = studio.getByLabel("Pixel canvas", { exact: true });
@@ -50,7 +50,7 @@ test("an old session draft is migrated once, without leaking into a second conne
 
 test("another connection's disabled roster cannot close the original project's tab", async ({ page }) => {
   await gotoScenario(page, "plugin-sidebar-standalone");
-  await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
+  await openPluginEditor(page, "2D Asset Studio");
   const frame = page.locator('iframe[title="2D Asset Studio"]');
   await expect(frame.contentFrame().getByLabel("Pixel canvas", { exact: true })).toBeVisible();
   await page.evaluate(async () => {

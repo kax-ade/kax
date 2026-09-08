@@ -1,3 +1,8 @@
+import { bundledPluginManifests } from "../../workbench/pluginBundles.js";
+import { createLocalPluginController } from "./localPluginController.js";
+import type { Controller } from "../../store/controller.js";
+import { usePluginWidgetPrefs } from "../PluginWidgetLayer.js";
+import { setPluginWidgetHidden } from "../../workbench/pluginWidgets.js";
 import { PluginIcon } from "../pluginIcon.js";
 import { useChatListModel } from "../use-chat-list.js";
 import { pluginProjectTargets } from "../PluginSidebar.js";
@@ -6,6 +11,7 @@ import { contributionAvailability, openPlugin, type PluginUnavailableReason } fr
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
+  CircleCheck,
   Puzzle,
   Search,
   Settings2,
@@ -13,7 +19,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import type { MachinePluginStateMsg, PluginSettingFieldMsg } from "@cadre/protocol";
-import { useController, useSessionState, useStoreApi } from "../../react/context.js";
+import { AppProvider, useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { selectLocalMachineId } from "../../store/context.js";
 import { useLocale, useT, type MessageKey } from "../../i18n/index.js";
 import { Input } from "../ui/input.js";
@@ -22,7 +28,6 @@ import { cn } from "../../lib/utils.js";
 import { pluginThemeOf } from "../../theme/pluginThemes.js";
 import { selectAvailableThemes } from "../../theme/availableThemes.js";
 import type { Theme } from "../../theme/schema.js";
-import { isWritable, machineAccessState, useMachineManageable, useMachineWritable } from "../MachinePermissionIcon.js";
 import { Button } from "../ui/button.js";
 import {
   itemForValue,
@@ -45,6 +50,9 @@ import {
 import { closeWorkspacePage, getWorkspaceRoute, openMachineSettings } from "./route.js";
 
 type PluginState = MachinePluginStateMsg;
+const appOnly = (plugin: PluginState) => plugin.manifest.contributions.every((item) => item.kind === "theme" || contributionScope(plugin.manifest, item.id)?.min === "app");
+const APP_CATALOG: readonly PluginState[] = bundledPluginManifests().map((manifest) => ({ manifest, enabled: false })).filter(appOnly);
+type PluginAction = "install" | "uninstall" | "enable" | "disable";
 type Contribution = PluginState["manifest"]["contributions"][number];
 
 const KIND_KEYS: Record<Contribution["kind"], MessageKey> = {
@@ -56,8 +64,8 @@ const KIND_KEYS: Record<Contribution["kind"], MessageKey> = {
 
 /** Why the Store could not open a plugin, in the reader's words. */
 const REFUSAL_KEYS = {
-  "disabled-on-machine": "workspace.pluginStore.refusedDisabled",
   "not-installed": "workspace.pluginStore.refusedNotInstalled",
+  "disabled-on-machine": "workspace.pluginStore.refusedDisabled",
   "machine-offline": "workspace.pluginStore.refusedOffline",
   "machine-unknown": "workspace.pluginStore.refusedOffline",
   "level-out-of-range": "workspace.pluginStore.refusedNoProject",
@@ -310,33 +318,59 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
 }
 
 
-/** A section heading in the store: the title on the left, an optional aside on the right, a rule under both. */
+/** A section heading in the store: the title on the left, an optional aside on the right. */
 function SectionHeading({ id, title, aside }: { id: string; title: string; aside?: string }) {
   return (
-    <div className="flex items-baseline justify-between gap-3 border-b border-border pb-2">
+    <div className="flex items-baseline justify-between gap-3">
       <h3 id={id} className="min-w-0 break-words text-base font-semibold">{title}</h3>
       {aside ? <span className="shrink-0 text-xs text-muted-foreground">{aside}</span> : null}
     </div>
   );
 }
 
+function WidgetVisibility({ pluginId, contributionId, title }: { pluginId: string; contributionId: string; title: string }) {
+  const prefs = usePluginWidgetPrefs(pluginId, contributionId);
+  return <input type="checkbox" aria-label={title} checked={!prefs.hidden}
+    onChange={(event) => setPluginWidgetHidden(pluginId, contributionId, !event.target.checked)} />;
+}
+
 const KIND_ORDER: readonly Contribution["kind"][] = ["editor", "widget", "theme", "service"];
 type KindFilter = Contribution["kind"] | "all";
 
 /**
- * The bundled-plugin catalog. Installation deliberately remains the daemon's existing enable bit.
+ * The bundled-plugin catalog with independent installation and enablement.
  *
- * Laid out the way a plugin marketplace reads: a title and a search box, the installed plugins as a
- * strip of labelled tiles, a type filter, then responsive cards with full names and separate actions.
- * The roster the daemon reports *is* the catalog -- every manifest it
- * knows is one this build bundles -- so there is one list, and an installed plugin appears both in
- * the strip and, with its Open/Uninstall actions, in its row.
+ * A searchable card catalog with contribution and installation filters. Installation and
+ * settings are local to this app; machine-dependent enablement uses the local daemon.
  */
-export function PluginStorePage({
-  preferredMachineId,
-}: {
-  preferredMachineId?: string;
-}) {
+export function PluginStorePage(_props: { preferredMachineId?: string }) {
+  const contextId = useSessionState((s) => s.active.contextId);
+  return contextId === "local" ? <PluginStoreContent /> : <SharedWorkspacePluginStore />;
+}
+
+function SharedWorkspacePluginStore() {
+  const store = useStoreApi();
+  const base = useController();
+  const t = useT();
+  const [controller, setController] = useState<Controller>();
+  const [error, setError] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let active = true;
+    const local = createLocalPluginController(store, base);
+    setError(undefined);
+    setReady(false);
+    setController(local.controller);
+    void local.load().then(() => { if (active) setReady(true); })
+      .catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : String(reason)); });
+    return () => { active = false; local.dispose(); };
+  }, [store, base, attempt]);
+  if (!controller) return <p role="status" className="p-6">{t("workspace.pluginStore.loading")}</p>;
+  return <AppProvider value={{ store, controller }}><PluginStoreContent unavailable={!ready} connectionError={error} retryConnection={() => setAttempt((value) => value + 1)} /></AppProvider>;
+}
+
+function PluginStoreContent({ unavailable = false, connectionError, retryConnection }: { unavailable?: boolean; connectionError?: string; retryConnection?: () => void } = {}) {
   const t = useT();
   const controller = useController();
   const store = useStoreApi();
@@ -345,63 +379,45 @@ export function PluginStorePage({
   const localMachineId = useSessionState(selectLocalMachineId);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
   const activeSession = useSessionState((s) => activeSessionId ? s.sessions.get(activeSessionId) : undefined);
-  const installedSet = useSessionState((s) => s.installedPlugins);
-  /*
-    Whose plugins this page is about. The route's machine when it named one (a machine's settings
-    page opened the store *for that machine*); else the active session's, because a plugin is
-    opened for a session and the session lives somewhere; else the local machine. Any machine the
-    active context knows is addressable: the daemon answers plugin commands under the caller's share
-    role and the transport routes them by machine, so this page no longer has a "local only" card.
-  */
-  const [chosenMachineId, setChosenMachineId] = useState<string>();
-  // The roster map itself -- a stable reference the store replaces on change -- so everything
-  // derived below is derived in render rather than by selectors that mint a new value per call
-  // (which `useSyncExternalStore` would read as a snapshot that never settles).
-  const machineRows = useSessionState((s) => s.machines);
+  const machineRows = useSessionState((s) => s.contexts.get("local")?.machines);
   const contextId = useSessionState((s) => s.active.contextId);
-  const machineIds = [...machineRows.keys()];
-  const known = (id: string | undefined) => (id !== undefined && machineRows.has(id) ? id : undefined);
-  // A machine picked on this page beats the route's, which beats the session's, which beats this
-  // box; with none of those, the first online machine the context lists -- and the picker in the
-  // header is how a reader with several moves off it.
-  const machineId = known(chosenMachineId) ?? known(preferredMachineId) ?? known(activeSession?.machineId) ?? known(localMachineId)
-    ?? [...machineRows.values()].find((row) => row.online !== false)?.machineId ?? machineIds[0];
-  const machine = machineId ? machineRows.get(machineId) : undefined;
-  const plugins = machine?.plugins;
+  // Installation always addresses this computer, independently of the selected workspace.
+  const machineId = localMachineId;
+  const machine = machineId ? machineRows?.get(machineId) : undefined;
+  const plugins = machine?.plugins ?? APP_CATALOG;
   // Which Node the daemon would run a service with, from its last `machine.node.result`. Absent
   // until the read below lands; absent never reads as "no Node".
   const nodeRuntime = machine?.nodeRuntime;
-  const offline = machine?.online === false;
-  /*
-    Who may install: this box's owner is always its owner; on a remote machine the daemon refuses
-    anyone but the machine's owner (`RelayPluginsHost`: any role reads, `Owner` writes), and of the
-    relay's two verdicts `manage` is the one that tracks that, not `write` -- a workspace member
-    writes to the machine's sessions and may not reconfigure the machine. An honest UI, not the
-    enforcement: the daemon still says no to a button this gets wrong.
-  */
-  const writableHere = useMachineWritable(machineId ?? "");
-  const manageable = useMachineManageable(machineId ?? "");
-  const isThisBox = machineId !== undefined && machineId === localMachineId;
-  const writable = isThisBox ? writableHere : manageable;
+  const offline = unavailable || !machine || machine.online === false;
+  // These controls use the local connection, whose daemon enforces write access.
+  const writable = !unavailable && machineId !== undefined && machineId === localMachineId;
   const themeId = useSessionState((s) => s.themeId);
   const setThemeId = useSessionState((s) => s.setThemeId);
   const fonts = useSessionState((s) => s.fonts);
   const setFonts = useSessionState((s) => s.setFonts);
   const availableThemes = useSessionState(selectAvailableThemes);
+  const installedSet = useSessionState((s) => s.installedPlugins);
+  const disabledAppPlugins = useSessionState((s) => s.disabledAppPlugins);
+  const isInstalled = (plugin: PluginState) => isPluginInstalled(installedSet, plugin.manifest.id);
+  const isEnabled = (plugin: PluginState) => appOnly(plugin) ? !disabledAppPlugins?.includes(plugin.manifest.id) : plugin.enabled;
+
 
   const [error, setError] = useState<string>();
+  const [pendingActions, setPendingActions] = useState<ReadonlyMap<string, PluginAction>>(() => new Map());
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedId, setSelectedId] = useState<string>();
   const [query, setQuery] = useState("");
+  const [installedOnly, setInstalledOnly] = useState(false);
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const searchBox = useRef<HTMLInputElement>(null);
   const generation = useRef(0);
 
   const read = useCallback(() => {
     setBusyIds(new Set());
-    if (!machineId || offline) return;
+    setPendingActions(new Map());
     const mine = ++generation.current;
     setError(undefined);
+    if (!machineId || offline) return;
     void controller.readMachinePlugins(machineId).catch((reason: unknown) => {
       if (generation.current !== mine) return;
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -432,51 +448,35 @@ export function PluginStorePage({
     if (plugins !== undefined) setError(undefined);
   }, [plugins]);
 
-  /** Whether the viewer may change this machine's roster right now, from the store's enforcing inputs. */
-  function machineWritableNow(current: ReturnType<typeof store.getState>): boolean {
-    if (!machineId) return false;
-    return machineId === selectLocalMachineId(current)
-      ? isWritable(machineAccessState(current.machineAccess.get(machineId), current.relayScoped, current.machineAccessStatus))
-      : current.machineManage.has(machineId);
-  }
-
-  /** A plugin any machine has a say in: one with a contribution bound deeper than `app`. */
-  function machineScoped(plugin: PluginState): boolean {
-    return plugin.manifest.contributions.some((contribution) => contribution.kind !== "theme"
-      && contributionScope(plugin.manifest, contribution.id)?.min !== "app");
-  }
-
-  /**
-   * Turn one plugin on or off on this machine -- the per-machine layer, which the daemon enforces
-   * under the caller's share role. A context, permission or liveness update can land between the
-   * last paint and this event, so the enforcing inputs are re-read before a stale control can put a
-   * command on the wire: the same context this page chose its machine in (another relay may list a
-   * machine under the same id), the machine still known and online, and this viewer still allowed.
-   */
-  async function setEnabledOnMachine(pluginId: string, enabled: boolean): Promise<boolean> {
-    if (!machineId) return false;
+  async function setInstalled(pluginId: string, enabled: boolean, installed = enabled) {
     const current = store.getState();
-    const currentMachine = current.machines.get(machineId);
-    const currentPlugin = currentMachine?.plugins?.find((plugin) => plugin.manifest.id === pluginId);
-    if (
-      current.active.contextId !== contextId
-      || !currentMachine
-      || currentMachine.online === false
-      || !machineWritableNow(current)
-      || !currentPlugin
-      || currentPlugin.enabled === enabled
-    ) return false;
+    if (current.active.contextId !== contextId) return;
+    const currentPlugin = machineId ? current.contexts.get("local")?.machines.get(machineId)?.plugins?.find((plugin) => plugin.manifest.id === pluginId) : undefined;
+    const actionablePlugin = currentPlugin ?? APP_CATALOG.find((plugin) => plugin.manifest.id === pluginId);
+    if (!actionablePlugin) return;
+    if (!installed) {
+      current.setPluginInstalled(pluginId, false);
+      return;
+    }
+    if (appOnly(actionablePlugin)) {
+      if (!isPluginInstalled(current.installedPlugins, pluginId)) current.setPluginInstalled(pluginId, true);
+      store.getState().setAppPluginEnabled(pluginId, enabled);
+      return;
+    }
+    if (!currentPlugin || unavailable || !machineId || machineId !== selectLocalMachineId(current) || current.contexts.get("local")?.machines.get(machineId)?.online === false) return;
+    const action: PluginAction = !enabled ? "disable" : isInstalled(currentPlugin) ? "enable" : "install";
     const mine = generation.current;
+    setPendingActions((current) => new Map(current).set(pluginId, action));
     setBusyIds((current) => new Set(current).add(pluginId));
     setError(undefined);
     try {
-      await controller.setMachinePluginEnabled(machineId, pluginId, enabled);
-      return true;
+      if (currentPlugin.enabled !== enabled) await controller.setMachinePluginEnabled(machineId, pluginId, enabled);
+      if (generation.current === mine && store.getState().active.contextId === contextId) store.getState().setPluginInstalled(pluginId, true);
     } catch (reason) {
       if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
-      return false;
     } finally {
       if (generation.current === mine) {
+        setPendingActions((current) => { const next = new Map(current); next.delete(pluginId); return next; });
         setBusyIds((current) => {
           const next = new Set(current);
           next.delete(pluginId);
@@ -484,28 +484,6 @@ export function PluginStorePage({
         });
       }
     }
-  }
-
-  /**
-   * Install or uninstall app-wide -- the layer that decides whether a plugin is offered anywhere
-   * (spec §3, D5). Installing a machine-scoped plugin that is off on this machine also turns it on
-   * here, when this viewer may, so one click yields a working plugin; the app layer is recorded
-   * only once that write has landed, so nothing reads as installed before it is. Uninstalling
-   * touches no machine: the daemon's bit stays as it was for the day the plugin is reinstalled.
-   */
-  async function setInstalled(plugin: PluginState, installed: boolean) {
-    const pluginId = plugin.manifest.id;
-    if (!installed) {
-      store.getState().setPluginInstalled(pluginId, false);
-      return;
-    }
-    const current = store.getState();
-    const currentPlugin = machineId ? current.machines.get(machineId)?.plugins?.find((p) => p.manifest.id === pluginId) : undefined;
-    const needsMachine = machineScoped(plugin) && currentPlugin !== undefined && !currentPlugin.enabled
-      && current.machines.get(machineId ?? "")?.online !== false && machineWritableNow(current);
-    if (needsMachine && !(await setEnabledOnMachine(pluginId, true))) return;
-    if (store.getState().active.contextId !== contextId) return;
-    store.getState().setPluginInstalled(pluginId, true);
   }
 
   /**
@@ -520,7 +498,12 @@ export function PluginStorePage({
     setBusyIds((current) => new Set(current).add(plugin.manifest.id));
     setError(undefined);
     const action = { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title };
-    const known = activeSession?.machineId === machineId
+    // The store replaces the project sidebar: project-capable tools must survive chat switches.
+    const projectKey = store.getState().activeProjectKey;
+    const hasProject = contributionOffered(plugin, editor.id, "project", store.getState().installedPlugins)
+      && projectTargets.some((target) => target.machineId === machineId
+        && contributionAvailability(store.getState(), action, { machineId, workspacePath: target.workspacePath }) === undefined);
+    const known = !hasProject && activeSession?.machineId === machineId
       ? { machineId, workspacePath: activeSession.cwd || undefined, sessionId: activeSession.sessionId }
       : { machineId };
     try {
@@ -528,7 +511,9 @@ export function PluginStorePage({
         contextId,
         projects: projectTargets.filter((target) => target.machineId === machineId),
         // The reader left this page, or the chat this open was for is no longer the one in front of them.
-        stillWanted: (state) => getWorkspaceRoute() === requestedFrom && (known.sessionId === undefined || state.activeSessionId === known.sessionId),
+        stillWanted: (state) => getWorkspaceRoute() === requestedFrom
+          && (!hasProject || state.activeProjectKey === projectKey)
+          && (known.sessionId === undefined || state.activeSessionId === known.sessionId),
       });
       if (getWorkspaceRoute() !== requestedFrom) return;
       if (outcome === "opened") closeWorkspacePage();
@@ -573,7 +558,7 @@ export function PluginStorePage({
    * button's claim true; it also covers a contribution the client's own schema refused.
    */
   function offeredTheme(plugin: PluginState, contribution: Extract<Contribution, { kind: "theme" }>): Theme | undefined {
-    if (!isPluginInstalled(installedSet, plugin.manifest.id)) return undefined;
+    if (!isInstalled(plugin) || !isEnabled(plugin)) return undefined;
     const theme = pluginThemeOf(plugin.manifest.id, contribution);
     if (!theme) return undefined;
     return availableThemes.find((candidate) => candidate.id === theme.id && candidate.author === plugin.manifest.id)
@@ -586,7 +571,6 @@ export function PluginStorePage({
   // from the only page that can turn a plugin on.
   const catalogPlugins = plugins ?? [];
   const selected = catalogPlugins.find((plugin) => plugin.manifest.id === selectedId);
-  const isInstalled = (plugin: PluginState) => isPluginInstalled(installedSet, plugin.manifest.id);
   const installedPlugins = catalogPlugins.filter(isInstalled);
 
   // The filter offers only the kinds the catalog actually has, in a fixed order, so a build with
@@ -599,6 +583,7 @@ export function PluginStorePage({
   const activeKind: KindFilter = kindFilter !== "all" && kinds.includes(kindFilter) ? kindFilter : "all";
   const needle = query.trim().toLocaleLowerCase();
   const visiblePlugins = catalogPlugins.filter((plugin) => {
+    if (installedOnly && !isInstalled(plugin)) return false;
     if (activeKind !== "all" && !plugin.manifest.contributions.some((c) => c.kind === activeKind)) return false;
     if (needle.length === 0) return true;
     const haystack = [
@@ -611,28 +596,7 @@ export function PluginStorePage({
     return haystack.includes(needle);
   });
 
-  if (!machineId || !machine) {
-    return <p className="p-6 text-sm text-muted-foreground">{t("workspace.pluginStore.noMachine")}</p>;
-  }
-
-  const machineName = machine.name || machineId;
-
-  if (plugins === undefined && !offline && error === undefined) {
-    return <p className="p-6 text-sm text-muted-foreground">{t("workspace.pluginStore.loading")}</p>;
-  }
-
-  if (plugins === undefined && error !== undefined) {
-    return (
-      <div className="grid justify-items-start gap-3 p-6 text-sm">
-        <p role="alert" className="text-destructive">{t("workspace.pluginStore.loadFailed", { message: error })}</p>
-        <Button size="sm" variant="outline" onClick={read}>{t("workspace.pluginStore.retry")}</Button>
-      </div>
-    );
-  }
-
-  if (plugins === undefined) {
-    return <p className="p-6 text-sm text-muted-foreground">{t("workspace.pluginStore.offline", { machine: machineName })}</p>;
-  }
+  const machineName = machine?.name || machineId || t("workspace.home.thisMachine");
 
   const editorOf = (plugin: PluginState) => plugin.manifest.contributions.find(
     (contribution): contribution is Extract<Contribution, { kind: "editor" }> => contribution.kind === "editor",
@@ -647,82 +611,84 @@ export function PluginStorePage({
     const editor = editorOf(plugin);
     const busy = busyIds.has(plugin.manifest.id);
     const installed = isInstalled(plugin);
-    const pendingKey = installed
-      ? "workspace.pluginStore.uninstalling"
-      : "workspace.pluginStore.installing";
-    const actionLabel = busy
-      ? t(pendingKey)
-      : t(installed ? "workspace.pluginStore.uninstall" : "workspace.pluginStore.install");
-    const actionAria = busy
-      ? t(
-        installed ? "workspace.pluginStore.statusUninstalling" : "workspace.pluginStore.statusInstalling",
-        { plugin: plugin.manifest.name },
-      )
-      : t(
-        installed ? "workspace.pluginStore.uninstallAria" : "workspace.pluginStore.installAria",
-        { plugin: plugin.manifest.name },
-      );
-    // The second layer, for a plugin a machine has a say in: on or off on *this* machine, once
-    // installed. The daemon enforces it under the share role; the button only asks.
-    const machineSwitch = installed && machineScoped(plugin) ? (
-      <Button size="sm" variant={plugin.enabled ? "ghost" : "outline"} disabled={!writable || offline || busy}
-        aria-pressed={plugin.enabled}
-        aria-label={t(plugin.enabled ? "workspace.pluginStore.disableOnAria" : "workspace.pluginStore.enableOnAria", { plugin: plugin.manifest.name, machine: machineName })}
-        onClick={() => void setEnabledOnMachine(plugin.manifest.id, !plugin.enabled)}>
-        {t(plugin.enabled ? "workspace.pluginStore.enabledOn" : "workspace.pluginStore.disabledOn", { machine: machineName })}
-      </Button>
-    ) : null;
+    const pending = pendingActions.get(plugin.manifest.id);
+    const action = installed ? "uninstall" : "install";
+    const waiting = busy && (pending === action || pending === undefined);
+    const actionLabel = t(waiting
+      ? installed ? "workspace.pluginStore.uninstalling" : "workspace.pluginStore.installing"
+      : installed ? "workspace.pluginStore.uninstall" : "workspace.pluginStore.install");
+    const actionAria = t(waiting
+      ? installed ? "workspace.pluginStore.statusUninstalling" : "workspace.pluginStore.statusInstalling"
+      : installed ? "workspace.pluginStore.uninstallAria" : "workspace.pluginStore.installAria",
+      { plugin: plugin.manifest.name });
     // Offerable from where this page stands: with the active chat (session level), or for one of
     // the active project's checkouts on this machine (project level) -- the resolver asks which.
     const state = store.getState();
-    const sessionMatches = activeSession?.machineId === machineId;
-    const withChat = machineId !== undefined && sessionMatches && editor !== undefined && contributionOffered(plugin, editor.id, "session", state.installedPlugins)
+    const sessionMatches = activeSession !== undefined && activeSession.machineId === machineId;
+    const withChat = machineId !== undefined && sessionMatches && editor !== undefined && contributionOffered(plugin, editor.id, "session", store.getState().installedPlugins)
       && contributionAvailability(state, { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title },
         { machineId, workspacePath: activeSession.cwd || undefined, sessionId: activeSession.sessionId }) === undefined;
-    const forProject = machineId !== undefined && editor !== undefined && contributionOffered(plugin, editor.id, "project", state.installedPlugins)
+    const forProject = machineId !== undefined && editor !== undefined && contributionOffered(plugin, editor.id, "project", store.getState().installedPlugins)
       && projectTargets.some((target) => target.machineId === machineId && contributionAvailability(state,
         { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title }, { machineId, workspacePath: target.workspacePath }) === undefined);
-    const canOpen = !busy && editor !== undefined && (withChat || forProject);
+    const canOpen = !offline && !busy && editor !== undefined && (withChat || forProject);
     return (
       <>
         {canOpen ? (
-          <Button size="sm" aria-label={t("workspace.pluginStore.openAria", { plugin: plugin.manifest.name })}
+          <Button size="sm" variant="default"
+            className="h-7 rounded-full px-3 text-xs"
+            aria-label={t("workspace.pluginStore.openAria", { plugin: plugin.manifest.name })}
             onClick={() => void openEditor(plugin, editor)}>
             {t("workspace.pluginStore.open")}
           </Button>
         ) : null}
-        {machineSwitch}
         <Button
           size="sm"
-          variant={installed ? "ghost" : "outline"}
-          disabled={busy}
+          variant={installed ? "outline" : "default"}
+          className={cn("h-7 rounded-full px-3 text-xs", installed && "bg-zinc-200 text-zinc-800 shadow-none hover:bg-zinc-300 hover:text-zinc-900 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700 dark:hover:text-zinc-100")}
+          disabled={busy || (!installed && !appOnly(plugin) && (!writable || offline))}
           aria-label={actionAria}
           aria-busy={busy}
-          onClick={() => void setInstalled(plugin, !installed)}
+          onClick={() => void setInstalled(plugin.manifest.id, !installed)}
         >
           {actionLabel}
         </Button>
+        {installed && (!isEnabled(plugin) || editor === undefined) ? (
+          <Button size="sm" variant={isEnabled(plugin) ? "outline" : "default"}
+            className={cn("h-7 rounded-full px-3 text-xs", isEnabled(plugin) && "bg-zinc-200 text-zinc-800 shadow-none hover:bg-zinc-300 hover:text-zinc-900 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700 dark:hover:text-zinc-100")}
+            disabled={busy || (!appOnly(plugin) && (!writable || offline))}
+            aria-busy={busy && (pending === "disable" || pending === "enable")}
+            aria-label={t(isEnabled(plugin) ? "workspace.pluginStore.disableAria" : "workspace.pluginStore.enableAria", { plugin: plugin.manifest.name })}
+            onClick={() => void setInstalled(plugin.manifest.id, !isEnabled(plugin), true)}>
+            {t(busy && (pending === "disable" || pending === "enable")
+              ? isEnabled(plugin) ? "workspace.pluginStore.disabling" : "workspace.pluginStore.enabling"
+              : isEnabled(plugin) ? "workspace.pluginStore.disable" : "workspace.pluginStore.enable")}
+          </Button>
+        ) : null}
       </>
     );
   };
 
   const statusText = (plugin: PluginState) => t(
     busyIds.has(plugin.manifest.id)
-      ? isInstalled(plugin)
+      ? pendingActions.get(plugin.manifest.id) === "disable"
+        ? "workspace.pluginStore.disabling"
+        : pendingActions.get(plugin.manifest.id) === "enable"
+          ? "workspace.pluginStore.enabling"
+          : isInstalled(plugin)
         ? "workspace.pluginStore.statusUninstalling"
         : "workspace.pluginStore.statusInstalling"
-      : isInstalled(plugin)
-        ? "workspace.pluginStore.statusInstalled"
-        : "workspace.pluginStore.statusNotInstalled",
+      : !isInstalled(plugin) ? "workspace.pluginStore.statusNotInstalled"
+        : isEnabled(plugin) ? "workspace.pluginStore.statusInstalled" : "workspace.pluginStore.statusDisabled",
     { plugin: plugin.manifest.name },
   );
 
   return (
-    <div className="scrollbar-monaco h-full overflow-y-auto px-4 py-6 sm:px-8 sm:py-8">
-      <div className="mx-auto grid max-w-4xl gap-7">
-        <header className="grid gap-1">
+    <div className="scrollbar-monaco h-full overflow-y-auto bg-card px-6 py-5 sm:px-12 sm:py-6">
+      <div className="mx-auto grid max-w-4xl">
+        <header className="grid gap-4">
           <div className="flex flex-wrap items-center gap-3">
-            <h2 className="text-2xl font-semibold tracking-tight">{t("workspace.pluginStore.title")}</h2>
+            <h2 className="text-4xl font-semibold tracking-tight">{t("workspace.page.pluginsTitle")}</h2>
             {offline ? (
               <span className="rounded-full bg-accent px-2 py-0.5 text-xs text-muted-foreground">
                 {t("workspace.pluginStore.offlineBadge")}
@@ -730,94 +696,43 @@ export function PluginStorePage({
             ) : null}
           </div>
           <p className="text-sm text-muted-foreground">{t("workspace.pluginStore.lead", { machine: machineName })}</p>
-          {/* Several machines in this context: say which one this page is about, and let the reader
-              change it. One machine needs no picker -- the lead already names it. */}
-          {machineIds.length > 1 ? (
-            <div className="flex items-center gap-2 pt-1">
-              <span className="text-xs text-muted-foreground">{t("workspace.pluginStore.machinePicker")}</span>
-              <Select value={machineId} onValueChange={(next) => setChosenMachineId(next)}>
-                <SelectTrigger aria-label={t("workspace.pluginStore.machinePickerAria")} className="h-8 w-56"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {machineIds.map((id) => (
-                    <SelectItem key={id} value={id}>{machineRows.get(id)?.name || id}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+          {offline ? <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.offline", { machine: machineName })}</p> : null}
+          {error || connectionError ? (
+            <div className="grid justify-items-start gap-3">
+              <p role="alert" className="text-xs text-destructive">{t("workspace.pluginStore.loadFailed", { message: connectionError ?? error })}</p>
+              <Button size="sm" variant="outline" onClick={connectionError ? retryConnection : read}>{t("workspace.pluginStore.retry")}</Button>
             </div>
           ) : null}
-          {offline ? <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.offline", { machine: machineName })}</p> : null}
-          {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
+          {plugins === undefined && !offline && error === undefined ? <p role="status" className="text-sm text-muted-foreground">{t("workspace.pluginStore.loading")}</p> : null}
         </header>
 
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-          <Input
-            ref={searchBox}
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={t("workspace.pluginStore.searchPlaceholder")}
-            aria-label={t("workspace.pluginStore.searchPlaceholder")}
-            className="h-11 rounded-full pl-11 pr-4 text-sm"
-          />
+        {plugins !== undefined ? <>
+        <div className="flex flex-col items-start gap-5 py-5">
+          <div role="group" aria-label={t("workspace.pluginStore.filterAria")} className="flex flex-wrap gap-x-1.5 gap-y-3">
+            {(["all", ...kinds] as const).map((kind) => (
+              <button key={kind} type="button" aria-pressed={!installedOnly && activeKind === kind}
+                className={cn("rounded-full border px-3 py-1 text-xs transition-colors", FOCUS_RING,
+                  !installedOnly && activeKind === kind ? "border-foreground bg-foreground text-background" : "border-border hover:bg-accent")}
+                onClick={() => { setKindFilter(kind); setInstalledOnly(false); }}>
+                {kind === "all" ? t("workspace.pluginStore.filterAll") : t(KIND_KEYS[kind])}
+              </button>
+            ))}
+            <button type="button" aria-pressed={installedOnly}
+              className={cn("inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors", FOCUS_RING,
+                installedOnly ? "border-foreground bg-foreground text-background" : "border-border hover:bg-accent")}
+              onClick={() => { setInstalledOnly(true); setKindFilter("all"); }}>
+              <CircleCheck className="h-3.5 w-3.5" aria-hidden />{t("workspace.pluginStore.installed")} {"·"}
+              <span className="opacity-60">{installedPlugins.length}</span>
+            </button>
+          </div>
+          <div className="relative w-56 max-w-full">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <Input ref={searchBox} type="search" value={query} onChange={(event) => setQuery(event.target.value)}
+              placeholder={t("workspace.pluginStore.searchPlaceholder")} aria-label={t("workspace.pluginStore.searchPlaceholder")}
+              className="h-8 rounded-full pl-8 pr-3 text-xs" />
+          </div>
         </div>
-
-        <section aria-labelledby="plugin-store-installed" className="grid gap-4">
-          <SectionHeading
-            id="plugin-store-installed"
-            title={t("workspace.pluginStore.installedSection")}
-            aside={installedPlugins.length > 0
-              ? t("workspace.pluginStore.installedCount", { count: installedPlugins.length })
-              : undefined}
-          />
-          {installedPlugins.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-border px-4 py-5 text-center text-sm text-muted-foreground">
-              {t("workspace.pluginStore.installedNone")}
-            </p>
-          ) : (
-            <ul className="flex flex-wrap gap-2">
-              {installedPlugins.map((plugin) => (
-                <li key={plugin.manifest.id}>
-                  <button
-                    type="button"
-                    title={plugin.manifest.name}
-                    aria-label={t("workspace.pluginStore.installedTileAria", { plugin: plugin.manifest.name })}
-                    className={cn("flex h-full w-28 flex-col items-center gap-2 rounded-xl px-2 py-2 text-center transition-colors hover:bg-accent", FOCUS_RING)}
-                    onClick={() => setSelectedId(plugin.manifest.id)}
-                  >
-                    <PluginIcon plugin={plugin} className="h-12 w-12" />
-                    <span className="w-full text-xs font-medium leading-snug [overflow-wrap:anywhere]">{plugin.manifest.name}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        <section aria-labelledby="plugin-store-catalog" className="grid gap-4">
-          {kinds.length > 1 ? (
-            <div role="group" aria-label={t("workspace.pluginStore.filterAria")} className="flex flex-wrap gap-1">
-              {(["all", ...kinds] as const).map((kind) => {
-                const active = activeKind === kind;
-                return (
-                  <button
-                    key={kind}
-                    type="button"
-                    aria-pressed={active}
-                    className={cn(
-                      "rounded-lg px-3 py-1.5 text-sm transition-colors",
-                      FOCUS_RING,
-                      active ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
-                    )}
-                    onClick={() => setKindFilter(kind)}
-                  >
-                    {kind === "all" ? t("workspace.pluginStore.filterAll") : t(KIND_KEYS[kind])}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-
+        <section aria-labelledby="plugin-store-catalog" className="grid gap-3 pt-3">
           <SectionHeading
             id="plugin-store-catalog"
             title={t("workspace.pluginStore.catalogSection")}
@@ -842,6 +757,7 @@ export function PluginStorePage({
                 variant="ghost"
                 onClick={() => {
                   setQuery("");
+                  setInstalledOnly(false);
                   setKindFilter("all");
                   searchBox.current?.focus();
                 }}
@@ -850,7 +766,7 @@ export function PluginStorePage({
               </Button>
             </div>
           ) : (
-            <ul className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr))]" aria-label={t("workspace.page.pluginsTitle")}>
+            <ul className="grid gap-x-8 gap-y-0 [grid-template-columns:repeat(auto-fit,minmax(min(100%,max(13rem,calc(50%_-_1rem))),1fr))]" aria-label={t("workspace.page.pluginsTitle")}>
               {visiblePlugins.map((plugin) => {
                 const availability = offline
                   ? t("workspace.pluginStore.offlineBadge")
@@ -858,28 +774,17 @@ export function PluginStorePage({
                     ? t("workspace.pluginStore.unavailable")
                     : undefined;
                 return (
-                  <li key={plugin.manifest.id} className="flex min-w-0 flex-col gap-4 rounded-2xl border border-border/60 bg-card p-4">
+                  <li key={plugin.manifest.id} className="flex min-w-0 flex-col gap-3 border-b border-border/60 py-6">
                     <span className="sr-only" role="status" aria-live="polite">{statusText(plugin)}</span>
                     <button
                       type="button"
-                      className={cn("flex min-w-0 items-start gap-3 rounded-lg text-left", FOCUS_RING)}
+                      className={cn("flex min-w-0 flex-1 items-start gap-3 rounded-lg text-left", FOCUS_RING)}
                       aria-label={t("workspace.pluginStore.details", { plugin: plugin.manifest.name })}
                       onClick={() => setSelectedId(plugin.manifest.id)}
                     >
-                      <PluginIcon plugin={plugin} className="h-12 w-12" />
-                      <span className="min-w-0 flex-1">
+                      <PluginIcon plugin={plugin} className="h-14 w-14" />
+                      <span className="min-w-0 w-full flex-1">
                         <span className="block text-base font-semibold leading-snug [overflow-wrap:anywhere]">{plugin.manifest.name}</span>
-                        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-                          {isInstalled(plugin) ? (
-                            <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-                              <Check className="h-3 w-3" aria-hidden />
-                              <span>{t("workspace.pluginStore.installed")}</span>
-                            </span>
-                          ) : null}
-                          {availability ? (
-                            <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] text-muted-foreground">{availability}</span>
-                          ) : null}
-                        </span>
                         {/* Its own line, not a badge beside the name: the name row is already the
                             first thing to give way, and a notice that costs the plugin its name is
                             a notice about the wrong thing. */}
@@ -893,11 +798,22 @@ export function PluginStorePage({
                           </span>
                         ) : null}
                         {plugin.manifest.description ? (
-                          <span className="mt-2 block text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{plugin.manifest.description}</span>
+                          <span className="mt-1 line-clamp-2 text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{plugin.manifest.description}</span>
                         ) : null}
+                        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                          {isInstalled(plugin) ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                              <Check className="h-3 w-3" aria-hidden />
+                              <span>{t(isEnabled(plugin) ? "workspace.pluginStore.installed" : "workspace.pluginStore.disabled")}</span>
+                            </span>
+                          ) : null}
+                          {availability ? (
+                            <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] text-muted-foreground">{availability}</span>
+                          ) : null}
+                        </span>
                       </span>
                     </button>
-                    <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border/50 pt-3">
+                    <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-2 pl-[4.25rem]">
                       {needsNode(plugin) ? (
                         <Button
                           size="sm"
@@ -905,7 +821,7 @@ export function PluginStorePage({
                           aria-label={t("workspace.pluginStore.setUpNodeAria")}
                           // Where the runtime is configured: the machine's own Node.js page, for
                           // this box as for any other (design 2026-09-07 §D5).
-                          onClick={() => openMachineSettings({ machineId, machineName, section: "node" })}
+                          onClick={() => { if (machineId) openMachineSettings({ machineId, machineName, section: "node" }); }}
                         >
                           {t("workspace.pluginStore.setUpNode")}
                         </Button>
@@ -918,6 +834,7 @@ export function PluginStorePage({
             </ul>
           )}
         </section>
+        </> : null}
       </div>
 
       <Dialog open={selected !== undefined} onOpenChange={(open) => { if (!open) setSelectedId(undefined); }}>
@@ -929,9 +846,9 @@ export function PluginStorePage({
               <DialogDescription>{selected.manifest.description}</DialogDescription>
               <div className="flex flex-wrap gap-1.5 pt-2 text-xs">
                 <span className="rounded-full bg-accent px-2 py-1">{t("workspace.pluginStore.official")}</span>
-                {selected.enabled ? (
+                {isInstalled(selected) ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-accent px-2 py-1">
-                    <Check className="h-3 w-3" aria-hidden />{t("workspace.pluginStore.installed")}
+                    <Check className="h-3 w-3" aria-hidden />{t(isEnabled(selected) ? "workspace.pluginStore.installed" : "workspace.pluginStore.disabled")}
                   </span>
                 ) : null}
                 <span className="rounded-full bg-accent px-2 py-1">
@@ -959,7 +876,7 @@ export function PluginStorePage({
                 )}
               </section>
 
-              {(selected.manifest.settings?.length ?? 0) > 0 ? (
+              {machineId && (selected.manifest.settings?.length ?? 0) > 0 ? (
                 <PluginSettingsForm machineId={machineId} plugin={selected} writable={writable && !offline} />
               ) : null}
 
@@ -974,6 +891,9 @@ export function PluginStorePage({
                         <span className="min-w-0 truncate">{contributionName(contribution)}</span>
                         <span className="flex shrink-0 items-center gap-2">
                           <span className="text-muted-foreground">{t(KIND_KEYS[contribution.kind])}</span>
+                          {isInstalled(selected) && isEnabled(selected) && contribution.kind === "widget" ? (
+                            <WidgetVisibility pluginId={selected.manifest.id} contributionId={contribution.id} title={contributionName(contribution)} />
+                          ) : null}
                           {theme ? (
                             <Button
                               size="sm"
@@ -1000,7 +920,7 @@ export function PluginStorePage({
                 ) : null}
             </div>
 
-            <DialogFooter className={cn("mt-auto border-t border-border p-5", selected.enabled && "justify-between")}>
+            <DialogFooter className={cn("mt-auto border-t border-border p-5", isEnabled(selected) && "justify-between")}>
               {actionButtons(selected)}
             </DialogFooter>
           </DialogContent>

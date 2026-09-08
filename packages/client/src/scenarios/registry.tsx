@@ -1858,7 +1858,7 @@ function WorkbenchBoot({
    */
   workspacePage?: "settings" | "members";
   /**
-   * Open an editor plugin from the session header's plugins menu after the editor layout has
+   * Open an editor plugin from the plugin store after the editor layout has
    * settled: `true` is Asset Studio, or name the plugin.
    */
   openPlugin?: boolean | PluginOpenTarget;
@@ -2202,26 +2202,15 @@ function WorkbenchBoot({
       }
       if (openPlugin) {
         const target = PLUGIN_OPEN_TARGETS[openPlugin === true ? "asset-studio" : openPlugin];
-        // The header's plugins menu, then the plugin's item -- the reader's route. Radix opens
-        // the menu on `pointerdown` (a synthetic `click()` would not), and the item selects on click.
-        const pluginsMenu = (): HTMLButtonElement | null =>
-          document.querySelector<HTMLButtonElement>('button[aria-label="Plugins"]');
+        // Open through the store, the same entry point used by project and session readers.
+        const { openPluginStore } = await import("../components/workspacePages/route.js");
+        openPluginStore();
+        const pluginItem = (): HTMLButtonElement | null =>
+          document.querySelector<HTMLButtonElement>(`button[aria-label="Open ${target.title}"]`);
         if (
           !(await settleWhen(
             marker,
-            () => unless(pluginsMenu() !== null, "the plugins menu to mount"),
-            alive,
-          ))
-        ) {
-          return;
-        }
-        pluginsMenu()!.dispatchEvent(new PointerEvent("pointerdown", { button: 0, bubbles: true, pointerType: "mouse" }));
-        const pluginItem = (): HTMLElement | null =>
-          document.querySelector<HTMLElement>(`[role="menuitem"][data-cadre-plugin-action="${target.action}"]`);
-        if (
-          !(await settleWhen(
-            marker,
-            () => unless(pluginItem() !== null, `the ${target.title} item to appear in the plugins menu`),
+            () => unless(pluginItem() !== null, `the ${target.title} action to appear in the plugin store`),
             alive,
           ))
         ) {
@@ -9401,6 +9390,19 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "plugin-store-timeout",
+    title: "Plugin Store — machine timeout recovery",
+    description: "A failed remote read keeps the machine picker and retry available.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedMachineSettings(store);
+      return renderComponent(store, {
+        ...controller,
+        readMachinePlugins: async () => { throw new Error("The selected machine did not respond."); },
+      }, <PluginStorePage />);
+    },
+  },
+  {
     id: "plugin-store-disabled",
     title: "Plugin Store — Asset Studio available",
     description: "The local bundled catalog before Asset Studio is installed.",
@@ -9480,8 +9482,9 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: new URLSearchParams(location.search).get("mode") === "dark" ? "dark" : "light" });
       seedMachineSettings(store);
       store.getState().setActiveSession("chat-scratch");
-      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: true }));
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin, index) => ({ ...plugin, enabled: index !== 1 }));
       seedPluginRoster(store, "machine-studio", plugins);
+      for (const plugin of plugins) store.getState().setPluginInstalled(plugin.manifest.id, true);
       return renderComponent(
         store,
         {
