@@ -4,6 +4,7 @@ import { SCENARIOS, scenarioWorkspaceSource } from "./registry.js";
 import { createWorkbenchHost } from "../workbench/host.js";
 import { initWorkbench, setWorkspaceSource } from "../workbench/services.js";
 import { resolvePluginFrameLoader } from "../workbench/pluginFrameLoader.js";
+import { setPluginAssetSource } from "../workbench/pluginAssets.js";
 import "../fonts.js";
 import "../styles.css";
 import "./styles.css";
@@ -299,3 +300,16 @@ void markReady(scenario?.startsWorkbench !== false);
   `window.__cadreWorkbench!.setPluginFrameLoader(...)`.
 */
 void resolvePluginFrameLoader();
+/*
+  The scenario harness has no daemon to ask for a package's frame document or icon, so the dev
+  server's copy of each built package stands in: `vite.config.ts` (`cadre-plugin-frames`) serves
+  `plugins/<dir>/dist/<path>` at `/plugin-frames/<pluginId>/<path>`. The app installs the
+  engine-backed source instead (`plugins/hostInstall.ts`); the machine id is meaningless here.
+*/
+setPluginAssetSource({
+  async read(_machineId, pluginId, path) {
+    const response = await fetch(`/plugin-frames/${pluginId}/${path}`);
+    if (!response.ok) throw new Error(`plugin asset ${pluginId}/${path}: ${response.status}`);
+    return new Uint8Array(await response.arrayBuffer());
+  },
+});
