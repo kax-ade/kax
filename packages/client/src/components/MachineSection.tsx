@@ -26,9 +26,8 @@ import type { HostGroup } from "./session-list.js";
  * something really asked. That is what keeps fixtures, scenarios and screenshots free of spinners
  * without any of them having to say so.
  *
- * Three further rows never spin, and each `false` is a different statement:
+ * Two further rows never spin, and each `false` is a different statement:
  *
- * - the **enrol offer** (`pending`) has no machine to ask, so there is nothing outstanding;
  * - a **synthetic off-roster** row (`!known`) was invented from sessions the client already holds -
  *   nothing will ever answer for it, and it has its sessions by construction;
  * - an **unreachable** one (a recorded dial failure) is a machine we could not *ask*. The dot
@@ -40,11 +39,11 @@ import type { HostGroup } from "./session-list.js";
  * the question when the pool actually drops it, which is the event that ends the wait.
  */
 export function useMachineSessionsPending(
-  host: Pick<HostGroup, "machineId" | "online" | "known" | "pending">,
+  host: Pick<HostGroup, "machineId" | "online" | "known">,
 ): boolean {
   const awaiting = useSessionState((s) => s.awaitingSessionList.has(host.machineId));
   const unreachable = useSessionState((s) => s.machineDialFailures.has(host.machineId));
-  if (host.pending === true || !host.known || unreachable) return false;
+  if (!host.known || unreachable) return false;
   return awaiting;
 }
 
@@ -219,10 +218,8 @@ export function MachineSection({
           comes from its content, so this reaches a screen reader as a *description* and leaves
           `getByRole("heading", { name })` alone.
 
-          `pending` is excluded even though its `known` is false too: the enrol offer is filed under
-          neither category, so there is no coarse claim to qualify. See `categorizeHosts`.
         */
-        title={host.pending !== true && !host.known ? t("session.chatList.machineLivenessUnknown") : undefined}
+        title={!host.known ? t("session.chatList.machineLivenessUnknown") : undefined}
         onContextMenu={
           menu
             ? (event) => {
@@ -338,13 +335,8 @@ export function MachineSection({
           pins the header's child order, so the spinner replaces the number *in place* rather than
           appearing beside it - otherwise the `+` would slide under the cursor as an answer lands.
 
-          **The enrol offer is the one row with neither.** `pending` is a box that is not on the relay
-          yet, so it has no machine whose sessions could be counted: `host.sessions` is empty by
-          construction, and drawing "0 sessions" there would state a result about a machine that does
-          not exist. It gets no spinner either, for the same reason - there is nothing to ask.
-          (Raised by an independent review.)
         */}
-        {host.pending === true ? null : sessionsPending ? (
+        {sessionsPending ? (
           /* Wrapped, not labelled directly: a lucide icon takes no `title`, and an `aria-label` on a
              bare `<svg>` labels a node assistive tech may skip. The same span-around-glyph shape
              `ThisMachineIcon` and `MachinePermissionIcon` use, for the reason they state. */

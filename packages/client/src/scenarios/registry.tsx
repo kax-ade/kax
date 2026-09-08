@@ -12428,16 +12428,16 @@ export const SCENARIOS: Scenario[] = [
   },
   /**
    * #51's whole point, in the state a new member actually lands in: a workspace with **no machines**,
-   * offering this box as a row you can click. Before this the sidebar simply said nothing was here, and
-   * the route to a machine was three CLI commands the GUI never mentioned.
+   * offering a separate setup callout. Before this the sidebar simply said nothing was here, and the
+   * route to a machine was three CLI commands the GUI never mentioned. The first GUI version put the
+   * call to action in a fake machine row, which made it look like an offline machine.
    */
   {
     id: "sidebar-this-machine",
-    title: "Sidebar - This machine, not added yet",
+    title: "Sidebar - add this machine",
     description:
-      "A joined workspace with an empty roster: the local daemon is offered as a \"This machine\" row "
-      + "whose `+` enrols this box. The dot beside it says not-added rather than offline - a pending row "
-      + "is not an unreachable machine, and the two call for opposite next moves.",
+      "A joined workspace with an empty roster: a setup callout offers to add the local machine. "
+      + "It is outside the ONLINE/OFFLINE roster because an unregistered box has no liveness yet.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedOrgUnenrolledWorkspace(store);

@@ -150,6 +150,9 @@ export const session = {
     thisMachineNotAdded: "尚未加入此服务器",
     addThisMachineAria: "将本机添加到工作区",
     addThisMachineTitle: "添加本机并在其上启动会话",
+    addThisMachinePrompt: "在本机上工作",
+    addThisMachineDetail: "将本机添加到工作区，即可在此处开始聊天。",
+    addThisMachineCta: "添加本机",
     addingThisMachine: "正在添加本机…",
   },
 
