@@ -81,6 +81,15 @@ type Device struct {
 	// RevokedAt is null for a live device. A revoked device's row is retained, so callers
 	// must check this rather than assume presence means valid.
 	RevokedAt sql.NullTime
+	// Cert is the canonical JSON body the account root signed over this device key, and CertSig
+	// its detached signature. Opaque here: neither is parsed or validated server-side, for the
+	// reason every key-material column in this schema is opaque.
+	//
+	// Both null for every device enrolled before migration 00014, and there is no backfill --
+	// only a device holding the account root can sign one. Absent therefore means *uncertified*,
+	// which is not the same as invalid, and consumers say which one they mean.
+	Cert    sql.NullString
+	CertSig sql.NullString
 }
 
 // Revoked reports whether the device has been revoked.
@@ -203,12 +212,12 @@ func (r *Repository) MachineIDByPublicKey(ctx context.Context, publicKey string)
 	return id, nil
 }
 
-const deviceColumns = `"id", "userId", "publicKey", "kind", "name", "createdAt", "lastSeenAt", "revokedAt"`
+const deviceColumns = `"id", "userId", "publicKey", "kind", "name", "createdAt", "lastSeenAt", "revokedAt", "cert", "certSig"`
 
 func scanDevice(row interface{ Scan(...any) error }) (Device, error) {
 	var device Device
 	err := row.Scan(&device.ID, &device.UserID, &device.PublicKey, &device.Kind, &device.Name,
-		&device.CreatedAt, &device.LastSeenAt, &device.RevokedAt)
+		&device.CreatedAt, &device.LastSeenAt, &device.RevokedAt, &device.Cert, &device.CertSig)
 	return device, err
 }
 

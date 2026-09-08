@@ -806,6 +806,11 @@ type machineOwnerResponse struct {
 	PublicKey   string      `json:"publicKey"`
 	Devices     []DeviceKey `json:"devices"`
 	DisplayName string      `json:"displayName"`
+	// UPK is the owner's root public key, which a device certificate verifies against and which a
+	// daemon pins at enrolment. `omitempty` because an account that never provisioned recovery has
+	// none, and a daemon must read that as "nothing to pin" rather than as an empty pin that every
+	// certificate then fails against.
+	UPK string `json:"upk,omitempty"`
 }
 
 // readOwner serves the key a daemon boxes its grants to.
@@ -839,7 +844,7 @@ func (m *MachineRoutes) readOwner(w http.ResponseWriter, r *http.Request, princi
 	}
 	writeJSON(w, http.StatusOK, machineOwnerResponse{
 		UserID: owner.ID, PublicKey: owner.PublicKey(), Devices: owner.Devices,
-		DisplayName: owner.DisplayName,
+		DisplayName: owner.DisplayName, UPK: owner.RootPublicKey,
 	})
 }
 
