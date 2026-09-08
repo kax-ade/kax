@@ -33,6 +33,14 @@ pub trait Transport: Send + Sync + std::fmt::Debug {
 
 type Pending = Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<Result<Value, String>>>>>;
 
+// Removing on drop also covers a request future cancelled by a timeout.
+struct PendingRequest<'a> { pending: &'a Pending, id: String }
+impl Drop for PendingRequest<'_> {
+    fn drop(&mut self) {
+        self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.id);
+    }
+}
+
 /// A notification handler: the method and its params.
 pub type NotificationHandler = Box<dyn Fn(&str, &Value) + Send + Sync>;
 /// A server-request handler: the JSON-RPC id to answer, the method, and its params.
@@ -131,6 +139,7 @@ impl JsonRpcClient {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id.to_string(), tx);
+        let _request = PendingRequest { pending: &self.pending, id: id.to_string() };
         self.transport.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
         rx.await.unwrap_or_else(|_| Err("the codex app-server transport closed".to_string()))
     }
@@ -251,6 +260,19 @@ mod tests {
             on_notification: Box::new(|_, _| {}),
             on_server_request: Box::new(|_, _, _| {}),
         }
+    }
+
+    #[tokio::test]
+    async fn issue_646_a_dropped_request_releases_its_pending_entry() {
+        let transport = loopback(None);
+        let client = JsonRpcClient::new(Arc::clone(&transport) as Arc<dyn Transport>);
+        let requesting = Arc::clone(&client);
+        let task = tokio::spawn(async move { requesting.request("turn/interrupt", json!({})).await });
+        assert!(transport.wrote(1).await);
+        assert_eq!(client.pending.lock().unwrap().len(), 1);
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(client.pending.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

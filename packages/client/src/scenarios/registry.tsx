@@ -8849,6 +8849,29 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "codex-mcp-pending",
+    title: "Codex MCP call pending",
+    description: "A CUA call stays visible after command approval; the resolved approval leaves the composer.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = "session-codex-mcp";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(store, { ...claudeSession(sessionId, "/projects/pond-kitchen", {
+        machineId: "machine-studio", lastSeq: 6,
+      }), vendor: "codex" }, { active: true });
+      seedTranscript(store, sessionId, [
+        { ts: minutesAgo(40), kind: "user_message", data: { text: "Inspect the macOS game window", userId: "u-1", name: "Ann" } },
+        { ts: minutesAgo(40), kind: "permission_request", data: { requestId: "r-1", tool: "commandExecution" } },
+        { ts: minutesAgo(40), kind: "approval_resolved", data: { requestId: "r-1", decision: "allow", name: "Ann" } },
+        { ts: minutesAgo(40), kind: "assistant_text", data: { text: "The game is running. I am checking its window." } },
+        { ts: minutesAgo(40), kind: "tool_call", data: { toolCallId: "mcp-1", name: "mcp__cua_repl__js",
+          input: { code: "await cua.getApp('鱼塘小馆')" } } },
+        { ts: minutesAgo(40), kind: "state_update", data: { state: "running" } },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
     id: "permission-prompt",
     title: "Permission Prompt",
     description: "Running session with a pending permission request.",
