@@ -351,6 +351,7 @@ func TestRepositoryExposesNoWriteMethods(t *testing.T) {
 
 	readMethods := map[string]bool{
 		"UserKey":              true,
+		"RootWraps":            true,
 		"WrapForDevice":        true,
 		"WrappedDeviceIDs":     true,
 		"SharesByUser":         true,

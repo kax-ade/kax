@@ -60,12 +60,19 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 )
 
 // ErrNotFound is returned when a lookup matches no row, distinct from a query failure so a
 // route can answer 404 without inspecting driver errors.
 var ErrNotFound = errors.New("recovery: not found")
+
+// ErrLastRootWrap is returned when removing a wrap would leave the account with no way to reach
+// its root key, which would destroy every archive that account owns. Distinct from ErrNotFound so
+// the route can answer 409 rather than 404: the request named something real and was refused,
+// which is a different sentence for the user than "there was nothing there".
+var ErrLastRootWrap = errors.New("recovery: that is the last root wrap")
 
 // userKeyProvisioned is what "this user is provisioned" means, in one place.
 //
@@ -219,6 +226,110 @@ func (r *Repository) UserKey(ctx context.Context, userID string) (Key, error) {
 		return Key{}, fmt.Errorf("recovery: reading a user recovery key: %w", err)
 	}
 	return key, nil
+}
+
+// RootWrapKind names a passphrase that can open a user's root key.
+//
+// A named string rather than a Go enum for the reason [Role] is one: the closed set lives in the
+// database (`UserRootWrap_kind_check`), and a reader that mapped an unrecognised kind to some
+// default would turn a constraint violation into a silent security claim. See [RootWraps].
+type RootWrapKind string
+
+// The two kinds migration 00013 admits.
+const (
+	// RootWrapPassword is the root sealed under a key derived from the account password. Its
+	// presence is exactly what makes an account *not* secure-tier.
+	RootWrapPassword RootWrapKind = "password"
+	// RootWrapCode is the root sealed under the one-time recovery code. This is what
+	// `User."recoveryCodeWrap"` held before 00013, and is backfilled from it.
+	RootWrapCode RootWrapKind = "code"
+)
+
+// RootWrap is a row of `public."UserRootWrap"`: one passphrase's wrap of the user's root key.
+type RootWrap struct {
+	UserID string
+	Kind   RootWrapKind
+	// Wrap is the sealed root. Opaque -- a JSON document written by the client, which neither
+	// service parses and neither can open.
+	Wrap      string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// RootWraps reads every wrap of a user's root key.
+//
+// # The legacy column is read through, and the table wins
+//
+// Migration 00013 backfills `User."recoveryCodeWrap"` into `kind = 'code'` and leaves the column
+// in place, so for one release two places can answer "what is this user's code wrap". They must
+// not disagree, and the tie-break is *the table*: it is where writes land from now on, so a
+// difference means the column is the stale one.
+//
+// The column is still consulted, for the one case the backfill cannot cover -- a row written by a
+// **previous release's binary** during a rolling deploy, which updates the column and knows
+// nothing about the table. Without the read-through such a user would appear to have no code wrap
+// at all, and `/auth/recovery/status` would report them unprovisioned: an account that is told to
+// set up recovery it already has, and whose next provision attempt is refused with a 409.
+//
+// Returned as a slice ordered by kind rather than a map, so the response body is stable for a
+// client that diffs it and for a test that compares it.
+func (r *Repository) RootWraps(ctx context.Context, userID string) ([]RootWrap, error) {
+	rows, err := r.reader.QueryContext(ctx,
+		`SELECT "userId", kind, wrap, "createdAt", "updatedAt"
+		   FROM public."UserRootWrap" WHERE "userId" = $1 ORDER BY kind`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("recovery: listing root wraps: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	wraps := make([]RootWrap, 0, 2)
+	seen := map[RootWrapKind]bool{}
+	for rows.Next() {
+		var wrap RootWrap
+		if err := rows.Scan(&wrap.UserID, &wrap.Kind, &wrap.Wrap, &wrap.CreatedAt, &wrap.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("recovery: scanning a root wrap: %w", err)
+		}
+		seen[wrap.Kind] = true
+		wraps = append(wraps, wrap)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("recovery: iterating root wraps: %w", err)
+	}
+
+	if !seen[RootWrapCode] {
+		// Not an error when absent: an account with only a password wrap is a legitimate state,
+		// and so is one that is simply not provisioned.
+		key, err := r.UserKey(ctx, userID)
+		switch {
+		case err == nil && key.RecoveryCodeWrap != "":
+			wraps = append(wraps, RootWrap{UserID: userID, Kind: RootWrapCode, Wrap: key.RecoveryCodeWrap})
+			sortRootWraps(wraps)
+		case err != nil && !errors.Is(err, ErrNotFound):
+			return nil, err
+		}
+	}
+	return wraps, nil
+}
+
+// sortRootWraps restores the `ORDER BY kind` the read-through appended past.
+func sortRootWraps(wraps []RootWrap) {
+	sort.Slice(wraps, func(i, j int) bool { return wraps[i].Kind < wraps[j].Kind })
+}
+
+// SecureTier reports whether the password cannot reach this user's root.
+//
+// The tier is derived from the wraps rather than stored beside them, so there is no flag to
+// contradict the rows -- an account cannot advertise "secure" while a password wrap sits in the
+// table. Note the polarity: *no* password wrap is secure, and an account with neither wrap is
+// vacuously secure because nothing can open its root at all (it is either unprovisioned or
+// unrecoverable, which `provisioned` answers separately).
+func SecureTier(wraps []RootWrap) bool {
+	for _, wrap := range wraps {
+		if wrap.Kind == RootWrapPassword {
+			return false
+		}
+	}
+	return true
 }
 
 const wrapColumns = `"userId", "deviceId", "boxed", "nonce", "senderPublicKey", "createdAt"`

@@ -122,6 +122,15 @@ func writeAlreadyProvisioned(w http.ResponseWriter) {
 	writeJSON(w, http.StatusConflict, map[string]string{"error": "recovery already provisioned"})
 }
 
+func writeLastRootWrap(w http.ResponseWriter) {
+	// Says what to do about it, unlike the generic conflicts: the remedy is a specific ordering
+	// (add the other wrap, then remove this one) and a user who is only told "conflict" will
+	// reasonably retry the same request.
+	writeJSON(w, http.StatusConflict, map[string]string{
+		"error": "that is the only remaining wrap of this account's root key; add another before removing it",
+	})
+}
+
 func writeOK(w http.ResponseWriter) {
 	// `{ ok: true }`. Fastify sends 200 with this body for all six routes it serves. The seventh,
 	// `PUT /auth/recovery/code-wrap`, is not one of them and answers 204 -- see writeNoContent.
@@ -140,6 +149,11 @@ var (
 	errRouteForbidden          = errors.New("forbidden")
 	errRouteNotFound           = errors.New("not found")
 	errRouteAlreadyProvisioned = errors.New("recovery already provisioned")
+	// errRouteLastRootWrap is the refusal to delete an account's only remaining root wrap, which
+	// would destroy every archive it owns. A 409 rather than a 403: the caller is allowed to do
+	// this in general, and the state is what refuses -- so the remedy is "add the other wrap
+	// first", which is a conflict's sentence and not a permission's.
+	errRouteLastRootWrap = errors.New("that is the last root wrap")
 )
 
 type recoveryWriteHandlers struct {
@@ -238,6 +252,23 @@ func (r codeWrapReplaceRequest) valid() bool {
 func decodeReplaceCodeWrapRequest(raw []byte) (codeWrapReplaceRequest, error) {
 	return decodeObject(raw, func(r reader) codeWrapReplaceRequest {
 		return codeWrapReplaceRequest{RecoveryCodeWrap: r.str("recoveryCodeWrap")}
+	})
+}
+
+type rootWrapPutRequest struct {
+	Wrap string `json:"wrap"`
+}
+
+// valid is one non-empty opaque string, as every blob on this path is. The *kind* is not in the
+// body -- it is the path segment, so a request cannot name one kind in its URL and another in its
+// payload and leave the two writers to disagree about which was meant.
+func (r rootWrapPutRequest) valid() bool {
+	return r.Wrap != ""
+}
+
+func decodeRootWrapPutRequest(raw []byte) (rootWrapPutRequest, error) {
+	return decodeObject(raw, func(r reader) rootWrapPutRequest {
+		return rootWrapPutRequest{Wrap: r.str("wrap")}
 	})
 }
 
@@ -494,6 +525,69 @@ func (h *recoveryWriteHandlers) replaceCodeWrap(w http.ResponseWriter, r *http.R
 	})
 }
 
+// putRootWrap serves `PUT /auth/recovery/root-wrap/{kind}`: add or replace one wrap of the root.
+//
+// New surface with no relay counterpart, so it answers 204 like its neighbour replaceCodeWrap
+// rather than the `{ok:true}` the transcribed six send.
+//
+// # What this route cannot do, by construction
+//
+// It carries **no `recoveryPublicKey`**, for the reason spelled out on
+// `Session.ReplaceUserRecoveryCodeWrap`: a new public key written beside a new wrap orphans every
+// `ArchiveKeyWrap`, `UserRecoveryWrap` and `RecoveryShare` sealed to the old one, silently and
+// unrecoverably. `rootWrapPutRequest` has no field that could carry one and the store's statement
+// has no column for one, so the mistake is unrepresentable rather than guarded against.
+//
+// It also cannot *create* a root. An un-provisioned account takes the same 404 that
+// `GET /auth/recovery/root-wrap/{kind}` answers, so the pair agrees about what provisioned means.
+func (h *recoveryWriteHandlers) putRootWrap(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	kind := recovery.RootWrapKind(r.PathValue("kind"))
+	body, parseErr := decodeBody(r, decodeRootWrapPutRequest)
+
+	h.writeNoContent(w, r, func(ctx context.Context, session *recovery.Session) error {
+		if parseErr != nil || !body.valid() {
+			return errRouteBadRequest
+		}
+		// Checked after the gate like every other validation here, so a caller cannot learn from
+		// a 400-vs-501 which deployment serves this table group. See §2 of the package doc.
+		if kind != recovery.RootWrapPassword && kind != recovery.RootWrapCode {
+			return errRouteBadRequest
+		}
+		err := session.UpsertRootWrap(ctx, principal.ID, kind, body.Wrap)
+		if errors.Is(err, recovery.ErrNotFound) {
+			return errRouteNotFound
+		}
+		return err
+	})
+}
+
+// deleteRootWrap serves `DELETE /auth/recovery/root-wrap/{kind}`.
+//
+// Refuses the last wrap with a 409 -- see `Session.DeleteRootWrap`, which is where the refusal
+// lives so that it holds for every caller rather than for this route only. A tier switch adds the
+// incoming wrap *before* dropping the outgoing one, and the reverse order is not equivalent: it
+// passes through a state where the account's root is unreachable, and a crash in that window is
+// permanent data loss.
+func (h *recoveryWriteHandlers) deleteRootWrap(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	kind := recovery.RootWrapKind(r.PathValue("kind"))
+
+	h.writeNoContent(w, r, func(ctx context.Context, session *recovery.Session) error {
+		if kind != recovery.RootWrapPassword && kind != recovery.RootWrapCode {
+			return errRouteBadRequest
+		}
+		err := session.DeleteRootWrap(ctx, principal.ID, kind)
+		switch {
+		case errors.Is(err, recovery.ErrLastRootWrap):
+			return errRouteLastRootWrap
+		case errors.Is(err, recovery.ErrNotFound):
+			return errRouteNotFound
+		}
+		return err
+	})
+}
+
 // wrap reproduces `POST /auth/recovery/wrap` (app.ts:649): an existing device fulfils a
 // sibling's missing wrap.
 //
@@ -719,6 +813,8 @@ func (h *recoveryWriteHandlers) writeThen(w http.ResponseWriter, r *http.Request
 		writeNotFound(w)
 	case errors.Is(err, errRouteAlreadyProvisioned):
 		writeAlreadyProvisioned(w)
+	case errors.Is(err, errRouteLastRootWrap):
+		writeLastRootWrap(w)
 	default:
 		// A driver error, a failed commit, a missing generation row. Fixed string with no
 		// detail, for the reason writeInternalError gives: a driver error quotes the statement
