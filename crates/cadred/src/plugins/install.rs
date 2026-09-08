@@ -840,6 +840,15 @@ pub(crate) mod tests {
         tar_gz(&files(None, &[]))
     }
 
+    /// The same package at another version, for a case that needs an upgrade rather than an install.
+    /// `pub(crate)` for [`hello_frame_tgz`]'s reason: `super::tests` drives the *commands*, and a
+    /// second manifest-rewriting helper over there is a second answer to what a package looks like.
+    pub(crate) fn hello_frame_version_tgz(version: &str) -> Vec<u8> {
+        let mut manifest = fixture_manifest();
+        manifest["version"] = serde_json::json!(version);
+        tar_gz(&files(Some(&manifest), &[]))
+    }
+
     /// The same package **declaring a `node` service**, so an install of it builds a router -- which
     /// is the one moment an install holds its id-keyed claim with the id known. See
     /// `super::tests`' `installing` case, which parks there.

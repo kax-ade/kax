@@ -952,8 +952,17 @@ describe("PluginStorePage", () => {
     const PERMISSION_SENTENCE =
       "This release grants every permission a plugin declares; a service runs with the same access as the daemon.";
 
-    /** A roster the daemon would answer an install with: the plugin that was already there, plus the new one. */
-    const afterInstall = { plugins: [PLUGIN, SIDELOADED], broken: [], installing: [] };
+    /**
+     * A roster the daemon would answer an install with: the plugin that was already there, plus the
+     * new one -- and `installed`, which is the daemon naming the package it just put there rather
+     * than leaving the page to work it out from the two rosters.
+     */
+    const afterInstall = {
+      plugins: [PLUGIN, SIDELOADED],
+      broken: [],
+      installing: [],
+      installed: { pluginId: "hello-frame", version: "1.0.0" },
+    };
 
     it("offers no Add from file… in a plain browser tab, where there is no dialog to open", async () => {
       mount(seed({ plugins: [PLUGIN] }));

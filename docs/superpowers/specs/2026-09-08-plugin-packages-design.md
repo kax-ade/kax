@@ -275,6 +275,14 @@ excluded from fan-out broadcast for the same reason `machine.node.install` is:
   unpacked and its manifest read, so it is absent from the list while it downloads. That is the
   honest answer rather than a placeholder — a client showing progress for a URL it pasted knows that
   from its own pending request.
+- `machine.plugins.result` also grows `installed?: { pluginId, version, replaced? }` — the package an
+  install put there, on the **correlated reply to that install and nowhere else**. Optional because a
+  read, a set-enabled, an uninstall and the uncorrelated post-write broadcast all answer with this
+  same message type and installed nothing, so absent means "not an install's answer". Both clients
+  first reconstructed this by difference — the Store diffed the ids it held, `cadre plugin install`
+  read the roster twice and compared `(version, installedAt, source)` — and both were wrong for a
+  reinstall of a version already recorded, which moves no id and, on a coarse clock, no stamp. The
+  daemon already computes it (`InstallOutcome`); the reply carries it.
 - Refusals travel on the out-of-band error channel every `machine.*` command already uses — the
   `session.event { kind: "error" }` on the `vcs` pseudo-session, correlated by `requestId` — not a
   new event type.

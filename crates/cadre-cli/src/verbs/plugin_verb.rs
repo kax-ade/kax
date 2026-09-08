@@ -17,9 +17,14 @@
 //! [`super::session_client::run_session`] is the pattern: `connect()`, then a `client.hello` with no
 //! token, then the command, and a reply picked out of `on_event` by the `requestId` that was sent.
 //! [`crate::probe::request_daemon_info`] is the same three steps around a one-shot channel. [`Link`]
-//! below is that shape with the channel widened to every event, because an install needs **two**
-//! correlated exchanges on one connection (see [`installed_package`]) and a refusal arrives as a
-//! different message type than a success.
+//! below is that shape with the channel widened to every event, and it stays widened now that an
+//! install is **one** exchange rather than two: a one-shot channel keyed by message type cannot
+//! express either of the two things this correlation does. A refusal arrives as a *different* type
+//! than a success (`session.event{kind: error}`), so a one-shot on `machine.plugins.result` waits
+//! out its deadline on every rejected archive; and the daemon **broadcasts** an uncorrelated
+//! `machine.plugins.result` of its own on the way out of an install, which arrives *before* the
+//! correlated reply and carries neither this request's id nor its `installed` field. Filtering on
+//! `requestId` is what tells the two apart, and taking the wrong one loses the whole answer.
 //!
 //! # `--machine` is accepted and refused, not accepted and ignored
 //!
@@ -27,7 +32,6 @@
 //! declared so that a person who reaches for it is told when it will work; silently installing on
 //! the local machine instead would put code somewhere nobody asked for.
 
-use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -252,62 +256,6 @@ pub fn install_source(argument: &str) -> Result<PluginInstallRequest, String> {
     }))
 }
 
-/// Which package an install put there, by comparing the roster before with the roster after.
-///
-/// `machine.plugins.result` carries the **whole roster** rather than the one package — an install's
-/// answer is the new state of the machine, which is what every other reader of it wants — so the id
-/// and version this verb prints are found by difference.
-///
-/// The key is `(version, installedAt, source)`: a *re*install of the identical version moves the
-/// stamp even when nothing else does, and a bundled package's stamp is the daemon's start time,
-/// which is the same in both reads because both went to the same daemon. So the ordinary case is
-/// exactly one candidate. Two would mean another window installed something in the same breath; the
-/// newest stamp wins and then the lowest id, so the answer is deterministic rather than whichever
-/// order the reply happened to arrive in.
-///
-/// A roster where **nothing** moved falls back to every package that was installed rather than
-/// shipped, under the same ordering: a daemon whose clock is too coarse to distinguish two installs
-/// of one version should still name that version rather than nothing at all.
-#[must_use]
-pub fn installed_package(
-    before: &[MachinePluginState],
-    after: &[MachinePluginState],
-) -> Option<(String, String)> {
-    let stamp = |state: &MachinePluginState| {
-        state
-            .installed
-            .as_ref()
-            .map(|installed| (installed.version.clone(), installed.installed_at.clone(), installed.source))
-    };
-    let was: BTreeMap<&str, _> =
-        before.iter().map(|state| (state.manifest.id.as_str(), stamp(state))).collect();
-    let mut candidates: Vec<&MachinePluginState> = after
-        .iter()
-        .filter(|state| was.get(state.manifest.id.as_str()) != Some(&stamp(state)))
-        .collect();
-    if candidates.is_empty() {
-        candidates = after
-            .iter()
-            .filter(|state| {
-                state.installed.as_ref().is_some_and(|installed| installed.source != PluginInstallSource::Bundled)
-            })
-            .collect();
-    }
-    candidates.sort_by(|a, b| {
-        let at = |state: &MachinePluginState| {
-            state.installed.as_ref().map(|installed| installed.installed_at.clone()).unwrap_or_default()
-        };
-        at(b).cmp(&at(a)).then_with(|| a.manifest.id.cmp(&b.manifest.id))
-    });
-    candidates.first().map(|state| {
-        let version = state
-            .installed
-            .as_ref()
-            .map_or_else(|| state.manifest.version.clone(), |installed| installed.version.clone());
-        (state.manifest.id.clone(), version)
-    })
-}
-
 pub async fn run_install(args: &PluginInstallArgs) -> u8 {
     if let Some(machine) = args.machine.as_deref() {
         return report_error(&remote_refusal(machine));
@@ -321,10 +269,6 @@ pub async fn run_install(args: &PluginInstallArgs) -> u8 {
         Ok(link) => link,
         Err(message) => return report_error(&message),
     };
-    // The roster *before*, on the same connection, so the reply's whole-roster answer can be
-    // narrowed to the package that appeared. A read that fails is not fatal: an empty `before`
-    // leaves `installed_package` with its fallback, which is a worse name rather than no install.
-    let before = link.roster(READ_TIMEOUT_MS).await.map(|result| result.plugins).unwrap_or_default();
     let installed = link
         .send_awaiting(
             |request_id| {
@@ -341,12 +285,13 @@ pub async fn run_install(args: &PluginInstallArgs) -> u8 {
     link.close().await;
     match installed {
         Ok(result) => {
-            match installed_package(&before, &result.plugins) {
-                Some((id, version)) => println!("installed {id} {version}"),
-                // A successful install cannot produce a roster with no installed package in it.
-                // Said rather than guessed: printing a name the reply does not carry would be worse
-                // than admitting it did not carry one.
-                None => println!("installed, but the roster names no installed package"),
+            match result.installed {
+                Some(outcome) => println!("installed {} {}", outcome.plugin_id, outcome.version),
+                // A daemon that predates `installed` on `machine.plugins.result`. Said rather than
+                // guessed: this verb used to reconstruct the answer by diffing two roster reads,
+                // which named the wrong package for a reinstall of a version already recorded.
+                // Printing a name the reply does not carry is worse than admitting it did not.
+                None => println!("installed, but this machine did not say which package"),
             }
             EXIT_OK
         }
@@ -564,6 +509,8 @@ fn mint_request_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::collections::BTreeMap;
 
     use cadre_protocol::generated::PluginInstalled;
     use cadred::plugins::unpack::{unpack_archive, ArchiveKind, MAX_UNPACKED_BYTES};
@@ -809,72 +756,6 @@ mod tests {
             }))
             .expect("manifest"),
         }
-    }
-
-    /// The reply is the whole roster, so the package that arrived is the one the two reads disagree
-    /// about — and a bundled neighbour that did not move must not be mistaken for it.
-    #[test]
-    fn the_installed_package_is_the_one_the_two_rosters_disagree_about() {
-        let bundled = state("asset-studio", "0.1.0", PluginInstallSource::Bundled, "boot", true);
-        let before = [bundled.clone()];
-        let after = [
-            bundled.clone(),
-            state("hello-frame", "1.0.0", PluginInstallSource::Path, "2026-09-09T00:00:00Z", true),
-        ];
-        assert_eq!(
-            installed_package(&before, &after),
-            Some(("hello-frame".to_string(), "1.0.0".to_string()))
-        );
-    }
-
-    /// A reinstall of the identical version changes no version and no source — only the stamp. That
-    /// is why the stamp is in the key.
-    #[test]
-    fn a_reinstall_of_the_same_version_is_still_named_because_the_stamp_moved() {
-        let before =
-            [state("hello-frame", "1.0.0", PluginInstallSource::Path, "2026-09-09T00:00:00Z", true)];
-        let after =
-            [state("hello-frame", "1.0.0", PluginInstallSource::Path, "2026-09-09T00:00:01Z", true)];
-        assert_eq!(
-            installed_package(&before, &after),
-            Some(("hello-frame".to_string(), "1.0.0".to_string()))
-        );
-    }
-
-    /// Two candidates mean somebody else installed something in the same breath. The newest stamp
-    /// wins, deterministically — never whichever the reply happened to list first.
-    #[test]
-    fn the_newest_stamp_wins_when_two_packages_moved_at_once() {
-        let after = [
-            state("later", "1.0.0", PluginInstallSource::Path, "2026-09-09T00:00:02Z", true),
-            state("earlier", "1.0.0", PluginInstallSource::Url, "2026-09-09T00:00:01Z", true),
-        ];
-        assert_eq!(
-            installed_package(&[], &after),
-            Some(("later".to_string(), "1.0.0".to_string()))
-        );
-        // Reversed input, same answer.
-        let reversed = [after[1].clone(), after[0].clone()];
-        assert_eq!(
-            installed_package(&[], &reversed),
-            Some(("later".to_string(), "1.0.0".to_string()))
-        );
-    }
-
-    /// Nothing moved at all: fall back to what is installed rather than to what shipped, so the
-    /// answer is still a package the person put there.
-    #[test]
-    fn an_unchanged_roster_falls_back_to_an_installed_package_and_never_to_a_bundled_one() {
-        let roster = [
-            state("asset-studio", "0.1.0", PluginInstallSource::Bundled, "zzz-boot", true),
-            state("hello-frame", "1.0.0", PluginInstallSource::Path, "2026-09-09T00:00:00Z", true),
-        ];
-        assert_eq!(
-            installed_package(&roster, &roster),
-            Some(("hello-frame".to_string(), "1.0.0".to_string())),
-            "the bundled entry has the later stamp and must still lose"
-        );
-        assert_eq!(installed_package(&[], &[]), None);
     }
 
     /// Four columns, sorted by id, aligned. `enabled` is a word rather than a bit because a row is

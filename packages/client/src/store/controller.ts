@@ -11,6 +11,7 @@ import type {
   LoopSchedule,
   MachinePluginBrokenMsg,
   MachinePluginStateMsg,
+  PluginInstallOutcomeMsg,
   PluginInstallRequestMsg,
   PluginScopeLevelMsg,
   NodeRuntimeResolutionMsg,
@@ -231,6 +232,19 @@ export interface MachinePluginsSnapshot {
    * would have to be told apart from `[]` at every use for a distinction nothing acts on.
    */
   installing: readonly string[];
+  /**
+   * The package an install put there, as the daemon that installed it named it.
+   *
+   * `undefined` on every snapshot that is not an install's own reply -- a read, a set-enabled, an
+   * uninstall, and the broadcast a *different* window's install produced. So a caller reads it off
+   * the promise its own {@link Controller.installMachinePlugin} resolved with, and nowhere else.
+   *
+   * Optional rather than always-present, unlike `broken` and `installing`: those two are "none
+   * reported" collapsing to "none", while here the absence is a real distinction the caller acts on
+   * (an older daemon that installs without saying what it installed, versus a result that is not an
+   * install's at all -- neither of which has an id to record).
+   */
+  installed?: PluginInstallOutcomeMsg;
 }
 
 /** One plugin's configured settings on a machine: values, and which secrets are set (never their values). */
@@ -3332,6 +3346,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         supportedLevels: event.supportedLevels,
         broken: event.broken ?? [],
         installing: event.installing ?? [],
+        installed: event.installed,
       });
     }
     if (event.type === "machine.plugins.config.result") {
