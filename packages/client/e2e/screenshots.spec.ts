@@ -9,20 +9,25 @@ test.beforeAll(() => {
 });
 
 /**
- * A Store scenario that lists packages draws each one's artwork as a `blob:` image minted from the
- * bytes `readPluginAsset` reads (`components/pluginIcon.tsx`), a tick or two after first paint; a
- * capture taken before that shows the Lucide fallback glyph and not what a reader sees. The remote
- * scenario lists nothing, so it has nothing to wait for.
+ * Wait for every plugin's artwork to stop changing.
+ *
+ * A roster entry draws from one of three sources (`components/pluginIcon.tsx`): the glyph its
+ * manifest names, which is art this build already ships and paints immediately; the package's own
+ * icon file, a `blob:` image minted a tick or two after first paint from bytes `readPluginAsset`
+ * fetches; or a fallback for the contribution kind. Only the middle one arrives late, so that is the
+ * only one worth waiting for -- and it is `data-cadre-icon="pending"` until it resolves either way.
+ *
+ * Waiting for a `blob:` image instead would hang on every scenario whose packages name a glyph,
+ * which is most of them: the bundled roster sets no `iconFile` at all.
  */
-async function settlePluginIcons(page: Page, id: string): Promise<void> {
-  if (!id.startsWith("plugin-store-") || id === "plugin-store-remote-unavailable") return;
-  await page.locator('img[data-testid="plugin-icon-image"][src^="blob:"]').first().waitFor();
+async function settlePluginIcons(page: Page): Promise<void> {
+  await expect(page.locator('[data-cadre-icon="pending"]')).toHaveCount(0);
 }
 
 for (const id of SCENARIO_IDS) {
   test(`captures ${id}`, async ({ page }) => {
     await gotoScenario(page, id);
-    await settlePluginIcons(page, id);
+    await settlePluginIcons(page);
     await page.screenshot({ path: `screenshots/${id}.png`, fullPage: false });
     if (id === "plugin-sidebar-standalone") {
       await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
