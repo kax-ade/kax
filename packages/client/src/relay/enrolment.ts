@@ -24,7 +24,7 @@
  */
 
 import type { RecoveryStatusResponse } from "@cadre/protocol";
-import { openRootWithPassword, sealRootWithPassword, type RecoveryCodeWrap } from "@cadre/crypto";
+import { openRootWithPassword, sealRootWithPassword, signingKeyMatchesPublicKey, type RecoveryCodeWrap } from "@cadre/crypto";
 import { buildProvisioning as realBuildProvisioning, recoverUskFromCode, sealUskForDevice as realSealUskForDevice } from "../crypto/recovery.js";
 import {
   getRecoveryCodeWrap,
@@ -149,6 +149,21 @@ export function defaultDeps(fetchImpl: typeof fetch = fetch): EnrolmentDeps {
       }
       const usk = await openRootWithPassword(parsed, password);
       if (usk === null) return null;
+
+      /*
+       * The wrap opened -- that is not the same as it holding *this account's* root.
+       *
+       * Raised in review, and the failure it prevents is a bad one: a stale or wrongly-produced
+       * wrap can open to some other perfectly valid root, and this client would then accept it,
+       * seal it to every other device through `fulfilMissingWraps`, and potentially store it as
+       * the account's password wrap. The result is an account whose wraps all agree with each
+       * other and open none of its archives.
+       *
+       * `signingKeyMatchesPublicKey` against the relay's immutable `recoveryPublicKey` is the only
+       * thing on hand that can tell a right root from a wrong one, and `rotateRecoveryCode` and
+       * the tier switches already make the same check before they seal.
+       */
+      if (!signingKeyMatchesPublicKey(usk, stored.recoveryPublicKey)) return null;
 
       return {
         ...server,
@@ -365,20 +380,40 @@ async function adoptNormalTier(
 ): Promise<void> {
   if (!password || !server.usk) return;
   /*
-   * Already normal tier: skip. Re-sealing would be harmless but pointless, and it would cost an
-   * argon2 pass on every sign-in.
+   * An **absent** `rootWrapKinds` means "this relay did not say", and nothing is done about it.
    *
-   * `?? []` treats "this relay did not say" as "no password wrap", so an older relay gets one
-   * write attempt that its missing route refuses -- swallowed below. The reverse default would be
-   * worse: assuming a wrap exists because the field was absent would leave the account in secure
-   * tier while the user was told they were in normal, and the next machine would demand a
-   * recovery code nobody expected.
+   * Raised in review, and the earlier `?? []` was wrong in the dangerous direction. Reading absent
+   * as "no password wrap" makes this add one -- silently moving the account from secure to normal
+   * tier without consent. That is reachable in a mixed deployment, where the status GET is served
+   * by an old instance and the write by a new one; with a wholly old relay the write merely fails,
+   * which is luck rather than design. Doing nothing on an unknown is the only answer that cannot
+   * downgrade someone's security behind their back.
    */
-  if ((status.rootWrapKinds ?? []).includes("password")) return;
+  if (status.rootWrapKinds === undefined) return;
+
+  if (status.rootWrapKinds.includes("password")) {
+    /*
+     * A password wrap exists -- but is it sealed under *this* password?
+     *
+     * This is the stale-wrap heal, and without it an email password reset is a one-way door:
+     * the wrap stays sealed under the forgotten password, this device signs in with the new one
+     * and skips (because a wrap "exists"), and every other machine then fails to unlock while the
+     * settings screen still reports normal tier. Raised in review; the design called for this rule
+     * and the first implementation did not carry it.
+     *
+     * The cost is one argon2 pass per sign-in for an account already in normal tier, which is the
+     * price of the guarantee being true rather than assumed.
+     */
+    const opens = await deps.unlockWithPassword(server, password, fetchImpl);
+    if (opens) return;
+  }
+
   try {
     await deps.adoptPasswordWrap(server, password, fetchImpl);
   } catch {
-    // Deliberately silent -- see the note above. The account keeps whatever wraps it had.
+    // Deliberately silent: the sign-in has already succeeded and the device is already usable, so
+    // a relay that refuses this write must not turn a working sign-in into a failed one. The check
+    // runs again on the next sign-in, so a transient failure costs nothing.
   }
 }
 

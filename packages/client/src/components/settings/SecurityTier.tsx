@@ -71,6 +71,17 @@ export function SecurityTier({
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
+  /*
+   * The tier as it is *now*, which stops being the prop the moment a switch succeeds.
+   *
+   * Raised in review: without this, acknowledging the recovery code returned to a screen still
+   * rendering the prop and announcing "Normal tier" for an account that had just become secure --
+   * a directly false security claim on the one screen a user consults to check it. The prop is the
+   * server's answer when this row loaded; `switched` is what this component has since done to it,
+   * and it wins because it is newer.
+   */
+  const [switched, setSwitched] = useState<boolean>();
+  const tier = switched ?? secure;
 
   // The guard `RegenerateRecoveryCode` holds, for the same reason: a response landing after this row
   // has gone must not display a code into a tree nobody is looking at, which is a code the user
@@ -88,10 +99,23 @@ export function SecurityTier({
   function report(outcome: TierSwitchOutcome): void {
     switch (outcome.status) {
       case "secure":
+        setSwitched(true);
         setStage({ kind: "code", code: outcome.code });
         return;
       case "normal":
+        setSwitched(false);
         setStage({ kind: "adopted-normal" });
+        return;
+      case "raced":
+        // The account *is* secure and does have a working code -- just not the one this call
+        // generated. Saying so plainly beats showing a code that is already dead.
+        setSwitched(true);
+        setProblem(
+          "Secure tier is on, but a recovery code was set from somewhere else while this was in " +
+            "flight, so the code generated here is not the live one. Regenerate a code above to get " +
+            "one you can keep.",
+        );
+        setStage({ kind: "idle" });
         return;
       case "no-usk":
         setProblem("This device does not hold the account's key, so it cannot change the tier.");
@@ -139,7 +163,7 @@ export function SecurityTier({
   return (
     <div className="grid gap-2">
       <p className="text-xs text-muted-foreground" data-testid="tier-summary">
-        {tierSummary(secure)}
+        {tierSummary(tier)}
       </p>
 
       {stage.kind === "adopted-normal" && (
@@ -215,12 +239,12 @@ export function SecurityTier({
 
       {stage.kind === "idle" && (
         <div className="flex gap-2">
-          {secure !== true && (
+          {tier !== true && (
             <Button size="sm" variant="outline" aria-label="Switch to secure" onClick={() => setStage({ kind: "consent" })}>
               Switch to secure
             </Button>
           )}
-          {secure !== false && (
+          {tier !== false && (
             <Button size="sm" variant="outline" aria-label="Switch to normal" onClick={() => setStage({ kind: "password" })}>
               Switch to normal
             </Button>

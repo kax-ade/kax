@@ -74,6 +74,10 @@ var ErrNotFound = errors.New("recovery: not found")
 // which is a different sentence for the user than "there was nothing there".
 var ErrLastRootWrap = errors.New("recovery: that is the last root wrap")
 
+// ErrUndeletableRootWrap is returned for a delete of a `code` wrap, which is refused for as long
+// as the legacy column behind it is the rollback path. See [Session.DeleteRootWrap].
+var ErrUndeletableRootWrap = errors.New("recovery: that kind of root wrap cannot be removed")
+
 // userKeyProvisioned is what "this user is provisioned" means, in one place.
 //
 // Shared by the read path (Repository.UserKey) and the write path (Session.HasRecoveryKey,
@@ -258,18 +262,29 @@ type RootWrap struct {
 
 // RootWraps reads every wrap of a user's root key.
 //
-// # The legacy column is read through, and the table wins
+// # The legacy column is read through, and when the two differ **the column wins**
 //
 // Migration 00013 backfills `User."recoveryCodeWrap"` into `kind = 'code'` and leaves the column
-// in place, so for one release two places can answer "what is this user's code wrap". They must
-// not disagree, and the tie-break is *the table*: it is where writes land from now on, so a
-// difference means the column is the stale one.
+// in place, so for one release two places can answer "what is this user's code wrap". The
+// tie-break is the column, and the reasoning is worth writing down because the obvious answer is
+// the other one.
 //
-// The column is still consulted, for the one case the backfill cannot cover -- a row written by a
-// **previous release's binary** during a rolling deploy, which updates the column and knows
-// nothing about the table. Without the read-through such a user would appear to have no code wrap
-// at all, and `/auth/recovery/status` would report them unprovisioned: an account that is told to
-// set up recovery it already has, and whose next provision attempt is refused with a 409.
+// Every writer *in this release* pairs the two: UpsertRootWrap and ReplaceUserRecoveryCodeWrap
+// each write the table and the column together, so after any write by this binary the two are
+// **equal**. The only way they can differ is a write that touched one and not the other, and the
+// only writer that does that is a **previous release's binary** -- which knows nothing about the
+// table and updates the column alone. So a difference is not ambiguous: the column is the newer
+// value, every time.
+//
+// Preferring the table instead would break recovery-code rotation during a rolling deploy, which
+// is how this was found (raised in review). An old instance serves
+// `PUT /auth/recovery/code-wrap`, writes the column, and the new reader keeps answering the
+// pre-rotation wrap from the table -- so the code the user has just written down opens nothing,
+// and the only symptom arrives the day they try to use it.
+//
+// The column is also consulted when the table has no `code` row at all, for a user the backfill
+// skipped or one provisioned by an old binary after it ran. Without that, such an account reads as
+// unprovisioned: told to set up recovery it already has, and then refused by the once-only 409.
 //
 // Returned as a slice ordered by kind rather than a map, so the response body is stable for a
 // client that diffs it and for a test that compares it.
@@ -283,30 +298,42 @@ func (r *Repository) RootWraps(ctx context.Context, userID string) ([]RootWrap, 
 	defer func() { _ = rows.Close() }()
 
 	wraps := make([]RootWrap, 0, 2)
-	seen := map[RootWrapKind]bool{}
+	codeAt := -1
 	for rows.Next() {
 		var wrap RootWrap
 		if err := rows.Scan(&wrap.UserID, &wrap.Kind, &wrap.Wrap, &wrap.CreatedAt, &wrap.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("recovery: scanning a root wrap: %w", err)
 		}
-		seen[wrap.Kind] = true
+		if wrap.Kind == RootWrapCode {
+			codeAt = len(wraps)
+		}
 		wraps = append(wraps, wrap)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("recovery: iterating root wraps: %w", err)
 	}
 
-	if !seen[RootWrapCode] {
-		// Not an error when absent: an account with only a password wrap is a legitimate state,
-		// and so is one that is simply not provisioned.
-		key, err := r.UserKey(ctx, userID)
-		switch {
-		case err == nil && key.RecoveryCodeWrap != "":
-			wraps = append(wraps, RootWrap{UserID: userID, Kind: RootWrapCode, Wrap: key.RecoveryCodeWrap})
-			sortRootWraps(wraps)
-		case err != nil && !errors.Is(err, ErrNotFound):
-			return nil, err
-		}
+	// Not an error when the account is unprovisioned: that is a legitimate state, and so is an
+	// account whose only wrap is a password one.
+	key, err := r.UserKey(ctx, userID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	column := ""
+	if err == nil {
+		column = key.RecoveryCodeWrap
+	}
+	switch {
+	case column == "":
+		// Nothing to read through. A table row with no column behind it is a `code` wrap whose
+		// column was cleared by an older release; the table is all there is, so it stands.
+	case codeAt < 0:
+		wraps = append(wraps, RootWrap{UserID: userID, Kind: RootWrapCode, Wrap: column})
+		sortRootWraps(wraps)
+	case wraps[codeAt].Wrap != column:
+		// The column wins -- see the header. Only a previous release's binary can write one
+		// without the other, so a difference means the column is the newer value.
+		wraps[codeAt].Wrap = column
 	}
 	return wraps, nil
 }

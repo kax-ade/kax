@@ -1,6 +1,6 @@
 import { generateRecoveryCode, sealRootWithPassword, sealWithRecoveryCode, signingKeyMatchesPublicKey } from "@cadre/crypto";
 import type { RelayIdentity } from "@cadre/transport/client";
-import { deleteRootWrap, putRootWrap } from "./recovery.js";
+import { deleteRootWrap, getRootWrap, putRootWrap } from "./recovery.js";
 
 /**
  * Move an account between the two security tiers, by changing **which passphrase wraps the root**.
@@ -54,7 +54,14 @@ export type TierSwitchOutcome =
   /** This device holds no root, so there is nothing to seal. No request was made. */
   | { status: "no-usk" }
   /** This device's root is not the account's. No request was made -- see the header. */
-  | { status: "usk-mismatch" };
+  | { status: "usk-mismatch" }
+  /**
+   * The switch landed, but something else rewrote the code wrap while it was in flight, so the
+   * code this call generated is no longer the account's. The account *is* secure and does have a
+   * working code -- the one that other write produced -- and this caller simply must not display
+   * the one it holds. The remedy the UI offers is to regenerate a code on this device.
+   */
+  | { status: "raced" };
 
 function precondition(input: TierSwitchInput): TierSwitchOutcome | null {
   // Before anything is generated or sent: sealing first would burn an argon2id derivation to
@@ -95,6 +102,28 @@ export async function switchToSecure(
    * something false about their security.
    */
   await deleteRootWrap(input.relayUrl, input.identity, "password", fetchImpl);
+
+  /*
+   * Confirm the code we are about to display is still the account's, because these are two
+   * requests and not one transaction.
+   *
+   * Raised in review: a recovery-code rotation from another device, landing between the PUT and
+   * the DELETE, overwrites the code wrap -- so this call would return code `A` while the account
+   * actually opens with the rotation's code `B`. The user writes down `A`, which is dead on
+   * arrival, and nothing tells them until the day they need it.
+   *
+   * A re-read cannot *prevent* that (the same race can land after this check), but it collapses
+   * the window from "the whole switch" to "one round trip", and it turns the residual failure from
+   * a silently wrong code into an explicit `raced` the UI can act on. Genuinely fixing it needs
+   * server-side atomicity -- one endpoint that swaps the wraps in a transaction -- which is a
+   * larger change than this slice, and is the right home for it.
+   *
+   * Best effort: if the re-read itself fails we do not know it raced, and reporting a failure for
+   * a switch that succeeded would be worse than reporting the code.
+   */
+  const stored = await getRootWrap(input.relayUrl, input.identity, "code", fetchImpl).catch(() => null);
+  if (stored !== null && stored.wrap !== wrap) return { status: "raced" };
+
   return { status: "secure", code };
 }
 

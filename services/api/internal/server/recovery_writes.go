@@ -127,7 +127,8 @@ func writeLastRootWrap(w http.ResponseWriter) {
 	// (add the other wrap, then remove this one) and a user who is only told "conflict" will
 	// reasonably retry the same request.
 	writeJSON(w, http.StatusConflict, map[string]string{
-		"error": "that is the only remaining wrap of this account's root key; add another before removing it",
+		"error": "that wrap of this account's root key has to stay; add another kind first, and note " +
+			"that a recovery-code wrap cannot be removed at all in this release",
 	})
 }
 
@@ -579,7 +580,10 @@ func (h *recoveryWriteHandlers) deleteRootWrap(w http.ResponseWriter, r *http.Re
 		}
 		err := session.DeleteRootWrap(ctx, principal.ID, kind)
 		switch {
-		case errors.Is(err, recovery.ErrLastRootWrap):
+		case errors.Is(err, recovery.ErrLastRootWrap), errors.Is(err, recovery.ErrUndeletableRootWrap):
+			// One status for both, and the shared body says what to do. They are the same sentence
+			// from the caller's side -- "that wrap has to stay" -- and distinguishing them would
+			// tell an unauthenticated prober which kinds exist for this account.
 			return errRouteLastRootWrap
 		case errors.Is(err, recovery.ErrNotFound):
 			return errRouteNotFound

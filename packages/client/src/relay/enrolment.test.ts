@@ -233,13 +233,38 @@ describe("enrolDevice", () => {
     expect(d.adoptPasswordWrap).toHaveBeenCalled();
   });
 
-  it("does not re-seal a password wrap that already exists", async () => {
+  it("does not re-seal a password wrap the current password already opens", async () => {
     const d = deps({
       getRecoveryStatus: vi.fn(async () => ({
         provisioned: true,
         recoveryPublicKey: "RPK",
         devicesMissingWrap: [] as string[],
         rootWrapKinds: ["code" as const, "password" as const],
+      })),
+      // The existing wrap opens with this password, so there is nothing to heal.
+      unlockWithPassword: vi.fn(async (server) => server),
+    });
+
+    await enrolDevice(
+      { ...BASE, password: "pw", existing: { usk: "USK", recoverySecretKey: "RSK" } },
+      d,
+    );
+
+    expect(d.adoptPasswordWrap).not.toHaveBeenCalled();
+  });
+
+  /*
+   * An older relay omits `rootWrapKinds`, and an absent field means "unknown" -- never "no password
+   * wrap". Raised in review, because reading it the other way silently moves an account from secure
+   * to normal tier without consent, which is reachable in a mixed deployment where the status GET
+   * is served by an old instance and the write by a new one.
+   */
+  it("adopts nothing when the relay did not report the wrap kinds", async () => {
+    const d = deps({
+      getRecoveryStatus: vi.fn(async () => ({
+        provisioned: true,
+        recoveryPublicKey: "RPK",
+        devicesMissingWrap: [] as string[],
       })),
     });
 
@@ -252,22 +277,25 @@ describe("enrolDevice", () => {
   });
 
   /*
-   * An older relay omits `rootWrapKinds` entirely, and the absent value must read as "no password
-   * wrap" rather than "there is one". The opposite default would leave the account in secure tier
-   * while the user believed they were in normal, and the next machine would demand a code nobody
-   * expected. The write attempt is made and swallowed, which is the whole cost.
+   * The stale-wrap heal. Without it an email password reset is a one-way door: the wrap stays
+   * sealed under the forgotten password, this device signs in with the new one and skips because a
+   * wrap "exists", and every other machine then fails to unlock while the settings screen still
+   * reports normal tier.
    */
-  it("treats a missing rootWrapKinds as no password wrap", async () => {
+  it("re-seals a password wrap that the current password does not open", async () => {
     const d = deps({
       getRecoveryStatus: vi.fn(async () => ({
         provisioned: true,
         recoveryPublicKey: "RPK",
         devicesMissingWrap: [] as string[],
+        rootWrapKinds: ["code" as const, "password" as const],
       })),
+      // The wrap exists, but is sealed under a previous password.
+      unlockWithPassword: vi.fn(async () => null),
     });
 
     await enrolDevice(
-      { ...BASE, password: "pw", existing: { usk: "USK", recoverySecretKey: "RSK" } },
+      { ...BASE, password: "new-pw", existing: { usk: "USK", recoverySecretKey: "RSK" } },
       d,
     );
 

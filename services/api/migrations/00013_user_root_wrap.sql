@@ -108,9 +108,16 @@ ON CONFLICT ("userId", kind) DO NOTHING;
 -- +goose Down
 
 -- +goose StatementBegin
--- The column was never emptied, so dropping the table loses only wraps added *since* this
--- migration -- which for `kind = 'code'` is nothing, the writers being paired. A `password` wrap
--- added after this migration is lost by a down, and that is the honest cost of rolling back: the
--- account falls back to its recovery code, which is the state it was in before.
+-- Dropping the table loses only wraps added *since* this migration -- which for `kind = 'code'` is
+-- nothing, the writers being paired, so every account keeps a working recovery code and rolling
+-- back costs it the password wrap and nothing else.
+--
+-- **That claim is only true because a `code` wrap cannot be deleted.** An earlier version of this
+-- note said the same thing while `DELETE /auth/recovery/root-wrap/code` existed, and it was false
+-- for exactly the accounts that had used it: add a password wrap, delete the code wrap (permitted,
+-- one wrap remained), then roll back, and the account has no reachable root at all. Raised in
+-- review. `Session.DeleteRootWrap` now refuses any kind but `password`, which is what makes this
+-- down-migration lossless rather than merely usually-lossless. Lifting that refusal and dropping
+-- the legacy column belong to the same later change.
 DROP TABLE IF EXISTS public."UserRootWrap";
 -- +goose StatementEnd

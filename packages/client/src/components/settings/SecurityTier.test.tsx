@@ -79,7 +79,10 @@ describe("SecurityTier", () => {
     await userEvent.click(screen.getByRole("button", { name: "Adopt normal tier" }));
 
     await waitFor(() => expect(normalImpl).toHaveBeenCalledTimes(1));
-    expect(normalImpl.mock.calls[0]?.[0]).toMatchObject({ password: "pw" });
+    // Read off the recorded call rather than the typed tuple: the stub is declared with no
+    // parameters, so its `mock.calls` element type is `[]` and indexing it does not typecheck.
+    const [firstCall] = normalImpl.mock.calls as unknown as Array<[{ password: string }]>;
+    expect(firstCall?.[0]).toMatchObject({ password: "pw" });
   });
 
   /*

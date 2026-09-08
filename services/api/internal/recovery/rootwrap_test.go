@@ -24,11 +24,14 @@ and the named test was seen **failing**; the mutation was then reverted.
 
 | mutation | test that went red |
 |---|---|
-| the `!seen[RootWrapCode]` read-through dropped | `TestRootWrapsReadsTheLegacyColumnWhenTheTableHasNoCodeRow` |
-| the read-through appended unconditionally | `TestRootWrapsPrefersTheTableOverTheLegacyColumn` |
+| the `codeAt < 0` read-through dropped | `TestRootWrapsReadsTheLegacyColumnWhenTheTableHasNoCodeRow` |
+| the differing-wrap branch dropped (table wins again) | `TestRootWrapsPrefersTheLegacyColumnWhenTheyDiffer` |
+| the read-through appended unconditionally | `TestRootWrapsReturnsOneWrapWhenTheTableAndColumnAgree` |
 | `SecureTier` returning `len(wraps) == 0` | `TestSecureTierIsFalseExactlyWhenAPasswordWrapExists` |
 | the paired `UPDATE "User"` dropped from `UpsertRootWrap` | `TestUpsertRootWrapPairsACodeWrapToTheLegacyColumn` |
+| the paired upsert dropped from `ReplaceUserRecoveryCodeWrap` | `TestReplacingTheCodeWrapReachesTheRootWrapTable` |
 | the `total <= 1` check dropped from `DeleteRootWrap` | `TestDeleteRootWrapRefusesTheLastWrap` |
+| the `kind != RootWrapPassword` refusal dropped | `TestDeleteRootWrapRefusesACodeWrapEvenWhenAnotherRemains` |
 | `HasRecoveryKey` gate dropped from `UpsertRootWrap` | `TestUpsertRootWrapRefusesAnUnprovisionedAccount` |
 */
 
@@ -74,26 +77,53 @@ func TestRootWrapsReadsTheLegacyColumnWhenTheTableHasNoCodeRow(t *testing.T) {
 	}
 }
 
-// The tie-break. Two places can answer "what is this user's code wrap" for one release, and the
-// table is where writes land, so a difference means the column is stale.
-//
-// A `DO NOTHING` backfill plus an unconditional read-through would return *both*, and a client
-// taking the first would open the root with whichever ordering Postgres happened to produce.
-func TestRootWrapsPrefersTheTableOverTheLegacyColumn(t *testing.T) {
+/*
+The tie-break, and it goes the way the obvious answer does not.
+
+Two places can answer "what is this user's code wrap" for one release. Every writer in *this*
+release pairs them, so after any write by this binary they are equal; the only way they can differ
+is a write that touched one and not the other, and the only writer that does that is a **previous
+release's binary**, which knows nothing about the table. So a difference is not ambiguous -- the
+column is the newer value.
+
+Preferring the table would break recovery-code rotation during a rolling deploy, which is how this
+was found in review: an old instance serves `PUT /auth/recovery/code-wrap`, writes the column, and
+a table-preferring reader keeps answering the pre-rotation wrap -- so the code the user has just
+written down opens nothing, and the only symptom arrives the day they try it.
+
+Exactly one wrap either way: appending both would leave a client opening the root with whichever
+ordering Postgres happened to produce.
+*/
+func TestRootWrapsPrefersTheLegacyColumnWhenTheyDiffer(t *testing.T) {
 	repo, dsn, ctx := newRepository(t, "rootwrap_tiebreak")
-	provisionedUser(t, dsn, "u-1")
-	dbtest.SeedUserRootWrap(t, dsn, "u-1", "code", "TABLE-WRAP")
+	provisionedUser(t, dsn, "u-1") // column = LEGACY-WRAP
+	dbtest.SeedUserRootWrap(t, dsn, "u-1", "code", "STALE-TABLE-WRAP")
 
 	wraps, err := repo.RootWraps(ctx, "u-1")
 	if err != nil {
 		t.Fatalf("RootWraps: %v", err)
 	}
 	if len(wraps) != 1 {
-		t.Fatalf("%d wraps, want exactly 1 -- the column must not be appended beside the table: %+v",
+		t.Fatalf("%d wraps, want exactly 1 -- the two must be reconciled, not both returned: %+v",
 			len(wraps), wraps)
 	}
-	if wraps[0].Wrap != "TABLE-WRAP" {
-		t.Errorf("wrap %q, want the table's", wraps[0].Wrap)
+	if wraps[0].Wrap != "LEGACY-WRAP" {
+		t.Errorf("wrap %q, want the column's: an old binary's rotation is the newer write", wraps[0].Wrap)
+	}
+}
+
+// The ordinary case, where the pairing held: one wrap, and no duplicate from the read-through.
+func TestRootWrapsReturnsOneWrapWhenTheTableAndColumnAgree(t *testing.T) {
+	repo, dsn, ctx := newRepository(t, "rootwrap_agree")
+	provisionedUser(t, dsn, "u-1")
+	dbtest.SeedUserRootWrap(t, dsn, "u-1", "code", "LEGACY-WRAP")
+
+	wraps, err := repo.RootWraps(ctx, "u-1")
+	if err != nil {
+		t.Fatalf("RootWraps: %v", err)
+	}
+	if len(wraps) != 1 || wraps[0].Wrap != "LEGACY-WRAP" {
+		t.Errorf("wraps %+v, want exactly the one agreed wrap", wraps)
 	}
 }
 
@@ -213,22 +243,18 @@ func TestUpsertRootWrapRefusesAnUnprovisionedAccount(t *testing.T) {
 
 // **The data-loss guard.** The last wrap is the last copy of the root, so removing it destroys
 // every archive the account owns -- and nothing fails until someone tries to read one.
-//
-// There is no legitimate caller for "leave this account with no way to reach its root": a tier
-// switch adds the incoming wrap before dropping the outgoing one.
 func TestDeleteRootWrapRefusesTheLastWrap(t *testing.T) {
 	writer, database, dsn, ctx := newFixture(t, "rootwrap_last")
 	provisionedUser(t, dsn, "u-1")
-	dbtest.SeedUserRootWrap(t, dsn, "u-1", "code", "ONLY-WRAP")
+	dbtest.SeedUserRootWrap(t, dsn, "u-1", "password", "ONLY-WRAP")
 
 	_, err := inOneWrite(ctx, writer, func(ctx context.Context, s *Session) (bool, error) {
-		return true, s.DeleteRootWrap(ctx, "u-1", RootWrapCode)
+		return true, s.DeleteRootWrap(ctx, "u-1", RootWrapPassword)
 	})
 	if !errors.Is(err, ErrLastRootWrap) {
 		t.Fatalf("err %v, want ErrLastRootWrap", err)
 	}
 
-	// And the refusal rolled back rather than deleting and reporting.
 	var remaining int
 	if err := database.Reader.QueryRowContext(ctx,
 		`SELECT count(*) FROM public."UserRootWrap" WHERE "userId" = $1`, "u-1").Scan(&remaining); err != nil {
@@ -239,18 +265,27 @@ func TestDeleteRootWrapRefusesTheLastWrap(t *testing.T) {
 	}
 }
 
-// The permitted deletion: two wraps in, one out, and the legacy column follows the code wrap so a
-// rolled back binary cannot keep opening the root with a code the account has retired.
-func TestDeleteRootWrapClearsTheLegacyColumnForACodeWrap(t *testing.T) {
-	writer, database, dsn, ctx := newFixture(t, "rootwrap_delete_code")
+/*
+A `code` wrap cannot be deleted at all, which closes a data-loss path found in review.
+
+While it was deletable, an account could add a password wrap, delete its code wrap -- permitted,
+since one wrap remained -- and then a `goose down`, or a rollback to a binary that reads only the
+legacy column, would leave it with no reachable root. The migration's own note claimed such an
+account "falls back to its recovery code", false for exactly the accounts that had done this.
+
+No caller wants it: adopting secure tier deletes the *password* wrap, adopting normal tier adds one.
+*/
+func TestDeleteRootWrapRefusesACodeWrapEvenWhenAnotherRemains(t *testing.T) {
+	writer, database, dsn, ctx := newFixture(t, "rootwrap_code_undeletable")
 	provisionedUser(t, dsn, "u-1")
 	dbtest.SeedUserRootWrap(t, dsn, "u-1", "code", "CODE-WRAP")
 	dbtest.SeedUserRootWrap(t, dsn, "u-1", "password", "PW-WRAP")
 
-	if _, err := inOneWrite(ctx, writer, func(ctx context.Context, s *Session) (bool, error) {
+	_, err := inOneWrite(ctx, writer, func(ctx context.Context, s *Session) (bool, error) {
 		return true, s.DeleteRootWrap(ctx, "u-1", RootWrapCode)
-	}); err != nil {
-		t.Fatalf("DeleteRootWrap: %v", err)
+	})
+	if !errors.Is(err, ErrUndeletableRootWrap) {
+		t.Fatalf("err %v, want ErrUndeletableRootWrap", err)
 	}
 
 	var column *string
@@ -258,8 +293,40 @@ func TestDeleteRootWrapClearsTheLegacyColumnForACodeWrap(t *testing.T) {
 		`SELECT "recoveryCodeWrap" FROM public."User" WHERE "id" = $1`, "u-1").Scan(&column); err != nil {
 		t.Fatalf("reading the legacy column: %v", err)
 	}
-	if column != nil {
-		t.Errorf("legacy column %q, want NULL: the retired code must not keep working after a rollback", *column)
+	if column == nil || *column != "LEGACY-WRAP" {
+		t.Errorf("legacy column %v, want it untouched: a refused delete must change nothing", column)
+	}
+}
+
+// The permitted deletion: the password wrap, with the code wrap left behind it.
+func TestDeleteRootWrapRemovesThePasswordWrap(t *testing.T) {
+	writer, database, dsn, ctx := newFixture(t, "rootwrap_delete_password")
+	provisionedUser(t, dsn, "u-1")
+	dbtest.SeedUserRootWrap(t, dsn, "u-1", "code", "LEGACY-WRAP")
+	dbtest.SeedUserRootWrap(t, dsn, "u-1", "password", "PW-WRAP")
+
+	if _, err := inOneWrite(ctx, writer, func(ctx context.Context, s *Session) (bool, error) {
+		return true, s.DeleteRootWrap(ctx, "u-1", RootWrapPassword)
+	}); err != nil {
+		t.Fatalf("DeleteRootWrap: %v", err)
+	}
+
+	repo := newRepositoryOver(t, dsn)
+	wraps, err := repo.RootWraps(ctx, "u-1")
+	if err != nil {
+		t.Fatalf("RootWraps: %v", err)
+	}
+	if len(wraps) != 1 || wraps[0].Kind != RootWrapCode {
+		t.Errorf("wraps %+v, want only the code wrap", wraps)
+	}
+	// Untouched: the column only ever holds a code wrap, so a password delete has nothing to pair.
+	var column string
+	if err := database.Reader.QueryRowContext(ctx,
+		`SELECT "recoveryCodeWrap" FROM public."User" WHERE "id" = $1`, "u-1").Scan(&column); err != nil {
+		t.Fatalf("reading the legacy column: %v", err)
+	}
+	if column != "LEGACY-WRAP" {
+		t.Errorf("legacy column %q, want it untouched", column)
 	}
 }
 

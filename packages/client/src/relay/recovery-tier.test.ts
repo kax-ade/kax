@@ -23,9 +23,16 @@ const BASE = {
   expectedRecoveryPublicKey: pair.publicKey,
 };
 
-/** Records the sequence of root-wrap calls, which is what most of these tests assert. */
-function recordingFetch(overrides: Record<string, number> = {}) {
+/**
+ * Records the sequence of root-wrap calls, and remembers what was stored.
+ *
+ * The stored wrap matters because `switchToSecure` re-reads its own code wrap before returning the
+ * code -- a fake that answered the GET with something else would report every switch as `raced`.
+ * `racedWrap` is how a test makes that happen on purpose.
+ */
+function recordingFetch(overrides: Record<string, number> = {}, racedWrap?: string) {
   const calls: string[] = [];
+  let stored: string | undefined;
   const impl = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith("/auth/challenge")) {
       return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: "AA==" }) };
@@ -37,6 +44,18 @@ function recordingFetch(overrides: Record<string, number> = {}) {
     const path = url.replace("http://relay.test", "");
     calls.push(`${method} ${path}`);
     const status = overrides[`${method} ${path}`] ?? 204;
+    if (method === "PUT" && status < 400) {
+      stored = JSON.parse(init?.body as string).wrap as string;
+    }
+    // The override is consulted *before* the canned body, or a test that asks for a failing read
+    // would silently get a successful one and pass for the wrong reason.
+    if (method === "GET" && path.endsWith("/root-wrap/code") && status < 400) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ recoveryPublicKey: pair.publicKey, kind: "code", wrap: racedWrap ?? stored }),
+      };
+    }
     return { ok: status < 400, status, json: async () => ({ error: "refused" }) };
   }) as unknown as typeof fetch;
   return { impl, calls };
@@ -57,7 +76,33 @@ describe("switchToSecure", () => {
     expect(calls).toEqual([
       "PUT /auth/recovery/root-wrap/code",
       "DELETE /auth/recovery/root-wrap/password",
+      // The confirmation read, which is what stops a code being displayed after something else
+      // rewrote the wrap it belongs to.
+      "GET /auth/recovery/root-wrap/code",
     ]);
+  });
+
+  /*
+   * A rotation from another device landing between the PUT and the DELETE leaves the account
+   * secure with a *different* code. Returning the code this call generated would hand the user a
+   * dead passphrase and tell them nothing until the day they needed it.
+   */
+  it("reports a race rather than returning a code that is no longer the account's", async () => {
+    const { impl } = recordingFetch({}, JSON.stringify({ salt: "x", nonce: "y", ciphertext: "z" }));
+
+    const outcome = await switchToSecure(BASE, impl);
+
+    expect(outcome.status).toBe("raced");
+  });
+
+  // A failed confirmation read is not evidence of a race, and reporting one for a switch that
+  // succeeded would send the user chasing a problem they do not have.
+  it("returns the code when the confirmation read itself fails", async () => {
+    const { impl } = recordingFetch({ "GET /auth/recovery/root-wrap/code": 500 });
+
+    const outcome = await switchToSecure(BASE, impl);
+
+    expect(outcome.status).toBe("secure");
   });
 
   it("returns a code that looks like a recovery code", async () => {
