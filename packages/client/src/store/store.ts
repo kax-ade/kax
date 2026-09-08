@@ -2348,15 +2348,27 @@ export function createSessionStore(options: {
          * for exactly that reason, and preserving it here would put it straight back.
          */
         const keepsRoot = same !== undefined
-          && (server.usk ?? server.recoverySecretKey) === undefined
-          && (same.usk ?? same.recoverySecretKey) !== undefined
+          && !(server.usk || server.recoverySecretKey)
+          && Boolean(same.usk || same.recoverySecretKey)
           && same.recoveryPublicKey !== undefined
           && same.recoveryPublicKey === server.recoveryPublicKey;
+        /*
+         * The refresh token too, on the weaker rule that an *absent* incoming one never overwrites a
+         * stored one. Raised in review beside the root. Unlike the root it is replaceable — a
+         * sign-in mints one — but the route that just ran may not have supplied one at all, and
+         * blanking it then costs a re-authentication prompt at some later moment for nothing gained.
+         * Unguarded by the recovery keys, because a token is scoped to the relay rather than to a
+         * generation of the account root.
+         */
+        const keepsRefresh = same !== undefined
+          && server.refreshToken === undefined
+          && same.refreshToken !== undefined;
         const merged = same
           ? {
               ...server,
               serverId: same.serverId,
               ...(keepsRoot ? { usk: same.usk, recoverySecretKey: same.recoverySecretKey } : {}),
+              ...(keepsRefresh ? { refreshToken: same.refreshToken } : {}),
             }
           : server;
         return {

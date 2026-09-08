@@ -359,11 +359,15 @@ export function deriveServerId(server: { relayUrl: string; userId: string }): st
  *
  * It is not proof. A relay that already knows another account's `userId` and public root can answer
  * with both and be treated as that account by a client whose user signed in to it. What that buys is
- * **local** — this client's pins and transcript pool for that membership — and never key material,
- * because the material stored is the material for the address the user just used. It is the same
- * trust decision `findExistingIdentity` already makes when it inherits a root across URLs, stated
- * once here instead of twice, and the alternative (a relay-issued identity) needs a relay change and
- * a migration of every stored `serverId`.
+ * **local** — this client's pins, its restored context and its transcript pool for that membership.
+ * It buys no key material in either direction: nothing is read out of the victim row, and `addServer`
+ * refuses to let an incoming row blank a stored root, so the merge cannot be used to destroy one
+ * either. Raised in review, where the *destroy* half was real until that guard was added.
+ *
+ * It is the same trust decision `findExistingIdentity` already makes when it inherits a root across
+ * URLs, stated once here instead of twice — though this diff does widen its consequences from one
+ * sign-in to a persistent row. The alternative that would be proof is a relay-issued identity, which
+ * needs a relay change and a migration of every stored `serverId`.
  *
  * An **empty or absent** recovery key never matches. A row that holds none has not been through
  * provisioning, so there is nothing to compare and nothing to gain by guessing.
@@ -414,6 +418,20 @@ export interface CollapsedIdentities {
  * `relayUrl` is the survivor's own and is not rewritten. Which address the user would rather reach
  * the account at is not knowable from stored data, and the survivor's is at least the one whose
  * material is known to work.
+ *
+ * # What the dropped row takes with it, and why that is not a loss
+ *
+ * Its `(publicKey, secretKey, deviceId)` triple: a *second device registration* for this machine on
+ * the same relay, because a sign-in mints a fresh device keypair. Raised in review as key loss, and
+ * it is worth being precise about. Key grants are sealed per device, so grants addressed to the
+ * dropped device are abandoned — but the survivor holds its own registration, is sealed to on the
+ * same terms, and can open everything it needs. Nothing becomes unreachable; one of two equivalent
+ * doors is closed, which is what collapsing two rows into one *means*.
+ *
+ * The triple is never split. Each branch below carries one row's `publicKey`, `secretKey` and
+ * `deviceId` together — mixing a `serverId` from one with a device key from another would produce a
+ * membership that authenticates as a device the relay files under a different id, which is a
+ * failure with no good error message.
  */
 export function collapseDuplicateIdentities(
   servers: JoinedServer[],
@@ -430,9 +448,18 @@ export function collapseDuplicateIdentities(
       kept.push(server);
       continue;
     }
-    // Which of the two survives, decided now that both are in hand. `holdsRoot` reads both fields
-    // because every other reader in this codebase does; see `approveDevice`.
-    const holdsRoot = (row: JoinedServer): boolean => Boolean(row.usk ?? row.recoverySecretKey);
+    /*
+     * Which of the two survives, decided now that both are in hand.
+     *
+     * `||` rather than `??`, and that is a defect this had. Raised in review: `usk ?? recoverySecretKey`
+     * stops at an **empty string**, so a row carrying `usk: ""` beside a real `recoverySecretKey`
+     * read as rootless and could be dropped in favour of a genuinely empty one -- discarding the
+     * only copy of the account root. `serverFromAccount` maps `""` to `undefined` so the machine
+     * store cannot produce that shape, but the `localStorage` blob is a *cast* rather than a parse,
+     * so a legacy or hand-edited document can. This is a presence test, so `||` is what it wants;
+     * the `??` readers elsewhere are picking a *value* and reject `""` at the next step.
+     */
+    const holdsRoot = (row: JoinedServer): boolean => Boolean(row.usk || row.recoverySecretKey);
     if (!holdsRoot(survivor) && holdsRoot(server)) {
       // The later row is the one that can open things, so it takes over -- carrying the *earlier*
       // row's id, so that pins already filed under the survivor do not have to move.

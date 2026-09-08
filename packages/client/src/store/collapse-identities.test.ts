@@ -18,6 +18,7 @@ function row(over: Partial<JoinedServer> = {}): JoinedServer {
   const relayUrl = over.relayUrl ?? "http://localhost:3000";
   const userId = over.userId ?? "u-1";
   return {
+    // `deriveServerId`'s output spelled out, so a case reads as the stored data it stands for.
     serverId: `${relayUrl}#${userId}`,
     relayUrl,
     userId,
@@ -160,6 +161,51 @@ describe("collapseDuplicateIdentities", () => {
     const result = collapseDuplicateIdentities([kept, dropped], [], "local");
 
     expect(result.lastContextId).toBe("local");
+  });
+
+  /*
+   * `usk: ""` must not read as "no root". Raised in review, and it was a real defect: the test was
+   * `usk ?? recoverySecretKey`, and `??` stops at the empty string -- so a row carrying an empty
+   * `usk` beside a real `recoverySecretKey` looked rootless and could be dropped in favour of a
+   * genuinely empty one, discarding the only copy of the account root.
+   *
+   * `serverFromAccount` maps `""` to `undefined`, so the machine store cannot produce this shape;
+   * the `localStorage` blob is a *cast* rather than a parse, so a legacy or hand-edited document can.
+   */
+  it("treats an empty usk beside a real recovery secret as holding the root", () => {
+    const halfEmpty = row({ relayUrl: "http://a.test", usk: "", recoverySecretKey: "root" });
+    const rootless = row({ relayUrl: "http://b.test" });
+
+    const result = collapseDuplicateIdentities([rootless, halfEmpty], []);
+
+    expect(result.servers).toHaveLength(1);
+    expect(result.servers[0]?.recoverySecretKey).toBe("root");
+  });
+
+  /*
+   * The survivor's `(publicKey, secretKey, deviceId)` triple is never split.
+   *
+   * A sign-in mints a fresh device keypair, so the two rows are two device registrations for one
+   * machine. Mixing a `serverId` from one row with a device key from another would produce a
+   * membership that authenticates as a device the relay files under a different id -- a failure with
+   * no good error message. Raised in review as possible key loss; the abandoned registration is the
+   * point of collapsing, but the *coherence* of what survives is not negotiable.
+   */
+  it("keeps the promoted row's device identity intact", () => {
+    const rootless = row({
+      relayUrl: "http://a.test", publicKey: "pub-a", secretKey: "sec-a", deviceId: "d-a",
+    });
+    const holder = row({
+      relayUrl: "http://b.test", publicKey: "pub-b", secretKey: "sec-b", deviceId: "d-b",
+      usk: "root", recoverySecretKey: "root",
+    });
+
+    const result = collapseDuplicateIdentities([rootless, holder], []);
+
+    const kept = result.servers[0];
+    expect(kept).toMatchObject({ publicKey: "pub-b", secretKey: "sec-b", deviceId: "d-b" });
+    // The dropped row's id, so its pins did not have to move -- and nothing of its device with it.
+    expect(kept?.serverId).toBe(rootless.serverId);
   });
 
   // Three addresses for one account is the same case, and the fold has to be transitive: each new

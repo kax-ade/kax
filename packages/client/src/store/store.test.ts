@@ -760,6 +760,59 @@ describe("multi-relay settings", () => {
     expect(store.getState().servers[0]?.usk).toBeUndefined();
   });
 
+  /*
+   * A refresh token is replaceable, and blanking one is still not free: the route that just ran may
+   * not have supplied one, and losing the stored one costs a re-authentication prompt at some later
+   * moment for nothing gained. Raised in review beside the root, on the weaker rule that an absent
+   * incoming field never overwrites a stored one.
+   */
+  it("keeps the stored refresh token when the incoming row has none", () => {
+    const upk = "L5umaE06hNRWxlIoSon0AKo95XIf4oQP/jCrLJk8jnI=";
+    const stored = {
+      serverId: "http://localhost:3000#u-1",
+      relayUrl: "http://localhost:3000",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Ada",
+      recoveryPublicKey: upk,
+      refreshToken: "rt",
+    };
+
+    const store = createSessionStore();
+    store.getState().addServer(stored);
+    store.getState().addServer({
+      ...stored,
+      serverId: "http://localhost:8880#u-1",
+      relayUrl: "http://localhost:8880",
+      refreshToken: undefined,
+    });
+
+    expect(store.getState().servers[0]?.refreshToken).toBe("rt");
+  });
+
+  // But a *fresh* one replaces it. Preserving on presence rather than on absence would pin the row
+  // to the first token it ever saw, which is the opposite failure and a slower one to notice.
+  it("takes a newer refresh token over the stored one", () => {
+    const upk = "L5umaE06hNRWxlIoSon0AKo95XIf4oQP/jCrLJk8jnI=";
+    const stored = {
+      serverId: "https://relay.test#u-1",
+      relayUrl: "https://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Ada",
+      recoveryPublicKey: upk,
+      refreshToken: "old",
+    };
+
+    const store = createSessionStore();
+    store.getState().addServer(stored);
+    store.getState().addServer({ ...stored, refreshToken: "new" });
+
+    expect(store.getState().servers[0]?.refreshToken).toBe("new");
+  });
+
   /**
    * The collapse has to reach the list a **packaged desktop** actually runs on.
    *
