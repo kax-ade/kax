@@ -65,7 +65,7 @@ export const UI_STUDIO_BUNDLE_URL = "/plugin-frames/ui-studio.editor.html";
 export const THREE_D_PREVIEWER_BUNDLE_URL = "/plugin-frames/3d-previewer.editor.html";
 export const GODOT_PLAY_BUNDLE_URL = "/plugin-frames/godot-play.editor.html";
 export const GEAR_ZERO_SYNC_BUNDLE_URL = "/plugin-frames/gear-zero-sync.editor.html";
-/** Every frame document this build ships; `pluginAssetOrigin.ts` fetches each once at boot. */
+/** Every frame document this build ships; `pluginFrameLoader.ts` fetches each once at boot (until Task 13). */
 export const PLUGIN_BUNDLE_URLS: readonly string[] = [
   GEAR_ZERO_SYNC_BUNDLE_URL,
   ASSET_STUDIO_BUNDLE_URL, DESKTOP_PET_BUNDLE_URL, UI_STUDIO_BUNDLE_URL, THREE_D_PREVIEWER_BUNDLE_URL, GODOT_PLAY_BUNDLE_URL,

@@ -34,7 +34,7 @@ import { setFileDecorations, worktreeFileDecorations } from "../workbench/fileDe
 import { pathStylesOf } from "../workbench/hostPlatform.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { setMachinePlugins as mirrorMachinePlugins } from "../workbench/pluginRegistry.js";
-import { setPluginAssetOriginForTest, type PluginAssetOriginState } from "../workbench/pluginAssetOrigin.js";
+import { setPluginFrameLoaderForTest, type PluginFrameLoaderState } from "../workbench/pluginFrameLoader.js";
 import { installAssetStudioFixture } from "./assetStudioFixture.js";
 import { installUiStudioFixture } from "./uiStudioFixture.js";
 import { installGodotPlayFixture } from "./godotPlayFixture.js";
@@ -225,13 +225,13 @@ declare global {
       /** Test hook: end one chat, as a `session.lifecycle` with `change: "ended"` would. */
       endSession(sessionId: string): void;
       /**
-       * Test hook: force the answer `pluginAssetOrigin.ts`'s `resolvePluginAssetOrigin()` would
-       * otherwise only ever get from a real Tauri `invoke` -- there is no Tauri runtime under
-       * Playwright at all, so resolution always settles to `"same-origin"` on its own, and
-       * `e2e/csp.spec.ts`'s isolated-origin proof needs a way to make a scenario behave as a
-       * packaged build would once the loopback server is up.
+       * Test hook: force the answer `pluginFrameLoader.ts`'s `resolvePluginFrameLoader()` would
+       * otherwise get by fetching the loader document -- so a spec can hand the pane a document of
+       * its own, or make the build look like one that ships no loader (`blocked`), without a dev
+       * server that serves either. The optional URL names one of the bundled frames the pane still
+       * keys on until Task 13 of the plugin-packages plan; the default is the loader.
        */
-      setPluginAssetOrigin(state: PluginAssetOriginState): void;
+      setPluginFrameLoader(state: PluginFrameLoaderState, url?: string): void;
       /**
        * Switch the layout mode, which nothing in the GUI does any more.
        *
@@ -2336,7 +2336,7 @@ function WorkbenchBoot({
           if (!summary) throw new Error(`no session ${sessionId}`);
           store.getState().applyEvent({ type: "session.lifecycle", sessionId, change: "ended", summary: { ...summary, status: "ended", state: "dead" } });
         },
-        setPluginAssetOrigin: setPluginAssetOriginForTest,
+        setPluginFrameLoader: setPluginFrameLoaderForTest,
         async runCommand(id: string, ...args: unknown[]) {
           const api = await import("@codingame/monaco-vscode-api");
           const commands = (await api.getService(api.ICommandService)) as unknown as {

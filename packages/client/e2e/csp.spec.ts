@@ -51,7 +51,7 @@
  *   document's policy, so it still cannot load a remote script; the relaxation buys
  *   resilience for no new script source. `child-src` mirrors `worker-src` because
  *   older WebKit (macOS/Linux Tauri) falls back to it.
- * - `frame-src 'none'` - a plugin editor is a `srcdoc` document (`workbench/pluginAssetOrigin.ts`),
+ * - `frame-src 'none'` - a plugin editor is a `srcdoc` document (`workbench/pluginFrameLoader.ts`),
  *   which `frame-src` does not govern, and nothing else in the app frames anything. A compromised
  *   plugin frame therefore cannot navigate itself anywhere -- in particular not to the Tauri app
  *   origin, whose URL Tauri's IPC would treat as local. Its inline module script runs because the

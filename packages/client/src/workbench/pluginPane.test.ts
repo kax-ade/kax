@@ -50,9 +50,9 @@ beforeAll(() => {
   });
 });
 import {
-  resetPluginAssetOriginForTest,
-  setPluginAssetOriginForTest,
-} from "./pluginAssetOrigin.js";
+  resetPluginFrameLoaderForTest,
+  setPluginFrameLoaderForTest,
+} from "./pluginFrameLoader.js";
 import { registerPluginBridgeMethod, resetPluginBridgeMethods } from "./pluginBridge.js";
 import { resetPluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 import type { PluginTabState } from "./pluginRestore.js";
@@ -175,20 +175,20 @@ describe("plugin pane resource URI", () => {
  * closing).
  */
 describe("PluginFrameController", () => {
-  // Every case below predates the isolated loopback origin and assumes the ordinary answer any
-  // dev, web or test target actually gets: there is no Tauri IPC bridge at all, so resolution is
-  // synchronous and settles to "same-origin" the instant it is asked. The origin-gating behaviour
-  // itself -- "pending" holding the frame back, "isolated" composing the loopback URL, "blocked"
-  // refusing forever -- is its own describe block below.
+  // Every case below assumes the frame document has already been fetched, as it would be in any
+  // dev, web or test target by the time a tab opens. The document-gating behaviour itself --
+  // "pending" holding the frame back, "blocked" refusing forever -- is its own describe block
+  // below. Until Task 13 of the plugin-packages plan the pane keys on the built-in's own bundled
+  // frame URL, so that is the entry these cases force.
   beforeEach(() => {
-    setPluginAssetOriginForTest({ kind: "ready", srcdoc: FRAME_DOC });
+    setPluginFrameLoaderForTest({ kind: "ready", srcdoc: FRAME_DOC }, ASSET_STUDIO_BUNDLE_URL);
   });
 
   afterEach(() => {
     resetPluginRegistry();
     resetPluginBridgeMethods();
     resetPluginHostRuntime();
-    resetPluginAssetOriginForTest();
+    resetPluginFrameLoaderForTest();
     vi.unstubAllGlobals();
     document.body.replaceChildren();
   });
@@ -812,17 +812,16 @@ describe("PluginFrameController", () => {
 });
 
 /**
- * The gate `pluginAssetOrigin.ts` adds on top of the roster: a tab may exist and be *enabled* and
+ * The gate `pluginFrameLoader.ts` adds on top of the roster: a tab may exist and be *enabled* and
  * still get no frame, because a packaged build must never create this iframe at the same-origin
- * fallback path while it is still waiting to learn the isolated loopback URL -- see
- * `pluginAssetOrigin.ts`'s header for why that would transiently reopen the exact defect the
- * isolation exists to close.
+ * fallback path while it is still waiting for the frame document -- see `pluginFrameLoader.ts`'s
+ * header for why that would transiently reopen the exact defect the `srcdoc` design exists to close.
  */
-describe("PluginFrameController against the plugin asset origin", () => {
+describe("PluginFrameController against the plugin frame document", () => {
   afterEach(() => {
     resetPluginRegistry();
     resetPluginHostRuntime();
-    resetPluginAssetOriginForTest();
+    resetPluginFrameLoaderForTest();
     document.body.replaceChildren();
   });
 
@@ -868,10 +867,10 @@ describe("PluginFrameController against the plugin asset origin", () => {
     controller.setTarget(TARGET);
     expect(frames()).toHaveLength(0);
 
-    setPluginAssetOriginForTest({ kind: "ready", srcdoc: FRAME_DOC });
-    // `whenPluginAssetOriginResolved()`'s waiters are woken through a real `.then()`, which is a
+    setPluginFrameLoaderForTest({ kind: "ready", srcdoc: FRAME_DOC }, ASSET_STUDIO_BUNDLE_URL);
+    // `whenPluginFrameLoaderResolved()`'s waiters are woken through a real `.then()`, which is a
     // microtask even when the promise it is chained off was already resolved -- so the retried
-    // `reconcile()` has not run yet the instant `setPluginAssetOriginForTest` returns.
+    // `reconcile()` has not run yet the instant `setPluginFrameLoaderForTest` returns.
     await Promise.resolve();
     expect(frames()).toHaveLength(1);
     expect(frames()[0]!.srcdoc).toBe(FRAME_DOC);
@@ -881,7 +880,7 @@ describe("PluginFrameController against the plugin asset origin", () => {
   it("gives the frame exactly the document the origin seam resolved, and never a URL", () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     const other = "<!doctype html><p>another build</p>";
-    setPluginAssetOriginForTest({ kind: "ready", srcdoc: other });
+    setPluginFrameLoaderForTest({ kind: "ready", srcdoc: other }, ASSET_STUDIO_BUNDLE_URL);
     const { controller, frames } = mount();
     controller.setTarget(TARGET);
 
@@ -891,9 +890,9 @@ describe("PluginFrameController against the plugin asset origin", () => {
     controller.dispose();
   });
 
-  it("never builds a frame once the origin is reported blocked, even though the roster says enabled", () => {
+  it("never builds a frame once the document is reported blocked, even though the roster says enabled", () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
-    setPluginAssetOriginForTest({ kind: "blocked" });
+    setPluginFrameLoaderForTest({ kind: "blocked" }, ASSET_STUDIO_BUNDLE_URL);
     const { controller, frames } = mount();
     controller.setTarget(TARGET);
     expect(frames()).toHaveLength(0);
@@ -909,13 +908,13 @@ describe("PluginFrameController against the plugin asset origin", () => {
     controller.setTarget(TARGET);
     expect(shown).toEqual([{ kind: "waiting", reason: "document-pending" }]);
 
-    setPluginAssetOriginForTest({ kind: "ready", srcdoc: FRAME_DOC });
+    setPluginFrameLoaderForTest({ kind: "ready", srcdoc: FRAME_DOC }, ASSET_STUDIO_BUNDLE_URL);
     await Promise.resolve();
     expect(shown.at(-1)).toBe("hidden");
     expect(host.querySelectorAll("iframe")).toHaveLength(1);
     controller.dispose();
 
-    setPluginAssetOriginForTest({ kind: "blocked" });
+    setPluginFrameLoaderForTest({ kind: "blocked" }, ASSET_STUDIO_BUNDLE_URL);
     const blocked: unknown[] = [];
     const again = new PluginFrameController(() => {}, { placeholder: { show: (state) => blocked.push(state), hide: () => blocked.push("hidden") } });
     again.attachTo(document.createElement("div"));
