@@ -12,6 +12,25 @@ fn config() -> Build {
 }
 
 #[test]
+fn directory_browser_lists_only_selectable_children_and_fences_navigation() {
+    let dir = tempfile::tempdir().unwrap();
+    for path in ["games/鱼塘 小馆/index.html", "empty/.keep", ".git/config", "node_modules/pkg/index.js"] {
+        put(dir.path(), path, b"fixture");
+    }
+    put(dir.path(), "README.md", b"file");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.path().join("games"), dir.path().join("link")).unwrap();
+    assert_eq!(directories(dir.path(), ".").unwrap(), vec!["empty", "games"]);
+    assert_eq!(directories(dir.path(), "games").unwrap(), vec!["鱼塘 小馆"]);
+    assert!(directories(dir.path(), "empty").unwrap().is_empty());
+    for path in ["..", "/tmp", "games/../empty", ".git", "missing", "README.md"] {
+        assert!(directories(dir.path(), path).is_err(), "{path}");
+    }
+    #[cfg(unix)]
+    assert!(directories(dir.path(), "link").is_err());
+}
+
+#[test]
 fn edits_during_upload_do_not_turn_unapplied_cloud_changes_into_deletions() {
     let dir = tempfile::tempdir().unwrap();
     let user = dir.path().join("user");
