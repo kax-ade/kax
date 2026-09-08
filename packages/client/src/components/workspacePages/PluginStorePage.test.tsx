@@ -1017,6 +1017,61 @@ describe("PluginStorePage", () => {
     });
 
     /**
+     * **An explicit Add records the app layer whatever the prior state was.** This is the case that
+     * made it a rule rather than a difference.
+     *
+     * A person has a bundled plugin, uninstalls it app-wide, then sideloads a newer version of it by
+     * hand. Recording the app layer *by difference* -- whatever the roster now holds that it did not
+     * before -- does nothing here, because the id was there all along as the bundled copy. So the
+     * package landed, the machine bit was set, the newer version shadowed the bundled one, and
+     * **nothing anywhere offered it**: no visible change at all, which reads exactly like an install
+     * that silently failed.
+     *
+     * The distinction: a record made by difference is an inference, but clicking *Add from file…* is
+     * an explicit request for that package to be usable. Take the unconditional record out of
+     * `addPackage` and this case goes red.
+     */
+    it("offers a sideloaded upgrade of a bundled plugin the person had uninstalled app-wide", async () => {
+      withTauriBridge();
+      archive.pick.mockResolvedValue("C:\\Users\\dee\\Downloads\\asset-studio-0.3.0.tgz");
+      // Enabled on the machine, so the first roster seeded it app-wide as an existing user's would.
+      const store = seed({ plugins: [{ ...PLUGIN, enabled: true }] });
+      expect(store.getState().installedPlugins).toEqual(["asset-studio"]);
+      // ...and then the person took it off app-wide, which is the state the bug needed.
+      store.getState().setPluginInstalled("asset-studio", false);
+      expect(store.getState().installedPlugins).toEqual([]);
+
+      // The roster afterwards holds the *same id* -- now a sideloaded 0.3.0 shadowing the bundled
+      // 0.2.0 -- so no difference between the two rosters names it.
+      const upgraded: MachinePluginStateMsg = {
+        ...PLUGIN,
+        enabled: true,
+        manifest: { ...PLUGIN.manifest, version: "0.3.0" },
+        installed: { version: "0.3.0", source: "path", installedAt: "2026-09-09T01:00:00Z", platform: "any" },
+        shadowed: { version: "0.2.0" },
+      };
+      const install = vi.fn(async () => {
+        store.getState().setMachinePlugins("m-1", [upgraded]);
+        return {
+          plugins: [upgraded],
+          broken: [],
+          installing: [],
+          installed: { pluginId: "asset-studio", version: "0.3.0", replaced: "0.2.0" },
+        };
+      });
+      mount(store, controller({ installMachinePlugin: install }));
+      const user = userEvent.setup();
+
+      await user.click(await screen.findByRole("button", { name: "Add a plugin package from a file on this machine" }));
+      await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Add" }));
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(store.getState().installedPlugins).toEqual(["asset-studio"]));
+      // And the page says so: the strip of installed plugins is what "offered" looks like here.
+      expect(screen.getByRole("button", { name: "Uninstall Asset Studio" })).toBeDefined();
+    });
+
+    /**
      * The picker *failing* is not the picker being dismissed, and the two must not look alike.
      *
      * `pickPluginArchive` resolves `null` for both of the ordinary "nothing to do" answers, so a

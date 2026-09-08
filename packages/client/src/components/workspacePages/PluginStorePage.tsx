@@ -611,8 +611,17 @@ export function PluginStorePage({
    * inside. This used to be worked out by difference -- whatever the roster now held that it did not
    * before -- which was a heuristic standing in for a fact the daemon already had.
    *
-   * It deliberately does *not* re-record an id that was already there, because a person who
-   * uninstalled a plugin app-wide and then updated its package did not ask for it back.
+   * It records that id **whatever the prior state was**, which is the part the difference could not
+   * express. A record made by difference is an inference; a person clicking *Add from file…* or
+   * *Add from URL…* is an explicit request for that package to be usable, and the answer to "was
+   * this id already recorded" does not change what the click meant. The case that settles it:
+   * sideloading a newer version of a **bundled** plugin the person had uninstalled app-wide. The id
+   * was in the roster all along as the bundled copy, so no difference names it -- the package lands,
+   * the machine bit is set, the newer version shadows the bundled one, and *nothing anywhere offers
+   * it*. No visible change at all, which reads exactly like an install that silently failed.
+   *
+   * An *uninstall* is still the app layer's own verb and is untouched by this: the rule is about
+   * what an explicit add means, not about an add outranking a later removal.
    */
   async function addPackage(source: PluginInstallRequestMsg) {
     // The context this page chose its machine in, re-read before the send rather than only after the
@@ -622,7 +631,6 @@ export function PluginStorePage({
     if (!machineId || store.getState().active.contextId !== contextId) return;
     setPendingSource(undefined);
     const mine = generation.current;
-    const before = new Set((store.getState().machines.get(machineId)?.plugins ?? []).map((plugin) => plugin.manifest.id));
     setAdding(true);
     setError(undefined);
     try {
@@ -631,8 +639,7 @@ export function PluginStorePage({
       // Absent only from a daemon that predates the field. Nothing is recorded then, rather than a
       // guess: the roster is the whole machine's, and the wrong id recorded here offers a plugin the
       // person did not add.
-      const added = snapshot.installed?.pluginId;
-      if (added !== undefined && !before.has(added)) store.getState().setPluginInstalled(added, true);
+      if (snapshot.installed) store.getState().setPluginInstalled(snapshot.installed.pluginId, true);
     } catch (reason) {
       if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
