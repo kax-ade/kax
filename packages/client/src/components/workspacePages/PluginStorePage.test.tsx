@@ -375,7 +375,7 @@ describe("PluginStorePage", () => {
     expect(within(rows[0]!).getByText("manifest.json: contributions[0].entry must match frame/<name>.html").tagName).toBe("CODE");
     expect(within(rows[1]!).getByText("/home/ada/.cadre/plugins/legacy-pixel")).toBeDefined();
     // The section stands below the installed strip and above the catalogue.
-    const installed = screen.getByRole("region", { name: "Installed on Studio" });
+    const installed = screen.getByRole("region", { name: "Installed plugins" });
     const catalog = screen.getByRole("region", { name: "Official plugins" });
     expect(installed.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(section.compareDocumentPosition(catalog) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -383,7 +383,7 @@ describe("PluginStorePage", () => {
 
   it("shows no Not loaded section when the daemon reports every directory loaded", async () => {
     mount(seed({ plugins: [enabled(true)], broken: [] }));
-    await screen.findByRole("region", { name: "Installed on Studio" });
+    await screen.findByRole("region", { name: "Installed plugins" });
     expect(screen.queryByRole("region", { name: "Not loaded" })).toBeNull();
   });
 

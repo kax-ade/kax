@@ -23,6 +23,14 @@ const project = { projectId: "p1", machineId: "m1", name: "Game", path: "/game",
   vcs: { kind: "none", config: {}, capabilities: { isolation: "none" as const, branches: false, aheadBehind: false,
     merge: false, fileStatus: false, stage: false, needsConnection: false }, refKind: "none" as const } };
 const plugin = MachinePluginState.parse({ manifest, enabled: true });
+/**
+ * The same plugin as a *stranger's* package would arrive: no `icon` glyph in the manifest, and an
+ * `icon.svg` the daemon says it found at the package root. That is the only shape whose artwork is
+ * read from a machine at all -- a manifest that names a glyph is drawn from art this build ships and
+ * asks no machine for anything -- so it is the shape the "which machine is asked" test needs.
+ */
+const { icon: _glyph, ...manifestWithoutGlyph } = manifest as typeof manifest & { icon?: unknown };
+const strangerPlugin = MachinePluginState.parse({ manifest: manifestWithoutGlyph, enabled: true, iconFile: "icon.svg" });
 function mount(extraMachine = false) {
   const store = createSessionStore();
   store.getState().setMachines([{ machineId: "m1", name: "Mac", online: true, capabilities: [], lastSeenAt: "" },
@@ -107,9 +115,11 @@ it("reads the plugin's icon from an online machine rather than an offline one's 
   // and the only read the source sees is the one the state change below provokes.
   const { store } = mount(true);
   setPluginAssetSource({ read });
-  // Both machines hold the plugin; the first of the project's machines is offline.
+  // Both machines hold the plugin -- as a package with an icon file and no manifest glyph, so the
+  // artwork does come from a machine; the first of the project's machines is offline.
   act(() => {
-    store.getState().setMachinePlugins("m2", [plugin], true);
+    store.getState().setMachinePlugins("m1", [strangerPlugin], true);
+    store.getState().setMachinePlugins("m2", [strangerPlugin], true);
     store.getState().setMachines([{ ...store.getState().machines.get("m1")!, online: false }, store.getState().machines.get("m2")!]);
   });
   await waitFor(() => expect(read).toHaveBeenCalledWith("m2", "asset-studio", "icon.svg"));  expect(read).not.toHaveBeenCalledWith("m1", "asset-studio", "icon.svg");
