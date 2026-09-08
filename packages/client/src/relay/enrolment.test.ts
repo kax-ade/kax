@@ -40,6 +40,7 @@ function deps(overrides: Partial<EnrolmentDeps> = {}): EnrolmentDeps {
     // keeps the pre-existing tests describing the behaviour they were written for.
     unlockWithPassword: vi.fn(async () => null),
     adoptPasswordWrap: vi.fn(async () => undefined),
+    certifySelf: vi.fn(async () => undefined),
     ...overrides,
   } as EnrolmentDeps;
 }
@@ -300,6 +301,64 @@ describe("enrolDevice", () => {
     );
 
     expect(d.adoptPasswordWrap).toHaveBeenCalled();
+  });
+
+  /*
+   * A device that holds the root certifies itself, at every exit that has one.
+   *
+   * Without a certificate the device key means only what the relay says it means, which is the
+   * substitution the whole mechanism exists to close -- and a device silently missing one is the
+   * half-identity this slice is about.
+   */
+  it.each([
+    ["first provisioning", { rootWrapKinds: [] as const, existing: undefined }],
+    ["a sign-in that already holds the root", { rootWrapKinds: ["code"] as const, existing: { usk: "USK", recoverySecretKey: "RSK" } }],
+  ])("certifies this device on %s", async (_name, shape) => {
+    const provisioned = shape.existing !== undefined;
+    const d = deps({
+      getRecoveryStatus: vi.fn(async () => ({
+        provisioned,
+        recoveryPublicKey: provisioned ? "RPK" : "",
+        devicesMissingWrap: [] as string[],
+        rootWrapKinds: [...shape.rootWrapKinds],
+      })),
+    });
+
+    await enrolDevice({ ...BASE, existing: shape.existing }, d);
+
+    expect(d.certifySelf).toHaveBeenCalled();
+  });
+
+  // A device that reached the dead end holds nothing to sign with, so there is nothing to assert
+  // and nothing to send.
+  it("does not certify a device that holds no root", async () => {
+    const d = deps({
+      getRecoveryStatus: vi.fn(async () => ({
+        provisioned: true,
+        recoveryPublicKey: "RPK",
+        devicesMissingWrap: [] as string[],
+        rootWrapKinds: ["code" as const],
+      })),
+    });
+
+    const result = await enrolDevice(BASE, d);
+
+    expect(result.kind).toBe("needs-recovery-code");
+    expect(d.certifySelf).not.toHaveBeenCalled();
+  });
+
+  // Certifying is a convenience like adopting a tier: a relay too old to know the route must not
+  // turn a working sign-in into a failed one.
+  it("completes the sign-in even when certifying fails", async () => {
+    const d = deps({
+      certifySelf: vi.fn(async () => {
+        throw new Error("this relay has no cert route");
+      }),
+    });
+
+    const result = await enrolDevice(BASE, d);
+
+    expect(result.kind).toBe("show-recovery-code");
   });
 
   // Adopting the tier is a convenience, never a reason to fail a sign-in that already worked.
