@@ -17,6 +17,9 @@ it("forwards project scope and refuses an app frame without a machine", async ()
   const project = new PluginBridgeSession(identity, () => true);
   expect((await project.handle(request(identity)))?.type).toBe("cadre-plugin-bridge.result");
   expect(call).toHaveBeenCalledWith(identity, "status", {});
+  const names = { ...request(identity), nonce: "localize-request", method: "presentation.localize", params: { title: "鱼塘小馆" } };
+  expect((await project.handle(names))?.type).toBe("cadre-plugin-bridge.result");
+  expect(call).toHaveBeenCalledWith(identity, "presentation.localize", { title: "鱼塘小馆" });
   call.mockClear();
   const appIdentity = { ...identity, machineId: undefined, workspacePath: undefined, contextId: undefined };
   const app = new PluginBridgeSession(appIdentity, () => true);
