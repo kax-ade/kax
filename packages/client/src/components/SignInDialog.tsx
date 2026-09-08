@@ -482,16 +482,25 @@ export function findExistingIdentity(
   relayUrl: string,
   userId: string,
 ): JoinedServer | undefined {
+  const holdsRoot = (server: JoinedServer): boolean =>
+    (server.usk ?? server.recoverySecretKey) !== undefined;
+
+  /*
+   * An exact match wins **only if it holds a root**, and that condition is the fix for the case
+   * this function was written for rather than a refinement of it.
+   *
+   * Raised in review, and it is precisely the reported account: `:8880` held the root and `:3000`
+   * held `usk: null`. Returning the exact row unconditionally hands back the empty one, the
+   * fallback never runs, and signing in through `:3000` again reproduces the very half-identity
+   * this exists to end. The first version did exactly that.
+   */
   const exact = known.find((server) => server.relayUrl === relayUrl && server.userId === userId);
-  if (exact) return exact;
+  if (exact && holdsRoot(exact)) return exact;
 
   // Only ever from a membership that actually holds something: inheriting an empty one would set
   // `existing` to a row with no root and take the same dead-end branch, more slowly.
   const candidates = known.filter(
-    (server) =>
-      server.userId === userId &&
-      server.recoveryPublicKey !== undefined &&
-      (server.usk ?? server.recoverySecretKey) !== undefined,
+    (server) => server.userId === userId && server.recoveryPublicKey !== undefined && holdsRoot(server),
   );
   const [first, ...rest] = candidates;
   if (first === undefined) return undefined;

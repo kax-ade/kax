@@ -38,14 +38,14 @@ describe("device certificates", () => {
     const { cert, sig } = issueDeviceCert(root.secretKey, body());
 
     expect(
-      verify({ pinnedUpk: root.publicKey, deviceId: "d-1", devicePublicKey: device.publicKey, cert, sig }),
+      verify({ pinnedUpk: root.publicKey, userId: "u-1", deviceId: "d-1", devicePublicKey: device.publicKey, cert, sig }),
     ).toBe("ok");
   });
 
   // Every device that predates certificates has none, and a daemon that treated absent as invalid
   // would stop sealing to the whole existing fleet the moment it upgraded.
   it("reports an absent certificate as uncertified, not invalid", () => {
-    expect(verify({ pinnedUpk: root.publicKey, deviceId: "d-1", devicePublicKey: device.publicKey })).toBe("no-cert");
+    expect(verify({ pinnedUpk: root.publicKey, userId: "u-1", deviceId: "d-1", devicePublicKey: device.publicKey })).toBe("no-cert");
   });
 
   /*
@@ -58,7 +58,7 @@ describe("device certificates", () => {
     const impostor = generateSigningKeyPair();
 
     expect(
-      verify({ pinnedUpk: root.publicKey, deviceId: "d-1", devicePublicKey: impostor.publicKey, cert, sig }),
+      verify({ pinnedUpk: root.publicKey, userId: "u-1", deviceId: "d-1", devicePublicKey: impostor.publicKey, cert, sig }),
     ).toBe("wrong-device");
   });
 
@@ -67,7 +67,7 @@ describe("device certificates", () => {
     const { cert, sig } = issueDeviceCert(root.secretKey, body());
 
     expect(
-      verify({ pinnedUpk: root.publicKey, deviceId: "d-2", devicePublicKey: device.publicKey, cert, sig }),
+      verify({ pinnedUpk: root.publicKey, userId: "u-1", deviceId: "d-2", devicePublicKey: device.publicKey, cert, sig }),
     ).toBe("wrong-device");
   });
 
@@ -81,7 +81,7 @@ describe("device certificates", () => {
     const { cert, sig } = issueDeviceCert(other.secretKey, body({ upk: other.publicKey }));
 
     expect(
-      verify({ pinnedUpk: root.publicKey, deviceId: "d-1", devicePublicKey: device.publicKey, cert, sig }),
+      verify({ pinnedUpk: root.publicKey, userId: "u-1", deviceId: "d-1", devicePublicKey: device.publicKey, cert, sig }),
     ).toBe("wrong-root");
   });
 
@@ -93,22 +93,46 @@ describe("device certificates", () => {
     const { cert, sig } = issueDeviceCert(impostorRoot.secretKey, body());
 
     expect(
-      verify({ pinnedUpk: root.publicKey, deviceId: "d-1", devicePublicKey: device.publicKey, cert, sig }),
+      verify({ pinnedUpk: root.publicKey, userId: "u-1", deviceId: "d-1", devicePublicKey: device.publicKey, cert, sig }),
     ).toBe("bad-signature");
   });
 
   /*
-   * The signature covers the whole body, so editing any member after signing invalidates it. Tested
-   * on `userId` because it is the member with no other check behind it -- the key and the device id
-   * are compared explicitly above, and this is what shows the signature itself is doing work.
+   * The signature covers the whole body, so editing any member after signing invalidates it.
+   *
+   * Tested on `issuedAt` because it is now the only member with no explicit comparison behind it --
+   * the account, the root, the device id and the key are each checked by name above, so tampering
+   * with any of those would be caught by that check and would prove nothing about the signature.
+   * This is what shows the signature itself is load-bearing rather than decorative.
    */
   it("refuses a body edited after signing", () => {
     const { cert, sig } = issueDeviceCert(root.secretKey, body());
-    const tampered = { ...cert, userId: "u-2" };
+    const tampered = { ...cert, issuedAt: "2020-01-01T00:00:00.000Z" };
 
     expect(
-      verify({ pinnedUpk: root.publicKey, deviceId: "d-1", devicePublicKey: device.publicKey, cert: tampered, sig }),
+      verify({ pinnedUpk: root.publicKey, userId: "u-1", deviceId: "d-1", devicePublicKey: device.publicKey, cert: tampered, sig }),
     ).toBe("bad-signature");
+  });
+
+  /*
+   * Signing `userId` is not the same as checking it, and the first version of this verifier signed
+   * it and never looked. A genuine certificate for one account then verifies inside another's
+   * device listing whenever the two share a root -- exactly the cross-account substitution the
+   * field was added to close.
+   */
+  it("refuses a certificate issued for a different account", () => {
+    const { cert, sig } = issueDeviceCert(root.secretKey, body({ userId: "u-other" }));
+
+    expect(
+      verify({
+        pinnedUpk: root.publicKey,
+        userId: "u-1",
+        deviceId: "d-1",
+        devicePublicKey: device.publicKey,
+        cert,
+        sig,
+      }),
+    ).toBe("wrong-account");
   });
 
   // A listing that omits the id must not fail for that reason alone: `DeviceKey.deviceId` is
@@ -117,7 +141,7 @@ describe("device certificates", () => {
     const { cert, sig } = issueDeviceCert(root.secretKey, body());
 
     expect(
-      verify({ pinnedUpk: root.publicKey, deviceId: undefined, devicePublicKey: device.publicKey, cert, sig }),
+      verify({ pinnedUpk: root.publicKey, userId: "u-1", deviceId: undefined, devicePublicKey: device.publicKey, cert, sig }),
     ).toBe("ok");
   });
 });

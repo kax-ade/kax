@@ -304,9 +304,10 @@ export async function enrolDevice(
     return { kind: "show-recovery-code", recoveryCode: material.recoveryCode, server: provisioned };
   }
 
-  const withPublicKey: JoinedServer = status.recoveryPublicKey
-    ? { ...server, recoveryPublicKey: status.recoveryPublicKey }
-    : server;
+  const withPublicKey: JoinedServer = dropAStaleInheritedRoot(
+    status.recoveryPublicKey ? { ...server, recoveryPublicKey: status.recoveryPublicKey } : server,
+    status.recoveryPublicKey,
+  );
 
   /*
    * Normal tier: the password this sign-in just used can open the root, so a second machine
@@ -367,6 +368,38 @@ export async function enrolDevice(
   // Provisioned, but this machine holds nothing. It must not mint new material -- that would
   // orphan every other device's wrap -- so the user's code is the only way through.
   return { kind: "needs-recovery-code", server: withPublicKey, token: input.token, status };
+}
+
+/**
+ * Discard a carried-over root that is not this account's, before anything is sealed with it.
+ *
+ * # Why a carried root can be the wrong one
+ *
+ * `existing` comes from what this machine already had on disk, and two things can make it stale.
+ * The account's root can have been reset, leaving every local membership holding the previous
+ * generation; and the cross-URL inheritance in `findExistingIdentity` matches on `userId` plus the
+ * *locally recorded* recovery key, which is a comparison between two local rows rather than against
+ * the relay's current answer.
+ *
+ * Raised in review, and the consequence is not a failed sign-in -- it is a successful one that
+ * spreads the wrong key. `fulfilMissingWraps` would seal the stale root to every other device, and
+ * `adoptNormalTier` could store it as the account's password wrap; the account then holds wraps
+ * that agree with each other and open none of its archives.
+ *
+ * `status.recoveryPublicKey` is the account's real root, straight from the relay, so it is the one
+ * thing on hand that can tell a right root from a wrong one -- the same check
+ * `rotateRecoveryCode`, the tier switches and `unlockWithPassword` each make before they seal.
+ *
+ * Dropping rather than failing: without a local root this becomes an ordinary "this device holds
+ * nothing" enrolment, which is exactly what it is, and the recovery-code prompt or the password
+ * wrap resolves it. An account with no root at all (`recoveryPublicKey` null) keeps whatever it
+ * carried, because there is nothing to check against and the un-provisioned branch does not seal.
+ */
+function dropAStaleInheritedRoot(server: JoinedServer, accountRoot: string | null): JoinedServer {
+  const held = server.usk ?? server.recoverySecretKey;
+  if (held === undefined || accountRoot === null) return server;
+  if (signingKeyMatchesPublicKey(held, accountRoot)) return server;
+  return { ...server, usk: undefined, recoverySecretKey: undefined };
 }
 
 /**

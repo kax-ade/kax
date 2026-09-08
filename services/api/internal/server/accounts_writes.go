@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -1341,6 +1342,23 @@ func (h *accountWriteHandlers) setDeviceCert(w http.ResponseWriter, r *http.Requ
 
 	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
 		if parseErr != nil || body.Cert == "" || body.Sig == "" {
+			return errRouteInvalidRequest
+		}
+		/*
+		 * Syntactic JSON, and this is a storage-integrity precondition rather than a security
+		 * check -- the distinction matters, because the doc on `SetDeviceCert` argues that a
+		 * *partial* validation would be worse than none.
+		 *
+		 * It is required because the directory read casts this column (`d."cert"::json`, so the
+		 * body embeds as JSON rather than as a string containing JSON). Raised in review: without
+		 * this, an owner storing `not-json` makes every later `FindUser` for themselves fail at the
+		 * cast -- so `/machines/:id/owner` 500s and the share fan-out that reads the same directory
+		 * breaks. A self-inflicted outage, reachable through a route the owner is allowed to call.
+		 *
+		 * It still validates nothing about the *signature*, which is the part this service cannot
+		 * check and does not pretend to.
+		 */
+		if !json.Valid([]byte(body.Cert)) {
 			return errRouteInvalidRequest
 		}
 		if err := session.OwnDevice(ctx, deviceID, principal.ID); errors.Is(err, accounts.ErrNotFound) {

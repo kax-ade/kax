@@ -22,6 +22,21 @@ import type { DeviceCertBody } from "@cadre/protocol";
  * produce different bytes, every verification fails, and the failure looks like a bad key rather
  * than a spelling disagreement -- so the ordering lives in exactly one function, and
  * `DeviceCertBody`'s declaration order is what it follows.
+ *
+ * **Member order is not the only thing a second implementation has to match**, and the rest is
+ * written down here because it is invisible from the type. Raised in review:
+ *
+ * - The signed message is the **UTF-8 bytes of that JSON**, not a base64 of them.
+ *   `signDetached` takes its message base64-encoded and decodes before signing, so the `b64(...)`
+ *   below is a transport detail of that function and not part of the format.
+ * - `JSON.stringify` escaping is the reference. Go's `json.Marshal` escapes `<`, `>` and `&` by
+ *   default and would produce different bytes; a Go verifier needs an encoder with
+ *   `SetEscapeHTML(false)`.
+ *
+ * That difference is unreachable for the values this body actually carries -- two cuids, two
+ * base64 keys and an ISO-8601 timestamp, none of which can contain a character the two encoders
+ * disagree about. So the format is safe today and would stop being safe the moment a member with a
+ * free-text value is added, which is the change that should bring a shared canonicaliser with it.
  */
 function canonicalCertBytes(body: DeviceCertBody): Uint8Array {
   // Written out member by member rather than `JSON.stringify(body)`: a caller passing an object
@@ -61,11 +76,28 @@ export function issueDeviceCert(
  * corruption or a forgery attempt, and treating them as one failure would bury the second in the
  * noise of the first.
  */
-export type CertVerdict = "ok" | "no-cert" | "wrong-root" | "wrong-device" | "bad-signature";
+export type CertVerdict =
+  | "ok"
+  | "no-cert"
+  | "wrong-account"
+  | "wrong-root"
+  | "wrong-device"
+  | "bad-signature";
 
 export function verifyDeviceCert(input: {
   /** The root this verifier trusts, pinned at enrolment. */
   pinnedUpk: string;
+  /**
+   * The account the certificate is supposed to belong to.
+   *
+   * Compared rather than merely signed over, and that is a correction: the first version signed
+   * `userId` into the body, claimed here that doing so closed the cross-account substitution, and
+   * never looked at it again. Raised in review. Signing a field binds it to the *signature*; it
+   * takes a comparison to bind the certificate to the account being verified, and without one a
+   * genuine certificate for `u-1` verifies inside `u-2`'s device listing whenever the two share a
+   * root.
+   */
+  userId: string;
   /** The device the certificate is supposed to be about. */
   deviceId: string | undefined;
   devicePublicKey: string;
@@ -73,6 +105,7 @@ export function verifyDeviceCert(input: {
   sig?: string;
 }): CertVerdict {
   if (input.cert === undefined || input.sig === undefined) return "no-cert";
+  if (input.cert.userId !== input.userId) return "wrong-account";
   // Before the signature check, because a certificate for a *different* root will also fail the
   // signature and the less specific answer would win the race to be reported.
   if (input.cert.upk !== input.pinnedUpk) return "wrong-root";

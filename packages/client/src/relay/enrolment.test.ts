@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { generateSigningKeyPair } from "@cadre/crypto";
 import { enrolDevice, type EnrolmentDeps } from "./enrolment.js";
 
 /**
@@ -15,6 +16,19 @@ import { enrolDevice, type EnrolmentDeps } from "./enrolment.js";
  */
 
 const KEYS = { publicKey: "dev-pub", secretKey: "dev-sec" };
+
+/*
+ * A **real** account keypair, not the string "USK".
+ *
+ * `enrolDevice` now discards a carried-over root that does not match the account's
+ * `recoveryPublicKey`, so a fixture using placeholder strings describes a state production cannot
+ * reach: an unparseable root would be dropped, and every test that supplied one would be exercising
+ * the dead-end branch while claiming to test the holding-a-root one. Adding that check turned seven
+ * of these red, which is the check working.
+ */
+const ACCOUNT = generateSigningKeyPair();
+const USK = ACCOUNT.secretKey;
+const UPK = ACCOUNT.publicKey;
 
 function deps(overrides: Partial<EnrolmentDeps> = {}): EnrolmentDeps {
   return {
@@ -82,12 +96,12 @@ describe("enrolDevice", () => {
     const d = deps({
       getRecoveryStatus: vi.fn(async () => ({
         provisioned: true,
-        recoveryPublicKey: "RPK",
+        recoveryPublicKey: UPK,
         devicesMissingWrap: [],
       })),
     });
 
-    const result = await enrolDevice({ ...BASE, existing: { usk: "USK", recoverySecretKey: "RSK" } }, d);
+    const result = await enrolDevice({ ...BASE, existing: { usk: USK, recoverySecretKey: USK } }, d);
 
     expect(d.buildProvisioning).not.toHaveBeenCalled();
     expect(result.kind).toBe("complete");
@@ -99,7 +113,7 @@ describe("enrolDevice", () => {
     const d = deps({
       getRecoveryStatus: vi.fn(async () => ({
         provisioned: true,
-        recoveryPublicKey: "RPK",
+        recoveryPublicKey: UPK,
         devicesMissingWrap: [],
       })),
     });
@@ -107,22 +121,22 @@ describe("enrolDevice", () => {
     const result = await enrolDevice(BASE, d);
 
     expect(result.kind).toBe("needs-recovery-code");
-    expect(result.server.recoveryPublicKey).toBe("RPK");
+    expect(result.server.recoveryPublicKey).toBe(UPK);
   });
 
   it("fills in wraps for devices that are missing one", async () => {
     const d = deps({
       getRecoveryStatus: vi.fn(async () => ({
         provisioned: true,
-        recoveryPublicKey: "RPK",
+        recoveryPublicKey: UPK,
         devicesMissingWrap: ["d2"],
       })),
       fetchDevices: vi.fn(async () => [{ deviceId: "d2", publicKey: "d2-pub", revokedAt: null }]),
     });
 
-    await enrolDevice({ ...BASE, existing: { usk: "USK", recoverySecretKey: "RSK" } }, d);
+    await enrolDevice({ ...BASE, existing: { usk: USK, recoverySecretKey: USK } }, d);
 
-    expect(d.sealUskForDevice).toHaveBeenCalledWith("USK", "RSK", "d2", "d2-pub", "RPK");
+    expect(d.sealUskForDevice).toHaveBeenCalledWith(USK, USK, "d2", "d2-pub", UPK);
     expect(d.postRecoveryWrap).toHaveBeenCalled();
   });
 
@@ -130,14 +144,14 @@ describe("enrolDevice", () => {
     const d = deps({
       getRecoveryStatus: vi.fn(async () => ({
         provisioned: true,
-        recoveryPublicKey: "RPK",
+        recoveryPublicKey: UPK,
         devicesMissingWrap: ["d2"],
       })),
       fetchDevices: vi.fn(async () => [{ deviceId: "d2", publicKey: "d2-pub", revokedAt: "2026-01-01" }]),
     });
 
     await expect(
-      enrolDevice({ ...BASE, existing: { usk: "USK", recoverySecretKey: "RSK" } }, d),
+      enrolDevice({ ...BASE, existing: { usk: USK, recoverySecretKey: USK } }, d),
     ).rejects.toThrow(/d2/);
     expect(d.sealUskForDevice).not.toHaveBeenCalled();
   });
@@ -162,17 +176,17 @@ describe("enrolDevice", () => {
     const d = deps({
       getRecoveryStatus: vi.fn(async () => ({
         provisioned: true,
-        recoveryPublicKey: "RPK",
+        recoveryPublicKey: UPK,
         devicesMissingWrap: [] as string[],
         rootWrapKinds: ["password" as const],
       })),
-      unlockWithPassword: vi.fn(async (server) => ({ ...server, usk: "USK", recoverySecretKey: "USK" })),
+      unlockWithPassword: vi.fn(async (server) => ({ ...server, usk: USK, recoverySecretKey: USK })),
     });
 
     const result = await enrolDevice({ ...BASE, password: "pw" }, d);
 
     expect(result.kind).toBe("complete");
-    expect(result.server.usk).toBe("USK");
+    expect(result.server.usk).toBe(USK);
     expect(d.unlockWithPassword).toHaveBeenCalled();
   });
 
@@ -182,7 +196,7 @@ describe("enrolDevice", () => {
     const d = deps({
       getRecoveryStatus: vi.fn(async () => ({
         provisioned: true,
-        recoveryPublicKey: "RPK",
+        recoveryPublicKey: UPK,
         devicesMissingWrap: [] as string[],
         rootWrapKinds: ["password" as const],
       })),
@@ -200,7 +214,7 @@ describe("enrolDevice", () => {
     const d = deps({
       getRecoveryStatus: vi.fn(async () => ({
         provisioned: true,
-        recoveryPublicKey: "RPK",
+        recoveryPublicKey: UPK,
         devicesMissingWrap: [] as string[],
         rootWrapKinds: ["password" as const],
       })),
@@ -220,14 +234,14 @@ describe("enrolDevice", () => {
     const d = deps({
       getRecoveryStatus: vi.fn(async () => ({
         provisioned: true,
-        recoveryPublicKey: "RPK",
+        recoveryPublicKey: UPK,
         devicesMissingWrap: [] as string[],
         rootWrapKinds: ["code" as const],
       })),
     });
 
     await enrolDevice(
-      { ...BASE, password: "pw", existing: { usk: "USK", recoverySecretKey: "RSK" } },
+      { ...BASE, password: "pw", existing: { usk: USK, recoverySecretKey: USK } },
       d,
     );
 
@@ -238,7 +252,7 @@ describe("enrolDevice", () => {
     const d = deps({
       getRecoveryStatus: vi.fn(async () => ({
         provisioned: true,
-        recoveryPublicKey: "RPK",
+        recoveryPublicKey: UPK,
         devicesMissingWrap: [] as string[],
         rootWrapKinds: ["code" as const, "password" as const],
       })),
@@ -247,7 +261,7 @@ describe("enrolDevice", () => {
     });
 
     await enrolDevice(
-      { ...BASE, password: "pw", existing: { usk: "USK", recoverySecretKey: "RSK" } },
+      { ...BASE, password: "pw", existing: { usk: USK, recoverySecretKey: USK } },
       d,
     );
 
@@ -264,13 +278,13 @@ describe("enrolDevice", () => {
     const d = deps({
       getRecoveryStatus: vi.fn(async () => ({
         provisioned: true,
-        recoveryPublicKey: "RPK",
+        recoveryPublicKey: UPK,
         devicesMissingWrap: [] as string[],
       })),
     });
 
     await enrolDevice(
-      { ...BASE, password: "pw", existing: { usk: "USK", recoverySecretKey: "RSK" } },
+      { ...BASE, password: "pw", existing: { usk: USK, recoverySecretKey: USK } },
       d,
     );
 
@@ -287,7 +301,7 @@ describe("enrolDevice", () => {
     const d = deps({
       getRecoveryStatus: vi.fn(async () => ({
         provisioned: true,
-        recoveryPublicKey: "RPK",
+        recoveryPublicKey: UPK,
         devicesMissingWrap: [] as string[],
         rootWrapKinds: ["code" as const, "password" as const],
       })),
@@ -296,11 +310,63 @@ describe("enrolDevice", () => {
     });
 
     await enrolDevice(
-      { ...BASE, password: "new-pw", existing: { usk: "USK", recoverySecretKey: "RSK" } },
+      { ...BASE, password: "new-pw", existing: { usk: USK, recoverySecretKey: USK } },
       d,
     );
 
     expect(d.adoptPasswordWrap).toHaveBeenCalled();
+  });
+
+  /*
+   * A carried-over root that is not this account's is dropped before anything is sealed with it.
+   *
+   * Raised in review. Two things make one stale: a root reset leaves every local membership holding
+   * the previous generation, and the cross-URL inheritance matches on locally recorded values
+   * rather than against the relay's current answer. The consequence is not a failed sign-in but a
+   * successful one that spreads the wrong key -- `fulfilMissingWraps` seals it to every other
+   * device, and the account ends up with wraps that agree with each other and open none of its
+   * archives.
+   */
+  it("drops an inherited root that is not the account's", async () => {
+    const account = generateSigningKeyPair();
+    const stale = generateSigningKeyPair();
+    const d = deps({
+      getRecoveryStatus: vi.fn(async () => ({
+        provisioned: true,
+        recoveryPublicKey: account.publicKey,
+        devicesMissingWrap: [] as string[],
+        rootWrapKinds: ["code" as const],
+      })),
+    });
+
+    const result = await enrolDevice(
+      { ...BASE, existing: { usk: stale.secretKey, recoverySecretKey: stale.secretKey } },
+      d,
+    );
+
+    // The dead end rather than a confident wrong answer: with the stale root discarded this is an
+    // ordinary "holds nothing" enrolment, which is what it is.
+    expect(result.kind).toBe("needs-recovery-code");
+    expect(d.sealUskForDevice).not.toHaveBeenCalled();
+  });
+
+  it("keeps an inherited root that matches the account", async () => {
+    const account = generateSigningKeyPair();
+    const d = deps({
+      getRecoveryStatus: vi.fn(async () => ({
+        provisioned: true,
+        recoveryPublicKey: account.publicKey,
+        devicesMissingWrap: [] as string[],
+        rootWrapKinds: ["code" as const],
+      })),
+    });
+
+    const result = await enrolDevice(
+      { ...BASE, existing: { usk: account.secretKey, recoverySecretKey: account.secretKey } },
+      d,
+    );
+
+    expect(result.kind).toBe("complete");
   });
 
   /*
@@ -312,13 +378,13 @@ describe("enrolDevice", () => {
    */
   it.each([
     ["first provisioning", { rootWrapKinds: [] as const, existing: undefined }],
-    ["a sign-in that already holds the root", { rootWrapKinds: ["code"] as const, existing: { usk: "USK", recoverySecretKey: "RSK" } }],
+    ["a sign-in that already holds the root", { rootWrapKinds: ["code"] as const, existing: { usk: USK, recoverySecretKey: USK } }],
   ])("certifies this device on %s", async (_name, shape) => {
     const provisioned = shape.existing !== undefined;
     const d = deps({
       getRecoveryStatus: vi.fn(async () => ({
         provisioned,
-        recoveryPublicKey: provisioned ? "RPK" : "",
+        recoveryPublicKey: provisioned ? UPK : "",
         devicesMissingWrap: [] as string[],
         rootWrapKinds: [...shape.rootWrapKinds],
       })),
@@ -335,7 +401,7 @@ describe("enrolDevice", () => {
     const d = deps({
       getRecoveryStatus: vi.fn(async () => ({
         provisioned: true,
-        recoveryPublicKey: "RPK",
+        recoveryPublicKey: UPK,
         devicesMissingWrap: [] as string[],
         rootWrapKinds: ["code" as const],
       })),
@@ -366,7 +432,7 @@ describe("enrolDevice", () => {
     const d = deps({
       getRecoveryStatus: vi.fn(async () => ({
         provisioned: true,
-        recoveryPublicKey: "RPK",
+        recoveryPublicKey: UPK,
         devicesMissingWrap: [] as string[],
         rootWrapKinds: ["code" as const],
       })),
@@ -376,7 +442,7 @@ describe("enrolDevice", () => {
     });
 
     const result = await enrolDevice(
-      { ...BASE, password: "pw", existing: { usk: "USK", recoverySecretKey: "RSK" } },
+      { ...BASE, password: "pw", existing: { usk: USK, recoverySecretKey: USK } },
       d,
     );
 

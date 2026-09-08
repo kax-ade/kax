@@ -23,6 +23,21 @@ function server(overrides: Partial<JoinedServer>): JoinedServer {
 }
 
 describe("findExistingIdentity", () => {
+  /*
+   * **The reported account, exactly.** `:8880` held the root and `:3000` held `usk: null`, so an
+   * exact match that wins unconditionally hands back the empty row, the fallback never runs, and
+   * signing in through `:3000` reproduces the half-identity this function exists to end.
+   *
+   * The first version of this did precisely that and was caught in review -- the fix looked right
+   * against every test written for it, because none of them put an empty row at the exact URL.
+   */
+  it("does not let an empty exact match mask a healthy one at another URL", () => {
+    const empty = server({ relayUrl: "http://localhost:3000", recoveryPublicKey: "UPK" });
+    const held = server({ relayUrl: "http://localhost:8880", usk: "USK", recoveryPublicKey: "UPK" });
+
+    expect(findExistingIdentity([empty, held], "http://localhost:3000", "u-1")).toBe(held);
+  });
+
   it("prefers an exact relay and user match", () => {
     const exact = server({ relayUrl: "http://a", usk: "EXACT", recoveryPublicKey: "UPK" });
     const other = server({ relayUrl: "http://b", usk: "OTHER", recoveryPublicKey: "UPK" });
