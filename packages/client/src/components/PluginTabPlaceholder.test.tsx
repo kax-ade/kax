@@ -45,6 +45,12 @@ it("names the machine it waits for, as a status", () => {
   expect(screen.queryByRole("button", { name: /Reopen/ })).toBeNull();
 });
 
+it("blames the build, not the package, when the app ships no loader -- and the package when it names no document", () => {
+  mount({ kind: "gone", reason: "no-loader" });
+  expect(screen.getByRole("alert").textContent).toContain("This build of CADRE ships no plugin loader");
+  expect(screen.getByRole("alert").getAttribute("data-cadre-plugin-reason")).toBe("no-loader");
+});
+
 it("a gone tab is an alert with a way out, and Close is the reader's", async () => {
   const { onClose } = mount({ kind: "gone", reason: "disabled" });
   expect(screen.getByRole("alert").textContent).toContain("2D Asset Studio is turned off on Studio PC.");

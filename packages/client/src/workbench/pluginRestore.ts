@@ -14,7 +14,13 @@ import type { PluginScopeLevelMsg } from "@cadre/protocol";
 import type { PluginContributionStatus } from "./pluginRegistry.js";
 
 export type PluginTabWaiting = "machine-unknown" | "machine-offline" | "roster-pending" | "session-unknown" | "document-pending";
-export type PluginTabGone = "disabled" | "no-document" | "session-ended";
+/**
+ * `no-document`: the roster names no frame document for the contribution (the package's fact).
+ * `no-loader`: this build ships no loader frame to show any document in (the app's fact; only the
+ * controller produces it, from `pluginFrameLoader.ts`'s `blocked`). Two reasons, because the copy
+ * for one blames the package and for the other the build, and a reader should not be told the wrong one.
+ */
+export type PluginTabGone = "disabled" | "no-document" | "no-loader" | "session-ended";
 export type PluginTabState =
   | { kind: "live" }
   | { kind: "waiting"; reason: PluginTabWaiting }

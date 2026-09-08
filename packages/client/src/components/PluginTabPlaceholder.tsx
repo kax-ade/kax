@@ -1,5 +1,5 @@
 import { useSessionState, useStoreApi } from "../react/context.js";
-import { useT } from "../i18n/index.js";
+import { useT, type MessageKey } from "../i18n/index.js";
 import type { PluginTabState } from "../workbench/pluginRestore.js";
 import type { PluginFrameTarget } from "../workbench/pluginPane.js";
 import { contributionScope } from "../workbench/pluginScope.js";
@@ -43,7 +43,12 @@ export function PluginTabPlaceholder({ state, target, title, onClose }: PluginTa
             : t("workspace.pluginTab.waitingSession")
     : state.reason === "disabled" ? t("workspace.pluginTab.goneDisabled", { plugin: title, machine: machineName })
       : state.reason === "no-document" ? t("workspace.pluginTab.goneNoDocument", { plugin: title })
-        : t("workspace.pluginTab.goneSessionEnded");
+        // FOLLOW-UP: `goneNoLoader` is not yet in the en/zh-CN catalogs (both were mid-edit by another
+        // change when this reason was added); the default renders until the two entries land, and
+        // adding them completes this line without touching it. Suggested zh-CN:
+        // "此版本的 CADRE 没有插件加载器，无法显示 {{plugin}}。"
+        : state.reason === "no-loader" ? t("workspace.pluginTab.goneNoLoader" as MessageKey, { plugin: title, defaultValue: "This build of CADRE ships no plugin loader, so it cannot show {{plugin}}." })
+          : t("workspace.pluginTab.goneSessionEnded");
 
   const reopen = () => {
     void openPlugin({ store }, { pluginId: target.pluginId, contributionId: target.contributionId, title }, { machineId: target.machineId, workspacePath: target.workspacePath })
