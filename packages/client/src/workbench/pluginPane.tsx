@@ -159,7 +159,10 @@ function frameManifest(target: { machineId?: string; rosterMachineId?: string; p
  * all -- an `app` frame with nothing to consult -- is admitted when this build's own copy of the
  * manifest declares the contribution: there is no machine whose roster could say otherwise. (No
  * such frame exists yet: a widget is gated by the active session's machine, `rosterMachineId`, and
- * its document is that machine's, so a gateless frame would have nowhere to read it from.)
+ * its document is that machine's, so a gateless frame would have nowhere to read it from.) Note
+ * the two facts then come from different sources -- this `roster` from the bundled copy, but
+ * `hasDocument` from the roster entry alone (`stateOf`), which a gateless frame has none of -- so
+ * such a frame is `gone(no-document)`, not live, until a source for its document exists.
  */
 function frameStatus(target: { machineId?: string; rosterMachineId?: string; pluginId: string; contributionId: string }): PluginContributionStatus {
   const gate = frameGate(target);
@@ -334,6 +337,8 @@ export class PluginFrameController {
     // against would otherwise be the old tab's.
     this.teardownFrame();
     this.target = target;
+    // The previous target's read, if one is still out, settles into nothing (`readDocument`).
+    this.loadingDocument = false;
     this.document = undefined;
     this.shown = undefined;
     this.unsubscribe ??= onMachinePluginsChanged((machineId) => {
@@ -348,6 +353,7 @@ export class PluginFrameController {
     this.teardownFrame();
     this.hidePlaceholder();
     this.target = undefined;
+    this.loadingDocument = false;
     this.document = undefined;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
@@ -409,12 +415,13 @@ export class PluginFrameController {
       `tauri://localhost` -- while still waiting for the document, because that is precisely the
       origin the `srcdoc` design exists to keep this frame off. Folded into the verdict so the tab
       is never blank: `"pending"` is one more thing to wait for, and `"blocked"` is a build with no
-      loader to show any document in -- the same fate as a contribution with no document at all.
+      loader to show any document in -- terminal like a missing document, but the app's defect, not
+      the package's, and named as such (`no-loader`).
     */
     const loader = state.kind === "live" ? pluginFrameLoaderState() : undefined;
     /** What a frame is built from once everything is here; `html` undefined is a read that failed. */
     let build: { frame: PluginFrameEntry; loaderSrcdoc: string; html: string | undefined } | undefined;
-    if (loader?.kind === "blocked") state = { kind: "gone", reason: "no-document" };
+    if (loader?.kind === "blocked") state = { kind: "gone", reason: "no-loader" };
     else if (loader?.kind === "pending") {
       state = { kind: "waiting", reason: "document-pending" };
       if (!this.awaitingLoader) {
@@ -446,7 +453,10 @@ export class PluginFrameController {
     }
     if (state.kind !== "live") {
       // No frame while the tab cannot load, whatever it was showing: a machine that left takes its
-      // frame's authority with it, and the placeholder says what is being waited for.
+      // frame's authority with it, and the placeholder says what is being waited for. The document
+      // read for it goes too: a re-entry into `live` reads afresh (a cache hit when nothing changed),
+      // so a failure that landed while the tab was away is never replayed on its return.
+      this.document = undefined;
       this.teardownFrame();
       if (this.shown === undefined || !samePluginTabState(this.shown, state)) this.options.placeholder?.show(state, target);
       this.shown = state;
@@ -458,7 +468,14 @@ export class PluginFrameController {
     }
     if (!this.host || this.iframe || build === undefined) return;
     if (build.html === undefined) {
-      this.showNotice("This plugin's editor could not be loaded from its machine. Close and reopen the tab to try again.");
+      /*
+        A failed read is shown once and then forgotten: the stash is dropped here, so the very next
+        `reconcile` -- a roster write, the machine coming back, the loader settling -- issues a fresh
+        read rather than replaying this notice. `pluginAssets.ts` evicts a failure from its cache for
+        the same reason; a stash that outlived the failure would undo that.
+      */
+      this.document = undefined;
+      this.showNotice("This plugin's editor could not be loaded from its machine. It will be retried; if it does not recover, close and reopen the tab.");
       return;
     }
     // The loader as `srcdoc` -- never a URL on this window's own origin, which Tauri's IPC would
@@ -468,16 +485,19 @@ export class PluginFrameController {
 
   /**
    * Read the contribution's document from the gating machine, once per outstanding read, and
-   * reconcile with the answer stashed -- success or failure alike. Only `reconcile` decides that a
-   * frame is built: the roster, the machine and the loader may all have changed while the read was
-   * out, so the answer is a fact for the next verdict, not a frame.
+   * reconcile with the answer stashed -- success or failure alike (a failure is stashed only until
+   * `reconcile` has shown it once; see there). Only `reconcile` decides that a frame is built: the
+   * roster, the machine and the loader may all have changed while the read was out, so the answer
+   * is a fact for the next verdict, not a frame.
    */
   private readDocument(target: PluginFrameTarget, version: string, entry: string): void {
     if (this.loadingDocument) return;
     this.loadingDocument = true;
     const settle = (html: string | undefined): void => {
-      this.loadingDocument = false;
+      // A read the pane has moved on from settles nothing: `setTarget`'s teardown already cleared
+      // the flag for the new target's own read, which must not be marked done by this one.
       if (this.disposed || this.target !== target) return;
+      this.loadingDocument = false;
       this.document = { target, version, html };
       this.reconcile();
     };
@@ -593,7 +613,8 @@ export class PluginFrameController {
     this.nativeFrame = undefined;
     this.notice?.remove();
     this.notice = undefined;
-    this.loadingDocument = false;
+    // Not `loadingDocument`: a read belongs to the target, not to the frame, and `reconcile` tears
+    // the (absent) frame down on the very tick it starts one. `setTarget` and `clear` reset it.
     // The close registration goes first: after this line no frame can ask to close this tab, which
     // is what makes a stale instance id a lookup miss rather than a race against the teardown.
     this.unregisterClose?.();

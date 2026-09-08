@@ -576,6 +576,68 @@ describe("PluginFrameController", () => {
     controller.dispose();
   });
 
+  it("retries a read that failed at the next reconcile, and the frame replaces the notice", async () => {
+    let attempts = 0;
+    setPluginAssetSource({
+      async read() {
+        attempts += 1;
+        if (attempts === 1) throw new Error("asset.read refused: machine dropped mid-read");
+        return new TextEncoder().encode(PACKAGE_DOC);
+      },
+    });
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    const { controller, host, frames, shown } = mount();
+    controller.setTarget(TARGET);
+    await settle();
+    expect(frames()).toHaveLength(0);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("could not be loaded from its machine");
+    expect(attempts).toBe(1);
+
+    // A roster write that still says enabled -- the shape a machine coming back takes -- is a fresh
+    // read, not a replay of the failure. `pluginAssets.ts` evicted it for exactly this.
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    await settle();
+    expect(attempts).toBe(2);
+    expect(frames()).toHaveLength(1);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(shown).toEqual([
+      { kind: "waiting", reason: "document-pending" }, "hidden", // the failed read, then its notice
+      { kind: "waiting", reason: "document-pending" }, "hidden", // the retry, then the frame
+    ]);
+    controller.dispose();
+  });
+
+  it("does not let a read for a previous target finish the current target's read", async () => {
+    const pending: Array<(bytes: Uint8Array) => void> = [];
+    const slow: PluginAssetSource = { read: () => new Promise<Uint8Array>((resolve) => { pending.push(resolve); }) };
+    setPluginAssetSource(slow);
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    setMachinePlugins("m-2", [assetStudio(true)]);
+    const { controller, frames } = mount();
+    controller.setTarget(TARGET);
+    await settle();
+    // Another machine's tab: a distinct read (the cache keys on the machine), so two are out at once.
+    controller.setTarget({ ...TARGET, machineId: "m-2" });
+    await settle();
+    expect(pending).toHaveLength(2);
+    // The old target's read settles first: it must neither build nor mark the new read done.
+    pending[0]!(new TextEncoder().encode(PACKAGE_DOC));
+    await settle();
+    expect(frames()).toHaveLength(0);
+    // Another reconcile meanwhile starts no third read: the new target's own is still out. The
+    // asset cache would coalesce a duplicate for the same key and hide it, so it is emptied first --
+    // what this asserts is the pane's own guard, not the cache's.
+    resetPluginAssetsForTest();
+    setPluginAssetSource(slow);
+    setMachinePlugins("m-2", [assetStudio(true)]);
+    await settle();
+    expect(pending).toHaveLength(2);
+    pending[1]!(new TextEncoder().encode(PACKAGE_DOC));
+    await settle();
+    expect(frames()).toHaveLength(1);
+    controller.dispose();
+  });
+
   it("says it is loading while the document is read, and the frame replaces the placeholder", async () => {
     let release!: (bytes: Uint8Array) => void;
     setPluginAssetSource({ read: () => new Promise<Uint8Array>((resolve) => { release = resolve; }) });
@@ -1127,7 +1189,8 @@ describe("PluginFrameController against the plugin frame loader", () => {
     again.attachTo(document.createElement("div"));
     again.setTarget(TARGET);
     await settle();
-    expect(blocked).toEqual([{ kind: "gone", reason: "no-document" }]);
+    // The app's defect, named as such -- not `no-document`, whose copy would blame the package.
+    expect(blocked).toEqual([{ kind: "gone", reason: "no-loader" }]);
     again.dispose();
   });
 
