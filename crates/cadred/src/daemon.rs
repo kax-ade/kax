@@ -528,6 +528,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         node_runtime: Arc::clone(&node_runtime),
         platform: crate::plugins::install::current_platform(),
         max_archive_bytes: crate::plugins::install::MAX_ARCHIVE_BYTES,
+        max_unpacked_bytes: crate::plugins::unpack::MAX_UNPACKED_BYTES,
     }));
 
     let shells =
