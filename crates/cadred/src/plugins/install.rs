@@ -112,6 +112,54 @@ pub struct InstallOutcome {
     pub replaced: Option<String>,
 }
 
+/// Records one installed package in `installed.json`, answering with the version it replaced.
+///
+/// A parameter on [`InstallDeps`] rather than a direct call to [`paths::update_installed_plugins`],
+/// for [`InstallDeps::max_archive_bytes`]'s reason: the rollback in [`publish`] is reachable *only*
+/// when this write fails -- a full volume, a permission, a file another process holds -- and nothing
+/// can produce that on demand without a seam. It is not a hypothetical failure: this machine's disk
+/// has hit zero free several times in a week, and the state the old code left behind (a directory the
+/// index disagrees with) is one a person cannot get out of from the Store.
+///
+/// [`record_installed`] is the one in anger.
+///
+/// # What an implementation must guarantee
+///
+/// **An `Err` leaves `installed.json` exactly as it was.** [`publish`]'s rollback restores the
+/// directory the *old* record names, so a writer that could fail after changing the file would have
+/// the index naming the new install and the disk holding the old package -- the very disagreement
+/// this is all here to prevent. [`record_installed`] satisfies it because
+/// [`paths::update_installed_plugins`] publishes through a scratch file and one `rename`: the rename
+/// is the only mutation, it is atomic, and every earlier failure removes the scratch and touches
+/// nothing else. A future writer that batches, appends or edits in place does not qualify.
+pub type IndexWriter =
+    Arc<dyn Fn(&Path, &str, InstalledPluginRecord) -> Result<Option<String>, String> + Send + Sync>;
+
+/// The production [`IndexWriter`]: a read-modify-write under the plugin lock, which is the only
+/// correct way to touch `installed.json`.
+///
+/// Unchanged-on-error, which is [`IndexWriter`]'s standing requirement rather than a happy accident:
+/// `update_installed_plugins` writes a scratch file and renames it over the index, so the one
+/// mutation is atomic and every failure before it leaves the file alone.
+///
+/// # Errors
+///
+/// Whatever the read or the write refused, as a sentence -- it reaches a caller who may be a
+/// collaborator over a relay, so [`publish`] wraps it with the plugin's name and no path.
+pub fn record_installed(
+    state_dir: &Path,
+    plugin_id: &str,
+    record: InstalledPluginRecord,
+) -> Result<Option<String>, String> {
+    let mut replaced = None;
+    paths::update_installed_plugins(state_dir, |index| {
+        replaced = index.plugins.insert(plugin_id.to_string(), record).map(|previous| previous.version);
+        true
+    })
+    .map_err(|err| err.to_string())?;
+    Ok(replaced)
+}
+
 /// Builds the `StudioAuthorizer` a freshly installed `node` service's router needs.
 ///
 /// A factory rather than an authorizer, for [`PluginsShared::attach_node_services`]'s reason: every
@@ -134,6 +182,9 @@ pub struct InstallDeps {
     /// its tree is what fills the volume -- the pair is also what makes a decompression bomb a
     /// refusal at the second cap rather than a pass at the first.
     pub max_unpacked_bytes: u64,
+    /// How `installed.json` is written. [`record_installed`] in anger; see [`IndexWriter`] for why
+    /// it is a parameter.
+    pub write_index: IndexWriter,
 }
 
 /// `<os>-<cpu>` as the wire spells it (`win32-x64`, `darwin-arm64`, `linux-x64`), or `any` on a
@@ -275,7 +326,8 @@ impl PluginsShared {
             let state_dir = self.state_dir().to_path_buf();
             let from = staging.0.clone();
             let (id, version) = (plugin_id.clone(), version.clone());
-            tokio::task::spawn_blocking(move || publish(&state_dir, &from, &id, &version, record))
+            let write_index = Arc::clone(&deps.write_index);
+            tokio::task::spawn_blocking(move || publish(&state_dir, &from, &id, &version, record, &write_index))
                 .await
                 .map_err(|err| format!("{plugin_id} could not be installed: {err}"))??
         };
@@ -551,8 +603,27 @@ fn copy_tree(from: &Path, into: &Path, cap: u64, written: &mut u64) -> Result<()
 /// The `rename` is the moment the package becomes real, and everything before it was in a scratch
 /// directory. The index write comes after: an index naming a directory that is not there is what a
 /// roster reports as broken, and the reverse -- a directory nothing names -- it reports as
-/// unrecorded, which is the recoverable one. If the index write fails the rename is undone, so a
-/// failure here still leaves nothing.
+/// unrecorded, which is the recoverable one.
+///
+/// # What a failed index write leaves
+///
+/// **The world exactly as it was**: the copy that was there and the record that named it, or nothing
+/// at all -- never a directory the index disagrees with. That is [`Publishing`]'s whole job, and it
+/// is not the same guarantee this had.
+///
+/// A *same-version* reinstall used to `remove_dir_all` the installed copy before renaming the new
+/// one over it, so a failed index write removed the new directory and left the **old record** naming
+/// a directory that no longer existed. The roster then reported the plugin broken for the rest of
+/// the machine's life -- strictly worse than either succeeding or refusing, and unreachable from the
+/// Store, whose `directory` uninstall refuses exactly the directories the index names. Any other
+/// version was already safe, since the previous version's directory is dropped only *after* the
+/// write lands.
+///
+/// Of the two states the property admits, this restores the old copy rather than removing
+/// everything, for two reasons. The write that failed is the one that would have changed the record,
+/// so the record that survives is the old one -- and the only way to make the pair agree again is to
+/// put back the directory it names. And removing everything would uninstall a working plugin over a
+/// failure the person did not cause and did not ask to be resolved that way.
 ///
 /// Returns the version this replaced, when it replaced one.
 fn publish(
@@ -561,27 +632,45 @@ fn publish(
     plugin_id: &str,
     version: &str,
     record: InstalledPluginRecord,
+    write_index: &IndexWriter,
 ) -> Result<Option<String>, String> {
     let target = paths::plugin_package_dir(state_dir, plugin_id, version);
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|err| format!("{plugin_id} could not be installed: {err}"))?;
     }
+    // Everything from here to `commit` is undone by the guard, on a `?`, an early return or a panic.
+    let mut publishing = Publishing { target: target.clone(), aside: None, rollback: true };
     if target.exists() {
-        std::fs::remove_dir_all(&target)
-            .map_err(|err| format!("the copy of {plugin_id} {version} already installed could not be replaced: {err}"))?;
+        // Moved aside, not deleted: this is the copy that has to come back if the index write below
+        // fails. Beside the staging directories rather than under `plugins/<id>/`, so a concurrent
+        // roster read cannot see it as an unrecorded version of this plugin -- the scan looks for
+        // `<id>/<version>/manifest.json`, and a package directory sitting one level up has no
+        // version subdirectory holding one.
+        let aside = paths::plugins_dir(state_dir).join(format!(
+            ".replaced-{}-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_millis(),
+            NEXT_STAGING.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::rename(&target, &aside).map_err(|err| {
+            format!("the copy of {plugin_id} {version} already installed could not be replaced: {err}")
+        })?;
+        publishing.aside = Some(aside);
     }
     std::fs::rename(from, &target).map_err(|err| format!("{plugin_id} could not be installed: {err}"))?;
 
-    let mut replaced = None;
-    let recorded = paths::update_installed_plugins(state_dir, |index| {
-        replaced = index.plugins.insert(plugin_id.to_string(), record).map(|previous| previous.version);
-        true
-    });
-    if let Err(err) = recorded {
-        // Undo the rename rather than leave a package no index names.
-        let _ = std::fs::remove_dir_all(&target);
-        return Err(format!("{plugin_id} was installed but could not be recorded, so it was removed again: {err}"));
-    }
+    // Unchanged-on-error is [`IndexWriter`]'s contract, and the rollback below depends on it: the
+    // record that survives an `Err` is the old one, which is the record the restore is for.
+    //
+    // "was rolled back" rather than "was left exactly as it was", deliberately. The guard's steps
+    // are best-effort -- it runs because this disk already refused something -- so a sentence
+    // promising the outcome would be a promise this cannot keep. A rollback that itself fails says
+    // so on the daemon's log, and the roster then reports whatever is actually there.
+    let replaced = write_index(state_dir, plugin_id, record).map_err(|err| {
+        format!("{plugin_id} could not be recorded on this machine, so the install was rolled back: {err}")
+    })?;
+    publishing.commit();
+
     if let Some(previous) = replaced.as_deref().filter(|previous| *previous != version) {
         let _ = std::fs::remove_dir_all(paths::plugin_package_dir(state_dir, plugin_id, previous));
     }
@@ -591,6 +680,97 @@ fn publish(
         eprintln!("[cadre] {plugin_id} was installed but could not be enabled: {err}");
     }
     Ok(replaced)
+}
+
+/// The half-published package directory, put back the way it was unless [`Self::commit`] is called.
+///
+/// A guard rather than an undo at each failure, for [`Staging`]'s reason and one more: the window
+/// between the two renames has no correct state in it at all -- the package directory the index
+/// names is not there -- so the restore has to happen on a panic too, not only on the paths a
+/// `return` can see.
+///
+/// # What makes the removal in [`Drop`] safe
+///
+/// It removes `target` outright, which would be a race against anything else writing that
+/// directory. Nothing in this daemon is: [`PluginsShared::install`] holds the `plugin:<id>` claim
+/// across [`publish`], and [`PluginsShared::uninstall`] takes the same key, so no second install or
+/// uninstall of this plugin can be between its own two renames at the same time. A *second daemon*
+/// on one state directory, or a person deleting package directories by hand while an install runs,
+/// is outside what this subsystem arbitrates -- as it was before this guard existed, since the code
+/// it replaces removed the same directory just as unconditionally.
+///
+/// # What it cannot promise
+///
+/// Every step is best-effort, because it runs precisely when this disk has already refused
+/// something and a `Drop` has nowhere to return a second failure to. So each failure is *reported*
+/// on the daemon's log rather than swallowed: a restore that did not happen, and an aside copy that
+/// could not be cleaned up, are both states a person may have to act on, and neither is visible in
+/// the roster -- a `.replaced-*` directory is deliberately invisible to it. Reported rather than
+/// swept, because a sweeper would have to tell a stale aside from one a concurrent install is
+/// holding right now, and getting that wrong deletes a live package.
+struct Publishing {
+    /// `plugins/<id>/<version>`: where the package is being published to.
+    target: PathBuf,
+    /// Where the copy this install displaced is being held, when there was one to displace.
+    aside: Option<PathBuf>,
+    /// Cleared by [`Self::commit`] once the index write has landed.
+    rollback: bool,
+}
+
+impl Publishing {
+    /// The index write landed: the displaced copy is not coming back, so its directory goes.
+    fn commit(mut self) {
+        self.rollback = false;
+    }
+}
+
+impl Drop for Publishing {
+    fn drop(&mut self) {
+        if !self.rollback {
+            // The install landed, so the displaced copy is dead weight. A failure here leaks one
+            // directory the roster cannot see, which is worth a line on the log: on Windows the old
+            // package's own service child may still be holding a file under it, since the router is
+            // settled after `publish` returns rather than before.
+            if let Some(aside) = &self.aside {
+                if let Err(err) = std::fs::remove_dir_all(aside) {
+                    eprintln!(
+                        "[cadre] the replaced copy of {} could not be cleaned up and is still on disk at {}: {err}",
+                        self.target.display(),
+                        aside.display()
+                    );
+                }
+            }
+            return;
+        }
+        // The new tree first -- `rename` will not replace a directory -- and then the old one back
+        // into the place the surviving record names.
+        if let Err(err) = std::fs::remove_dir_all(&self.target) {
+            // Not `NotFound`: the first rename may never have happened, and there is nothing to
+            // report about a directory that was never created.
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[cadre] {} could not be rolled back: {err}", self.target.display());
+            }
+        }
+        if let Some(aside) = &self.aside {
+            // The one failure that leaves the index naming a directory that is not there -- the
+            // exact state this guard exists to prevent -- so it is said out loud with both paths,
+            // which is what a person needs to put it back by hand.
+            if let Err(err) = std::fs::rename(aside, &self.target) {
+                eprintln!(
+                    "[cadre] the copy of {} that was replaced could not be put back and is at {}: {err}",
+                    self.target.display(),
+                    aside.display()
+                );
+            }
+        }
+        // And `plugins/<id>/`, when this install was the thing that created it. `remove_dir` rather
+        // than `remove_dir_all` *is* the check: it refuses a directory that still holds a restored
+        // copy or another version, so nothing has to be remembered about who made it -- and its
+        // refusal is the ordinary case, so it is the one step that is not reported.
+        if let Some(parent) = self.target.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+    }
 }
 
 /// Drop one installed plugin's record and then every version directory it has.
@@ -999,6 +1179,18 @@ pub(crate) mod tests {
         archive_cap: u64,
         unpacked_cap: u64,
     ) -> InstallDeps {
+        install_deps_parts(downloader, state, archive_cap, unpacked_cap, Arc::new(record_installed))
+    }
+
+    /// The same, with the index writer chosen by the caller: how the one case that needs an
+    /// unwritable `installed.json` gets one. See [`IndexWriter`].
+    pub(crate) fn install_deps_parts(
+        downloader: Arc<dyn Downloader>,
+        state: &Path,
+        archive_cap: u64,
+        unpacked_cap: u64,
+        write_index: IndexWriter,
+    ) -> InstallDeps {
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
         let node_runtime =
@@ -1019,6 +1211,7 @@ pub(crate) mod tests {
             platform: current_platform(),
             max_archive_bytes: archive_cap,
             max_unpacked_bytes: unpacked_cap,
+            write_index,
         }
     }
 
@@ -1282,6 +1475,81 @@ pub(crate) mod tests {
             .expect_err("no registry yet");
         assert!(registry.contains("hello-frame") && registry.contains("catalog"), "{registry}");
         assert_eq!(world(&state, &shared), before, "neither refusal changed anything");
+    }
+
+    /// **A failed index write leaves the world as it was**, for the reinstall that used to break it.
+    ///
+    /// A same-version reinstall displaces the copy on disk. When the `installed.json` write then
+    /// fails, the record that survives is the *old* one -- so the old directory has to be the one
+    /// that survives too. The code this replaces removed the new directory and stopped there, which
+    /// left the old record naming a directory that was gone: the roster reported the plugin broken
+    /// from then on, and the Store could not clear it, since a `directory` uninstall refuses exactly
+    /// the directories the index names.
+    ///
+    /// Injected rather than provoked, because the trigger is a disk or a permission refusing a write
+    /// ([`IndexWriter`]). Asserted as a property -- the whole world before against the whole world
+    /// after, plus the *contents* of the package directory, since a restore that put back an empty
+    /// directory would satisfy every listing.
+    #[tokio::test]
+    async fn a_failed_index_write_leaves_the_installed_copy_and_its_record_exactly_as_they_were() {
+        let (state, shared) = shared_for("install-index-write-fails");
+        let dir = scratch("index-write-fails");
+        std::fs::write(dir.join("v1.tgz"), tar_gz(&files(None, &[]))).unwrap();
+        let ok = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+        shared.install(InstallSource::Path(dir.join("v1.tgz")), &ok).await.expect("the first install");
+
+        let installed = paths::plugin_package_dir(&state, "hello-frame", "1.0.0");
+        // A file the reinstall's own archive does not carry, so "the old directory came back" is
+        // distinguishable from "the new one was left in place".
+        std::fs::write(installed.join("only-in-the-old-copy.txt"), b"kept").unwrap();
+        let before = world(&state, &shared);
+
+        // The same version again, against an index that refuses to be written.
+        let refusing: IndexWriter = Arc::new(|_, _, _| Err("no space left on device".to_string()));
+        let broken_index =
+            install_deps_parts(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_BYTES, refusing);
+        let refused = shared
+            .install(InstallSource::Path(dir.join("v1.tgz")), &broken_index)
+            .await
+            .expect_err("the index write failed");
+
+        assert!(refused.contains("hello-frame") && refused.contains("no space left"), "{refused}");
+        assert!(!refused.contains(&state.display().to_string()), "no daemon path in it: {refused}");
+        assert_eq!(world(&state, &shared), before, "the index, the disk and the roster are as they were");
+        assert!(installed.join("only-in-the-old-copy.txt").is_file(), "the copy that was installed came back");
+        assert!(installed.join("manifest.json").is_file(), "with its own files, not an empty directory");
+        assert_eq!(versions_on_disk(&state, "hello-frame"), ["1.0.0"], "and no second version was left");
+        assert_eq!(staging_left(&state), Vec::<String>::new());
+        assert!(
+            std::fs::read_dir(paths::plugins_dir(&state))
+                .unwrap()
+                .flatten()
+                .all(|entry| !entry.file_name().to_string_lossy().starts_with(".replaced")),
+            "and nothing is held aside"
+        );
+        // The roster still serves it, which is the whole point of restoring rather than removing.
+        assert!(shared.roster().broken.is_empty(), "{:?}", shared.roster().broken);
+        assert_eq!(shared.roster().packages["hello-frame"].manifest.version, "1.0.0");
+    }
+
+    /// A **first** install whose index write fails leaves nothing -- the other state the property
+    /// admits, reached when there was no copy to put back.
+    #[tokio::test]
+    async fn a_failed_index_write_with_nothing_to_restore_leaves_no_package_directory() {
+        let (state, shared) = shared_for("install-index-write-fails-first");
+        let dir = scratch("index-write-fails-first");
+        std::fs::write(dir.join("v1.tgz"), tar_gz(&files(None, &[]))).unwrap();
+        let before = world(&state, &shared);
+        let refusing: IndexWriter = Arc::new(|_, _, _| Err("access is denied".to_string()));
+        let deps =
+            install_deps_parts(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_BYTES, refusing);
+
+        let refused = shared.install(InstallSource::Path(dir.join("v1.tgz")), &deps).await.expect_err("refused");
+
+        assert!(refused.contains("hello-frame"), "{refused}");
+        assert!(!paths::plugin_package_dir(&state, "hello-frame", "1.0.0").exists(), "no package was left");
+        assert_eq!(world(&state, &shared), before, "nothing changed at all");
+        assert!(!crate::plugins::is_enabled(&state, "hello-frame"), "and nothing was enabled");
     }
 
     /// The archive cap and the unpacked cap are **two** numbers, and each one refuses on its own.
