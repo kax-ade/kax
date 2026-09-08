@@ -169,6 +169,7 @@ describe("MultiMachineTransport", () => {
     expect(client.sent).toEqual([
       { type: "client.hello", userId: "u-1", name: "User One" },
       { type: "session.list" },
+      { type: "project.list" },
     ]);
 
     transport.removeMachine("m-a");
@@ -1080,5 +1081,82 @@ describe("MultiMachineTransport", () => {
 
       expect(p.failures).toEqual([{ machineId: "m-8", status: 503, permanent: false }]);
     });
+  });
+});
+
+const projectFixture = (projectId: string) => ({
+  projectId, machineId: "untrusted-payload-id", name: projectId, path: `/work/${projectId}`,
+  health: "ok" as const, vcs: { kind: "git", refKind: "branch", capabilities: {
+    isolation: "worktree" as const, branches: true, stage: true, fileStatus: true,
+    aheadBehind: true, merge: true, needsConnection: false,
+  } },
+});
+const worktreeFixture = (worktreeId: string, projectId = "p") => ({
+  worktreeId, projectId, path: `/work/${worktreeId}`, ref: "main", isPrimary: true,
+  status: { state: "clean" as const, changedFiles: 0 },
+});
+
+describe("project command ownership", () => {
+  it("learns the sender before forwarding project events and never broadcasts project writes", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("local"); await transport.addMachine("other");
+    const local = clients.get("local")!; const other = clients.get("other")!;
+    local.sent.length = 0; other.sent.length = 0;
+    transport.onEvent((event) => {
+      if (event.type === "project.lifecycle") transport.send({ type: "worktree.list", projectId: event.project.projectId });
+    });
+    local.emit({ type: "project.lifecycle", change: "added", project: projectFixture("p") });
+    for (const command of [
+      { type: "project.reconnect", projectId: "p" },
+      { type: "project.remove", projectId: "p" },
+      { type: "worktree.create", projectId: "p", ref: "feature" },
+    ] satisfies ClientCommandMsg[]) expect(transport.send(command)).toBe(true);
+    expect(local.sent).toHaveLength(4);
+    expect(other.sent).toEqual([]);
+    expect(transport.send({ type: "worktree.list", projectId: "unknown" })).toBe(false);
+    expect(other.sent).toEqual([]);
+    await transport.close();
+  });
+
+  it("routes worktree commands and forgets removed or replaced records", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("local"); await transport.addMachine("other");
+    const local = clients.get("local")!; const other = clients.get("other")!;
+    local.emit({ type: "project.list.result", projects: [projectFixture("p")] });
+    local.emit({ type: "worktree.list.result", projectId: "p", worktrees: [worktreeFixture("w")] });
+    local.sent.length = 0; other.sent.length = 0;
+    for (const command of [
+      { type: "worktree.remove", worktreeId: "w" },
+      { type: "worktree.merge", worktreeId: "w" },
+      { type: "worktree.openReview", worktreeId: "w" },
+    ] satisfies ClientCommandMsg[]) expect(transport.send(command)).toBe(true);
+    expect(local.sent).toHaveLength(3); expect(other.sent).toEqual([]);
+    local.emit({ type: "worktree.list.result", projectId: "p", worktrees: [] });
+    expect(transport.send({ type: "worktree.remove", worktreeId: "w" })).toBe(false);
+    local.emit({ type: "worktree.lifecycle", change: "created", worktree: worktreeFixture("w") });
+    expect(transport.send({ type: "worktree.openReview", worktreeId: "w" })).toBe(true);
+    local.emit({ type: "project.list.result", projects: [] });
+    expect(transport.send({ type: "worktree.list", projectId: "p" })).toBe(false);
+    expect(transport.send({ type: "worktree.remove", worktreeId: "w" })).toBe(false);
+    await transport.close();
+  });
+
+  it("drops stale routes when a machine disconnects or a project is removed", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("local"); await transport.addMachine("other");
+    const local = clients.get("local")!;
+    local.emit({ type: "project.lifecycle", change: "added", project: projectFixture("p") });
+    local.emit({ type: "worktree.lifecycle", change: "created", worktree: worktreeFixture("w") });
+    local.emit({ type: "project.lifecycle", change: "removed", project: projectFixture("p") });
+    expect(transport.send({ type: "worktree.openReview", worktreeId: "w" })).toBe(false);
+    local.emit({ type: "project.lifecycle", change: "added", project: projectFixture("p") });
+    transport.removeMachine("local");
+    expect(transport.send({ type: "worktree.list", projectId: "p" })).toBe(false);
+    await transport.addMachine("local");
+    const redialed = clients.get("local")!;
+    expect(redialed.sent).toContainEqual({ type: "project.list" });
+    redialed.emit({ type: "project.list.result", projects: [projectFixture("p")] });
+    expect(transport.send({ type: "worktree.list", projectId: "p" })).toBe(true);
+    await transport.close();
   });
 });
