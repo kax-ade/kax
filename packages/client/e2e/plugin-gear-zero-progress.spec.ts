@@ -26,8 +26,10 @@ for (const width of [1280, 720]) {
     await iframe.screenshot({ path: `screenshots/gear-zero-progress-${width}.png` });
     await page.evaluate(() => window.__gearZeroSyncFixture!({ progress: null, phaseStartedAt: Date.now() - 310000 }, true));
     await expect(view.locator("#progress-hint")).toContainText("处理时间较长");
-    await view.getByRole("button", { name: "查看诊断信息" }).click();
+    await view.getByRole("button", { name: "查看诊断信息" }).focus();
+    await page.keyboard.press("Enter");
     await expect(view.locator("#diagnostic-info")).toContainText("job-progress");
+    await expect(view.locator("#diagnostic-info")).toBeFocused();
     await expect(view.locator("#sync-progress")).not.toHaveAttribute("value");
     await iframe.screenshot({ path: `screenshots/gear-zero-progress-slow-${width}.png` });
     // Closing the real editor unmounts its iframe; the host monitor must survive.
@@ -36,7 +38,8 @@ for (const width of [1280, 720]) {
     await page.evaluate(() => window.__gearZeroSyncFixture!({ phase: "ready", serverJob: undefined, serverStatus: "ready", localApplyStatus: "applied" }, false));
     await expect(page.getByRole("button", { name: "查看同步", exact: true })).toBeVisible({ timeout: 10000 });
     await page.screenshot({ path: `screenshots/gear-zero-sync-notice-${width}.png` });
-    await page.getByRole("button", { name: "查看同步", exact: true }).click();
+    await page.getByRole("button", { name: "查看同步", exact: true }).focus();
+    await page.keyboard.press("Enter");
     await expect(iframe).toBeVisible();
     await expect(view.locator("#phase")).toContainText("私有试玩已就绪");
     await expect(view.locator("#open-result")).toBeVisible();

@@ -90,8 +90,14 @@ impl Router {
         let result = self
             .api(&state.server, "GET", &format!("/imports/{job}"), None, true)
             .await?;
+        self.record_import(dir, state, result)
+    }
+
+    fn record_import(&self, dir: &Path, state: &mut State, result: Value) -> Result<Value> {
         let status = text(&result, "status")?;
         state.last_checked_at = Some(now_ms());
+        state.query_failures = 0;
+        state.next_query_at = Some(now_ms() + 3000);
         state.connection_error = None;
         state.server_status = Some(status.into());
         state.progress = serde_json::from_value(result["progress"].clone()).ok();
@@ -120,6 +126,26 @@ impl Router {
         Ok(result)
     }
 
+    pub(super) async fn poll_import(&self, dir: &Path, state: &mut State) -> Result<()> {
+        // Persist the deadline so page and host polls share one retry cadence,
+        // including after the daemon restarts with no workflow in memory.
+        if state.next_query_at.is_some_and(|next| now_ms() < next) {
+            return Ok(());
+        }
+        if let Err(error) = self.check_import(dir, state).await {
+            let delay = [3, 6, 12, 30][state.query_failures.min(3)];
+            state.query_failures = state.query_failures.saturating_add(1);
+            state.next_query_at = Some(now_ms() + delay * 1000);
+            if error.code != "NETWORK" {
+                state.phase = "interrupted".into();
+                state.error = Some(error.message.clone());
+            }
+            state.connection_error = Some(error.message);
+            save(&dir.join("state.json"), state)?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn finish_import(&self, dir: &Path, state: &mut State) -> Result<Value> {
         let mut failures = 0usize;
         loop {
@@ -145,10 +171,7 @@ impl Router {
                     match result["status"].as_str() {
                         Some("ready") => {
                             // /complete can itself return ready after a retry.
-                            if state.server_status.as_deref() != Some("ready") {
-                                self.check_import(dir, state).await?;
-                            }
-                            return Ok(result);
+                            return self.record_import(dir, state, result);
                         }
                         Some("failed" | "cancelled") => {
                             return Err(fail(
