@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cadre_protocol::generated::{
-    BinaryFrameHeader, ClientCommand, DaemonEvent, EventKind, MachinePluginBroken, MachinePluginState, MachinePluginsAssetReadCmd, MachinePluginsConfigResult, MachinePluginsResult, PluginCall, PluginContribution, PluginInstallSource, PluginInstalled, PluginManifest, PluginScopeLevel, PluginSettingField, PluginSettingFieldKind, PluginShadowed, SessionEvent, SessionEventEvent,
+    BinaryFrameHeader, ClientCommand, DaemonEvent, EventKind, MachinePluginBroken, MachinePluginState, MachinePluginsAssetReadCmd, MachinePluginsConfigResult, MachinePluginsResult, PluginCall, PluginInstallSource, PluginInstalled, PluginManifest, PluginScopeLevel, PluginSettingField, PluginSettingFieldKind, PluginShadowed, SessionEvent, SessionEventEvent,
 };
 
 use crate::host::VCS_SESSION_ID;
@@ -598,14 +598,15 @@ pub fn scope_refusal(manifest: &PluginManifest, call: &PluginCall) -> Option<Str
     Some(format!("{} needs {needs} for this call.", manifest.name))
 }
 
-/// Does this manifest declare a **service** contribution -- a plugin whose `plugin.call`s a daemon
-/// routes, as opposed to one the page hosts entirely?
+/// The two sentences a `plugin.call` nothing routed is refused with: `manifest` is the roster's
+/// entry for `plugin_id` when it has one. See [`PluginsShared::unrouted_refusal`] for when each
+/// applies; this is the wording, in one place, so a host with no roster can say the second.
 #[must_use]
-pub fn declares_service(manifest: &PluginManifest) -> bool {
-    manifest
-        .contributions
-        .iter()
-        .any(|contribution| matches!(contribution, PluginContribution::PluginContributionService(_)))
+pub fn unrouted_refusal(manifest: Option<&PluginManifest>, plugin_id: &str) -> String {
+    match manifest {
+        Some(manifest) => format!("This machine cannot run {}.", manifest.name),
+        None => format!("This machine has no plugin \"{plugin_id}\"."),
+    }
 }
 
 /// What the local socket and every relay binding share about this machine's plugins, so a roster
@@ -689,23 +690,27 @@ impl PluginsShared {
         self.package(plugin_id).map_or_else(|| plugin_id.to_string(), |package| package.manifest.name)
     }
 
-    /// Whether the roster holds `plugin_id` and it declares a service contribution.
-    ///
-    /// Asked on the one path where it matters: a `plugin.call` naming a service plugin this daemon
-    /// has attached no router for. That is a misconfigured composition rather than a routine state,
-    /// and the answer decides between refusing it and letting it fall through to a catch-all that
-    /// answers nothing. A caller left to its own deadline cannot tell "this machine cannot" from
-    /// "this machine did not hear".
-    #[must_use]
-    pub fn is_service_plugin(&self, plugin_id: &str) -> bool {
-        self.package(plugin_id).is_some_and(|package| declares_service(&package.manifest))
-    }
-
     /// Where `plugin_id`'s service child runs, read from the roster at every ask so a reinstalled
     /// package's new directory is what the next spawn runs.
     #[must_use]
     pub fn service_entry(&self, plugin_id: &str) -> Option<packages::ServiceEntry> {
         self.package(plugin_id).and_then(|package| package.service_entry())
+    }
+
+    /// The sentence a `plugin.call` that **nothing routed** is refused with -- on both surfaces, so
+    /// the local socket and a relay binding say the same thing about the same machine.
+    ///
+    /// A `plugin.call` is always addressed to a daemon service, so silence is never the right
+    /// answer to one: a caller with no reply waits out its own deadline instead of being told no.
+    /// Two cases, told apart because a person fixes them differently. The roster holds the plugin
+    /// and no router was attached for it -- a plugin with no service at all, a `daemon` service this
+    /// build does not compile in, a `node` package attached before its router existed: "This machine
+    /// cannot run X." The roster does not hold it -- never installed, or a package that failed to
+    /// load and so sits in `broken` rather than `packages` (the unbuilt-`dist/` checkout): "This
+    /// machine has no plugin". The daemon's boot log names each broken entry and why.
+    #[must_use]
+    pub fn unrouted_refusal(&self, plugin_id: &str) -> String {
+        unrouted_refusal(self.package(plugin_id).as_ref().map(|package| &package.manifest), plugin_id)
     }
 
     /// [`scope_refusal`] against the roster's manifest for the call's plugin; a plugin the roster
@@ -746,26 +751,42 @@ impl PluginsShared {
         self
     }
 
-    /// Build a generic router for every `node` service the roster holds and attach it. Called once
-    /// at start; plan 2 calls it again after an install, which is why it is a method and not a
-    /// constructor step -- and why it goes through [`Self::set_service`]'s first-wins rule, so a
-    /// second pass attaches only the plugins the first did not see.
+    /// Build a generic router for every `node` service the roster holds that has none yet, and
+    /// attach it. Called once at start; a method rather than a constructor step so plan 2 can call
+    /// it again after an install.
+    ///
+    /// **Additive only, and honestly so.** A plugin that already has a router is skipped before an
+    /// authorizer or a supervisor is built for it, and [`Self::set_service`] keeps the first in any
+    /// case -- so a second pass attaches the packages the first did not see, and nothing else. It
+    /// does **not** swap a router when a package is upgraded in place (the old spec keeps answering
+    /// until the daemon restarts; the locator, at least, reads the new directory per spawn), and it
+    /// does not remove one when a package is uninstalled (the roster then refuses the call as a
+    /// plugin this machine does not have before the router is reached). Both are plan 2's to
+    /// decide, and a caller relying on either here would be relying on something this does not do.
     ///
     /// `authorizer` is a factory because every router owns its `StudioAuthorizer`, and the daemon's
-    /// is built from locals (`ManagerSessions`, `create_fs_authorizer`) this type does not hold.
+    /// is built from locals (`ManagerSessions`, `create_fs_authorizer`) this type does not hold; the
+    /// caller must therefore keep both the factory and the Node runtime store for as long as it
+    /// intends to call this again.
     ///
     /// **Against whatever the roster holds now.** A package that does not load -- in a checkout
-    /// without a built `dist/`, ui-studio's is broken because its entry files are missing -- gets no
-    /// router, and a `plugin.call` for it is then answered "This machine cannot run UI Studio." by
-    /// both surfaces rather than dropped. That is the design: the roster is the one source of what
-    /// this daemon can run, and a router for a package that cannot launch would only move the same
-    /// refusal one layer deeper.
+    /// without a built `dist/`, ui-studio's is `broken` because its entry files are missing -- is
+    /// not in `packages` and gets no router; both surfaces then answer a `plugin.call` for it as a
+    /// plugin this machine does not have, rather than dropping it. That is the design: the roster is
+    /// the one source of what this daemon can run, and a router for a package that cannot launch
+    /// would only move the same refusal one layer deeper. The daemon logs each broken entry at boot.
+    ///
+    /// Returns the ids attached by **this** call, in roster order, for that log line.
     pub fn attach_node_services(
         self: &Arc<Self>,
         authorizer: impl Fn() -> crate::asset_studio::StudioAuthorizer,
         node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>,
-    ) {
+    ) -> Vec<String> {
+        let mut attached = Vec::new();
         for (id, package) in self.store().roster().packages {
+            if self.service(&id).is_some() {
+                continue;
+            }
             let Some(spec) = node_service::ServiceSpec::from_manifest(&package.manifest) else { continue };
             // `Weak`, not `Arc`: this shared half holds the router, so a strong reference back would
             // be a cycle that kept the supervisor -- and a `kill_on_drop` child -- alive past the
@@ -776,8 +797,18 @@ impl PluginsShared {
                 Arc::new(move || weak.upgrade()?.service_entry(&id))
             };
             let router = node_service::Router::new(spec, authorizer(), self.roots.state_dir.clone(), Arc::clone(&node_runtime), locate);
-            self.set_service(id, Arc::new(router));
+            self.set_service(id.clone(), Arc::new(router));
+            attached.push(id);
         }
+        attached
+    }
+
+    /// Both roots, read now: the packages that loaded and the directories that did not. What the
+    /// daemon's boot log reads, so a developer in an unbuilt checkout can see *why* a bundled
+    /// plugin is missing rather than only that it is.
+    #[must_use]
+    pub fn roster(&self) -> packages::Roster {
+        self.store().roster()
     }
 
     #[must_use]
@@ -1079,12 +1110,10 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
             // verb from a write one -- which this layer could not.
             if let ClientCommand::PluginCall(call) = &command {
                 // The machine check first, and outside the router lookup: a call naming another
-                // machine is answered the same way whether or not this daemon happens to run that
-                // plugin, and one that fell through to the refusal below would have this daemon
-                // speaking about a machine it is not.
-                if (self.shared.service(&call.plugin_id).is_some() || self.shared.is_service_plugin(&call.plugin_id))
-                    && call.context.machine_id != self.machine_id
-                {
+                // machine is answered the same way whether or not this daemon happens to run -- or
+                // hold -- that plugin, and one that fell through to the refusals below would have
+                // this daemon speaking about a machine it is not.
+                if call.context.machine_id != self.machine_id {
                     crate::asset_studio::router::reply_unroutable(
                         crate::fs::RelayFsContext::of(caller).as_ref(),
                         call,
@@ -1110,18 +1139,15 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
                     tokio::spawn(work);
                     return;
                 }
-                if let Some(package) = self.shared.package(&call.plugin_id).filter(|package| declares_service(&package.manifest)) {
-                    // A service plugin the roster holds and this daemon attached no router for: a
-                    // misconfigured composition. Answered rather than passed to a catch-all that
-                    // says nothing, for the reason the whole relay-decorator family exists -- a
-                    // caller with no reply waits out its own deadline instead of being told no.
-                    crate::asset_studio::router::reply_unroutable(
-                        crate::fs::RelayFsContext::of(caller).as_ref(),
-                        call,
-                        &format!("This machine cannot run {}.", package.manifest.name),
-                    );
-                    return;
-                }
+                // Nothing routed it. Answered -- for any role, or none -- rather than passed to a
+                // catch-all that says nothing, for the reason the whole relay-decorator family
+                // exists; see `PluginsShared::unrouted_refusal` for the two sentences.
+                crate::asset_studio::router::reply_unroutable(
+                    crate::fs::RelayFsContext::of(caller).as_ref(),
+                    call,
+                    &self.shared.unrouted_refusal(&call.plugin_id),
+                );
+                return;
             }
             let role = (self.role_for)(caller);
             if role.is_some() {
@@ -1287,6 +1313,7 @@ pub(crate) mod test_support {
 mod tests {
     use super::test_support::fixture;
     use super::*;
+    use cadre_protocol::generated::PluginContribution;
 
     fn now() -> String {
         "2026-09-02T00:00:00.000Z".to_string()
@@ -1567,7 +1594,6 @@ mod tests {
         assert!(!zero.enabled);
         assert!(zero.manifest.permissions.is_empty());
         assert_eq!(zero.manifest.contributions.len(), 1);
-        use cadre_protocol::generated::PluginContribution;
         let PluginContribution::PluginContributionTheme(theme) = &zero.manifest.contributions[0] else {
             panic!("the Zero theme's one contribution is a theme");
         };
@@ -1680,7 +1706,6 @@ mod tests {
     /// Asset Studio v1 declares exactly its visible editor and supervised service.
     #[test]
     fn the_asset_studio_manifest_declares_only_editor_and_service() {
-        use cadre_protocol::generated::PluginContribution;
         let manifest = store_for("asset-studio-manifest")
             .package(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID)
             .expect("asset-studio is bundled")
@@ -2108,7 +2133,7 @@ mod tests {
         let before = std::fs::read_to_string(crate::paths::plugins_path(&state)).unwrap();
         let _ = shared.answer_roster(false, &now, &read_roster("r-1")).expect("answered");
         let _ = shared.plugin_name("asset-studio");
-        let _ = shared.is_service_plugin("asset-studio");
+        let _ = shared.unrouted_refusal("asset-studio");
         let ClientCommand::PluginCall(call) = studio_call("listProjects") else { panic!() };
         let _ = shared.scope_refusal(&call);
         assert_eq!(std::fs::read_to_string(crate::paths::plugins_path(&state)).unwrap(), before);
@@ -2192,28 +2217,39 @@ mod tests {
         }
     }
 
-    /// A service plugin this build ships and this daemon attached no router for: answered, not
-    /// dropped. The decorator this replaced refused both ids without consulting any router, so a
-    /// caller always heard something; falling through to the session manager's catch-all would have
-    /// left it waiting out its own deadline instead.
+    /// **Every** `plugin.call` nothing routed is answered, not dropped -- and for **any** caller,
+    /// role or no role, since a `plugin.call` is always addressed to a daemon service and the
+    /// role-gated commands come after it. The decorator this replaced refused both bundled ids
+    /// without consulting any router, so a caller always heard something; falling through to the
+    /// session manager's catch-all would have left it waiting out its own deadline instead.
+    ///
+    /// Three ways to go unrouted, two sentences: a roster plugin with a service and no router (this
+    /// fixture attaches none) and a roster plugin with no service at all both get "cannot run"; a
+    /// plugin the roster does not hold gets "no plugin" -- and that is where a package that failed
+    /// to load lands (`broken`, not `packages`), so it is the case an unbuilt checkout's ui-studio
+    /// actually hits.
     #[tokio::test]
-    async fn over_a_relay_a_service_plugin_with_no_router_is_refused_rather_than_dropped() {
+    async fn over_a_relay_every_call_nothing_routed_is_refused_rather_than_dropped() {
         use cadre_forwarder::ForwarderHost as _;
         let (_, roots) = fixture("relay-no-router");
         let (host, inner, _) = relay_host(roots, Vec::new());
-        let wire = Arc::new(RelayWire::default());
-        host.handle(studio_call("listProjects"), &wire.caller("mate")).await;
-        let events = wire.events();
-        let [refused] = events.as_slice() else { panic!("{events:?}") };
-        assert_eq!(message_of(refused), "This machine cannot run 2D Asset Studio.");
-        assert!(inner.seen.lock().unwrap().is_empty());
-
-        // A plugin with no service contribution is not this decorator's business at all: the page
-        // hosts it and sends no `plugin.call`, so anything claiming to be one falls through.
-        let wire = Arc::new(RelayWire::default());
-        host.handle(plugin_call("desktop-pet", "desktop-pet.widget", "pet.state"), &wire.caller("mate")).await;
-        assert!(wire.events().is_empty());
-        assert_eq!(inner.seen.lock().unwrap().as_slice(), ["plugin.call"]);
+        let refusal = |command: ClientCommand, user: &'static str| {
+            let wire = Arc::new(RelayWire::default());
+            let host = &host;
+            async move {
+                host.handle(command, &wire.caller(user)).await;
+                let events = wire.events();
+                let [refused] = events.as_slice() else { panic!("{user}: {events:?}") };
+                message_of(refused)
+            }
+        };
+        assert_eq!(refusal(studio_call("listProjects"), "mate").await, "This machine cannot run 2D Asset Studio.");
+        assert_eq!(refusal(plugin_call("desktop-pet", "desktop-pet.widget", "pet.state"), "mate").await, "This machine cannot run Desktop Pet.");
+        assert_eq!(refusal(plugin_call("no-such-plugin", "no-such-plugin.editor", "status"), "mate").await, "This machine has no plugin \"no-such-plugin\".");
+        // A stranger with no role on this machine is told the same, rather than having the call
+        // passed to the inner host: the roster commands below are role-gated, a `plugin.call` is not.
+        assert_eq!(refusal(plugin_call("no-such-plugin", "no-such-plugin.editor", "status"), "nobody").await, "This machine has no plugin \"no-such-plugin\".");
+        assert!(inner.seen.lock().unwrap().is_empty(), "none of the four reached the inner host");
     }
 
     /// **The scope fence.** A contribution declares the shallowest level it works at, and a call
@@ -2258,7 +2294,8 @@ mod tests {
     /// as that machine's.
     ///
     /// Covers all three legs -- a `machine.*` command, a call for a plugin this daemon runs, and a
-    /// call for one it does not -- because they refuse in three different places.
+    /// call for one it does not (held by the roster or not) -- because they refuse in different
+    /// places, and the fence must come before every one of them.
     #[tokio::test]
     async fn over_a_relay_anything_addressed_to_another_machine_is_refused_by_name() {
         use cadre_forwarder::ForwarderHost as _;
@@ -2304,18 +2341,21 @@ mod tests {
             "and the fence answers before the router is consulted, so its own refusal is not used",
         );
 
-        // And one for a bundled plugin this daemon runs *no* router for: refused by the same fence
-        // rather than by the "cannot run" arm, which would have this box speaking about m-other.
-        let ClientCommand::PluginCall(mut call) = plugin_call("ui-studio", "ui-studio.editor", "status") else {
-            panic!()
-        };
-        call.context.machine_id = "m-other".to_string();
-        let wire = Arc::new(RelayWire::default());
-        host.handle(ClientCommand::PluginCall(call), &wire.caller("mate")).await;
-        let events = wire.events();
-        let [refused] = events.as_slice() else { panic!("{events:?}") };
-        assert!(message_of(refused).contains("for machine m-other"), "{}", message_of(refused));
-        assert!(inner.seen.lock().unwrap().is_empty(), "none of the four reached the inner host");
+        // And one for a bundled plugin this daemon runs *no* router for, and one for a plugin the
+        // roster does not hold at all: both refused by the same fence rather than by the unrouted
+        // arm, whose either sentence would have this box speaking about m-other.
+        for (plugin_id, contribution_id) in [("ui-studio", "ui-studio.editor"), ("no-such-plugin", "no-such-plugin.editor")] {
+            let ClientCommand::PluginCall(mut call) = plugin_call(plugin_id, contribution_id, "status") else {
+                panic!()
+            };
+            call.context.machine_id = "m-other".to_string();
+            let wire = Arc::new(RelayWire::default());
+            host.handle(ClientCommand::PluginCall(call), &wire.caller("mate")).await;
+            let events = wire.events();
+            let [refused] = events.as_slice() else { panic!("{plugin_id}: {events:?}") };
+            assert!(message_of(refused).contains("for machine m-other"), "{plugin_id}: {}", message_of(refused));
+        }
+        assert!(inner.seen.lock().unwrap().is_empty(), "none of the five reached the inner host");
     }
 
     /// What the enable bit and the generation actually do to a routed call.
@@ -2365,15 +2405,16 @@ mod tests {
             let fs = Arc::new(cadre_fs::FsAuthorizer::new(cadre_fs::FsRootSources::new().build(), Arc::new(|_: &cadre_fs::FsRequester| None)));
             crate::asset_studio::StudioAuthorizer::new(Arc::new(crate::asset_studio::ManagerSessions(manager.clone())), fs)
         };
-        shared.attach_node_services(&authorizer, Arc::clone(&node));
+        shared.attach_node_services(authorizer, Arc::clone(&node));
         assert!(shared.service("ui-studio").is_some(), "ui-studio is the one node service the seven ship");
         for daemon_or_none in ["asset-studio", "godot-play", "3d-previewer", "gear-zero-sync", "desktop-pet", "zero-theme"] {
             assert!(shared.service(daemon_or_none).is_none(), "{daemon_or_none} gets no generic router");
         }
         assert_eq!(built.load(std::sync::atomic::Ordering::SeqCst), 1, "one authorizer per attached router");
         let first = shared.service("ui-studio").unwrap();
-        shared.attach_node_services(&authorizer, node);
+        shared.attach_node_services(authorizer, node);
         assert!(Arc::ptr_eq(&first, &shared.service("ui-studio").unwrap()), "a second pass keeps the first router");
+        assert_eq!(built.load(std::sync::atomic::Ordering::SeqCst), 1, "and builds nothing for a plugin already attached");
     }
 
     /// A roster write settles **every** attached service, on whichever surface answered it.

@@ -35,8 +35,13 @@ const SWEEP_PERIOD_MS: u64 = 60_000;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServiceSpec {
     pub plugin_id: String,
-    /// Every contribution id a call may address -- the service's own and the plugin's UI ones, in
-    /// manifest order. A call from an editor tab names the editor, not the service.
+    /// The manifest's display name, for the sentences a person reads -- the same name the hosts'
+    /// own refusals ("… is turned off on this machine.") use, so one plugin is called one thing.
+    pub name: String,
+    /// Every contribution id a call may address -- the service's own and the plugin's UI ones
+    /// (editors, widgets), in manifest order. A call from an editor tab names the editor, not the
+    /// service. A theme is **not** here: nothing calls a theme, and `contribution_scope` has no
+    /// scope for one, so admitting its id would be a call the scope fence never sees.
     pub contribution_ids: Vec<String>,
     /// The endpoint allowlist. The endpoint *is* the `plugin.call` method.
     pub methods: Vec<MethodSpec>,
@@ -72,11 +77,11 @@ impl ServiceSpec {
         let contribution_ids = manifest
             .contributions
             .iter()
-            .map(|contribution| match contribution {
-                PluginContribution::PluginContributionEditor(c) => c.id.clone(),
-                PluginContribution::PluginContributionWidget(c) => c.id.clone(),
-                PluginContribution::PluginContributionService(c) => c.id.clone(),
-                PluginContribution::PluginContributionTheme(c) => c.id.clone(),
+            .filter_map(|contribution| match contribution {
+                PluginContribution::PluginContributionEditor(c) => Some(c.id.clone()),
+                PluginContribution::PluginContributionWidget(c) => Some(c.id.clone()),
+                PluginContribution::PluginContributionService(c) => Some(c.id.clone()),
+                PluginContribution::PluginContributionTheme(_) => None,
             })
             .collect();
         let methods = service
@@ -89,7 +94,7 @@ impl ServiceSpec {
                 secrets: method.secrets.unwrap_or(false),
             })
             .collect();
-        Some(Self { plugin_id: manifest.id.clone(), contribution_ids, methods })
+        Some(Self { plugin_id: manifest.id.clone(), name: manifest.name.clone(), contribution_ids, methods })
     }
 
     /// The fs access a method is authorised under. An undeclared method reads: it is refused by
@@ -234,10 +239,10 @@ impl Router {
     async fn resolve(&self, call: &PluginCall, ctx: &dyn ReplyContext, generation: u64) -> StudioResult<Caller> {
         let spec = &self.inner.spec;
         if call.plugin_id != spec.plugin_id {
-            return Err(StudioError::denied("no-policy", &format!("That call is not addressed to {}.", spec.plugin_id)));
+            return Err(StudioError::denied("no-policy", &format!("That call is not addressed to {}.", spec.name)));
         }
         if !spec.contribution_ids.contains(&call.contribution_id) {
-            return Err(StudioError::denied("no-policy", &format!("{} has no such contribution.", spec.plugin_id)));
+            return Err(StudioError::denied("no-policy", &format!("{} has no such contribution.", spec.name)));
         }
         let session_id = call.context.session_id.clone();
         let requester = cadre_fs::requester_of(ctx);
@@ -252,7 +257,7 @@ impl Router {
     async fn dispatch(&self, call: &PluginCall, caller: &Caller) -> StudioResult<serde_json::Value> {
         let spec = &self.inner.spec;
         let Some(method) = spec.method(&call.method) else {
-            return Err(StudioError::new("UNKNOWN_METHOD", format!("{} has no '{}' endpoint.", spec.plugin_id, call.method)));
+            return Err(StudioError::new("UNKNOWN_METHOD", format!("{} has no '{}' endpoint.", spec.name, call.method)));
         };
         let params = call.params.clone().unwrap_or(serde_json::Value::Null);
         let config = serde_json::Value::Object(crate::paths::read_plugin_config(&self.inner.state_dir, &spec.plugin_id));
@@ -324,6 +329,7 @@ mod tests {
     fn spec() -> ServiceSpec {
         ServiceSpec {
             plugin_id: "ui-studio".into(),
+            name: "UI Studio".into(),
             contribution_ids: vec!["ui-studio.service".into(), "ui-studio.editor".into()],
             methods: [
                 ("scene.list", false, false),
@@ -419,17 +425,19 @@ mod tests {
         router.handle(call("readDownload", serde_json::json!({})), wire.clone()).await;
         let result = result_of(&wire);
         assert_eq!(result["error"]["code"], "UNKNOWN_METHOD");
-        assert_eq!(result["error"]["message"], "ui-studio has no 'readDownload' endpoint.");
+        assert_eq!(result["error"]["message"], "UI Studio has no 'readDownload' endpoint.");
         let foreign = Arc::new(Wire::default());
         let mut other = call("status", serde_json::json!({}));
         other.plugin_id = "asset-studio".into();
         router.handle(other, foreign.clone()).await;
         assert_eq!(result_of(&foreign)["error"]["denial"], "no-policy");
+        assert_eq!(result_of(&foreign)["error"]["message"], "That call is not addressed to UI Studio.");
         let contribution = Arc::new(Wire::default());
         let mut unknown = call("status", serde_json::json!({}));
         unknown.contribution_id = "ui-studio.widget".into();
         router.handle(unknown, contribution.clone()).await;
         assert_eq!(result_of(&contribution)["error"]["denial"], "no-policy");
+        assert_eq!(result_of(&contribution)["error"]["message"], "UI Studio has no such contribution.");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -461,6 +469,7 @@ mod tests {
         let manifest: PluginManifest = serde_json::from_str(include_str!("../../../../plugins/ui-studio/manifest.json")).unwrap();
         let spec = ServiceSpec::from_manifest(&manifest).expect("ui-studio declares a node service");
         assert_eq!(spec.plugin_id, "ui-studio");
+        assert_eq!(spec.name, "UI Studio");
         assert_eq!(spec.contribution_ids, ["ui-studio.editor", "ui-studio.service"]);
         assert_eq!(spec.methods.len(), 27);
         assert_eq!(spec.methods.iter().filter(|m| m.write).count(), 11);
@@ -477,6 +486,14 @@ mod tests {
         let service = implicit["contributions"].as_array_mut().unwrap().iter_mut().find(|c| c["kind"] == "service").unwrap();
         service.as_object_mut().unwrap().remove("runtime");
         let implicit: PluginManifest = serde_json::from_value(implicit).unwrap();
-        assert_eq!(ServiceSpec::from_manifest(&implicit), Some(spec));
+        assert_eq!(ServiceSpec::from_manifest(&implicit), Some(spec.clone()));
+        // A theme beside the service is not addressable, so it is not admitted: `contribution_scope`
+        // has no scope for a theme, and a call naming it would pass no fence.
+        let theme: PluginManifest = serde_json::from_str(include_str!("../../../../plugins/zero-theme/manifest.json")).unwrap();
+        let mut themed: serde_json::Value = serde_json::to_value(&manifest).unwrap();
+        themed["contributions"].as_array_mut().unwrap().push(serde_json::to_value(&theme.contributions[0]).unwrap());
+        let themed: PluginManifest = serde_json::from_value(themed).unwrap();
+        assert_eq!(themed.contributions.len(), 3);
+        assert_eq!(ServiceSpec::from_manifest(&themed).unwrap().contribution_ids, spec.contribution_ids);
     }
 }
