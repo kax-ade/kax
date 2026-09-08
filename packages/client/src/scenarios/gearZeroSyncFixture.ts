@@ -12,7 +12,7 @@ export function installGearZeroSyncFixture() {
     presentation: { title: "鱼塘小馆", language: "zh", description: "在蘑菇屋边钓鱼，收集田园食材，为小馆的客人做菜。", localizedTitles: { zh: "鱼塘小馆", en: "Pond & Plate" } },
     build: { kind: "npm", outputDir: "dist" }, server: "https://zero-staging.alayalab.ai", phase: "ready",
     head: "b718c04503e86219a661cb8d92b1706c90a05a81", conflicts: [],
-    binding: { gameId: "fixture_game", roomPath: "/coop/fixture", versionId: "fixture_version" },
+    binding: { gameId: "fixture_game", title: "鱼塘小馆 · 云端游戏", roomPath: "/coop/fixture", versionId: "fixture_version" },
     log: ["已复制 24 个源码文件", "npm ci · npm run build", "已上传源码和试玩 · 私有版本 3", "可以打开私有房间继续开发。"] };
   const runtime: PluginHostRuntime = {
     canWrite: (...args) => previous?.canWrite(...args) ?? true,
@@ -36,10 +36,11 @@ export function installGearZeroSyncFixture() {
       if (method === "task.start" && (params as { action: string }).action === "download") Object.assign(state, {
         projectId: (params as { project: string }).project, action: "download", configured: false,
         title: "鱼塘小馆 · 云端原作", presentation: null, build: { kind: "godot", outputDir: "build" },
-        binding: { gameId: (params as { gameId: string }).gameId, roomPath: "/coop/cloud-pond" },
+        binding: { gameId: (params as { gameId: string }).gameId, title: "鱼塘小馆 · 云端原作", roomPath: "/coop/cloud-pond" },
         log: ["游戏源码已下载并关联；首次上传前请确认构建配置。"],
       });
       if (method === "project.configure") state.configured = true;
+      if (method === "project.unbind") { state.binding = undefined; state.head = undefined; }
       if (method === "task.start") state.phase = "ready";
       return { ok: true, value: { state, active: false, localChanges: 0, cloudChanged: false,
         files: ["index.html", "package.json", "package-lock.json", "src/game.ts", "vite.config.ts"].map(path => ({ path, size: 1024 })) } };
