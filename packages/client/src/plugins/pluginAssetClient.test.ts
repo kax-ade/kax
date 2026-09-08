@@ -3,6 +3,8 @@ import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg, MachinePlu
 import { PLUGIN_ASSET_CHUNK, PLUGIN_ASSET_MAX_BYTES } from "@cadre/protocol";
 import type { Engine, EngineBinaryFrame, EngineStatus } from "../engine/engine.js";
 import {
+  PLUGIN_ASSET_DISCONNECTED_MESSAGE,
+  PLUGIN_ASSET_FOREIGN_MACHINE_MESSAGE,
   PLUGIN_ASSET_INCOMPLETE_MESSAGE,
   PLUGIN_ASSET_NO_BINARY_MESSAGE,
   PLUGIN_ASSET_NOT_SENT_MESSAGE,
@@ -64,8 +66,12 @@ function fakeEngine({ binary = true, sends = true }: { binary?: boolean; sends?:
     emitBinary(header: BinaryFrameHeaderMsg, payload: Uint8Array) {
       for (const handler of [...binaries]) handler({ header, payload });
     },
+    setStatus(status: EngineStatus) {
+      for (const handler of [...statuses]) handler(status);
+    },
     eventListeners: () => events.size,
     binaryListeners: () => binaries.size,
+    statusListeners: () => statuses.size,
   };
 }
 
@@ -105,16 +111,45 @@ describe("createEnginePluginAssetSource", () => {
     expect(await pending).toEqual(new Uint8Array(0));
   });
 
-  it("ignores frames for another request, another machine, or another type", async () => {
+  it("ignores frames for another request or another type", async () => {
     const fake = fakeEngine();
     const source = createEnginePluginAssetSource(fake.engine, { timeoutMs: 1000 });
     const pending = source.read("m", "p", "icon.svg");
     const { requestId } = fake.reads()[0]!;
     fake.emitBinary(chunk("someone-else", 0, true), new Uint8Array([7]));
-    fake.emitBinary(chunk(requestId, 0, true, "other-machine"), new Uint8Array([8]));
     fake.emitBinary({ type: "fs.readFile.chunk", requestId, machineId: "m", seq: 0, final: true }, new Uint8Array([6]));
     fake.emitBinary(chunk(requestId, 0, true), new Uint8Array([1]));
     expect(await pending).toEqual(new Uint8Array([1]));
+  });
+
+  it("fails, naming the machine, on a chunk for its request stamped with another machine", async () => {
+    const fake = fakeEngine();
+    const source = createEnginePluginAssetSource(fake.engine, { timeoutMs: 1000 });
+    const pending = source.read("m", "p", "icon.svg");
+    const { requestId } = fake.reads()[0]!;
+    fake.emitBinary(chunk(requestId, 0, true, "other-machine"), new Uint8Array([8]));
+    await expect(pending).rejects.toThrow(PLUGIN_ASSET_FOREIGN_MACHINE_MESSAGE);
+    await expect(pending).rejects.toThrow("other-machine");
+    // Nothing that arrives afterwards is stored or resolves anything.
+    fake.emitBinary(chunk(requestId, 0, true), new Uint8Array([1]));
+    expect(fake.binaryListeners()).toBe(0);
+  });
+
+  it("fails as soon as the connection leaves `connected`, and lets the status listener go", async () => {
+    const fake = fakeEngine();
+    const source = createEnginePluginAssetSource(fake.engine, { timeoutMs: 1000 });
+    const pending = source.read("m", "p", "icon.svg");
+    expect(fake.statusListeners()).toBe(1);
+    fake.emitBinary(chunk(fake.reads()[0]!.requestId, 0, false), new Uint8Array([1]));
+    fake.setStatus("disconnected");
+    await expect(pending).rejects.toThrow(PLUGIN_ASSET_DISCONNECTED_MESSAGE);
+    expect(fake.statusListeners()).toBe(0);
+    expect(fake.eventListeners()).toBe(0);
+    expect(fake.binaryListeners()).toBe(0);
+    // A re-dial mid-read is a loss too: the connection the command went out on is gone.
+    const redialed = source.read("m", "p", "icon.svg");
+    fake.setStatus("connecting");
+    await expect(redialed).rejects.toThrow(PLUGIN_ASSET_DISCONNECTED_MESSAGE);
   });
 
   it("rejects on the out-of-band error event for its requestId, with the daemon's message", async () => {
@@ -142,6 +177,17 @@ describe("createEnginePluginAssetSource", () => {
     fake.emitBinary(chunk(requestId, 0, false), new Uint8Array([1]));
     fake.emitBinary(chunk(requestId, 2, true), new Uint8Array([3]));
     // The gap is not a tear yet: seq 1 may still be behind the frame that overtook it.
+    await expect(pending).rejects.toThrow(PLUGIN_ASSET_INCOMPLETE_MESSAGE);
+    await expect(pending).rejects.toThrow("p/icon.svg");
+  });
+
+  it("rejects a second final at once, whatever seq it carries", async () => {
+    const fake = fakeEngine();
+    const source = createEnginePluginAssetSource(fake.engine, { timeoutMs: 1000 });
+    const pending = source.read("m", "p", "icon.svg");
+    const { requestId } = fake.reads()[0]!;
+    fake.emitBinary(chunk(requestId, 2, true), new Uint8Array([3]));
+    fake.emitBinary(chunk(requestId, 1, true), new Uint8Array([2]));
     await expect(pending).rejects.toThrow(PLUGIN_ASSET_INCOMPLETE_MESSAGE);
   });
 
@@ -195,10 +241,12 @@ describe("createEnginePluginAssetSource", () => {
     const ok = source.read("m", "p", "icon.svg");
     expect(fake.eventListeners()).toBe(1);
     expect(fake.binaryListeners()).toBe(1);
+    expect(fake.statusListeners()).toBe(1);
     fake.emitBinary(chunk(fake.reads()[0]!.requestId, 0, true), new Uint8Array([1]));
     await ok;
     expect(fake.eventListeners()).toBe(0);
     expect(fake.binaryListeners()).toBe(0);
+    expect(fake.statusListeners()).toBe(0);
 
     const refused = source.read("m", "p", "icon.svg");
     fake.emitEvent(refusal(fake.reads()[1]!.requestId, "nope"));
