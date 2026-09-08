@@ -1,4 +1,3 @@
-import { PluginSidebar } from "./PluginSidebar.js";
 import { PluginAgentTargetDialog } from "./PluginAgentTargetDialog.js";
 import { PluginTargetDialog } from "./PluginTargetDialog.js";
 import { PLUGIN_EDITOR_TYPE_ID } from "../workbench/pluginPane.js";
@@ -603,7 +602,6 @@ export function AppShell() {
             Members are somewhere you go rather than a mode that covers the app.
           */}
           <WorkspaceNav />
-          <PluginSidebar />
           <PluginAgentTargetDialog />
           <PluginTargetDialog />
           {/* Beside `SpawnFailureNotice` because it is there for the same reason: the failures
