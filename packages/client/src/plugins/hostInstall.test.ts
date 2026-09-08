@@ -7,12 +7,14 @@ import { pluginAgentTarget } from "./agentTarget.js";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { File as NodeFile } from "node:buffer";
-import type {
-  ClientCommandMsg,
-  DaemonEventMsg,
-  PluginCallMsg,
-  PresenceViewer,
-  SessionSummary,
+import {
+  PLUGIN_ASSET_CHUNK,
+  type BinaryFrameHeaderMsg,
+  type ClientCommandMsg,
+  type DaemonEventMsg,
+  type PluginCallMsg,
+  type PresenceViewer,
+  type SessionSummary,
 } from "@cadre/protocol";
 import {
   ASSET_STUDIO_EDITOR_CONTRIBUTION,
@@ -44,6 +46,7 @@ import {
   type PluginWriteState,
 } from "./hostInstall.js";
 import { pluginHostRuntime, resetPluginHostRuntime } from "./hostRuntime.js";
+import { PLUGIN_ASSET_SOURCE_MISSING, readPluginAsset, resetPluginAssetsForTest } from "../workbench/pluginAssets.js";
 import {
   PLUGIN_CALL_DEFAULT_TIMEOUT_MS,
   PLUGIN_CALL_DISPOSED_MESSAGE,
@@ -278,6 +281,9 @@ function createFakeEngine() {
     emit: (event: DaemonEventMsg) => {
       for (const handler of [...events]) handler(event);
     },
+    emitBinary: (header: BinaryFrameHeaderMsg, payload: Uint8Array) => {
+      for (const handler of [...binaries]) handler({ header, payload });
+    },
     eventHandlerCount: () => events.size,
     statusHandlerCount: () => statuses.size,
     binaryHandlerCount: () => binaries.size,
@@ -384,6 +390,7 @@ describe("installPluginHost", () => {
   afterEach(() => {
     resetPluginBridgeMethods();
     resetPluginHostRuntime();
+    resetPluginAssetsForTest();
     vi.restoreAllMocks();
   });
 
@@ -455,6 +462,18 @@ describe("installPluginHost", () => {
     expect(pluginHostRuntime()).toBe(host.runtime);
     host.dispose();
     expect(pluginHostRuntime()).toBeUndefined();
+  });
+
+  it("installs the engine-backed asset source, and un-installs it on dispose", async () => {
+    const { fake, host } = install();
+    // A read through the seam reaches the engine as `machine.plugins.asset.read` for that machine.
+    const pending = readPluginAsset(MACHINE, "p", "1.0.0", "icon.svg");
+    const sent = fake.sent.find((c) => c.type === "machine.plugins.asset.read");
+    expect(sent).toMatchObject({ machineId: MACHINE, pluginId: "p", path: "icon.svg" });
+    fake.emitBinary({ type: PLUGIN_ASSET_CHUNK, requestId: sent!.requestId!, machineId: MACHINE, seq: 0, final: true }, new Uint8Array([1]));
+    expect(await pending).toEqual(new Uint8Array([1]));
+    host.dispose();
+    await expect(readPluginAsset(MACHINE, "p", "1.0.1", "icon.svg")).rejects.toThrow(PLUGIN_ASSET_SOURCE_MISSING);
   });
 
   it("forwards `call` to the one client, with the identity it was handed", async () => {

@@ -23,7 +23,9 @@ import {
   type AssetStudioUploadRequest,
 } from "./assetStudioTransfers.js";
 import { setPluginHostRuntime, type PluginAnchorState, type PluginHostRuntime } from "./hostRuntime.js";
+import { createEnginePluginAssetSource } from "./pluginAssetClient.js";
 import { PluginClient, type PluginIdentity } from "./pluginClient.js";
+import { setPluginAssetSource } from "../workbench/pluginAssets.js";
 
 /**
  * The slice of the store {@link pluginSessionWritable} reads, and the whole of it.
@@ -183,9 +185,10 @@ export interface InstalledPluginHost {
   readonly transfers: AssetStudioTransfers;
   readonly runtime: PluginHostRuntime;
   /**
-   * Un-install the seam, unregister every plugin's methods and dispose both clients.
+   * Un-install both seams (the runtime and the asset source), unregister every plugin's methods
+   * and dispose both clients.
    *
-   * In that order, and the order is the point: the seam goes first, so a bridge call that races the
+   * In that order, and the order is the point: the seams go first, so a bridge call that races the
    * teardown finds no runtime and refuses, rather than reaching a disposed client and being told
    * about it. Idempotent.
    */
@@ -301,6 +304,9 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
   };
 
   const uninstall = setPluginHostRuntime(runtime);
+  // The other seam this host fills: a package's frame document and icon, read from the machine
+  // that holds it through the same engine (`workbench/pluginAssets.ts`).
+  const uninstallAssets = setPluginAssetSource(createEnginePluginAssetSource(engine));
   // Every bundled plugin registers against the one seam, keyed by plugin and contribution.
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterUiStudio = registerUiStudioBridge();
@@ -340,6 +346,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
       disposed = true;
       lifetime.abort();
       uninstall();
+      uninstallAssets();
       unregister();
       // `transfers` before `client`: disposing the transfers fails its open transfers *through* the
       // calls they were opened under, and those calls are the client's. The other order would fail
