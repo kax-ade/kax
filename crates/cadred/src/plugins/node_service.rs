@@ -149,7 +149,7 @@ impl Router {
         node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>,
         locate: ServiceLocator,
     ) -> Self {
-        let launcher = Arc::new(NodeLauncher::new(node_runtime, locate));
+        let launcher = Arc::new(NodeLauncher::new(node_runtime, spec.plugin_id.clone(), locate));
         Self::with_supervisor(spec, authorizer, state_dir, Arc::new(Supervisor::new(launcher)))
     }
 
