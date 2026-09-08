@@ -420,12 +420,11 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // first call and stops it when idle. The credential store is the daemon's own, so a key pasted on
     // the Providers page is the one the next operation runs with.
     // Which Node runs that child. One store for the supervisor and for the `machine.node.*`
-    // commands the Settings page asks, so what Settings shows is exactly what a spawn runs. The HTTP
-    // client is the discovery module's shared one: one trust decision per process, not two.
-    let node_runtime = Arc::new(crate::node_runtime::NodeRuntimeStore::new(
-        &state_dir,
-        Arc::new(crate::http::DaemonHttpTransport::new()),
-    ));
+    // commands the Settings page asks, so what Settings shows is exactly what a spawn runs. And one
+    // HTTP client for both things this daemon downloads -- a Node runtime and a plugin package
+    // (`InstallDeps`, below) -- so there is one trust decision per process rather than two.
+    let http = Arc::new(crate::http::DaemonHttpTransport::new());
+    let node_runtime = Arc::new(crate::node_runtime::NodeRuntimeStore::new(&state_dir, Arc::clone(&http)));
     // The plugin system's shared half, handed to the local host **and** every binding's relay host:
     // one roster revision, one settlement per service plugin, one Node runtime. Built here, before
     // either host, so neither builds a private one -- and before the routers, because every
@@ -507,6 +506,30 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             eprintln!("[cadre] plugins: {} did not load: {}", entry.directory, entry.reason);
         }
     }
+    // What an install needs from the daemon around it, attached **once** and shared by both surfaces:
+    // the HTTP client above, the same session -> workspace -> role chain every service router is built
+    // with (a factory, because each router owns its own authorizer), the one Node runtime store, and
+    // this build's platform and archive cap. Built after the routers because a `daemon`-runtime service
+    // is refused at install unless this build already has a router for it -- so the check an install
+    // makes must run against the registry as it will be, not as it was mid-composition.
+    plugins_shared.set_install_deps(Arc::new(crate::plugins::install::InstallDeps {
+        downloader: http as Arc<dyn crate::node_runtime::Downloader>,
+        authorizer: {
+            let projects = Arc::clone(&projects);
+            let manager = manager.clone();
+            let state_dir = state_dir.clone();
+            Arc::new(move || {
+                crate::asset_studio::StudioAuthorizer::new(
+                    Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+                    crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+                )
+            })
+        },
+        node_runtime: Arc::clone(&node_runtime),
+        platform: crate::plugins::install::current_platform(),
+        max_archive_bytes: crate::plugins::install::MAX_ARCHIVE_BYTES,
+    }));
+
     let shells =
         Arc::new(crate::shell::create_shell_manager(&projects, &manager, &state_dir, timers));
 

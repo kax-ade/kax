@@ -740,8 +740,13 @@ fn not_an_archive() -> String {
     "this package is neither a .tar.gz nor a .zip".to_string()
 }
 
+/// The archive builders, the fake downloader and the `InstallDeps` factory are `pub(crate)` because
+/// `super::tests` drives the **commands** that call [`PluginsShared::install`] and needs the same
+/// fixtures: a second tar builder and a second deps factory over there would be two answers to
+/// "what does a plugin package look like", and the one that drifts is the one nothing compares.
+/// (`crate::asset_studio::supervisor::tests::echo_supervisor` is shared for the same reason.)
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use std::collections::BTreeSet;
@@ -794,6 +799,20 @@ mod tests {
                 _ => (name, contents),
             })
             .collect()
+    }
+
+    /// The fixture package as a `.tar.gz`: what a `path` or `url` install is handed.
+    pub(crate) fn hello_frame_tgz() -> Vec<u8> {
+        tar_gz(&files(None, &[]))
+    }
+
+    /// The same package **declaring a `node` service**, so an install of it builds a router -- which
+    /// is the one moment an install holds its id-keyed claim with the id known. See
+    /// `super::tests`' `installing` case, which parks there.
+    pub(crate) fn hello_frame_with_node_service_tgz() -> Vec<u8> {
+        let mut manifest = fixture_manifest();
+        manifest["contributions"].as_array_mut().unwrap().push(node_service_contribution());
+        tar_gz(&node_service_files(&manifest))
     }
 
     /// The `service` contribution ui-studio's real manifest declares, in miniature: a `node` runtime,
@@ -853,7 +872,7 @@ mod tests {
 
     /// Serves one body for every URL and records what was asked for, optionally behind a gate the
     /// test holds -- which is how an install is parked mid-fetch without a sleep.
-    struct FakeDownloader {
+    pub(crate) struct FakeDownloader {
         body: Vec<u8>,
         asked: std::sync::Mutex<Vec<String>>,
         /// Held by the test: a fetch waits for it, so the install is parked exactly where the test
@@ -866,7 +885,7 @@ mod tests {
     }
 
     impl FakeDownloader {
-        fn new(body: Vec<u8>) -> Arc<Self> {
+        pub(crate) fn new(body: Vec<u8>) -> Arc<Self> {
             Arc::new(Self {
                 body,
                 asked: std::sync::Mutex::new(Vec::new()),
@@ -877,7 +896,7 @@ mod tests {
             })
         }
 
-        fn gated(
+        pub(crate) fn gated(
             body: Vec<u8>,
             gate: Arc<tokio::sync::Mutex<()>>,
             started: tokio::sync::mpsc::UnboundedSender<String>,
@@ -925,7 +944,7 @@ mod tests {
         (state, Arc::new(PluginsShared::with_roots(roots, manager)))
     }
 
-    fn install_deps(downloader: Arc<dyn Downloader>, state: &Path, cap: u64) -> InstallDeps {
+    pub(crate) fn install_deps(downloader: Arc<dyn Downloader>, state: &Path, cap: u64) -> InstallDeps {
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
         let node_runtime =
@@ -949,7 +968,7 @@ mod tests {
     }
 
     /// A temp directory of its own, for the archives a `path` install reads.
-    fn scratch(name: &str) -> PathBuf {
+    pub(crate) fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("cadred-install-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

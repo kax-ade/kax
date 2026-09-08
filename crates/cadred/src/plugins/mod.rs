@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cadre_protocol::generated::{
-    BinaryFrameHeader, ClientCommand, DaemonEvent, EventKind, MachinePluginBroken, MachinePluginState, MachinePluginsAssetReadCmd, MachinePluginsConfigResult, MachinePluginsResult, PluginCall, PluginInstallSource, PluginInstalled, PluginManifest, PluginScopeLevel, PluginSettingField, PluginSettingFieldKind, PluginShadowed, SessionEvent, SessionEventEvent,
+    BinaryFrameHeader, ClientCommand, DaemonEvent, EventKind, MachinePluginBroken, MachinePluginState, MachinePluginsAssetReadCmd, MachinePluginsConfigResult, MachinePluginsInstallCmd, MachinePluginsResult, MachinePluginsUninstallCmd, PluginCall, PluginInstallRequest, PluginInstallSource, PluginInstalled, PluginManifest, PluginScopeLevel, PluginSettingField, PluginSettingFieldKind, PluginShadowed, SessionEvent, SessionEventEvent,
 };
 
 use crate::host::VCS_SESSION_ID;
@@ -614,6 +614,26 @@ pub fn scope_refusal(manifest: &PluginManifest, call: &PluginCall) -> Option<Str
     Some(format!("{} needs {needs} for this call.", manifest.name))
 }
 
+/// The wire's install source as [`install::InstallSource`].
+///
+/// A total mapping rather than a fallible one: every arm the schema has is a source this daemon
+/// understands, and `registry` is refused by [`PluginsShared::install`] itself (by name, saying why)
+/// rather than dropped here -- so a caller that asks for one is told about the missing catalog instead
+/// of about a command the daemon does not know.
+fn requested_source(source: &PluginInstallRequest) -> install::InstallSource {
+    match source {
+        PluginInstallRequest::PluginInstallSourceRegistry(from) => install::InstallSource::Registry {
+            registry: from.registry.clone(),
+            plugin_id: from.plugin_id.clone(),
+            version: from.version.clone(),
+        },
+        PluginInstallRequest::PluginInstallSourceUrl(from) => install::InstallSource::Url(from.url.clone()),
+        PluginInstallRequest::PluginInstallSourcePath(from) => {
+            install::InstallSource::Path(PathBuf::from(&from.path))
+        }
+    }
+}
+
 /// The two sentences a `plugin.call` nothing routed is refused with: `manifest` is the roster's
 /// entry for `plugin_id` when it has one. See [`PluginsShared::unrouted_refusal`] for when each
 /// applies; this is the wording, in one place, so a host with no roster can say the second.
@@ -650,6 +670,14 @@ pub struct PluginsShared {
     /// first rather than race it into the same directory. See [`install`].
     installs: std::sync::Mutex<BTreeMap<String, Arc<install::InFlight>>>,
     node: std::sync::OnceLock<Arc<crate::node_runtime::NodeRuntimeStore>>,
+    /// What an install needs from the daemon around it -- the downloader, the authorizer factory, the
+    /// Node runtime, the platform, the cap. Attached like [`Self::node`] rather than taken as a
+    /// constructor argument, and for the same reason: `PluginsShared` is built at boot **before** the
+    /// routers and the authorizer chain it would need exist, and a required argument would make every
+    /// caller that only reads a roster (`with_models`, and a dozen tests) build an installer first.
+    /// Absent means this daemon cannot install, which [`Self::answer_install`] says out loud rather
+    /// than leaving the caller to a timeout.
+    install_deps: std::sync::OnceLock<Arc<install::InstallDeps>>,
     /// Where a write's uncorrelated copy goes, so every *local* window updates; relay viewers hear
     /// through the same broadcast, which the forwarders subscribe to.
     manager: cadre_daemon::SessionManager,
@@ -687,6 +715,7 @@ impl PluginsShared {
             services: std::sync::Mutex::new(BTreeMap::new()),
             installs: std::sync::Mutex::new(BTreeMap::new()),
             node: std::sync::OnceLock::new(),
+            install_deps: std::sync::OnceLock::new(),
             manager,
         }
     }
@@ -795,6 +824,13 @@ impl PluginsShared {
 
     pub fn set_node_runtime(&self, node: Arc<crate::node_runtime::NodeRuntimeStore>) {
         let _ = self.node.set(node);
+    }
+
+    /// Let this daemon install packages. **First wins**, as [`Self::set_node_runtime`] is: the daemon
+    /// attaches one set at boot, and two installers over one plugins root would be two downloaders,
+    /// two caps and two platforms writing the same `installed.json`.
+    pub fn set_install_deps(&self, deps: Arc<install::InstallDeps>) {
+        let _ = self.install_deps.set(deps);
     }
 
     #[must_use]
@@ -1056,6 +1092,135 @@ impl PluginsShared {
         Some(Answered { event, changed })
     }
 
+    /// Answer `machine.plugins.install` or `machine.plugins.uninstall` under `may_write`, or `None`
+    /// when the command is neither.
+    ///
+    /// The pair [`Self::answer_node`] is to `machine.node.*`: async because the work is a download and
+    /// an unpack, `Option` because both surfaces hand it whatever command arrived, and one `Answered`
+    /// so a caller cannot forget that the uncorrelated copy has already gone out.
+    pub async fn answer_packages(
+        self: &Arc<Self>,
+        may_write: bool,
+        now: &(dyn Fn() -> String + Send + Sync),
+        command: &ClientCommand,
+    ) -> Option<Answered> {
+        match command {
+            ClientCommand::MachinePluginsInstallCmd(cmd) => Some(self.answer_install(may_write, now, cmd).await),
+            ClientCommand::MachinePluginsUninstallCmd(cmd) => Some(self.answer_uninstall(may_write, now, cmd).await),
+            _ => None,
+        }
+    }
+
+    /// Install one package and answer with the roster it produced.
+    ///
+    /// **`may_write` is `owner` on a relay and unconditional on the local socket**, the rule every
+    /// write on this surface follows -- and the one it matters most for: an install puts code of the
+    /// asker's choosing on this disk, and a `node` service then runs with the same access the daemon
+    /// has. A collaborator with a share is told so; see [`RelayPluginsHost`] for what a caller with no
+    /// role gets, which is not this method's business.
+    ///
+    /// **Every outcome is answered, correlated by `requestId`** -- the rule [`answer`] states, for the
+    /// same failure: a refusal the caller cannot see is indistinguishable from a daemon that does not
+    /// know the command, and the client sits on its deadline instead of learning that the archive was
+    /// not an archive. `Answered::changed` is the successful install, whose uncorrelated copy
+    /// [`PluginsShared::install`] has already broadcast through [`Self::publish_roster`]: the reply is
+    /// a second copy of *that* snapshot rather than a fresh one, so the two carry one revision.
+    ///
+    /// **An install can outlive the connection that asked for it, and that is deliberate.** Both
+    /// surfaces spawn this (an install is a download plus an unpack, and neither belongs on a
+    /// connection's read loop), holding an owned reply channel. If the window closes first the
+    /// correlated reply is written into a dead channel and dropped -- but the install itself finishes,
+    /// the record and the files land, and the broadcast reaches every window that *is* still there.
+    /// So the person sees the package appear rather than an install that half-happened; what they lose
+    /// is only the "done" for a request they are no longer waiting on.
+    pub async fn answer_install(
+        self: &Arc<Self>,
+        may_write: bool,
+        now: &(dyn Fn() -> String + Send + Sync),
+        cmd: &MachinePluginsInstallCmd,
+    ) -> Answered {
+        let refuse = |message: &str| Answered {
+            event: error(message, Some(cmd.request_id.clone()), now),
+            changed: false,
+        };
+        if !may_write {
+            return refuse("only the machine's owner can install a plugin");
+        }
+        let Some(deps) = self.install_deps.get() else {
+            // Said rather than fallen through: a daemon built without an installer cannot answer this
+            // command, and silence would leave the caller to its own deadline (see `answer`).
+            return refuse("this machine cannot install plugin packages");
+        };
+        match self.install(requested_source(&cmd.source), deps).await {
+            Ok(_) => Answered {
+                event: self.roster_snapshot(Some(cmd.machine_id.clone()), Some(cmd.request_id.clone())),
+                changed: true,
+            },
+            Err(message) => refuse(&message),
+        }
+    }
+
+    /// Remove one package and answer with the roster that is left. Gated and answered exactly as
+    /// [`Self::answer_install`] is, and needing no [`install::InstallDeps`]: an uninstall downloads
+    /// nothing, so a daemon that cannot install can still undo one.
+    ///
+    /// The wire carries `pluginId` **or** `directory` and cannot express "exactly one" in a schema, so
+    /// the daemon is what refuses both and neither. Both is a caller that cannot say what it meant, and
+    /// guessing would pick between removing one version and removing a whole plugin.
+    pub async fn answer_uninstall(
+        self: &Arc<Self>,
+        may_write: bool,
+        now: &(dyn Fn() -> String + Send + Sync),
+        cmd: &MachinePluginsUninstallCmd,
+    ) -> Answered {
+        let refuse = |message: &str| Answered {
+            event: error(message, Some(cmd.request_id.clone()), now),
+            changed: false,
+        };
+        if !may_write {
+            return refuse("only the machine's owner can uninstall a plugin");
+        }
+        let target = match (&cmd.plugin_id, &cmd.directory) {
+            (Some(plugin_id), None) => install::UninstallTarget::Id(plugin_id.clone()),
+            (None, Some(directory)) => install::UninstallTarget::Directory(directory.clone()),
+            (Some(_), Some(_)) => {
+                return refuse("an uninstall names either a plugin or a package directory, not both")
+            }
+            (None, None) => return refuse("an uninstall names a plugin or a package directory"),
+        };
+        match self.uninstall(target).await {
+            Ok(()) => Answered {
+                event: self.roster_snapshot(Some(cmd.machine_id.clone()), Some(cmd.request_id.clone())),
+                changed: true,
+            },
+            Err(message) => refuse(&message),
+        }
+    }
+
+    /// One correlated roster snapshot at the revision that is current -- what a caller answers with
+    /// after an install or an uninstall has already published its own copy.
+    ///
+    /// **It does not bump the revision**, and that is the point: [`Self::publish_roster`] bumped it and
+    /// broadcast the uncorrelated copy, so this reads that number back rather than numbering the reply
+    /// *after* the broadcast every other window already received -- which a client comparing the two
+    /// would read as the broadcast being the older state.
+    ///
+    /// **The same critical section [`Self::answer_roster`] holds, and for its reason**: the revision and
+    /// the roster read under it are one moment. Taking the snapshot outside the lock would stamp a
+    /// number from after a concurrent write onto a list from before it -- a reply that says "this is
+    /// revision 4" while describing revision 3, which is worse than either. With no other write in
+    /// between this is exactly the snapshot that was broadcast; if another one did land, the reply is
+    /// *newer* than the broadcast rather than older, which is the direction a client can absorb.
+    fn roster_snapshot(&self, machine_id: Option<String>, request_id: Option<String>) -> DaemonEvent {
+        let revision = self.revision.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut event = result(&self.store(), machine_id, request_id);
+        if let DaemonEvent::MachinePluginsResult(result) = &mut event {
+            result.revision = Some(*revision);
+            result.installing = Some(self.installing());
+        }
+        event
+    }
+
     /// Stream one package file the manifest names, as [`PLUGIN_ASSET_CHUNK`] frames on `ctx`'s
     /// bulk channel -- `fs.readFile`'s shape: 256 KiB each, `seq`-numbered, the last marked
     /// `final`, and an empty file still one `seq 0 / final` frame so a reassembler has one shape.
@@ -1182,6 +1347,8 @@ impl RelayPluginsHost {
             ClientCommand::MachinePluginsConfigReadCmd(c) => Some((&c.machine_id, c.request_id.clone())),
             ClientCommand::MachinePluginsConfigWriteCmd(c) => Some((&c.machine_id, c.request_id.clone())),
             ClientCommand::MachinePluginsAssetReadCmd(c) => Some((&c.machine_id, Some(c.request_id.clone()))),
+            ClientCommand::MachinePluginsInstallCmd(c) => Some((&c.machine_id, Some(c.request_id.clone()))),
+            ClientCommand::MachinePluginsUninstallCmd(c) => Some((&c.machine_id, Some(c.request_id.clone()))),
             ClientCommand::MachineNodeReadCmd(c) => Some((&c.machine_id, c.request_id.clone())),
             ClientCommand::MachineNodeWriteCmd(c) => Some((&c.machine_id, c.request_id.clone())),
             ClientCommand::MachineNodeInstallCmd(c) => Some((&c.machine_id, c.request_id.clone())),
@@ -1287,6 +1454,37 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
                 }
                 if let Some(answered) = self.shared.answer_roster(may_write, &*self.now, &command) {
                     caller.reply(answered.event);
+                    return;
+                }
+                // Installing and uninstalling a package. **Spawned**, for the Node install's reason and
+                // more of it: this downloads an archive and unpacks it, and `ForwarderHost::handle` is
+                // awaited, so answering inline would hold every other command on this connection behind
+                // somebody else's server. `answer_install` broadcasts the new roster itself; only the
+                // correlated copy is this caller's, and the `Caller` is cloned (its own docs say a clone
+                // answers the same caller) so an owned copy cannot become a broadcast.
+                //
+                // Claimed for **any** role rather than only for `owner`, and then refused inside: a
+                // collaborator who fell through here would reach the inner host's silence and wait out
+                // its own deadline, which is the one outcome this whole family of hosts exists to
+                // prevent. A caller with *no* role still falls through, as the roster commands above do.
+                //
+                // What the spawn gives up is arrival order between two package commands on one
+                // connection, which nothing here needs: both are `requestId`-correlated, and two
+                // commands about the *same* plugin are serialised by the install claim rather than by
+                // the order they were read in (`PluginsShared::claim`). Awaiting instead would hold
+                // every other command on this connection behind a multi-minute download.
+                if matches!(
+                    command,
+                    ClientCommand::MachinePluginsInstallCmd(_) | ClientCommand::MachinePluginsUninstallCmd(_)
+                ) {
+                    let shared = Arc::clone(&self.shared);
+                    let caller = caller.clone();
+                    let now = Arc::clone(&self.now);
+                    tokio::spawn(async move {
+                        if let Some(answered) = shared.answer_packages(may_write, &*now, &command).await {
+                            caller.reply(answered.event);
+                        }
+                    });
                     return;
                 }
                 // Claimed only when there is a store to answer from -- the filter the local socket
@@ -2456,6 +2654,36 @@ mod tests {
         let [refused] = events.as_slice() else { panic!("{events:?}") };
         assert!(message_of(refused).contains("addressed to machine m-other"), "{}", message_of(refused));
 
+        // An install and an uninstall for another machine, by this machine's owner: the same refusal
+        // from the same fence, and neither reaches the installer. A misaddressed install is the worst
+        // of the three to answer: it would put a stranger's package on *this* disk and then broadcast
+        // the new roster under a name that belongs to somebody else's box.
+        for (command, request) in [
+            (from_path(Path::new("/tmp/whatever.tgz"), "i-other"), "install"),
+            (uninstall_cmd(Some("asset-studio"), None, "u-other"), "uninstall"),
+        ] {
+            let elsewhere = match command {
+                ClientCommand::MachinePluginsInstallCmd(mut cmd) => {
+                    cmd.machine_id = "m-other".to_string();
+                    ClientCommand::MachinePluginsInstallCmd(cmd)
+                }
+                ClientCommand::MachinePluginsUninstallCmd(mut cmd) => {
+                    cmd.machine_id = "m-other".to_string();
+                    ClientCommand::MachinePluginsUninstallCmd(cmd)
+                }
+                other => panic!("{other:?}"),
+            };
+            let wire = Arc::new(RelayWire::default());
+            host.handle(elsewhere, &wire.caller("owner")).await;
+            let events = wire.settled().await;
+            let [refused] = events.as_slice() else { panic!("{request}: {events:?}") };
+            assert!(message_of(refused).contains("addressed to machine m-other"), "{request}: {}", message_of(refused));
+        }
+        assert!(
+            !crate::paths::installed_plugins_index_path(&dir).exists(),
+            "and this machine's plugin index was never written under another machine's name"
+        );
+
         // A call for a plugin this daemon *does* run, naming another machine: refused, not routed.
         let ClientCommand::PluginCall(mut call) = studio_call("listProjects") else { panic!() };
         call.context.machine_id = "m-other".to_string();
@@ -2829,6 +3057,325 @@ mod tests {
         assert_eq!((refusal.event.kind, refusal.request_id.as_deref()), (EventKind::Error, Some("a-1")));
         assert!(message_of(&events[0]).contains("cannot carry"), "{}", message_of(&events[0]));
     }
+
+    // ------------------------------------------------------------------------------------------
+    // `machine.plugins.install` / `machine.plugins.uninstall`: the two commands, on both surfaces.
+    //
+    // The archives, the fake downloader and the `InstallDeps` factory come from `install`'s own
+    // tests: what an install *does* is proved there, and what is proved here is the plumbing --
+    // who may ask, what the asker is told, and what every other window hears.
+    // ------------------------------------------------------------------------------------------
+
+    use super::install::tests::{
+        hello_frame_tgz, hello_frame_with_node_service_tgz, install_deps, scratch, FakeDownloader,
+    };
+    use crate::node_runtime::Downloader;
+
+    fn install_cmd(source: cadre_protocol::generated::PluginInstallRequest, request_id: &str) -> ClientCommand {
+        ClientCommand::MachinePluginsInstallCmd(cadre_protocol::generated::MachinePluginsInstallCmd {
+            r#type: cadre_protocol::generated::MachinePluginsInstallCmd::TYPE.to_string(),
+            machine_id: "m-1".to_string(),
+            request_id: request_id.to_string(),
+            source,
+        })
+    }
+
+    fn from_path(archive: &Path, request_id: &str) -> ClientCommand {
+        install_cmd(
+            cadre_protocol::generated::PluginInstallRequest::PluginInstallSourcePath(
+                cadre_protocol::generated::PluginInstallSourcePath {
+                    kind: cadre_protocol::generated::PluginInstallSourcePath::KIND.to_string(),
+                    path: archive.to_string_lossy().into_owned(),
+                },
+            ),
+            request_id,
+        )
+    }
+
+    fn from_url(url: &str, request_id: &str) -> ClientCommand {
+        install_cmd(
+            cadre_protocol::generated::PluginInstallRequest::PluginInstallSourceUrl(
+                cadre_protocol::generated::PluginInstallSourceUrl {
+                    kind: cadre_protocol::generated::PluginInstallSourceUrl::KIND.to_string(),
+                    url: url.to_string(),
+                },
+            ),
+            request_id,
+        )
+    }
+
+    fn uninstall_cmd(plugin_id: Option<&str>, directory: Option<&str>, request_id: &str) -> ClientCommand {
+        ClientCommand::MachinePluginsUninstallCmd(cadre_protocol::generated::MachinePluginsUninstallCmd {
+            r#type: cadre_protocol::generated::MachinePluginsUninstallCmd::TYPE.to_string(),
+            machine_id: "m-1".to_string(),
+            plugin_id: plugin_id.map(str::to_string),
+            directory: directory.map(str::to_string),
+            request_id: request_id.to_string(),
+        })
+    }
+
+    fn roster_of(event: DaemonEvent) -> MachinePluginsResult {
+        match event {
+            DaemonEvent::MachinePluginsResult(result) => result,
+            other => panic!("expected a roster result, got {other:?}"),
+        }
+    }
+
+    /// One archive on disk, in a scratch directory of this case's own.
+    fn archive_for(case: &str, bytes: Vec<u8>) -> PathBuf {
+        let path = scratch(case).join("hello-frame-1.0.0.tgz");
+        std::fs::write(&path, bytes).expect("write the archive");
+        path
+    }
+
+    /// Deps that can install from a `path` and download nothing: the cases below hand over an
+    /// archive already on disk, which is the source the local socket's file picker produces.
+    fn deps_for(state: &Path) -> Arc<install::InstallDeps> {
+        Arc::new(install_deps(
+            FakeDownloader::new(Vec::new()) as Arc<dyn Downloader>,
+            state,
+            install::MAX_ARCHIVE_BYTES,
+        ))
+    }
+
+    /// A shared half whose broadcasts are recorded -- `manager.broadcast` is where the uncorrelated
+    /// copy of a roster write goes, so this is how the local socket's second copy is observed.
+    fn shared_and_broadcasts(name: &str) -> (PathBuf, Arc<PluginsShared>, Arc<std::sync::Mutex<Vec<DaemonEvent>>>) {
+        let (state, roots) = fixture(name);
+        let registry = Arc::new(crate::adapters::create_adapter_registry());
+        let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
+        let broadcasts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&broadcasts);
+        // The returned unsubscribe is a closure that has to be *called*; dropping it keeps the
+        // handler, which is what this wants for the length of a test.
+        let _unsubscribe = manager.on_event(move |event| seen.lock().unwrap().push(event));
+        let shared = Arc::new(PluginsShared::with_roots(roots, manager));
+        shared.set_install_deps(deps_for(&state));
+        (state, shared, broadcasts)
+    }
+
+    /// The local socket's install: the caller gets the roster the install produced, **and** every
+    /// other window gets an uncorrelated copy of the same snapshot.
+    ///
+    /// Only the reply carries the `requestId`. A broadcast that carried one would be filed by every
+    /// other window as the answer to a request it never made -- and by the correlator in the client
+    /// as a reply it can resolve, which is how one window's install would settle another's pending
+    /// promise.
+    #[tokio::test]
+    async fn a_local_install_replies_with_the_new_roster_and_broadcasts_an_uncorrelated_copy() {
+        let (state, shared, broadcasts) = shared_and_broadcasts("packages-local-install");
+        let archive = archive_for("answer-install", hello_frame_tgz());
+
+        let answered = shared.answer_packages(true, &now, &from_path(&archive, "i-1")).await.expect("answered");
+
+        assert!(answered.changed, "an install is a roster write");
+        let reply = roster_of(answered.event);
+        assert_eq!((reply.request_id.as_deref(), reply.machine_id.as_deref()), (Some("i-1"), Some("m-1")));
+        assert!(reply.plugins.iter().any(|p| p.manifest.id == "hello-frame"), "the reply carries the new package");
+        assert_eq!(reply.installing.as_deref(), Some(&[][..]), "and nothing is still in flight");
+        assert!(is_enabled(&state, "hello-frame"), "an installed plugin is switched on");
+
+        let broadcast = broadcasts.lock().unwrap().clone();
+        let [copy] = broadcast.as_slice() else { panic!("expected one uncorrelated broadcast, got {broadcast:?}") };
+        let copy = roster_of(copy.clone());
+        assert_eq!(copy.request_id, None, "the broadcast is uncorrelated");
+        assert_eq!(copy.revision, reply.revision, "one write, one number -- both copies of one snapshot");
+        assert!(copy.plugins.iter().any(|p| p.manifest.id == "hello-frame"));
+    }
+
+    /// **Every refusal is answered**, correlated, with the reason -- the rule [`answer`] states, for
+    /// the failure it exists to prevent: a caller with no reply waits out its own deadline instead of
+    /// learning why. And nothing is broadcast, because nothing changed.
+    #[tokio::test]
+    async fn a_local_install_that_cannot_be_done_is_answered_out_of_band_rather_than_dropped() {
+        let (_, shared, broadcasts) = shared_and_broadcasts("packages-local-refusal");
+        let absent = scratch("answer-install-absent").join("no-such-package.tgz");
+
+        let answered = shared.answer_packages(true, &now, &from_path(&absent, "i-2")).await.expect("answered");
+
+        assert!(!answered.changed);
+        let DaemonEvent::SessionEvent(refusal) = &answered.event else { panic!("{:?}", answered.event) };
+        assert_eq!((refusal.event.kind, refusal.request_id.as_deref()), (EventKind::Error, Some("i-2")));
+        assert!(message_of(&answered.event).contains("no-such-package"), "{}", message_of(&answered.event));
+
+        // An uninstall that names neither a plugin nor a directory is answered the same way: the wire
+        // admits the shape, so the daemon is the one that has to say no.
+        let neither = shared.answer_packages(true, &now, &uninstall_cmd(None, None, "u-1")).await.expect("answered");
+        let DaemonEvent::SessionEvent(refusal) = &neither.event else { panic!("{:?}", neither.event) };
+        assert_eq!((refusal.event.kind, refusal.request_id.as_deref()), (EventKind::Error, Some("u-1")));
+        // ...and so is one that names both, which is a caller that cannot say what it meant.
+        let both = shared
+            .answer_packages(true, &now, &uninstall_cmd(Some("hello-frame"), Some("hello-frame/1.0.0"), "u-2"))
+            .await
+            .expect("answered");
+        let DaemonEvent::SessionEvent(refusal) = &both.event else { panic!("{:?}", both.event) };
+        assert_eq!((refusal.event.kind, refusal.request_id.as_deref()), (EventKind::Error, Some("u-2")));
+
+        assert!(broadcasts.lock().unwrap().is_empty(), "a refusal changes nothing and broadcasts nothing");
+    }
+
+    /// **Who may install.** The machine's owner may; a collaborator with a share may not, and is told
+    /// so rather than left waiting; a stranger with no role falls through to the inner host, exactly
+    /// as every other role-gated `machine.plugins.*` command does for them.
+    ///
+    /// An install runs code of the asker's choosing on this machine, with a service that is launched
+    /// with the daemon's own access. It is the most consequential write on this surface, so it takes
+    /// the strongest role the surface has.
+    #[tokio::test]
+    async fn over_a_relay_the_owner_installs_a_package_a_mate_is_refused_and_a_stranger_falls_through() {
+        use cadre_forwarder::ForwarderHost as _;
+        let (state, roots) = fixture("relay-install");
+        let (host, inner, shared) = relay_host(roots, Vec::new());
+        shared.set_install_deps(deps_for(&state));
+        let archive = archive_for("relay-install", hello_frame_tgz());
+
+        let wire = Arc::new(RelayWire::default());
+        host.handle(from_path(&archive, "i-mate"), &wire.caller("mate")).await;
+        let answered = wire.settled().await;
+        let [refused] = answered.as_slice() else { panic!("{answered:?}") };
+        assert!(message_of(refused).contains("owner"), "{}", message_of(refused));
+        assert!(!shared.roster().packages.contains_key("hello-frame"), "nothing was installed");
+        assert!(inner.seen.lock().unwrap().is_empty(), "a refusal is answered here, never passed through");
+
+        let wire = Arc::new(RelayWire::default());
+        host.handle(from_path(&archive, "i-nobody"), &wire.caller("nobody")).await;
+        assert!(wire.events().is_empty(), "a stranger is not answered here");
+        assert_eq!(inner.seen.lock().unwrap().as_slice(), ["machine.plugins.install"]);
+
+        let wire = Arc::new(RelayWire::default());
+        host.handle(from_path(&archive, "i-owner"), &wire.caller("owner")).await;
+        let answered = wire.settled().await;
+        let [event] = answered.as_slice() else { panic!("{answered:?}") };
+        let reply = roster_of(event.clone());
+        assert_eq!(reply.request_id.as_deref(), Some("i-owner"));
+        assert!(reply.plugins.iter().any(|p| p.manifest.id == "hello-frame"));
+        assert!(is_enabled(&state, "hello-frame"));
+        assert_eq!(inner.seen.lock().unwrap().len(), 1, "only the stranger's command reached the inner host");
+    }
+
+    /// Uninstall over a relay, by the owner, **both ways the wire spells a target**: by id (the
+    /// installed package, record and files) and by directory (a version directory the index does not
+    /// account for, which is what the roster reports as broken). A collaborator may do neither.
+    #[tokio::test]
+    async fn over_a_relay_the_owner_uninstalls_by_id_and_by_directory_and_a_mate_may_not() {
+        use cadre_forwarder::ForwarderHost as _;
+        let (state, roots) = fixture("relay-uninstall");
+        let (host, inner, shared) = relay_host(roots, Vec::new());
+        shared.set_install_deps(deps_for(&state));
+        let archive = archive_for("relay-uninstall", hello_frame_tgz());
+        let install = |request_id: &'static str| {
+            let (host, archive) = (&host, archive.clone());
+            async move {
+                let wire = Arc::new(RelayWire::default());
+                host.handle(from_path(&archive, request_id), &wire.caller("owner")).await;
+                roster_of(wire.settled().await.into_iter().next().expect("an install answer"));
+            }
+        };
+        install("i-1").await;
+
+        // A collaborator may not remove it.
+        let wire = Arc::new(RelayWire::default());
+        host.handle(uninstall_cmd(Some("hello-frame"), None, "u-mate"), &wire.caller("mate")).await;
+        let answered = wire.settled().await;
+        let [refused] = answered.as_slice() else { panic!("{answered:?}") };
+        assert!(message_of(refused).contains("owner"), "{}", message_of(refused));
+        assert!(shared.roster().packages.contains_key("hello-frame"), "and it is still installed");
+
+        // By id: the record, the files and the roster entry go.
+        let wire = Arc::new(RelayWire::default());
+        host.handle(uninstall_cmd(Some("hello-frame"), None, "u-id"), &wire.caller("owner")).await;
+        let reply = roster_of(wire.settled().await.into_iter().next().expect("an uninstall answer"));
+        assert_eq!(reply.request_id.as_deref(), Some("u-id"));
+        assert!(!reply.plugins.iter().any(|p| p.manifest.id == "hello-frame"));
+        assert!(!crate::paths::read_installed_plugins(&state).plugins.contains_key("hello-frame"));
+        assert!(!crate::paths::plugins_dir(&state).join("hello-frame").exists());
+
+        // By directory: install again and drop only the record, which leaves exactly the orphan this
+        // target exists for -- a directory on disk that `installed.json` does not name.
+        install("i-2").await;
+        crate::paths::update_installed_plugins(&state, |index| index.plugins.remove("hello-frame").is_some())
+            .expect("drop the record");
+        assert_eq!(
+            shared.roster().broken.iter().map(|entry| entry.directory.clone()).collect::<Vec<_>>(),
+            ["hello-frame/1.0.0"],
+            "the roster names it the way this command takes it"
+        );
+        let wire = Arc::new(RelayWire::default());
+        host.handle(uninstall_cmd(None, Some("hello-frame/1.0.0"), "u-dir"), &wire.caller("owner")).await;
+        let reply = roster_of(wire.settled().await.into_iter().next().expect("an uninstall answer"));
+        assert_eq!(reply.request_id.as_deref(), Some("u-dir"));
+        assert!(reply.broken.as_deref().unwrap_or_default().is_empty(), "{:?}", reply.broken);
+        // The version directory named, and only that: `Directory` removes one version, so the empty
+        // `<id>/` above it stays. `Id` is the target that takes the whole plugin, as the leg above did.
+        assert!(!crate::paths::plugin_package_dir(&state, "hello-frame", "1.0.0").exists());
+        assert!(inner.seen.lock().unwrap().is_empty(), "every one of these was answered here");
+    }
+
+    /// **What `installing` can honestly say, at both moments an install has.**
+    ///
+    /// Parked twice, deterministically, with no sleep: first inside its download (the test holds the
+    /// downloader's gate), then inside the router swap that follows its publish (the test's authorizer
+    /// factory blocks, and an install only builds a router while it still holds its id-keyed claim).
+    ///
+    /// While it downloads the list is **present and empty**, and that is not an oversight: a URL names
+    /// an archive, and nothing -- not the daemon, not the client -- knows which plugin is inside it
+    /// until its manifest has been read. Once the manifest is read the id is claimed, and *then* the
+    /// list names it. Asserting the id during the download would only be asserting a race.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_roster_read_during_an_install_names_the_ids_that_are_known_and_no_others() {
+        let (state, roots) = fixture("packages-installing");
+        let shared = shared_for(roots);
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        let downloader =
+            FakeDownloader::gated(hello_frame_with_node_service_tgz(), Arc::clone(&gate), started);
+        let mut deps = install_deps(downloader as Arc<dyn Downloader>, &state, install::MAX_ARCHIVE_BYTES);
+        // The second park: the router swap's authorizer, which runs after the publish and before the
+        // id-keyed claim is released.
+        let (arrived, mut arrivals) = tokio::sync::mpsc::unbounded_channel();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Mutex::new(wait);
+        let authorizer = Arc::clone(&deps.authorizer);
+        deps.authorizer = Arc::new(move || {
+            let _ = arrived.send(());
+            let _ = wait.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recv();
+            authorizer()
+        });
+        shared.set_install_deps(Arc::new(deps));
+
+        let held = gate.lock().await;
+        let installing = tokio::spawn({
+            let shared = Arc::clone(&shared);
+            async move { shared.answer_packages(true, &now, &from_url("https://h/p.tgz", "i-1")).await }
+        });
+        starts.recv().await.expect("the install reached the downloader");
+        let mid = roster_of(shared.answer_roster(false, &now, &read_roster("r-mid")).expect("answered").event);
+        assert_eq!(
+            mid.installing.as_deref(),
+            Some(&[][..]),
+            "a URL install has no id to name until its manifest is read"
+        );
+        assert!(!mid.plugins.iter().any(|p| p.manifest.id == "hello-frame"), "and nothing is in place yet");
+        drop(held);
+
+        arrivals.recv().await.expect("the install reached its router swap, past its manifest");
+        let known = roster_of(shared.answer_roster(false, &now, &read_roster("r-known")).expect("answered").event);
+        assert_eq!(
+            known.installing.as_deref(),
+            Some(&["hello-frame".to_string()][..]),
+            "an install past its manifest is reported by the id it claimed"
+        );
+        release.send(()).expect("release the install");
+
+        let answered = installing.await.expect("the install task").expect("answered");
+        let after = roster_of(answered.event);
+        assert_eq!(after.installing.as_deref(), Some(&[][..]), "and nothing is in flight once it returned");
+        assert!(after.plugins.iter().any(|p| p.manifest.id == "hello-frame"));
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // `machine.plugins.asset.read`, continued: containment, the cap, and the relay's role rule.
+    // ------------------------------------------------------------------------------------------
 
     /// A package entry that is a symlink resolves wherever it points, and `readable_paths` only
     /// vouches for the lexical path. The read is contained after resolution: a frame document that
