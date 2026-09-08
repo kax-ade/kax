@@ -58,19 +58,25 @@ pub type ServiceLocator = Arc<dyn Fn() -> Option<crate::plugins::packages::Servi
 #[derive(Clone)]
 pub struct NodeLauncher {
     node: NodeResolver,
+    /// Only ever read into a sentence: the roster is asked through `locate`, never by id here.
+    plugin_id: String,
     locate: ServiceLocator,
 }
 
 impl std::fmt::Debug for NodeLauncher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NodeLauncher").finish_non_exhaustive()
+        f.debug_struct("NodeLauncher").field("plugin_id", &self.plugin_id).finish_non_exhaustive()
     }
 }
 
 impl NodeLauncher {
     /// The production launcher: Node from the runtime store, the service from the roster.
     #[must_use]
-    pub fn new(node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>, locate: ServiceLocator) -> Self {
+    pub fn new(
+        node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>,
+        plugin_id: impl Into<String>,
+        locate: ServiceLocator,
+    ) -> Self {
         Self::with_locator(
             Arc::new(move || {
                 node_runtime
@@ -79,32 +85,45 @@ impl NodeLauncher {
                     .map(|located| located.path)
                     .ok_or_else(|| crate::node_runtime::NOT_FOUND_MESSAGE.to_string())
             }),
+            plugin_id,
             locate,
         )
     }
 
     #[must_use]
-    pub fn with_locator(node: NodeResolver, locate: ServiceLocator) -> Self {
-        Self { node, locate }
+    pub fn with_locator(node: NodeResolver, plugin_id: impl Into<String>, locate: ServiceLocator) -> Self {
+        Self { node, plugin_id: plugin_id.into(), locate }
+    }
+
+    /// What this spawn would run: the locator's answer, refused when there is none or the script
+    /// is not there, with both paths made absolute.
+    ///
+    /// Absolute because the child starts in `cwd`, and Node resolves a relative script against
+    /// *that* -- so a relative `CADRE_PLUGIN_ROOT`, meaningful from where the daemon was started,
+    /// would name a file the child cannot see. Located per spawn, not per launcher: an install that
+    /// replaced the package is what the next call runs, and a package that was removed is refused
+    /// rather than run from a directory that is gone.
+    pub(crate) fn located(&self) -> std::io::Result<crate::plugins::packages::ServiceEntry> {
+        let entry = (self.locate)().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("no package on this machine provides {}'s service", self.plugin_id),
+            )
+        })?;
+        let script = std::path::absolute(&entry.script)?;
+        if !script.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("the plugin service is missing: {}", script.display()),
+            ));
+        }
+        Ok(crate::plugins::packages::ServiceEntry { script, cwd: std::path::absolute(&entry.cwd)? })
     }
 }
 
 impl Launcher for NodeLauncher {
     fn spawn(&self) -> std::io::Result<Child> {
-        // Located per spawn: an install that replaced the package is what the next call runs, and
-        // a package that was removed is refused rather than run from a directory that is gone.
-        let entry = (self.locate)().ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "no package on this machine provides this plugin's service",
-            )
-        })?;
-        if !entry.script.is_file() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("the plugin service is missing: {}", entry.script.display()),
-            ));
-        }
+        let entry = self.located()?;
         // Resolved per spawn, not per launcher: a Node chosen or downloaded in Settings has to
         // take effect on the next call, and the store's cache makes the ask cheap.
         let node = (self.node)().map_err(|reason| std::io::Error::new(std::io::ErrorKind::NotFound, reason))?;
@@ -405,7 +424,8 @@ process.stdin.on("data", (chunk) => {
             })
         };
         let node = test_node();
-        let launcher = NodeLauncher::with_locator(Arc::new(move || Ok(node.clone())), locator);
+        let launcher = NodeLauncher::with_locator(Arc::new(move || Ok(node.clone())), "pkg", locator);
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "construction locates nothing");
         let child = launcher.spawn().expect("spawned");
         let out = child.wait_with_output().await.unwrap();
         assert_eq!(
@@ -413,11 +433,43 @@ process.stdin.on("data", (chunk) => {
             std::fs::canonicalize(&service).unwrap()
         );
         assert_eq!(asked.load(Ordering::SeqCst), 1);
+        launcher.spawn().expect("spawned again").wait_with_output().await.unwrap();
+        assert_eq!(asked.load(Ordering::SeqCst), 2, "every spawn asks the locator afresh");
+        assert!(format!("{launcher:?}").contains("pkg"), "{launcher:?}");
+
+        let node: NodeResolver = Arc::new(|| Ok(PathBuf::from("node")));
         let none: ServiceLocator = Arc::new(|| None);
-        let missing = NodeLauncher::with_locator(Arc::new(|| Ok(PathBuf::from("node"))), none).spawn().unwrap_err();
+        let missing = NodeLauncher::with_locator(Arc::clone(&node), "ghost-plugin", none).spawn().unwrap_err();
         assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
-        assert!(missing.to_string().contains("no package"), "{missing}");
+        assert!(missing.to_string().contains("no package on this machine provides ghost-plugin's service"), "{missing}");
+
+        let gone = root.join("gone").join("service.mjs");
+        let vanished: ServiceLocator = {
+            let gone = gone.clone();
+            Arc::new(move || Some(crate::plugins::packages::ServiceEntry { script: gone.clone(), cwd: gone.parent().unwrap().to_path_buf() }))
+        };
+        let vanished = NodeLauncher::with_locator(Arc::clone(&node), "pkg", vanished).spawn().unwrap_err();
+        assert_eq!(vanished.kind(), std::io::ErrorKind::NotFound);
+        assert!(vanished.to_string().contains(&format!("the plugin service is missing: {}", gone.display())), "{vanished}");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Node resolves a relative script against the child's cwd, which is the service directory and
+    /// not the daemon's; a relative `CADRE_PLUGIN_ROOT` would otherwise hand it a path that only
+    /// resolved from where the daemon was started.
+    #[test]
+    fn a_relative_script_is_handed_to_node_absolute() {
+        let relative = PathBuf::from("Cargo.toml");
+        assert!(relative.is_file() && relative.is_relative(), "runs from the crate directory");
+        let locator: ServiceLocator = {
+            let relative = relative.clone();
+            Arc::new(move || Some(crate::plugins::packages::ServiceEntry { script: relative.clone(), cwd: PathBuf::from(".") }))
+        };
+        let launcher = NodeLauncher::with_locator(Arc::new(|| Ok(PathBuf::from("node"))), "pkg", locator);
+        let entry = launcher.located().expect("located");
+        assert!(entry.script.is_absolute(), "{}", entry.script.display());
+        assert!(entry.cwd.is_absolute(), "{}", entry.cwd.display());
+        assert_eq!(entry.script, std::env::current_dir().unwrap().join(&relative));
     }
 
     #[tokio::test]
