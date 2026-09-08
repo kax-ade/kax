@@ -50,7 +50,9 @@ export function readPluginAsset(machineId: string, pluginId: string, version: st
   const active = source;
   if (!active) return Promise.reject(new Error(PLUGIN_ASSET_SOURCE_MISSING));
   const pending = active.read(machineId, pluginId, path).catch((error: unknown) => {
-    cache.delete(key);
+    // Evict only *this* entry: a source swap has already cleared the cache and a successor may have
+    // filled the key since, and a stale rejection must not take the live answer down with it.
+    if (cache.get(key) === pending) cache.delete(key);
     throw error;
   });
   cache.set(key, pending);

@@ -43,6 +43,22 @@ describe("readPluginAsset", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it("a stale rejection after a source swap does not evict the successor's live entry", async () => {
+    let rejectFirst!: (error: Error) => void;
+    const first = vi.fn(() => new Promise<Uint8Array>((_, reject) => { rejectFirst = reject; }));
+    const second = vi.fn(async () => new Uint8Array([2]));
+    setPluginAssetSource({ read: first });
+    const stale = readPluginAsset("m", "p", "1.0.0", "icon.svg");
+    void stale.catch(() => {});
+    setPluginAssetSource({ read: second });
+    expect(await readPluginAsset("m", "p", "1.0.0", "icon.svg")).toEqual(new Uint8Array([2]));
+    rejectFirst(new Error("late"));
+    await expect(stale).rejects.toThrow("late");
+    // Still cached: the successor's answer survived the predecessor's rejection.
+    expect(await readPluginAsset("m", "p", "1.0.0", "icon.svg")).toEqual(new Uint8Array([2]));
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
   it("decodes text through the same cache", async () => {
     const read = vi.fn(async () => new TextEncoder().encode("<svg/>"));
     setPluginAssetSource({ read });
