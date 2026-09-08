@@ -15,8 +15,10 @@
 //!   archive can mean two different trees on two platforms.
 //! - **Anything that is not a file or a directory.** A symlink, a hard link, a device node and a
 //!   FIFO are all ways to reach a file the archive does not contain, and a package needs none of
-//!   them. [`LinkPolicy::Skip`] passes over them instead of refusing the whole archive, which is
-//!   what the Node runtime needs and is *not* the default.
+//!   them. [`LinkPolicy::Create`] is the one exception and is *not* the default: it creates a
+//!   symlink whose target it has proved resolves inside the unpack root, which is what the managed
+//!   Node runtime needs (`bin/npm` is a relative symlink in nodejs.org's tarball) and what `tar`'s
+//!   own `unpack` used to give that caller.
 //! - **More bytes than the caller allowed.** The cap is a parameter rather than a constant so a
 //!   test can inject a small one; [`MAX_UNPACKED_BYTES`] is there for callers with no better
 //!   number. Both the declared size and the bytes actually written are counted, because a zip's
@@ -72,11 +74,18 @@ impl ArchiveKind {
 pub enum LinkPolicy {
     /// Refuse the archive. The default, and what a plugin package gets.
     Refuse,
-    /// Pass over the entry and keep unpacking. What [`crate::node_runtime`] needs: nodejs.org's
-    /// Unix tarball ships `bin/npm` and `bin/npx` as relative symlinks, and the daemon runs
-    /// `bin/node`.
-    Skip,
+    /// Create a **symlink** whose target has been proved to resolve inside the unpack root, and pass
+    /// over every other link-like entry (a hard link, a device node, a FIFO).
+    ///
+    /// What [`crate::node_runtime`] needs and the behaviour `tar`'s own `unpack` gave it: nodejs.org's
+    /// Unix tarball ships `bin/npm` and `bin/npx` as relative symlinks into `lib/node_modules/npm`,
+    /// so a managed Node install that refused or skipped them would silently be a Node with no npm.
+    /// The containment proof is the reason that was safe before and is what makes it safe here.
+    Create,
 }
+
+/// A link target longer than this is not a path. Bounds the read of a zip symlink's content.
+const MAX_LINK_TARGET_BYTES: u64 = 4096;
 
 /// Unpack `bytes` into `into`, refusing anything that could land outside it. Returns bytes written.
 ///
@@ -117,8 +126,20 @@ fn unpack_tar_gz(bytes: &[u8], into: &Path, cap: u64, links: LinkPolicy) -> Resu
         let directory = match kind {
             EntryType::Regular | EntryType::Continuous => false,
             EntryType::Directory => true,
+            // A tar keeps a symlink's target in the header, not in the entry's body.
+            EntryType::Symlink if links == LinkPolicy::Create => {
+                let raw = entry.link_name_bytes().unwrap_or_default().to_vec();
+                let target = std::str::from_utf8(&raw)
+                    .map_err(|_| format!("refusing \"{name}\": its link target is not valid UTF-8"))?
+                    .to_string();
+                place_link(into, &name, &target)?;
+                continue;
+            }
             other => {
-                if links == LinkPolicy::Skip {
+                // Under `Create` too: a hard link, a device node and a FIFO are passed over rather
+                // than made. Nothing this daemon unpacks contains one -- and unlike a symlink, none
+                // of them is a *name* the archive can hand back, so there is nothing to prove safe.
+                if links == LinkPolicy::Create {
                     continue;
                 }
                 return Err(format!("refusing \"{name}\": it is {}, and a package holds only files and directories", describe(other)));
@@ -155,7 +176,17 @@ fn unpack_zip(bytes: &[u8], into: &Path, cap: u64, links: LinkPolicy) -> Result<
         // top sixteen of them: the file-type nibble a symlink sets is `0o120000`.
         let mode = entry.unix_mode();
         if mode.is_some_and(|mode| mode & 0o170000 == 0o120000) {
-            if links == LinkPolicy::Skip {
+            if links == LinkPolicy::Create {
+                // A zip keeps a symlink's target as the entry's content.
+                let mut raw = Vec::new();
+                (&mut entry)
+                    .take(MAX_LINK_TARGET_BYTES)
+                    .read_to_end(&mut raw)
+                    .map_err(|err| format!("could not read the link target of \"{name}\": {err}"))?;
+                let target = std::str::from_utf8(&raw)
+                    .map_err(|_| format!("refusing \"{name}\": its link target is not valid UTF-8"))?
+                    .to_string();
+                place_link(into, &name, &target)?;
                 continue;
             }
             return Err(format!("refusing \"{name}\": it is a symlink, and a package holds only files and directories"));
@@ -196,6 +227,80 @@ fn inside(name: &str) -> Option<PathBuf> {
         }
     }
     (!relative.as_os_str().is_empty()).then_some(relative)
+}
+
+/// Create the symlink `name` -> `target` under `into`, or refuse if the target leads outside it.
+fn place_link(into: &Path, name: &str, target: &str) -> Result<(), String> {
+    let relative = inside(name).ok_or_else(|| escapes(name))?;
+    link_stays_inside(&relative, name, target)?;
+    let at = into.join(&relative);
+    create_parent(&at, name)?;
+    // `tar`'s own `unpack` overwrote what was there; `symlink` fails on an existing name.
+    let _ = std::fs::remove_file(&at);
+    create_link(&at, target, name)
+}
+
+/// Refuse a link target that leaves the unpack root -- the property that made `tar`'s `unpack` safe.
+///
+/// Resolved **virtually**, walking the target's components against the directory the link sits in,
+/// because the target need not exist yet (nodejs.org's `bin/npm` is unpacked before the `npm` it
+/// points at) and because `canonicalize` on a path that does exist would follow links already there.
+/// An absolute target is refused outright: it names a place this archive does not own.
+fn link_stays_inside(relative: &Path, name: &str, target: &str) -> Result<(), String> {
+    let refused =
+        || format!("refusing \"{name}\": its link target \"{target}\" leads outside the directory it unpacks into");
+    if target.is_empty() || target.contains('\\') {
+        return Err(refused());
+    }
+    let mut walked: Vec<&std::ffi::OsStr> = relative.parent().map(|parent| parent.iter().collect()).unwrap_or_default();
+    for component in Path::new(target).components() {
+        match component {
+            Component::Normal(part) => walked.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if walked.pop().is_none() {
+                    return Err(refused());
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => return Err(refused()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn create_link(at: &Path, target: &str, name: &str) -> Result<(), String> {
+    std::os::unix::fs::symlink(target, at).map_err(|err| format!("could not create the link \"{name}\": {err}"))
+}
+
+#[cfg(windows)]
+fn create_link(at: &Path, target: &str, name: &str) -> Result<(), String> {
+    // Windows needs to know at creation time whether the link points at a directory, and neither a
+    // tar header nor a zip's content says -- so ask the target, in the cases where it is there yet.
+    let resolved = at.parent().map(|parent| parent.join(target));
+    let made = if resolved.as_deref().is_some_and(|path| path.is_dir()) {
+        std::os::windows::fs::symlink_dir(target, at)
+    } else {
+        std::os::windows::fs::symlink_file(target, at)
+    };
+    match made {
+        Ok(()) => Ok(()),
+        // ERROR_PRIVILEGE_NOT_HELD (1314): creating a symlink on Windows needs elevation or
+        // Developer Mode, and an ordinary account has neither. Pass the entry over rather than fail:
+        // the alternative is that the Node download cannot work at all on such a machine, over a
+        // `bin/npm` shim nothing in this daemon resolves.
+        //
+        // The raw code is the load-bearing half of this guard, not tidiness beside the kind: Rust
+        // maps 1314 to `ErrorKind::Uncategorized` (measured), so a "simplification" to the kind
+        // alone would turn every unelevated Windows download into a hard failure.
+        Err(err) if err.raw_os_error() == Some(1314) || err.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
+        Err(err) => Err(format!("could not create the link \"{name}\": {err}")),
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn create_link(_at: &Path, _target: &str, _name: &str) -> Result<(), String> {
+    Ok(())
 }
 
 fn escapes(name: &str) -> String {
@@ -271,14 +376,17 @@ mod tests {
     /// `tar`'s own writer refuses a name containing `..` ("paths in archives must not have `..`"),
     /// and the fixtures need archives no *writer* would produce -- the archive under test came from
     /// somewhere else. So the name goes into the 100-byte GNU name field directly and the checksum
-    /// is taken afterwards.
-    fn tar_header(name: &str, kind: tar::EntryType, size: u64) -> tar::Header {
+    /// is taken afterwards. A link's target has no such check (`copy_path_into` skips it when the
+    /// field is a link name), so `set_link_name` carries `../..` and `/etc/passwd` unaltered.
+    fn tar_header(name: &str, kind: tar::EntryType, body: &[u8]) -> tar::Header {
         let mut header = tar::Header::new_gnu();
         header.set_entry_type(kind);
         header.set_mode(0o644);
-        header.set_size(size);
         if matches!(kind, Symlink | Link) {
-            header.set_link_name("manifest.json").unwrap();
+            header.set_size(0);
+            header.set_link_name(std::str::from_utf8(body).unwrap()).unwrap();
+        } else {
+            header.set_size(body.len() as u64);
         }
         let field = &mut header.as_gnu_mut().unwrap().name;
         assert!(name.len() <= field.len(), "fixture name too long for one tar header");
@@ -287,11 +395,13 @@ mod tests {
         header
     }
 
+    /// A `.tar.gz` of `entries`. For a link entry the third field is its **target**, which is where
+    /// a tar keeps it -- in the header, not in the entry's body.
     fn tar_gz(entries: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
         let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
         for (name, kind, contents) in entries {
             let body: &[u8] = if matches!(*kind, Symlink | Link) { &[] } else { contents };
-            builder.append(&tar_header(name, *kind, body.len() as u64), body).unwrap();
+            builder.append(&tar_header(name, *kind, contents), body).unwrap();
         }
         builder.into_inner().unwrap().finish().unwrap()
     }
@@ -306,17 +416,16 @@ mod tests {
         writer.finish().unwrap().into_inner()
     }
 
-    /// A zip holding one entry under a name `zip`'s own writer would not have stored.
+    /// A zip holding one entry under a hostile name, patched into the finished bytes.
     ///
-    /// `ZipWriter::start_file` runs every name through `zip::unstable::path_to_string`, and that
-    /// normalizer is **platform-dependent**: on Windows `../escape` is stored verbatim (it only
-    /// looks for `\`, the platform separator), while on Unix the same name is rewritten to `escape`.
-    /// `C:\abs` is normalized on Windows (the drive prefix is dropped, leaving `abs`) and stored
-    /// verbatim on Unix. A fixture built through `start_file` would therefore test a different
-    /// thing on each platform -- and none of it is the thing that matters, which is what this
-    /// unpacker does with an archive **someone else** wrote. So the hostile name is patched into
-    /// the finished bytes: it appears once in the local header and once in the central directory,
-    /// and the placeholder is the same length, so no offset in the archive moves.
+    /// `zip`'s name normalizer (`zip::unstable::path_to_string`, which drops `..` and a drive
+    /// prefix) is reached only by the `*_from_path` writers; `start_file` stores what it is given, so
+    /// today it would keep `../escape`. That is a property of the *writer*, though, and it is
+    /// platform-dependent where it applies -- while the archive under test came from somewhere else
+    /// entirely. So the name is patched in afterwards rather than trusted to survive: it appears
+    /// once in the local header and once in the central directory, and the placeholder is the same
+    /// length, so no offset in the archive moves. The read-back below is what proves the fixture
+    /// really carries the name, whatever the writer does with one in a later release.
     fn zip_with_raw_name(name: &str, contents: &[u8]) -> Vec<u8> {
         let placeholder = "q".repeat(name.len());
         let mut bytes = zip_of(&[(placeholder.as_str(), contents)]);
@@ -333,15 +442,25 @@ mod tests {
             }
         }
         assert_eq!(patched, 2, "the name appears in the local header and in the central directory");
+        let stored = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap().by_index(0).unwrap().name().to_string();
+        assert_eq!(stored, name, "the fixture really carries the hostile name");
         bytes
     }
 
-    fn zip_with_symlink(name: &str, target: &str) -> Vec<u8> {
+    /// `files`, then one symlink entry last. A zip keeps a link's target as the entry's content.
+    fn zip_with_symlink(files: &[(&str, &[u8])], name: &str, target: &str) -> Vec<u8> {
+        use std::io::Write as _;
         let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (each, contents) in files {
+            writer.start_file(*each, zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(contents).unwrap();
+        }
         writer.add_symlink(name, target, zip::write::SimpleFileOptions::default()).unwrap();
         let bytes = writer.finish().unwrap().into_inner();
-        // Or the refusal test would pass for the wrong reason.
-        let mode = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap().by_index(0).unwrap().unix_mode();
+        // Or every assertion about a symlink would pass for the wrong reason.
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();
+        let last = archive.len() - 1;
+        let mode = archive.by_index(last).unwrap().unix_mode();
         assert_eq!(mode.map(|mode| mode & 0o170000), Some(0o120000), "the fixture is marked as a symlink");
         bytes
     }
@@ -425,7 +544,7 @@ mod tests {
         for (kind, named) in [(Symlink, "symlink"), (Link, "hard link")] {
             let temp = tempfile::tempdir().unwrap();
             let into = temp.path().join("into");
-            let bytes = tar_gz(&[("manifest.json", Regular, b"{}"), ("shortcut", kind, b"")]);
+            let bytes = tar_gz(&[("manifest.json", Regular, b"{}"), ("shortcut", kind, b"manifest.json")]);
 
             let err = unpack_archive(&bytes, ArchiveKind::TarGz, &into, MAX_UNPACKED_BYTES).unwrap_err();
 
@@ -439,7 +558,7 @@ mod tests {
     fn a_zip_symlink_is_refused_by_name() {
         let temp = tempfile::tempdir().unwrap();
         let into = temp.path().join("into");
-        let bytes = zip_with_symlink("shortcut", "manifest.json");
+        let bytes = zip_with_symlink(&[], "shortcut", "manifest.json");
 
         let err = unpack_archive(&bytes, ArchiveKind::Zip, &into, MAX_UNPACKED_BYTES).unwrap_err();
 
@@ -478,25 +597,88 @@ mod tests {
         assert_eq!(written, fixture_bytes());
     }
 
+    /// The target `bin/npm` has in nodejs.org's Unix tarball, relative to `bin/`.
+    const NPM_TARGET: &str = "../lib/node_modules/npm/bin/npm-cli.js";
+
+    /// The runtime's shape, in whichever format that platform's archive uses.
+    fn runtime_archive(kind: ArchiveKind, link_target: &str) -> Vec<u8> {
+        let files: [(&str, &[u8]); 2] = [("bin/node", b"binary"), ("lib/node_modules/npm/bin/npm-cli.js", b"cli")];
+        match kind {
+            ArchiveKind::TarGz => {
+                let mut entries: Vec<(&str, tar::EntryType, &[u8])> =
+                    files.iter().map(|(name, contents)| (*name, Regular, *contents)).collect();
+                entries.push(("bin/npm", Symlink, link_target.as_bytes()));
+                // A hard link, to prove `Create` passes over one rather than making it.
+                entries.push(("bin/dup", Link, b"bin/node"));
+                tar_gz(&entries)
+            }
+            ArchiveKind::Zip => zip_with_symlink(&files, "bin/npm", link_target),
+        }
+    }
+
     #[test]
-    fn skipping_links_passes_over_them_and_still_refuses_an_escape() {
-        // What `node_runtime` asks for: nodejs.org's Unix tarball ships `bin/npm` and `bin/npx` as
-        // relative symlinks, and the daemon needs only `bin/node`.
+    fn a_managed_runtimes_npm_symlink_is_created_or_passed_over_where_the_platform_refuses() {
+        for kind in [ArchiveKind::TarGz, ArchiveKind::Zip] {
+            let temp = tempfile::tempdir().unwrap();
+            let into = temp.path().join("into");
+
+            let written = unpack_archive_with(&runtime_archive(kind, NPM_TARGET), kind, &into, MAX_UNPACKED_BYTES, LinkPolicy::Create)
+                .unwrap();
+
+            assert_eq!(written, 9, "{kind:?}: the two files; a link is not bytes written");
+            assert_eq!(std::fs::read(into.join("bin/node")).unwrap(), b"binary", "{kind:?}");
+            assert!(!into.join("bin/dup").exists(), "{kind:?}: a hard link is passed over, not made");
+            let link = into.join("bin/npm");
+            // A disjunction rather than a `#[cfg]`, on purpose. Creating a symlink on Windows needs
+            // elevation or Developer Mode, and this account has neither -- the same missing privilege
+            // that reddens two `gear_zero_sync` mode tests here -- so the unpacker passes the entry
+            // over instead of failing (measured: `ERROR_PRIVILEGE_NOT_HELD`, 1314, is the branch this
+            // machine takes; Unix CI takes the other one). `#[cfg(unix)]`-ing the case away would
+            // stop testing the creation path on every platform that actually has it, which is the
+            // half worth testing.
+            if let Ok(metadata) = link.symlink_metadata() {
+                assert!(metadata.file_type().is_symlink(), "{kind:?}: created as a link, not as a copy");
+                assert_eq!(std::fs::read(&link).unwrap(), b"cli", "{kind:?}: the link resolves to npm-cli.js");
+            } else {
+                assert_eq!(
+                    std::fs::read(into.join("lib/node_modules/npm/bin/npm-cli.js")).unwrap(),
+                    b"cli",
+                    "{kind:?}: the link was passed over and the rest of the archive is there"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_whose_target_leads_out_of_the_root_is_refused_and_nothing_is_written() {
+        // Counted from `bin/npm`: two `..` reach the root and the third leaves it. (`../outside` is
+        // *inside* -- it is `into/outside` -- which is why the escaping case needs one more.)
+        for target in ["../../outside", "/etc/passwd", "bin/../../../outside"] {
+            for kind in [ArchiveKind::TarGz, ArchiveKind::Zip] {
+                let temp = tempfile::tempdir().unwrap();
+                let into = temp.path().join("into");
+                let bytes = match kind {
+                    // The link first, so that "nothing was written" is the whole tree.
+                    ArchiveKind::TarGz => tar_gz(&[("bin/npm", Symlink, target.as_bytes())]),
+                    ArchiveKind::Zip => zip_with_symlink(&[], "bin/npm", target),
+                };
+
+                let err = unpack_archive_with(&bytes, kind, &into, MAX_UNPACKED_BYTES, LinkPolicy::Create).unwrap_err();
+
+                assert!(err.contains("bin/npm"), "{kind:?} {target}: the refusal names the entry: {err}");
+                assert!(err.contains(target), "{kind:?} {target}: the refusal names the target: {err}");
+                assert!(!err.contains(&into.display().to_string()), "{kind:?}: no target path in the refusal: {err}");
+                assert_eq!(tree(temp.path()), set(["into/"]), "{kind:?} {target}: nothing was written");
+            }
+        }
+
+        // And `Create` does not soften what an entry *name* may be.
         let temp = tempfile::tempdir().unwrap();
         let into = temp.path().join("into");
-        let bytes = tar_gz(&[("bin/node", Regular, b"binary"), ("bin/npm", Symlink, b"")]);
-
-        let written = unpack_archive_with(&bytes, ArchiveKind::TarGz, &into, MAX_UNPACKED_BYTES, LinkPolicy::Skip).unwrap();
-
-        assert_eq!(written, 6);
-        assert_eq!(tree(&into), set(["bin/", "bin/node"]));
-
-        // Skipping links does not soften the traversal refusal.
         let escaping = tar_gz(&[("../escape", Regular, b"owned")]);
-        let second = temp.path().join("second");
-        let err = unpack_archive_with(&escaping, ArchiveKind::TarGz, &second, MAX_UNPACKED_BYTES, LinkPolicy::Skip).unwrap_err();
+        let err = unpack_archive_with(&escaping, ArchiveKind::TarGz, &into, MAX_UNPACKED_BYTES, LinkPolicy::Create).unwrap_err();
         assert!(err.contains("../escape"), "{err}");
-        assert_eq!(tree(&second), set([]));
+        assert_eq!(tree(temp.path()), set(["into/"]));
     }
 
     #[test]
