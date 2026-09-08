@@ -199,6 +199,12 @@ const PLUGIN_BUNDLES_DIR = join(TAURI_DIR, "plugin-bundles");
  */
 const SERVICE_PLUGINS = [
   {
+    id: "gear-zero-sync",
+    files: ["manifest.json", "service.mjs"],
+    required: () => [join("node_modules", "playwright-core", "package.json")],
+    describe: () => "Playwright screenshot worker (uses installed Chrome)",
+  },
+  {
     id: "asset-studio",
     files: ["manifest.json", "service.mjs", "storage.mjs", "workspace.mjs", "images.mjs", "pixel/ase-codec.js", "pixel/editor.js", "pixel/LICENSE"],
     // `sharp` is native and per-platform: the *target's* binary, or the build fails.
@@ -245,7 +251,7 @@ async function packPlugin(plugin, tripleName) {
   const installable = { name: manifest.name, version: manifest.version, private: true, type: "module", dependencies };
   await writeFile(join(bundleDir, "package.json"), `${JSON.stringify(installable, null, 2)}\n`);
   for (const file of plugin.files) { await mkdir(dirname(join(bundleDir, file)), { recursive: true }); await copyFile(join(source, file), join(bundleDir, file)); }
-  for (const tarball of await readdir(join(source, "vendor"))) {
+  for (const tarball of existsSync(join(source, "vendor")) ? await readdir(join(source, "vendor")) : []) {
     await copyFile(join(source, "vendor", tarball), join(bundleDir, "vendor", tarball));
   }
   const argv = [

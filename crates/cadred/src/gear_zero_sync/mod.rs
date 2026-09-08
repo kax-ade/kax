@@ -1,4 +1,5 @@
 //! Local-owner Gear Zero publishing. Secrets and file bytes stay in the daemon.
+mod presentation;
 mod project;
 #[cfg(test)]
 mod tests;
@@ -67,6 +68,10 @@ pub struct State {
     pub project_id: String,
     pub build: project::Build,
     pub title: String,
+    #[serde(default)]
+    pub title_hint: String,
+    #[serde(default)]
+    pub presentation: Option<presentation::Presentation>,
     pub configured: bool,
     pub server: String,
     pub account_id: Option<String>,
@@ -94,6 +99,7 @@ impl State {
         } else {
             "static"
         };
+        let presentation = presentation::detect(root);
         Self {
             project_id: uuid::Uuid::new_v4().simple().to_string(),
             build: project::Build {
@@ -107,13 +113,15 @@ impl State {
                 }
                 .into(),
             },
-            title: root
+            title: presentation.title.clone(),
+            title_hint: root
                 .file_name()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .chars()
                 .take(40)
                 .collect(),
+            presentation: Some(presentation),
             configured: false,
             server,
             account_id: None,
@@ -457,6 +465,15 @@ impl Router {
         }
         let mut state = self.state(&root, &dir, &server)?;
         if call.method == "project.inspect" {
+            if state.presentation.is_none()
+                && state.server_job.is_none()
+                && matches!(state.phase.as_str(), "idle" | "ready" | "cancelled")
+            {
+                state.presentation = Some(presentation::detect(&root));
+                state.title = state.presentation.as_ref().unwrap().title.clone();
+                state.configured = false;
+                save(&dir.join("state.json"), &state)?;
+            }
             let files = project::scan(&root, &state.build, false)?;
             let base = dir.join(state.base_snapshot.as_deref().unwrap_or("base"));
             let previous = if base.exists() {
@@ -499,6 +516,16 @@ impl Router {
                 .map_err(|_| fail("BUILD_CONFIG", "构建配置无效。"))?;
             project::check_build(&state.build)?;
             state.title = text(&params, "title")?.chars().take(40).collect();
+            if !params["presentation"].is_null() {
+                let mut value: presentation::Presentation =
+                    serde_json::from_value(params["presentation"].clone())
+                        .map_err(|_| fail("PRESENTATION", "游戏介绍配置无效。"))?;
+                value.validate()?;
+                state.title = value.title.clone();
+                state.presentation = Some(value);
+            } else {
+                state.presentation = None;
+            }
             state.configured = true;
             save(&dir.join("state.json"), &state)?;
             return Ok(json!({"state":state,"files":project::scan(&root,&state.build,false)?}));
@@ -675,7 +702,9 @@ impl Router {
             state.error = None;
             state.log.push("开始同步".into());
             save(&dir.join("state.json"), &state)?;
-            let task_id = state.operation.clone()
+            let task_id = state
+                .operation
+                .clone()
                 .ok_or_else(|| fail("TASK_MISSING", "没有可继续的任务。"))?;
             let router = self.clone();
             let workdir = dir.clone();
