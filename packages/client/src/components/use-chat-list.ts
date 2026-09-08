@@ -1,19 +1,16 @@
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useSessionState } from "../react/context.js";
-import { buildChatListModel, type ChatListModel, type PendingLocalMachine } from "./session-list.js";
+import { buildChatListModel, type ChatListModel } from "./session-list.js";
 
 /**
  * The one model both the project switcher and the chat list read, so the dropdown can never offer
  * a project the list below it would not fill.
  *
- * `pendingLocalMachine` is passed in rather than read here because it comes with actions attached:
- * `useEnrolThisMachine` owns both the offer and the click that fulfils it, and calling that hook from
- * this one would give the chat list and the switcher two copies of its state — so the banner in one
- * would not know about a restart deferred by the other. The switcher reads only `entries`/`active`
- * and passes nothing.
+ * Enrollment is intentionally outside this model. An unregistered box is setup state, not a
+ * machine with sessions or liveness, and therefore must not enter a machine roster model.
  */
-export function useChatListModel(pendingLocalMachine?: PendingLocalMachine): ChatListModel {
+export function useChatListModel(): ChatListModel {
   const machines = useSessionState(useShallow((s) => [...s.machines.values()]));
   // What each machine was last called, for rows the roster no longer covers; see `nameFor`.
   const machineNames = useSessionState((s) => s.machineNames);
@@ -55,8 +52,7 @@ export function useChatListModel(pendingLocalMachine?: PendingLocalMachine): Cha
       org,
       workspaceId,
       contextKind,
-      ...(pendingLocalMachine === undefined ? {} : { pendingLocalMachine }),
     }),
-    [machines, machineNames, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId, contextKind, pendingLocalMachine],
+    [machines, machineNames, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId, contextKind],
   );
 }

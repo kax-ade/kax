@@ -3,7 +3,6 @@ import { useCallback, useMemo } from "react";
 import { useController, useSessionState } from "../react/context.js";
 import { machineRosterIsStale } from "../relay/registry.js";
 import { selectActiveRelayUrl } from "../store/context.js";
-import type { PendingLocalMachine } from "../components/session-list.js";
 import { useLocalDaemonControls } from "./context.js";
 import { bindingState, enrolledMachineIdsFor } from "./enrolment.js";
 import { canOfferStart } from "./status.js";
@@ -19,6 +18,13 @@ import { canOfferStart } from "./status.js";
  * with a generic one.
  */
 export type EnrolOutcome = { machineId: string } | { problem: string };
+
+/** Local enrollment state; setup metadata, deliberately not a chat-list machine record. */
+export interface PendingLocalMachine {
+  name: string;
+  /** Existing bindings on this relay, used to suppress duplicate enrollment offers. */
+  enrolledMachineIds?: string[];
+}
 
 /**
  * "Join a server, join a workspace, click your own machine, start working" (#51).
@@ -46,10 +52,10 @@ export type EnrolOutcome = { machineId: string } | { problem: string };
 export interface EnrolThisMachine {
   /**
    * The offer, or `undefined` when there is nothing to offer: no daemon, no relay context, or a
-   * machine already bound here. Feed it to `buildChatListModel`.
+   * machine already bound here. Use it to show a setup action outside the machine roster.
    */
   pending: PendingLocalMachine | undefined;
-  /** True while the CLI call is in flight, so the row can say so rather than look inert. */
+  /** True while the CLI call is in flight, so the setup action can report progress. */
   busy: boolean;
   /** The CLI's own sentence when it refused — it names the role gate, which is the actionable part. */
   error: string | null;
@@ -136,16 +142,16 @@ export function useEnrolThisMachine(options: {
     if (status !== null && status.state !== "running" && canOfferStart(status)) daemon.start();
 
     /*
-      The roster is what turns the pending row into a real one, and it does not refresh itself: the
-      relay has a new machine and this client has not asked since. The uplink's own handshake takes a
-      beat longer than this call, so the row can appear offline for a moment before it goes green —
-      a beat, where it used to be a restart.
+      The roster is what replaces the setup callout with a real machine, and it does not refresh
+      itself: the relay has a new machine and this client has not asked since. The uplink's own
+      handshake takes a beat longer than this call, so the real row can appear offline briefly
+      before it goes green — a beat, where it used to be a restart.
 
       **`connectRelayFanout` is not what asks.** It redials the pool, which is what puts the new
       machine's *sessions* on the wire; the roster is a `GET /machines` owned by the registry in
       `AppShell`, and nothing in a redial touches it. This line used to be the whole of the claim
       above, and the consequence was the defect it was written to prevent: you enrolled your own box,
-      the row never appeared, and the sidebar went on offering to enrol it until the app was
+      the real machine never appeared, and the sidebar went on offering to enrol it until the app was
       restarted. `machineRosterIsStale` is the half that was missing.
     */
     machineRosterIsStale();

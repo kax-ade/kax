@@ -15,7 +15,7 @@ import { cn } from "../lib/utils.js";
 /** Every checkout of the active project on a machine the roster knows: where a project plugin may open. */
 export function pluginProjectTargets(model: ChatListModel): PluginProjectCandidate[] {
   if (!model.active || model.active.kind === "none") return [];
-  return model.hosts.filter((host) => host.known && !host.pending).flatMap((host) =>
+  return model.hosts.filter((host) => host.known).flatMap((host) =>
     host.paths.map(({ path }) => ({ machineId: host.machineId, machineName: host.name, workspacePath: normalize(path) })),
   );
 }
