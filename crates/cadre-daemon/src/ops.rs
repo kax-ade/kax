@@ -1201,7 +1201,9 @@ impl SessionManager {
                     );
                     return Next::Done;
                 };
-                if session.interrupting {
+                // Queueable SDK input can wait safely without starting a turn while Stop
+                // is pending. A simultaneous queue.flush must not discard that message.
+                if session.interrupting && (!command.queue_when_busy || has_terminal) {
                     state.reply_error(ctx, &session_id, "interruption in progress; retry after it finishes", Some(&msg_id));
                     return Next::Done;
                 }
@@ -1289,7 +1291,7 @@ impl SessionManager {
                     let busy = state
                         .sessions
                         .get(&session_id)
-                        .is_some_and(|s| *s.lifecycle.state() != SessionActivityState::Idle);
+                        .is_some_and(|s| s.interrupting || *s.lifecycle.state() != SessionActivityState::Idle);
                     if busy {
                         let now = state.now();
                         let queued = state

@@ -393,6 +393,49 @@ async fn issue_646_natural_completion_during_stop_does_not_advance_the_queue() {
 }
 
 #[tokio::test]
+async fn issue_646_queueable_input_waits_during_stop_and_flush() {
+    for flush in [false, true] {
+        let (h, events) = busy().await;
+        let replies = Sink::new();
+        let ctx = common::ctx("c-1", Some(("u-1", "Ann")), &replies);
+        let agent = h.adapter.last_session().unwrap();
+        let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+        agent.hold_interrupt(gate.clone());
+        let command = if flush { flush_cmd("u-1") } else {
+            ClientCommand::SessionInterrupt(cadre_protocol::generated::SessionInterrupt {
+                r#type: "session.interrupt".into(), session_id: SESSION.into(), user_id: "u-1".into(),
+            })
+        };
+        let interrupt = h.manager.handle(command, &ctx);
+        let concurrent_input = async {
+            for _ in 0..1000 {
+                if agent.interrupts() == 1 { break; }
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(agent.interrupts(), 1);
+            // Even after the vendor's natural completion has made the lifecycle idle,
+            // the still-pending interrupt must keep this input in the queue.
+            end_turn(&h, &events).await;
+            h.manager.handle(queued("send after confirmation"), &ctx).await;
+            assert!(replies.errors().is_empty(), "queueable input must not be refused");
+            assert_eq!(queue_now(&h.out), ["send after confirmation"]);
+            assert!(sent(&h).is_empty());
+            gate.notify_one();
+        };
+        tokio::join!(interrupt, concurrent_input);
+        h.settle().await;
+        if flush {
+            assert_eq!(sent(&h), ["send after confirmation"]);
+            assert!(queue_now(&h.out).is_empty());
+        } else {
+            assert!(sent(&h).is_empty(), "Stop must keep the queued message waiting");
+            assert_eq!(queue_now(&h.out), ["send after confirmation"]);
+        }
+        h.manager.stop_all().await;
+    }
+}
+
+#[tokio::test]
 async fn issue_646_stop_waits_for_an_already_idle_vendors_queued_completion() {
     let (h, events) = busy().await;
     let ctx = quiet_ctx("c-1", Some(("u-1", "Ann")));
