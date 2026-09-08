@@ -1108,6 +1108,16 @@ describe("PluginBridgeSession forwarding to a service", () => {
     expect(call).not.toHaveBeenCalled();
   });
 
+  it("does not ask the daemon on behalf of a disabled plugin, service or not", async () => {
+    const call = vi.fn(async () => ({ answered: true }));
+    setPluginHostRuntime({ ...stubRuntime(), call });
+    setMachinePlugins("m", [{ manifest: manifestWith(SERVICE), enabled: false }]);
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
+
+    expect(await session.handle(forwardRequest())).toMatchObject({ type: "cadre-plugin-bridge.error", message: 'no handler registered for "status"' });
+    expect(call).not.toHaveBeenCalled();
+  });
+
   it("lets a registered method win over the forward", async () => {
     const call = vi.fn(async () => ({ answered: "daemon" }));
     setPluginHostRuntime({ ...stubRuntime(), call });

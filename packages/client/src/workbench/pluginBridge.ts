@@ -540,15 +540,19 @@ function getPluginBridgeMethod(
  * reload revokes it with everything else.
  *
  * `undefined` -- and therefore the usual "no handler registered" refusal -- when the frame has no
- * machine, no roster has been read for its machine, the roster does not list the plugin, or the
- * plugin declares no service. A pending roster is refused rather than awaited: a frame that is
+ * machine, no roster has been read for its machine, the roster does not list the plugin, the
+ * plugin is turned off, or it declares no service. The daemon would refuse a disabled plugin's
+ * call itself, but a client that knows the plugin is off should not even ask on its behalf: the
+ * pane disposes such a frame's session, and this is the check for the call that races the
+ * disposal. A pending roster is refused rather than awaited: a frame that is
  * up before its machine's `machine.plugins.result` has landed retries, exactly as it would for
  * any other refusal, and the bridge holds no promise open on its behalf.
  */
 function forwardingRegistration(request: PluginBridgeCallRequest): PluginBridgeMethodRegistration | undefined {
   if (request.machineId === undefined) return undefined;
   const plugin = machinePlugin(request.machineId, request.pluginId);
-  if (!plugin?.manifest.contributions.some((contribution) => contribution.kind === "service")) return undefined;
+  if (!plugin?.enabled) return undefined;
+  if (!plugin.manifest.contributions.some((contribution) => contribution.kind === "service")) return undefined;
   return {
     handler: (params, identity) => {
       // The guard has already matched `identity.machineId` against the request's, and the
