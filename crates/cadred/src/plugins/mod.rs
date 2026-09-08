@@ -44,9 +44,10 @@ const PLUGIN_ASSET_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Chunk size, the filesystem's (`fs.readFile.chunk`): one shape for every reassembler.
 const ASSET_CHUNK_BYTES: usize = 256 * 1024;
 
-/// The MIME type of a package file the manifest can name, by extension. The schema
-/// (`PluginAssetPath`) admits exactly these three; anything else is a path the daemon refuses
-/// before it reaches here, and is typed as opaque bytes if it ever did.
+/// The MIME type of a package file the manifest can name, by extension. The Zod schema
+/// (`PluginAssetPath`) admits exactly these three extensions, but the generated Rust type is a
+/// plain `String` and the daemon does not re-check the regex -- `readable_paths` is the gate -- so
+/// a hand-written manifest naming `frame/x.htm` reaches the fallback and is typed as opaque bytes.
 fn asset_content_type(path: &str) -> &'static str {
     match path.rsplit_once('.').map(|(_, ext)| ext) {
         Some("html") => "text/html",
@@ -56,30 +57,35 @@ fn asset_content_type(path: &str) -> &'static str {
     }
 }
 
-/// Read one package file, blocking, with the two checks the manifest cannot make for it. `Err` is
-/// the sentence the caller is refused with.
+/// Read one of `package`'s files, blocking, with the two checks the manifest cannot make for it.
+/// `Err` is the sentence the caller is refused with, led by the plugin's display name.
 ///
 /// - **Containment after resolution.** `readable_paths` authorizes the *lexical* path, and the
 ///   loader refuses one that names a parent -- but a package entry that is a symlink resolves
 ///   wherever it points, and a package this daemon did not ship is a stranger's archive. So the
 ///   file and the package directory are both canonicalized and the one must lie under the other;
 ///   a frame document that is really `~/.cadre/user.json` is refused here, not served.
-/// - **The cap before the read**, from the file's metadata, so a file over it costs a `stat` and
-///   not a 65 MiB allocation; and again after, since the length can move in between.
-fn read_asset(dir: &Path, path: &str) -> Result<Vec<u8>, String> {
-    let could_not = |err: std::io::Error| format!("{path} could not be read: {err}");
-    let file = dir.join(path);
-    let resolved = std::fs::canonicalize(&file).map_err(could_not)?;
-    let root = std::fs::canonicalize(dir).map_err(could_not)?;
+/// - **The cap before the read**, from the open handle's metadata, so a file over it costs a
+///   `stat` and not a 65 MiB allocation. One handle for the stat and the read, as `fs.readFile`
+///   does, so the file checked is the file read; and the read itself is bounded at the cap plus
+///   one byte, since the length can still grow under the handle.
+fn read_asset(package: &LoadedPackage, path: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let name = &package.manifest.name;
+    let could_not = |err: std::io::Error| format!("{name}: {path} could not be read: {err}");
+    let resolved = std::fs::canonicalize(package.dir.join(path)).map_err(could_not)?;
+    let root = std::fs::canonicalize(&package.dir).map_err(could_not)?;
     if !resolved.starts_with(&root) {
-        return Err(format!("{path} resolves outside the package"));
+        return Err(format!("{name}: {path} resolves outside the package"));
     }
-    let too_large = || format!("{path} is larger than a plugin asset may be");
-    let declared = std::fs::metadata(&resolved).map_err(could_not)?.len();
+    let too_large = || format!("{name}: {path} is larger than a plugin asset may be");
+    let file = std::fs::File::open(&resolved).map_err(could_not)?;
+    let declared = file.metadata().map_err(could_not)?.len();
     if declared > PLUGIN_ASSET_MAX_BYTES as u64 {
         return Err(too_large());
     }
-    let bytes = std::fs::read(&resolved).map_err(could_not)?;
+    let mut bytes = Vec::with_capacity(declared as usize);
+    file.take(PLUGIN_ASSET_MAX_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(could_not)?;
     if bytes.len() > PLUGIN_ASSET_MAX_BYTES {
         return Err(too_large());
     }
@@ -953,7 +959,8 @@ impl PluginsShared {
     ///
     /// Every refusal is answered on `ctx.reply` as the out-of-band error, correlated by
     /// `request_id`, for the rule [`answer`] states: a caller with no reply waits out its deadline
-    /// instead of learning why. The read runs off the executor; callers spawn this.
+    /// instead of learning why. The roster scan and the read both run off the executor -- a roster
+    /// read is two directory walks and a manifest parse per package -- and callers spawn this.
     pub async fn answer_asset_read(
         &self,
         cmd: &MachinePluginsAssetReadCmd,
@@ -961,20 +968,23 @@ impl PluginsShared {
         now: &(dyn Fn() -> String + Send + Sync),
     ) {
         let refuse = |message: String| ctx.reply(error(&message, Some(cmd.request_id.clone()), now));
-        let Some(package) = self.package(&cmd.plugin_id) else {
-            return refuse(UnknownPlugin(cmd.plugin_id.clone()).to_string());
-        };
-        if !package.readable_paths().iter().any(|path| path == &cmd.path) {
-            return refuse(format!("{} does not provide {}", package.manifest.name, cmd.path));
-        }
-        // Before the read, as `fs.readFile` refuses `no-binary-channel` before it opens the file:
-        // content a transport cannot carry is refused up front, never silently dropped.
-        if !ctx.supports_binary() {
-            return refuse("this connection cannot carry a plugin asset".to_string());
-        }
-        let dir = package.dir.clone();
+        let store = self.store();
+        let plugin_id = cmd.plugin_id.clone();
         let path = cmd.path.clone();
-        let read = tokio::task::spawn_blocking(move || read_asset(&dir, &path)).await;
+        let supports_binary = ctx.supports_binary();
+        let read = tokio::task::spawn_blocking(move || {
+            let package = store.package(&plugin_id).ok_or_else(|| UnknownPlugin(plugin_id.clone()).to_string())?;
+            if !package.readable_paths().iter().any(|named| named == &path) {
+                return Err(format!("{} does not provide {path}", package.manifest.name));
+            }
+            // Before the read, as `fs.readFile` refuses `no-binary-channel` before it opens the
+            // file: content a transport cannot carry is refused up front, never silently dropped.
+            if !supports_binary {
+                return Err("this connection cannot carry a plugin asset".to_string());
+            }
+            read_asset(&package, &path)
+        })
+        .await;
         let bytes = match read {
             Ok(Ok(bytes)) => bytes,
             Ok(Err(message)) => return refuse(message),
@@ -1155,7 +1165,9 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
                 // A package file, for any role: what the Store and the pane show. Spawned, and on
                 // the caller's *owned* relay context (the `fs.readFile` route), because the frames
                 // go out on the bulk channel after a blocking read this connection's other commands
-                // should not wait behind.
+                // should not wait behind. The trade is the one the Node arm below makes: the frames
+                // may land after the answers to commands sent later on this connection, which a
+                // `requestId`-correlated stream tolerates and an ordered command would not.
                 if let ClientCommand::MachinePluginsAssetReadCmd(cmd) = &command {
                     let shared = Arc::clone(&self.shared);
                     let ctx = crate::fs::RelayFsContext::of(caller);
@@ -1847,10 +1859,12 @@ mod tests {
             self.events()
         }
 
-        /// The bulk frames once the spawned read has run -- `settled` for the binary channel.
+        /// The bulk frames once the spawned read has sent its **last** one -- `settled` for the
+        /// binary channel, waiting for `final` rather than the first frame so a multi-frame read is
+        /// whole when it is read back.
         async fn binary_settled(&self) -> Vec<(cadre_protocol::generated::BinaryFrameHeader, Vec<u8>)> {
             for _ in 0..50 {
-                if !self.frames.lock().unwrap().is_empty() {
+                if self.frames.lock().unwrap().iter().any(|(header, _)| header.r#final == Some(true)) {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -2616,7 +2630,7 @@ mod tests {
             let events = wire.events.lock().unwrap().clone();
             assert_eq!(events.len(), 1, "{plugin}/{path}: one refusal");
             let DaemonEvent::SessionEvent(refusal) = &events[0] else { panic!("{plugin}/{path}: {:?}", events[0]) };
-            assert_eq!(refusal.request_id.as_deref(), Some("a-1"), "{plugin}/{path}: correlated");
+            assert_eq!((refusal.event.kind, refusal.request_id.as_deref()), (EventKind::Error, Some("a-1")), "{plugin}/{path}: an error, correlated");
             assert!(message_of(&events[0]).contains(path) || message_of(&events[0]).contains(plugin), "{}", message_of(&events[0]));
         }
 
@@ -2686,14 +2700,28 @@ mod tests {
         assert!(message_of(&events[0]).contains("outside the package"), "{}", message_of(&events[0]));
     }
 
+    /// Removes a fixture's whole directory when dropped -- on the way out of the test and on the
+    /// way out of a panic alike. `fixture()` clears only its *own* previous run (the name carries
+    /// the pid), so a test that sizes a file the cap's worth must not leave it for the next run.
+    struct RemoveOnDrop(PathBuf);
+
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// An oversized package file is one refusal and no frames. (`read_asset` checks the size from
-    /// the metadata before reading, so this costs a `stat` rather than the allocation the cap
-    /// exists to prevent -- a property this test cannot observe, only the refusal.)
+    /// the open handle's metadata before reading, so this costs a `stat` rather than the
+    /// allocation the cap exists to prevent -- a property this test cannot observe, only the refusal.)
     #[tokio::test]
     async fn an_asset_over_the_cap_is_refused() {
-        let (_, roots) = fixture("asset-read-cap");
+        let (state, roots) = fixture("asset-read-cap");
+        let _fixture = RemoveOnDrop(state.parent().expect("the fixture root").to_path_buf());
         let frame = roots.bundled.clone().unwrap().join("desktop-pet").join("frame").join("desktop-pet.widget.html");
-        // A sparse file one byte over the cap: sized without writing 64 MiB to disk.
+        // Sized by `set_len` rather than written, since nothing reads past the `stat`. Not free on
+        // every filesystem -- NTFS allocates the length rather than leaving it sparse -- which is
+        // why the guard above takes the whole fixture with it. Seven leaked copies were 455 MB.
         let file = std::fs::File::create(&frame).unwrap();
         file.set_len(PLUGIN_ASSET_MAX_BYTES as u64 + 1).unwrap();
         drop(file);
@@ -2702,8 +2730,9 @@ mod tests {
         shared.answer_asset_read(&asset_read("desktop-pet", "frame/desktop-pet.widget.html"), wire.clone(), &now).await;
         assert!(wire.frames.lock().unwrap().is_empty());
         let events = wire.events.lock().unwrap().clone();
-        assert_eq!(events.len(), 1, "{events:?}");
-        assert!(message_of(&events[0]).contains("larger than a plugin asset may be"), "{}", message_of(&events[0]));
+        let [DaemonEvent::SessionEvent(refusal)] = events.as_slice() else { panic!("{events:?}") };
+        assert_eq!((refusal.event.kind, refusal.request_id.as_deref()), (EventKind::Error, Some("a-1")));
+        assert_eq!(message_of(&events[0]), "Desktop Pet: frame/desktop-pet.widget.html is larger than a plugin asset may be");
     }
 
     /// Over a relay **any role** reads an asset -- a collaborator's Store shows the same icons and
