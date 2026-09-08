@@ -181,6 +181,15 @@ declare global {
      * reached the platform, and there is no other way to see it from outside the page.
      */
     __cadreOpenExternal?: string[];
+    /**
+     * Every package install the Plugin Store put on the wire, as the JSON of its source, in order.
+     *
+     * A *record* rather than a working stub, for `__cadreOpenExternal`'s reason and one more: the
+     * claim `plugin-store-install-dialog` needs is that a URL this page refuses **never reaches the
+     * daemon**, and "nothing installed" is equally true of a send whose effect happened not to show.
+     * The list is the only way to tell those apart from outside the page.
+     */
+    __cadrePluginInstalls?: string[];
     /** Workbench handle for e2e/workbench.spec.ts; see `WorkbenchBoot`. */
     __cadreWorkbench?: {
       panes: {
@@ -9349,6 +9358,38 @@ export const SCENARIOS: Scenario[] = [
         {
           ...controller,
           readMachinePlugins: async () => ({ plugins, broken, installing: [] }),
+        },
+        <PluginStorePage />,
+      );
+    },
+  },
+  {
+    id: "plugin-store-install-dialog",
+    title: "Plugin Store — confirming a package",
+    description:
+      "The one thing between a person and a package that runs with the daemon's authority. *Add from URL…* "
+      + "refuses a URL this page cannot accept beside the box, without sending anything, and an admissible "
+      + "one opens the confirmation — whose fixed sentence is the whole of this release's permission "
+      + "disclosure, since nothing here can show a manifest nobody in this window has opened.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: true }));
+      seedPluginRoster(store, "machine-studio", plugins);
+      // Reset on render, so a reload starts from nothing rather than from the previous page's sends.
+      window.__cadrePluginInstalls = [];
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachinePlugins: async () => ({ plugins, broken: [], installing: [] }),
+          // Recorded, not performed: see `__cadrePluginInstalls`. The roster it answers with is the
+          // one it was given, so nothing new appears -- this scenario is about the dialog, and
+          // installing for real is `e2e/plugin-install.spec.ts`'s job against a real daemon.
+          installMachinePlugin: async (_machineId, source) => {
+            (window.__cadrePluginInstalls ??= []).push(JSON.stringify(source));
+            return { plugins, broken: [], installing: [] };
+          },
         },
         <PluginStorePage />,
       );

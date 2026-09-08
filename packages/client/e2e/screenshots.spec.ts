@@ -86,7 +86,7 @@ for (const mode of ["light", "dark"]) for (const width of [1280, 720]) {
   test(`captures plugin-polish-${mode}-${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1100 });
     await gotoScenario(page, "plugin-store-installed", { query: { mode } });
-    await settlePluginIcons(page, "plugin-store-installed");
+    await settlePluginIcons(page);
     await page.screenshot({ path: `screenshots/plugin-polish-${mode}-${width}.png` });
   });
 }
