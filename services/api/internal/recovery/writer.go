@@ -292,6 +292,165 @@ func (s *Session) ReplaceUserRecoveryCodeWrap(ctx context.Context, userID, recov
 		// neither does `GET /auth/recovery/code-wrap`'s 404 on the same path.
 		return fmt.Errorf("%w: no recovery key to re-wrap", ErrNotFound)
 	}
+	/*
+	 * The pairing, in the other direction -- and without it this route silently stops working.
+	 *
+	 * Repository.RootWraps prefers the *table*, so an update that touched only the column would
+	 * leave the pre-migration wrap winning: the relay would keep answering the old wrap, the code
+	 * the user has just written down would open nothing, and the only symptom would arrive the day
+	 * they tried to recover with it. Rotation is exactly the flow reached by someone who has
+	 * already lost their other options.
+	 *
+	 * `UpsertRootWrap` is not reused here: it re-runs HasRecoveryKey, whose `FOR UPDATE` the
+	 * statement above has already taken, and it would map its own miss to ErrNotFound after this
+	 * function has already established the precondition.
+	 */
+	if _, err := s.tx.ExecContext(ctx,
+		`INSERT INTO public."UserRootWrap" ("userId", kind, wrap)
+		 VALUES ($1, $2, $3)
+		 ON CONFLICT ("userId", kind) DO UPDATE
+		   SET wrap = EXCLUDED.wrap, "updatedAt" = CURRENT_TIMESTAMP`,
+		userID, string(RootWrapCode), recoveryCodeWrap); err != nil {
+		return fmt.Errorf("recovery: pairing a rotated code wrap to the root wrap table: %w", err)
+	}
+	return nil
+}
+
+// UpsertRootWrap writes one wrap of the user's root key, replacing any existing one of that kind.
+//
+// # Paired with the legacy column while it survives
+//
+// A `code` wrap is written to **both** `UserRootWrap` and `User."recoveryCodeWrap"`, for the
+// release in which migration 00013's read-through is live. The reader prefers the table, so a
+// divergence would not be *read* wrongly -- but a rollback to the previous binary reads only the
+// column, and an un-paired write would hand that binary a stale code. Pairing costs one statement
+// and makes the rollback lossless.
+//
+// A `password` wrap has no column to pair with and is written to the table alone. That asymmetry
+// is the honest shape of a rollback: the previous binary cannot know about password wraps, so an
+// account that adopted normal tier falls back to its recovery code, which is where it started.
+//
+// Provisioned is a real precondition, as it is for [Session.ReplaceUserRecoveryCodeWrap]: without
+// a `recoveryPublicKey` there is no root for a wrap to be a wrap *of*, and accepting one would
+// store key material that opens to a key nobody can name.
+func (s *Session) UpsertRootWrap(ctx context.Context, userID string, kind RootWrapKind, wrap string) error {
+	provisioned, err := s.HasRecoveryKey(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if !provisioned {
+		return fmt.Errorf("%w: no recovery key for a root wrap to wrap", ErrNotFound)
+	}
+	if _, err := s.tx.ExecContext(ctx,
+		`INSERT INTO public."UserRootWrap" ("userId", kind, wrap)
+		 VALUES ($1, $2, $3)
+		 ON CONFLICT ("userId", kind) DO UPDATE
+		   SET wrap = EXCLUDED.wrap, "updatedAt" = CURRENT_TIMESTAMP`,
+		userID, string(kind), wrap); err != nil {
+		return fmt.Errorf("recovery: writing a root wrap: %w", err)
+	}
+	if kind == RootWrapCode {
+		// Deliberately not `ReplaceUserRecoveryCodeWrap`: that reports ErrNotFound on a
+		// zero-row update, and the provisioned check above has already established the
+		// precondition. Re-deriving it here would turn a lost race into a confusing 404.
+		if _, err := s.tx.ExecContext(ctx,
+			`UPDATE public."User" SET "recoveryCodeWrap" = $2 WHERE "id" = $1`,
+			userID, wrap); err != nil {
+			return fmt.Errorf("recovery: pairing a root wrap to the legacy column: %w", err)
+		}
+	}
+	return nil
+}
+
+// DeleteRootWrap removes a `password` wrap. **Only `password`** -- see below.
+//
+// # Two refusals, and the second one is why this takes a `kind` at all
+//
+// The first is the last-wrap guard: a root wrap is the only server-side copy of the root key, so
+// deleting the last one destroys every archive that user owns -- silently, because nothing fails
+// until someone tries to read one months later.
+//
+// The second is that **a `code` wrap cannot be deleted through this route while the legacy column
+// survives**, and this is a rollback constraint rather than a product one. Raised in review, as a
+// concrete data-loss path: an account could add a password wrap, delete its code wrap (permitted
+// by the last-wrap guard, since one wrap remained), and then a `goose down` -- which drops
+// `UserRootWrap` -- or a rollback to a binary that reads only the column would leave it with *no*
+// usable wrap at all. The migration's own note claimed such an account "falls back to its
+// recovery code", which was false precisely for the accounts that had used this route.
+//
+// Refusing is better than making the down-migration clever, and it costs nothing: no caller wants
+// this. Adopting secure tier deletes the *password* wrap; adopting normal tier *adds* one. The
+// code wrap is the durable floor for as long as the column behind it is the rollback path, and the
+// migration that drops the column is the change that may lift this.
+//
+// Reports ErrNotFound when there was no such wrap, ErrLastRootWrap when there was and it was the
+// only one, and ErrUndeletableRootWrap for a `code` wrap. The caller distinguishes them: the first
+// is idempotent success from the user's point of view, the others are 409s.
+func (s *Session) DeleteRootWrap(ctx context.Context, userID string, kind RootWrapKind) error {
+	if kind != RootWrapPassword {
+		return fmt.Errorf("%w: only a password wrap can be removed", ErrUndeletableRootWrap)
+	}
+	/*
+	 * The `User` row lock comes first, and the order is the whole point.
+	 *
+	 * ReplaceUserRecoveryCodeWrap locks `User` (its UPDATE) and *then* upserts `UserRootWrap`.
+	 * This function used to lock `UserRootWrap` rows first, so the two took the same pair of locks
+	 * in opposite orders and could deadlock -- raised in review. Postgres would detect it and abort
+	 * one transaction, so the cost was a 500 rather than corruption, but a consistent lock order is
+	 * cheaper than an incident. Every writer in this file now takes `User` before `UserRootWrap`.
+	 */
+	if _, err := s.HasRecoveryKey(ctx, userID); err != nil {
+		return err
+	}
+	// Counted in Go over locked rows rather than by an aggregate, and that is forced rather than
+	// chosen: Postgres refuses `FOR UPDATE` beside an aggregate ("FOR UPDATE is not allowed with
+	// aggregate functions"), and without the lock two concurrent deletes of *different* kinds each
+	// see two wraps, each delete one, and the account is left with none.
+	//
+	// Row locks on the wraps are the right granularity: the second transaction's `SELECT ... FOR
+	// UPDATE` blocks on the first, then re-reads under READ COMMITTED and sees the survivor, so it
+	// refuses. A concurrent *insert* is not blocked, which is harmless -- it can only raise the
+	// count, and refusing a delete because a third wrap appeared is the safe direction.
+	rows, err := s.tx.QueryContext(ctx,
+		`SELECT kind FROM public."UserRootWrap" WHERE "userId" = $1 FOR UPDATE`, userID)
+	if err != nil {
+		return fmt.Errorf("recovery: locking root wraps: %w", err)
+	}
+	var total, matching int
+	for rows.Next() {
+		var found RootWrapKind
+		if err := rows.Scan(&found); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("recovery: scanning a root wrap kind: %w", err)
+		}
+		total++
+		if found == kind {
+			matching++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("recovery: iterating root wraps: %w", err)
+	}
+	// Closed before the writes below: the rows are on the same transaction, and leaving the
+	// cursor open would have the DELETE contend with a live portal on its own locks.
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("recovery: closing the root wrap cursor: %w", err)
+	}
+	if matching == 0 {
+		return fmt.Errorf("%w: no root wrap of that kind", ErrNotFound)
+	}
+	if total <= 1 {
+		return fmt.Errorf("%w: refusing to leave the account with no way to reach its root key", ErrLastRootWrap)
+	}
+	if _, err := s.tx.ExecContext(ctx,
+		`DELETE FROM public."UserRootWrap" WHERE "userId" = $1 AND kind = $2`,
+		userID, string(kind)); err != nil {
+		return fmt.Errorf("recovery: deleting a root wrap: %w", err)
+	}
+	// No legacy-column pairing here, and none is needed: `kind` is `password` by the guard at the
+	// top, and the column only ever holds a code wrap. The branch that used to clear it went with
+	// the ability to delete a code wrap at all.
 	return nil
 }
 

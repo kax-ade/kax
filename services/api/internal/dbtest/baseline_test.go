@@ -103,6 +103,11 @@ var addedAfterBaseline = map[string]string{
 	// not exist there; it holds counts and no message text, the content staying in the end-to-end
 	// encrypted event log.
 	"Mention": "migration 00009; who is owed an answer to an @-mention, and in which conversation",
+	// Migration 00013. Several independent wraps of one unchanged root key, replacing the single
+	// `User."recoveryCodeWrap"` column -- which is deliberately still there and read through for
+	// one release, so this table is additive rather than a move. Prisma had no equivalent because
+	// there was exactly one wrap and exactly one passphrase kind.
+	"UserRootWrap": "migration 00013; one row per passphrase that can open a user's root key",
 }
 
 // columnsAddedAfterBaseline is the same list for columns a later migration adds to a table the

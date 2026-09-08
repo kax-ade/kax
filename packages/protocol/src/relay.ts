@@ -1074,12 +1074,62 @@ export const RecoveryProvisionRequest = z.object({
 });
 export type RecoveryProvisionRequest = z.infer<typeof RecoveryProvisionRequest>;
 
+/** The passphrase kinds that can open a user's root key. See {@link RecoveryStatusResponse}. */
+export const RootWrapKindSchema = z.enum(["password", "code"]);
+export type RootWrapKind = z.infer<typeof RootWrapKindSchema>;
+
 export const RecoveryStatusResponse = z.object({
   provisioned: z.boolean(),
   recoveryPublicKey: z.string().nullable(),
   devicesMissingWrap: z.array(z.string()), // deviceIds of this user's active devices with no wrap yet
+  /**
+   * Which passphrases can reach this account's root, sorted.
+   *
+   * **`.optional()` rather than `.default([])`, and the difference is not cosmetic.** A `.default`
+   * makes the field optional on input and *required* on the inferred output type -- which would be
+   * a lie here, because `getRecoveryStatus` casts the JSON (`as RecoveryStatusResponse`) instead of
+   * parsing it, so no default is ever applied at runtime. A relay predating `UserRootWrap` omits
+   * the field, the type would claim an array, and the first `.includes()` would throw on
+   * `undefined`. Optional makes the compiler force the guard that reality requires.
+   */
+  rootWrapKinds: z.array(RootWrapKindSchema).optional(),
+  /**
+   * True when no `password` wrap exists, i.e. when the password cannot reach the root.
+   *
+   * Redundant with `rootWrapKinds` by construction, and sent anyway so that the security claim has
+   * exactly one definition -- the server's `recovery.SecureTier` -- rather than one per client that
+   * re-derives it.
+   *
+   * Optional for the same reason as the field above, and note which way an absent value has to be
+   * read: **not** as `true`. "This relay did not tell me" and "this account's password cannot reach
+   * its root" are different facts, and conflating them would advertise a security property that was
+   * never asserted. A client with no answer should say so rather than claim the stronger tier.
+   */
+  secure: z.boolean().optional(),
 });
 export type RecoveryStatusResponse = z.infer<typeof RecoveryStatusResponse>;
+
+/** `GET /auth/recovery/root-wrap/{kind}`: one wrap of the root, with the key it is a wrap of. */
+export const RootWrapResponse = z.object({
+  recoveryPublicKey: z.string(),
+  kind: RootWrapKindSchema,
+  wrap: z.string(),
+});
+export type RootWrapResponse = z.infer<typeof RootWrapResponse>;
+
+/**
+ * The body of `PUT /auth/recovery/root-wrap/{kind}`, carrying the wrap and **nothing else**.
+ *
+ * The same deliberate absence as {@link RecoveryCodeWrapReplaceRequest} below: no field for a
+ * `recoveryPublicKey`, because writing a new one beside a new wrap orphans every `ArchiveKeyWrap`,
+ * `UserRecoveryWrap` and `RecoveryShare` sealed to the old one -- silently and unrecoverably. The
+ * kind is the path segment rather than a member, so a request cannot name one kind in its URL and
+ * another in its body.
+ */
+export const RootWrapPutRequest = z.object({
+  wrap: z.string().min(1),
+});
+export type RootWrapPutRequest = z.infer<typeof RootWrapPutRequest>;
 
 /**
  * A replacement for `User.recoveryCodeWrap`, carrying the wrap and **deliberately nothing else**.

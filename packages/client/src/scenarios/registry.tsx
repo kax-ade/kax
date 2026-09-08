@@ -8701,6 +8701,66 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "settings-account-tier-normal",
+    title: "Settings - Account (normal tier)",
+    description: "An account whose password unlocks its data, with the switch to secure offered.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      store.setState({ servers: [{ ...RELAY_USER, usk: accountKey.secretKey }] });
+      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
+        provisioned: true,
+        recoveryPublicKey: accountKey.publicKey,
+        devicesMissingWrap: [],
+        rootWrapKinds: ["code", "password"],
+        secure: false,
+      });
+      return renderComponent(store, controller, <AccountSettings statusImpl={statusImpl} />);
+    },
+  },
+  {
+    id: "settings-account-tier-secure",
+    title: "Settings - Account (secure tier)",
+    description: "An account whose password cannot reach its root; only the switch to normal is offered.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      store.setState({ servers: [{ ...RELAY_USER, usk: accountKey.secretKey }] });
+      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
+        provisioned: true,
+        recoveryPublicKey: accountKey.publicKey,
+        devicesMissingWrap: [],
+        rootWrapKinds: ["code"],
+        secure: true,
+      });
+      return renderComponent(store, controller, <AccountSettings statusImpl={statusImpl} />);
+    },
+  },
+  {
+    id: "settings-account-tier-consent",
+    title: "Settings - Account (secure tier consent)",
+    description: "The caveat read before secure tier is adopted, while the password still works.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      store.setState({ servers: [{ ...RELAY_USER, usk: accountKey.secretKey }] });
+      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
+        provisioned: true,
+        recoveryPublicKey: accountKey.publicKey,
+        devicesMissingWrap: [],
+        rootWrapKinds: ["code", "password"],
+        secure: false,
+      });
+      return renderComponent(
+        store,
+        controller,
+        <AutoClickByLabel label="Switch to secure">
+          <AccountSettings statusImpl={statusImpl} />
+        </AutoClickByLabel>,
+      );
+    },
+  },
+  {
     id: "recovery-ceremony",
     title: "Recovery Ceremony",
     description: "Manual quorum share entry for guardian or org-key recovery.",

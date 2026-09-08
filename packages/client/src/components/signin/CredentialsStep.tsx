@@ -26,7 +26,18 @@ import { Label } from "../ui/label.js";
  * account **exists** at that point: registering again would answer 409 and telling the user to
  * "try again" would walk them into it. They are told to sign in instead.
  */
-export type Credentials = { token: string; refreshToken: string; userId: string; displayName: string };
+/**
+ * `password` is carried so enrolment can open this account's password wrap, which is what lets a
+ * second machine complete without a recovery code. It is held for the length of the sign-in and
+ * never persisted -- the wrap it opens is what gets stored.
+ */
+export type Credentials = {
+  token: string;
+  refreshToken: string;
+  userId: string;
+  displayName: string;
+  password?: string;
+};
 
 /**
  * The relay's minimum, named once because three things depend on the same number: the button, the
@@ -140,7 +151,9 @@ export function CredentialsStep({
     setPhase({ kind: "busy" });
     try {
       if (mode === "signin") {
-        onAuthenticated(await login(relayUrl, email.trim(), password, fetchImpl));
+        // The password rides along so enrolment can open this account's password wrap. See
+        // `Credentials`.
+        onAuthenticated({ ...(await login(relayUrl, email.trim(), password, fetchImpl)), password });
         return;
       }
 
@@ -162,7 +175,7 @@ export function CredentialsStep({
       // Verification is off, so the account is usable now. The password is still in this
       // component's state, so log in with it rather than making the user type it twice.
       try {
-        onAuthenticated(await login(relayUrl, email.trim(), password, fetchImpl));
+        onAuthenticated({ ...(await login(relayUrl, email.trim(), password, fetchImpl)), password });
       } catch (err) {
         // The account was created. Do not offer "try again" -- that is a 409.
         setPhase({
