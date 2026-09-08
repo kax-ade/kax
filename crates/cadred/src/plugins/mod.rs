@@ -181,6 +181,10 @@ impl PluginsStore {
                         platform: installed.platform,
                     }),
                     shadowed: package.shadowed.map(|version| PluginShadowed { version }),
+                    // What the loader saw at the package root, never what the manifest claimed:
+                    // the client draws it only when it is here, so a package with no file falls
+                    // back to the manifest's glyph rather than asking for bytes that do not exist.
+                    icon_file: package.icon_file,
                     manifest: package.manifest,
                 }
             })
@@ -1302,7 +1306,9 @@ pub(crate) mod test_support {
             let out = bundled.join(&manifest.id);
             std::fs::create_dir_all(&out).expect("package dir");
             std::fs::copy(&manifest_path, out.join("manifest.json")).expect("copy manifest");
-            if let Some(icon) = manifest.icon {
+            // Probed off the source directory, the way the loader probes the package it reads: the
+            // manifest's `icon` is a glyph and a tone, and names no file at all.
+            if let Some(icon) = packages::discovered_icon_file(&entry.path()) {
                 std::fs::write(out.join(packages::icon_file_name(icon)), "<svg/>").expect("icon file");
             }
             for contribution in &manifest.contributions {

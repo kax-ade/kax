@@ -24,6 +24,8 @@ import {
 } from "./assetStudioTransfers.js";
 import { setPluginHostRuntime, type PluginAnchorState, type PluginHostRuntime } from "./hostRuntime.js";
 import { createEnginePluginAssetSource } from "./pluginAssetClient.js";
+import { isPluginInstalled } from "../workbench/pluginScope.js";
+import { installPluginWidgetStorage, readPluginWidgetPrefs } from "../workbench/pluginWidgets.js";
 import { PluginClient, type PluginIdentity } from "./pluginClient.js";
 import { setPluginAssetSource } from "../workbench/pluginAssets.js";
 
@@ -37,7 +39,7 @@ import { setPluginAssetSource } from "../workbench/pluginAssets.js";
 export type PluginWriteState = Pick<
   SessionState,
   "active" | "contexts" | "servers" | "userId" | "presence" | "sessions"
-> & Partial<Pick<SessionState, "machines" | "machineAccess" | "relayScoped" | "machineAccessStatus">>;
+> & Partial<Pick<SessionState, "machines" | "machineAccess" | "relayScoped" | "machineAccessStatus" | "installedPlugins" | "pluginWidgets" | "setPluginWidgets">>;
 
 /** The absolute workspace owned by this exact machine/session pair, if it is still live. */
 export function pluginSessionWorkspace(
@@ -161,6 +163,34 @@ export function pluginAgentSessions(state: PluginWriteState, identity: PluginIde
  */
 export const PLUGIN_HOST_CALL_TIMEOUT_MS = 125_000;
 
+/** The `localStorage` key widget preferences lived under before they joined the GUI document. */
+export const LEGACY_WIDGET_PREFS_KEY = "cadre.pluginWidgets";
+
+/**
+ * Widget preferences live in `Settings.pluginWidgets` now (spec §5). Installs the workbench's
+ * persistence seam over the store, and adopts the old `localStorage` document exactly once: when the
+ * store holds nothing and the key is present, its entries move over and the key goes, so a viewer
+ * keeps where they had parked the pet and never sees two copies disagree.
+ */
+export function installWidgetPrefs(store: { getState(): Pick<PluginWriteState, "pluginWidgets" | "setPluginWidgets"> }): () => void {
+  try {
+    const legacy = globalThis.localStorage?.getItem(LEGACY_WIDGET_PREFS_KEY);
+    if (legacy !== null && legacy !== undefined) {
+      if (Object.keys(store.getState().pluginWidgets ?? {}).length === 0) {
+        const adopted = readPluginWidgetPrefs(JSON.parse(legacy));
+        if (Object.keys(adopted).length > 0) store.getState().setPluginWidgets?.(adopted);
+      }
+      globalThis.localStorage?.removeItem(LEGACY_WIDGET_PREFS_KEY);
+    }
+  } catch {
+    // An unreadable legacy document is dropped; the store's own copy stands.
+  }
+  return installPluginWidgetStorage({
+    read: () => store.getState().pluginWidgets,
+    write: (next) => store.getState().setPluginWidgets?.(next),
+  });
+}
+
 /** What {@link installPluginHost} needs from the boot path, and nothing more. */
 export interface PluginHostDeps {
   engine: Engine;
@@ -185,8 +215,8 @@ export interface InstalledPluginHost {
   readonly transfers: AssetStudioTransfers;
   readonly runtime: PluginHostRuntime;
   /**
-   * Un-install both seams (the runtime and the asset source), unregister every plugin's methods
-   * and dispose both clients.
+   * Un-install all three seams (the runtime, the asset source and the widget-preference storage),
+   * unregister every plugin's methods and dispose both clients.
    *
    * In that order, and the order is the point: the seams go first, so a bridge call that races the
    * teardown finds no runtime and refuses, rather than reaching a disposed client and being told
@@ -257,6 +287,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
       return pluginTargetWritable(store.getState(), { machineId, sessionId, workspacePath, contextId });
     },
     anchorState: (anchors) => pluginAnchorState(store.getState(), anchors),
+    isPluginInstalled: (pluginId) => isPluginInstalled(store.getState().installedPlugins, pluginId),
     // Any store change may move a machine or a chat; the pane compares the derived state and acts
     // only when it changed, so a listener per open tab is cheap.
     onAnchorStateChanged: (listener) => store.subscribe?.(listener) ?? (() => {}),
@@ -304,9 +335,11 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
   };
 
   const uninstall = setPluginHostRuntime(runtime);
-  // The other seam this host fills: a package's frame document and icon, read from the machine
-  // that holds it through the same engine (`workbench/pluginAssets.ts`).
+  // The other two seams this host fills. A package's frame document and icon, read from the machine
+  // that holds it through the same engine (`workbench/pluginAssets.ts`) --
   const uninstallAssets = setPluginAssetSource(createEnginePluginAssetSource(engine));
+  // -- and where each widget sits, which lives in the GUI document rather than a localStorage key.
+  const uninstallWidgets = installWidgetPrefs(store);
   // Every bundled plugin registers against the one seam, keyed by plugin and contribution.
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterUiStudio = registerUiStudioBridge();
@@ -347,6 +380,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
       lifetime.abort();
       uninstall();
       uninstallAssets();
+      uninstallWidgets();
       unregister();
       // `transfers` before `client`: disposing the transfers fails its open transfers *through* the
       // calls they were opened under, and those calls are the client's. The other order would fail

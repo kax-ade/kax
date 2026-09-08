@@ -3,7 +3,8 @@
 // shims to an imported module, which puts a `#!` line where esbuild refuses it.)
 //
 //   manifest.json                copied
-//   icon.svg | icon.png          copied when the manifest names one
+//   icon.svg | icon.png          copied when one is at the package root (discovered, not declared:
+//                                the manifest's `icon` is a glyph/tone pair, never a file name)
 //   frame/<contribution>.html    one `vite build -c vite.plugin.config.ts` per editor/widget
 //                                contribution (Rollup allows `inlineDynamicImports` for one input)
 //   service/…                    the service files, the shared IPC helper, and a hoisted --prod
@@ -130,6 +131,16 @@ export function verifyServiceFiles(manifest, triple, serviceDir) {
 }
 
 /**
+ * The icon file at a package root, or `undefined`. Probed rather than read off the manifest, and in
+ * the same order the daemon probes (`crates/cadred/src/plugins/packages.rs::icon_file_name`):
+ * `icon.svg` wins over `icon.png`. The manifest's `icon` is a glyph/tone pair the client draws, so
+ * nothing declares this name and a package cannot claim a file it does not have.
+ */
+export function packageIconFile(dir) {
+  return ["icon.svg", "icon.png"].find((name) => existsSync(join(dir, name)));
+}
+
+/**
  * One package. `manifest.json` is written **last**: a build that dies inside `pnpm install` leaves a
  * directory with frames and no `node_modules`, and without its manifest that directory is not a
  * package to anything that reads one (`listPackages` here, `pack-sidecar.mjs`, the daemon).
@@ -138,7 +149,8 @@ export function buildPackage({ id, dir, manifest }, triple) {
   const dist = join(dir, "dist");
   rmSync(dist, { recursive: true, force: true });
   mkdirSync(dist, { recursive: true });
-  if (manifest.icon) cpSync(join(dir, manifest.icon), join(dist, manifest.icon));
+  const icon = packageIconFile(dir);
+  if (icon) cpSync(join(dir, icon), join(dist, icon));
   for (const frame of frameOutputs(manifest)) {
     buildFrame(frame.name, join(dist, "frame"), frame.out.replace(/^frame\//, ""));
   }

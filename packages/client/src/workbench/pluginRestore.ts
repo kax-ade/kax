@@ -15,12 +15,18 @@ import type { PluginContributionStatus } from "./pluginRegistry.js";
 
 export type PluginTabWaiting = "machine-unknown" | "machine-offline" | "roster-pending" | "session-unknown" | "document-pending";
 /**
- * `no-document`: the roster names no frame document for the contribution (the package's fact).
- * `no-loader`: this build ships no loader frame to show any document in (the app's fact; only the
- * controller produces it, from `pluginFrameLoader.ts`'s `blocked`). Two reasons, because the copy
- * for one blames the package and for the other the build, and a reader should not be told the wrong one.
+ * Four terminal reasons, and each blames a different party, which is the whole point of keeping them
+ * apart: a reader should not be told the wrong one.
+ *
+ * `not-installed`: the plugin is not in the app-wide installed set (the *person's* answer, recorded;
+ * spec §3, D5). `disabled`: it is installed but turned off on the machine that gates this tab (the
+ * machine's answer). `no-document`: the roster names no frame document for the contribution -- a
+ * service, a theme (the *package's* fact; it supersedes the old `no-bundle`, which said the same
+ * thing back when frame documents were a table in this build rather than files in a package).
+ * `no-loader`: this build ships no loader frame to show any document in (the *app's* fact; only the
+ * controller produces it, from `pluginFrameLoader.ts`'s `blocked`).
  */
-export type PluginTabGone = "disabled" | "no-document" | "no-loader" | "session-ended";
+export type PluginTabGone = "disabled" | "not-installed" | "no-document" | "no-loader" | "session-ended";
 export type PluginTabState =
   | { kind: "live" }
   | { kind: "waiting"; reason: PluginTabWaiting }
@@ -29,12 +35,14 @@ export type PluginTabState =
 export interface PluginTabFacts {
   level: PluginScopeLevelMsg;
   /**
-   * The gating machine's roster names a frame document for this contribution -- an editor or widget
-   * `entry` in the package the machine holds (`pluginFrames.ts`'s `pluginFrameEntry`). Read only once
-   * `roster` has answered: before that the roster entry does not exist to be read, so the fact is
-   * `false` for the same reason the roster is `unknown`, and says nothing about the contribution.
+   * A frame document exists for this contribution -- an editor or widget `entry`, in the package the
+   * gating machine holds, else in this build's own copy of the manifest (`pluginFrames.ts`'s
+   * `pluginFrameEntry`). For a `machine`-level tab or deeper it is read only once `roster` has
+   * answered, so an unread roster is `waiting`, never `gone`.
    */
   hasDocument: boolean;
+  /** The plugin is in the app-wide installed set (spec §3, D5). */
+  installed: boolean;
   /** The gating machine's roster, as `pluginRegistry` mirrors it. */
   roster: PluginContributionStatus;
   /** `none` for a tab with no machine anchor; `unknown` for a machine the active connection does not list. */
@@ -48,16 +56,14 @@ export interface PluginTabFacts {
 
 /** First matching rule wins; the order is the argument for each verdict. */
 export function pluginTabState(facts: PluginTabFacts): PluginTabState {
-  // An app tab is bound to no machine that could be missing; only the roster that gates it (an
-  // app-level widget is still switched on per machine until the app-wide installed set exists) speaks.
-  if (facts.level === "app") {
-    if (facts.roster === "unknown") return { kind: "waiting", reason: "roster-pending" };
-    if (facts.roster === "disabled") return { kind: "gone", reason: "disabled" };
-    // Enabled, and yet nothing to show: the roster declares the contribution but names no frame
-    // document for it (a service, a theme). Terminal for as long as that roster stands.
-    if (!facts.hasDocument) return { kind: "gone", reason: "no-document" };
-    return { kind: "live" };
-  }
+  // Uninstalled app-wide is a recorded answer that no machine can overrule, so it outranks every
+  // rule below -- including the ones that would only make the tab wait. Terminal until the Store
+  // changes it.
+  if (!facts.installed) return { kind: "gone", reason: "not-installed" };
+  // An app tab is bound to no machine that could be missing, and no machine's roster has a say in
+  // it: installed is the whole of its enablement. All that is left to ask is whether there is a
+  // document to show -- a service or a theme has none, and that is terminal.
+  if (facts.level === "app") return facts.hasDocument ? { kind: "live" } : { kind: "gone", reason: "no-document" };
   // A machine that is not here has not said no; it has said nothing. Offline outranks a roster that
   // was read while it was up, and a roster still on the wire outranks anything the roster could say.
   if (facts.machine === "unknown" || facts.machine === "none") return { kind: "waiting", reason: "machine-unknown" };

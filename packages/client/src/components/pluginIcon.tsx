@@ -2,63 +2,120 @@
  * A plugin's artwork, wherever a roster entry is drawn: sidebar shortcuts, installed tiles,
  * catalogue cards, the details dialog.
  *
- * The picture comes from the package. A manifest may name `icon.svg` or `icon.png` at its root
- * (`PluginIcon` in `@cadre/protocol` -- two names, nothing else), and the daemon that holds the
- * package streams those bytes on request (`readPluginAsset`, spec 2026-09-08 §3.5). So there is no
- * per-id glyph table here any more: a built-in ships its glyph as `icon.svg` beside its manifest,
- * exactly as a package from the registry does, and a package that names no icon -- gear-zero-sync,
- * a stranger's service -- gets a Lucide glyph for its first contribution's kind.
+ * # Three sources, in this order
  *
- * Why an `<img>` is safe. Its `src` is a `blob:` URL minted here, from bytes the machine already
- * answered with, typed by the extension the manifest named; `img-src 'self' data: blob:` is the
- * shipped policy, and nothing on this page forms a URL from manifest data -- the manifest chooses
- * between two fixed file names and the daemon refuses any other path. A URL is revoked when the
- * entry it drew unmounts or changes, and a read that resolves after that mints nothing.
+ * 1. **The manifest's `icon`** -- a `glyph` and a `tone`, two *names* into sets this build ships
+ *    (`PluginIcon` in `@cadre/protocol`). Nothing is fetched: the bundled plugins name a glyph, and
+ *    a glyph is drawn from art the client already has, so their artwork does not depend on a daemon
+ *    being in reach at all. A manifest cannot bring its own bytes, for the same reason `entry` is
+ *    never read as a URL: data must not pick which bytes the host loads.
+ * 2. **The package's icon file** -- `MachinePluginState.iconFile`, which is what the *daemon* saw at
+ *    the package root (`icon.svg` or `icon.png`), never what the manifest claimed. A third-party
+ *    package that names no glyph this build knows still gets its own artwork this way, streamed by
+ *    the machine that holds it (`readPluginAsset`, spec 2026-09-08 §3.5).
+ * 3. **The contribution kind** -- a Lucide glyph for whatever the plugin's first contribution is,
+ *    and `Puzzle` for a plugin that contributes nothing recognisable.
+ *
+ * Why an `<img>` is safe on path 2. Its `src` is a `blob:` URL minted here, from bytes the machine
+ * already answered with, typed by the file name the *daemon* reported; `img-src 'self' data: blob:`
+ * is the shipped policy, and nothing on this page forms a URL from manifest data -- the daemon
+ * reports one of two fixed file names and refuses any other path. A URL is revoked when the entry it
+ * drew unmounts or changes, and a read that resolves after that mints nothing.
  */
 import { useEffect, useState } from "react";
-import { AppWindow, Cog, LayoutPanelLeft, Paintbrush, Puzzle, type LucideIcon } from "lucide-react";
-import type { MachinePluginStateMsg } from "@cadre/protocol";
+import { AppWindow, Cog, LayoutPanelLeft, Paintbrush, Puzzle, createLucideIcon, type LucideIcon } from "lucide-react";
+import type { MachinePluginStateMsg, PluginIconGlyphMsg, PluginIconToneMsg, PluginManifestMsg } from "@cadre/protocol";
 import { readPluginAsset } from "../workbench/pluginAssets.js";
 import { cn } from "../lib/utils.js";
 
-const kinds: Readonly<Record<string, LucideIcon>> = { editor: LayoutPanelLeft, widget: AppWindow, theme: Paintbrush, service: Cog };
+/**
+ * The glyph set a manifest's `icon.glyph` names. One 24px grid, rounded strokes and generous negative
+ * space across all bundled plugins. Keyed by name, not by plugin: the manifest says which glyph is
+ * its own, and a manifest cannot bring its own artwork through this path.
+ */
+const glyphs: Readonly<Record<PluginIconGlyphMsg, LucideIcon>> = {
+  canvas: createLucideIcon("StudioCanvas", [
+    ["rect", { x: "4", y: "3", width: "15", height: "15", rx: "2", key: "canvas" }],
+    ["path", { d: "M2 8v12a2 2 0 0 0 2 2h12M7 14l3-4 3 3 2-2 4 5", key: "layers" }],
+    ["circle", { cx: "14.5", cy: "7.5", r: "1", fill: "currentColor", stroke: "none", key: "sun" }],
+  ]),
+  volume: createLucideIcon("StudioVolume", [
+    ["path", { d: "m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z", key: "volume" }],
+    ["path", { d: "m4 7.5 8 4.5 8-4.5M12 12v9M8 5.25l8 4.5v4.5", key: "edges" }],
+  ]),
+  interface: createLucideIcon("StudioInterface", [
+    ["rect", { x: "3", y: "4", width: "18", height: "16", rx: "2", key: "window" }],
+    ["path", { d: "M3 9h18M9 9v11M13 13h4M13 16h2", key: "layout" }],
+    ["path", { d: "M6 6.5h.01M9 6.5h.01", key: "controls" }],
+  ]),
+  play: createLucideIcon("StudioPlay", [
+    ["path", { d: "M8 6h8a4 4 0 0 1 3.9 3.1l1.5 7a2.5 2.5 0 0 1-4.2 2.3L14.5 16h-5l-2.7 2.4a2.5 2.5 0 0 1-4.2-2.3l1.5-7A4 4 0 0 1 8 6Z", key: "controller" }],
+    ["path", { d: "M8 9v4M6 11h4m5-2 3 2-3 2V9Z", key: "play" }],
+  ]),
+  companion: createLucideIcon("StudioCompanion", [
+    ["path", { d: "M5 9 4 3l6 3a13 13 0 0 1 4 0l6-3-1 6a7 7 0 0 1-7 12 7 7 0 0 1-7-12Z", key: "cat" }],
+    ["path", { d: "M8 12h.01M16 12h.01m-5 3 1 1 1-1", key: "face" }],
+  ]),
+  theme: createLucideIcon("StudioTheme", [
+    ["circle", { cx: "12", cy: "12", r: "7", key: "dial" }],
+    ["path", { d: "M12 5a7 7 0 0 1 0 14Z", fill: "currentColor", stroke: "none", key: "ink" }],
+    ["path", { d: "M12 1v1M12 22v1M1 12h1M22 12h1", key: "rays" }],
+  ]),
+};
+const kinds = { editor: LayoutPanelLeft, widget: AppWindow, theme: Paintbrush, service: Cog };
 
-/** The glyph for a package with no icon: its first contribution's kind, `Puzzle` for none. */
-export function pluginIcon(plugin: MachinePluginStateMsg): LucideIcon {
+/** The manifest's own glyph, else a glyph for what the plugin contributes, else the generic piece. */
+export function pluginIcon(plugin: Pick<MachinePluginStateMsg, "manifest">): LucideIcon {
+  const named = plugin.manifest.icon?.glyph;
+  if (named && named in glyphs) return glyphs[named];
   const kind = plugin.manifest.contributions[0]?.kind;
-  return (kind && kinds[kind]) || Puzzle;
+  return kind ? kinds[kind] : Puzzle;
 }
 
-const TONES: readonly string[] = [
-  "from-violet-500 to-indigo-600",
-  "from-emerald-500 to-teal-700",
-  "from-sky-500 to-blue-700",
-  "from-rose-400 to-rose-600",
-  "from-amber-400 to-orange-600",
-  "from-slate-500 to-slate-700",
-];
+const tones: Readonly<Record<PluginIconToneMsg, string>> = {
+  violet: "from-violet-500 to-indigo-600",
+  emerald: "from-emerald-500 to-teal-700",
+  sky: "from-sky-500 to-blue-700",
+  rose: "from-rose-400 to-rose-600",
+  amber: "from-amber-400 to-orange-600",
+  slate: "from-slate-500 to-slate-700",
+};
 
-/** The gradient behind a plugin's artwork: a stable hash of its id, so any two packages are told apart. */
-export function pluginTone(pluginId: string): string {
-  let hash = 0;
-  for (const char of pluginId) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return TONES[hash % TONES.length]!;
+/** The gradient a manifest's `icon.tone` names, else slate. */
+export function pluginTone(manifest: PluginManifestMsg): string {
+  const named = manifest.icon?.tone;
+  return named && named in tones ? tones[named] : tones.slate;
 }
 
 /**
- * A `blob:` URL for the package's icon, or `undefined` while it is being read, when the manifest
- * names none, or when the read failed -- the caller draws the glyph in every one of those.
+ * Which of the three sources this entry draws from.
+ *
+ * A manifest that names a glyph this build knows never reaches the machine at all -- the artwork is
+ * already here, and a package's icon file cannot override art the manifest chose. `"file"` needs a
+ * machine to read from, so a roster entry with no `machineId` in hand falls back to the kind.
  */
-function usePluginIconUrl(machineId: string, plugin: MachinePluginStateMsg): string | undefined {
-  const { id, version, icon } = plugin.manifest;
+function iconSource(plugin: Pick<MachinePluginStateMsg, "manifest" | "iconFile">, machineId: string | undefined): "glyph" | "file" | "kind" {
+  const named = plugin.manifest.icon?.glyph;
+  if (named && named in glyphs) return "glyph";
+  return plugin.iconFile !== undefined && machineId !== undefined ? "file" : "kind";
+}
+
+/**
+ * A `blob:` URL for the package's icon file, or `undefined` while it is being read, when this entry
+ * does not draw from a file, or when the read failed -- the caller draws a glyph in every one of
+ * those. `iconFile` is `undefined` unless {@link iconSource} said `"file"`, so a manifest with its
+ * own glyph asks the machine for nothing.
+ */
+function usePluginIconUrl(machineId: string | undefined, plugin: Pick<MachinePluginStateMsg, "manifest">, iconFile: string | undefined): string | undefined {
+  const { id, version } = plugin.manifest;
   const [url, setUrl] = useState<string>();
   useEffect(() => {
-    if (icon === undefined) return;
+    if (iconFile === undefined || machineId === undefined) return;
     let live = true;
     let minted: string | undefined;
-    readPluginAsset(machineId, id, version, icon).then((bytes) => {
+    readPluginAsset(machineId, id, version, iconFile).then((bytes) => {
       if (!live) return;
-      minted = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: icon.endsWith(".svg") ? "image/svg+xml" : "image/png" }));
+      minted = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: iconFile.endsWith(".svg") ? "image/svg+xml" : "image/png" }));
       setUrl(minted);
     }, () => { /* the glyph stays; the cache has evicted the failure, so the next mount retries */ });
     return () => {
@@ -66,18 +123,19 @@ function usePluginIconUrl(machineId: string, plugin: MachinePluginStateMsg): str
       if (minted !== undefined) URL.revokeObjectURL(minted);
       setUrl(undefined);
     };
-  }, [machineId, id, version, icon]);
+  }, [machineId, id, version, iconFile]);
   return url;
 }
 
 /** Shared artwork for sidebar shortcuts, installed tiles, catalogue cards and details. */
-export function PluginIcon({ machineId, plugin, className }: { machineId: string; plugin: MachinePluginStateMsg; className?: string }) {
-  const url = usePluginIconUrl(machineId, plugin);
+export function PluginIcon({ machineId, plugin, className }: { machineId?: string; plugin: Pick<MachinePluginStateMsg, "manifest" | "iconFile">; className?: string }) {
+  const source = iconSource(plugin, machineId);
+  const url = usePluginIconUrl(machineId, plugin, source === "file" ? plugin.iconFile : undefined);
   const [broken, setBroken] = useState<string>();
   const Icon = pluginIcon(plugin);
   return <span aria-hidden className={cn(
     "flex shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br text-white shadow-sm ring-1 ring-inset ring-black/10 dark:ring-white/20",
-    pluginTone(plugin.manifest.id), className,
+    pluginTone(plugin.manifest), className,
   )}>
     {url !== undefined && broken !== url
       // Bytes that were not an image after all fall back to the glyph rather than a broken-image mark.

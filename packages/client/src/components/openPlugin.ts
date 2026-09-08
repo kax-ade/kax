@@ -19,12 +19,13 @@ import type { MachineRow } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
 import { normalize } from "../fs/sandbox.js";
 import { pluginFrameEntry } from "../workbench/pluginFrames.js";
-import { contributionScope } from "../workbench/pluginScope.js";
+import { contributionScope, isPluginInstalled } from "../workbench/pluginScope.js";
 import { registerPluginEditor, type PluginPaneRef } from "../workbench/pluginPane.js";
 import { choosePluginTarget, type PluginTargetOption } from "./pluginTarget.js";
 
 /** Why a contribution cannot be opened for some anchors, as one closed vocabulary. */
 export type PluginUnavailableReason =
+  | "not-installed"
   | "disabled-on-machine"
   | "machine-offline"
   | "machine-unknown"
@@ -67,6 +68,11 @@ export function machineSupportedLevels(
  * anchors must name a machine: an `app` contribution has nothing to check here.
  */
 export function contributionAvailability(state: SessionState, action: PluginOpenAction, anchors: PluginAnchors & { machineId: string }): PluginUnavailableReason | undefined {
+  // The app layer first: not installed is the person's own answer and no machine can overrule it,
+  // so it is read before anything a machine says (spec §3, D5). The frame document is *not* asked
+  // for here as it was of the bundle table -- it lives in the machine's package now, so the question
+  // is only answerable once the roster below has named the plugin.
+  if (!isPluginInstalled(state.installedPlugins, action.pluginId)) return "not-installed";
   const machine = state.machines.get(anchors.machineId);
   if (!machine) return "machine-unknown";
   if (machine.online === false) return "machine-offline";

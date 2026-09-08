@@ -194,6 +194,25 @@ describe("controller machine.plugins", () => {
     expect(store.getState().machines.get("m-1")!.pluginsBroken).toEqual([]);
   });
 
+  it("seeds the app-wide installed set from the first roster, and never again", async () => {
+    // A store reads the document the last test's store wrote; this one must start unrecorded.
+    globalThis.localStorage?.removeItem("cadre.settings");
+    const { controller, engine, sent, store } = harness();
+    store.getState().setMachines([machineRow("m-1")]);
+    expect(store.getState().installedPlugins).toBeUndefined();
+    let p = controller.readMachinePlugins("m-1");
+    engine.emit({ type: "machine.plugins.result", machineId: "m-1", requestId: sent().requestId, revision: 1,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }, { manifest: { ...ASSET_STUDIO_MANIFEST, id: "other" }, enabled: false }] });
+    await p;
+    expect(store.getState().installedPlugins).toEqual(["asset-studio"]);
+    // A later roster with more enabled does not widen the recorded answer: that is the Store's job now.
+    p = controller.readMachinePlugins("m-1");
+    engine.emit({ type: "machine.plugins.result", machineId: "m-1", requestId: sent().requestId, revision: 2,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }, { manifest: { ...ASSET_STUDIO_MANIFEST, id: "other" }, enabled: true }] });
+    await p;
+    expect(store.getState().installedPlugins).toEqual(["asset-studio"]);
+  });
+
   it("writes the answer onto the machine's roster row, so the session header can see it turn on", async () => {
     const { controller, engine, sent, store } = harness();
     store.getState().setMachines([machineRow("m-1"), machineRow("m-2")]);

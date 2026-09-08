@@ -3,7 +3,16 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildPackage, listPackages, frameOutputs, inferredHostTriple, pnpmArchitecture, requiredServiceFiles } from "./build-plugin-packages.mjs";
+import { buildPackage, listPackages, frameOutputs, inferredHostTriple, packageIconFile, pnpmArchitecture, requiredServiceFiles } from "./build-plugin-packages.mjs";
+
+test("packageIconFile probes the package root and prefers svg; a manifest never names the file", () => {
+  const root = mkdtempSync(join(tmpdir(), "cadre-pkg-icon-"));
+  assert.equal(packageIconFile(root), undefined, "no icon at all");
+  writeFileSync(join(root, "icon.png"), "");
+  assert.equal(packageIconFile(root), "icon.png");
+  writeFileSync(join(root, "icon.svg"), "<svg/>");
+  assert.equal(packageIconFile(root), "icon.svg", "svg wins, as the daemon's probe does");
+});
 
 test("listPackages finds every plugins/<dir>/manifest.json and skips directories without one", () => {
   const root = mkdtempSync(join(tmpdir(), "cadre-pkg-"));
@@ -46,7 +55,7 @@ test("requiredServiceFiles names the entry, the IPC helper and the target's nati
 
 test("a package whose service step fails is left without a manifest, so nothing reads the half-built dist as a package", () => {
   const dir = mkdtempSync(join(tmpdir(), "cadre-pkg-half-"));
-  const manifest = { id: "stranger", icon: "icon.svg", contributions: [{ kind: "service", id: "s", runtime: "node", entry: "service/service.mjs" }] };
+  const manifest = { id: "stranger", contributions: [{ kind: "service", id: "s", runtime: "node", entry: "service/service.mjs" }] };
   writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
   writeFileSync(join(dir, "icon.svg"), "<svg/>");
   assert.throws(() => buildPackage({ id: "stranger", dir, manifest }, "x86_64-pc-windows-msvc"), /lists no files for it/);

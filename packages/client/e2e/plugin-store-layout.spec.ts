@@ -26,7 +26,7 @@ for (const width of [320, 720, 1280]) {
       expect(actionBox.y).toBeGreaterThanOrEqual(detailBox.y + detailBox.height);
       expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     }
-    const installed = page.getByRole("region", { name: "Installed on Studio Workstation" });
+    const installed = page.getByRole("region", { name: "Installed plugins", exact: true });
     for (const name of names) await expect(installed.getByText(name, { exact: true })).toBeVisible();
     // Every roster entry here is a bundled package, and the tile and the card each say so.
     await expect(installed.getByText("Bundled", { exact: true })).toHaveCount(names.length);

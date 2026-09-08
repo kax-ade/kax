@@ -673,6 +673,7 @@ describe("SessionHeader - plugins menu", () => {
     const store = createSessionStore();
     store.getState().setMachines([{ machineId: "m-1", name: "studio-box", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" }]);
     if (plugins) store.getState().setMachinePlugins("m-1", plugins);
+    store.getState().setPluginInstalled("asset-studio", true);
     // The header belongs to a chat the store knows; opening a plugin re-checks that after the pane registers.
     seedSession(store, plainSession);
     render(<AppProvider value={{ store, controller: makeController() }}><SessionHeader session={plainSession} /></AppProvider>);

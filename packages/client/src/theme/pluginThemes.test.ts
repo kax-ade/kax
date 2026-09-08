@@ -66,18 +66,24 @@ describe("pluginThemes", () => {
     },
   ];
 
-  it("offers the theme of an enabled plugin and nothing for other contribution kinds", () => {
-    expect(pluginThemes(roster).map((t) => t.id)).toEqual(["zero-theme-zero"]);
+  const manifests = roster.map((plugin) => plugin.manifest);
+
+  it("offers the theme of an installed plugin and nothing for other contribution kinds", () => {
+    expect(pluginThemes(["zero-theme", "asset-studio"], manifests).map((t) => t.id)).toEqual(["zero-theme-zero"]);
   });
 
-  it("offers nothing for a disabled plugin, and nothing without a roster", () => {
-    expect(pluginThemes([{ ...ZERO_THEME_PLUGIN, enabled: false }])).toEqual([]);
-    expect(pluginThemes(undefined)).toEqual([]);
+  it("offers nothing for an uninstalled plugin, and nothing before the set was recorded", () => {
+    expect(pluginThemes(["asset-studio"], manifests)).toEqual([]);
+    expect(pluginThemes(undefined, manifests)).toEqual([]);
+  });
+
+  it("reads the real bundled manifests by default", () => {
+    expect(pluginThemes(["zero-theme"]).map((t) => t.id)).toEqual(["zero-theme-zero"]);
   });
 
   it("loses to a built-in of the same id when merged, as a user theme does", () => {
     const shadow = { ...ZERO, id: "quiet.editorial" };
-    const [theme] = pluginThemes([{ manifest: { ...ZERO_THEME_PLUGIN.manifest, contributions: [shadow] }, enabled: true }]);
+    const [theme] = pluginThemes(["zero-theme"], [{ ...ZERO_THEME_PLUGIN.manifest, contributions: [shadow] }]);
     expect(theme?.id).toBe("quiet-editorial");
     const merged = mergeThemes(BUILTIN_THEMES, [theme!]);
     expect(merged.filter((t) => t.id === "quiet-editorial")).toEqual([BUILTIN_THEMES[0]]);
