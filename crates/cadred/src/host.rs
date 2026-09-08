@@ -755,6 +755,30 @@ impl SessionHost for DaemonHost {
                     return;
                 }
             }
+            // Installing a package and removing one. **Spawned**, unlike the roster pair above and
+            // like the Node triple: an install is a download plus an unpack, and holding this
+            // connection's read loop for it would stall every session event and every keystroke
+            // behind one button. The write permit is unconditional here for the reason the roster
+            // pair gives -- the local socket is the person at the keyboard -- and the relay path
+            // applies the machine share role instead (`RelayPluginsHost`).
+            //
+            // The reply is this connection's; the new roster's uncorrelated copy is broadcast by the
+            // shared half, so every other window updates without this arm knowing they exist. An
+            // install that outlives the window that asked for it still lands: see
+            // `PluginsShared::answer_install` for what becomes of the reply in that case.
+            ClientCommand::MachinePluginsInstallCmd(_) | ClientCommand::MachinePluginsUninstallCmd(_) => {
+                if let Some(shared) = &self.plugins {
+                    let shared = Arc::clone(shared);
+                    let ctx = Arc::clone(ctx);
+                    let now = Arc::clone(&self.now);
+                    tokio::spawn(async move {
+                        if let Some(answered) = shared.answer_packages(true, &*now, &command).await {
+                            ctx.reply(&answered.event);
+                        }
+                    });
+                    return;
+                }
+            }
             // A package's frame document or icon, as `plugin.asset.chunk` frames on this
             // connection's bulk channel -- the `fs.readFile` route, through the same `FsContext`.
             // **Spawned** for the Node pair's reason: the read blocks, and nothing else on this
