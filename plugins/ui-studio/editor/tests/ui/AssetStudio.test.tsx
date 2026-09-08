@@ -41,8 +41,9 @@ describe('Asset Canvas', () => {
   })
   afterEach(() => { cleanup(); Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 }); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-  it('opens runtime scenes with explicit trust and cancels a pending capture', async () => {
+  it('requires trust and keeps a pending capture busy until the host finishes', async () => {
     let captureSignal: AbortSignal | undefined
+    let finishCapture!: (result: RpcResult<unknown>) => void
     const call = vi.fn(async (endpoint: string, payload?: Record<string, unknown>, signal?: AbortSignal): Promise<RpcResult<unknown>> => {
       if (endpoint === 'status') return { ok: true, value: { available: true } }
       if (endpoint === 'project.discover') return { ok: true, value: { projects: [{ id: 'project', name: 'Game', relativePath: '.', viewport: design.viewport }] } }
@@ -53,7 +54,7 @@ describe('Asset Canvas', () => {
       if (endpoint === 'layout.captureRuntime') {
         expect(payload).toMatchObject({ scenePath: 'main.tscn', allowScripts: true, delaySeconds: 3 })
         captureSignal = signal
-        return new Promise((_resolve, reject) => signal!.addEventListener('abort', () => reject(new Error('aborted')), { once: true }))
+        return new Promise(resolve => { finishCapture = resolve })
       }
       throw new Error(`Unexpected endpoint: ${endpoint}`)
     })
@@ -65,9 +66,14 @@ describe('Asset Canvas', () => {
     await user.click(trust)
     expect(capture.disabled).toBe(false)
     await user.click(capture)
-    await user.click(await screen.findByRole('button', { name: 'Cancel capture' }))
-    await screen.findByText('Capture cancelled. Your game files are unchanged.')
-    expect(captureSignal?.aborted).toBe(true)
+    await screen.findByText(/Preparing the layout/)
+    expect(screen.queryByRole('button', { name: 'Cancel capture' })).toBeNull()
+    expect(capture.disabled).toBe(true)
+    await user.click(capture)
+    expect(call.mock.calls.filter(([endpoint]) => endpoint === 'layout.captureRuntime')).toHaveLength(1)
+    expect(captureSignal?.aborted).toBe(false)
+    finishCapture({ ok: false, error: { code: 'internal', message: 'Godot could not capture this game.', details: { issues: [], pluginCode: 'CAPTURE_FAILED' } } })
+    await screen.findByText('Godot could not capture this game.')
     expect(trust.checked).toBe(false)
     expect(capture.disabled).toBe(true)
   })

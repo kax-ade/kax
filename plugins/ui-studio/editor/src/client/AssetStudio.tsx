@@ -562,7 +562,7 @@ export function AssetStudio(props: AssetStudioProps): React.ReactElement {
       if (controller.signal.aborted) return
       setSceneLayout(result)
       void refreshLayouts().catch(() => undefined)
-    } catch (problem) { setError(controller.signal.aborted ? 'Capture cancelled. Your game files are unchanged.' : message(problem)) }
+    } catch (problem) { if (!controller.signal.aborted) setError(message(problem)) }
     finally { captureController.current = undefined; setBusy(false); setAllowCaptureScripts(false) }
   }
 
@@ -1086,7 +1086,7 @@ export function AssetStudio(props: AssetStudioProps): React.ReactElement {
             <label><input type="checkbox" checked={allowCaptureScripts} disabled={busy} onChange={event => setAllowCaptureScripts(event.target.checked)} />I trust this game and allow its scripts to run for capture</label>
             <label>Capture after (seconds)<input aria-label="Capture delay" type="number" min="1" max="15" value={captureDelay} disabled={busy} onChange={event => setCaptureDelay(Number(event.target.value))} /></label>
           </div><button className="gac-button" type="button" disabled={busy || !allowCaptureScripts || !status?.available || captureDelay < 1 || captureDelay > 15} onClick={() => void captureScene()}>Capture layout</button></article>}
-          {busy && <p role="status">Preparing the layout…{captureController.current && <> Importing a temporary copy before taking the snapshot. <button className="gac-button" type="button" onClick={() => captureController.current?.abort()}>Cancel capture</button></>}</p>}
+          {busy && <p role="status">Preparing the layout…{captureController.current && ' Importing a temporary copy before taking the snapshot.'}</p>}
         </section>
         {layouts.length > 0 && <section className="gac-layout-library" aria-label="Shared project layouts"><div className="gac-section-title"><div><span className="gac-eyebrow">SHARED WITH THE PROJECT</span><h2>Saved layouts</h2></div><small>Versioned JSON in .ui-studio/layouts</small></div><div>{layouts.map(item => <button type="button" key={item.id} disabled={busy} onClick={() => void openSavedLayout(item)}><span>{item.kind === 'scene-patch' ? 'S' : 'D'}</span><strong>{item.name}</strong><small>{item.scenePath ?? (item.kind === 'scene-patch' ? 'Existing scene' : 'New screen')} · {item.legacy ? 'local draft' : `r${item.revision}`}</small></button>)}</div></section>}
         <section className="gac-recommendations" aria-label="Recommended design pages">
