@@ -199,19 +199,7 @@ export function SignInDialog({
       // A fresh keypair per enrolment. The relay identifies the *device* by this key, and the
       // secret half never leaves this machine.
       const keys = generateSigningKeyPair();
-      /*
-       * Key material this machine already holds for the same identity on the same relay.
-       *
-       * Without it `enrolDevice` always takes the "this device holds nothing" branch, so
-       * re-authenticating a relay whose token merely expired would demand the recovery code
-       * from someone who has never lost anything -- and "Continue without recovery" would then
-       * write a server row with the USK dropped, turning an ordinary re-login into the loss it
-       * was trying to avoid. Matched on relay *and* user, because signing in as somebody else
-       * on the same relay must not inherit their keys.
-       */
-      const existing = knownServers.find(
-        (server) => server.relayUrl === relayUrl && server.userId === credentials.userId,
-      );
+      const existing = findExistingIdentity(knownServers, relayUrl, credentials.userId);
       const result = await enrolDevice(
         {
           relayUrl,
@@ -455,6 +443,63 @@ function Line({ onClick, label }: { onClick: () => void; label: string }) {
       </button>
     </p>
   );
+}
+
+/**
+ * Key material this machine already holds for the identity that is signing in.
+ *
+ * # Why this is not just `relayUrl === relayUrl && userId === userId`
+ *
+ * Without any match, `enrolDevice` takes the "this device holds nothing" branch, so re-authenticating
+ * a relay whose token merely expired demands the recovery code from someone who has never lost
+ * anything -- and "Continue without recovery" then writes a server row with the root dropped, turning
+ * an ordinary re-login into the loss it was trying to avoid.
+ *
+ * The exact-URL match misses a real case, observed on a real machine: **one relay reached at two
+ * URLs is one account**. A gateway on `:8880` and a vite dev server on `:3000` in front of the same
+ * services produced two memberships with the same `userId` and the same `recoveryPublicKey`, and the
+ * second one held `usk: null` -- a duplicate identity manufactured out of a URL difference alone.
+ *
+ * So the fallback matches on the account's own cryptographic identity instead of on how it was
+ * reached. `userId` is a cuid minted by one relay's database and `recoveryPublicKey` is an ed25519
+ * key; two genuinely different relays agreeing on **both** is not something to design around, while
+ * two spellings of one relay agreeing on both is the ordinary case. Requiring the public key as well
+ * as the id is what makes that true -- an id alone could collide across relays in a way a key cannot.
+ *
+ * A membership with no `recoveryPublicKey` recorded is never matched this way: it predates the field,
+ * so there is nothing to compare and inheriting on the id alone would be the collision this avoids.
+ *
+ * # What this does not fix
+ *
+ * The duplicate *row* still exists -- both memberships remain in the list, and `serverId` is still
+ * keyed on `relayUrl`. Collapsing them needs the relay to expose an identity of its own (nothing in
+ * `/version` does today) plus a migration of every stored `serverId`, since those key workspace pins,
+ * per-server contexts and transcript pools. That is tracked as the remainder of this slice; this
+ * removes the harm -- the crippled second membership -- rather than the duplication.
+ */
+export function findExistingIdentity(
+  known: readonly JoinedServer[],
+  relayUrl: string,
+  userId: string,
+): JoinedServer | undefined {
+  const exact = known.find((server) => server.relayUrl === relayUrl && server.userId === userId);
+  if (exact) return exact;
+
+  // Only ever from a membership that actually holds something: inheriting an empty one would set
+  // `existing` to a row with no root and take the same dead-end branch, more slowly.
+  const candidates = known.filter(
+    (server) =>
+      server.userId === userId &&
+      server.recoveryPublicKey !== undefined &&
+      (server.usk ?? server.recoverySecretKey) !== undefined,
+  );
+  const [first, ...rest] = candidates;
+  if (first === undefined) return undefined;
+  // Every candidate must agree on the key. Two rows claiming this id with *different* recovery keys
+  // is a state this cannot reason about -- it is the "two identities" confusion itself -- so it
+  // declines rather than guessing which one to carry forward.
+  if (rest.some((server) => server.recoveryPublicKey !== first.recoveryPublicKey)) return undefined;
+  return first;
 }
 
 /**
