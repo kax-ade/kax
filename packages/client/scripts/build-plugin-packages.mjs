@@ -49,6 +49,11 @@ const SERVICES = {
     // `sharp` is native and per-platform: the *target's* binary, or the build fails.
     required: (arch) => [join("node_modules", "@img", arch.sharp), join("node_modules", "saxes", "saxes.js")],
   },
+  "gear-zero-sync": {
+    files: ["service.mjs"],
+    // Pure JS: `playwright-core` drives the Chrome already on the machine, and downloads no browser.
+    required: () => [join("node_modules", "playwright-core", "package.json")],
+  },
   "ui-studio": {
     files: ["service.mjs"],
     // Pure JS (`pngjs`), plus the GDScript worker the service launches inside Godot.
