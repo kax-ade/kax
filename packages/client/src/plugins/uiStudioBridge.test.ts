@@ -32,6 +32,7 @@ import {
   resolvePayload,
 } from "./uiStudioBridge.js";
 import { UI_STUDIO_MAX_PAYLOAD_BYTES } from "@cadre/ui-studio-plugin/contract";
+import uiStudioManifest from "../../../../plugins/ui-studio/manifest.json" with { type: "json" };
 import { resetPluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "./hostRuntime.js";
 
 const IDENTITY = {
@@ -43,23 +44,14 @@ const IDENTITY = {
 };
 
 /**
- * `crates/cadred/src/ui_studio.rs`'s `WRITE_METHODS`, transcribed by hand -- the copy that has
- * to be checked against the daemon when either moves, rather than the module under test asserting
- * that a list equals itself.
+ * What the daemon enforces, read from where it enforces it: the generic Node router
+ * (`crates/cadred/src/plugins/node_service.rs`) takes UI Studio's allowlist and write set from the
+ * `methods[]` of its manifest's service contribution, so the manifest -- not a hand copy of a Rust
+ * table -- is what the client's classification has to agree with.
  */
-const DAEMON_WRITE_METHODS = [
-  "layout.copy",
-  "layout.copyLocal",
-  "layout.save",
-  "layout.rebaseScene",
-  "layout.importScene",
-  "design.create",
-  "design.createBlank",
-  "design.save",
-  "design.export",
-  "context.save",
-  "draft.save",
-];
+const SERVICE_METHODS: ReadonlyArray<{ name: string; access: string }> = uiStudioManifest.contributions
+  .flatMap((contribution) => ("methods" in contribution ? contribution.methods ?? [] : []));
+const DAEMON_WRITE_METHODS = SERVICE_METHODS.filter((method) => method.access === "write").map((method) => method.name);
 
 afterEach(() => {
   resetPluginBridgeMethods();
@@ -97,9 +89,11 @@ function decode(result: PluginBridgeCallResult): unknown {
 }
 
 describe("the contract", () => {
-  it("classifies exactly the daemon's write endpoints as writes", () => {
+  it("classifies exactly the manifest's write endpoints as writes, and names every endpoint the manifest does", () => {
+    // Eleven writes of twenty-seven, so an emptied manifest cannot pass this as a vacuous truth.
+    expect(DAEMON_WRITE_METHODS).toHaveLength(11);
     expect([...UI_STUDIO_WRITE_METHODS].sort()).toEqual([...DAEMON_WRITE_METHODS].sort());
-    for (const method of DAEMON_WRITE_METHODS) expect(UI_STUDIO_METHODS).toContain(method);
+    expect([...UI_STUDIO_METHODS].sort()).toEqual(SERVICE_METHODS.map((method) => method.name).sort());
   });
 });
 

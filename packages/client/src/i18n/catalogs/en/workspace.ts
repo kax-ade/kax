@@ -29,6 +29,7 @@ export const workspace = {
     waitingDocument: "Loading {{plugin}}…",
     goneDisabled: "{{plugin}} is turned off on {{machine}}.",
     goneNoDocument: "{{plugin}} has no document CADRE can show here.",
+    goneNoLoader: "This build of CADRE ships no plugin loader, so it cannot show {{plugin}}.",
     goneSessionEnded: "The chat this tab belonged to has ended.",
     openStore: "Open Plugin Store",
     reopenForProject: "Reopen for {{directory}}",
