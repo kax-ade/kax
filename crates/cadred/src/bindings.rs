@@ -597,6 +597,7 @@ mod tests {
             secret_key: "sk".to_string(),
             workspace_id: "w-1".to_string(),
             account_id: "acct-1".to_string(),
+            owner_recovery_public_key: String::new(),
         }
     }
 

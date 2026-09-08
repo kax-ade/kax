@@ -120,6 +120,52 @@ async fn post_json(
     })
 }
 
+/// Read the owner's root public key, so enrolment can pin it.
+///
+/// # Why the pin is taken here and not by the daemon
+///
+/// This is the moment the trust decision is actually being made: an operator ran a command on a
+/// machine they are standing at, against a relay they named. Every later read happens unattended,
+/// so a daemon that adopted the first root it saw would be adopting whatever the relay said at some
+/// arbitrary reconnect. Pinning at enrolment is what makes "trust it once, deliberately" true
+/// rather than "trust whatever it says first".
+///
+/// # Never fails an enrolment
+///
+/// Answers `None` for every failure -- an older relay with no `upk` field, an account that never
+/// provisioned recovery, a request that did not go through. All three are real states, none of them
+/// means the enrolment is bad, and refusing to enrol a machine because its owner has no recovery
+/// key would be a new way to be locked out. `None` records *nothing pinned*, which is exactly what
+/// this machine knows.
+async fn read_owner_root(
+    http: &dyn HttpTransport,
+    relay_url: &str,
+    machine_id: &str,
+    user_token: Option<&str>,
+) -> Option<String> {
+    let mut headers = Vec::new();
+    if let Some(token) = user_token {
+        headers.push(("authorization".to_string(), format!("Bearer {token}")));
+    }
+    let response = http
+        .send(HttpRequest {
+            method: "GET",
+            url: format!("{relay_url}/machines/{machine_id}/owner"),
+            headers,
+            body: None,
+        })
+        .await
+        .ok()?;
+    if response.status < 200 || response.status >= 300 {
+        return None;
+    }
+    let body: serde_json::Value = serde_json::from_slice(&response.body).ok()?;
+    body.get("upk")
+        .and_then(serde_json::Value::as_str)
+        .filter(|upk| !upk.is_empty())
+        .map(str::to_owned)
+}
+
 /// The `membership` the relay reports after a key redemption that carried a user token (#51).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Membership {
@@ -225,9 +271,7 @@ pub struct EnrollMachineOptions {
 ///
 /// `enroll failed (<status>): <detail>` for a relay refusal, the transport's own words for a
 /// request that never completed, and the write failure if the binding cannot be persisted.
-pub async fn run_enroll_machine(
-    options: &EnrollMachineOptions,
-) -> Result<EnrolledMachine, String> {
+pub async fn run_enroll_machine(options: &EnrollMachineOptions) -> Result<EnrolledMachine, String> {
     let relay_url = strip_one_trailing_slash(&options.relay_url).to_string();
     // (1) Before the mint. The cheapest and only complete answer: nothing has been created yet, so
     // "already enrolled" costs no relay call and no key.
@@ -254,7 +298,11 @@ pub async fn run_enroll_machine(
     )
     .await?;
     if !response.ok() {
-        return Err(format!("enroll failed ({}): {}", response.status, response.error_detail()));
+        return Err(format!(
+            "enroll failed ({}): {}",
+            response.status,
+            response.error_detail()
+        ));
     }
 
     // `const { machineId } = body` with no check. A relay answering 2xx without one would have the
@@ -314,6 +362,16 @@ pub async fn run_enroll_machine(
         return Ok(reused);
     }
 
+    // Before the binding is written, so the pin lands in the same file rather than needing a second
+    // write nothing would retry. See `read_owner_root` for why a failure here is not an error.
+    let owner_root = read_owner_root(
+        options.http.as_ref(),
+        &relay_url,
+        &machine_id,
+        options.user_token.as_deref(),
+    )
+    .await;
+
     let binding = Binding {
         binding_id: binding_id_for(&relay_url, &machine_id),
         relay_url,
@@ -322,6 +380,7 @@ pub async fn run_enroll_machine(
         secret_key: key_pair.secret_key,
         workspace_id: workspace_id.clone(),
         account_id: options.account_id.clone(),
+        owner_recovery_public_key: owner_root.unwrap_or_default(),
     };
     let config_path = cadred::paths::append_binding(&options.config_dir, &binding)
         .map_err(|err| err.to_string())?;
@@ -432,10 +491,16 @@ pub async fn run_device_login(options: &DeviceLoginOptions) -> Result<DeviceLogi
             start.error_detail()
         ));
     }
-    let device_code =
-        start.body.get("deviceCode").and_then(serde_json::Value::as_str).unwrap_or_default();
-    let verification_url =
-        start.body.get("verificationUrl").and_then(serde_json::Value::as_str).unwrap_or_default();
+    let device_code = start
+        .body
+        .get("deviceCode")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let verification_url = start
+        .body
+        .get("verificationUrl")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
     // `start.interval * 1000`. A missing `interval` is `NaN * 1000` in the TypeScript, which
     // `setTimeout` treats as zero; `f64::NAN as u64` is also zero, so the busy-poll both produce
     // for a malformed start response is the same busy-poll.
@@ -462,8 +527,11 @@ pub async fn run_device_login(options: &DeviceLoginOptions) -> Result<DeviceLogi
                 poll.error_detail()
             ));
         }
-        let status =
-            poll.body.get("status").and_then(serde_json::Value::as_str).unwrap_or_default();
+        let status = poll
+            .body
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
         if status != "authorization_pending" {
             if status != "ok" {
                 // Whatever the relay said, not a closed enum's rendering of it.
@@ -593,11 +661,19 @@ mod tests {
 
     impl StubRelay {
         fn new(routes: Vec<Route>) -> Self {
-            Self { routes, sequenced: Mutex::new(Vec::new()), calls: Mutex::new(Vec::new()) }
+            Self {
+                routes,
+                sequenced: Mutex::new(Vec::new()),
+                calls: Mutex::new(Vec::new()),
+            }
         }
 
         fn sequenced(routes: Vec<Route>, sequenced: Vec<Sequence>) -> Self {
-            Self { routes, sequenced: Mutex::new(sequenced), calls: Mutex::new(Vec::new()) }
+            Self {
+                routes,
+                sequenced: Mutex::new(sequenced),
+                calls: Mutex::new(Vec::new()),
+            }
         }
 
         fn calls(&self) -> Vec<Call> {
@@ -618,11 +694,15 @@ mod tests {
                 .iter()
                 .find(|(name, _)| name == "authorization")
                 .map(|(_, value)| value.clone());
-            self.calls.lock().expect("calls").push((request.url.clone(), body, auth));
+            self.calls
+                .lock()
+                .expect("calls")
+                .push((request.url.clone(), body, auth));
             {
                 let mut sequenced = self.sequenced.lock().expect("sequenced");
-                if let Some((_, answers)) =
-                    sequenced.iter_mut().find(|(suffix, _)| request.url.ends_with(suffix))
+                if let Some((_, answers)) = sequenced
+                    .iter_mut()
+                    .find(|(suffix, _)| request.url.ends_with(suffix))
                 {
                     if !answers.is_empty() {
                         let (status, body) = answers.remove(0);
@@ -633,18 +713,43 @@ mod tests {
                     }
                 }
             }
+            /*
+             * The owner read is answered as "no root" unless a test says otherwise, and it is the
+             * one route with a default.
+             *
+             * Enrolment reads it to pin the owner's root, and `read_owner_root` treats every
+             * failure as "nothing pinned" — so the *behaviour* every existing case here describes
+             * is unchanged whether the route 404s or is absent. Without a default, each of the
+             * fourteen cases would have to declare a route it does not care about, and the panic
+             * above (which is what makes an unexpected request a visible failure rather than a
+             * silent 404) would have to be softened for all of them.
+             */
+            if request.url.ends_with("/owner")
+                && !self.routes.iter().any(|(s, _, _)| s == &"/owner")
+            {
+                return Ok(HttpResponse {
+                    status: 404,
+                    body: b"{}".to_vec(),
+                });
+            }
             let (_, status, body) = self
                 .routes
                 .iter()
                 .find(|(suffix, _, _)| request.url.ends_with(suffix))
                 .unwrap_or_else(|| panic!("unexpected request: {}", request.url));
-            Ok(HttpResponse { status: *status, body: serde_json::to_vec(body).expect("body") })
+            Ok(HttpResponse {
+                status: *status,
+                body: serde_json::to_vec(body).expect("body"),
+            })
         }
     }
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir()
-            .join(format!("cadre-cli-pair-{name}-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let dir = std::env::temp_dir().join(format!(
+            "cadre-cli-pair-{name}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
@@ -666,6 +771,7 @@ mod tests {
             secret_key: "sk-existing".into(),
             workspace_id: "w-existing".into(),
             account_id: "acc-existing".into(),
+            owner_recovery_public_key: String::new(),
         };
         cadred::paths::append_binding(&dir, &existing).expect("existing");
 
@@ -691,7 +797,14 @@ mod tests {
         assert_eq!(result.workspace_id, "w-1");
         assert_eq!(result.membership, None);
 
-        let calls = stub.calls();
+        // The owner read is filtered out: enrolment makes it to pin the owner's root, and what this
+        // asserts is the shape of the *enrolment* call. A total count was a proxy for that and
+        // would break on every later request the flow gains.
+        let calls: Vec<_> = stub
+            .calls()
+            .into_iter()
+            .filter(|(url, _, _)| !url.ends_with("/owner"))
+            .collect();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, "http://relay.test/enroll/machine");
         assert_eq!(calls[0].1["authKey"], "K1");
@@ -703,7 +816,10 @@ mod tests {
         assert_eq!(calls[0].2, None, "no user token was given, so none is sent");
 
         let written = read_json(&result.config_path);
-        assert_eq!(written["bindingId"], binding_id_for("http://relay.test", "m-1"));
+        assert_eq!(
+            written["bindingId"],
+            binding_id_for("http://relay.test", "m-1")
+        );
         assert_eq!(written["relayUrl"], "http://relay.test");
         assert_eq!(written["machineId"], "m-1");
         assert_eq!(written["workspaceId"], "w-1");
@@ -711,12 +827,80 @@ mod tests {
         // forwarder can be attributed to an account (#203 §A2).
         assert_eq!(written["accountId"], "acc-enroller");
         // Both bindings survive, sorted by id — the new one did not replace the old.
-        let ids: Vec<String> =
-            cadred::paths::read_bindings(&dir).into_iter().map(|b| b.binding_id).collect();
-        let mut want =
-            vec![existing.binding_id.clone(), binding_id_for("http://relay.test", "m-1")];
+        let ids: Vec<String> = cadred::paths::read_bindings(&dir)
+            .into_iter()
+            .map(|b| b.binding_id)
+            .collect();
+        let mut want = vec![
+            existing.binding_id.clone(),
+            binding_id_for("http://relay.test", "m-1"),
+        ];
         want.sort();
         assert_eq!(ids, want);
+    }
+
+    /// **The pin is actually written**, which is the whole point of the field and the thing an
+    /// earlier version of this change got wrong: the column existed, the forwarder read it, and
+    /// nothing ever put a value in it -- so the "cannot lie differently later" guarantee was absent
+    /// for every machine that had ever been enrolled. Raised in review.
+    #[tokio::test]
+    async fn enrolment_pins_the_owner_root_from_the_relay() {
+        let dir = temp_dir("pins-owner-root");
+        let stub = Arc::new(StubRelay::new(vec![
+            (
+                "/enroll/machine",
+                200,
+                serde_json::json!({ "machineId": "m-1", "workspaceId": "w-1" }),
+            ),
+            ("/owner", 200, serde_json::json!({ "upk": "OWNER-ROOT" })),
+        ]));
+
+        run_enroll_machine(&EnrollMachineOptions {
+            relay_url: "http://relay.test".into(),
+            auth_key: "K1".into(),
+            name: "dev-box".into(),
+            config_dir: dir.clone(),
+            user_token: Some("tok".into()),
+            account_id: "acc-1".into(),
+            workspace_id: None,
+            http: stub.clone(),
+        })
+        .await
+        .expect("enroll");
+
+        let bindings = cadred::paths::read_bindings(&dir);
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].owner_recovery_public_key, "OWNER-ROOT");
+    }
+
+    /// A relay that cannot answer the owner read must not fail the enrolment: an older relay has no
+    /// `upk` field, and an account that never provisioned recovery has no root. Both record
+    /// *nothing pinned*, which is what this machine actually knows.
+    #[tokio::test]
+    async fn enrolment_succeeds_with_no_pin_when_the_relay_has_no_root() {
+        let dir = temp_dir("pins-nothing");
+        let stub = Arc::new(StubRelay::new(vec![(
+            "/enroll/machine",
+            200,
+            serde_json::json!({ "machineId": "m-1", "workspaceId": "w-1" }),
+        )]));
+
+        let result = run_enroll_machine(&EnrollMachineOptions {
+            relay_url: "http://relay.test".into(),
+            auth_key: "K1".into(),
+            name: "dev-box".into(),
+            config_dir: dir.clone(),
+            user_token: None,
+            account_id: "acc-1".into(),
+            workspace_id: None,
+            http: stub.clone(),
+        })
+        .await
+        .expect("enrolment must not depend on the owner read");
+
+        assert_eq!(result.machine_id, "m-1");
+        let bindings = cadred::paths::read_bindings(&dir);
+        assert_eq!(bindings[0].owner_recovery_public_key, "");
     }
 
     /// #51's whole point: the user token is what makes the redeemer a member, so it has to reach
@@ -751,7 +935,10 @@ mod tests {
         assert_eq!(stub.calls()[0].0, "http://relay.test/enroll/machine");
         assert_eq!(
             result.membership,
-            Some(Membership { user_id: "u-1".into(), role: "admin".into() })
+            Some(Membership {
+                user_id: "u-1".into(),
+                role: "admin".into()
+            })
         );
     }
 
@@ -777,7 +964,10 @@ mod tests {
         .await
         .expect_err("400");
         assert_eq!(err, "enroll failed (400): invalid auth key");
-        assert!(cadred::paths::read_bindings(&dir).is_empty(), "nothing is written on a refusal");
+        assert!(
+            cadred::paths::read_bindings(&dir).is_empty(),
+            "nothing is written on a refusal"
+        );
     }
 
     /// `res.json().catch(() => ({}))` — a refusal whose body is not JSON still produces a sentence.
@@ -788,7 +978,10 @@ mod tests {
         #[async_trait]
         impl HttpTransport for Html {
             async fn send(&self, _: HttpRequest) -> cadre_archive::Result<HttpResponse> {
-                Ok(HttpResponse { status: 502, body: b"<html>bad gateway</html>".to_vec() })
+                Ok(HttpResponse {
+                    status: 502,
+                    body: b"<html>bad gateway</html>".to_vec(),
+                })
             }
         }
         let err = run_enroll_machine(&EnrollMachineOptions {
@@ -840,13 +1033,25 @@ mod tests {
         };
 
         let first = login().await;
-        let held = cadred::paths::read_accounts(&dir).pop().expect("one account");
+        let held = cadred::paths::read_accounts(&dir)
+            .pop()
+            .expect("one account");
         let second = login().await;
 
-        assert_eq!(first.account_id, second.account_id, "the same identity, so the same record");
+        assert_eq!(
+            first.account_id, second.account_id,
+            "the same identity, so the same record"
+        );
         let after = cadred::paths::read_accounts(&dir);
-        assert_eq!(after.len(), 1, "a re-login is an update, not a second account");
-        assert_eq!(after[0].secret_key, held.secret_key, "the archive-decrypting key survived");
+        assert_eq!(
+            after.len(),
+            1,
+            "a re-login is an update, not a second account"
+        );
+        assert_eq!(
+            after[0].secret_key, held.secret_key,
+            "the archive-decrypting key survived"
+        );
         assert_eq!(after[0].public_key, held.public_key);
         // `user.json` carries the key that was *stored*, not the one just minted, or a downgraded
         // binary would authenticate as a device this account no longer claims.
@@ -893,7 +1098,10 @@ mod tests {
             .expect("u1")
             .secret_key;
         let second = login_as("u2").await;
-        assert_ne!(first.account_id, second.account_id, "one relay, two identities, two ids");
+        assert_ne!(
+            first.account_id, second.account_id,
+            "one relay, two identities, two ids"
+        );
         // The first account's key is byte-for-byte what it was, not merely different from the
         // second's — that comparison would hold even if the second login had rewritten it.
         assert_eq!(
@@ -906,7 +1114,11 @@ mod tests {
         );
 
         let accounts = cadred::paths::read_accounts(&dir);
-        assert_eq!(accounts.len(), 2, "the first account survived the second login");
+        assert_eq!(
+            accounts.len(),
+            2,
+            "the first account survived the second login"
+        );
         let mut users: Vec<&str> = accounts.iter().map(|a| a.user_id.as_str()).collect();
         users.sort_unstable();
         assert_eq!(users, vec!["u1", "u2"]);
@@ -945,7 +1157,10 @@ mod tests {
             vec![(
                 "/auth/device/poll",
                 vec![
-                    (200, serde_json::json!({ "status": "authorization_pending" })),
+                    (
+                        200,
+                        serde_json::json!({ "status": "authorization_pending" }),
+                    ),
                     (
                         200,
                         serde_json::json!({
@@ -975,10 +1190,15 @@ mod tests {
         .await
         .expect("device login");
 
-        assert_eq!(opened.lock().expect("opened").clone(), vec![
-            "http://test/device?user_code=ABCDEFGH".to_string()
-        ]);
-        assert_eq!(delays.lock().expect("delays").clone(), vec![1000], "interval seconds → ms");
+        assert_eq!(
+            opened.lock().expect("opened").clone(),
+            vec!["http://test/device?user_code=ABCDEFGH".to_string()]
+        );
+        assert_eq!(
+            delays.lock().expect("delays").clone(),
+            vec![1000],
+            "interval seconds → ms"
+        );
         assert_eq!(result.user_id, "u1");
 
         let written = read_json(&result.config_path);
@@ -987,7 +1207,11 @@ mod tests {
         assert_eq!(written["displayName"], "Yihao");
         assert!(written["publicKey"].as_str().expect("publicKey").len() > 20);
         assert!(written["secretKey"].as_str().expect("secretKey").len() > 20);
-        assert_eq!(written.as_object().expect("object").len(), 5, "and nothing else");
+        assert_eq!(
+            written.as_object().expect("object").len(),
+            5,
+            "and nothing else"
+        );
         let read_back = cadred::paths::read_user_config(&dir).expect("user.json");
         assert_eq!(read_back.user_id, "u1");
         assert_eq!(read_back.display_name, "Yihao");
@@ -1000,8 +1224,14 @@ mod tests {
         assert_eq!(accounts[0].account_id, expected_id);
         assert_eq!(accounts[0].user_id, "u1");
         assert_eq!(accounts[0].display_name, "Yihao");
-        assert_eq!(accounts[0].secret_key, read_back.secret_key, "the same keypair, not a second one");
-        assert_eq!(cadred::paths::read_active_account_id(&dir).as_deref(), Some(expected_id.as_str()));
+        assert_eq!(
+            accounts[0].secret_key, read_back.secret_key,
+            "the same keypair, not a second one"
+        );
+        assert_eq!(
+            cadred::paths::read_active_account_id(&dir).as_deref(),
+            Some(expected_id.as_str())
+        );
         // Resolution answers from `accounts/`, not `user.json`. Asserted by making the legacy file
         // say something *different*: a test where both agree would pass either way.
         cadred::paths::write_user_config(
@@ -1015,7 +1245,12 @@ mod tests {
             },
         )
         .expect("contradicting user.json");
-        assert_eq!(cadred::paths::resolve_account(&dir, None).expect("resolves").user_id, "u1");
+        assert_eq!(
+            cadred::paths::resolve_account(&dir, None)
+                .expect("resolves")
+                .user_id,
+            "u1"
+        );
 
         // The start body is what `pair.test.ts` asserts on.
         let calls = stub.calls();
@@ -1024,7 +1259,11 @@ mod tests {
         assert!(calls[0].1["devicePublicKey"].as_str().expect("key").len() > 20);
         assert_eq!(calls[1].0, "http://relay.test/auth/device/poll");
         assert_eq!(calls[1].1["deviceCode"], "dc");
-        assert_eq!(calls.len(), 3, "start, a pending poll, then the one that answers");
+        assert_eq!(
+            calls.len(),
+            3,
+            "start, a pending poll, then the one that answers"
+        );
     }
 
     /// `opts.displayName ?? poll.userId` — nobody named one, so the id is the name.
@@ -1037,7 +1276,11 @@ mod tests {
                 200,
                 serde_json::json!({ "deviceCode": "dc", "verificationUrl": "http://t", "interval": 5 }),
             ),
-            ("/auth/device/poll", 200, serde_json::json!({ "status": "ok", "userId": "u1" })),
+            (
+                "/auth/device/poll",
+                200,
+                serde_json::json!({ "status": "ok", "userId": "u1" }),
+            ),
         ]));
         let result = run_device_login(&DeviceLoginOptions {
             open_browser: Arc::new(|_| {}),
@@ -1063,7 +1306,10 @@ mod tests {
         })
         .await
         .expect_err("503");
-        assert_eq!(err, "device login start failed (503): device flow unavailable");
+        assert_eq!(
+            err,
+            "device login start failed (503): device flow unavailable"
+        );
     }
 
     /// The three terminal answers that are not `ok`, each reported with the word the relay used —
@@ -1078,7 +1324,11 @@ mod tests {
                     200,
                     serde_json::json!({ "deviceCode": "dc", "verificationUrl": "http://t", "interval": 1 }),
                 ),
-                ("/auth/device/poll", 200, serde_json::json!({ "status": status })),
+                (
+                    "/auth/device/poll",
+                    200,
+                    serde_json::json!({ "status": status }),
+                ),
             ]));
             let err = run_device_login(&DeviceLoginOptions {
                 open_browser: Arc::new(|_| {}),
@@ -1100,7 +1350,11 @@ mod tests {
                 200,
                 serde_json::json!({ "deviceCode": "dc", "verificationUrl": "http://t", "interval": 1 }),
             ),
-            ("/auth/device/poll", 200, serde_json::json!({ "status": "ok", "token": "t" })),
+            (
+                "/auth/device/poll",
+                200,
+                serde_json::json!({ "status": "ok", "token": "t" }),
+            ),
         ]));
         let err = run_device_login(&DeviceLoginOptions {
             open_browser: Arc::new(|_| {}),
@@ -1122,7 +1376,11 @@ mod tests {
                 200,
                 serde_json::json!({ "deviceCode": "dc", "verificationUrl": "http://t", "interval": 2 }),
             ),
-            ("/auth/device/poll", 200, serde_json::json!({ "status": "authorization_pending" })),
+            (
+                "/auth/device/poll",
+                200,
+                serde_json::json!({ "status": "authorization_pending" }),
+            ),
         ]));
         let delays: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
         let delays_sink = Arc::clone(&delays);
@@ -1151,7 +1409,11 @@ mod tests {
                 200,
                 serde_json::json!({ "deviceCode": "dc", "verificationUrl": "http://t", "interval": 1 }),
             ),
-            ("/auth/device/poll", 500, serde_json::json!({ "error": "boom" })),
+            (
+                "/auth/device/poll",
+                500,
+                serde_json::json!({ "error": "boom" }),
+            ),
         ]));
         let err = run_device_login(&DeviceLoginOptions {
             open_browser: Arc::new(|_| {}),
@@ -1174,18 +1436,33 @@ mod tests {
     #[test]
     fn the_binding_id_is_the_first_twelve_hex_characters_of_the_sha256_node_computes() {
         assert_eq!(binding_id_for("http://relay.test", "m-1"), "ef68edc55943");
-        assert_eq!(binding_id_for("http://other.test", "m-existing"), "2c075e33dd4b");
+        assert_eq!(
+            binding_id_for("http://other.test", "m-existing"),
+            "2c075e33dd4b"
+        );
         assert_eq!(binding_id_for("http://relay-a.test", "m-a"), "a68e1eaa4c63");
         // **Inherited**: the `|` join is not injective, so a relay URL containing a pipe collides
         // with a different (relayUrl, machineId) pair. Asserted rather than fixed — the id names a
         // file both CLIs read, and a separator only one of them escapes would hide bindings.
-        assert_eq!(binding_id_for("http://a|b", "c"), binding_id_for("http://a", "b|c"));
+        assert_eq!(
+            binding_id_for("http://a|b", "c"),
+            binding_id_for("http://a", "b|c")
+        );
     }
 
     #[test]
     fn exactly_one_trailing_slash_is_stripped() {
-        assert_eq!(strip_one_trailing_slash("http://relay.test"), "http://relay.test");
-        assert_eq!(strip_one_trailing_slash("http://relay.test/"), "http://relay.test");
-        assert_eq!(strip_one_trailing_slash("http://relay.test//"), "http://relay.test/");
+        assert_eq!(
+            strip_one_trailing_slash("http://relay.test"),
+            "http://relay.test"
+        );
+        assert_eq!(
+            strip_one_trailing_slash("http://relay.test/"),
+            "http://relay.test"
+        );
+        assert_eq!(
+            strip_one_trailing_slash("http://relay.test//"),
+            "http://relay.test/"
+        );
     }
 }

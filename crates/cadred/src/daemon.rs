@@ -939,7 +939,7 @@ pub(crate) fn forwarder_options(
     http: Arc<dyn cadre_archive::HttpTransport>,
     session_keys: Arc<cadre_archive::SessionKeyStore>,
 ) -> cadre_forwarder::RelayForwarderOptions {
-    cadre_forwarder::RelayForwarderOptions::new(
+    let mut options = cadre_forwarder::RelayForwarderOptions::new(
         binding.relay_url.clone(),
         binding.binding_id.clone(),
         cadre_forwarder::MachineIdentity {
@@ -950,7 +950,14 @@ pub(crate) fn forwarder_options(
         host,
         http,
         session_keys,
-    )
+    );
+    // Empty means *nothing pinned* — a binding written before the field, or an account with no
+    // root — and the forwarder must read that as "cannot contradict the relay" rather than as a pin
+    // no certificate could ever satisfy. Mapping it to `None` here keeps that distinction in one
+    // place instead of at every reader.
+    options.pinned_owner_root = Some(binding.owner_recovery_public_key.clone())
+        .filter(|root| !root.is_empty());
+    options
 }
 
 /// A machine share also takes that principal's terminals — **and the output they retained**.
@@ -1237,6 +1244,7 @@ mod tests {
             workspace_id: "w1".into(),
             binding_id: "b1".into(),
             account_id: String::new(),
+            owner_recovery_public_key: String::new(),
         }
     }
 

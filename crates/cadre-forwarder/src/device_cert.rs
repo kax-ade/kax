@@ -30,7 +30,7 @@
 //!   is added.
 
 use cadre_crypto::{b64_encode, verify_detached};
-use cadre_protocol::generated::DeviceCertBody;
+use cadre_protocol::generated::{DeviceCertBody, MachineOwnerResponse};
 
 /// Why a device key was or was not accepted.
 ///
@@ -108,6 +108,110 @@ pub fn canonical_cert_json(body: &DeviceCertBody) -> String {
         quote(&body.upk),
         quote(&body.issued_at),
     )
+}
+
+/// A relay-supplied string, made safe to put in a log line.
+///
+/// Device ids come from the relay, so a hostile or broken one can put a newline, a carriage return
+/// or a terminal escape in the middle of what a daemon writes to its log -- forging a line, or
+/// corrupting whatever parses the output. Raised in review. Control characters are replaced rather
+/// than the value dropped, because the id is the useful part of the message and a mangled one still
+/// tells an operator which row to look at.
+///
+/// Truncated too: an id is a cuid, so anything materially longer is not an id and there is no
+/// reason to let the relay decide how much of a log line it gets.
+fn loggable(value: &str) -> String {
+    let cleaned: String = value
+        .chars()
+        .take(64)
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect();
+    cleaned
+}
+
+/// What an owner's device set looks like against the root this machine pinned, as log lines.
+///
+/// # A pure function, returning lines rather than emitting them
+///
+/// The alternative was a method on the forwarder that logged directly, and it would have been
+/// untestable without standing up a relay — so the one thing worth asserting (that the audit says
+/// the right thing about a given directory answer) would have gone uncovered. This takes the two
+/// inputs and answers with the output; the forwarder's only job is to emit what comes back.
+///
+/// # Why it only reports
+///
+/// Every device enrolled before certificates existed has none, and no backfill is possible — only a
+/// device holding the account root can sign one. On the day this ships the whole fleet is
+/// uncertified, so a daemon that refused an uncertified key would stop sealing to every device at
+/// once. Refusing belongs with the approval flow that covers the devices which *cannot*
+/// self-certify; until then the useful thing is to make the state visible.
+///
+/// # What the pin adds
+///
+/// The relay serves both the certificates and the root they are checked against, so with no pin
+/// this only asks the relay whether it agrees with itself. A pin is recorded at enrolment, at a
+/// moment an operator chose, and from then on a substituted root is a mismatch rather than the
+/// truth. With no pin the audit still runs against the relay's claim, because the other verdicts —
+/// a certificate for the wrong device, or one that does not verify — are meaningful even from a
+/// source that could have chosen the root.
+///
+/// Never includes key material: an id and a reason are the whole of each line.
+#[must_use]
+pub fn audit_owner_devices(
+    pinned: Option<&str>,
+    machine_id: &str,
+    owner: &MachineOwnerResponse,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let reported = owner.upk.as_deref().unwrap_or_default();
+    let pinned = pinned.unwrap_or_default();
+
+    if !pinned.is_empty() && reported.is_empty() {
+        // A machine only has a pin because the relay served it one, so a relay that has since
+        // stopped reporting a root has regressed or is withholding it. Raised in review: the first
+        // version required both to be non-empty and so said nothing here, which is a false negative
+        // in the one direction a pin is supposed to cover. Verification still falls back to the
+        // pin, which is the safe behaviour -- this reports the state, it does not change it.
+        lines.push(format!(
+            "relay: this relay reports no owner root, but this machine pinned one at enrolment \
+             (machine={machine_id}); certificates are still checked against the pin",
+        ));
+    } else if !pinned.is_empty() && pinned != reported {
+        // The one signal a pin exists to produce. Not "a key changed" — an account's root is
+        // immutable, so the relay is either serving a different account's root or has been told to.
+        lines.push(format!(
+            "relay: the owner root this relay reports is not the one this machine pinned at \
+             enrolment (machine={machine_id}); device certificates cannot be trusted until that is \
+             explained, and re-enrolling this machine is what re-pins it",
+        ));
+    }
+
+    // Prefer the pin; fall back to the relay's claim so the other verdicts still mean something on
+    // a machine enrolled before the field existed.
+    let root = if pinned.is_empty() { reported } else { pinned };
+    if root.is_empty() {
+        return lines;
+    }
+    for device in owner.devices.iter().flatten() {
+        let verdict = verify_device_cert(
+            root,
+            &owner.user_id,
+            device.device_id.as_deref(),
+            &device.public_key,
+            device.cert.as_ref(),
+            device.sig.as_deref(),
+        );
+        if verdict.accepted() {
+            continue;
+        }
+        lines.push(format!(
+            "relay: an owner device key is not certified by the account root ({}); sealing to it \
+             anyway for now (machine={machine_id} device={})",
+            verdict.reason(),
+            loggable(device.device_id.as_deref().unwrap_or("<unnamed>")),
+        ));
+    }
+    lines
 }
 
 /// Check a device key against the root this daemon pinned at enrolment.

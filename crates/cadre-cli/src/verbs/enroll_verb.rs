@@ -559,6 +559,7 @@ mod tests {
             secret_key: "sk-must-never-be-printed".to_string(),
             workspace_id: workspace.to_string(),
             account_id: String::new(),
+            owner_recovery_public_key: String::new(),
         }
     }
 
