@@ -28,6 +28,7 @@ pub const METHODS: &[&str] = &[
     "auth.poll",
     "auth.logout",
     "project.inspect",
+    "project.directories",
     "project.configure",
     "project.unbind",
     "task.start",
@@ -425,8 +426,18 @@ impl Router {
             }
             _ => {}
         }
+        if call.method == "project.directories" {
+            let path = text(&params, "path")?;
+            let mut directories = project::directories(Path::new(&workspace.root), path)?;
+            let truncated = directories.len() > 1000;
+            directories.truncate(1000);
+            return Ok(json!({"path":path,"directories":directories,"truncated":truncated}));
+        }
         let relative = params.get("project").and_then(Value::as_str).unwrap_or(".");
         let root = project::contained(Path::new(&workspace.root), relative)?;
+        if !root.is_dir() {
+            return Err(fail("INVALID_PATH", "请选择项目目录。"));
+        }
         let dir = self.dir(&root, &server);
         if call.method == "task.poll" {
             let state = self.state(&root, &dir, &server)?;
