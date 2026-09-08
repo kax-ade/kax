@@ -28,6 +28,7 @@ pub const PLUGIN_ID: &str = "gear-zero-sync";
 pub const METHODS: &[&str] = &[
     "status",
     "games.list",
+    "presentation.localize",
     "auth.start",
     "auth.poll",
     "auth.logout",
@@ -274,6 +275,12 @@ impl Router {
                 )
             })?;
         if !response.ok() {
+            if path == "/presentation/localize" && response.status == 404 {
+                return Err(fail(
+                    "SERVER_UPDATE_REQUIRED",
+                    "当前 Gear Zero 环境尚未支持名称生成，请更新服务端后重试。",
+                ));
+            }
             if path == "/games" && response.status == 404 {
                 return Err(fail(
                     "SERVER_UPDATE_REQUIRED",
@@ -390,6 +397,11 @@ impl Router {
         let params = call.params.clone().unwrap_or_else(|| json!({}));
         let server = self.server()?;
         match call.method.as_str() {
+            "presentation.localize" => {
+                return self
+                    .localize_presentation(&server, &params, generation)
+                    .await
+            }
             "status" => {
                 let account = if self.secret(&server, "token").is_some() {
                     self.api(&server, "GET", "/me", None, true).await?
