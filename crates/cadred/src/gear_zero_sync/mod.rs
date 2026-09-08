@@ -112,6 +112,10 @@ pub struct State {
     #[serde(default)]
     pub connection_error: Option<String>,
     #[serde(default)]
+    pub query_failures: usize,
+    #[serde(default)]
+    pub next_query_at: Option<u64>,
+    #[serde(default)]
     pub local_apply_status: Option<String>,
     #[serde(default)]
     pub recovery_required: bool,
@@ -172,6 +176,8 @@ impl State {
             last_checked_at: None,
             phase_started_at: None,
             connection_error: None,
+            query_failures: 0,
+            next_query_at: None,
             local_apply_status: None,
             recovery_required: false,
         }
@@ -516,14 +522,7 @@ impl Router {
                 if let Ok(_guard) = lock.try_lock() {
                     state = self.state(&root, &dir, &server)?;
                     if !self.active(&dir) && state.server_job.is_some() {
-                        if let Err(error) = self.check_import(&dir, &mut state).await {
-                            if error.code != "NETWORK" {
-                                state.phase = "interrupted".into();
-                                state.error = Some(error.message.clone());
-                            }
-                            state.connection_error = Some(error.message);
-                        }
-                        save(&dir.join("state.json"), &state)?;
+                        self.poll_import(&dir, &mut state).await?;
                     }
                 };
             }
@@ -822,6 +821,8 @@ impl Router {
                 state.upload_updated_at = None;
                 state.server_status = None;
                 state.last_checked_at = None;
+                state.query_failures = 0;
+                state.next_query_at = None;
                 state.phase_started_at = Some(progress::now_ms());
                 state.local_apply_status = None;
             }

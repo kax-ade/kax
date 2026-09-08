@@ -213,3 +213,46 @@ async fn delayed_cancel_cannot_abort_or_clear_a_new_operation() {
     assert_eq!(saved.server_job, result.server_job);
     new.abort();
 }
+
+#[tokio::test]
+async fn background_queries_share_persisted_backoff_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut replies = vec![(503, json!({})); 4];
+    replies.push((200, json!({"status":"queued"})));
+    let (router, mut state, cloud) = fixture(dir.path(), replies);
+    for (index, seconds) in [3, 6, 12, 30].into_iter().enumerate() {
+        state.next_query_at = None; // advance the persisted deadline without sleeping
+        let before = progress::now_ms();
+        router.poll_import(dir.path(), &mut state).await.unwrap();
+        assert!(state.next_query_at.unwrap() >= before + seconds * 1000);
+        state = load(&dir.path().join("state.json")).unwrap();
+        router.poll_import(dir.path(), &mut state).await.unwrap();
+        assert_eq!(cloud.calls.lock().unwrap().len(), index + 1);
+        assert_eq!(state.server_job.as_deref(), Some("same_job"));
+        assert_eq!(state.phase, "finalizing");
+    }
+    state.next_query_at = None;
+    router.poll_import(dir.path(), &mut state).await.unwrap();
+    assert_eq!(state.query_failures, 0);
+    assert!(state.connection_error.is_none());
+    assert!(state.last_checked_at.is_some());
+}
+
+#[tokio::test]
+async fn ready_complete_response_finishes_without_an_extra_network_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let (router, mut state, cloud) = fixture(
+        dir.path(),
+        vec![
+            (200, json!({"status":"uploading"})),
+            (
+                200,
+                json!({"status":"ready","versionId":"v1","head":"cloud_head"}),
+            ),
+        ],
+    );
+    router.finish_import(dir.path(), &mut state).await.unwrap();
+    assert_eq!(cloud.calls.lock().unwrap().len(), 2);
+    assert_eq!(state.server_status.as_deref(), Some("ready"));
+    assert_eq!(state.local_apply_status.as_deref(), Some("pending"));
+}
