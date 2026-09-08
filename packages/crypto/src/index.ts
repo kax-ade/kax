@@ -385,3 +385,94 @@ export async function openWithRecoveryCode(wrap: RecoveryCodeWrap, code: string)
   }
   return secretboxOpen({ nonce: wrap.nonce, ciphertext: wrap.ciphertext }, key);
 }
+
+/**
+ * Domain tag for the password derivation, keeping it a different function from the code one.
+ *
+ * Cheap insurance rather than a response to a real attack: a password that happened to equal a
+ * recovery code would otherwise derive the same key, and the two wraps are stored side by side in
+ * `UserRootWrap`. With the tag, a wrap of one kind is not openable by a passphrase of the other
+ * even when the strings match, so a confused caller gets `null` instead of a plausible-looking
+ * success on the wrong key.
+ *
+ * A NUL (`\u0000`) separates it from the password so no password can spell the boundary itself. Note the
+ * separator is *inside* the argon2 password input, not the salt — the salt has to stay the random
+ * per-wrap value that makes two accounts with the same password derive different keys.
+ */
+const ROOT_PASSWORD_DOMAIN = "cadre-root-password\u0000";
+
+/**
+ * Derive the key that wraps a user's root under their account password.
+ *
+ * # Why this is not `deriveRecoveryKey`
+ *
+ * **`deriveRecoveryKey` strips hyphens** (`code.replace(/-/g, "")`), because a recovery code is
+ * rendered in hyphenated groups and a user retyping it should not have to reproduce the grouping.
+ * A *password* is an exact string, so passing one through that function silently derives the key
+ * for a different password — every password containing `-` would seal under a wrap it cannot
+ * reopen, and the user would be told their correct password was wrong. That is the whole reason
+ * this function exists rather than a `kind` parameter on the existing one.
+ *
+ * The Argon2id parameters are deliberately identical to `deriveRecoveryKey`'s (t=3, m=64 MiB,
+ * p=1): they already exceed the OWASP argon2id floor, they are proven to run in this webview, and
+ * one set of cost parameters is one thing to re-tune rather than two that can drift.
+ *
+ * # There is no Rust twin, on purpose
+ *
+ * `cadre-crypto` mirrors this package for everything the *daemon* needs, and the daemon never
+ * derives a root from a password: it holds the root in `~/.cadre/accounts/<id>.json`, written by
+ * the desktop app's enrolment. Only the client derives, so a Rust twin here would be speculative
+ * code with no caller — and a golden vector pinning two implementations that agree because only
+ * one of them is ever exercised.
+ *
+ * If a headless `cadre login` ever needs to unlock a root from a password, that is the point to
+ * add the twin **and** a golden-vector section, in the same change, so the agreement is fenced
+ * from the first commit rather than asserted.
+ */
+export async function deriveRootKeyFromPassword(password: string, saltB64: string): Promise<string> {
+  const hash = await argon2id({
+    password: ROOT_PASSWORD_DOMAIN + password,
+    salt: b64decode(saltB64),
+    parallelism: 1,
+    iterations: 3,
+    memorySize: 65536,
+    hashLength: nacl.secretbox.keyLength,
+    outputType: "binary",
+  });
+  return b64(hash);
+}
+
+/**
+ * Seal a root key under an account password. Same wrap shape as the recovery-code one, so the
+ * `UserRootWrap.wrap` column holds one document format whatever opened it.
+ */
+export async function sealRootWithPassword(secretB64: string, password: string): Promise<RecoveryCodeWrap> {
+  const saltB64 = b64(nacl.randomBytes(16));
+  const key = await deriveRootKeyFromPassword(password, saltB64);
+  const sealed = secretboxSeal(secretB64, key);
+  return { salt: saltB64, nonce: sealed.nonce, ciphertext: sealed.ciphertext };
+}
+
+/**
+ * Open a password-sealed root, or `null` for the wrong password or a malformed wrap.
+ *
+ * Folds a derivation failure into `null` exactly as {@link openWithRecoveryCode} does, and for the
+ * same reason: a holder of a corrupt wrap can do nothing with the distinction. The cost is the
+ * same too — a webview that cannot instantiate the Argon2 wasm reports "wrong password" — and the
+ * same compensating control applies, `sealRootWithPassword` not swallowing, so a machine that
+ * cannot hash fails when it *writes* the wrap rather than only when someone tries to use it.
+ *
+ * **A `null` here is not proof the password is wrong.** It is also what a stale wrap returns — one
+ * sealed under a previous password, which is the ordinary state after an email password reset. The
+ * caller has to distinguish those by whether authentication succeeded, and only the client knows
+ * that; see the stale-wrap rule in the identity design.
+ */
+export async function openRootWithPassword(wrap: RecoveryCodeWrap, password: string): Promise<string | null> {
+  let key: string;
+  try {
+    key = await deriveRootKeyFromPassword(password, wrap.salt);
+  } catch {
+    return null;
+  }
+  return secretboxOpen({ nonce: wrap.nonce, ciphertext: wrap.ciphertext }, key);
+}

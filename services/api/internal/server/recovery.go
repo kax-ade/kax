@@ -97,6 +97,7 @@ func registerRecovery(mux *http.ServeMux, routes *RecoveryRoutes) {
 	}
 	guarded("GET /auth/recovery/status", handlers.status)
 	guarded("GET /auth/recovery/code-wrap", handlers.codeWrap)
+	guarded("GET /auth/recovery/root-wrap/{kind}", handlers.rootWrap)
 	guarded("GET /auth/recovery/wrap/{deviceId}", handlers.wrapForDevice)
 	guarded("GET /auth/recovery/shares", handlers.ownShares)
 	guarded("GET /auth/recovery/shares/{userId}", handlers.guardianShares)
@@ -150,6 +151,8 @@ func registerRecoveryWrites(mux *http.ServeMux, routes *RecoveryRoutes, guarded 
 	// The PUT that pairs with the GET registered above. Method-qualified patterns are what let one
 	// path carry a read and a write with different handlers.
 	guarded("PUT /auth/recovery/code-wrap", handlers.replaceCodeWrap)
+	guarded("PUT /auth/recovery/root-wrap/{kind}", handlers.putRootWrap)
+	guarded("DELETE /auth/recovery/root-wrap/{kind}", handlers.deleteRootWrap)
 	guarded("POST /auth/recovery/wrap", handlers.wrap)
 	guarded("POST /auth/recovery/shares", handlers.provisionShares)
 	guarded("DELETE /auth/recovery/shares", handlers.deleteShares)
@@ -157,7 +160,7 @@ func registerRecoveryWrites(mux *http.ServeMux, routes *RecoveryRoutes, guarded 
 	guarded("DELETE /workspaces/{id}/org-recovery", handlers.clearOrgRecovery)
 }
 
-// writeRoutePatterns is the seven mutating routes, in one place so the served and the refused
+// writeRoutePatterns is the nine mutating routes, in one place so the served and the refused
 // registration cannot disagree about which paths exist.
 //
 // A route missing from this list is a route that 404s on a deployment with no writer -- and on
@@ -167,6 +170,12 @@ func registerRecoveryWrites(mux *http.ServeMux, routes *RecoveryRoutes, guarded 
 var writeRoutePatterns = []string{
 	"POST /auth/recovery/provision",
 	"PUT /auth/recovery/code-wrap",
+	// Both methods on the root-wrap path, for the reason the comment above gives about
+	// `/auth/recovery/code-wrap`: the GET on this same path answers 404 for a wrap that does not
+	// exist, so a missing write registration would be indistinguishable from "you have no wrap of
+	// that kind".
+	"PUT /auth/recovery/root-wrap/{kind}",
+	"DELETE /auth/recovery/root-wrap/{kind}",
 	"POST /auth/recovery/wrap",
 	"POST /auth/recovery/shares",
 	"DELETE /auth/recovery/shares",
@@ -226,6 +235,23 @@ type statusResponse struct {
 	// Never nil -- see devicesMissingWrap. A nil slice marshals to `null`, and the relay sends
 	// `[]`.
 	DevicesMissingWrap []string `json:"devicesMissingWrap"`
+	// RootWrapKinds names the passphrases that can reach this user's root, sorted. Added rather
+	// than a `secure` boolean because a client needs the set anyway -- to decide whether to offer
+	// "set a recovery code" beside "switch to secure" -- and a boolean derived server-side would
+	// have to be recomputed client-side the moment the UI wants more than one sentence.
+	//
+	// Never nil, for the same reason `devicesMissingWrap` is not: `[]` is a client that must
+	// re-provision, `null` is a client that cannot tell whether the field was understood.
+	RootWrapKinds []string `json:"rootWrapKinds"`
+	// Secure is `rootWrapKinds` with no "password" in it, computed here so the security claim has
+	// exactly one definition (recovery.SecureTier) rather than one per caller.
+	Secure bool `json:"secure"`
+}
+
+type rootWrapResponse struct {
+	RecoveryPublicKey string `json:"recoveryPublicKey"`
+	Kind              string `json:"kind"`
+	Wrap              string `json:"wrap"`
 }
 
 type codeWrapResponse struct {
@@ -312,10 +338,25 @@ func (h *recoveryHandlers) status(w http.ResponseWriter, r *http.Request) {
 		Provisioned: provisioned,
 		// Non-nil, always: an un-provisioned account still gets `[]` rather than `null`.
 		DevicesMissingWrap: []string{},
+		RootWrapKinds:      []string{},
+		// Vacuously true for an un-provisioned account: nothing can reach a root that does not
+		// exist. `provisioned` is the field that distinguishes that from a real secure account,
+		// and a client must read both -- see recovery.SecureTier.
+		Secure: true,
 	}
 	if provisioned {
 		publicKey := key.RecoveryPublicKey
 		body.RecoveryPublicKey = &publicKey
+
+		wraps, err := h.routes.Recovery.RootWraps(r.Context(), principal.ID)
+		if err != nil {
+			writeInternalError(w)
+			return
+		}
+		for _, wrap := range wraps {
+			body.RootWrapKinds = append(body.RootWrapKinds, string(wrap.Kind))
+		}
+		body.Secure = recovery.SecureTier(wraps)
 
 		devices, err := h.routes.Identity.DevicesByUser(r.Context(), principal.ID)
 		if err != nil {
@@ -369,6 +410,51 @@ func (h *recoveryHandlers) codeWrap(w http.ResponseWriter, r *http.Request) {
 		RecoveryPublicKey: key.RecoveryPublicKey,
 		RecoveryCodeWrap:  key.RecoveryCodeWrap,
 	})
+}
+
+// rootWrap answers `GET /auth/recovery/root-wrap/{kind}`: one wrap of the user's root, or 404.
+//
+// Scoped to the caller's own id from the token, never a path parameter -- a route that took a user
+// id would be an oracle handing one account's key material to another. Same shape as
+// [recoveryHandlers.codeWrap], which it generalises; that route stays for the release in which
+// older clients are still asking for it.
+//
+// The kind is validated against the closed set here rather than passed to the store, so an
+// unknown kind is a 404 (that wrap does not exist) rather than a database error. `password` and
+// `code` are the two migration 00013 admits.
+func (h *recoveryHandlers) rootWrap(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	kind := recovery.RootWrapKind(r.PathValue("kind"))
+	if kind != recovery.RootWrapPassword && kind != recovery.RootWrapCode {
+		writeNotFound(w)
+		return
+	}
+
+	key, err := h.routes.Recovery.UserKey(r.Context(), principal.ID)
+	if errors.Is(err, recovery.ErrNotFound) {
+		writeNotFound(w)
+		return
+	}
+	if err != nil {
+		writeInternalError(w)
+		return
+	}
+	wraps, err := h.routes.Recovery.RootWraps(r.Context(), principal.ID)
+	if err != nil {
+		writeInternalError(w)
+		return
+	}
+	for _, wrap := range wraps {
+		if wrap.Kind == kind {
+			writeJSON(w, http.StatusOK, rootWrapResponse{
+				RecoveryPublicKey: key.RecoveryPublicKey,
+				Kind:              string(wrap.Kind),
+				Wrap:              wrap.Wrap,
+			})
+			return
+		}
+	}
+	writeNotFound(w)
 }
 
 // wrapForDevice reproduces `GET /auth/recovery/wrap/:deviceId`.
