@@ -766,9 +766,13 @@ impl PluginsShared {
     /// case -- so a second pass attaches the packages the first did not see, and nothing else. It
     /// does **not** swap a router when a package is upgraded in place (the old spec keeps answering
     /// until the daemon restarts; the locator, at least, reads the new directory per spawn), and it
-    /// does not remove one when a package is uninstalled (the roster then refuses the call as a
-    /// plugin this machine does not have before the router is reached). Both are plan 2's to
-    /// decide, and a caller relying on either here would be relying on something this does not do.
+    /// does not remove one when a package's directory goes away. Note what *does* happen then: the
+    /// hosts look the router up by id first and check only the enable bit, so the call reaches the
+    /// router, whose locator re-reads the roster per spawn (`service_entry`) and refuses the launch
+    /// as a missing service -- refused, but by the launcher, not by the roster, and a child already
+    /// running keeps answering until it idles out or the plugin is disabled. Plan 2's uninstall must
+    /// settle the service (spec §2.2 step 4) rather than lean on this. Both are plan 2's to decide,
+    /// and a caller relying on either here would be relying on something this does not do.
     ///
     /// `authorizer` is a factory because every router owns its `StudioAuthorizer`, and the daemon's
     /// is built from locals (`ManagerSessions`, `create_fs_authorizer`) this type does not hold; the
