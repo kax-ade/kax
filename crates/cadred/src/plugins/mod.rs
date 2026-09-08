@@ -30,6 +30,7 @@ use cadre_protocol::generated::{
 
 use crate::host::VCS_SESSION_ID;
 
+pub mod install;
 pub mod node_service;
 pub mod packages;
 pub mod unpack;
@@ -384,7 +385,7 @@ pub fn answer(
     match command {
         ClientCommand::MachinePluginsReadCmd(cmd) => Some(result(
             store,
-            cmd.machine_id.clone(),
+            Some(cmd.machine_id.clone()),
             cmd.request_id.clone(),
         )),
         ClientCommand::MachinePluginsConfigReadCmd(cmd) => Some(config_result(
@@ -427,7 +428,7 @@ pub fn answer(
                 // now has -- the same guarantee `machine.models.result` gives after a write.
                 Ok(()) => Some(result(
                     store,
-                    cmd.machine_id.clone(),
+                    Some(cmd.machine_id.clone()),
                     cmd.request_id.clone(),
                 )),
                 Err(err) if is_unknown_plugin(&err) => {
@@ -464,7 +465,9 @@ fn config_result(
     }
 }
 
-fn result(store: &PluginsStore, machine_id: String, request_id: Option<String>) -> DaemonEvent {
+/// One roster snapshot. `machine_id` is absent only for a snapshot no command asked for -- an
+/// install's broadcast -- which is the case the wire's optional field exists for.
+fn result(store: &PluginsStore, machine_id: Option<String>, request_id: Option<String>) -> DaemonEvent {
     let view = store.list();
     DaemonEvent::MachinePluginsResult(MachinePluginsResult {
         supports_project_context: Some(true),
@@ -472,13 +475,15 @@ fn result(store: &PluginsStore, machine_id: String, request_id: Option<String>) 
         // app-level contribution has no service to call.
         supported_levels: Some(vec![PluginScopeLevel::Machine, PluginScopeLevel::Project, PluginScopeLevel::Session]),
         r#type: MachinePluginsResult::TYPE.to_string(),
-        machine_id: Some(machine_id),
+        machine_id,
         request_id,
         revision: None,
         plugins: view.plugins,
         broken: Some(view.broken),
-        // Nothing downloads yet; `Some(empty)` rather than `None` so a client reading this build
-        // sees "no installs in flight" and not "a daemon that does not report them".
+        // Empty here and filled in by whoever knows: a `PluginsStore` is one read of two directories
+        // and holds no installs, while `PluginsShared` owns them (`PluginsShared::installing`) and
+        // stamps this on every answer it makes. `Some(empty)` rather than `None` so a client reading
+        // a store-only answer sees "no installs in flight" and not "a daemon that does not report them".
         installing: Some(Vec::new()),
     })
 }
@@ -641,6 +646,9 @@ pub struct PluginsShared {
     /// `PluginsShared` the relay chain already holds, and so adding a third service plugin is one
     /// line in the composition rather than a field, a match arm and a settle call in two files.
     services: std::sync::Mutex<BTreeMap<String, Arc<dyn ServicePlugin>>>,
+    /// The installs in flight, by key -- what makes a second install of one package wait for the
+    /// first rather than race it into the same directory. See [`install`].
+    installs: std::sync::Mutex<BTreeMap<String, Arc<install::InFlight>>>,
     node: std::sync::OnceLock<Arc<crate::node_runtime::NodeRuntimeStore>>,
     /// Where a write's uncorrelated copy goes, so every *local* window updates; relay viewers hear
     /// through the same broadcast, which the forwarders subscribe to.
@@ -677,6 +685,7 @@ impl PluginsShared {
             started_at: now_rfc3339(),
             revision: std::sync::Mutex::new(0),
             services: std::sync::Mutex::new(BTreeMap::new()),
+            installs: std::sync::Mutex::new(BTreeMap::new()),
             node: std::sync::OnceLock::new(),
             manager,
         }
@@ -892,6 +901,7 @@ impl PluginsShared {
                     *revision += 1;
                 }
                 result.revision = Some(*revision);
+                result.installing = Some(self.installing());
             }
             // After the write, of the same predicate that gates a call.
             self.settle_services();
@@ -902,12 +912,46 @@ impl PluginsShared {
         // a change.
         let changed = is_write && matches!(event, DaemonEvent::MachinePluginsResult(_));
         if changed {
-            if let DaemonEvent::MachinePluginsResult(mut copy) = event.clone() {
-                copy.request_id = None;
-                self.manager.broadcast(DaemonEvent::MachinePluginsResult(copy));
-            }
+            self.broadcast_roster(&event);
         }
         Some(Answered { event, changed })
+    }
+
+    /// The uncorrelated copy of a roster write: what tells every *other* local window to update, and
+    /// what the relay forwarders' subscription carries to every viewer.
+    ///
+    /// Factored out of [`Self::answer_roster`] rather than written a second time in the installer: two
+    /// broadcasts of the same change are two shapes of it, and the one a client did not expect is the
+    /// one it drops.
+    fn broadcast_roster(&self, event: &DaemonEvent) {
+        if let DaemonEvent::MachinePluginsResult(mut copy) = event.clone() {
+            copy.request_id = None;
+            self.manager.broadcast(DaemonEvent::MachinePluginsResult(copy));
+        }
+    }
+
+    /// Publish a roster change that no `machine.plugins.*` command made -- an install.
+    ///
+    /// The same critical section [`Self::answer_roster`] holds for a set-enabled write, and for the
+    /// same reason: the revision is bumped, the snapshot is taken under it, the services are settled
+    /// against what is now on disk, and the uncorrelated copy goes out. `machineId` is absent because
+    /// nothing about an install names one -- a client reads a machine from the binding it arrived on --
+    /// and the event is returned so a caller answering a command can reply with the same snapshot it
+    /// broadcast rather than take a second one.
+    pub fn publish_roster(&self) -> DaemonEvent {
+        let event = {
+            let mut revision = self.revision.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            *revision += 1;
+            let mut event = result(&self.store(), None, None);
+            if let DaemonEvent::MachinePluginsResult(result) = &mut event {
+                result.revision = Some(*revision);
+                result.installing = Some(self.installing());
+            }
+            self.settle_services();
+            event
+        };
+        self.broadcast_roster(&event);
+        event
     }
 
     /// Answer one `machine.node.*` command under `may_write`, or `None` when it is not one or this

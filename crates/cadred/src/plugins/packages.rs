@@ -540,7 +540,12 @@ fn stays_inside(relative: &str) -> bool {
 /// The Zod `PluginId` grammar: `^[a-z0-9][a-z0-9-]{0,63}(\.[a-z0-9][a-z0-9-]{0,63})?$`. One or two
 /// names of lower-case letters, digits and `-`, each starting with a letter or digit, joined by a
 /// single `.` -- and therefore one plain path segment with no separator, no `..`, no drive.
-fn is_plugin_id(id: &str) -> bool {
+///
+/// Public because the installer checks it too, and earlier: [`validate_package`] applies it as one
+/// rule among several, while an install has to know the id is a directory name *before* it makes a
+/// directory out of it.
+#[must_use]
+pub fn is_plugin_id(id: &str) -> bool {
     let name = |part: &str| {
         part.len() <= 64
             && part.bytes().next().is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
