@@ -32,6 +32,7 @@ use crate::host::VCS_SESSION_ID;
 
 pub mod node_service;
 pub mod packages;
+pub mod unpack;
 
 use packages::{LoadedPackage, PackageRoots};
 
