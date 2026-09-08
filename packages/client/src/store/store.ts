@@ -2000,6 +2000,36 @@ export function createSessionStore(options: {
 } = {}): StoreApi<SessionState> {
   const initial = options.settings ?? loadSettings();
   if (options.servers) initial.servers = options.servers;
+  /*
+   * The identity collapse, **again**, and this is the call that matters on a packaged desktop.
+   *
+   * `loadSettings` already ran it, and on the browser path that is enough. On the desktop it is not:
+   * `resolveCredentials` reads `~/.cadre` and `options.servers` overrides the settings copy
+   * wholesale, so the list the app actually runs on never went through that upgrade -- and the
+   * machine store keys accounts on `(relayUrl, userId)` too, so it holds the duplicate pair and
+   * would re-materialise it on every launch. Collapsing only in `loadSettings` would have fixed the
+   * one path where the bug is least likely to be seen.
+   *
+   * Running it twice costs nothing: it is idempotent, and the second pass returns the same arrays
+   * untouched whenever the first left nothing to do. Both are kept rather than one moved here,
+   * because `loadSettings`' copy is also the *migration source* -- `main.tsx` hands
+   * `resolvedSettings.settings.servers` to `resolveCredentials`, which upserts anything the machine
+   * has no record of, so an uncollapsed blob would seed the duplicate into `~/.cadre` on first run.
+   *
+   * Nothing is deleted from the machine store. The dropped row's record stays in `~/.cadre`, unread:
+   * the alternative is `signOut`, which is the only primitive that would stop it being loaded again,
+   * and spending a destructive write to tidy a row that is already inert is the wrong trade.
+   */
+  const collapsed = collapseDuplicateIdentities(
+    initial.servers,
+    initial.pinnedWorkspaces,
+    initial.lastContextId,
+  );
+  if (collapsed.collapsed) {
+    initial.servers = collapsed.servers;
+    initial.pinnedWorkspaces = collapsed.pinnedWorkspaces;
+    initial.lastContextId = collapsed.lastContextId;
+  }
   const credentials = options.credentials;
   /**
    * Fire-and-forget, and deliberately so. The store's actions are synchronous - they are called from
@@ -2304,7 +2334,31 @@ export function createSessionStore(options: {
            */
           ?? s.servers.find((existing) => sameAccount(existing, server))
           ?? s.servers.find((existing) => existing.serverId === server.serverId);
-        const merged = same ? { ...server, serverId: same.serverId } : server;
+        /*
+         * The incoming row wins, **except** that it may not blank a root the stored row has.
+         *
+         * The cross-URL clause above opened this: a sign-in at a second address can legitimately
+         * reach the recovery-code prompt and be dismissed, arriving here with no `usk` at all, and
+         * `{...server}` would then replace a working root with nothing. Not a token to re-fetch or a
+         * name to re-read -- the account root, whose only copy on this machine was that field.
+         *
+         * Guarded on the recovery keys **agreeing**, which is what makes it safe rather than merely
+         * conservative. When they differ, the incoming answer is about a different generation of the
+         * account root and the stored one is stale: `dropAStaleInheritedRoot` discarded it upstream
+         * for exactly that reason, and preserving it here would put it straight back.
+         */
+        const keepsRoot = same !== undefined
+          && (server.usk ?? server.recoverySecretKey) === undefined
+          && (same.usk ?? same.recoverySecretKey) !== undefined
+          && same.recoveryPublicKey !== undefined
+          && same.recoveryPublicKey === server.recoveryPublicKey;
+        const merged = same
+          ? {
+              ...server,
+              serverId: same.serverId,
+              ...(keepsRoot ? { usk: same.usk, recoverySecretKey: same.recoverySecretKey } : {}),
+            }
+          : server;
         return {
           servers: [
             ...s.servers.filter((existing) => existing !== same),

@@ -692,6 +692,108 @@ describe("multi-relay settings", () => {
     expect(pinnedWorkspaces).toEqual([{ serverId: "http://localhost:3000#u-1", workspaceId: "w-1" }]);
   });
 
+  /**
+   * A merge must not blank a root the stored row has.
+   *
+   * The cross-URL clause opened this: a sign-in at a second address can legitimately reach the
+   * recovery-code prompt and be dismissed, arriving with no `usk`, and a plain spread would replace
+   * a working root with nothing. Not a token to re-fetch -- the account root, whose only copy on
+   * this machine was that field.
+   */
+  it("keeps the stored root when the incoming row has none", () => {
+    const upk = "L5umaE06hNRWxlIoSon0AKo95XIf4oQP/jCrLJk8jnI=";
+    const stored = {
+      serverId: "http://localhost:3000#u-1",
+      relayUrl: "http://localhost:3000",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Ada",
+      recoveryPublicKey: upk,
+      usk: "root",
+      recoverySecretKey: "root",
+    };
+
+    const store = createSessionStore();
+    store.getState().addServer(stored);
+    store.getState().addServer({
+      ...stored,
+      serverId: "http://localhost:8880#u-1",
+      relayUrl: "http://localhost:8880",
+      usk: undefined,
+      recoverySecretKey: undefined,
+    });
+
+    expect(store.getState().servers).toHaveLength(1);
+    expect(store.getState().servers[0]?.usk).toBe("root");
+  });
+
+  /*
+   * And it *must* blank it when the keys disagree, which is the other half of the same rule. A
+   * stored root under a superseded `recoveryPublicKey` is stale -- `dropAStaleInheritedRoot`
+   * discards it upstream for that reason, and preserving it here would put it straight back, giving
+   * the account a root that opens none of its archives while every local check reports success.
+   */
+  it("drops the stored root when the account's recovery key has changed", () => {
+    const stored = {
+      serverId: "https://relay.test#u-1",
+      relayUrl: "https://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Ada",
+      recoveryPublicKey: "L5umaE06hNRWxlIoSon0AKo95XIf4oQP/jCrLJk8jnI=",
+      usk: "old-root",
+      recoverySecretKey: "old-root",
+    };
+
+    const store = createSessionStore();
+    store.getState().addServer(stored);
+    store.getState().addServer({
+      ...stored,
+      recoveryPublicKey: "5dc35fmmk4uBIQAfDTw2u4FkTvQrd20HV5oGbEslO4c=",
+      usk: undefined,
+      recoverySecretKey: undefined,
+    });
+
+    expect(store.getState().servers).toHaveLength(1);
+    expect(store.getState().servers[0]?.usk).toBeUndefined();
+  });
+
+  /**
+   * The collapse has to reach the list a **packaged desktop** actually runs on.
+   *
+   * `resolveCredentials` reads `~/.cadre` and `createSessionStore`'s `servers` option overrides the
+   * settings copy wholesale, so a collapse applied only inside `loadSettings` would fix the one
+   * path where this bug is least likely to be seen -- and the machine store keys accounts on
+   * `(relayUrl, userId)` too, so it holds the duplicate pair and re-materialises it every launch.
+   */
+  it("collapses the injected server list, not only the stored one", () => {
+    const upk = "L5umaE06hNRWxlIoSon0AKo95XIf4oQP/jCrLJk8jnI=";
+    const base = {
+      userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Ada", recoveryPublicKey: upk,
+    };
+    localStorage.setItem("cadre.settings", JSON.stringify({
+      pinnedWorkspaces: [{ serverId: "http://localhost:8880#u-1", workspaceId: "w-1" }],
+      lastContextId: "http://localhost:8880#u-1",
+    }));
+
+    const store = createSessionStore({
+      servers: [
+        { ...base, serverId: "http://localhost:8880#u-1", relayUrl: "http://localhost:8880" },
+        { ...base, serverId: "http://localhost:3000#u-1", relayUrl: "http://localhost:3000", usk: "root" },
+      ],
+    });
+
+    const state = store.getState();
+    expect(state.servers).toHaveLength(1);
+    expect(state.servers[0]?.usk).toBe("root");
+    // The pin and the restored context, which came from the settings blob rather than from the
+    // injected list, still have to move with the row that was dropped.
+    expect(state.pinnedWorkspaces).toEqual([{ serverId: "http://localhost:8880#u-1", workspaceId: "w-1" }]);
+    expect(state.lastContextId).toBe("http://localhost:8880#u-1");
+  });
+
   // A second *person* on the same relay is not the same account and still lands beside the first.
   // The cross-URL clause must not widen into "anything with a recovery key I have seen".
   it("still adds a second identity on one relay as its own row", () => {
