@@ -196,6 +196,16 @@ describe("PluginManifest as a package manifest", () => {
     expect(PluginManifest.safeParse({ ...base, version: "1.0.0-beta.1" }).success).toBe(true);
     // The Rust `semver` crate the daemon compares with refuses a leading zero; so does this.
     expect(PluginManifest.safeParse({ ...base, version: "01.0.0" }).success).toBe(false);
+    // The pre-release tail is held to semver's own grammar for the same reason: dot-separated
+    // identifiers, none empty, a numeric one with no leading zero. `semver::Version::parse` refuses
+    // every one of these, and a version zod admits that Rust cannot parse is a package the Store
+    // would list and the daemon could not compare.
+    for (const version of ["1.0.0-01", "1.0.0-alpha..1", "1.0.0-.alpha", "1.0.0-alpha.", "1.0.0-", "1.0.0-alpha.01", "1.0.0-a+b"]) {
+      expect(PluginManifest.safeParse({ ...base, version }).success, version).toBe(false);
+    }
+    for (const version of ["1.0.0-0", "1.0.0-alpha.1", "1.0.0-rc-1.0a", "1.0.0-0a.01b", "1.0.0-x.7.z.92"]) {
+      expect(PluginManifest.safeParse({ ...base, version }).success, version).toBe(true);
+    }
     const { engines: _dropped, ...withoutEngines } = base;
     expect(PluginManifest.safeParse(withoutEngines).success).toBe(false);
     expect(PluginManifest.safeParse({ ...base, engines: { cadre: "" } }).success).toBe(false);

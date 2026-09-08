@@ -22,12 +22,16 @@ export const PluginId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}(?:\.[a-z0-9][
  * Semver with an optional pre-release, no build metadata: what `engines.cadre` ranges compare.
  * No leading zeros, because the Rust `semver` crate the daemon compares with refuses them, and a
  * version zod admits that Rust cannot parse would be a package the Store lists and the daemon
- * cannot load. Bounded because the pre-release tail is otherwise open-ended.
+ * cannot load. The pre-release tail is semver's own grammar for the same reason: dot-separated
+ * identifiers of `[0-9A-Za-z-]`, none empty, and a purely numeric one carries no leading zero
+ * (`1.0.0-01` and `1.0.0-a..b` are refused; `1.0.0-0a` is not, since `0a` is alphanumeric).
+ * Bounded because the tail is otherwise open-ended.
  */
+const SEMVER_PRERELEASE_IDENTIFIER = String.raw`(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)`;
 export const PluginVersion = z
   .string()
   .max(64)
-  .regex(/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/);
+  .regex(new RegExp(String.raw`^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-${SEMVER_PRERELEASE_IDENTIFIER}(?:\.${SEMVER_PRERELEASE_IDENTIFIER})*)?$`));
 /** The CADRE versions a package works with, as a semver range (`>=0.2.0`, `^0.2`, `*`). */
 export const PluginEngines = z.object({ cadre: z.string().min(1).max(64) });
 export type PluginEnginesMsg = z.infer<typeof PluginEngines>;
