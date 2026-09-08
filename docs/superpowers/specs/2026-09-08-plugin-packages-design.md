@@ -87,7 +87,7 @@ id: PluginId            // plan 1: /^[a-z0-9][a-z0-9-]{0,63}(\.[a-z0-9][a-z0-9-]
                         // plan 3: the namespace becomes required — publisher.name (§1.3)
 version: /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/  // semver, no build metadata
 engines: { cadre: string }     // semver range, e.g. ">=0.2.0"; required
-icon?: "icon.png" | "icon.svg" // a file at the archive root; nothing else is accepted
+icon?: { glyph, tone }         // plan 2 amendment: a *declared glyph*, not a file name -- see below
 permissions, settings          // unchanged; permissions are declared, shown, and NOT enforced this release
 contributions:
   editor | widget: { kind, id, title, entry: "frame/<file>.html" }
@@ -127,12 +127,23 @@ its `entry` too, and the daemon resolves that child from the package directory l
 `methods` is the whitelist the generic router enforces (§2.4); `access: "write"` methods are refused
 when the resolved workspace is read-only; `secrets: true` methods receive the plugin's secret settings.
 
+**Amended in plan 2 — `icon` is a glyph, and the icon *file* is discovered rather than declared.**
+This design first had `icon` name a file at the archive root (`"icon.png" | "icon.svg"`). While plan 1
+was in flight, `main` landed `PluginIcon = { glyph, tone }` — client-bundled art, chosen from a fixed
+lucide set — and that is the field the manifest keeps. The **file** is not declared at all: the daemon
+probes the package root and reports the name it *actually saw* as
+`MachinePluginState.iconFile` (`"icon.svg"` before `"icon.png"`, absent when neither is there). The
+difference is a security property, not bookkeeping: a declared file name is a string a third-party
+manifest controls, and nothing that comes off a package's own manifest should decide which file the
+daemon serves. See §3.4 for the precedence the client draws with.
+
 `MachinePluginState` gains what the Store needs:
 
 ```ts
 { manifest, enabled,
   installed: { version, source: "bundled" | "registry" | "url" | "path", url?, sha256?, installedAt, platform },
-  shadowed?: { version }   // a bundled copy hidden by a user-installed newer version
+  shadowed?: { version },  // a bundled copy hidden by a user-installed newer version
+  iconFile?: "icon.svg" | "icon.png"   // plan 2: *discovered* at the package root, never declared
 }
 ```
 
@@ -171,6 +182,24 @@ manifest fails to parse, or names a file that is absent, is reported in the daem
 see why a plugin is missing and remove it (the Store lists them under *Not loaded* with Uninstall).
 The compiled constant `PLUGIN_BUNDLE_IDS` in the Tauri shell and the `include_str!` block go.
 
+**Amended in plan 2 — `broken[].directory` is root-relative, and so is every reason beside it.**
+Plan 1 sent the daemon's own absolute path (`C:\Users\<name>\.cadre\plugins\<id>\<version>`). That
+field reaches **every** relay role, so a roster read handed any collaborator the machine's username
+and the shape of its checkout; the duplicate-id reason carried the same thing by naming the losing
+package's path. Both now carry a path **relative to the root the directory was found under** —
+`<id>/<version>` under the installed root, the package's directory name under a bundled one — and the
+duplicate-id reason names the other package's *id* instead of its path. Two consequences:
+
+- The value is in `PluginPackageDirectory`'s grammar (plain `/`-joined segments, no `..`, no drive,
+  no dotfile), which is exactly what `machine.plugins.uninstall { directory }` takes — so **what the
+  Store lists is what it may send back**, with no path to rewrite in between.
+- The daemon therefore *has no absolute path to leak*, rather than having one it remembers to gate by
+  role. That is the whole point, and it holds only while nothing widens the grammar back into "any
+  string that happens to be under the root".
+
+The same rule governs every refusal these commands answer with (§2.2): the one path a refusal may
+echo is the one the caller sent.
+
 The enable bit stays in `plugins.json` as today: bundled packages are **installed and disabled** by
 default (the current behaviour, where the Store's Install is the enable bit); a downloaded package is
 **installed and enabled** at install time. Uninstalling a bundled plugin disables it; uninstalling a
@@ -184,7 +213,19 @@ downloaded one removes its directory and index entry and disables it.
    manifest and asset list, choose the platform asset, `GET` its `url` through `DaemonHttpTransport`
    (proxy and trust store apply) with `max_bytes = 256 MiB` and the 15-minute timeout;
    `url` → the same download of the URL as given; `path` → read the file. A relative or
-   non-`http(s)` URL is refused.
+   non-`http(s)` URL is refused (the schema's `^https?://` guard, and again by `cadred`'s own
+   HTTP client, which refuses any other scheme by name before it resolves a host).
+
+   **Amended in plan 2 — a `path` source may name an archive *or an unpacked package directory*.**
+   This design said archive. A directory install is what `cadre plugin install ./plugins/x/dist`
+   and the e2e fixture need, it is how a plugin author tries a build without packing it first, and
+   it costs one recursive copy. A directory is **copied, never moved** — the caller's build tree is
+   not the daemon's to consume — and the copy is held to the same rules an archive is: files and
+   directories only (a symlink under the named directory is refused exactly as a symlink *entry* in
+   an archive is, since a `path` a person pasted is no more vetted than a URL they pasted), and the
+   same byte cap counted as it goes. Such an install records `source: "path"` and no `sha256`: a
+   directory is not a published artefact and there is nothing for a re-download to be checked
+   against.
 2. **Verify.** sha256 of the bytes must equal the registry's recorded digest for `registry`
    sources; `url` and `path` sources have nothing to verify against and are recorded as such
    (`source: "url" | "path"`, the Store shows *sideloaded*).
@@ -211,7 +252,15 @@ excluded from fan-out broadcast for the same reason `machine.node.install` is:
 
 - `machine.plugins.install { source: { kind: "registry", registry: url, pluginId, version }
                                     | { kind: "url", url } | { kind: "path", path } }`
-- `machine.plugins.uninstall { pluginId }`
+- `machine.plugins.uninstall { pluginId? , directory? }` — **exactly one of the two** (plan 2).
+  `pluginId` removes whatever provides that id. `directory` is the root-relative package directory
+  §2.1 reports for a package the loader could not read an id out of, which is the only way the
+  Store's *Not loaded* list can offer to remove one. "Exactly one" cannot be said in a schema whose
+  emit is fenced, so it lives in `validateUninstall()` beside the schema (the `validatePluginManifest`
+  pattern) and is **enforced by the daemon**; a client may apply it first. A `directory` the index
+  still names is *refused*, naming the id to uninstall instead — taking it would leave a record
+  pointing at nothing, which the roster then reports as broken forever, and the id is the index key
+  so the advice holds even when the package's own manifest is unparsable.
 - `machine.plugins.asset.read { pluginId, path }` — streams a package file as `binary.frame`
   chunks with the existing `BinaryFrameHeader` (`type: "plugin.asset.chunk"`, `requestId`,
   `machineId`, `seq`, `final`, `contentType`) through `ReplyContext::reply_binary`, 256 KiB per
@@ -221,7 +270,11 @@ excluded from fan-out broadcast for the same reason `machine.node.install` is:
   The resolved file must also lie inside the package directory after symlinks are followed.
   Cap 64 MiB. Any share role may read; a frame document and an icon are what the Store shows.
 - `machine.plugins.result` grows `installing: string[]` (ids with an install in flight) and
-  `broken: [{ directory, reason }]` (§2.1).
+  `broken: [{ directory, reason }]` (§2.1). `installing` carries only the ids that are **known**: a
+  registry install names its id up front, but a URL or a path install has no id until its archive is
+  unpacked and its manifest read, so it is absent from the list while it downloads. That is the
+  honest answer rather than a placeholder — a client showing progress for a URL it pasted knows that
+  from its own pending request.
 - Refusals travel on the out-of-band error channel every `machine.*` command already uses — the
   `session.event { kind: "error" }` on the `vcs` pseudo-session, correlated by `requestId` — not a
   new event type.
@@ -335,6 +388,23 @@ envelope ceiling applies; binary transfer for third-party services (the `upload`
 `hostRuntime.ts` types for Asset Studio) stays Asset Studio's until the daemon router leaves the
 bundle. The five built-in bridges remain, re-keyed to the new ids.
 
+**Icons: three steps, in this order** (plan 2 amendment; this is the rule §3.5's "Icons" sentence
+now defers to). `pluginIcon.tsx` draws, for one roster entry:
+
+1. the manifest's **declared glyph** (`icon: { glyph, tone }`, §1.2) — client-bundled art, so it
+   costs no round trip and is what all six built-ins use;
+2. else the package's **icon file**, when `MachinePluginState.iconFile` says the daemon saw one, read
+   through `machine.plugins.asset.read` and handed to `<img>` as a blob URL (`img-src blob:` is
+   already in the CSP);
+3. else the **first contribution's kind** (`editor` → `LayoutPanelLeft`, …).
+
+The per-id glyph *table* is what goes; the kind fallback stays. A read that is in flight and a read
+that failed both draw the glyph, so anything waiting for a roster's artwork to stop changing (the
+screenshot capture) needs "the read settled" as a separate fact from "there is a URL" — otherwise it
+waits out its deadline on a package whose icon is never coming. An installed package that ships no
+`icon.*` and declares no glyph lands on step 3, which is a fine outcome and needs no install-time
+refusal.
+
 ### 3.5 Plugin Store
 
 `PluginStorePage.tsx` keeps its layout and grows a source. Two lists: **Installed** (the roster:
@@ -343,22 +413,59 @@ Enable / Disable / Uninstall / *Revert to bundled*, and **Update** when the cata
 compatible version) and **Catalog** (`GET <registry>/registry/v1/plugins?q=` from the page — the
 desktop app has network — showing name, publisher, description, icon from
 `/registry/v1/plugins/<id>/icon`, latest compatible version, and **Install**). Two buttons beside
-the search box: *Install from file…* (`pick_plugin_archive` → `path` source, offered only when the
-target machine is the local one) and *Install from URL…* (a URL prompt → `url` source).
+the search box: *Add from file…* (`pick_plugin_archive` → `path` source, offered only when the target
+machine is the local one **and** the page is running in Tauri — a browser tab has no native dialog
+and nothing honest to put in the field instead) and *Add from URL…* (an inline URL prompt, validated
+before it is sent, → `url` source). A plugin the roster reports in `installing` shows a spinner with
+its own actions disabled. Every refusal — including the daemon's "uninstall `<id>` instead" — is
+shown rather than swallowed. (The verbs were *Install from …* in this design; see the naming
+amendment below.)
 
-Every install path goes through one confirmation dialog: name, publisher, version, source, sha256
-when there is one, the permission list with the sentence *"This release grants every listed
-permission; a service runs with the same access as the daemon."*, and Install. That is the screen
-the deferred permission model will later put its choices on.
+**Amended in plan 2 — the package verbs are named apart from the app-layer ones.** While plan 1 was
+in flight, `main` landed the app-wide installed layer (#645): in this Store, **Install** and
+**Uninstall** already mean *"record this plugin in `installedPlugins` so its contributions are
+offered"* — an app-wide bit, nothing to do with files on a machine. A contribution is offerable iff
+the plugin is installed app-wide **and** enabled on the machine, and the daemon's install sets only
+the second. So:
+
+- the package verbs are **Add from file…** / **Add from URL…** (not "Install…"), **Delete package**
+  on a card, **Delete** on a *Not loaded* row, and **Revert to bundled** where a bundled twin is
+  shadowed. Upstream's Install / Uninstall and the per-machine switch stay exactly as they are,
+  beside them.
+- every i18n key follows the split (`workspace.pluginStore.package*`); the `…install*` keys are
+  upstream's and are never reused for one of these. Two orthogonal questions sharing one word would
+  teach a reader that one control undoes the other.
+- a successful add **also** records the app layer (`setPluginInstalled(id, true)`), or the package is
+  on the machine and offered nowhere.
+
+**And the confirmation names the source, not the plugin.** This design said the dialog shows name,
+publisher, version and the declared permission list. It cannot: the manifest is inside an archive
+**the daemon opens and the page never does** (§2.2, §2.5), so before an install there is no name, no
+version and no permission list to show — and a name taken from a file name is exactly the string an
+attacker controls. What the dialog shows instead is the two things that *are* known:
+
+- **where the package is coming from**, in full and untruncated (a middle ellipsis is precisely where
+  a lookalike hostname hides), plus the machine it is going onto by name, since "this machine" is
+  ambiguous over a relay;
+- **what installing one means in this release**, as the fixed sentence *"This release grants every
+  permission a plugin declares; a service runs with the same access as the daemon."* — said every
+  time, unconditionally, with no branch that omits it and no caller able to suppress it. It is the
+  whole security disclosure at this point in the product's life.
+
+That is still the screen the deferred permission model will later put its choices on; with a registry
+(plan 3) it gains the name, version and digest the *registry* vouches for, which is metadata a server
+asserted rather than an archive claimed.
 
 Update check: when the Store opens (and at most once a day while it stays open) the page fetches
 the catalog entry of every installed `registry`-sourced plugin, compares versions with `semver`,
 filters by `engines.cadre` against the machine's `daemonVersion`, and marks updates; the workspace
 nav's Plugins entry shows a count badge. Nothing installs on its own.
 
-Icons: `pluginIcon.tsx`'s per-id glyph table is deleted; each built-in ships its glyph as
-`icon.svg` in its package; the kind fallback (`editor` → `LayoutPanelLeft` …) stays for a package
-with no icon. The catalog's icons come from the registry, an installed plugin's from the daemon.
+Icons: **superseded by §3.4's three-step precedence** (plan 2). The sentence here used to say the
+per-id glyph table is deleted and each built-in ships its glyph as `icon.svg`; what is true is that
+the *table* is deleted, the glyph is a declared manifest field, and a package's `icon.*` file is the
+second step rather than the only one. The catalog's icons still come from the registry and an
+installed plugin's from the daemon.
 
 Settings › Connection gains **Registry URL** with the official default (`DEFAULT_REGISTRY_URL` in
 `@cadre/protocol`; the dev stack's is `http://localhost:8792`), stored in the `~/.cadre/gui`

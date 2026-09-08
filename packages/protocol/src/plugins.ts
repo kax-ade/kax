@@ -368,7 +368,22 @@ export const MachinePluginState = z.object({
 });
 export type MachinePluginStateMsg = z.infer<typeof MachinePluginState>;
 
-/** A package directory the daemon could not load, and why. Reported, never silently dropped. */
+/**
+ * A package directory the daemon could not load, and why. Reported, never silently dropped.
+ *
+ * `directory` is **root-relative** — `<id>/<version>` under the installed root, the package's own
+ * directory name under a bundled one — and so is every path a `reason` mentions. This field reaches
+ * *every* relay role, and an earlier version sent the daemon's absolute path, which handed anyone
+ * who could read a roster the machine's username and the shape of its checkout. It is also exactly
+ * the shape `machine.plugins.uninstall`'s `directory` takes ({@link PluginPackageDirectory}), so
+ * what a Store lists is what it may send back with nothing to rewrite in between.
+ *
+ * The **type stays permissive** rather than becoming `PluginPackageDirectory`, deliberately: a
+ * daemon older than that change still sends an absolute path, and a stricter type would fail the
+ * parse of the *whole roster* over one entry that only exists to be displayed. So the invariant is
+ * the producer's, the client renders whatever arrives, and the daemon refuses an out-of-grammar
+ * `directory` when one is sent back to it.
+ */
 export const MachinePluginBroken = z.object({
   directory: z.string().min(1).max(4096),
   reason: z.string().min(1).max(2000),
