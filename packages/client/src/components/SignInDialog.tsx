@@ -543,6 +543,21 @@ export function findExistingIdentity(
   return first;
 }
 
+/*
+ * Not `sameAccount`, and the difference is not an oversight.
+ *
+ * `sameAccount` compares two rows that both already carry a recovery key, which is what deciding
+ * whether *stored* rows are one account requires. Here the incoming side has no key yet -- the
+ * status read that produces one has not happened, because this is what decides what to send *into*
+ * enrolment -- so there is nothing to compare it against and the test has to be one-sided. What the
+ * two share is the trust decision: a matching `userId` plus a recovery key is treated as one
+ * account. `store/context.ts` states the reasoning and its limits once, for both.
+ *
+ * They meet immediately afterwards: `persist(result.server)` reaches `addServer` with a row whose
+ * `recoveryPublicKey` came from the relay's status, at which point `sameAccount` can and does fold
+ * it onto the row this function inherited from.
+ */
+
 /**
  * `${protocol}//${host}`, which is what `probeRelay` hands back and so what a step holds.
  *
