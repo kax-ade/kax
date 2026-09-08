@@ -18,7 +18,7 @@ import { minPluginLevel, pluginLevelAtLeast, pluginLevelOf, truncatePluginAnchor
 import type { MachineRow } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
 import { normalize } from "../fs/sandbox.js";
-import { pluginBundleUrl } from "../workbench/pluginBundles.js";
+import { pluginFrameEntry } from "../workbench/pluginFrames.js";
 import { contributionScope } from "../workbench/pluginScope.js";
 import { registerPluginEditor, type PluginPaneRef } from "../workbench/pluginPane.js";
 import { choosePluginTarget, type PluginTargetOption } from "./pluginTarget.js";
@@ -67,12 +67,14 @@ export function machineSupportedLevels(
  * anchors must name a machine: an `app` contribution has nothing to check here.
  */
 export function contributionAvailability(state: SessionState, action: PluginOpenAction, anchors: PluginAnchors & { machineId: string }): PluginUnavailableReason | undefined {
-  if (pluginBundleUrl(action.pluginId, action.contributionId) === undefined) return "no-frame-bundle";
   const machine = state.machines.get(anchors.machineId);
   if (!machine) return "machine-unknown";
   if (machine.online === false) return "machine-offline";
   const plugin = machine.plugins?.find((candidate) => candidate.manifest.id === action.pluginId);
   if (!plugin?.enabled || !plugin.manifest.contributions.some((c) => c.id === action.contributionId)) return "disabled-on-machine";
+  // Declared and enabled, but nothing to open: the roster names no frame document for it (a service,
+  // a theme). The document is the machine's package's, so this is asked of the roster, not of a table.
+  if (pluginFrameEntry(plugin, action.contributionId) === undefined) return "no-frame-bundle";
   const level = pluginLevelOf(anchors);
   if (level === undefined) return "level-out-of-range";
   if (!machineSupportedLevels(machine).includes(level)) return "daemon-too-old";

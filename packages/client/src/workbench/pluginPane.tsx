@@ -9,8 +9,9 @@ import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import { isWorkbenchStarted } from "./host.js";
 import { attachPluginBridge, randomPluginInstanceId, type PluginBridgeHost } from "./pluginBridge.js";
 import { pluginEditorMatches, type PluginEditorRef } from "./pluginEditorInput.js";
-import { bundledPluginManifest, pluginBundleUrl, pluginFrameSandbox } from "./pluginBundles.js";
+import { bundledPluginManifest, pluginFrameEntry, pluginFrameSandbox, type PluginFrameEntry } from "./pluginFrames.js";
 import { pluginFrameLoaderState, whenPluginFrameLoaderResolved } from "./pluginFrameLoader.js";
+import { readPluginAssetText } from "./pluginAssets.js";
 import { machinePlugin, onMachinePluginsChanged, pluginContributionStatus, type PluginContributionStatus } from "./pluginRegistry.js";
 import { pluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginSaveDirty, onPluginSaveChanged, confirmPluginClose, guardPluginNavigation } from "./pluginSaves.js";
@@ -139,22 +140,29 @@ export interface PluginFrameTarget extends PluginPaneRef {
   title?: string;
 }
 
+/** The machine whose roster gates this frame, and whose package holds its document. */
+function frameGate(target: { machineId?: string; rosterMachineId?: string }): string | undefined {
+  return target.rosterMachineId ?? target.machineId;
+}
+
 /**
  * The manifest that describes this frame's plugin: the gating machine's roster entry, else this
  * build's bundled copy (an `app` frame with no machine, or a roster not yet read).
  */
 function frameManifest(target: { machineId?: string; rosterMachineId?: string; pluginId: string }) {
-  const gate = target.rosterMachineId ?? target.machineId;
+  const gate = frameGate(target);
   return (gate ? machinePlugin(gate, target.pluginId)?.manifest : undefined) ?? bundledPluginManifest(target.pluginId);
 }
 
 /**
  * Whether this frame may load, as the roster of its gating machine says. A frame with no gate at
- * all -- an `app` frame with nothing to consult -- is admitted when this build bundles the
- * contribution: there is no machine whose roster could say otherwise.
+ * all -- an `app` frame with nothing to consult -- is admitted when this build's own copy of the
+ * manifest declares the contribution: there is no machine whose roster could say otherwise. (No
+ * such frame exists yet: a widget is gated by the active session's machine, `rosterMachineId`, and
+ * its document is that machine's, so a gateless frame would have nowhere to read it from.)
  */
 function frameStatus(target: { machineId?: string; rosterMachineId?: string; pluginId: string; contributionId: string }): PluginContributionStatus {
-  const gate = target.rosterMachineId ?? target.machineId;
+  const gate = frameGate(target);
   if (gate !== undefined) return pluginContributionStatus(gate, target.pluginId, target.contributionId);
   return bundledPluginManifest(target.pluginId)?.contributions.some((c) => c.id === target.contributionId) ? "enabled" : "disabled";
 }
@@ -258,10 +266,18 @@ export interface PluginFrameControllerOptions {
  * roster, the anchors seam, and a way to say "this tab must go".
  *
  * Whether a frame may exist is `pluginTabState`'s verdict over the facts gathered here: the
- * roster of the gating machine, whether this build ships the document, and -- through the runtime
- * seam -- whether the machine and the chat the tab is bound to are here. `live` builds the frame;
- * anything else tears it down and hands the state to the placeholder, so a tab whose anchor is
- * missing says so instead of showing nothing, and is never closed by the host (spec §6, D3).
+ * roster of the gating machine, whether that roster names a document for the contribution, and --
+ * through the runtime seam -- whether the machine and the chat the tab is bound to are here. `live`
+ * builds the frame; anything else tears it down and hands the state to the placeholder, so a tab
+ * whose anchor is missing says so instead of showing nothing, and is never closed by the host
+ * (spec §6, D3).
+ *
+ * Building the frame is two reads and a handshake: the **loader** document this build ships
+ * (`pluginFrameLoader.ts`, fetched once at boot) becomes the iframe's `srcdoc`; the contribution's
+ * own document is read from its machine's package (`pluginAssets.ts`, the manifest's `entry`) and
+ * handed to the bridge, which posts it to the loader once the frame has loaded and grants the port
+ * only after the loader reports it ran (`attachPluginBridge`). The manifest names a file the daemon
+ * validated; nothing it says becomes a URL here.
  */
 export class PluginFrameController {
   private host: HTMLElement | undefined;
@@ -270,7 +286,7 @@ export class PluginFrameController {
   private bridge: PluginBridgeHost | undefined;
   private nativeFrame: GodotPlayFrame | undefined;
   private visible = true;
-  private reloadNotice: HTMLElement | undefined;
+  private notice: HTMLElement | undefined;
   private unregisterClose: (() => void) | undefined;
   private unsubscribe: (() => void) | undefined;
   private unsubscribeAnchors: (() => void) | undefined;
@@ -279,7 +295,17 @@ export class PluginFrameController {
   private disposed = false;
   /** Set while a `whenPluginFrameLoaderResolved()` wait is outstanding, so `reconcile` does not
    * attach a second waiter for every roster write that arrives before the first one settles. */
-  private awaitingDocument = false;
+  private awaitingLoader = false;
+  /** Set while the contribution's document is being read from its machine, for the same reason. */
+  private loadingDocument = false;
+  /**
+   * The contribution's document as read for the current target -- `html` undefined when the machine
+   * could not serve it -- kept across a frame teardown so a rebuild after a revoked reload
+   * (`replaceRevokedFrame`) is synchronous, as it was when the document was a URL. Dropped with the
+   * target; at the next build, re-read if the roster reports another version by then (a running frame
+   * is never rebuilt for a roster write, which would revoke the port it holds).
+   */
+  private document: { target: PluginFrameTarget; version: string; html: string | undefined } | undefined;
   /** When each recent rebuild happened -- the sliding window {@link PLUGIN_FRAME_REBUILD_BUDGET} is spent against. */
   private rebuilds: number[] = [];
 
@@ -308,9 +334,10 @@ export class PluginFrameController {
     // against would otherwise be the old tab's.
     this.teardownFrame();
     this.target = target;
+    this.document = undefined;
     this.shown = undefined;
     this.unsubscribe ??= onMachinePluginsChanged((machineId) => {
-      if (machineId === (this.target?.rosterMachineId ?? this.target?.machineId)) this.reconcile();
+      if (this.target !== undefined && machineId === frameGate(this.target)) this.reconcile();
     });
     this.unsubscribeAnchors ??= pluginHostRuntime()?.onAnchorStateChanged?.(() => this.reconcile());
     this.reconcile();
@@ -321,6 +348,7 @@ export class PluginFrameController {
     this.teardownFrame();
     this.hidePlaceholder();
     this.target = undefined;
+    this.document = undefined;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.unsubscribeAnchors?.();
@@ -348,7 +376,13 @@ export class PluginFrameController {
     this.nativeFrame?.setVisible(visible);
   }
 
-  /** The verdict for the current target, from the roster, the bundle table and the anchors seam. */
+  /** The gating machine's roster entry for this frame's plugin, or `undefined` while unread. */
+  private rosterEntry(target: PluginFrameTarget) {
+    const gate = frameGate(target);
+    return gate === undefined ? undefined : machinePlugin(gate, target.pluginId);
+  }
+
+  /** The verdict for the current target, from the roster, its frame entry and the anchors seam. */
   private stateOf(target: PluginFrameTarget): PluginTabState {
     const runtime = pluginHostRuntime();
     const foreign = target.contextId !== undefined && target.contextId !== runtime?.currentContextId?.();
@@ -358,7 +392,7 @@ export class PluginFrameController {
       : runtime?.anchorState?.(target) ?? { machine: target.machineId === undefined ? "none" as const : "online" as const, session: target.sessionId === undefined ? "none" as const : "present" as const };
     return pluginTabState({
       level: pluginLevelOf(target) ?? "session",
-      bundled: pluginBundleUrl(target.pluginId, target.contributionId) !== undefined,
+      hasDocument: pluginFrameEntry(this.rosterEntry(target), target.contributionId) !== undefined,
       roster: frameStatus(target),
       ...anchors,
     });
@@ -369,27 +403,45 @@ export class PluginFrameController {
     const target = this.target;
     if (!target) return;
     let state = this.stateOf(target);
-    // `live` implies a bundle (`pluginTabState` says `gone(no-bundle)` otherwise); read for its URL.
-    const relativeSrc = pluginBundleUrl(target.pluginId, target.contributionId);
     /*
-      The frame's actual document, fetched once at boot (`pluginFrameLoader.ts`) and never guessed
-      at in the meantime: a packaged build must not create this frame at `relativeSrc` --
+      The loader document, fetched once at boot (`pluginFrameLoader.ts`) and never guessed at in the
+      meantime: a packaged build must not create this frame at any URL of its own --
       `tauri://localhost` -- while still waiting for the document, because that is precisely the
       origin the `srcdoc` design exists to keep this frame off. Folded into the verdict so the tab
-      is never blank: `"pending"` is one more thing to wait for, and `"blocked"` is a document this
-      build will never show -- the same fate as no bundle at all. (Until Task 13 of the
-      plugin-packages plan the document is the built-in's own bundled frame; then it is the loader.)
+      is never blank: `"pending"` is one more thing to wait for, and `"blocked"` is a build with no
+      loader to show any document in -- the same fate as a contribution with no document at all.
     */
-    const frameDocument = state.kind === "live" && relativeSrc !== undefined ? pluginFrameLoaderState(relativeSrc) : undefined;
-    if (frameDocument?.kind === "blocked") state = { kind: "gone", reason: "no-bundle" };
-    else if (frameDocument?.kind === "pending") {
+    const loader = state.kind === "live" ? pluginFrameLoaderState() : undefined;
+    /** What a frame is built from once everything is here; `html` undefined is a read that failed. */
+    let build: { frame: PluginFrameEntry; loaderSrcdoc: string; html: string | undefined } | undefined;
+    if (loader?.kind === "blocked") state = { kind: "gone", reason: "no-document" };
+    else if (loader?.kind === "pending") {
       state = { kind: "waiting", reason: "document-pending" };
-      if (!this.awaitingDocument) {
-        this.awaitingDocument = true;
-        void whenPluginFrameLoaderResolved(relativeSrc!).then(() => {
-          this.awaitingDocument = false;
+      if (!this.awaitingLoader) {
+        this.awaitingLoader = true;
+        void whenPluginFrameLoaderResolved().then(() => {
+          this.awaitingLoader = false;
           this.reconcile();
         });
+      }
+    } else if (loader?.kind === "ready" && !this.iframe) {
+      /*
+        The package's own document, read from its machine. The same waiting state as the loader's,
+        for the same reason: the tab is never blank while something it needs is still on the wire.
+        `live` implies the roster answered and names a frame document (`pluginTabState` says
+        `gone(no-document)` otherwise); read again here for the entry itself and the version, and
+        take the entry from the roster as it stands now -- permissions and all -- not from the read.
+      */
+      const plugin = this.rosterEntry(target);
+      const frame = pluginFrameEntry(plugin, target.contributionId);
+      if (plugin !== undefined && frame !== undefined) {
+        const version = plugin.manifest.version;
+        if (this.document?.target === target && this.document.version === version) {
+          build = { frame, loaderSrcdoc: loader.srcdoc, html: this.document.html };
+        } else {
+          state = { kind: "waiting", reason: "document-pending" };
+          this.readDocument(target, version, frame.entry);
+        }
       }
     }
     if (state.kind !== "live") {
@@ -404,20 +456,61 @@ export class PluginFrameController {
       this.options.placeholder?.hide();
       this.shown = state;
     }
-    if (!this.host || this.iframe || relativeSrc === undefined || frameDocument?.kind !== "ready") return;
-    // The self-contained frame document `pluginFrameLoader.ts` fetched -- as `srcdoc`, never a URL
-    // on this window's own origin, which Tauri's IPC would treat as local.
-    this.createFrame(target, frameDocument.srcdoc);
+    if (!this.host || this.iframe || build === undefined) return;
+    if (build.html === undefined) {
+      this.showNotice("This plugin's editor could not be loaded from its machine. Close and reopen the tab to try again.");
+      return;
+    }
+    // The loader as `srcdoc` -- never a URL on this window's own origin, which Tauri's IPC would
+    // treat as local -- and the package's document for the bridge to hand it.
+    this.createFrame(target, build.frame, build.loaderSrcdoc, build.html);
   }
 
-  private createFrame(target: PluginFrameTarget, srcdoc: string): void {
+  /**
+   * Read the contribution's document from the gating machine, once per outstanding read, and
+   * reconcile with the answer stashed -- success or failure alike. Only `reconcile` decides that a
+   * frame is built: the roster, the machine and the loader may all have changed while the read was
+   * out, so the answer is a fact for the next verdict, not a frame.
+   */
+  private readDocument(target: PluginFrameTarget, version: string, entry: string): void {
+    if (this.loadingDocument) return;
+    this.loadingDocument = true;
+    const settle = (html: string | undefined): void => {
+      this.loadingDocument = false;
+      if (this.disposed || this.target !== target) return;
+      this.document = { target, version, html };
+      this.reconcile();
+    };
+    void readPluginAssetText(frameGate(target)!, target.pluginId, version, entry).then(settle, () => settle(undefined));
+  }
+
+  /**
+   * Cover the pane with `text`, in place of a frame that cannot be shown or over one that cannot be
+   * trusted: the document could not be read, the loader refused or timed out on it, or a reload is
+   * waiting on recovery. One at a time; `teardownFrame` removes it.
+   */
+  private showNotice(text: string): void {
+    if (this.disposed || !this.host || this.notice) return;
+    const notice = document.createElement("div");
+    notice.setAttribute("role", "alert");
+    notice.style.cssText = "position:absolute;inset:0;padding:24px;background:var(--vscode-editor-background);color:var(--vscode-editor-foreground);font:14px/1.5 system-ui;z-index:1";
+    notice.textContent = text;
+    this.host.style.position = "relative";
+    this.host.appendChild(notice);
+    this.notice = notice;
+  }
+
+  private createFrame(target: PluginFrameTarget, frame: PluginFrameEntry, loaderSrcdoc: string, html: string): void {
+    // A notice left by a failed read or a blocked load is stale the moment a frame is built.
+    this.notice?.remove();
+    this.notice = undefined;
     const iframe = document.createElement("iframe");
     // `allow-scripts`, plus `allow-downloads` only where the plugin's manifest declares that
     // permission (see `pluginFrameSandbox`) -- never `allow-same-origin`, which is what makes this
     // an opaque origin with no access to this page's DOM, storage or Tauri globals. Set as an
     // attribute rather than the `sandbox` IDL property for the same reason every value here is a
     // plain string: there is no ambiguity about how it serialises.
-    iframe.setAttribute("sandbox", pluginFrameSandbox(frameManifest(target)?.permissions ?? []));
+    iframe.setAttribute("sandbox", pluginFrameSandbox(frame.permissions));
     iframe.title = target.title ?? target.pluginId;
     iframe.style.width = "100%";
     iframe.style.height = "100%";
@@ -436,26 +529,29 @@ export class PluginFrameController {
       contextId: target.contextId,
     };
     /*
-      Attached **before** the src is set and before the element is in the document, so the `load`
-      listener exists by the time any load can fire. With `srcdoc` the ordering was academic (a load
-      event is always a task later); with a fetched document it is not something to leave to
-      scheduling, and setting `src` before insertion is also what stops the browser committing an
-      `about:blank` document first and firing a load for it.
+      Attached **before** the srcdoc is set and before the element is in the document, so the `load`
+      listener exists by the time any load can fire. With `srcdoc` the ordering is academic (a load
+      event is always a task later), but it is not something to leave to scheduling, and setting the
+      document before insertion is also what stops the browser committing an `about:blank` document
+      first and firing a load for it.
+
+      The bridge is handed the package's document: on the loader's `load` it posts it across, and
+      grants the port only once the loader reports the document ran. A loader that reports an error
+      or says nothing in time blocks the frame -- the notice says so; nothing was granted.
     */
     this.nativeFrame = registerGodotPlayFrame(iframe, this.host!, identity);
     this.nativeFrame?.setVisible(this.visible);
     this.bridge = attachPluginBridge(iframe, identity, () => canWriteNow(target), {
+      document: html,
+      onBlocked: (reason) => {
+        if (this.iframe !== iframe) return;
+        this.showNotice(`This plugin's editor could not start: ${reason}. Close and reopen the tab to try again.`);
+      },
       onRevoked: () => this.replaceRevokedFrame(iframe),
       isCurrent: () => target.contextId === undefined || target.contextId === pluginHostRuntime()?.currentContextId?.(),
       onReloadBlocked: () => {
-        if (this.disposed || this.iframe !== iframe || !this.host || this.reloadNotice) return;
-        const notice = document.createElement("div");
-        notice.setAttribute("role", "alert");
-        notice.style.cssText = "position:absolute;inset:0;padding:24px;background:var(--vscode-editor-background);color:var(--vscode-editor-foreground);font:14px/1.5 system-ui;z-index:1";
-        notice.textContent = "The editor is waiting to recover changes from its previous frame. Keep this tab open to finish recovery. If it does not recover, close and reopen it to use the last saved draft.";
-        this.host.style.position = "relative";
-        this.host.appendChild(notice);
-        this.reloadNotice = notice;
+        if (this.iframe !== iframe) return;
+        this.showNotice("The editor is waiting to recover changes from its previous frame. Keep this tab open to finish recovery. If it does not recover, close and reopen it to use the last saved draft.");
       },
     });
     /*
@@ -467,7 +563,7 @@ export class PluginFrameController {
     this.unregisterClose = registerPluginInstanceClose({ ...target, instanceId: identity.instanceId }, () => {
       this.closeTab(target);
     });
-    iframe.srcdoc = srcdoc;
+    iframe.srcdoc = loaderSrcdoc;
     this.host?.appendChild(iframe);
     this.iframe = iframe;
   }
@@ -487,15 +583,17 @@ export class PluginFrameController {
     if (this.rebuilds.length >= PLUGIN_FRAME_REBUILD_BUDGET) return;
     this.rebuilds.push(now);
     this.teardownFrame();
-    // Through the same gate every other frame passes: the roster and the asset origin decide, again.
+    // Through the same gate every other frame passes: the roster and the loader decide, again. The
+    // document read for this target is kept, so the rebuild is as immediate as the reload was.
     this.reconcile();
   }
 
   private teardownFrame(): void {
     this.nativeFrame?.dispose();
     this.nativeFrame = undefined;
-    this.reloadNotice?.remove();
-    this.reloadNotice = undefined;
+    this.notice?.remove();
+    this.notice = undefined;
+    this.loadingDocument = false;
     // The close registration goes first: after this line no frame can ask to close this tab, which
     // is what makes a stale instance id a lookup miss rather than a race against the teardown.
     this.unregisterClose?.();

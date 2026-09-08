@@ -8,7 +8,6 @@ import {
   setPluginFrameLoaderForTest,
   whenPluginFrameLoaderResolved,
 } from "./pluginFrameLoader.js";
-import { ASSET_STUDIO_BUNDLE_URL, PLUGIN_BUNDLE_URLS } from "./pluginBundles.js";
 
 const SELF_CONTAINED = `<!DOCTYPE html><html><head><style>body{margin:0}</style>
 <script type="module">const studio = 1;</script></head><body><div id="root"></div></body></html>`;
@@ -39,46 +38,44 @@ describe("resolvePluginFrameLoader", () => {
     expect(pluginFrameLoaderState()).toEqual({ kind: "pending" });
     const fetchImpl = fetchAnswering(200, SELF_CONTAINED);
     const woke = whenPluginFrameLoaderResolved();
-    await resolvePluginFrameLoader(PLUGIN_FRAME_LOADER_URL, fetchImpl);
+    await resolvePluginFrameLoader(fetchImpl);
     await woke;
     expect(pluginFrameLoaderState()).toEqual({ kind: "ready", srcdoc: SELF_CONTAINED });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(fetchImpl).toHaveBeenCalledWith(PLUGIN_FRAME_LOADER_URL);
-    await resolvePluginFrameLoader(PLUGIN_FRAME_LOADER_URL, fetchImpl);
+    // The loader is the only document fetched, and only once: a second call is a no-op.
+    await resolvePluginFrameLoader(fetchImpl);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  it("fetches the loader and every bundled frame by default, on every target", async () => {
-    const fetchImpl = fetchAnswering(200, SELF_CONTAINED);
-    await resolvePluginFrameLoader(undefined, fetchImpl);
-    const urls = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls.map((call) => call[0] as string);
-    expect(urls).toEqual([PLUGIN_FRAME_LOADER_URL, ...PLUGIN_BUNDLE_URLS]);
-    expect(pluginFrameLoaderState()).toEqual({ kind: "ready", srcdoc: SELF_CONTAINED });
-    expect(pluginFrameLoaderState(ASSET_STUDIO_BUNDLE_URL)).toEqual({ kind: "ready", srcdoc: SELF_CONTAINED });
-  });
-
   it("blocks on a 404, on a chunked document, and on a fetch that throws -- never a frame at this origin", async () => {
-    await resolvePluginFrameLoader("/x", fetchAnswering(404, ""));
-    expect(pluginFrameLoaderState("/x")).toEqual({ kind: "blocked" });
+    await resolvePluginFrameLoader(fetchAnswering(404, ""));
+    expect(pluginFrameLoaderState()).toEqual({ kind: "blocked" });
     resetPluginFrameLoaderForTest();
-    await resolvePluginFrameLoader("/x", fetchAnswering(200, CHUNKED));
-    expect(pluginFrameLoaderState("/x")).toEqual({ kind: "blocked" });
+    await resolvePluginFrameLoader(fetchAnswering(200, CHUNKED));
+    expect(pluginFrameLoaderState()).toEqual({ kind: "blocked" });
     resetPluginFrameLoaderForTest();
-    await resolvePluginFrameLoader("/x", (async () => { throw new Error("offline"); }) as unknown as typeof fetch);
-    expect(pluginFrameLoaderState("/x")).toEqual({ kind: "blocked" });
+    await resolvePluginFrameLoader((async () => { throw new Error("offline"); }) as unknown as typeof fetch);
+    expect(pluginFrameLoaderState()).toEqual({ kind: "blocked" });
   });
 
-  it("lets a test force the state", () => {
+  it("wakes every waiter exactly when it settles, and answers a late waiter at once", async () => {
+    const order: string[] = [];
+    const first = whenPluginFrameLoaderResolved().then(() => order.push("first"));
+    const second = whenPluginFrameLoaderResolved().then(() => order.push("second"));
+    expect(order).toEqual([]);
+    setPluginFrameLoaderForTest({ kind: "blocked" });
+    await Promise.all([first, second]);
+    expect(order).toEqual(["first", "second"]);
+    await whenPluginFrameLoaderResolved(); // already settled: resolves without a wake
+  });
+
+  it("lets a test force the state, and a forced state is not fetched over", async () => {
     setPluginFrameLoaderForTest({ kind: "ready", srcdoc: "<p>x</p>" });
     expect(pluginFrameLoaderState()).toEqual({ kind: "ready", srcdoc: "<p>x</p>" });
-    expect(pluginFrameLoaderState(ASSET_STUDIO_BUNDLE_URL)).toEqual({ kind: "pending" });
-  });
-
-  it("resolves each document on its own: one frame blocked leaves the other ready", async () => {
-    const fetchImpl = vi.fn(async (url: string) => ({ ok: url.endsWith("desktop-pet.widget.html"), text: async () => SELF_CONTAINED })) as unknown as typeof fetch;
-    await resolvePluginFrameLoader(["/plugin-frames/asset-studio.editor.html", "/plugin-frames/desktop-pet.widget.html"], fetchImpl);
-    expect(pluginFrameLoaderState("/plugin-frames/asset-studio.editor.html")).toEqual({ kind: "blocked" });
-    expect(pluginFrameLoaderState("/plugin-frames/desktop-pet.widget.html")).toEqual({ kind: "ready", srcdoc: SELF_CONTAINED });
-    expect(pluginFrameLoaderState("/plugin-frames/other.html")).toEqual({ kind: "pending" });
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const fetchImpl = fetchAnswering(200, SELF_CONTAINED);
+    await resolvePluginFrameLoader(fetchImpl);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(pluginFrameLoaderState()).toEqual({ kind: "ready", srcdoc: "<p>x</p>" });
   });
 });

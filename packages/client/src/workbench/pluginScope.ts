@@ -4,13 +4,13 @@
  * The roster is the authority, but a roster can predate `scope`: a daemon built before the field
  * existed reports the same manifests without it. Rather than a hand-written table keyed on plugin
  * id, the gap is filled from this build's own copy of the same `manifest.json`
- * (`pluginBundles.ts`), and a plugin this build does not ship falls back to `session..session` --
+ * (`pluginFrames.ts`), and a plugin this build does not ship falls back to `session..session` --
  * the one level such a daemon served a call at.
  */
 
 import type { MachinePluginStateMsg, PluginManifestMsg, PluginScopeMsg } from "@cadre/protocol";
 import { pluginLevelAtLeast, type PluginScopeLevelMsg } from "@cadre/protocol";
-import { bundledPluginManifest } from "./pluginBundles.js";
+import { bundledPluginManifest } from "./pluginFrames.js";
 
 const SESSION_ONLY: PluginScopeMsg = { min: "session", max: "session" };
 

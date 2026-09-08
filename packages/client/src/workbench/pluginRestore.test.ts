@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { pluginTabState, type PluginTabFacts } from "./pluginRestore.js";
 
-const live: PluginTabFacts = { level: "project", bundled: true, roster: "enabled", machine: "online", session: "none" };
+const live: PluginTabFacts = { level: "project", hasDocument: true, roster: "enabled", machine: "online", session: "none" };
 
 describe("pluginTabState", () => {
   it("is live when every anchor is in place", () => {
@@ -9,14 +9,27 @@ describe("pluginTabState", () => {
     expect(pluginTabState({ ...live, level: "session", session: "present" })).toEqual({ kind: "live" });
   });
 
-  it("is gone for good when this build ships no frame, whatever else is true", () => {
-    expect(pluginTabState({ ...live, bundled: false, machine: "unknown" })).toEqual({ kind: "gone", reason: "no-bundle" });
+  it("is gone for good when the roster names no document for the contribution, once the roster has answered", () => {
+    expect(pluginTabState({ ...live, hasDocument: false })).toEqual({ kind: "gone", reason: "no-document" });
+    expect(pluginTabState({ ...live, hasDocument: false, level: "session", session: "present" })).toEqual({ kind: "gone", reason: "no-document" });
+    expect(pluginTabState({ level: "app", hasDocument: false, roster: "enabled", machine: "none", session: "none" })).toEqual({ kind: "gone", reason: "no-document" });
+  });
+
+  it("does not read the document fact before the roster is here: an unread roster has no entry to name", () => {
+    // The document comes from the roster, so `hasDocument: false` beside an unknown roster is the
+    // roster's absence, not a verdict -- the tab waits for the roster, and for the machine before it.
+    expect(pluginTabState({ ...live, hasDocument: false, roster: "unknown" })).toEqual({ kind: "waiting", reason: "roster-pending" });
+    expect(pluginTabState({ ...live, hasDocument: false, machine: "unknown" })).toEqual({ kind: "waiting", reason: "machine-unknown" });
+    expect(pluginTabState({ ...live, hasDocument: false, machine: "offline" })).toEqual({ kind: "waiting", reason: "machine-offline" });
+    expect(pluginTabState({ level: "app", hasDocument: false, roster: "unknown", machine: "none", session: "none" })).toEqual({ kind: "waiting", reason: "roster-pending" });
+    // A roster that says no says so, whatever the (meaningless) document fact reads.
+    expect(pluginTabState({ ...live, hasDocument: false, roster: "disabled" })).toEqual({ kind: "gone", reason: "disabled" });
   });
 
   it("an app tab needs no machine, only the roster that gates it", () => {
-    expect(pluginTabState({ level: "app", bundled: true, roster: "enabled", machine: "none", session: "none" })).toEqual({ kind: "live" });
-    expect(pluginTabState({ level: "app", bundled: true, roster: "unknown", machine: "none", session: "none" })).toEqual({ kind: "waiting", reason: "roster-pending" });
-    expect(pluginTabState({ level: "app", bundled: true, roster: "disabled", machine: "none", session: "none" })).toEqual({ kind: "gone", reason: "disabled" });
+    expect(pluginTabState({ level: "app", hasDocument: true, roster: "enabled", machine: "none", session: "none" })).toEqual({ kind: "live" });
+    expect(pluginTabState({ level: "app", hasDocument: true, roster: "unknown", machine: "none", session: "none" })).toEqual({ kind: "waiting", reason: "roster-pending" });
+    expect(pluginTabState({ level: "app", hasDocument: true, roster: "disabled", machine: "none", session: "none" })).toEqual({ kind: "gone", reason: "disabled" });
   });
 
   it("waits for its machine, naming what it waits for", () => {

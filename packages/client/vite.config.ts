@@ -114,14 +114,6 @@ function pluginFrameFile(url: string): string | undefined {
     const dist = builtPackageDir(packaged[1]!);
     return dist === undefined ? undefined : resolve(dist, packaged[2]!);
   }
-  // Compatibility shim, removed by Task 13 of the plugin-packages plan: `pluginBundles.ts` still
-  // fetches `/plugin-frames/<contribution>.html` at boot, so the flat URL maps to the package frame
-  // that contribution belongs to (`<plugin>.<name>` → `plugins/<plugin>/dist/frame/…`).
-  const flat = /^\/plugin-frames\/([a-z0-9][a-z0-9-]*)\.([A-Za-z0-9_-]+)\.html$/.exec(url);
-  if (flat !== null) {
-    const dist = builtPackageDir(flat[1]!);
-    return dist === undefined ? undefined : resolve(dist, "frame", `${flat[1]}.${flat[2]}.html`);
-  }
   return undefined;
 }
 
@@ -160,8 +152,6 @@ const pluginFrames: Plugin = {
         const source = resolve(dist, file);
         if (!existsSync(source)) throw new Error(`${PLUGIN_FRAME_HINT} (${id}: ${file})`);
         this.emitFile({ type: "asset", fileName: `plugin-frames/${id}/${file}`, source: readFileSync(source) });
-        // The flat compatibility URL, for the same reason the dev server serves it (Task 13 removes it).
-        if (file.startsWith("frame/")) this.emitFile({ type: "asset", fileName: `plugin-frames/${file.slice("frame/".length)}`, source: readFileSync(source) });
       }
     }
   },

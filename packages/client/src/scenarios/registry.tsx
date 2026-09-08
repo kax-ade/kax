@@ -226,12 +226,12 @@ declare global {
       endSession(sessionId: string): void;
       /**
        * Test hook: force the answer `pluginFrameLoader.ts`'s `resolvePluginFrameLoader()` would
-       * otherwise get by fetching the loader document -- so a spec can hand the pane a document of
+       * otherwise get by fetching the loader document -- so a spec can hand the pane a loader of
        * its own, or make the build look like one that ships no loader (`blocked`), without a dev
-       * server that serves either. The optional URL names one of the bundled frames the pane still
-       * keys on until Task 13 of the plugin-packages plan; the default is the loader.
+       * server that serves it. The loader is the one document the pane keys on; a package's own
+       * frame document comes from the asset source (`scenarios/main.tsx`).
        */
-      setPluginFrameLoader(state: PluginFrameLoaderState, url?: string): void;
+      setPluginFrameLoader(state: PluginFrameLoaderState): void;
       /**
        * Switch the layout mode, which nothing in the GUI does any more.
        *
@@ -3586,7 +3586,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       description: "FluxSprite game asset studio, hosted as an isolated CADRE plugin.",
       permissions: ["network", "storage", "downloads"],
       contributions: [
-        { kind: "editor", id: "asset-studio.editor", title: "2D Asset Studio", entry: "asset-studio.html", scope: { min: "project", max: "session" } },
+        { kind: "editor", id: "asset-studio.editor", title: "2D Asset Studio", entry: "frame/asset-studio.editor.html", scope: { min: "project", max: "session" } },
         { kind: "service", id: "asset-studio.service", name: "Asset Studio Service", scope: { min: "project", max: "session" } },
       ],
     },
@@ -3602,7 +3602,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       engines: { cadre: "*" },
       description: "A small companion that floats over the workbench and mirrors what the active session's agent is doing.",
       permissions: [],
-      contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "desktop-pet.html", scope: { min: "app", max: "app" } }],
+      contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "frame/desktop-pet.widget.html", scope: { min: "app", max: "app" } }],
     },
     enabled: false,
   },
@@ -3643,7 +3643,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       description: "Upstream PBRRender model viewer for GLB, glTF and FBX assets, hosted as an isolated read-only CADRE plugin.",
       permissions: [],
       contributions: [
-        { kind: "editor", id: "3d-previewer.editor", title: "3D Asset Studio", entry: "3d-previewer.html", scope: { min: "project", max: "project" } },
+        { kind: "editor", id: "3d-previewer.editor", title: "3D Asset Studio", entry: "frame/3d-previewer.editor.html", scope: { min: "project", max: "project" } },
       ],
     },
     enabled: false,
@@ -3657,7 +3657,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       description: "Turns the session's Godot 4 project into a visual asset library and an editable screen-design canvas, then hands the agent a strict implementation contract. Project scripts are never executed and source scenes are never edited.",
       permissions: ["storage"],
       contributions: [
-        { kind: "editor", id: "ui-studio.editor", title: "UI Studio", entry: "ui-studio.html", scope: { min: "project", max: "session" } },
+        { kind: "editor", id: "ui-studio.editor", title: "UI Studio", entry: "frame/ui-studio.editor.html", scope: { min: "project", max: "session" } },
         { kind: "service", id: "ui-studio.service", name: "UI Studio Service", scope: { min: "project", max: "session" } },
       ],
       settings: [

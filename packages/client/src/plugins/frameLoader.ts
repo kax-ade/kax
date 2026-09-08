@@ -17,7 +17,7 @@
  * module has no imports, because it is bundled into the frame on its own.
  */
 
-/** A document above this is refused before it is parsed. */
+/** A document above this many UTF-8 bytes is refused before it is parsed. */
 export const PLUGIN_FRAME_MAX_BYTES = 32 * 1024 * 1024;
 /** Host → loader: `{ type, html }`, the package's self-contained frame document. */
 export const PLUGIN_FRAME_DOCUMENT_MESSAGE = "cadre-plugin-bridge.document";
@@ -44,7 +44,12 @@ export function planDocument(raw: unknown): DocumentPlan {
   const data = raw as { type?: unknown; html?: unknown };
   if (data.type !== PLUGIN_FRAME_DOCUMENT_MESSAGE) return { kind: "refuse", reason: "not a document message" };
   if (typeof data.html !== "string") return { kind: "refuse", reason: "no html" };
-  if (data.html.length > PLUGIN_FRAME_MAX_BYTES) return { kind: "refuse", reason: "document too large" };
+  // Bytes, as the daemon's own cap on the file is, not UTF-16 units: a string's `length` undercounts
+  // anything outside ASCII by up to three to one. The cheap check first, since a string of more units
+  // than the cap cannot encode to fewer bytes.
+  if (data.html.length > PLUGIN_FRAME_MAX_BYTES || new TextEncoder().encode(data.html).byteLength > PLUGIN_FRAME_MAX_BYTES) {
+    return { kind: "refuse", reason: "document too large" };
+  }
   if (FETCHES_A_SCRIPT.test(data.html)) return { kind: "refuse", reason: "document fetches a script" };
   if (!HAS_INLINE_MODULE.test(data.html)) return { kind: "refuse", reason: "document has no module script" };
   return { kind: "run", html: data.html };
@@ -88,8 +93,10 @@ export function runLoader(win: Window = window, importModule: ImportModule = imp
     const plan = planDocument(event.data);
     if (plan.kind === "refuse") return;
     taken = true;
-    win.document.documentElement.innerHTML = plan.html;
     try {
+      // Inside the `try`: a setter that throws (a document the parser refuses) is a failed load the
+      // host must hear about, not a frame that stays silent until the host's deadline.
+      win.document.documentElement.innerHTML = plan.html;
       await executeModules(win.document, importModule);
       win.parent.postMessage({ type: PLUGIN_FRAME_LOADED_MESSAGE }, "*");
     } catch (error) {
