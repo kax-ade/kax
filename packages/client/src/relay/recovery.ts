@@ -107,6 +107,31 @@ export async function deleteRootWrap(
   if (!res.ok) throw await relayFailure("removing a root wrap", res);
 }
 
+/**
+ * Store the account root's signature over a device key.
+ *
+ * A bearer token rather than the challenge/verify handshake the rest of this file uses, because the
+ * caller already holds one -- this runs at the end of enrolment -- and the device being certified
+ * may not be the one signing the request. In the approval flow the approver certifies *another*
+ * device, so a signature-derived identity would be the wrong scope entirely; the relay's gate is
+ * "that device belongs to this token's user".
+ */
+export async function putDeviceCert(
+  relayUrl: string,
+  token: string,
+  deviceId: string,
+  cert: string,
+  sig: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  const res = await fetchImpl(`${relayUrl}/auth/devices/${deviceId}/cert`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ cert, sig }),
+  });
+  if (!res.ok) throw await relayFailure("storing a device certificate", res);
+}
+
 export async function getRecoveryWrap(
   relayUrl: string,
   identity: RelayIdentity,
