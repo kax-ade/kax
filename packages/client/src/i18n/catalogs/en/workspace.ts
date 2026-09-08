@@ -286,7 +286,14 @@ export const workspace = {
       no per-permission prompt, so it is said here every time.
     */
     packageConfirmTitle: "Add this plugin package?",
+    /*
+      Two leads, because only one of them is true of a given source: a URL is fetched over the
+      daemon's own link, a path is a file already sitting on that machine's disk. One shared "download
+      and unpack" sentence told a person picking a local file that CADRE was about to go to the
+      network, in the one dialog whose job is to say accurately what is about to happen.
+    */
     packageConfirmLead: "CADRE will download and unpack it on {{machine}}.",
+    packageConfirmLeadFile: "CADRE will read and unpack it on {{machine}}.",
     packageConfirmSource: "Source",
     packageConfirmPermissions:
       "This release grants every permission a plugin declares; a service runs with the same access as the daemon.",

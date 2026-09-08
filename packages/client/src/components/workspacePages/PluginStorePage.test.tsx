@@ -1007,6 +1007,133 @@ describe("PluginStorePage", () => {
       expect(store.getState().installedPlugins).toEqual(["hello-frame"]);
     });
 
+    /**
+     * The picker *failing* is not the picker being dismissed, and the two must not look alike.
+     *
+     * `pickPluginArchive` resolves `null` for both of the ordinary "nothing to do" answers, so a
+     * rejection is the host itself unable to open a dialog. Without a `catch` the promise rejects
+     * into `void`: the button does nothing at all and the only trace is an unhandled rejection in a
+     * console the person does not have.
+     */
+    it("reports a file dialog the host could not open, rather than doing nothing", async () => {
+      withTauriBridge();
+      archive.pick.mockRejectedValue(new Error("the file dialog could not be opened"));
+      const active = mount(seed({ plugins: [PLUGIN] }));
+
+      await userEvent.setup().click(
+        await screen.findByRole("button", { name: "Add a plugin package from a file on this machine" }),
+      );
+
+      expect((await screen.findByRole("alert")).textContent).toContain("the file dialog could not be opened");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(active.installMachinePlugin).not.toHaveBeenCalled();
+    });
+
+    /**
+     * *Revert to bundled* is decided by `shadowed` **alone**.
+     *
+     * Whether a plugin is offered anywhere (the app-wide record) has nothing to do with which files
+     * a delete would leave behind. Gating the revert branch on it put *Delete package* on a shadowed
+     * card whose plugin happened to be app-uninstalled — and its confirmation then omitted the one
+     * thing the reader needs to know, which is that the bundled version comes back.
+     */
+    it("still offers Revert to bundled for a shadowed package the plugin is not installed app-wide for", async () => {
+      const shadowing: MachinePluginStateMsg = { ...SIDELOADED, enabled: false, shadowed: { version: "0.9.0" } };
+      const uninstall = vi.fn(async () => ({ plugins: [PLUGIN], broken: [], installing: [] }));
+      // `enabled: false`, so `seed` records nothing app-wide: this is the app-uninstalled case.
+      const store = seed({ plugins: [shadowing] });
+      expect(store.getState().installedPlugins).toEqual([]);
+      mount(store, controller({ uninstallMachinePlugin: uninstall }));
+      const user = userEvent.setup();
+
+      const revert = await screen.findByRole("button", { name: "Revert Hello Frame to the bundled version on this machine" });
+      expect(screen.queryByRole("button", { name: "Delete Hello Frame's package from this machine" })).toBeNull();
+
+      await user.click(revert);
+      const dialog = await screen.findByRole("dialog", { name: "Revert to bundled" });
+      expect(within(dialog).getByText(/the bundled version loads again/)).toBeDefined();
+      await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+      expect(uninstall).toHaveBeenCalledWith("m-1", { pluginId: "hello-frame" });
+    });
+
+    /**
+     * Changing the machine under an open confirmation closes it, and frees the Add controls.
+     *
+     * Two failures in one gesture, both from state that outlived the machine it was about.
+     * `pendingSource` carries no machine and `addPackage` sends to whichever machine the page shows
+     * *now*, so confirming after a switch would put this machine's local path on the other one — and
+     * against a dialog that named the first by name. Meanwhile the generation guard that stops a
+     * stale answer from being applied also skips the `finally` that clears "Adding…", so nothing
+     * would ever re-enable the buttons.
+     */
+    /**
+     * The page's machine changes under an open confirmation: the relay stops listing Studio and the
+     * page falls to the next machine the context knows. A picker moved by hand is the same change by
+     * another route.
+     */
+    function switchMachine(store: ReturnType<typeof seed>) {
+      act(() => {
+        store.getState().setMachines([{
+          machineId: "m-2", name: "Laptop", online: true, capabilities: [],
+          lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [PLUGIN],
+        }]);
+      });
+    }
+
+    /** Open the URL prompt and get as far as the confirmation, which needs no host and no locality. */
+    async function confirmationForUrl(user: ReturnType<typeof userEvent.setup>) {
+      await user.click(await screen.findByRole("button", { name: "Add a plugin package from a URL" }));
+      await user.type(screen.getByRole("textbox", { name: "Package URL" }), "https://example.com/hello.tgz");
+      await user.click(screen.getByRole("button", { name: "Add" }));
+      return screen.findByRole("dialog");
+    }
+
+    it("closes a pending confirmation when the machine changes, rather than confirming onto the new one", async () => {
+      const store = seed({ plugins: [PLUGIN] });
+      const active = mount(store);
+      const user = userEvent.setup();
+
+      const dialog = await confirmationForUrl(user);
+      // The confirmation named this machine, which is the promise it made to the reader.
+      expect(within(dialog).getByText(/Studio/)).toBeDefined();
+
+      switchMachine(store);
+
+      // Gone, rather than standing over a machine it was never about -- so there is no Add left to
+      // press, and nothing can have been sent to a machine the reader did not confirm.
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(active.installMachinePlugin).not.toHaveBeenCalled();
+    });
+
+    /**
+     * And the Add controls come back when the machine changes under an install still in flight.
+     *
+     * The generation guard that stops a stale answer from being applied also skips the `finally` that
+     * clears "Adding…" -- correctly, since that answer is about another machine -- which means
+     * nothing else would ever put the controls back and the page would sit disabled behind an install
+     * whose end nobody can report.
+     */
+    it("frees the Add controls when the machine changes under an install in flight", async () => {
+      const store = seed({ plugins: [PLUGIN] });
+      // Never resolves: the install is on the wire for the whole test, which is the state under test.
+      const install = vi.fn(() => new Promise<MachinePluginsSnapshot>(() => {}));
+      mount(store, controller({ installMachinePlugin: install }));
+      const user = userEvent.setup();
+
+      const dialog = await confirmationForUrl(user);
+      await user.click(within(dialog).getByRole("button", { name: "Add" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(install).toHaveBeenCalledTimes(1);
+      const urlButton = () => screen.getByRole("button", { name: "Add a plugin package from a URL" }) as HTMLButtonElement;
+      expect(urlButton().disabled).toBe(true);
+
+      switchMachine(store);
+
+      await waitFor(() => expect(urlButton().disabled).toBe(false));
+      // Still exactly one: the switch freed the controls without re-sending anything.
+      expect(install).toHaveBeenCalledTimes(1);
+    });
+
     /** A dismissed dialog is not an install, and not an error either. */
     it("confirms nothing when the file dialog was dismissed", async () => {
       withTauriBridge();

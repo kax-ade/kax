@@ -469,6 +469,25 @@ export function PluginStorePage({
 
   const read = useCallback(() => {
     setBusyIds(new Set());
+    /*
+      And the package layer's own in-flight state, for `busyIds`' reason and one more.
+
+      Both are cleared by the *generation* guard on the way out of `addPackage` / `deletePackage`, so
+      an operation whose page has since changed machine deliberately leaves them alone -- which means
+      nothing else would ever put them back, and the Add buttons would stay disabled for the life of
+      the page behind an install nobody can report the end of. This is where they come back.
+
+      A confirmation that is still open goes with them. `pendingSource` and `pendingDelete` carry no
+      machine, and `addPackage` sends to whichever machine the page is showing *now*: a person who
+      opened "Add from file…" for one machine, switched the header picker, and pressed Add would have
+      sent that machine's local path to a different one -- against a dialog that named the first by
+      name. Closing it is the honest answer; the source is one click away again.
+    */
+    setAdding(false);
+    setPendingSource(undefined);
+    setPendingDelete(undefined);
+    setUrlDraft(undefined);
+    setUrlProblem(undefined);
     if (!machineId || offline) return;
     const mine = ++generation.current;
     setError(undefined);
@@ -594,7 +613,11 @@ export function PluginStorePage({
    * uninstalled a plugin app-wide and then updated its package did not ask for it back.
    */
   async function addPackage(source: PluginInstallRequestMsg) {
-    if (!machineId) return;
+    // The context this page chose its machine in, re-read before the send rather than only after the
+    // answer: another relay may list a machine under the same id, and a confirmation pressed after
+    // the context moved would put a package on a different person's machine. `read` closes an open
+    // confirmation on a machine change; this covers the change `read` cannot see.
+    if (!machineId || store.getState().active.contextId !== contextId) return;
     setPendingSource(undefined);
     const mine = generation.current;
     const before = new Set((store.getState().machines.get(machineId)?.plugins ?? []).map((plugin) => plugin.manifest.id));
@@ -613,12 +636,23 @@ export function PluginStorePage({
     }
   }
 
-  /** Ask the host for an archive path and, if one came back, confirm it. Nothing here reads the file. */
+  /**
+   * Ask the host for an archive path and, if one came back, confirm it. Nothing here reads the file.
+   *
+   * The `catch` is load-bearing rather than defensive. `pickPluginArchive` resolves `null` for the
+   * two ordinary "nothing to do" answers -- a dismissed dialog, a window with no host -- so a
+   * *rejection* is the host itself failing to open a dialog, which is exactly the case a person needs
+   * told: without this the promise rejects into `void`, the button does nothing at all, and the only
+   * trace is an unhandled rejection in a console they do not have.
+   */
   async function chooseArchive() {
-    const path = await pickPluginArchive();
-    // `null` covers a dismissed dialog and a window with no host to ask: neither is an error, and
-    // neither is anything to confirm.
-    if (path !== null) setPendingSource({ kind: "path", path });
+    const mine = generation.current;
+    try {
+      const path = await pickPluginArchive();
+      if (path !== null && generation.current === mine) setPendingSource({ kind: "path", path });
+    } catch (reason) {
+      if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
+    }
   }
 
   /** Validate the pasted URL and open the confirmation, or report inline and send nothing. */
@@ -643,7 +677,8 @@ export function PluginStorePage({
    * would be invisible if this reported only that something went wrong.
    */
   async function deletePackage(target: DeleteTarget) {
-    if (!machineId) return;
+    // Re-read for `addPackage`'s reason, and it matters more here: this one deletes.
+    if (!machineId || store.getState().active.contextId !== contextId) return;
     setPendingDelete(undefined);
     const mine = generation.current;
     const busyKey = target.kind === "directory" ? target.directory : target.pluginId;
@@ -874,8 +909,14 @@ export function PluginStorePage({
       drawn. A `bundled` package offers neither: the daemon refuses to delete out of its own install
       tree. So does a roster with no `installed` at all, which is a daemon that predates packages and
       therefore cannot be asked.
+
+      `shadowed` alone decides it, and **not** the app-wide `installed` flag: whether a plugin is
+      offered anywhere has nothing to do with which files a delete would leave behind. Gating the
+      revert branch on it put "Delete package" on a shadowed card whose plugin happened to be
+      app-uninstalled, whose confirmation then omitted the one thing a reader needs to know -- that
+      the bundled version comes back.
     */
-    const packageAction = installed && plugin.shadowed !== undefined
+    const packageAction = plugin.shadowed !== undefined
       ? { kind: "revert" as const, label: "workspace.pluginStore.packageRevert" as const, aria: "workspace.pluginStore.packageRevertAria" as const }
       : plugin.installed !== undefined && plugin.installed.source !== "bundled"
         ? { kind: "package" as const, label: "workspace.pluginStore.packageDelete" as const, aria: "workspace.pluginStore.packageDeleteAria" as const }
