@@ -107,6 +107,69 @@ export async function deleteRootWrap(
   if (!res.ok) throw await relayFailure("removing a root wrap", res);
 }
 
+/**
+ * Store the account root's signature over a device key.
+ *
+ * A bearer token rather than the challenge/verify handshake the rest of this file uses, because the
+ * caller already holds one -- this runs at the end of enrolment -- and the device being certified
+ * may not be the one signing the request. In the approval flow the approver certifies *another*
+ * device, so a signature-derived identity would be the wrong scope entirely; the relay's gate is
+ * "that device belongs to this token's user".
+ */
+export async function putDeviceCert(
+  relayUrl: string,
+  token: string,
+  deviceId: string,
+  cert: string,
+  sig: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  const res = await fetchImpl(`${relayUrl}/auth/devices/${deviceId}/cert`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ cert, sig }),
+  });
+  if (!res.ok) throw await relayFailure("storing a device certificate", res);
+}
+
+/**
+ * One row of `GET /auth/devices`.
+ *
+ * Exported because two callers now need it -- `enrolment.ts`, which had it file-local, and the
+ * approval list, which is a *display* of the same rows. `cert` and `sig` come back with them, so a
+ * screen can say whether a device is certified without a second request per device.
+ */
+export interface DeviceInfoResponse {
+  deviceId: string;
+  publicKey: string;
+  name?: string | null;
+  kind?: string | null;
+  revokedAt?: string | null;
+  createdAt?: string | null;
+  cert?: string | null;
+  sig?: string | null;
+}
+
+/**
+ * Every device the relay lists for this account, revoked ones included.
+ *
+ * Revoked rows are **not** filtered here. The approval list has to be able to say "this device was
+ * revoked" rather than silently omitting a row the user can see on another screen, and a caller that
+ * wants only live devices can say so. Filtering in the fetch is how the two screens end up
+ * disagreeing about what exists.
+ */
+export async function listDevices(
+  relayUrl: string,
+  token: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<DeviceInfoResponse[]> {
+  const res = await fetchImpl(`${relayUrl}/auth/devices`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw await relayFailure("listing devices", res);
+  return (await res.json()) as DeviceInfoResponse[];
+}
+
 export async function getRecoveryWrap(
   relayUrl: string,
   identity: RelayIdentity,

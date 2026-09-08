@@ -1,6 +1,7 @@
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { generateSigningKeyPair } from "@cadre/crypto";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
@@ -387,10 +388,17 @@ describe("SignInDialog", () => {
      * recovery code from someone who has lost nothing, and "Continue without recovery" would
      * then persist an server with the USK dropped.
      */
+    /*
+     * A **real** keypair, not the string "USK". `enrolDevice` discards a carried-over root that
+     * does not match the account's `recoveryPublicKey`, so a placeholder describes a state
+     * production cannot reach -- and this test would then exercise the dead-end branch while
+     * claiming to cover the holding-a-root one.
+     */
+    const account = generateSigningKeyPair();
     const deps = enrolmentDeps({
       getRecoveryStatus: vi.fn(async () => ({
         provisioned: true,
-        recoveryPublicKey: "RPK",
+        recoveryPublicKey: account.publicKey,
         devicesMissingWrap: [],
       })),
     });
@@ -402,8 +410,8 @@ describe("SignInDialog", () => {
       publicKey: "old-pub",
       secretKey: "old-sec",
       displayName: "Ada",
-      usk: "USK",
-      recoverySecretKey: "RSK",
+      usk: account.secretKey,
+      recoverySecretKey: account.secretKey,
     });
     const controller = { switchContext: vi.fn(async () => {}) } as unknown as Controller;
     const onSignedIn = vi.fn();
@@ -423,7 +431,10 @@ describe("SignInDialog", () => {
     // Straight through: no recovery-code prompt, because this device already has what it needs.
     await waitFor(() => expect(onSignedIn).toHaveBeenCalled());
     expect(screen.queryByText(/Recover this device/i)).toBeNull();
-    expect(onSignedIn.mock.calls[0][0]).toMatchObject({ usk: "USK", recoverySecretKey: "RSK" });
+    expect(onSignedIn.mock.calls[0][0]).toMatchObject({
+      usk: account.secretKey,
+      recoverySecretKey: account.secretKey,
+    });
   });
 
   it("saves the material but does not sign in when the dialog is dismissed mid-enrolment", async () => {
