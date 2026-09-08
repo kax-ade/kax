@@ -143,6 +143,38 @@ describe("buildChatListModel with an org tree", () => {
    * to ask whether this user owns it, so the row must not claim the project can be *started* there -
    * which is what `known` is read for: a virtual project offers a `+` on a real machine only.
    */
+  it("matches unresolved declared projects by checkout path", () => {
+    const org = spannedTree();
+    org.workspaces[0]!.projects[0]!.checkouts[0]!.daemonProjectId = null;
+    const model = buildChatListModel({ machines: SPANNED_MACHINES,
+      sessions: [SPANNED_SESSIONS[0]!], projects: [], transcripts: new Map(),
+      org, workspaceId: "ws-core" });
+    expect(model.hosts[0]!.sessions.map((s) => s.sessionId)).toEqual(["s-1"]);
+  });
+
+  it("excludes unresolved declared projects belonging to another workspace by path", () => {
+    const org = spannedTree();
+    org.workspaces[0]!.projects[0]!.checkouts[0]!.daemonProjectId = null;
+    org.workspaces.push({ workspaceId: "ws-other", name: "Other", role: "owner",
+      createdAt: "2026-06-25T00:00:00.000Z", projects: [] });
+    const model = buildChatListModel({ machines: SPANNED_MACHINES,
+      sessions: [SPANNED_SESSIONS[0]!], projects: [], transcripts: new Map(),
+      org, workspaceId: "ws-other" });
+    expect(model.hosts.flatMap((host) => host.sessions)).toEqual([]);
+  });
+
+  it("shows saved sessions by checkout id before project snapshots arrive", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [session("s-early", { projectId: "daemon-a", cwd: "/different/actual/root" })],
+      projects: [],
+      transcripts: new Map(),
+      org: spannedTree(),
+      workspaceId: "ws-core",
+    });
+    expect(model.hosts.find((host) => host.machineId === "m-1")?.sessions.map((s) => s.sessionId)).toEqual(["s-early"]);
+  });
+
   it("marks a host the roster does not name, so nothing offers to spawn on it", () => {
     const model = buildChatListModel({
       machines: [machine("m-1", "Studio")],
