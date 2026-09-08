@@ -444,7 +444,15 @@ the second. So:
   upstream's and are never reused for one of these. Two orthogonal questions sharing one word would
   teach a reader that one control undoes the other.
 - a successful add **also** records the app layer (`setPluginInstalled(id, true)`), or the package is
-  on the machine and offered nowhere.
+  on the machine and offered nowhere. It records the id the daemon named (`installed.pluginId`,
+  §2.3) and it records it **whatever the prior state was**. Plan 2 first did this by difference and
+  deliberately skipped an id that was already present; that was wrong in one sharp case, and this is
+  the amendment. Sideloading a newer version of a *bundled* plugin the person had uninstalled
+  app-wide produced no visible change at all — the id was in the roster all along as the bundled
+  copy, so no difference named it, and the package landed, the machine bit was set, the newer
+  version shadowed the bundled one, and nothing offered it. A record made by difference is an
+  inference; clicking **Add from file…** or **Add from URL…** is an explicit request for that
+  package to be usable, so it is not one.
 
 **And the confirmation names the source, not the plugin.** This design said the dialog shows name,
 publisher, version and the declared permission list. It cannot: the manifest is inside an archive
