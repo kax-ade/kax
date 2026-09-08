@@ -368,8 +368,7 @@ confidentiality and the UI cannot present two contradictory switches.
 4. **The approval handshake** — SAS, deletion of `fulfilMissingWraps`, wiring `getRecoveryWrap` /
    `openUskFromDeviceWrap`, and the flip from warning to refusing. **Not before slice 3**: wiring
    the read half without the approval gate converts today's dead code into a live auto-escrow.
-5. **Relay-URL identity collapse** (§1.2) — key membership on the relay's own identity rather than the
-   URL used to reach it.
+5. **Relay-URL identity collapse** (§1.2) — one account reached at two addresses becomes one row.
 
 Slice ordering is a security constraint, not a preference: 4 must not precede 3.
 
@@ -410,6 +409,46 @@ directory answer is filtered, because certifying a sharee's device needs that sh
 daemon has no enrolment-time moment at which to pin their UPK. The same relay-inserted-device
 attack therefore remains available against shared sessions, and closing it is its own design
 question rather than an oversight here.
+
+### 10.2 What slice 5 settled
+
+§1.2 said "key membership on the relay's own identity rather than the URL used to reach it". That
+turned out to be the expensive way to state the goal, and not the way it was built.
+
+**`deriveServerId` is unchanged and no `serverId` moves.** A relay-issued identity is the answer
+that would make `sameAccount` *proof* rather than a judgement, and it costs a relay change plus a
+migration of every stored `serverId` — which keys per-server contexts, pinned workspaces, the
+`lastContextId` a boot restores, and transcript pools. The defect does not require it: what the user
+suffers is a duplicate row, and a duplicate row can be folded without renaming anything. The
+survivor keeps its stored id, so everything filed under it carries over untouched, and the dropped
+row's pins and restored context are remapped onto it.
+
+**Two halves, both needed.** `addServer` matching the same account at another address stops a *new*
+duplicate; a one-shot collapse folds an existing pair. Neither alone is enough — without the first
+the collapse would keep undoing a duplicate that keeps being rewritten, and without the second a
+machine that already has the pair would keep it forever, because signing in on either address
+updates one row and leaves the other beside it.
+
+**The collapse has to run twice.** `loadSettings` is not where the desktop's server list comes from:
+`resolveCredentials` reads `~/.cadre` and `createSessionStore`'s `servers` option overrides the
+settings copy wholesale. Collapsing only in `loadSettings` fixed the browser path and left the
+packaged app re-materialising the duplicate every launch, because the machine store keys accounts on
+`(relayUrl, userId)` too. Both calls are kept rather than one moved, because `loadSettings`' copy is
+also the migration *source* that seeds `~/.cadre` on first run.
+
+**A merge may not blank what it cannot replace.** The cross-URL match opened a path where a sign-in
+that reached the recovery-code prompt and was dismissed arrived with no root and overwrote a working
+one. An absent incoming root or refresh token now leaves the stored one alone — the root guarded on
+the recovery keys agreeing, because when they differ the stored root is the stale one
+`dropAStaleInheritedRoot` discarded upstream.
+
+**What `sameAccount` is not.** It is `userId` plus a non-empty matching `recoveryPublicKey`, and it
+is a judgement, not a proof: a relay that already knows an account's `userId` and public root can
+answer with both and be treated as that account by a client whose user signed in to it. What that
+buys is local — pins, a restored context, a transcript pool — and no key material in either
+direction, since nothing is read out of the other row and the merge can no longer destroy a root.
+That is the same trust decision `findExistingIdentity` already made across URLs; slice 5 widens its
+consequence from one sign-in to a persistent row, and states the reasoning in one place for both.
 
 ## 11. Remediation for the affected account
 
