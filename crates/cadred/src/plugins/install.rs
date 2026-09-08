@@ -246,10 +246,17 @@ impl PluginsShared {
                 .map_err(|err| format!("{plugin_id} could not be installed: {err}"))??
         };
 
-        // A freshly installed `node` service has no router yet; this is the additive attach, so an
-        // upgrade of a package that already had one keeps the router it has (see
-        // `attach_node_services`, and the swap the next plan adds).
-        self.attach_node_services(|| (deps.authorizer)(), Arc::clone(&deps.node_runtime));
+        // The `node` service's router, for the package as it is on disk *now*. A **replace**, not
+        // `attach_node_services`: that pass is additive and first-wins (right at boot, where nothing
+        // has a router yet), so an upgrade over a package that already had one would keep the old
+        // router -- whose supervisor is running a child out of the directory this install has just
+        // replaced, with nothing left to settle it. `replace_service` settles what it displaces.
+        // Only this package's id: what else the roster holds did not change here.
+        if let Some(package) = self.package(&plugin_id) {
+            if let Some(router) = self.node_router(&package, &|| (deps.authorizer)(), Arc::clone(&deps.node_runtime)) {
+                self.replace_service(plugin_id.clone(), router);
+            }
+        }
         // Released before the broadcast, so the roster every window receives says this install is no
         // longer in flight -- which is what it is, by the time anything can read it.
         drop(by_id);
@@ -611,6 +618,25 @@ mod tests {
             .collect()
     }
 
+    /// The `service` contribution ui-studio's real manifest declares, in miniature: a `node` runtime,
+    /// an entry under `service/`, and the method list the generic router admits calls from.
+    fn node_service_contribution() -> serde_json::Value {
+        serde_json::json!({
+            "kind": "service", "id": "hello-frame.service", "name": "Hello Frame Service",
+            "runtime": "node", "entry": "service/service.mjs",
+            "methods": [{ "name": "status", "access": "read" }],
+            "scope": { "min": "project", "max": "session" }
+        })
+    }
+
+    /// The fixture's files with `manifest` in place of its own and a stand-in service script beside
+    /// them -- the script is never launched here, but `validate_package` requires it to exist.
+    fn node_service_files(manifest: &serde_json::Value) -> Vec<(String, Vec<u8>)> {
+        let mut out = files(Some(manifest), &[]);
+        out.push(("service/service.mjs".to_string(), b"export default {};\n".to_vec()));
+        out
+    }
+
     fn tar_gz(files: &[(String, Vec<u8>)]) -> Vec<u8> {
         let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
         for (name, contents) in files {
@@ -887,6 +913,54 @@ mod tests {
         assert_eq!(paths::read_installed_plugins(&state).plugins["hello-frame"].version, "1.1.0");
         assert_eq!(shared.roster().packages["hello-frame"].manifest.version, "1.1.0");
         assert_eq!(staging_left(&state), Vec::<String>::new());
+    }
+
+    /// A `node` service is routable the moment it is installed, and an **upgrade swaps the router**.
+    ///
+    /// The swap is the point. `attach_node_services` is additive and first-wins -- right for boot,
+    /// wrong for an install -- so an upgrade over a package that already had a router would keep the
+    /// old one: a supervisor whose child is running against a directory this install has just
+    /// replaced, for the rest of the daemon's life. The displaced router is settled off (its
+    /// generation bumps, which is what `Supervisor::disable` does), and the new one launches out of
+    /// the version that is on disk now.
+    #[tokio::test]
+    async fn a_node_service_is_routed_on_install_and_its_router_is_swapped_by_an_upgrade() {
+        let (state, shared) = shared_for("install-node-service");
+        let dir = scratch("node-service");
+        let mut with_service = fixture_manifest();
+        with_service["contributions"].as_array_mut().unwrap().push(node_service_contribution());
+        std::fs::write(dir.join("v1.tgz"), tar_gz(&node_service_files(&with_service))).unwrap();
+        let mut newer = with_service.clone();
+        newer["version"] = serde_json::json!("1.1.0");
+        std::fs::write(dir.join("v11.tgz"), tar_gz(&node_service_files(&newer))).unwrap();
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+
+        shared.install(InstallSource::Path(dir.join("v1.tgz")), &deps).await.expect("1.0.0");
+        let first = shared.service("hello-frame").expect("a node service gets a generic router on install");
+        assert_eq!(first.generation(), 0, "nothing has stopped it");
+
+        shared.install(InstallSource::Path(dir.join("v11.tgz")), &deps).await.expect("1.1.0");
+
+        let second = shared.service("hello-frame").expect("still routed after the upgrade");
+        assert!(!Arc::ptr_eq(&first, &second), "the upgrade swapped the router rather than keeping the stale one");
+        assert_eq!(first.generation(), 1, "and settled the one it displaced");
+        assert_eq!(
+            shared.service_entry("hello-frame").expect("an entry").script,
+            paths::plugin_package_dir(&state, "hello-frame", "1.1.0").join("service").join("service.mjs"),
+            "and what the router launches is the version on disk"
+        );
+    }
+
+    /// A package with no service at all is installed without a router: the registry answers a
+    /// `plugin.call` for it as a plugin this machine cannot run, which is what it is.
+    #[tokio::test]
+    async fn a_package_with_no_service_is_installed_without_a_router() {
+        let (state, shared) = shared_for("install-no-service");
+        let archive = scratch("no-service").join("hello-frame-1.0.0.tgz");
+        std::fs::write(&archive, tar_gz(&files(None, &[]))).unwrap();
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+        shared.install(InstallSource::Path(archive), &deps).await.expect("installed");
+        assert!(shared.service("hello-frame").is_none());
     }
 
     /// Every way an install is refused, and for each one: it refused, and the machine is as it was.

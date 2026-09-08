@@ -755,6 +755,44 @@ impl PluginsShared {
         self.settle_services();
     }
 
+    /// Attach `service` under `plugin_id`, **settling whatever router was there**.
+    ///
+    /// [`Self::set_service`] is first-wins because nothing at boot attaches twice; an *install* does,
+    /// and the router it displaces is the one thing first-wins cannot handle. A package upgraded in
+    /// place keeps its id, so without this the registry would answer out of the old router -- whose
+    /// `node` child is running against a directory the install has already replaced -- for the rest of
+    /// the daemon's life, and nothing would ever settle it, because the registry no longer holds it.
+    ///
+    /// "Settle" is `ServicePlugin::set_enabled(false)`, the same call [`Self::settle_services`] makes
+    /// on a disable: it stops the child and revokes every live capability. Forced to `false` rather
+    /// than read from the roster, because the displaced router must stop whether or not the plugin
+    /// stays enabled. Made **outside** the registry lock, for `settle_services`' reason: holding this
+    /// lock across a supervisor's is how two locks become one deadlock.
+    pub fn replace_service(&self, plugin_id: impl Into<String>, service: Arc<dyn ServicePlugin>) {
+        let displaced = {
+            let mut services = self.services.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            services.insert(plugin_id.into(), service)
+        };
+        if let Some(displaced) = displaced {
+            displaced.set_enabled(false);
+        }
+        self.settle_services();
+    }
+
+    /// Settle `plugin_id`'s router and forget it -- what an uninstall does, since a package that is
+    /// gone has nothing left to route to.
+    ///
+    /// A no-op for an id nothing routed, which is most uninstalls: a package with no service at all.
+    pub fn detach_service(&self, plugin_id: &str) {
+        let removed = {
+            let mut services = self.services.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            services.remove(plugin_id)
+        };
+        if let Some(removed) = removed {
+            removed.set_enabled(false);
+        }
+    }
+
     pub fn set_node_runtime(&self, node: Arc<crate::node_runtime::NodeRuntimeStore>) {
         let _ = self.node.set(node);
     }
@@ -771,22 +809,49 @@ impl PluginsShared {
         self
     }
 
+    /// The generic router for one package's `node` service, or `None` when it declares no service or
+    /// declares a `daemon` one -- whose router is compiled into this binary and attached by name.
+    ///
+    /// Shared by [`Self::attach_node_services`] (at boot: attach what has none) and by an install
+    /// (swap the router an upgrade displaced), so the two build the same thing. Including the
+    /// **`Weak` locator**, which is why a router survives a reinstall at all: it re-reads the roster
+    /// per spawn, so the child launches out of whichever directory is installed now. `Weak`, not
+    /// `Arc`: this shared half holds the router, so a strong reference back would be a cycle keeping
+    /// the supervisor -- and a `kill_on_drop` child -- alive past the daemon's teardown. The hosts
+    /// hold it strongly for as long as a spawn can be asked for.
+    pub(crate) fn node_router(
+        self: &Arc<Self>,
+        package: &LoadedPackage,
+        authorizer: &dyn Fn() -> crate::asset_studio::StudioAuthorizer,
+        node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>,
+    ) -> Option<Arc<dyn ServicePlugin>> {
+        // Before the authorizer, so nothing is built for a package that gets no router.
+        let spec = node_service::ServiceSpec::from_manifest(&package.manifest)?;
+        let locate: crate::asset_studio::supervisor::ServiceLocator = {
+            let weak = Arc::downgrade(self);
+            let id = package.manifest.id.clone();
+            Arc::new(move || weak.upgrade()?.service_entry(&id))
+        };
+        let router =
+            node_service::Router::new(spec, authorizer(), self.roots.state_dir.clone(), node_runtime, locate);
+        Some(Arc::new(router))
+    }
+
     /// Build a generic router for every `node` service the roster holds that has none yet, and
-    /// attach it. Called once at start; a method rather than a constructor step so plan 2 can call
-    /// it again after an install.
+    /// attach it. **Boot's pass**, and only that.
     ///
     /// **Additive only, and honestly so.** A plugin that already has a router is skipped before an
     /// authorizer or a supervisor is built for it, and [`Self::set_service`] keeps the first in any
     /// case -- so a second pass attaches the packages the first did not see, and nothing else. It
-    /// does **not** swap a router when a package is upgraded in place (the old spec keeps answering
-    /// until the daemon restarts; the locator, at least, reads the new directory per spawn), and it
-    /// does not remove one when a package's directory goes away. Note what *does* happen then: the
-    /// hosts look the router up by id first and check only the enable bit, so the call reaches the
-    /// router, whose locator re-reads the roster per spawn (`service_entry`) and refuses the launch
-    /// as a missing service -- refused, but by the launcher, not by the roster, and a child already
-    /// running keeps answering until it idles out or the plugin is disabled. Plan 2's uninstall must
-    /// settle the service (spec §2.2 step 4) rather than lean on this. Both are plan 2's to decide,
-    /// and a caller relying on either here would be relying on something this does not do.
+    /// does **not** swap a router when a package is upgraded in place, and does not remove one when a
+    /// package's directory goes away. Neither is a gap any more, because neither is this method's job:
+    /// an install swaps its own package's router ([`Self::replace_service`], from `install`) and an
+    /// uninstall removes it ([`Self::detach_service`]). What is left for a caller to know is the
+    /// *third* case, which nothing repairs: a package directory that disappears without an uninstall.
+    /// The hosts look the router up by id and check only the enable bit, so the call reaches the
+    /// router, whose locator re-reads the roster per spawn (`service_entry`) and refuses the launch as
+    /// a missing service -- refused, but by the launcher, not by the roster, and a child already
+    /// running keeps answering until it idles out or the plugin is disabled.
     ///
     /// `authorizer` is a factory because every router owns its `StudioAuthorizer`, and the daemon's
     /// is built from locals (`ManagerSessions`, `create_fs_authorizer`) this type does not hold; the
@@ -811,17 +876,8 @@ impl PluginsShared {
             if self.service(&id).is_some() {
                 continue;
             }
-            let Some(spec) = node_service::ServiceSpec::from_manifest(&package.manifest) else { continue };
-            // `Weak`, not `Arc`: this shared half holds the router, so a strong reference back would
-            // be a cycle that kept the supervisor -- and a `kill_on_drop` child -- alive past the
-            // daemon's teardown. The hosts hold it strongly for as long as a spawn can be asked for.
-            let locate: crate::asset_studio::supervisor::ServiceLocator = {
-                let weak = Arc::downgrade(self);
-                let id = id.clone();
-                Arc::new(move || weak.upgrade()?.service_entry(&id))
-            };
-            let router = node_service::Router::new(spec, authorizer(), self.roots.state_dir.clone(), Arc::clone(&node_runtime), locate);
-            self.set_service(id.clone(), Arc::new(router));
+            let Some(router) = self.node_router(&package, &authorizer, Arc::clone(&node_runtime)) else { continue };
+            self.set_service(id.clone(), router);
             attached.push(id);
         }
         attached
@@ -2460,7 +2516,8 @@ mod tests {
     /// `attach_node_services` reads the roster and attaches a generic router for exactly the
     /// `node` services in it: ui-studio, and not the daemon-runtime ones (godot-play, 3d-previewer,
     /// gear-zero-sync, asset-studio) nor the plugins with no service at all. Attaching twice is a
-    /// no-op under `set_service`'s first-wins rule -- the shape plan 2's post-install re-attach relies on.
+    /// no-op under `set_service`'s first-wins rule, which is what makes this safe to call at any point
+    /// in the composition; an install does not come through here at all, it replaces its own router.
     #[test]
     fn attach_node_services_attaches_a_router_for_each_node_service_in_the_roster_and_nothing_else() {
         let (dir, roots) = fixture("attach-node-services");
@@ -2484,6 +2541,50 @@ mod tests {
         shared.attach_node_services(authorizer, node);
         assert!(Arc::ptr_eq(&first, &shared.service("ui-studio").unwrap()), "a second pass keeps the first router");
         assert_eq!(built.load(std::sync::atomic::Ordering::SeqCst), 1, "and builds nothing for a plugin already attached");
+    }
+
+    /// An upgrade swaps a router; an uninstall removes one. Both **settle the router they displace**,
+    /// which is the one thing `set_service`'s first-wins rule cannot do.
+    ///
+    /// `set_enabled(false)` is the same call a disable makes through `settle_services`, and it is what
+    /// stops the service's child and revokes its live capabilities. A swap that skipped it would leave
+    /// the *old* package's `node` child running against a directory the install has already replaced,
+    /// answering calls out of a version nothing on disk has any more -- and nothing else would ever
+    /// stop it, because the registry no longer holds that router to settle.
+    #[test]
+    fn replace_service_settles_the_router_it_displaces_and_detach_service_removes_it() {
+        let (state, roots) = fixture("swap-services");
+        let shared = shared_for(roots);
+        let first = Arc::new(Recorder::default());
+        let second = Arc::new(Recorder::default());
+        let first_router: Arc<dyn ServicePlugin> = Arc::new(Arc::clone(&first));
+        let second_router: Arc<dyn ServicePlugin> = Arc::new(Arc::clone(&second));
+        shared.set_service("ui-studio", Arc::clone(&first_router));
+        assert_eq!(first.enabled(), [false], "attaching settles the new router from the roster on disk");
+
+        // The plugin is *on*, which is the case that matters: the router being replaced must be
+        // stopped whether or not its plugin stays enabled, because nothing will settle it again.
+        crate::paths::set_plugin_enabled(&state, "ui-studio", true).unwrap();
+        shared.replace_service("ui-studio", Arc::clone(&second_router));
+        assert_eq!(first.enabled(), [false, false], "the displaced router was settled off");
+        assert_eq!(second.enabled(), [true], "and the new one against the roster, which says on");
+        assert!(
+            Arc::ptr_eq(&shared.service("ui-studio").unwrap(), &second_router),
+            "the registry holds the new router, not the one it displaced"
+        );
+
+        // A later roster write reaches the new router and never the old one.
+        shared.settle_services();
+        assert_eq!(first.enabled(), [false, false]);
+        assert_eq!(second.enabled(), [true, true]);
+
+        shared.detach_service("ui-studio");
+        assert!(shared.service("ui-studio").is_none(), "detach leaves the id unrouted");
+        assert_eq!(second.enabled(), [true, true, false], "and settles what it removed");
+        shared.settle_services();
+        assert_eq!(second.enabled(), [true, true, false], "a removed router hears nothing more");
+        // Detaching an id nothing routed is not an error: an uninstall of a package with no service.
+        shared.detach_service("no-such-plugin");
     }
 
     /// A roster write settles **every** attached service, on whichever surface answered it.
