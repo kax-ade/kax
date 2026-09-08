@@ -162,6 +162,7 @@ impl Router {
                         true,
                     )
                     .await
+                    .and_then(|result| self.record_import(dir, state, result))
                 }
                 other => other,
             };
@@ -171,7 +172,7 @@ impl Router {
                     match result["status"].as_str() {
                         Some("ready") => {
                             // /complete can itself return ready after a retry.
-                            return self.record_import(dir, state, result);
+                            return Ok(result);
                         }
                         Some("failed" | "cancelled") => {
                             return Err(fail(
