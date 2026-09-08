@@ -514,6 +514,10 @@ impl StubRest {
                     .map(|(id, key)| DeviceKey {
                         device_id: Some((*id).to_owned()),
                         public_key: (*key).to_owned(),
+                        // Uncertified, which is what every device looks like today and what these
+                        // fixtures are about -- the grantee set, not certificate verification.
+                        cert: None,
+                        sig: None,
                     })
                     .collect(),
             ),
