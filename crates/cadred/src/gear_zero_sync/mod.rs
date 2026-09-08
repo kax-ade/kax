@@ -1,4 +1,7 @@
 //! Local-owner Gear Zero publishing. Secrets and file bytes stay in the daemon.
+mod download;
+#[cfg(test)]
+mod download_tests;
 mod presentation;
 mod project;
 #[cfg(test)]
@@ -24,6 +27,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub const PLUGIN_ID: &str = "gear-zero-sync";
 pub const METHODS: &[&str] = &[
     "status",
+    "games.list",
     "auth.start",
     "auth.poll",
     "auth.logout",
@@ -88,6 +92,8 @@ pub struct State {
     pub conflicts: Vec<String>,
     #[serde(default)]
     pub base_snapshot: Option<String>,
+    #[serde(default)]
+    pub source_paths: std::collections::BTreeSet<String>,
 }
 impl State {
     fn new(root: &Path, server: String) -> Self {
@@ -137,6 +143,7 @@ impl State {
             cloud_head: None,
             conflicts: vec![],
             base_snapshot: None,
+            source_paths: Default::default(),
         }
     }
 }
@@ -149,8 +156,9 @@ struct Inner {
     enabled: AtomicBool,
     generation: AtomicU64,
     tasks: Mutex<HashMap<PathBuf, tokio::task::AbortHandle>>,
+    auth_lock: tokio::sync::Mutex<()>,
     locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
-    http: crate::http::DaemonHttpTransport,
+    http: Arc<dyn HttpTransport>,
 }
 
 impl Router {
@@ -169,8 +177,9 @@ impl Router {
             enabled: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             tasks: Mutex::new(HashMap::new()),
+            auth_lock: tokio::sync::Mutex::new(()),
             locks: Mutex::new(HashMap::new()),
-            http: crate::http::DaemonHttpTransport::default(),
+            http: Arc::new(crate::http::DaemonHttpTransport::default()),
         }))
     }
     fn lock(&self, path: &Path) -> Arc<tokio::sync::Mutex<()>> {
@@ -265,6 +274,12 @@ impl Router {
                 )
             })?;
         if !response.ok() {
+            if path == "/games" && response.status == 404 {
+                return Err(fail(
+                    "SERVER_UPDATE_REQUIRED",
+                    "当前 Gear Zero 环境尚未支持游戏列表，请更新服务端后重试。",
+                ));
+            }
             let value: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
             return Err(fail(
                 value["error"]["code"].as_str().unwrap_or("GEAR_ZERO_ERROR"),
@@ -303,6 +318,24 @@ impl Router {
             .unwrap()
             .get(dir)
             .is_some_and(|t| !t.is_finished())
+    }
+    fn changing_account(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+        let guard = self
+            .0
+            .auth_lock
+            .try_lock()
+            .map_err(|_| fail("TASK_ACTIVE", "同步任务正在启动，请稍后重试。"))?;
+        if self
+            .0
+            .tasks
+            .lock()
+            .unwrap()
+            .values()
+            .any(|h| !h.is_finished())
+        {
+            return Err(fail("TASK_ACTIVE", "请先停止同步任务，再切换账号。"));
+        }
+        Ok(guard)
     }
     fn dir(&self, root: &Path, server: &str) -> PathBuf {
         self.0.state_dir.join(PLUGIN_ID).join(project::digest(
@@ -364,7 +397,14 @@ impl Router {
                     Value::Null
                 };
                 return Ok(
-                    json!({"server":server,"connected":!account.is_null(),"name":account["name"]}),
+                    json!({"server":server,"connected":!account.is_null(),"name":account["name"],"accountId":account["id"]}),
+                );
+            }
+            "games.list" => {
+                let games = self.api(&server, "GET", "/games", None, true).await?;
+                self.check_generation(generation)?;
+                return Ok(
+                    json!({"server":server,"accountId":games["accountId"],"items":games["items"]}),
                 );
             }
             "auth.start" => {
@@ -403,6 +443,7 @@ impl Router {
                     .await?;
                 self.check_generation(generation)?;
                 if result["status"] == "approved" {
+                    let _auth = self.changing_account()?;
                     self.put_secret(&server, "token", Some(text(&result, "token")?.into()))?;
                     self.put_secret(&server, "device", None)?;
                     return self.api(&server, "GET", "/me", None, true).await;
@@ -410,16 +451,7 @@ impl Router {
                 return Ok(json!({"status":"pending"}));
             }
             "auth.logout" => {
-                if self
-                    .0
-                    .tasks
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .any(|h| !h.is_finished())
-                {
-                    return Err(fail("TASK_ACTIVE", "请先停止同步任务。"));
-                }
+                let _auth = self.changing_account()?;
                 self.api(&server, "DELETE", "/me", None, true).await?;
                 self.put_secret(&server, "token", None)?;
                 return Ok(json!({"connected":false}));
@@ -432,6 +464,11 @@ impl Router {
             let truncated = directories.len() > 1000;
             directories.truncate(1000);
             return Ok(json!({"path":path,"directories":directories,"truncated":truncated}));
+        }
+        if call.method == "task.start" && params["action"] == "download" {
+            return self
+                .start_download(Path::new(&workspace.root), &server, &params, generation)
+                .await;
         }
         let relative = params.get("project").and_then(Value::as_str).unwrap_or(".");
         let root = project::contained(Path::new(&workspace.root), relative)?;
@@ -485,10 +522,10 @@ impl Router {
                 state.configured = false;
                 save(&dir.join("state.json"), &state)?;
             }
-            let files = project::scan(&root, &state.build, false)?;
+            let files = project::scan(&root, &state.build, false, &state.source_paths)?;
             let base = dir.join(state.base_snapshot.as_deref().unwrap_or("base"));
             let previous = if base.exists() {
-                project::scan(&base, &state.build, false)?
+                project::scan(&base, &state.build, false, &state.source_paths)?
             } else {
                 vec![]
             };
@@ -520,6 +557,9 @@ impl Router {
             return Err(fail("RECOVERY_REQUIRED", "请先恢复上次未完成的本地写回。"));
         }
         if call.method == "project.configure" {
+            if state.action == "download" && state.head.is_none() {
+                return Err(fail("DOWNLOAD_PENDING", "请先完成下载，再确认构建配置。"));
+            }
             if state.server_job.is_some() {
                 return Err(fail("TASK_PENDING", "请先完成或取消上次上传。"));
             }
@@ -539,7 +579,9 @@ impl Router {
             }
             state.configured = true;
             save(&dir.join("state.json"), &state)?;
-            return Ok(json!({"state":state,"files":project::scan(&root,&state.build,false)?}));
+            return Ok(
+                json!({"state":state,"files":project::scan(&root,&state.build,false, &state.source_paths)?}),
+            );
         }
         if call.method == "project.unbind" {
             if state.server_job.is_some() {
@@ -579,7 +621,13 @@ impl Router {
             let target = op.join("merged").join(path);
             let choice = text(&params, "choice")?;
             if matches!(choice, "local" | "cloud") {
-                project::choose_tree(&op.join("merged"), &op.join(choice), path, &state.build)?;
+                project::choose_tree(
+                    &op.join("merged"),
+                    &op.join(choice),
+                    path,
+                    &state.build,
+                    &state.source_paths,
+                )?;
                 state
                     .conflicts
                     .retain(|p| p != path && !p.starts_with(&format!("{path}/")));
@@ -617,6 +665,7 @@ impl Router {
             save(&dir.join("state.json"), &state)?;
             return Ok(json!({"state":state}));
         }
+        let _auth = self.0.auth_lock.lock().await;
         let account = self.api(&server, "GET", "/me", None, true).await?;
         self.check_generation(generation)?;
         let account_id = text(&account, "id")?;
@@ -680,14 +729,21 @@ impl Router {
                     "上次写回中断，请先恢复本地文件。",
                 ));
             }
-            if !state.configured {
+            let action = text(&params, "action")?;
+            if !state.configured
+                && (action == "upload" || (action == "resume" && state.action == "upload"))
+            {
                 return Err(fail("CONFIGURE_FIRST", "请先确认构建配置与上传清单。"));
             }
-            let action = text(&params, "action")?;
+            if state.action == "download" && state.head.is_none() && action != "resume" {
+                return Err(fail("DOWNLOAD_PENDING", "请继续或取消当前下载。"));
+            }
             if !matches!(action, "upload" | "pull" | "resume") {
                 return Err(fail("ACTION", "请选择上传或拉取。"));
             }
-            if action == "resume" && matches!(state.phase.as_str(), "ready" | "idle" | "cancelled")
+            if action == "resume"
+                && (matches!(state.phase.as_str(), "ready" | "idle")
+                    || (state.phase == "cancelled" && state.action != "download"))
             {
                 return Err(fail(
                     "TASK_FINISHED",
@@ -713,35 +769,46 @@ impl Router {
             state.error = None;
             state.log.push("开始同步".into());
             save(&dir.join("state.json"), &state)?;
-            let task_id = state
-                .operation
-                .clone()
-                .ok_or_else(|| fail("TASK_MISSING", "没有可继续的任务。"))?;
-            let router = self.clone();
-            let workdir = dir.clone();
-            let resumed = action == "resume";
-            // The per-project mutex also serializes cancellation and config edits.
-            let task = tokio::spawn(async move {
-                let lock = router.lock(&workdir);
-                let _guard = lock.lock().await;
-                let result = router.workflow(&root, &workdir, &mut state, resumed).await;
-                if let Err(error) = result {
-                    state.error = Some(error.message);
-                    state.phase = "interrupted".into();
-                }
-                let _ = save(&workdir.join("state.json"), &state);
-            });
-            let mut tasks = self.0.tasks.lock().unwrap();
-            if !self.0.enabled.load(Ordering::SeqCst)
-                || self.0.generation.load(Ordering::SeqCst) != generation
-            {
-                task.abort();
-                return Err(fail("PLUGIN_DISABLED", "插件已停用。"));
-            }
-            tasks.insert(dir, task.abort_handle());
-            return Ok(json!({"started":true,"taskId":task_id}));
+            return self.spawn_workflow(root, dir, state, action == "resume", generation);
         }
         Err(fail("UNKNOWN_METHOD", "未知操作。"))
+    }
+
+    fn spawn_workflow(
+        &self,
+        root: PathBuf,
+        dir: PathBuf,
+        mut state: State,
+        resumed: bool,
+        generation: u64,
+    ) -> Result<Value> {
+        let task_id = state
+            .operation
+            .clone()
+            .ok_or_else(|| fail("TASK_MISSING", "没有可继续的任务。"))?;
+        let router = self.clone();
+        let workdir = dir.clone();
+        let reply = json!({"started":true,"taskId":task_id,"state":state,"active":true});
+        // The per-project mutex also serializes cancellation and config edits.
+        let task = tokio::spawn(async move {
+            let lock = router.lock(&workdir);
+            let _guard = lock.lock().await;
+            let result = router.workflow(&root, &workdir, &mut state, resumed).await;
+            if let Err(error) = result {
+                state.error = Some(error.message);
+                state.phase = "interrupted".into();
+            }
+            let _ = save(&workdir.join("state.json"), &state);
+        });
+        let mut tasks = self.0.tasks.lock().unwrap();
+        if !self.0.enabled.load(Ordering::SeqCst)
+            || self.0.generation.load(Ordering::SeqCst) != generation
+        {
+            task.abort();
+            return Err(fail("PLUGIN_DISABLED", "插件已停用。"));
+        }
+        tasks.insert(dir, task.abort_handle());
+        Ok(reply)
     }
 }
 fn operation_dir(dir: &Path, state: &State) -> Result<PathBuf> {

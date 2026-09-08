@@ -381,7 +381,7 @@ mod packaging_smoke {
         )
         .await
         .unwrap_or_else(|e| panic!("{e:?}\n{:?}", state.log));
-        let files = project::scan(&output, &state.build, true).unwrap();
+        let files = project::scan(&output, &state.build, true, &state.source_paths).unwrap();
         for extension in ["html", "wasm", "pck"] {
             assert!(
                 files
@@ -419,10 +419,19 @@ mod packaging_smoke {
         );
     }
 }
-fn replace_base(dir: &Path, source: &Path, build: &Build) -> Result<String> {
+fn replace_base(
+    dir: &Path,
+    source: &Path,
+    build: &Build,
+    source_paths: &std::collections::BTreeSet<String>,
+) -> Result<String> {
     let name = format!("base-{}", uuid::Uuid::new_v4());
     let temp = dir.join(&name);
-    project::copy_snapshot(source, &temp, &project::scan(source, build, false)?)?;
+    project::copy_snapshot(
+        source,
+        &temp,
+        &project::scan(source, build, false, source_paths)?,
+    )?;
     Ok(name)
 }
 
@@ -434,7 +443,14 @@ pub(super) fn writeback_upload(
     head: &str,
 ) -> Result<()> {
     let merged = op.join("merged");
-    let applied = project::apply(root, &op.join("local"), &merged, op, &state.build);
+    let applied = project::apply(
+        root,
+        &op.join("local"),
+        &merged,
+        op,
+        &state.build,
+        &state.source_paths,
+    );
     state.server_job = None;
     if let Err(error) = applied {
         // These cloud changes have not reached the user's tree. Retain the old
@@ -449,7 +465,12 @@ pub(super) fn writeback_upload(
             ),
         )
     } else {
-        state.base_snapshot = Some(replace_base(dir, &merged, &state.build)?);
+        state.base_snapshot = Some(replace_base(
+            dir,
+            &merged,
+            &state.build,
+            &state.source_paths,
+        )?);
         state.head = Some(head.into());
         phase(
             dir,
@@ -489,66 +510,46 @@ impl Router {
                 }
             }
             phase(dir, state, "snapshot", "检查并复制本地源码")?;
-            project::copy_snapshot(root, &local, &project::scan(root, &state.build, false)?)?;
+            project::copy_snapshot(
+                root,
+                &local,
+                &project::scan(root, &state.build, false, &state.source_paths)?,
+            )?;
             // Explicit build configuration travels with the version and is read
             // by the cloud Host. Original scripts/presets are never rewritten.
             if let Some(binding) = state.binding.as_ref() {
                 let game = text(binding, "gameId")?.to_owned();
                 phase(dir, state, "downloading", "检查并下载云端修改")?;
-                let snapshot = self
-                    .api(&server, "GET", &format!("/games/{game}/source"), None, true)
-                    .await?;
-                state.cloud_head = snapshot["head"].as_str().map(str::to_owned);
-                std::fs::create_dir_all(&cloud).map_err(io)?;
-                let files = snapshot["files"]
-                    .as_array()
-                    .ok_or_else(|| fail("SOURCE_RESPONSE", "云端源码清单无效。"))?;
-                let mut total = 0u64;
-                if files.len() > 20000 {
-                    return Err(fail("SOURCE_LIMIT", "云端文件过多。"));
-                }
-                for file in files {
-                    let path = text(file, "path")?;
-                    project::safe(path)?;
-                    let size = file["size"]
-                        .as_u64()
-                        .ok_or_else(|| fail("SOURCE_RESPONSE", "文件大小无效。"))?;
-                    total += size;
-                    if size > project::MAX_FILE || total > project::MAX_TOTAL {
-                        return Err(fail("SOURCE_LIMIT", "云端源码超过大小限制。"));
-                    }
-                    let id = text(file, "fileId")?;
-                    if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-                        return Err(fail("SOURCE_RESPONSE", "文件标识无效。"));
-                    }
-                    let mut data = Vec::new();
-                    for offset in (0..size.max(1)).step_by(4 * 1024 * 1024) {
-                        let chunk = self
-                            .bytes(
-                                &server,
-                                "GET",
-                                &format!("/games/{game}/files/{id}?offset={offset}"),
-                                None,
-                                false,
-                                true,
-                            )
-                            .await?;
-                        if chunk.len() as u64 != (size - offset).min(4 * 1024 * 1024) {
-                            return Err(fail("SOURCE_SIZE", "下载文件大小不符。"));
+                let pinned = op.join("download-source.json");
+                let snapshot = if state.action == "download" && pinned.exists() {
+                    load(&pinned)?
+                } else {
+                    let value = self
+                        .api(&server, "GET", &format!("/games/{game}/source"), None, true)
+                        .await?;
+                    if state.action == "download" {
+                        let head = value["head"].as_str().unwrap_or_default();
+                        if !matches!(head.len(), 40 | 64)
+                            || !head.bytes().all(|b| b.is_ascii_hexdigit())
+                            || value["files"]
+                                .as_array()
+                                .is_none_or(|files| files.is_empty())
+                        {
+                            return Err(fail("SOURCE_EMPTY", "该游戏尚无可下载的源码。"));
                         }
-                        data.extend(chunk);
+                        super::download::validate_snapshot(&value)?;
+                        save(&pinned, &value)?;
                     }
-                    if project::digest(&data) != text(file, "sha256")? {
-                        return Err(fail("SOURCE_DIGEST", "下载文件摘要校验失败。"));
-                    }
-                    let target = cloud.join(path);
-                    std::fs::create_dir_all(target.parent().unwrap()).map_err(io)?;
-                    std::fs::write(target, data).map_err(io)?;
-                    project::set_mode(
-                        &cloud.join(path),
-                        file["mode"].as_str().unwrap_or("100644"),
-                    )?;
-                }
+                    value
+                };
+                state.cloud_head = snapshot["head"].as_str().map(str::to_owned);
+                state.source_paths.extend(
+                    super::download::validate_snapshot(&snapshot)?
+                        .into_iter()
+                        .map(|file| file.path),
+                );
+                self.download_source(&server, &game, &snapshot, &cloud)
+                    .await?;
                 let base = dir.join(state.base_snapshot.as_deref().unwrap_or("base"));
                 if !base.exists() && state.head.is_some() {
                     return Err(fail(
@@ -558,7 +559,14 @@ impl Router {
                 }
                 std::fs::create_dir_all(&base).map_err(io)?;
                 phase(dir, state, "merging", "三方合并本地与云端源码")?;
-                state.conflicts = project::merge(&base, &local, &cloud, &merged, &state.build)?;
+                state.conflicts = project::merge(
+                    &base,
+                    &local,
+                    &cloud,
+                    &merged,
+                    &state.build,
+                    &state.source_paths,
+                )?;
                 // Persist unresolved paths before publishing the marker that
                 // lets a restarted daemon skip preparation.
                 save(&dir.join("state.json"), state)?;
@@ -574,7 +582,7 @@ impl Router {
                 project::copy_snapshot(
                     &local,
                     &merged,
-                    &project::scan(&local, &state.build, false)?,
+                    &project::scan(&local, &state.build, false, &state.source_paths)?,
                 )?;
                 save(&merged.join(project::CONFIG), &state.build)?;
                 save(&op.join("prepared.json"), &true)?;
@@ -583,16 +591,52 @@ impl Router {
         if !state.conflicts.is_empty() {
             return Err(fail("CONFLICTS", "请先解决所有冲突。"));
         }
-        if state.action == "pull" {
-            if merged.join(project::CONFIG).exists() {
-                state.build = load(&merged.join(project::CONFIG))?;
-                project::check_build(&state.build)?;
+        if matches!(state.action.as_str(), "pull" | "download") {
+            let build = if merged.join(project::CONFIG).exists() {
+                let build = load(&merged.join(project::CONFIG))?;
+                project::check_build(&build)?;
+                build
+            } else if state.action == "download" {
+                State::new(&merged, server.clone()).build
+            } else {
+                state.build.clone()
+            };
+            if state.action == "pull" {
+                state.build = build.clone();
             }
             phase(dir, state, "applying", "安全写回本地文件")?;
-            project::apply(root, &local, &merged, &op, &state.build)?;
-            state.base_snapshot = Some(replace_base(dir, &cloud, &state.build)?);
+            if let Err(error) = project::apply(
+                root,
+                &local,
+                &merged,
+                &op,
+                &state.build,
+                &state.source_paths,
+            ) {
+                if state.action == "download" && !op.join("apply.json").exists() {
+                    // Re-snapshot new local edits on retry, retaining the pinned cloud snapshot.
+                    std::fs::remove_file(op.join("prepared.json")).map_err(io)?;
+                }
+                return Err(error);
+            }
+            state.base_snapshot = Some(replace_base(
+                dir,
+                &cloud,
+                &state.build,
+                &state.source_paths,
+            )?);
             state.head = state.cloud_head.clone();
-            phase(dir, state, "ready", "云端修改已合并到本地")?;
+            state.build = build;
+            phase(
+                dir,
+                state,
+                "ready",
+                if state.action == "download" {
+                    "游戏源码已下载并关联；首次上传前请确认构建配置。"
+                } else {
+                    "云端修改已合并到本地"
+                },
+            )?;
             return Ok(());
         }
         let manifest_path = op.join("manifest.json");
@@ -608,7 +652,7 @@ impl Router {
             project::copy_snapshot(
                 &merged,
                 &built,
-                &project::scan(&merged, &state.build, false)?,
+                &project::scan(&merged, &state.build, false, &state.source_paths)?,
             )?;
             let output = build(
                 &built,
@@ -617,9 +661,9 @@ impl Router {
                 config.get("godotPath").and_then(Value::as_str),
             )
             .await?;
-            let playable = project::scan(&output, &state.build, true)?;
+            let playable = project::scan(&output, &state.build, true, &state.source_paths)?;
             project::copy_snapshot(&output, &op.join("playable"), &playable)?;
-            let source = project::scan(&merged, &state.build, false)?;
+            let source = project::scan(&merged, &state.build, false, &state.source_paths)?;
             let mut files:Vec<Value>=source.iter().map(|f|json!({"kind":"source","path":f.path,"sha256":f.sha256,"size":f.size,"mode":f.mode}))
                 .chain(playable.iter().map(|f|json!({"kind":"playable","path":f.path,"sha256":f.sha256,"size":f.size}))).collect();
             phase(dir, state, "capturing", "正在截取 1280 × 720 实机参考画面")?;
