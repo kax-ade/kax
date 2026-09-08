@@ -11,6 +11,7 @@ mod exec;
 mod godot_play;
 mod godot_play_bridge;
 mod paths;
+mod plugin_archive;
 mod recovery;
 mod reveal;
 mod update;
@@ -48,12 +49,18 @@ use tauri::Manager;
 // daemon: stopping that would kill live agent sessions, which is a decision the user makes at the
 // skew banner with a session count in front of them. See `update.rs`.
 //
+// `pick_plugin_archive` follows `save_recovery_kit` in both shape and restraint: it opens a native
+// file dialog and hands back the **path** the user chose, and it needs no `dialog:` permission for the
+// same reason that one does not. What makes it narrow is what it refuses to be — it reads no bytes, so
+// the archive (untrusted input from outside the app, with entry names and sizes of its own choosing)
+// is never parsed inside the webview. The daemon opens it. See `plugin_archive.rs`.
+//
 // A compromised page can call these freely — `app.security.csp` restricts what the window may
 // *load*, not what a script that is already running may `invoke`. That is why `cadre_exec` refuses
 // anything the argv allowlist does not recognise, `reveal_path` refuses anything outside the state
-// directory, `open_external_url` refuses any scheme but http and https, and `save_recovery_kit`
-// writes only where a native dialog put the user in charge of the path — none of them trusts its
-// caller.
+// directory, `open_external_url` refuses any scheme but http and https, `save_recovery_kit`
+// writes only where a native dialog put the user in charge of the path, and `pick_plugin_archive`
+// hands back a path instead of a file's contents — none of them trusts its caller.
 
 /// What the app says when it has no `cadre` to run, in the shape `daemonStatusFromError`
 /// (`packages/client/src/daemon/status.ts`) parses out of a rejection — so it renders as the panel's
@@ -288,6 +295,17 @@ fn save_recovery_kit(
     recovery::save_recovery_kit(&app, &contents, &suggested_name)
 }
 
+/// Ask the user for a plugin package and answer its **path**. `None` means the dialog was dismissed,
+/// which is not an error. See `plugin_archive.rs` for why this returns a path and reads nothing: the
+/// archive is untrusted input, and the daemon is the party that opens and validates it.
+///
+/// `async` on a synchronous function is load-bearing, exactly as it is for `save_recovery_kit`:
+/// `blocking_pick_file` deadlocks if it runs on the main thread.
+#[tauri::command(async)]
+fn pick_plugin_archive(app: tauri::AppHandle) -> Option<String> {
+    plugin_archive::pick_plugin_archive(&app)
+}
+
 fn main() {
     tauri::Builder::default()
         // `tauri_plugin_fs` used to be registered here, for the theme files. It is gone: themes are
@@ -334,6 +352,7 @@ fn main() {
             reveal_path,
             open_external_url,
             save_recovery_kit,
+            pick_plugin_archive,
             studio_export::studio_export_begin, studio_export::studio_export_chunk, studio_export::studio_export_cancel,
             update::cadre_update_check,
             update::cadre_update_install,
