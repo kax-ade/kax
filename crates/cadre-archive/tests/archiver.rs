@@ -25,6 +25,7 @@
 //! | the `posted == 0` check dropped from `post_key_wraps` | `refuses_an_epoch_that_no_recovery_key_could_open` |
 //! | `post_key_wrap` reporting `Ok(true)` for an unconvertible key | `refuses_an_epoch_whose_only_recovery_key_cannot_be_sealed_to` |
 //! | the unconvertible-key skip made a hard `Err` | `archives_when_one_of_two_recovery_keys_is_unusable` |
+//! | the `posted == 0` check moved *above* the org branch | `archives_when_only_the_org_recovery_key_is_usable` |
 //!
 //! Two of these did **not** fail on the first attempt and the tests were strengthened until they
 //! did, which is the whole reason for running the exercise:
@@ -228,6 +229,42 @@ async fn archives_when_one_of_two_recovery_keys_is_unusable() {
         unreachable!()
     };
     assert_eq!(wrap["recipient"], "owner");
+    archiver.stop();
+}
+
+/// The org key alone carries the epoch, with the owner's key present but unusable.
+///
+/// The reverse order of the test above, and it fences a different regression. The owner is
+/// evaluated first, so anything that let the owner's `false` decide the outcome — an `else if`
+/// between the two branches, a `return` where the skip is, or simply forgetting `posted +=` on the
+/// org arm — would refuse a fully recoverable org-managed archive. Every other test here keeps a
+/// usable owner key, so all of them would stay green while that regression shipped.
+///
+/// An *unusable* owner rather than an absent one, deliberately: absent skips the branch entirely
+/// and so never exercises the `false` return at all.
+#[tokio::test]
+async fn archives_when_only_the_org_recovery_key_is_usable() {
+    let client = MockClient::new();
+    let org = generate_signing_key_pair();
+    let mut info = archive_info(Some("not-a-public-key".to_owned()));
+    info.org_recovery_public_key = Some(org.public_key);
+    client.script(|s| {
+        s.find_archive.always_ok(None);
+        s.create_archive.always_ok(info);
+        s.post_key_wrap.always_ok(());
+    });
+    let archiver = SessionArchiver::new(
+        init("S", "M", generate_symmetric_key()),
+        deps(client.clone(), ZeroTranscript::new(0)),
+    );
+
+    archiver.start().await.expect("an org key is a durable recipient on its own");
+
+    assert_eq!(client.count("postKeyWrap"), 1);
+    let Call::PostKeyWrap(_, wrap) = &client.calls_named("postKeyWrap")[0] else {
+        unreachable!()
+    };
+    assert_eq!(wrap["recipient"], "org");
     archiver.stop();
 }
 

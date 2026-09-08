@@ -660,15 +660,20 @@ impl SessionArchiver {
 
     /// Publish K_s wrapped to every recovery key the archive carries, at `key_id`.
     ///
-    /// Both wraps or neither: the org wrap failing after the owner wrap landed still leaves the
-    /// epoch *usable* (the owner can recover), and the caller treats it as a failure anyway. The
-    /// order matters only in that the owner — who can always recover — is served first.
+    /// A *posting failure* is not rolled back: the org wrap failing after the owner wrap landed
+    /// still leaves the epoch usable (the owner can recover), and the caller treats it as a failure
+    /// anyway. The order matters only in that the owner — who can always recover — is served first.
+    ///
+    /// That is narrower than the "both wraps or neither" this comment used to claim, and the
+    /// difference is the point of the section below: a recipient whose key cannot be sealed to at
+    /// all is *skipped* rather than fatal, so one wrap landing beside one skip is a success.
     ///
     /// # The durability precondition
     ///
     /// **At least one wrap must actually be posted, or this fails.** It is the complement of the
-    /// epoch invariant in [`crate::lib`]: that one says a chunk must be sealed with the key wrapped
-    /// at its `(archiveId, keyId, recipient)`, and this one says such a wrap has to exist at all.
+    /// epoch invariant in [the crate docs](crate): that one says a chunk must be sealed with the
+    /// key wrapped at its `(archiveId, keyId, recipient)`, and this one says such a wrap has to
+    /// exist at all.
     ///
     /// Both callers already say so in their comments — "the epoch is claimed but has no usable
     /// wraps", "stop rather than upload ciphertext that no recovery key can open" — but until this
@@ -705,9 +710,13 @@ impl SessionArchiver {
             );
         }
         if posted == 0 {
+            // "no usable" rather than "no": a present-but-unconvertible key reaches here too, and
+            // an operator reading this line needs to know whether to look for missing recovery
+            // configuration or for malformed key material.
             return Err(ArchiveError::message(format!(
-                "archive {} epoch {key_id} has no recovery key to wrap K_s to; refusing to store \
-                 ciphertext nothing can open",
+                "archive {} epoch {key_id} has no usable recovery key to wrap K_s to (none \
+                 configured, or none that can be sealed to); refusing to store ciphertext nothing \
+                 can open",
                 archive.id
             )));
         }
