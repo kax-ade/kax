@@ -240,6 +240,30 @@ downloaded one removes its directory and index entry and disables it.
    (the existing disable path: generation bump, child killed), set enabled, bump the roster
    revision, broadcast `machine.plugins.result`.
 
+   **A failed `installed.json` write leaves the world as it was** — either the old directory and the
+   old record, or nothing at all, and never a directory the index disagrees with. A *same-version*
+   reinstall is the case that needs saying so: the copy it displaces is **moved aside**, not deleted,
+   and put back if the write fails. Deleting it and then removing the new directory (which is what
+   plan 2 first did) left the surviving *old* record naming a directory that was gone — the roster
+   reported the plugin broken from then on, and the Store could not clear it, since a `directory`
+   uninstall refuses exactly the directories the index names. Of the two admissible states this
+   restores rather than removes: the write that failed is the one that would have changed the record,
+   so the record that survives is the old one and the only way to make the pair agree is to put its
+   directory back — and removing everything would uninstall a working plugin over a failure nobody
+   asked to be resolved that way. The rollback is a guard (`Publishing`), so a panic between the two
+   renames is covered too, and the index write is a parameter (`InstallDeps::write_index`) so a test
+   can have one refuse — with **unchanged-on-error** as that type's standing requirement, since the
+   restore assumes the surviving record is the old one (`update_installed_plugins` qualifies: scratch
+   file, one atomic `rename`, nothing else touched by a failure).
+
+   The guard's own steps are best-effort — it runs because the disk already refused something — so
+   each failure is **logged rather than swallowed**: a restore that did not happen leaves the one
+   state this exists to prevent, and an aside copy that could not be cleaned up leaks a directory the
+   roster deliberately cannot see. Reported, not swept: a sweeper would have to tell a stale aside
+   from one a concurrent install is holding, and getting that wrong deletes a live package. The
+   refusal the caller reads says the install "was rolled back" rather than promising an outcome the
+   guard cannot guarantee.
+
 Concurrent installs of the same id coalesce onto one; different ids proceed independently.
 `may_write` is unconditional on the local socket and `owner`-only over relay, the rule
 `RelayPluginsHost` already applies to `setEnabled` and `machine.node.install`.

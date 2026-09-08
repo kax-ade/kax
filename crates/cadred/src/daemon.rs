@@ -529,6 +529,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         platform: crate::plugins::install::current_platform(),
         max_archive_bytes: crate::plugins::install::MAX_ARCHIVE_BYTES,
         max_unpacked_bytes: crate::plugins::unpack::MAX_UNPACKED_BYTES,
+        write_index: Arc::new(crate::plugins::install::record_installed),
     }));
 
     let shells =
