@@ -1315,6 +1315,12 @@
           "$ref": "#/$defs/MachinePluginsAssetReadCmd"
         },
         {
+          "$ref": "#/$defs/MachinePluginsInstallCmd"
+        },
+        {
+          "$ref": "#/$defs/MachinePluginsUninstallCmd"
+        },
+        {
           "$ref": "#/$defs/PluginCall"
         },
         {
@@ -4181,6 +4187,31 @@
       ],
       "additionalProperties": false
     },
+    "MachinePluginsInstallCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.plugins.install"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "source": {
+          "$ref": "#/$defs/PluginInstallRequest"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "source",
+        "requestId"
+      ],
+      "additionalProperties": false
+    },
     "MachinePluginsReadCmd": {
       "type": "object",
       "properties": {
@@ -4277,6 +4308,33 @@
         "machineId",
         "pluginId",
         "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "MachinePluginsUninstallCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.plugins.uninstall"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "pluginId": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "directory": {
+          "$ref": "#/$defs/PluginPackageDirectory"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId"
       ],
       "additionalProperties": false
     },
@@ -5798,6 +5856,19 @@
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9-]{0,63}(?:\\.[a-z0-9][a-z0-9-]{0,63})?$"
     },
+    "PluginInstallRequest": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PluginInstallSourceRegistry"
+        },
+        {
+          "$ref": "#/$defs/PluginInstallSourceUrl"
+        },
+        {
+          "$ref": "#/$defs/PluginInstallSourcePath"
+        }
+      ]
+    },
     "PluginInstallSource": {
       "type": "string",
       "enum": [
@@ -5806,6 +5877,72 @@
         "url",
         "path"
       ]
+    },
+    "PluginInstallSourcePath": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "path"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "kind",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "PluginInstallSourceRegistry": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "registry"
+        },
+        "registry": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048
+        },
+        "pluginId": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "version": {
+          "$ref": "#/$defs/PluginVersion"
+        }
+      },
+      "required": [
+        "kind",
+        "registry",
+        "pluginId",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "PluginInstallSourceUrl": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "url"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048,
+          "pattern": "^https?:\\/\\/"
+        }
+      },
+      "required": [
+        "kind",
+        "url"
+      ],
+      "additionalProperties": false
     },
     "PluginInstalled": {
       "type": "object",
@@ -5897,6 +6034,12 @@
         "contributions"
       ],
       "additionalProperties": false
+    },
+    "PluginPackageDirectory": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(?:\\/[A-Za-z0-9][A-Za-z0-9._-]*)*$"
     },
     "PluginPermission": {
       "type": "string",
