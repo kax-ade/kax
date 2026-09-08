@@ -256,3 +256,24 @@ async fn ready_complete_response_finishes_without_an_extra_network_request() {
     assert_eq!(state.server_status.as_deref(), Some("ready"));
     assert_eq!(state.local_apply_status.as_deref(), Some("pending"));
 }
+
+#[tokio::test(start_paused = true)]
+async fn completion_acceptance_is_saved_before_the_next_query() {
+    let dir = tempfile::tempdir().unwrap();
+    let (router, mut state, cloud) = fixture(
+        dir.path(),
+        vec![
+            (200, json!({"status":"uploading"})),
+            (200, json!({"status":"queued"})),
+        ],
+    );
+    let path = dir.path().to_owned();
+    let follow = tokio::spawn(async move { router.finish_import(&path, &mut state).await });
+    while cloud.calls.lock().unwrap().len() < 2 {
+        tokio::task::yield_now().await;
+    }
+    let saved: State = load(&dir.path().join("state.json")).unwrap();
+    assert_eq!(saved.server_status.as_deref(), Some("queued"));
+    assert_eq!(saved.server_job.as_deref(), Some("same_job"));
+    follow.abort();
+}
