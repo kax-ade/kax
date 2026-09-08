@@ -546,6 +546,12 @@ impl Router {
             } else {
                 Value::Null
             };
+            if let Some(binding) = state.binding.as_mut() {
+                if cloud["title"].is_string() && binding["title"] != cloud["title"] {
+                    binding["title"] = cloud["title"].clone();
+                    save(&dir.join("state.json"), &state)?;
+                }
+            }
             return Ok(
                 json!({"state":state,"files":files,"localChanges":changed,"cloudChanged":cloud["head"].as_str()!=state.head.as_deref()}),
             );
