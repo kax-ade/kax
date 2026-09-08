@@ -9234,12 +9234,12 @@ export const SCENARIOS: Scenario[] = [
           ...controller,
           readMachinePlugins: async (machineId) => {
             seedPluginRoster(store, machineId, roster);
-            return { plugins: roster, broken: [] };
+            return { plugins: roster, broken: [], installing: [] };
           },
           setMachinePluginEnabled: async (machineId, pluginId, enabled) => {
             roster = roster.map((plugin) => (plugin.manifest.id === pluginId ? { ...plugin, enabled } : plugin));
             store.getState().setMachinePlugins(machineId, roster);
-            return { plugins: roster, broken: [] };
+            return { plugins: roster, broken: [], installing: [] };
           },
         },
         <PluginStorePage />,
@@ -9265,7 +9265,7 @@ export const SCENARIOS: Scenario[] = [
           ...controller,
           readMachinePlugins: async (machineId) => {
             seedPluginRoster(store, machineId, BUNDLED_PLUGIN_ROSTER);
-            return { plugins: BUNDLED_PLUGIN_ROSTER, broken: [] };
+            return { plugins: BUNDLED_PLUGIN_ROSTER, broken: [], installing: [] };
           },
         },
         <PluginStorePage />,
@@ -9284,7 +9284,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins: BUNDLED_PLUGIN_ROSTER, broken: [] }),
+          readMachinePlugins: async () => ({ plugins: BUNDLED_PLUGIN_ROSTER, broken: [], installing: [] }),
         },
         <ScenarioPluginStoreDetails />,
       );
@@ -9304,7 +9304,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins, broken: [] }),
+          readMachinePlugins: async () => ({ plugins, broken: [], installing: [] }),
         },
         <PluginStorePage />,
       );
@@ -9348,7 +9348,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins, broken }),
+          readMachinePlugins: async () => ({ plugins, broken, installing: [] }),
         },
         <PluginStorePage />,
       );
@@ -9367,7 +9367,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins, broken: [] }),
+          readMachinePlugins: async () => ({ plugins, broken: [], installing: [] }),
         },
         <ScenarioPluginStoreDetails plugin="Gear Zero Theme" />,
       );
@@ -9386,7 +9386,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins, broken: [] }),
+          readMachinePlugins: async () => ({ plugins, broken: [], installing: [] }),
         },
         <PluginStorePage />,
       );
