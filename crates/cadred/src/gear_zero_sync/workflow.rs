@@ -42,6 +42,12 @@ async fn capture(state_dir: &Path, op: &Path, godot: bool) -> Result<Vec<u8>> {
             "未找到截图组件；请重新安装 Gear Zero Sync 后重新上传以补拍截图。",
         )
     })?;
+    // Both absolute, for the reason `NodeLauncher::located` makes them so: the child starts in
+    // `cwd`, and node resolves a relative script against *that* -- so a relative
+    // `CADRE_PLUGIN_ROOT`, meaningful from where the daemon was started, would name a file the
+    // child cannot see.
+    let script = std::path::absolute(&service.script).map_err(io)?;
+    let service_dir = std::path::absolute(&service.cwd).map_err(io)?;
     let reference = op.join("reference/promo/screenshot.png");
     std::fs::create_dir_all(reference.parent().unwrap()).map_err(io)?;
     let home = op.join("capture-home");
@@ -96,15 +102,16 @@ async fn capture(state_dir: &Path, op: &Path, godot: bool) -> Result<Vec<u8>> {
     }).await.map_err(|_| fail("SCREENSHOT_CHROME", "Chrome 启动超时；请重试截图。"))??;
     let mut command = tokio::process::Command::new(node.path);
     command
-        .arg(&service.script)
-        // The script's own directory, as `NodeLauncher::located` runs every other service: that
-        // is where the package's hoisted `node_modules` is, so `playwright-core` resolves. Every
-        // path the worker reads or writes is passed absolute, so it needs nothing from `op`.
+        .arg(&script)
         .arg(op.join("playable"))
         .arg(&reference)
         .arg(format!("http://127.0.0.1:{port}"))
         .arg(if godot { "godot" } else { "web" })
-        .current_dir(&service.cwd)
+        // The script's own directory, as `NodeLauncher::located` runs every other service: that
+        // is where the package's hoisted `node_modules` is, so `playwright-core` resolves the way
+        // every other service's dependencies do. Every path the worker reads or writes is passed
+        // absolute, so it needs nothing from `op`.
+        .current_dir(&service_dir)
         .env_clear()
         .envs(crate::asset_studio::filtered_service_env(std::env::vars()))
         .env("HOME", home)
