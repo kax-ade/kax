@@ -1,5 +1,6 @@
 //! The `codex-app-server` adapter: the handshake, the turn, and the two approval reply dialects.
 
+use cadre_protocol::lifecycle::InterruptOutcome;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -193,6 +194,8 @@ impl AgentAdapter for CodexAppServerAdapter {
         let roster_names = Arc::clone(&session_mcp);
         let roster_thread: Arc<Mutex<Option<String>>> = Arc::default();
         let thread_for_roster = Arc::clone(&roster_thread);
+        let (turns, _) = tokio::sync::watch::channel(TurnState::default());
+        let notified_turns = turns.clone();
         client.start(ClientHandlers {
             on_notification: Box::new(move |method, params| {
                 if method == MCP_STARTUP_STATUS {
@@ -206,9 +209,51 @@ impl AgentAdapter for CodexAppServerAdapter {
                     );
                     return;
                 }
+                let turn = params["threadId"].as_str().zip(params["turn"]["id"].as_str());
+                if matches!(method, "turn/started" | "turn/completed") {
+                    if let Some((thread, _)) = turn {
+                        if thread_for_roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .as_deref().is_some_and(|own| own != thread) {
+                            return;
+                        }
+                    }
+                }
+                if matches!(method, "turn/started" | "turn/completed") {
+                    if let Some((thread, id)) = turn {
+                        let target = (thread.to_string(), id.to_string());
+                        notified_turns.send_modify(|state| {
+                            let mut emit = method == "turn/started"
+                                || state.active.as_ref().is_none_or(|active| active == &target);
+                            if method == "turn/started" {
+                                state.active = Some(target);
+                            } else {
+                                state.completed = Some(target.clone());
+                                if emit { state.active = None; }
+                                if let Some(pending) = &mut state.interruption {
+                                    if pending.target == target {
+                                        pending.terminal = Some(params.clone());
+                                        // The daemon settles a requested Stop after interrupt()
+                                        // returns. Do not also queue a terminal event which might
+                                        // be consumed after the next user message (#646).
+                                        emit = false;
+                                    }
+                                }
+                            }
+                            // Queue the event before waking Stop, so its final settlement cannot
+                            // overtake this notification and accidentally settle a following turn.
+                            if emit {
+                                for event in normalize_app_server_notification(method, params) {
+                                    notification_sink.push(event);
+                                }
+                            }
+                        });
+                        return;
+                    }
+                }
                 for event in normalize_app_server_notification(method, params) {
                     notification_sink.push(event);
                 }
+
             }),
             on_server_request: Box::new(move |id, method, params| {
                 if !is_approval_method(method) {
@@ -253,6 +298,8 @@ impl AgentAdapter for CodexAppServerAdapter {
         let session = CodexAppServerSession {
             client: Arc::clone(&client),
             approvals,
+            turns,
+            turn_operation: tokio::sync::Mutex::new(()),
             thread_id: roster_thread,
             mcp_config,
             _sink: sink,
@@ -422,9 +469,47 @@ struct PendingApproval {
     params: Value,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct TurnState {
+    active: Option<(String, String)>,
+    completed: Option<(String, String)>,
+    interruption: Option<PendingInterrupt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingInterrupt {
+    target: (String, String),
+    terminal: Option<Value>,
+}
+
+// Restore a withheld terminal if Stop exits without settling it (RPC error/timeout/abort).
+struct InterruptGuard<'a> {
+    turns: &'a tokio::sync::watch::Sender<TurnState>,
+    sink: &'a crate::queue::EventSink,
+    committed: bool,
+}
+impl Drop for InterruptGuard<'_> {
+    fn drop(&mut self) {
+        self.turns.send_modify(|state| {
+            let Some(pending) = state.interruption.take() else { return };
+            if !self.committed && state.active.is_none()
+                && state.completed.as_ref() == Some(&pending.target) {
+                if let Some(params) = pending.terminal {
+                    for event in normalize_app_server_notification("turn/completed", &params) {
+                        self.sink.push(event);
+                    }
+                }
+            }
+        });
+    }
+}
+
 #[derive(Debug)]
 pub struct CodexAppServerSession {
     client: Arc<JsonRpcClient>,
+    turns: tokio::sync::watch::Sender<TurnState>,
+    // Stop must not observe idle while a concurrent turn/start is still awaiting its response.
+    turn_operation: tokio::sync::Mutex<()>,
     /// `request_id` -> the approval waiting on it.
     approvals: Arc<Mutex<HashMap<String, PendingApproval>>>,
     /// Shared with the notification handler, which needs it to ask `mcpServerStatus/list` about
@@ -579,6 +664,7 @@ impl CodexAppServerSession {
 #[async_trait]
 impl AgentSession for CodexAppServerSession {
     async fn send(&self, text: &str) -> Result<(), AdapterError> {
+        let _operation = self.turn_operation.lock().await;
         let thread_id = self
             .thread_id
             .lock()
@@ -592,7 +678,8 @@ impl AgentSession for CodexAppServerSession {
                 "this codex session has no thread, so the message was not sent".into(),
             ));
         };
-        self.client
+        let before = self.turns.borrow().clone();
+        let response = self.client
             .request(
                 "turn/start",
                 json!({
@@ -602,6 +689,18 @@ impl AgentSession for CodexAppServerSession {
             )
             .await
             .map_err(AdapterError::Other)?;
+        if let Some(id) = response["turn"]["id"].as_str() {
+            let target = (thread_id, id.to_string());
+            // The reply may precede turn/started. Conversely, a complete short turn may have
+            // arrived before the reply: never resurrect it or overwrite a newer notification.
+            self.turns.send_if_modified(|state| {
+                if *state == before && state.completed.as_ref() != Some(&target)
+                    && !matches!(response["turn"]["status"].as_str(), Some("completed" | "failed" | "interrupted")) {
+                    state.active = Some(target);
+                    true
+                } else { false }
+            });
+        }
         Ok(())
     }
 
@@ -649,6 +748,56 @@ impl AgentSession for CodexAppServerSession {
         };
         self.client.respond(&id, reply);
         Ok(())
+    }
+
+    async fn interrupt(&self) -> Result<InterruptOutcome, AdapterError> {
+        // The RPC acknowledgement only accepts the request. Wait for the vendor's terminal
+        // notification too; otherwise a hung tool still looks cancelled in Cadre (#646).
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let _operation = self.turn_operation.lock().await;
+            let mut turns = self.turns.subscribe();
+            let mut target = None;
+            self.turns.send_if_modified(|state| {
+                target = state.active.clone();
+                if let Some(target) = &target {
+                    state.interruption = Some(PendingInterrupt { target: target.clone(), terminal: None });
+                    true
+                } else { false }
+            });
+            let Some(target) = target else { return Ok(InterruptOutcome::AlreadyIdle) };
+            let mut intent = InterruptGuard { turns: &self.turns, sink: &self._sink, committed: false };
+            let request = self.client.request("turn/interrupt", json!({
+                "threadId": target.0, "turnId": target.1,
+            }));
+            let confirmation = async {
+                drop(turns.wait_for(|state| {
+                    state.interruption.as_ref().is_some_and(|pending| pending.terminal.is_some())
+                }).await.map_err(|_| AdapterError::Other(
+                    "Codex closed before confirming interruption".into()))?);
+                Ok::<(), AdapterError>(())
+            };
+            tokio::pin!(request, confirmation);
+            tokio::select! {
+                // A matching terminal notification is sufficient proof even if the RPC reply
+                // is late. The request drop guard releases its correlation entry.
+                result = &mut confirmation => { result?; }
+                result = &mut request => {
+                    if let Err(message) = result {
+                        if !self.turns.borrow().interruption.as_ref().is_some_and(|p| p.terminal.is_some()) {
+                            return Err(AdapterError::Other(message));
+                        }
+                    }
+                    confirmation.await?;
+                }
+            }
+            if self.turns.borrow().active.is_some() {
+                return Err(AdapterError::Other("a different Codex turn started while interruption was pending".into()));
+            }
+            intent.committed = true;
+            Ok(InterruptOutcome::Confirmed)
+        }).await.map_err(|_| AdapterError::Other(
+            "Codex did not confirm interruption within 10s; the turn may still be running".into()
+        ))?
     }
 
     async fn stop(&self) -> Result<(), AdapterError> {
@@ -992,6 +1141,148 @@ mod tests {
         (transport, session, events)
     }
 
+    async fn issue_646_start_turn(transport: &ScriptedTransport, events: &mut Events, turn: &str) {
+        transport.feed(json!({ "method": "turn/started", "params": {
+            "threadId": "t-1", "turn": { "id": turn, "status": "inProgress" }
+        } }));
+        while events.recv().await.unwrap().data["phase"] != "turn/started" {}
+    }
+
+    #[tokio::test]
+    async fn issue_646_interrupt_sends_the_active_turn_and_waits_for_completion() {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        issue_646_start_turn(&transport, &mut events, "turn-1").await;
+        let task = tokio::spawn(async move { let result = session.interrupt().await; (session, result) });
+        let request = spin_for(|| transport.sent().into_iter().find(|v| v["method"] == "turn/interrupt"))
+            .await.expect("Stop must reach Codex");
+        assert_eq!(request["params"], json!({ "threadId": "t-1", "turnId": "turn-1" }));
+        transport.feed(json!({ "id": request["id"], "result": {} }));
+        transport.feed(json!({ "method": "turn/completed", "params": {
+            "threadId": "other-thread", "turn": { "id": "turn-1", "status": "interrupted" }
+        } }));
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        assert!(!task.is_finished(), "RPC acknowledgement or another thread cannot confirm cancellation");
+        transport.feed(json!({ "method": "turn/completed", "params": {
+            "threadId": "t-1", "turn": { "id": "turn-1", "status": "interrupted" }
+        } }));
+        let (session, result) = task.await.unwrap();
+        result.unwrap();
+        session.interrupt().await.unwrap(); // Idle remains usable and sends no stale interrupt.
+        assert_eq!(transport.sent().iter().filter(|v| v["method"] == "turn/interrupt").count(), 1);
+        session.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn issue_646_stop_during_turn_start_waits_for_the_turn_id() {
+        for notification_first in [false, true] {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        let session: Arc<dyn AgentSession> = Arc::from(session);
+        let sending = Arc::clone(&session);
+        let send = tokio::spawn(async move { sending.send("hello").await });
+        let request = spin_for(|| transport.sent().into_iter().find(|v| v["method"] == "turn/start"))
+            .await.unwrap();
+        let stopping = Arc::clone(&session);
+        let stop = tokio::spawn(async move { stopping.interrupt().await });
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        assert!(!stop.is_finished(), "a pending start is not an idle turn");
+        if notification_first { issue_646_start_turn(&transport, &mut events, "turn-1").await; }
+        transport.feed(json!({ "id": request["id"], "result": { "turn": { "id": "turn-1" } } }));
+        send.await.unwrap().unwrap();
+        let request = spin_for(|| transport.sent().into_iter().find(|v| v["method"] == "turn/interrupt"))
+            .await.unwrap();
+        assert_eq!(request["params"]["turnId"], "turn-1");
+        if !notification_first { issue_646_start_turn(&transport, &mut events, "turn-1").await; }
+        transport.feed(json!({ "id": request["id"], "result": {} }));
+        transport.feed(json!({ "method": "turn/completed", "params": {
+            "threadId": "t-1", "turn": { "id": "turn-1", "status": "interrupted" }
+        } }));
+        stop.await.unwrap().unwrap();
+        session.stop().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_646_a_new_turn_is_not_confirmation_of_the_interrupted_turn() {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        issue_646_start_turn(&transport, &mut events, "turn-1").await;
+        let task = tokio::spawn(async move { session.interrupt().await });
+        let request = spin_for(|| transport.sent().into_iter().find(|v| v["method"] == "turn/interrupt"))
+            .await.unwrap();
+        transport.feed(json!({ "id": request["id"], "result": {} }));
+        issue_646_start_turn(&transport, &mut events, "turn-2").await;
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        assert!(!task.is_finished());
+        transport.feed(json!({ "method": "turn/completed", "params": {
+            "threadId": "t-1", "turn": { "id": "turn-1", "status": "interrupted" }
+        } }));
+        assert!(task.await.unwrap().unwrap_err().to_string().contains("different Codex turn"));
+        transport.close();
+    }
+
+    #[tokio::test]
+    async fn issue_646_confirmation_survives_other_completions_without_a_late_settle() {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        issue_646_start_turn(&transport, &mut events, "turn-1").await;
+        let task = tokio::spawn(async move { session.interrupt().await });
+        spin_for(|| transport.sent().into_iter().find(|v| v["method"] == "turn/interrupt"))
+            .await.unwrap();
+        // No RPC acknowledgement: the matching terminal notification is still proof. Another
+        // completion must not erase it before the waiter runs on this current-thread runtime.
+        for (method, id) in [("turn/completed", "turn-1"), ("turn/started", "turn-2"), ("turn/completed", "turn-2")] {
+            transport.feed(json!({ "method": method, "params": {
+                "threadId": "t-1", "turn": { "id": id, "status": "completed" }
+            } }));
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(1), task).await.unwrap().unwrap().unwrap();
+        while let Ok(Some(event)) = tokio::time::timeout(std::time::Duration::from_millis(10), events.recv()).await {
+            assert!(!(event.data["phase"] == "turn/completed" && event.data["detail"]["turn"]["id"] == "turn-1"),
+                "the daemon must not consume a second settle for the requested Stop");
+        }
+        transport.close();
+    }
+
+    #[tokio::test]
+    async fn issue_646_a_failed_interrupt_does_not_discard_a_racing_terminal() {
+        let (sink, mut events) = queue::channel();
+        let target = ("t-1".to_string(), "turn-1".to_string());
+        let terminal = json!({ "threadId": "t-1", "turn": { "id": "turn-1", "status": "completed" } });
+        let (turns, _) = tokio::sync::watch::channel(TurnState {
+            active: None, completed: Some(target.clone()),
+            interruption: Some(PendingInterrupt { target, terminal: Some(terminal) }),
+        });
+        // This is the ordering where the RPC failure check won, then a completion arrived,
+        // then the request scope exited. The terminal must reach the daemon on the error path.
+        drop(InterruptGuard { turns: &turns, sink: &sink, committed: false });
+        let event = events.recv().await.unwrap();
+        assert_eq!(event.data["phase"], "turn/completed");
+        assert_eq!(event.data["detail"]["turn"]["id"], "turn-1");
+        assert!(turns.borrow().interruption.is_none());
+    }
+
+    #[tokio::test]
+    async fn issue_646_interrupt_reports_rpc_failure() {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        issue_646_start_turn(&transport, &mut events, "turn-1").await;
+        let task = tokio::spawn(async move { session.interrupt().await });
+        let request = spin_for(|| transport.sent().into_iter().find(|v| v["method"] == "turn/interrupt"))
+            .await.expect("Stop must reach Codex");
+        transport.feed(json!({ "id": request["id"], "error": { "code": -1, "message": "interrupt refused" } }));
+        assert!(task.await.unwrap().unwrap_err().to_string().contains("interrupt refused"));
+        transport.close();
+    }
+
+    #[tokio::test]
+    async fn issue_646_interrupt_timeout_is_an_error_not_a_cancellation() {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        issue_646_start_turn(&transport, &mut events, "turn-1").await;
+        tokio::time::pause();
+        let task = tokio::spawn(async move { session.interrupt().await });
+        for _ in 0..10 { tokio::task::yield_now().await; }
+        tokio::time::advance(std::time::Duration::from_secs(20)).await;
+        assert!(task.await.unwrap().unwrap_err().to_string().contains("confirm"));
+        transport.close();
+    }
+
     /// `started`, plus a scripted version probe, so the reported build can be asserted without a
     /// `codex` on the machine.
     async fn started_reporting(
@@ -1014,13 +1305,13 @@ mod tests {
     #[tokio::test]
     async fn the_first_event_of_a_session_says_what_it_is_running_against() {
         // Before the handshake, so a transcript opens with the fact every later frame has to be
-        // read against. The recorded build is 0.147.0, so 0.150.1 is drift the client can render.
-        let (_session, mut events) = started_reporting(Ok("codex-cli 0.150.1".into())).await;
+        // read against. Use a distant future fixture so updating the recorded build keeps testing ahead drift.
+        let (_session, mut events) = started_reporting(Ok("codex-cli 99.0.0".into())).await;
         let first = events.recv().await.unwrap();
         assert_eq!(first.kind, EventKind::Status);
         assert_eq!(first.data["phase"], json!("vendor_version"));
         assert_eq!(first.data["vendor"], json!("codex"));
-        assert_eq!(first.data["version"], json!("0.150.1"));
+        assert_eq!(first.data["version"], json!("99.0.0"));
         assert_eq!(first.data["drift"], json!("ahead"));
         assert_eq!(first.data["recordedAgainst"], json!(contract::RECORDED_AGAINST));
     }

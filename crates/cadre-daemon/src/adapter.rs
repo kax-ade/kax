@@ -16,6 +16,7 @@
 //! owned [`EventStream`] that is moved into exactly one pump task. Nothing observable changes; what
 //! it buys is that "who drains the events" is answered by the type rather than by convention.
 
+use cadre_protocol::lifecycle::InterruptOutcome;
 use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -272,8 +273,10 @@ pub trait AgentSession: Send + Sync {
         Err(AgentError::new("agent cannot change its permission mode in place"))
     }
 
-    /// Stop the turn in flight, leaving the session usable. No-op where the agent cannot.
-    async fn interrupt(&self) {}
+    /// Stop the turn in flight, leaving the session usable. Refuse unsupported interruption.
+    async fn interrupt(&self) -> Result<InterruptOutcome, AgentError> {
+        Err(AgentError::new("this session cannot interrupt a running turn"))
+    }
 
     /// Consumed byte offset of a file-tailing agent, so an evicted mirror resumes without
     /// re-emitting lines a client already saw.

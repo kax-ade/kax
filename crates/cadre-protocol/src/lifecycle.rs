@@ -391,6 +391,14 @@ mod use_state {
     pub const BLOCKED_IGNORE: Transition = row(S::RequiresAction, T::Ignore, S::RequiresAction);
 }
 
+/// Whether an interrupt stopped a turn or found that the vendor had already finished it.
+/// The latter requires the daemon to consume its queued completion before accepting new input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InterruptOutcome {
+    Confirmed,
+    AlreadyIdle,
+}
+
 /// The `status` phases that mean foreground work **ended**, across every driver CADRE has.
 ///
 /// Two spellings for one fact, which is the whole reason this kind exists: `claude/normalize.rs`
@@ -632,7 +640,14 @@ impl Lifecycle {
             }
             EventKind::Status => match string_at(data, "phase").as_deref() {
                 Some(phase) if SETTLED_PHASES.contains(&phase) => {
-                    (Trigger::Settle, Some(StopReason::EndTurn))
+                    let reason = if phase == "turn/completed" {
+                        match data.pointer("/detail/turn/status").and_then(Value::as_str) {
+                            Some("interrupted") => StopReason::Cancelled,
+                            Some("failed") => StopReason::Error,
+                            _ => StopReason::EndTurn,
+                        }
+                    } else { StopReason::EndTurn };
+                    (Trigger::Settle, Some(reason))
                 }
                 Some(EXITED_PHASE) => (Trigger::Settle, Some(StopReason::Exited)),
                 Some(STARTED_PHASE) => (Trigger::Start, None),

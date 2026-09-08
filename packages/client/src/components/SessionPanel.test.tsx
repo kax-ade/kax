@@ -1,3 +1,4 @@
+import type { SessionEventMsg } from "@cadre/protocol";
 import { PTY_GATED } from "../test-support/pty-gate.js";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
@@ -392,6 +393,24 @@ describe("SessionPanel", () => {
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
     expect(screen.queryByText(/Take over/)).toBeNull();
     expect(screen.getByPlaceholderText("Type a message...")).toBeDefined();
+  });
+
+  it("issue 646: a resolved approval does not cover a pending MCP call or a cancelled turn", () => {
+    const store = createSessionStore(); seed(store, "alive");
+    const events: SessionEventMsg["event"][] = [
+      { kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } },
+      { kind: "approval_resolved", data: { requestId: "r-1", decision: "allow", name: "Alice" } },
+      { kind: "tool_call", data: { toolCallId: "mcp-1", name: "mcp__cua_repl__js", input: { code: "await cua.getApp('game')" } } },
+    ];
+    for (const [i, event] of events.entries()) store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: i + 1, ts: "2026-09-08T02:21:40Z", event,
+    });
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(screen.queryByText("Permission requested: Bash")).toBeNull();
+    expect(screen.queryByText("Approved by Alice")).toBeNull();
+    act(() => store.getState().applyEvent({ type: "session.event", sessionId: "s-1", seq: 4,
+      ts: "2026-09-08T02:43:08Z", event: { kind: "state_update", data: { state: "idle", stopReason: "cancelled" } } }));
+    expect(screen.queryByText("Permission requested: Bash")).toBeNull();
   });
 
   /**

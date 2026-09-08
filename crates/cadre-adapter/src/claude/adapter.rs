@@ -26,6 +26,7 @@
 //! which the gate silently never fires looks exactly like a session in which no tool needed one.
 //! It is surfaced as an `error` event rather than swallowed.
 
+use cadre_protocol::lifecycle::InterruptOutcome;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -994,11 +995,11 @@ impl AgentSession for ClaudeSdkSession {
         Ok(())
     }
 
-    async fn interrupt(&self) -> Result<(), AdapterError> {
+    async fn interrupt(&self) -> Result<InterruptOutcome, AdapterError> {
         // Best-effort, like the TypeScript's: a query with no turn under way rejects, and that is
         // not a failure to report.
         let _ = self.session.interrupt().await;
-        Ok(())
+        Ok(InterruptOutcome::Confirmed)
     }
 
     async fn stop(&self) -> Result<(), AdapterError> {

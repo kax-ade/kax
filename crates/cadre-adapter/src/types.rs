@@ -12,6 +12,7 @@
 //! capability, only forget to offer one — which is the safe direction, and the direction the
 //! TypeScript's optional-property model also errs in.
 
+use cadre_protocol::lifecycle::InterruptOutcome;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -395,7 +396,7 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
             crate::contract::AgentOperation::AnswerQuestion { request_id, answer } => {
                 self.answer_question(request_id, answer).await
             }
-            crate::contract::AgentOperation::Interrupt => self.interrupt().await,
+            crate::contract::AgentOperation::Interrupt => self.interrupt().await.map(|_| ()),
             crate::contract::AgentOperation::SetModel { model } => self.set_model(model).await,
             crate::contract::AgentOperation::Stop => self.stop().await,
         }
@@ -453,8 +454,8 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
 
     /// Stop the turn in progress without ending the session — §4.2's "explicitly interrupts".
     /// `stop()` already interrupts on its way out, so a T1 rebind never needs this; a T0 does.
-    async fn interrupt(&self) -> Result<(), AdapterError> {
-        Ok(())
+    async fn interrupt(&self) -> Result<InterruptOutcome, AdapterError> {
+        Err(AdapterError::Other("this session cannot interrupt a running turn".into()))
     }
 
     /// The vendor's own session/thread id, when the adapter can surface one. The daemon claims

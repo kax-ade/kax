@@ -990,6 +990,24 @@ async fn interrupts_the_turn_in_flight_on_a_t0_which_leaves_the_process_running(
     h.manager.stop_all().await;
 }
 
+#[tokio::test]
+async fn issue_646_a_failed_interrupt_does_not_change_the_model() {
+    let h = spawn_default().await;
+    h.manager.handle(ClientCommand::TurnAcquire(TurnAcquire {
+        r#type: TurnAcquire::TYPE.to_string(), session_id: "s-1".to_string(),
+    }), &h.ctx).await;
+    let agent = &h.adapter.sessions()[0];
+    agent.fail_interrupt("interrupt refused");
+    let previous = h.manager.binding_of("s-1").and_then(|b| b.model);
+    h.manager.handle(rebind(
+        RebindTarget { model: Some("opus".to_string()), ..target() }, RebindTier::T0, true,
+    ), &h.ctx).await;
+    assert!(h.out.errors().iter().any(|s| s.contains("interrupt refused")));
+    assert_eq!(h.manager.binding_of("s-1").and_then(|b| b.model), previous);
+    assert!(agent.models().is_empty());
+    h.manager.stop_all().await;
+}
+
 /// A discovered conversation carries **no mode at all**: nothing of CADRE's is executing it, so
 /// there is no binding, so there is nothing to name.
 #[tokio::test]
