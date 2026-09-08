@@ -249,14 +249,26 @@ export function defaultDeps(fetchImpl: typeof fetch = fetch): EnrolmentDeps {
        * reason `unlockWithPassword` makes the same check: a wrap sealed under a stale or unrelated
        * root still opens, and accepting it would give this machine a key that opens none of the
        * account's archives while every local check reports success.
+       *
+       * Checked against the membership's own `recoveryPublicKey` **in preference to the one the
+       * wrap response carries**. Raised in review, and the difference matters: both values come
+       * over the wire, but they come from *different answers*, and the caller has already committed
+       * to the one from `GET /auth/recovery/status` -- `dropAStaleInheritedRoot` compared against
+       * it, `certifySelf` will put it in the certificate, and the daemon's pin is checked against
+       * it. Verifying only against the wrap's own field asks the relay whether it agrees with
+       * itself, and a hostile one can answer yes by sending a matching attacker root and USK. The
+       * wrap's field is used only when the caller has none, which is the pre-status path.
        */
-      if (!signingKeyMatchesPublicKey(usk, wrap.recoveryPublicKey)) return null;
+      const expected = server.recoveryPublicKey ?? wrap.recoveryPublicKey;
+      if (!signingKeyMatchesPublicKey(usk, expected)) return null;
 
       return {
         ...server,
         usk,
         recoverySecretKey: usk,
-        recoveryPublicKey: wrap.recoveryPublicKey,
+        // `expected`, not the wrap's field: whichever value this root was just checked against is
+        // the one to record, or the check above and what gets stored could disagree.
+        recoveryPublicKey: expected,
       };
     },
     certifySelf: async (server, token, fetch) => {
@@ -305,8 +317,17 @@ export async function approveDevice(
   deps: EnrolmentDeps,
   fetchImpl: typeof fetch = fetch,
 ): Promise<void> {
+  /*
+   * `usk ?? recoverySecretKey` is the whole test, and requiring *both* was a defect.
+   *
+   * Raised in review. The two fields hold the same value -- `buildProvisioning` assigns `usk` from
+   * `recoverySecretKey` -- and every other reader in this codebase takes the first that is present,
+   * including the `AccountSettings` arm that decides whether to render this button. So a membership
+   * carrying only `usk` was offered an Approve button that threw "does not hold the account key"
+   * before sealing anything: a root holder stranded by a check about which field its root sat in.
+   */
   const usk = server.usk ?? server.recoverySecretKey;
-  if (!usk || !server.recoverySecretKey || !server.recoveryPublicKey) {
+  if (!usk || !server.recoveryPublicKey) {
     throw new Error("this device does not hold the account key, so it cannot approve another");
   }
   /*
@@ -320,9 +341,12 @@ export async function approveDevice(
   }
 
   const identity = { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey };
+  // `usk` twice: the second argument is the *sender's* secret key for the sealed box, and the sender
+  // is the root keypair whose public half is the fifth argument. Reading it from
+  // `recoverySecretKey` would be the same value when both are set and undefined when only one is.
   const wrap = deps.sealUskForDevice(
     usk,
-    server.recoverySecretKey,
+    usk,
     device.deviceId,
     device.publicKey,
     server.recoveryPublicKey,

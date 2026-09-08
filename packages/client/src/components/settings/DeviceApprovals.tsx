@@ -3,6 +3,7 @@ import { TriangleAlert } from "lucide-react";
 import { deviceSas } from "../../crypto/device-sas.js";
 import { approveDevice, defaultDeps } from "../../relay/enrolment.js";
 import { listDevices, type DeviceInfoResponse } from "../../relay/recovery.js";
+import { useT } from "../../i18n/index.js";
 import type { JoinedServer } from "../../store/context.js";
 import { Button } from "../ui/button.js";
 
@@ -70,6 +71,7 @@ export function DeviceApprovals({
   listImpl = listDevices,
   approveImpl = approveDevice,
 }: DeviceApprovalsProps) {
+  const t = useT();
   const [listing, setListing] = useState<Listing>({ kind: "loading" });
   const [busy, setBusy] = useState("");
   const [problem, setProblem] = useState("");
@@ -84,34 +86,52 @@ export function DeviceApprovals({
     };
   }, []);
 
-  const load = useCallback(async () => {
+  /*
+   * A per-request cancellation flag, not only the unmount guard.
+   *
+   * Raised in review. `live` alone answers "is this tree still mounted", which is not the same
+   * question as "is this answer still the current one": a listing for one token can resolve after a
+   * listing for the next, and the older set would win. The rows carry the keys this panel is about
+   * to seal the account root to, so the stale-response case is not a cosmetic flicker -- it is a
+   * device from a previous membership shown beside an Approve button wired to the current one.
+   */
+  const load = useCallback((cancelled: { current: boolean }) => {
     if (token === undefined) return;
-    try {
-      const devices = await listImpl(server.relayUrl, token, fetchImpl);
-      if (!live.current) return;
-      setListing({ kind: "listed", devices });
-    } catch (err) {
-      if (!live.current) return;
-      setListing({ kind: "unreachable", detail: err instanceof Error ? err.message : String(err) });
-    }
+    void (async () => {
+      try {
+        const devices = await listImpl(server.relayUrl, token, fetchImpl);
+        if (cancelled.current || !live.current) return;
+        setListing({ kind: "listed", devices });
+      } catch (err) {
+        if (cancelled.current || !live.current) return;
+        setListing({ kind: "unreachable", detail: err instanceof Error ? err.message : String(err) });
+      }
+    })();
   }, [server.relayUrl, token, fetchImpl, listImpl]);
 
   useEffect(() => {
-    void load();
+    const cancelled = { current: false };
+    // Back to loading, so a listing for the previous token is never on screen beside the new one's
+    // controls -- the state has to move with the identity it describes.
+    setListing({ kind: "loading" });
+    load(cancelled);
+    return () => {
+      cancelled.current = true;
+    };
   }, [load]);
 
   if (token === undefined) {
-    return (
-      <p className="text-xs text-muted-foreground">
-        Sign in on this server to see machines waiting for approval.
-      </p>
-    );
+    return <p className="text-xs text-muted-foreground">{t("settings.deviceApprovals.signedOut")}</p>;
   }
   if (listing.kind === "loading") {
-    return <p className="text-xs text-muted-foreground">Checking for machines waiting to be added...</p>;
+    return <p className="text-xs text-muted-foreground">{t("settings.deviceApprovals.loading")}</p>;
   }
   if (listing.kind === "unreachable") {
-    return <p className="text-xs text-destructive">Could not list this account's machines: {listing.detail}</p>;
+    return (
+      <p className="text-xs text-destructive">
+        {t("settings.deviceApprovals.unreachable", { detail: listing.detail })}
+      </p>
+    );
   }
 
   /*
@@ -147,21 +167,18 @@ export function DeviceApprovals({
 
   return (
     <div className="grid gap-2">
-      <div className="text-xs font-medium">Machines waiting to be added</div>
+      <div className="text-xs font-medium">{t("settings.deviceApprovals.heading")}</div>
       {waiting.length === 0 ? (
         <p className="text-xs text-muted-foreground">
           {approved.length > 0
-            ? "Nothing else is waiting. An approved machine picks up the key the next time it signs in."
-            : "None. A new machine appears here after it signs in to this account."}
+            ? t("settings.deviceApprovals.noneLeft")
+            : t("settings.deviceApprovals.none")}
         </p>
       ) : (
         <>
           <p className="flex items-start gap-1 text-xs">
             <TriangleAlert className="mt-0.5 size-3 shrink-0 text-destructive" aria-hidden />
-            <span>
-              Check that the code below matches the one shown on the machine you are adding. If it
-              does not match, do not approve -- the key would belong to something else.
-            </span>
+            <span>{t("settings.deviceApprovals.compare")}</span>
           </p>
           <div className="grid gap-2">
             {waiting.map((device) => (
@@ -170,7 +187,9 @@ export function DeviceApprovals({
                 className="flex items-center justify-between gap-3 rounded-md border border-border p-2"
               >
                 <div className="grid min-w-0 gap-0.5">
-                  <div className="truncate text-xs">{device.name?.trim() || device.kind?.trim() || "Unnamed machine"}</div>
+                  <div className="truncate text-xs">
+                    {device.name?.trim() || device.kind?.trim() || t("settings.deviceApprovals.unnamed")}
+                  </div>
                   {/* Tabular figures and wide tracking: the whole job of this string is to be read
                       digit by digit against another screen. */}
                   <div className="font-mono text-sm tabular-nums tracking-widest">
@@ -183,10 +202,12 @@ export function DeviceApprovals({
                   disabled={busy !== ""}
                   // Spelled as the idle label, so the accessible name does not become "Approving..."
                   // mid-request -- the reason every button in this folder carries one.
-                  aria-label="Approve this machine"
+                  aria-label={t("settings.deviceApprovals.approveAria")}
                   onClick={() => void approve(device)}
                 >
-                  {busy === device.deviceId ? "Approving..." : "Approve"}
+                  {busy === device.deviceId
+                    ? t("settings.deviceApprovals.approvingCta")
+                    : t("settings.deviceApprovals.approveCta")}
                 </Button>
               </div>
             ))}

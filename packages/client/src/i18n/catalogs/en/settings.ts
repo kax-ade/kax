@@ -79,6 +79,8 @@ export const settings = {
      */
     noLocalMachine: "There is no engine on this machine, so there is nothing to configure yet. Start one under Engine.",
     account: "Account",
+    // `settings.account.*` lives below, beside this. The rest of the Account section is hard-coded
+    // English -- see the note on `deviceApprovals`.
     keybindings: "Keybindings",
     about: "About",
   },
@@ -193,5 +195,32 @@ export const settings = {
     rebindAria: "rebind {{label}}, currently {{combo}}",
     pressKeys: "Press keys...",
     resetDefaults: "Reset to defaults",
+  },
+
+  /**
+   * The approval panel, and the one part of the Account section that is translated.
+   *
+   * That inconsistency is deliberate rather than overlooked. `AccountSettings`, `SecurityTier` and
+   * `RegenerateRecoveryCode` are hard-coded English, and translating the whole section is its own
+   * change; but this panel's `compare` line **is** the security mechanism -- the user is being asked
+   * to reject an approval whose digits do not match, and a sentence they cannot read is not a
+   * mechanism. Leaving it in English would have been the one untranslated string in the product that
+   * costs something more than inconvenience.
+   */
+  deviceApprovals: {
+    heading: "Machines waiting to be added",
+    compare:
+      "Check that the code below matches the one shown on the machine you are adding. If it does not match, do not approve -- the key would belong to something else.",
+    none: "None. A new machine appears here after it signs in to this account.",
+    noneLeft: "Nothing else is waiting. An approved machine picks up the key the next time it signs in.",
+    loading: "Checking for machines waiting to be added...",
+    unreachable: "Could not list this account's machines: {{detail}}",
+    signedOut: "Sign in on this server to see machines waiting for approval.",
+    unnamed: "Unnamed machine",
+    approveCta: "Approve",
+    approvingCta: "Approving...",
+    // Spelled as the idle label so the accessible name does not change mid-request; the screenshot
+    // scenarios drive buttons by `aria-label`, so this is load-bearing rather than decorative.
+    approveAria: "Approve this machine",
   },
 };
