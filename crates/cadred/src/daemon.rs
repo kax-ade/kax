@@ -486,7 +486,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // session -> workspace -> role chain in front of a supervised child whose method list is the
     // manifest's. After the daemon routers, so the first-wins rule above cannot be pre-empted by a
     // package that declared a `node` service under one of their ids.
-    plugins_shared.attach_node_services(
+    let node_services = plugins_shared.attach_node_services(
         || {
             crate::asset_studio::StudioAuthorizer::new(
                 Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
@@ -495,6 +495,18 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         },
         Arc::clone(&node_runtime),
     );
+    // Said once at boot, because the symptom of a package that did not load is a plugin that is
+    // simply absent -- from the Store, and from every `plugin.call` answer ("This machine has no
+    // plugin") -- and a developer in a checkout without built `dist/` needs to be told why rather
+    // than left to suspect the router.
+    {
+        let broken = plugins_shared.roster().broken;
+        let attached = if node_services.is_empty() { "none".to_string() } else { node_services.join(", ") };
+        eprintln!("[cadre] plugins: node services attached: {attached}; {} package(s) did not load", broken.len());
+        for entry in &broken {
+            eprintln!("[cadre] plugins: {} did not load: {}", entry.directory, entry.reason);
+        }
+    }
     let shells =
         Arc::new(crate::shell::create_shell_manager(&projects, &manager, &state_dir, timers));
 

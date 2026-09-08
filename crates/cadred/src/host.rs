@@ -911,23 +911,18 @@ impl SessionHost for DaemonHost {
                 tokio::spawn(work);
                 return;
             }
-            // A service plugin the roster holds and this daemon attached no router for -- a package
-            // that did not load, so `attach_node_services` skipped it. Answered, as the relay host
-            // answers it, rather than passed to the session manager's `_ => {}`: a caller with no
-            // reply waits out its own deadline instead of being told no.
-            if let Some(package) = self
+            // Nothing routed it. Answered, with the sentence the relay host uses for the same call,
+            // rather than passed to the session manager's `_ => {}`: a `plugin.call` is always
+            // addressed to a daemon service, and a caller with no reply waits out its own deadline
+            // instead of being told no. A host composed without shared state (a test with routers
+            // and no models store) has no roster, so every plugin it does not route is one it has
+            // no package for. See `PluginsShared::unrouted_refusal`.
+            let message = self
                 .plugins
                 .as_ref()
-                .and_then(|shared| shared.package(&call.plugin_id))
-                .filter(|package| crate::plugins::declares_service(&package.manifest))
-            {
-                crate::asset_studio::router::reply_unroutable(
-                    FsContext::of(ctx).as_ref(),
-                    call,
-                    &format!("This machine cannot run {}.", package.manifest.name),
-                );
-                return;
-            }
+                .map_or_else(|| crate::plugins::unrouted_refusal(None, &call.plugin_id), |shared| shared.unrouted_refusal(&call.plugin_id));
+            crate::asset_studio::router::reply_unroutable(FsContext::of(ctx).as_ref(), call, &message);
+            return;
         }
         let command = if let Some(fs) = &self.fs {
             if let ClientCommand::RequestCancel(cancel) = &command {
@@ -1181,13 +1176,16 @@ mod tests {
         assert_eq!(*disconnected.lock().unwrap(), ["native-run-view"]);
     }
 
-    /// A service plugin the roster holds and this daemon attached no router for is **answered**, as
-    /// it is over a relay -- not passed to the session manager's `_ => {}`. Reachable now that the
-    /// node routers are attached from the roster: a package that did not load (no built `dist/`)
-    /// gets no router, and a client whose call is dropped waits out its own deadline instead of
-    /// being told this machine cannot run the plugin.
+    /// **Every** `plugin.call` nothing routed is **answered** on the local socket, with the relay
+    /// host's sentences -- never passed to the session manager's `_ => {}`, where a client waits out
+    /// its own deadline. Three cases, one per way a call can go unrouted: a roster plugin with a
+    /// service and no router attached (this fixture attaches none, standing for a `daemon` service
+    /// this build lacks); a roster plugin with no service at all; and a plugin the roster does not
+    /// hold -- which is where a package that failed to load lands (`broken`, not `packages`), and so
+    /// the case an unbuilt checkout's ui-studio actually hits. A host with no shared state at all
+    /// says the last of the three about everything it does not route.
     #[tokio::test]
-    async fn a_local_call_for_a_service_plugin_with_no_router_is_refused_rather_than_dropped() {
+    async fn a_local_call_nothing_routed_is_refused_rather_than_dropped() {
         let (_, roots) = crate::plugins::test_support::fixture("host-no-router");
         let host = host_with(Arc::new(Mutex::new(0)));
         let shared = Arc::new(crate::plugins::PluginsShared::with_roots(roots, host.manager.clone()));
@@ -1206,18 +1204,21 @@ mod tests {
             params: Some(serde_json::json!({})),
             request_id: Some("req-1".to_owned()),
         };
-        let replies = Arc::new(Collector::default());
-        let ctx = Arc::new(ReplyContext::new("c1".to_owned(), true, Arc::clone(&replies) as Arc<dyn cadre_transport::ReplyChannel>));
-        host.handle(ClientCommand::PluginCall(call("ui-studio", "ui-studio.editor")), &ctx);
-        let events = replies.events.lock().unwrap().clone();
-        let [DaemonEvent::PluginError(error)] = events.as_slice() else { panic!("{events:?}") };
-        assert_eq!(error.message, "This machine cannot run UI Studio.");
-        assert_eq!(error.request_id.as_deref(), Some("req-1"));
-        // A plugin with no service contribution is not this host's business: the page hosts it.
-        let replies = Arc::new(Collector::default());
-        let ctx = Arc::new(ReplyContext::new("c2".to_owned(), true, Arc::clone(&replies) as Arc<dyn cadre_transport::ReplyChannel>));
-        host.handle(ClientCommand::PluginCall(call("desktop-pet", "desktop-pet.widget")), &ctx);
-        assert!(replies.events.lock().unwrap().is_empty());
+        let refusal = |host: &DaemonHost, plugin_id: &str, contribution_id: &str| {
+            let replies = Arc::new(Collector::default());
+            let ctx = Arc::new(ReplyContext::new("c1".to_owned(), true, Arc::clone(&replies) as Arc<dyn cadre_transport::ReplyChannel>));
+            host.handle(ClientCommand::PluginCall(call(plugin_id, contribution_id)), &ctx);
+            let events = replies.events.lock().unwrap().clone();
+            let [DaemonEvent::PluginError(error)] = events.as_slice() else { panic!("{plugin_id}: {events:?}") };
+            assert_eq!(error.request_id.as_deref(), Some("req-1"), "{plugin_id}");
+            assert_eq!(error.plugin_id, plugin_id);
+            error.message.clone()
+        };
+        assert_eq!(refusal(&host, "ui-studio", "ui-studio.editor"), "This machine cannot run UI Studio.");
+        assert_eq!(refusal(&host, "desktop-pet", "desktop-pet.widget"), "This machine cannot run Desktop Pet.");
+        assert_eq!(refusal(&host, "no-such-plugin", "no-such-plugin.editor"), "This machine has no plugin \"no-such-plugin\".");
+        let bare = host_with(Arc::new(Mutex::new(0)));
+        assert_eq!(refusal(&bare, "ui-studio", "ui-studio.editor"), "This machine has no plugin \"ui-studio\".");
     }
 
     /// **A bulk path nobody is told about is a bulk path that never runs.**
