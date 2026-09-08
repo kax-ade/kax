@@ -581,10 +581,16 @@ export const PLUGIN_ASSET_MAX_BYTES = 64 * 1024 * 1024;
  * rather than an install. The branch is here now because the wire is the thing that has to be
  * agreed before both ends exist — when the registry service lands, an already-shipped client can
  * send this without a protocol bump. Do not read its presence as working support.
+ *
+ * `registry` carries the same `https?` guard as `PluginInstallSourceUrl.url`, and for the same
+ * reason: it is a base the daemon fetches, so a scheme some other handler would resolve turns
+ * "where do I look this id up" into "read this off the daemon's own disk". The guard is here now
+ * rather than left to the service, because widening a schema later is a wire change and narrowing
+ * one is a break.
  */
 export const PluginInstallSourceRegistry = z.object({
   kind: z.literal("registry"),
-  registry: z.string().url().max(2048),
+  registry: z.string().url().max(2048).regex(/^https?:\/\//),
   pluginId: PluginId,
   version: PluginVersion,
 });
@@ -602,9 +608,16 @@ export const PluginInstallSourceUrl = z.object({
 export type PluginInstallSourceUrlMsg = z.infer<typeof PluginInstallSourceUrl>;
 /**
  * Install from an archive already on the daemon's disk — how a plugin author tries a build without
- * publishing it. An arbitrary absolute path, deliberately: the caller is naming a file on the
- * machine they are installing to, and the daemon's own share-role check is what decides whether
- * they may. Contrast `PluginPackageDirectory`, which names a place the daemon *owns*.
+ * publishing it. Any non-empty string, deliberately: the caller is naming a file on the machine
+ * they are installing to, in that machine's own path grammar, and no one syntax covers a Windows
+ * drive letter, a UNC share and a POSIX path without either rejecting something legal or
+ * pretending to a safety it cannot deliver. So this field is *unvalidated* here, and the daemon is
+ * what resolves it and applies the caller's share role — a relative path resolves against the
+ * daemon's cwd, which is why a caller should send an absolute one.
+ *
+ * Contrast `PluginPackageDirectory`, which names a place the daemon *owns* and is constrained for
+ * exactly the reason this one cannot be: the daemon, not the caller, decides what is under a root
+ * it controls.
  */
 export const PluginInstallSourcePath = z.object({
   kind: z.literal("path"),
