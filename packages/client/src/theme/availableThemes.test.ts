@@ -102,3 +102,25 @@ describe("selectActiveTheme", () => {
     expect(store.getState().themeId).toBe("zero-theme-zero");
   });
 });
+
+it("keeps local plugin themes available inside a shared workspace with a colliding remote id", () => {
+  const store = createSessionStore();
+  store.getState().seedInstalledPlugins(["zero-theme"]);
+  store.getState().addServer(SERVER);
+  store.getState().ensureContextForServer(SERVER);
+  store.getState().setActiveScope({ contextId: SERVER.serverId });
+  store.getState().setMachines([{ machineId: "m-1", name: "Remote", online: true, capabilities: [], lastSeenAt: "2026-09-07T00:00:00Z", plugins: [] }]);
+  expect(selectAvailableThemes(store.getState()).map((theme) => theme.id)).toContain("zero-theme-zero");
+  expect(store.getState().active.contextId).toBe(SERVER.serverId);
+});
+
+
+it("disables and re-enables an installed app theme without a daemon", () => {
+  const store = createSessionStore();
+  store.getState().setPluginInstalled("zero-theme", true);
+  store.getState().setAppPluginEnabled("zero-theme", false);
+  expect(store.getState().installedPlugins).toContain("zero-theme");
+  expect(selectAvailableThemes(store.getState()).map((theme) => theme.id)).not.toContain("zero-theme-zero");
+  store.getState().setAppPluginEnabled("zero-theme", true);
+  expect(selectAvailableThemes(store.getState()).map((theme) => theme.id)).toContain("zero-theme-zero");
+});

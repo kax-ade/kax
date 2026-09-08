@@ -149,6 +149,7 @@ describe("controller machine.plugins", () => {
     expect(store.getState().machines.get("m-1")!.plugins).toEqual([{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }]);
   });
 
+
   it("reads a machine's plugin roster over the command and resolves on the matching result", async () => {
     const { controller, engine, sent } = harness();
     const p = controller.readMachinePlugins("m-1");
