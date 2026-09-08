@@ -4,6 +4,7 @@
 //! integration tests live in `tests/`, which compiles against the crate as an external consumer, and
 //! a double that only exists under `cfg(test)` is invisible there.
 
+use cadre_protocol::lifecycle::InterruptOutcome;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -123,6 +124,9 @@ struct FakeState {
     /// would have found the daemon handing tool permissions to the CLI.
     permission_modes: Vec<String>,
     interrupts: usize,
+    interrupt_error: Option<String>,
+    interrupt_already_idle: bool,
+    interrupt_gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 pub struct FakeSession {
@@ -201,6 +205,18 @@ impl FakeSession {
     #[must_use]
     pub fn models(&self) -> Vec<String> {
         self.state.lock().unwrap().models.clone()
+    }
+
+    pub fn fail_interrupt(&self, message: &str) {
+        self.state.lock().unwrap().interrupt_error = Some(message.to_string());
+    }
+
+    pub fn already_idle_on_interrupt(&self) {
+        self.state.lock().unwrap().interrupt_already_idle = true;
+    }
+
+    pub fn hold_interrupt(&self, gate: Arc<tokio::sync::Notify>) {
+        self.state.lock().unwrap().interrupt_gate = Some(gate);
     }
 
     #[must_use]
@@ -345,8 +361,17 @@ impl AgentSession for FakeSession {
         Ok(())
     }
 
-    async fn interrupt(&self) {
-        self.state.lock().unwrap().interrupts += 1;
+    async fn interrupt(&self) -> Result<InterruptOutcome, AgentError> {
+        let (error, gate, idle) = {
+            let mut state = self.state.lock().unwrap();
+            state.interrupts += 1;
+            (state.interrupt_error.clone(), state.interrupt_gate.clone(), state.interrupt_already_idle)
+        };
+        if let Some(gate) = gate { gate.notified().await; }
+        match error {
+            Some(message) => Err(AgentError::new(message)),
+            None => Ok(if idle { InterruptOutcome::AlreadyIdle } else { InterruptOutcome::Confirmed }),
+        }
     }
 }
 

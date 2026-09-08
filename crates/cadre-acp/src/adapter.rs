@@ -26,6 +26,7 @@
 //! for this one: a driver that puts operations on a channel needs them owned, so [`Command`] is a
 //! near-duplicate of `AgentOperation` with `String`s. The two must be kept in step by hand.
 
+use cadre_protocol::lifecycle::InterruptOutcome;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -616,9 +617,9 @@ impl AgentSession for AcpSession {
         Ok(())
     }
 
-    async fn interrupt(&self) -> Result<(), AdapterError> {
+    async fn interrupt(&self) -> Result<InterruptOutcome, AdapterError> {
         let _ = self.dispatch(Command::Interrupt);
-        Ok(())
+        Ok(InterruptOutcome::Confirmed)
     }
 
     /// **The per-request answer the adapter contract left room for.**

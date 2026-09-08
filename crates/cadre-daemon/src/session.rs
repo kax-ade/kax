@@ -80,6 +80,9 @@ pub(crate) struct Session {
     /// Which registration this is. A rollback compares epochs to tell "the conversation was rebound"
     /// from "the CLI exited"; see `lib.rs`.
     pub epoch: u64,
+    /// Hold queue delivery and new sends until Stop has settled or failed.
+    pub interrupting: bool,
+    pub activity: tokio::sync::watch::Sender<cadre_protocol::generated::SessionActivityState>,
     /// §3b's per-session state machine, and **the one production instance of it**.
     ///
     /// It lives here rather than in a driver for three reasons, in descending force. An adapter is
@@ -247,6 +250,8 @@ impl Session {
             session_id,
             agent,
             epoch,
+            interrupting: false,
+            activity: tokio::sync::watch::channel(cadre_protocol::generated::SessionActivityState::Idle).0,
             lifecycle: Lifecycle::new(),
             seq: options.start_seq,
             buffer: VecDeque::new(),

@@ -1947,6 +1947,9 @@ impl State {
     /// `emit_in_stream` rather than `emit_session_event`, so a session `stop` has already parked in
     /// [`Self::closing`] is covered — settling a session is precisely what stopping it does.
     fn publish_state(&mut self, session_id: &str, update: &StateUpdateData) {
+        if let Some(session) = self.stream_session_mut(session_id) {
+            session.activity.send_replace(update.state.clone());
+        }
         self.arm_queue_flush(session_id, update);
         let data = serde_json::to_value(update).expect("StateUpdateData serializes");
         self.emit_in_stream(session_id, EventKind::StateUpdate, data);
@@ -1986,7 +1989,7 @@ impl State {
         }
         // Nothing waiting is the ordinary case, and it must add no work: this runs on every turn
         // boundary of every session.
-        if !self.stream_session_mut(session_id).is_some_and(|s| !s.queued().is_empty()) {
+        if !self.stream_session_mut(session_id).is_some_and(|s| !s.interrupting && !s.queued().is_empty()) {
             return;
         }
         // Deduplicated because two edges could in principle arm the same session before the pump

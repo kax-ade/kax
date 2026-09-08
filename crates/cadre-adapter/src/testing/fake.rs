@@ -69,6 +69,7 @@
 //! removed for exactly that reason: with one, two places would decide whether a build may
 //! fabricate agent output, and a gate with two doors is a gate.
 
+use cadre_protocol::lifecycle::InterruptOutcome;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -606,6 +607,11 @@ impl AgentSession for FakeSession {
         self.observer
             .record(|seq| FakeObservation::Decision { seq, request_id, decision, scope, by });
         Ok(())
+    }
+
+    async fn interrupt(&self) -> Result<InterruptOutcome, AdapterError> {
+        // Scripted output has no foreground task to cancel.
+        Ok(InterruptOutcome::Confirmed)
     }
 
     async fn stop(&self) -> Result<(), AdapterError> {

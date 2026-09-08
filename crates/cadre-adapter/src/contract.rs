@@ -60,8 +60,8 @@
 //! place both halves of this boundary can share one reducer.
 //!
 //! What belongs *here* is the direction the machine cannot infer. Three of the five operations
-//! move a session's lifecycle and no event reports them: an `interrupt` produces no notification
-//! from either vendor, a `stop` may kill the process before it says anything, and a `send` is the
+//! move a session's lifecycle and no event reports them: an `interrupt` may produce no notification
+//! from a vendor, a `stop` may kill the process before it says anything, and a `send` is the
 //! only evidence a turn was submitted at all on a `pty` binding, where the transcript is the sole
 //! witness and may never be written. [`AgentOperation::lifecycle_input`] is that mapping, and it
 //! is an exhaustive match for the same reason `spec` is: a sixth operation must not be able to
@@ -562,10 +562,9 @@ mod tests {
     async fn dispatch_reaches_the_method_each_operation_names() {
         let session = Recorder::default();
         session.apply(AgentOperation::Send { text: "hello" }).await.unwrap();
-        session.apply(AgentOperation::Interrupt).await.unwrap();
+        session.apply(AgentOperation::Interrupt).await.unwrap_err();
         session.apply(AgentOperation::Stop).await.unwrap();
-        // `interrupt` defaults to `Ok(())` and records nothing, which is the documented
-        // "there was no turn to stop" outcome rather than a refusal.
+        // An adapter without an interrupt implementation refuses rather than claiming it stopped.
         assert_eq!(session.calls.lock().unwrap().as_slice(), ["send:hello", "stop"]);
     }
 

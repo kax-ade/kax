@@ -36,12 +36,10 @@
 //! than left to the reader of the code.
 //!
 //! 1. **The pinned Codex version, and how CI obtains it.** [`RECORDED_AGAINST`] —
-//!    `codex-cli 0.149.1`, the build on the development machine — re-recorded from `0.147.0` when
-//!    the plan notifications were modelled. The refresh was **purely additive**: the whole diff was
-//!    45 inserted lines and not one deletion, so two minor versions of vendor movement changed
-//!    nothing CADRE already claimed. **CI obtains no `codex` at all.**
-//!    `@openai/codex@0.149.1` *is* installable on a runner (an 11 KiB wrapper plus a
-//!    platform-specific optional dependency), so this is a choice and not a limitation: pinning the
+//!    `codex-cli 0.153.4`, re-recorded for MCP tool events and turn interruption (#646).
+//!    **CI obtains no `codex` at all.**
+//!    The Codex npm package supplies the platform-specific binary, so this is a choice
+//!    and not a limitation: pinning the
 //!    generator in CI would download a binary on every run to reproduce, byte for byte, a file
 //!    already in the repository. The checked-in snapshot is that reproduction, so CI compares
 //!    against it directly and the gate needs no network, no npm, and no vendor CLI.
@@ -134,7 +132,7 @@
 /// Bump this **and regenerate the snapshot** together; a stale string here is worse than none,
 /// because it makes an old measurement look current. Same rule, same wording, as
 /// [`cadre_claude_sdk::wire::RECORDED_AGAINST`].
-pub const RECORDED_AGAINST: &str = "codex-cli 0.149.1";
+pub const RECORDED_AGAINST: &str = "codex-cli 0.153.4";
 
 /// The exact command that produces the schema this crate is checked against.
 ///
@@ -426,6 +424,8 @@ pub const CONTRACT: &[MethodSpec] = &[
         claims: &[
             Claim::writes(At::Params, "threadId", Shape::Text, "adapter.rs::send"),
             Claim::writes(At::Params, "input", Shape::Array, "adapter.rs::send"),
+            Claim::reads(At::Result, "turn.id", Shape::Text, "adapter.rs::send"),
+            Claim::reads(At::Result, "turn.status", Shape::Text, "adapter.rs::send"),
         ],
         note: "Every user message. The `input` element shape (`{type:text,text,text_elements}`) is \
                below the granularity this gate checks; the claim is that `input` is still an array \
@@ -564,6 +564,16 @@ pub const CONTRACT: &[MethodSpec] = &[
                one. `scope` reaches its enum through the `allOf: [{$ref}] + default` idiom, which \
                is why the walker has to treat `allOf` as a conjunction rather than a branch.",
     },
+    MethodSpec {
+        method: "turn/interrupt",
+        role: Role::ClientRequest,
+        provenance: Provenance::Inferred,
+        claims: &[
+            Claim::writes(At::Params, "threadId", Shape::Text, "adapter.rs::interrupt"),
+            Claim::writes(At::Params, "turnId", Shape::Text, "adapter.rs::interrupt"),
+        ],
+        note: "Interrupt the active turn, then await its terminal notification; verified against the 0.153.4 schema.",
+    },
     // ------------------------------------------------------------------ the event stream
     MethodSpec {
         method: "thread/started",
@@ -576,17 +586,22 @@ pub const CONTRACT: &[MethodSpec] = &[
         method: "turn/started",
         role: Role::ServerNotification,
         provenance: Provenance::Recorded,
-        claims: &[],
-        note: "As above.",
+        claims: &[
+            Claim::reads(At::Params, "threadId", Shape::Text, "adapter.rs::start"),
+            Claim::reads(At::Params, "turn.id", Shape::Text, "adapter.rs::start"),
+        ],
+        note: "Track the turn to interrupt without confusing another thread's notifications.",
     },
     MethodSpec {
         method: "turn/completed",
         role: Role::ServerNotification,
         provenance: Provenance::Recorded,
-        claims: &[],
-        note: "`params` is forwarded whole as `detail`, so nothing inside it is claimed. That is a \
-               real limit of this gate and is stated rather than papered over: a change *within* \
-               `turn/completed` reaches the client unread and unchecked.",
+        claims: &[
+            Claim::reads(At::Params, "threadId", Shape::Text, "adapter.rs::start"),
+            Claim::reads(At::Params, "turn.id", Shape::Text, "adapter.rs::start"),
+            Claim::reads(At::Params, "turn.status", Shape::Text, "lifecycle.rs::classify_event"),
+        ],
+        note: "Confirms completion of the active turn; status distinguishes cancellation from success.",
     },
     MethodSpec {
         method: "item/agentMessage/delta",
@@ -677,10 +692,11 @@ pub const CONTRACT: &[MethodSpec] = &[
             Claim::reads(At::Params, "item.type", Shape::Text, "normalize.rs::item_started"),
             Claim::reads(At::Params, "item.id", Shape::Opaque, "normalize.rs::item_started"),
             Claim::reads(At::Params, "item.command", Shape::Opaque, "normalize.rs::item_started"),
+            Claim::reads(At::Params, "item.server", Shape::Text, "normalize.rs::item_started"),
+            Claim::reads(At::Params, "item.tool", Shape::Text, "normalize.rs::item_started"),
+            Claim::reads(At::Params, "item.arguments", Shape::Opaque, "normalize.rs::item_started"),
         ],
-        note: "Only the `commandExecution` variant is normalized, so only its fields are claimed. \
-               `item` is a 18-variant tagged union; a path is satisfied when **any** variant \
-               carries it, which is the honest reading of code that switches on `item.type` first.",
+        note: "Command and MCP calls share the tool event vocabulary; paths are selected by item.type.",
     },
     MethodSpec {
         method: "item/completed",
@@ -697,9 +713,11 @@ pub const CONTRACT: &[MethodSpec] = &[
                 "normalize.rs::item_completed",
             ),
             Claim::reads(At::Params, "item.exitCode", Shape::Integer, "normalize.rs::item_completed"),
+            Claim::reads(At::Params, "item.status", Shape::Text, "normalize.rs::item_completed"),
+            Claim::reads(At::Params, "item.result", Shape::Opaque, "normalize.rs::item_completed"),
+            Claim::reads(At::Params, "item.error", Shape::Opaque, "normalize.rs::item_completed"),
         ],
-        note: "The assistant's words and every command result reach a transcript through these \
-               five paths. `exitCode` is the one that decides `isError`, so a retype from integer \
+        note: "The assistant's words, command results and MCP results reach a transcript here. `exitCode` is the one that decides `isError`, so a retype from integer \
                would mark every command successful.",
     },
 ];
@@ -964,7 +982,7 @@ mod tests {
         // machine report `Drift::Unknown` and the probe would quietly answer nothing.
         assert_eq!(
             crate::version::Version::find_in(RECORDED_AGAINST),
-            Some(crate::version::Version::new(0, 149, 1))
+            Some(crate::version::Version::new(0, 153, 4))
         );
     }
 }
