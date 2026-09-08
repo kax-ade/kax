@@ -732,7 +732,7 @@ export function PluginStorePage({
                     className={cn("flex h-full w-28 flex-col items-center gap-2 rounded-xl px-2 py-2 text-center transition-colors hover:bg-accent", FOCUS_RING)}
                     onClick={() => setSelectedId(plugin.manifest.id)}
                   >
-                    <PluginIcon plugin={plugin} className="h-12 w-12" />
+                    <PluginIcon machineId={machineId} plugin={plugin} className="h-12 w-12" />
                     <span className="w-full text-xs font-medium leading-snug [overflow-wrap:anywhere]">{plugin.manifest.name}</span>
                   </button>
                 </li>
@@ -813,7 +813,7 @@ export function PluginStorePage({
                       aria-label={t("workspace.pluginStore.details", { plugin: plugin.manifest.name })}
                       onClick={() => setSelectedId(plugin.manifest.id)}
                     >
-                      <PluginIcon plugin={plugin} className="h-12 w-12" />
+                      <PluginIcon machineId={machineId} plugin={plugin} className="h-12 w-12" />
                       <span className="min-w-0 flex-1">
                         <span className="block text-base font-semibold leading-snug [overflow-wrap:anywhere]">{plugin.manifest.name}</span>
                         <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -871,7 +871,7 @@ export function PluginStorePage({
         {selected ? (
           <DialogContent className="left-auto right-0 top-0 h-dvh max-h-none w-full max-w-md translate-x-0 translate-y-0 content-start gap-0 overflow-y-auto rounded-none p-0 sm:rounded-l-lg sm:rounded-r-none">
             <DialogHeader className="border-b border-border p-5 pr-12 text-left">
-              <PluginIcon plugin={selected} className="mb-3 h-14 w-14" />
+              <PluginIcon machineId={machineId} plugin={selected} className="mb-3 h-14 w-14" />
               <DialogTitle>{selected.manifest.name}</DialogTitle>
               <DialogDescription>{selected.manifest.description}</DialogDescription>
               <div className="flex flex-wrap gap-1.5 pt-2 text-xs">
