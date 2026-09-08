@@ -48,7 +48,7 @@ use std::sync::Arc;
 use cadre_protocol::generated::{PluginContribution, PluginManifest, PluginServiceRuntime};
 
 use super::packages;
-use super::unpack::{unpack_archive, ArchiveKind};
+use super::unpack::{self, unpack_archive, ArchiveKind};
 use super::PluginsShared;
 use crate::node_runtime::{Downloader, NodeRuntimeStore};
 use crate::paths::{self, InstalledPluginRecord};
@@ -56,12 +56,22 @@ use crate::paths::{self, InstalledPluginRecord};
 /// Tells one staging directory from another within this process. See [`Staging`].
 static NEXT_STAGING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// The most a package archive may be, downloaded or read off disk, and the most it may unpack to.
+/// The most a package **archive** may be, downloaded or read off disk.
 ///
-/// A parameter on [`InstallDeps`] rather than a constant read here, so a test can inject a small cap
-/// instead of building a fixture at this size: a suite that writes 64 MiB per case writes 64 MiB per
-/// case on every developer's disk, and this repository has already paid that once.
-pub const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+/// 256 MiB, the number spec §2.2 sets and §4.3 makes the registry's own publish limit. The two have
+/// to be the same number, in this direction: a daemon that refused at less than the registry accepts
+/// would let a plugin be published and then not installed, and nothing in between would say so.
+///
+/// This is **not** the unpacked ceiling -- an archive is compressed, and the tree it becomes is
+/// capped separately by [`InstallDeps::max_unpacked_bytes`]. One number for both made the unpacked
+/// limit the *archive* limit by accident, which is four times tighter than
+/// [`unpack::MAX_UNPACKED_BYTES`] and left the largest bundled package (37 MiB unpacked) inside a
+/// cap it was never measured against.
+///
+/// Both are parameters on [`InstallDeps`] rather than constants read here, so a test can inject a
+/// small cap instead of building a fixture at this size: a suite that writes 256 MiB per case writes
+/// 256 MiB per case on every developer's disk, and this repository has already paid that once.
+pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Where a package is being installed from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,8 +126,14 @@ pub struct InstallDeps {
     /// What is recorded as the platform this package was installed for: `<os>-<cpu>` in the wire's
     /// `PluginPlatform` grammar, or `any`. See [`current_platform`].
     pub platform: String,
-    /// The archive cap, [`MAX_ARCHIVE_BYTES`] in anger.
+    /// The archive cap, [`MAX_ARCHIVE_BYTES`] in anger: how many bytes may be downloaded or read
+    /// off disk.
     pub max_archive_bytes: u64,
+    /// The unpacked cap, [`unpack::MAX_UNPACKED_BYTES`] in anger: how many bytes the archive (or the
+    /// copied directory) may become on disk. A separate number because an archive is compressed and
+    /// its tree is what fills the volume -- the pair is also what makes a decompression bomb a
+    /// refusal at the second cap rather than a pass at the first.
+    pub max_unpacked_bytes: u64,
 }
 
 /// `<os>-<cpu>` as the wire spells it (`win32-x64`, `darwin-arm64`, `linux-x64`), or `any` on a
@@ -207,7 +223,7 @@ impl PluginsShared {
         }
         let claim = self.claim(format!("source:{}", source_key(&source)), None).await;
 
-        let cap = deps.max_archive_bytes;
+        let cap = deps.max_unpacked_bytes;
         let fetched = self.fetch(&source, deps).await?;
         let plugins_dir = paths::plugins_dir(self.state_dir());
         std::fs::create_dir_all(&plugins_dir)
@@ -458,6 +474,12 @@ fn read_local(path: &Path, cap: u64) -> Result<Fetched, String> {
         return Err(over_cap(cap));
     }
     let bytes = std::fs::read(path).map_err(|err| format!("\"{}\" could not be read: {err}", path.display()))?;
+    // Again, on the bytes actually read. The check above is on a `metadata` taken a moment earlier,
+    // and a file can be appended to or replaced in between -- so the cap that holds is this one, the
+    // same reason the unpacker counts what it writes rather than what a header declared.
+    if bytes.len() as u64 > cap {
+        return Err(over_cap(cap));
+    }
     let kind = ArchiveKind::detect(path, &bytes).ok_or_else(not_an_archive)?;
     Ok(Fetched::Archive { bytes, kind })
 }
@@ -611,10 +633,18 @@ fn recorded_by(state_dir: &Path, relative: &str) -> Option<String> {
 ///    or `:` inside one. Lexical, so it refuses `../x` and `C:/Windows` before anything is joined.
 /// 2. **Existence**, as a directory. A refusal here has removed nothing and names only what the caller
 ///    sent.
-/// 3. **Canonical containment**: the resolved path must lie inside the resolved root. This is the check
-///    the grammar cannot make -- a directory *symlink* under the root has segments as plain as any
-///    package's, and joining `escape` onto the root reaches wherever it points. What is removed is the
-///    canonical path, so the path checked is the path deleted.
+/// 3. **The resolved path is the path named, exactly**: `canonicalize` of the joined path must equal
+///    the canonical root with the same segments joined onto it. This is the check the grammar cannot
+///    make -- a directory *symlink* or a Windows *junction* under the root has segments as plain as
+///    any package's, and joining `escape` onto the root reaches wherever it points.
+///
+///    Equality rather than `starts_with(root)`, and that is the whole of it. Containment alone lets a
+///    link *inside* the root redirect the removal to a different package under it: plant
+///    `plugins/alias -> plugins/<id>/<version>`, ask to remove `alias`, and the index check in step
+///    2 sees `"alias"` (which it does not record) while `remove_dir_all` takes the recorded package
+///    -- leaving a record naming nothing, which is the exact state this command refuses to create.
+///    Requiring the resolved path to *be* the named one refuses the link instead, and subsumes the
+///    escaping case, since a link out of the root cannot equal a path under it either.
 ///
 /// Blocking: `canonicalize` and a tree removal.
 fn remove_package_directory(state_dir: &Path, relative: &str) -> Result<(), String> {
@@ -640,7 +670,11 @@ fn remove_package_directory(state_dir: &Path, relative: &str) -> Result<(), Stri
     }
     let root = std::fs::canonicalize(&root).map_err(|_| outside())?;
     let resolved = std::fs::canonicalize(&dir).map_err(|_| outside())?;
-    if !resolved.starts_with(&root) || resolved == root {
+    // The named place and the resolved place must be the same place: see the doc comment. A link
+    // anywhere in the path -- out of the root, or across to another package under it -- makes these
+    // differ, and every such path is refused rather than followed.
+    let named = relative.split('/').fold(root.clone(), |path, segment| path.join(segment));
+    if resolved != named || resolved == root {
         return Err(outside());
     }
     std::fs::remove_dir_all(&resolved).map_err(|err| format!("{relative:?} could not be removed: {err}"))
@@ -944,7 +978,18 @@ pub(crate) mod tests {
         (state, Arc::new(PluginsShared::with_roots(roots, manager)))
     }
 
+    /// Deps with one cap standing for both, which is what every case that does not care about the
+    /// distinction wants. [`install_deps_with`] is for the one that does.
     pub(crate) fn install_deps(downloader: Arc<dyn Downloader>, state: &Path, cap: u64) -> InstallDeps {
+        install_deps_with(downloader, state, cap, cap)
+    }
+
+    pub(crate) fn install_deps_with(
+        downloader: Arc<dyn Downloader>,
+        state: &Path,
+        archive_cap: u64,
+        unpacked_cap: u64,
+    ) -> InstallDeps {
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
         let node_runtime =
@@ -963,7 +1008,8 @@ pub(crate) mod tests {
             }),
             node_runtime,
             platform: current_platform(),
-            max_archive_bytes: cap,
+            max_archive_bytes: archive_cap,
+            max_unpacked_bytes: unpacked_cap,
         }
     }
 
@@ -1229,6 +1275,57 @@ pub(crate) mod tests {
         assert_eq!(world(&state, &shared), before, "neither refusal changed anything");
     }
 
+    /// The archive cap and the unpacked cap are **two** numbers, and each one refuses on its own.
+    ///
+    /// They were one number, and the number was the archive's -- so the tree an archive became was
+    /// held to a *compressed* size, four times tighter than [`unpack::MAX_UNPACKED_BYTES`] says it
+    /// should be, and 64 MiB rather than the 256 MiB spec §2.2 sets and §4.3 makes the registry's
+    /// publish limit. A daemon capping below what the registry accepts lets a plugin be published and
+    /// then not installed.
+    ///
+    /// Each half of the assertion falsifies a different thing: the first that the archive cap still
+    /// binds, the second that the *unpacked* cap does -- collapse the two back into one and the
+    /// second install succeeds, because the bytes on the wire were tiny either way.
+    #[tokio::test]
+    async fn the_archive_cap_and_the_unpacked_cap_are_separate_and_both_refuse() {
+        let dir = scratch("two-caps");
+        let archive = dir.join("hello-frame-1.0.0.tgz");
+        std::fs::write(&archive, tar_gz(&files(None, &[]))).unwrap();
+        let unpacked: u64 = fixture_files().iter().map(|(_, bytes)| bytes.len() as u64).sum();
+        let compressed = std::fs::metadata(&archive).unwrap().len();
+        assert!(compressed < unpacked, "the fixture has to compress for this test to say anything");
+
+        // Room to unpack, none to download: refused for the archive's own size.
+        let (state, shared) = shared_for("two-caps-archive");
+        let deps = install_deps_with(FakeDownloader::new(Vec::new()), &state, compressed - 1, MAX_ARCHIVE_BYTES);
+        let refused = shared.install(InstallSource::Path(archive.clone()), &deps).await.expect_err("archive cap");
+        assert!(refused.contains(&format!("{} bytes", compressed - 1)), "{refused}");
+
+        // Room to download, none to unpack: refused for what it *becomes*, which is the half a
+        // single shared cap could never express.
+        let (state, shared) = shared_for("two-caps-unpacked");
+        let deps = install_deps_with(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES, unpacked - 1);
+        let before = world(&state, &shared);
+        let refused = shared.install(InstallSource::Path(archive), &deps).await.expect_err("unpacked cap");
+        assert!(refused.contains(&format!("{} bytes", unpacked - 1)), "{refused}");
+        assert_eq!(world(&state, &shared), before, "and it left nothing behind");
+        assert_eq!(staging_left(&state), Vec::<String>::new());
+    }
+
+    /// The archive cap is the registry's publish limit, and the unpacked cap is not below it.
+    ///
+    /// Pinned rather than left to drift: spec §4.3 lets the registry accept 256 MiB, so a daemon
+    /// under that number refuses a package the official registry served -- a failure a person can do
+    /// nothing about and nothing in between would report.
+    #[test]
+    fn the_archive_cap_matches_what_the_registry_will_publish() {
+        assert_eq!(MAX_ARCHIVE_BYTES, 256 * 1024 * 1024, "spec 4.3's publish limit");
+        assert!(
+            unpack::MAX_UNPACKED_BYTES >= MAX_ARCHIVE_BYTES,
+            "an archive that fits must be allowed to unpack"
+        );
+    }
+
     /// Two installs of one package at once: the second waits for the first rather than racing it
     /// into the same directory.
     ///
@@ -1430,6 +1527,43 @@ pub(crate) mod tests {
             // rather than `PermissionDenied`, so it cannot be matched on), which a normal account does
             // not have. The assertion above runs wherever one *can* be planted -- CI's Linux runner.
             Err(err) => eprintln!("[test] symlink escape not exercised here: {err}"),
+        }
+    }
+
+    /// A link **inside** the root that redirects to another package is refused too.
+    ///
+    /// The escape case above is the obvious one; this is the one a containment check cannot see. Plant
+    /// `plugins/alias` pointing at the installed `hello-frame/1.0.0` and ask to remove `alias`: the
+    /// index check reads `"alias"`, which nothing records, and a `remove_dir_all` of the *canonical*
+    /// path would take the recorded package -- leaving `installed.json` naming a directory that is
+    /// gone, which is precisely the state this command exists not to create. Requiring the resolved
+    /// path to *be* the named one is what refuses it; relax that back to `starts_with(root)` and this
+    /// case goes red.
+    #[tokio::test]
+    async fn uninstalling_by_directory_refuses_a_link_that_redirects_to_another_package() {
+        let (state, shared) = shared_for("uninstall-directory-alias");
+        let archive = scratch("uninstall-alias").join("hello-frame-1.0.0.tgz");
+        std::fs::write(&archive, tar_gz(&files(None, &[]))).unwrap();
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+        shared.install(InstallSource::Path(archive), &deps).await.expect("installed");
+        let real = paths::plugin_package_dir(&state, "hello-frame", "1.0.0");
+        let alias = paths::plugins_dir(&state).join("alias");
+
+        match plant_directory_symlink(&real, &alias) {
+            Ok(()) => {
+                let refused =
+                    shared.uninstall(UninstallTarget::Directory("alias".into())).await.expect_err("alias");
+                assert!(refused.contains("plugins root") || refused.contains("not a package directory"), "{refused}");
+                assert!(real.join("manifest.json").is_file(), "the recorded package is still there");
+                assert!(
+                    paths::read_installed_plugins(&state).plugins.contains_key("hello-frame"),
+                    "and its record still names a directory that exists"
+                );
+                std::fs::remove_dir(&alias).unwrap();
+            }
+            // Out loud, never silently passed: see `plant_directory_symlink`. A junction covers
+            // Windows without the privilege, so this is reached only on a platform with neither.
+            Err(err) => eprintln!("[test] in-root link redirect not exercised here: {err}"),
         }
     }
 

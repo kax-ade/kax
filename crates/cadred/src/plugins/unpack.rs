@@ -636,6 +636,15 @@ mod tests {
             // machine takes; Unix CI takes the other one). `#[cfg(unix)]`-ing the case away would
             // stop testing the creation path on every platform that actually has it, which is the
             // half worth testing.
+            // Except on Unix, where there is no privilege to be missing: the link *must* be there, or
+            // the disjunction would let a regression that stopped creating links pass by falling into
+            // the branch below -- which asserts only that the rest of the archive arrived, and would
+            // still be true. This is the platform the creation path is actually tested on.
+            #[cfg(unix)]
+            assert!(
+                link.symlink_metadata().is_ok(),
+                "{kind:?}: a platform that can create links has to have created one"
+            );
             if let Ok(metadata) = link.symlink_metadata() {
                 assert!(metadata.file_type().is_symlink(), "{kind:?}: created as a link, not as a copy");
                 assert_eq!(std::fs::read(&link).unwrap(), b"cli", "{kind:?}: the link resolves to npm-cli.js");
