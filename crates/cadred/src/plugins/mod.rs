@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, EventKind, MachinePluginBroken, MachinePluginState, MachinePluginsConfigResult, MachinePluginsResult, PluginCall, PluginContribution, PluginInstallSource, PluginInstalled, PluginManifest, PluginScopeLevel, PluginSettingField, PluginSettingFieldKind, PluginShadowed, SessionEvent, SessionEventEvent,
+    BinaryFrameHeader, ClientCommand, DaemonEvent, EventKind, MachinePluginBroken, MachinePluginState, MachinePluginsAssetReadCmd, MachinePluginsConfigResult, MachinePluginsResult, PluginCall, PluginContribution, PluginInstallSource, PluginInstalled, PluginManifest, PluginScopeLevel, PluginSettingField, PluginSettingFieldKind, PluginShadowed, SessionEvent, SessionEventEvent,
 };
 
 use crate::host::VCS_SESSION_ID;
@@ -34,6 +34,57 @@ pub mod node_service;
 pub mod packages;
 
 use packages::{LoadedPackage, PackageRoots};
+
+/// The `BinaryFrameHeader.type` of an asset read's chunks. Mirrors `PLUGIN_ASSET_CHUNK` in
+/// `packages/protocol/src/plugins.ts`.
+pub const PLUGIN_ASSET_CHUNK: &str = "plugin.asset.chunk";
+/// The largest package file the daemon will stream. Mirrors `PLUGIN_ASSET_MAX_BYTES` in
+/// `packages/protocol/src/plugins.ts`.
+const PLUGIN_ASSET_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Chunk size, the filesystem's (`fs.readFile.chunk`): one shape for every reassembler.
+const ASSET_CHUNK_BYTES: usize = 256 * 1024;
+
+/// The MIME type of a package file the manifest can name, by extension. The schema
+/// (`PluginAssetPath`) admits exactly these three; anything else is a path the daemon refuses
+/// before it reaches here, and is typed as opaque bytes if it ever did.
+fn asset_content_type(path: &str) -> &'static str {
+    match path.rsplit_once('.').map(|(_, ext)| ext) {
+        Some("html") => "text/html",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Read one package file, blocking, with the two checks the manifest cannot make for it. `Err` is
+/// the sentence the caller is refused with.
+///
+/// - **Containment after resolution.** `readable_paths` authorizes the *lexical* path, and the
+///   loader refuses one that names a parent -- but a package entry that is a symlink resolves
+///   wherever it points, and a package this daemon did not ship is a stranger's archive. So the
+///   file and the package directory are both canonicalized and the one must lie under the other;
+///   a frame document that is really `~/.cadre/user.json` is refused here, not served.
+/// - **The cap before the read**, from the file's metadata, so a file over it costs a `stat` and
+///   not a 65 MiB allocation; and again after, since the length can move in between.
+fn read_asset(dir: &Path, path: &str) -> Result<Vec<u8>, String> {
+    let could_not = |err: std::io::Error| format!("{path} could not be read: {err}");
+    let file = dir.join(path);
+    let resolved = std::fs::canonicalize(&file).map_err(could_not)?;
+    let root = std::fs::canonicalize(dir).map_err(could_not)?;
+    if !resolved.starts_with(&root) {
+        return Err(format!("{path} resolves outside the package"));
+    }
+    let too_large = || format!("{path} is larger than a plugin asset may be");
+    let declared = std::fs::metadata(&resolved).map_err(could_not)?.len();
+    if declared > PLUGIN_ASSET_MAX_BYTES as u64 {
+        return Err(too_large());
+    }
+    let bytes = std::fs::read(&resolved).map_err(could_not)?;
+    if bytes.len() > PLUGIN_ASSET_MAX_BYTES {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
 
 /// The roster and the enable bits, read from disk at every ask.
 #[derive(Debug)]
@@ -858,14 +909,86 @@ impl PluginsShared {
         }
         Some(Answered { event, changed })
     }
+
+    /// Stream one package file the manifest names, as [`PLUGIN_ASSET_CHUNK`] frames on `ctx`'s
+    /// bulk channel -- `fs.readFile`'s shape: 256 KiB each, `seq`-numbered, the last marked
+    /// `final`, and an empty file still one `seq 0 / final` frame so a reassembler has one shape.
+    ///
+    /// **Any role, and not gated on the enable bit.** A frame document and an icon are what the
+    /// Store and the pane show -- a collaborator's Store shows the same cards as the owner's, and a
+    /// disabled plugin's card still has its icon -- and the daemon enforces every write elsewhere.
+    /// What *is* enforced is the path: only what [`LoadedPackage::readable_paths`] names, which the
+    /// loader already confined to the package directory. A package directory is not a file server.
+    ///
+    /// Every refusal is answered on `ctx.reply` as the out-of-band error, correlated by
+    /// `request_id`, for the rule [`answer`] states: a caller with no reply waits out its deadline
+    /// instead of learning why. The read runs off the executor; callers spawn this.
+    pub async fn answer_asset_read(
+        &self,
+        cmd: &MachinePluginsAssetReadCmd,
+        ctx: Arc<dyn cadre_fs::ReplyContext>,
+        now: &(dyn Fn() -> String + Send + Sync),
+    ) {
+        let refuse = |message: String| ctx.reply(error(&message, Some(cmd.request_id.clone()), now));
+        let Some(package) = self.package(&cmd.plugin_id) else {
+            return refuse(UnknownPlugin(cmd.plugin_id.clone()).to_string());
+        };
+        if !package.readable_paths().iter().any(|path| path == &cmd.path) {
+            return refuse(format!("{} does not provide {}", package.manifest.name, cmd.path));
+        }
+        // Before the read, as `fs.readFile` refuses `no-binary-channel` before it opens the file:
+        // content a transport cannot carry is refused up front, never silently dropped.
+        if !ctx.supports_binary() {
+            return refuse("this connection cannot carry a plugin asset".to_string());
+        }
+        let dir = package.dir.clone();
+        let path = cmd.path.clone();
+        let read = tokio::task::spawn_blocking(move || read_asset(&dir, &path)).await;
+        let bytes = match read {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(message)) => return refuse(message),
+            Err(err) => return refuse(format!("{} could not be read: {err}", cmd.path)),
+        };
+        let total = bytes.len();
+        let content_type = asset_content_type(&cmd.path);
+        let mut seq: i64 = 0;
+        let mut offset = 0;
+        // `loop`, not `while offset < total`: the empty file sends exactly one frame.
+        loop {
+            let end = (offset + ASSET_CHUNK_BYTES).min(total);
+            ctx.reply_binary(
+                BinaryFrameHeader {
+                    r#type: PLUGIN_ASSET_CHUNK.to_string(),
+                    request_id: cmd.request_id.clone(),
+                    machine_id: Some(cmd.machine_id.clone()),
+                    seq: Some(seq),
+                    r#final: Some(end >= total),
+                    content_type: Some(content_type.to_string()),
+                    cols: None,
+                    error: None,
+                    rows: None,
+                    session_id: None,
+                    truncated: None,
+                },
+                &bytes[offset..end],
+            );
+            seq += 1;
+            offset = end;
+            if offset >= total {
+                break;
+            }
+        }
+    }
 }
 
 /// The plugin system over a relay binding: a [`ForwarderHost`] decorator answering the roster, the
-/// plugin settings, the Node runtime and an Asset Studio `plugin.call`.
+/// plugin settings, a package's files (`machine.plugins.asset.read`), the Node runtime and an
+/// Asset Studio `plugin.call`.
 ///
 /// **A read needs any role and a write needs `owner`**, the rule `RelayModelsHost` states for the
 /// models, name and providers: the roster is no more sensitive than the capabilities every
-/// participant already receives, while turning a plugin on, changing its settings or installing a
+/// participant already receives -- and a package's frame document or icon no more than the roster
+/// that names it -- while turning a plugin on, changing its settings or installing a
 /// runtime changes what every other viewer of this machine is offered. A studio call is not gated
 /// here at all -- the router resolves the caller's role itself (`asset_studio/authz.rs`), which is
 /// the gate the client's own presence check defers to.
@@ -908,6 +1031,7 @@ impl RelayPluginsHost {
             ClientCommand::MachinePluginsSetEnabledCmd(c) => Some((&c.machine_id, c.request_id.clone())),
             ClientCommand::MachinePluginsConfigReadCmd(c) => Some((&c.machine_id, c.request_id.clone())),
             ClientCommand::MachinePluginsConfigWriteCmd(c) => Some((&c.machine_id, c.request_id.clone())),
+            ClientCommand::MachinePluginsAssetReadCmd(c) => Some((&c.machine_id, Some(c.request_id.clone()))),
             ClientCommand::MachineNodeReadCmd(c) => Some((&c.machine_id, c.request_id.clone())),
             ClientCommand::MachineNodeWriteCmd(c) => Some((&c.machine_id, c.request_id.clone())),
             ClientCommand::MachineNodeInstallCmd(c) => Some((&c.machine_id, c.request_id.clone())),
@@ -1002,6 +1126,18 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
             let role = (self.role_for)(caller);
             if role.is_some() {
                 let may_write = role == Some(cadre_protocol::generated::Role::Owner);
+                // A package file, for any role: what the Store and the pane show. Spawned, and on
+                // the caller's *owned* relay context (the `fs.readFile` route), because the frames
+                // go out on the bulk channel after a blocking read this connection's other commands
+                // should not wait behind.
+                if let ClientCommand::MachinePluginsAssetReadCmd(cmd) = &command {
+                    let shared = Arc::clone(&self.shared);
+                    let ctx = crate::fs::RelayFsContext::of(caller);
+                    let cmd = cmd.clone();
+                    let now = Arc::clone(&self.now);
+                    tokio::spawn(async move { shared.answer_asset_read(&cmd, ctx, &*now).await });
+                    return;
+                }
                 if let Some(answered) = self.shared.answer_roster(may_write, &*self.now, &command) {
                     caller.reply(answered.event);
                     return;
@@ -1642,14 +1778,18 @@ mod tests {
     // The relay decorator: the same shared state, under the caller's share role.
     // ------------------------------------------------------------------------------------------
 
+    /// Everything one relay caller was sent, on both channels: the text events and the bulk
+    /// frames `Caller::reply_binary` carries (a `RelayFsContext` forwards to the second closure).
     #[derive(Default)]
     struct RelayWire {
         events: std::sync::Mutex<Vec<DaemonEvent>>,
+        frames: std::sync::Mutex<Vec<(cadre_protocol::generated::BinaryFrameHeader, Vec<u8>)>>,
     }
 
     impl RelayWire {
         fn caller(self: &Arc<Self>, user_id: &str) -> cadre_forwarder::Caller {
             let events = Arc::clone(self);
+            let frames = Arc::clone(self);
             cadre_forwarder::Caller::new(
                 cadre_daemon::ReplyContext {
                     connection_id: format!("relay:b1:{user_id}"),
@@ -1661,7 +1801,9 @@ mod tests {
                     binding_id: Some("b1".to_string()),
                     reply: Arc::new(move |event| events.events.lock().unwrap().push(event)),
                 },
-                Arc::new(|_: &cadre_protocol::generated::BinaryFrameHeader, _: &[u8]| {}),
+                Arc::new(move |header: &cadre_protocol::generated::BinaryFrameHeader, payload: &[u8]| {
+                    frames.frames.lock().unwrap().push((header.clone(), payload.to_vec()));
+                }),
             )
         }
 
@@ -1678,6 +1820,17 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
             self.events()
+        }
+
+        /// The bulk frames once the spawned read has run -- `settled` for the binary channel.
+        async fn binary_settled(&self) -> Vec<(cadre_protocol::generated::BinaryFrameHeader, Vec<u8>)> {
+            for _ in 0..50 {
+                if !self.frames.lock().unwrap().is_empty() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            self.frames.lock().unwrap().clone()
         }
     }
 
@@ -2321,5 +2474,229 @@ mod tests {
         let answered = wire.settled().await;
         assert!(matches!(answered.as_slice(), [DaemonEvent::MachineNodeResult(_)]), "{answered:?}");
         assert_eq!(crate::paths::read_node_path(&dir).as_deref(), Some("/tmp/not-node"));
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // `machine.plugins.asset.read`: a package file, streamed as `plugin.asset.chunk` frames.
+    // ------------------------------------------------------------------------------------------
+
+    /// A reply context with a bulk channel, recording what it was sent on each.
+    #[derive(Default)]
+    struct BinaryWire {
+        events: std::sync::Mutex<Vec<DaemonEvent>>,
+        frames: std::sync::Mutex<Vec<(cadre_protocol::generated::BinaryFrameHeader, Vec<u8>)>>,
+    }
+
+    impl cadre_fs::ReplyContext for BinaryWire {
+        fn connection_id(&self) -> &str {
+            "c1"
+        }
+
+        fn reply(&self, event: DaemonEvent) {
+            self.events.lock().unwrap().push(event);
+        }
+
+        fn supports_binary(&self) -> bool {
+            true
+        }
+
+        fn reply_binary(&self, header: cadre_protocol::generated::BinaryFrameHeader, payload: &[u8]) {
+            self.frames.lock().unwrap().push((header, payload.to_vec()));
+        }
+    }
+
+    /// A reply context with **no** bulk channel: the trait's defaults, which is what a text-only
+    /// transport presents.
+    #[derive(Default)]
+    struct TextWire {
+        events: std::sync::Mutex<Vec<DaemonEvent>>,
+    }
+
+    impl cadre_fs::ReplyContext for TextWire {
+        fn connection_id(&self) -> &str {
+            "c-text"
+        }
+
+        fn reply(&self, event: DaemonEvent) {
+            self.events.lock().unwrap().push(event);
+        }
+    }
+
+    fn asset_read(plugin_id: &str, path: &str) -> cadre_protocol::generated::MachinePluginsAssetReadCmd {
+        cadre_protocol::generated::MachinePluginsAssetReadCmd {
+            r#type: cadre_protocol::generated::MachinePluginsAssetReadCmd::TYPE.to_string(),
+            machine_id: "m-1".to_string(),
+            plugin_id: plugin_id.to_string(),
+            path: path.to_string(),
+            request_id: "a-1".to_string(),
+        }
+    }
+
+    fn shared_for(roots: packages::PackageRoots) -> Arc<PluginsShared> {
+        let registry = Arc::new(crate::adapters::create_adapter_registry());
+        Arc::new(PluginsShared::with_roots(roots, cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry))))
+    }
+
+    /// A frame document comes back in 256 KiB `seq`-numbered frames, the last marked `final`, typed
+    /// by extension; a file the manifest does not name, or a plugin the roster does not hold, is one
+    /// refusal and **no bytes** -- a package directory is not a file server. The enable bit is not
+    /// consulted: the Store shows a disabled plugin's icon.
+    #[tokio::test]
+    async fn an_asset_read_streams_a_named_file_in_chunks_and_refuses_an_unnamed_path() {
+        let (_, roots) = fixture("asset-read");
+        let frame = roots.bundled.clone().unwrap().join("desktop-pet").join("frame").join("desktop-pet.widget.html");
+        // A pattern, not a constant: the reassembled bytes are compared, so a chunker that got the
+        // lengths right and the offsets wrong would be caught.
+        let content: Vec<u8> = (0..300 * 1024u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&frame, &content).unwrap();
+        let shared = shared_for(roots);
+        assert!(!shared.plugin_enabled("desktop-pet"), "the fixture starts with every plugin off");
+        let wire = Arc::new(BinaryWire::default());
+        shared.answer_asset_read(&asset_read("desktop-pet", "frame/desktop-pet.widget.html"), wire.clone(), &now).await;
+        let frames = wire.frames.lock().unwrap().clone();
+        assert_eq!(frames.len(), 2);
+        for (header, _) in &frames {
+            assert_eq!(header.r#type, PLUGIN_ASSET_CHUNK);
+            assert_eq!(header.request_id, "a-1");
+            assert_eq!(header.machine_id.as_deref(), Some("m-1"));
+            assert_eq!(header.content_type.as_deref(), Some("text/html"));
+        }
+        assert_eq!((frames[0].0.seq, frames[0].0.r#final), (Some(0), Some(false)));
+        assert_eq!((frames[1].0.seq, frames[1].0.r#final), (Some(1), Some(true)));
+        assert_eq!(frames[0].1.len(), 256 * 1024);
+        let reassembled: Vec<u8> = frames.iter().flat_map(|(_, body)| body.iter().copied()).collect();
+        assert_eq!(reassembled, content);
+        assert!(wire.events.lock().unwrap().is_empty());
+
+        for (plugin, path) in [("desktop-pet", "frame/other.html"), ("desktop-pet", "icon.png"), ("no-such", "icon.svg")] {
+            let wire = Arc::new(BinaryWire::default());
+            shared.answer_asset_read(&asset_read(plugin, path), wire.clone(), &now).await;
+            assert!(wire.frames.lock().unwrap().is_empty(), "{plugin}/{path}");
+            let events = wire.events.lock().unwrap().clone();
+            assert_eq!(events.len(), 1, "{plugin}/{path}: one refusal");
+            let DaemonEvent::SessionEvent(refusal) = &events[0] else { panic!("{plugin}/{path}: {:?}", events[0]) };
+            assert_eq!(refusal.request_id.as_deref(), Some("a-1"), "{plugin}/{path}: correlated");
+            assert!(message_of(&events[0]).contains(path) || message_of(&events[0]).contains(plugin), "{}", message_of(&events[0]));
+        }
+
+        // A disabled plugin's icon still reads: the Store shows it.
+        let disabled = Arc::new(BinaryWire::default());
+        shared.answer_asset_read(&asset_read("desktop-pet", "icon.svg"), disabled.clone(), &now).await;
+        let frames = disabled.frames.lock().unwrap().clone();
+        assert_eq!(frames.len(), 1);
+        assert_eq!((frames[0].0.seq, frames[0].0.r#final), (Some(0), Some(true)));
+        assert_eq!(frames[0].0.content_type.as_deref(), Some("image/svg+xml"));
+        assert_eq!(frames[0].1, b"<svg/>");
+    }
+
+    /// An empty file is one `seq 0 / final true` frame with no payload -- a reassembler waiting for
+    /// `final` must hear it, and zero frames would be indistinguishable from a dropped read.
+    #[tokio::test]
+    async fn an_empty_asset_is_one_final_frame_with_no_payload() {
+        let (_, roots) = fixture("asset-read-empty");
+        // The fixture writes every entry file empty; the pet's frame is one of them.
+        let shared = shared_for(roots);
+        let wire = Arc::new(BinaryWire::default());
+        shared.answer_asset_read(&asset_read("desktop-pet", "frame/desktop-pet.widget.html"), wire.clone(), &now).await;
+        let frames = wire.frames.lock().unwrap().clone();
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!((frames[0].0.seq, frames[0].0.r#final), (Some(0), Some(true)));
+        assert!(frames[0].1.is_empty());
+        assert!(wire.events.lock().unwrap().is_empty());
+    }
+
+    /// A transport with no bulk channel is told so, not left waiting: `fs.readFile`'s
+    /// `no-binary-channel` rule, for the same reason.
+    #[tokio::test]
+    async fn an_asset_read_on_a_text_only_connection_is_refused_not_dropped() {
+        let (_, roots) = fixture("asset-read-text");
+        let shared = shared_for(roots);
+        let wire = Arc::new(TextWire::default());
+        shared.answer_asset_read(&asset_read("desktop-pet", "icon.svg"), wire.clone(), &now).await;
+        let events = wire.events.lock().unwrap().clone();
+        let [DaemonEvent::SessionEvent(refusal)] = events.as_slice() else { panic!("{events:?}") };
+        assert_eq!((refusal.event.kind, refusal.request_id.as_deref()), (EventKind::Error, Some("a-1")));
+        assert!(message_of(&events[0]).contains("cannot carry"), "{}", message_of(&events[0]));
+    }
+
+    /// A package entry that is a symlink resolves wherever it points, and `readable_paths` only
+    /// vouches for the lexical path. The read is contained after resolution: a frame document that
+    /// is really a file outside the package is refused, and nothing of it reaches the wire.
+    ///
+    /// Unix only because creating a symlink on Windows needs a privilege the CI runners and most
+    /// developer accounts do not hold; the containment check itself runs on every platform, and the
+    /// happy-path cases above pass through it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_asset_that_is_a_symlink_out_of_the_package_is_refused() {
+        let (state, roots) = fixture("asset-read-symlink");
+        let secret = state.join("user.json");
+        std::fs::write(&secret, b"{\"signing_key\":\"hunter2\"}").unwrap();
+        let frame = roots.bundled.clone().unwrap().join("desktop-pet").join("frame").join("desktop-pet.widget.html");
+        std::fs::remove_file(&frame).unwrap();
+        std::os::unix::fs::symlink(&secret, &frame).unwrap();
+        let shared = shared_for(roots);
+        let wire = Arc::new(BinaryWire::default());
+        shared.answer_asset_read(&asset_read("desktop-pet", "frame/desktop-pet.widget.html"), wire.clone(), &now).await;
+        assert!(wire.frames.lock().unwrap().is_empty(), "no byte of the target was served");
+        let events = wire.events.lock().unwrap().clone();
+        let [DaemonEvent::SessionEvent(refusal)] = events.as_slice() else { panic!("{events:?}") };
+        assert_eq!((refusal.event.kind, refusal.request_id.as_deref()), (EventKind::Error, Some("a-1")));
+        assert!(message_of(&events[0]).contains("outside the package"), "{}", message_of(&events[0]));
+    }
+
+    /// An oversized package file is one refusal and no frames. (`read_asset` checks the size from
+    /// the metadata before reading, so this costs a `stat` rather than the allocation the cap
+    /// exists to prevent -- a property this test cannot observe, only the refusal.)
+    #[tokio::test]
+    async fn an_asset_over_the_cap_is_refused() {
+        let (_, roots) = fixture("asset-read-cap");
+        let frame = roots.bundled.clone().unwrap().join("desktop-pet").join("frame").join("desktop-pet.widget.html");
+        // A sparse file one byte over the cap: sized without writing 64 MiB to disk.
+        let file = std::fs::File::create(&frame).unwrap();
+        file.set_len(PLUGIN_ASSET_MAX_BYTES as u64 + 1).unwrap();
+        drop(file);
+        let shared = shared_for(roots);
+        let wire = Arc::new(BinaryWire::default());
+        shared.answer_asset_read(&asset_read("desktop-pet", "frame/desktop-pet.widget.html"), wire.clone(), &now).await;
+        assert!(wire.frames.lock().unwrap().is_empty());
+        let events = wire.events.lock().unwrap().clone();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(message_of(&events[0]).contains("larger than a plugin asset may be"), "{}", message_of(&events[0]));
+    }
+
+    /// Over a relay **any role** reads an asset -- a collaborator's Store shows the same icons and
+    /// opens the same panes as the owner's -- and the frames go out on the caller's own bulk channel
+    /// (`RelayFsContext`, the `fs.readFile` route). A stranger with no role falls through, as every
+    /// other `machine.plugins.*` command does for them.
+    #[tokio::test]
+    async fn over_a_relay_any_role_reads_an_asset_and_a_stranger_falls_through() {
+        use cadre_forwarder::ForwarderHost as _;
+        let (_, roots) = fixture("relay-asset");
+        let (host, inner, _) = relay_host(roots, Vec::new());
+        let wire = Arc::new(RelayWire::default());
+        host.handle(ClientCommand::MachinePluginsAssetReadCmd(asset_read("desktop-pet", "icon.svg")), &wire.caller("mate")).await;
+        let frames = wire.binary_settled().await;
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(frames[0].0.r#type, PLUGIN_ASSET_CHUNK);
+        assert_eq!(frames[0].1, b"<svg/>");
+        assert!(wire.events().is_empty(), "no refusal beside the frames");
+        assert!(inner.seen.lock().unwrap().is_empty());
+
+        // A read for another machine is refused by the machine fence, like every command here.
+        let mut elsewhere = asset_read("desktop-pet", "icon.svg");
+        elsewhere.machine_id = "m-other".to_string();
+        let wire = Arc::new(RelayWire::default());
+        host.handle(ClientCommand::MachinePluginsAssetReadCmd(elsewhere), &wire.caller("mate")).await;
+        let events = wire.events();
+        let [refused] = events.as_slice() else { panic!("{events:?}") };
+        assert!(message_of(refused).contains("addressed to machine m-other"), "{}", message_of(refused));
+        assert!(wire.frames.lock().unwrap().is_empty());
+
+        let wire = Arc::new(RelayWire::default());
+        host.handle(ClientCommand::MachinePluginsAssetReadCmd(asset_read("desktop-pet", "icon.svg")), &wire.caller("nobody")).await;
+        assert!(wire.events().is_empty());
+        assert!(wire.frames.lock().unwrap().is_empty());
+        assert_eq!(inner.seen.lock().unwrap().as_slice(), ["machine.plugins.asset.read"]);
     }
 }

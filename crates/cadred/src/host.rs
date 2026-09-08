@@ -755,6 +755,21 @@ impl SessionHost for DaemonHost {
                     return;
                 }
             }
+            // A package's frame document or icon, as `plugin.asset.chunk` frames on this
+            // connection's bulk channel -- the `fs.readFile` route, through the same `FsContext`.
+            // **Spawned** for the Node pair's reason: the read blocks, and nothing else on this
+            // connection should wait behind a 64 MiB file. Not gated on the enable bit: the Store
+            // shows a disabled plugin's icon.
+            ClientCommand::MachinePluginsAssetReadCmd(cmd) => {
+                if let Some(shared) = &self.plugins {
+                    let shared = Arc::clone(shared);
+                    let ctx = FsContext::of(ctx);
+                    let cmd = cmd.clone();
+                    let now = Arc::clone(&self.now);
+                    tokio::spawn(async move { shared.answer_asset_read(&cmd, ctx, &*now).await });
+                    return;
+                }
+            }
             // **Spawned rather than answered inline**, and the only `machine.*` command that is.
             // It makes a request to a third-party host, so holding the transport's read loop for
             // it would stall every other command on this connection behind somebody else's
@@ -1330,6 +1345,57 @@ mod tests {
         };
         assert_eq!((broadcast.request_id.as_deref(), broadcast.revision), (None, Some(1)));
         assert!(broadcast.plugins.iter().any(|plugin| plugin.manifest.id == "asset-studio" && plugin.enabled));
+    }
+
+    /// The local socket streams a package file through the same `FsContext` `fs.readFile` uses:
+    /// the frames land on this connection's bulk channel and the text channel stays quiet. The
+    /// arm is spawned, so the test waits for the frames rather than reading them in the same
+    /// breath -- and a host built with no plugin system falls through instead of answering.
+    #[tokio::test]
+    async fn a_local_asset_read_streams_frames_on_the_connections_bulk_channel() {
+        #[derive(Default)]
+        struct BulkCollector {
+            events: Mutex<Vec<DaemonEvent>>,
+            frames: Mutex<Vec<(cadre_protocol::generated::BinaryFrameHeader, Vec<u8>)>>,
+        }
+        impl cadre_transport::ReplyChannel for BulkCollector {
+            fn reply(&self, event: &DaemonEvent) {
+                self.events.lock().unwrap().push(event.clone());
+            }
+            fn supports_binary(&self) -> bool {
+                true
+            }
+            fn reply_binary(&self, header: &cadre_protocol::generated::BinaryFrameHeader, payload: &[u8]) {
+                self.frames.lock().unwrap().push((header.clone(), payload.to_vec()));
+            }
+        }
+        let (_, roots) = crate::plugins::test_support::fixture("host-asset-read");
+        let registry = Arc::new(crate::adapters::create_adapter_registry());
+        let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
+        let host = DaemonHost::new(manager.clone(), None, Arc::new(info_stub), Arc::new(|| {}))
+            .with_plugins(Arc::new(crate::plugins::PluginsShared::with_roots(roots, manager)));
+        let replies = Arc::new(BulkCollector::default());
+        let ctx = Arc::new(ReplyContext::new("window-a".into(), true, Arc::clone(&replies) as Arc<dyn cadre_transport::ReplyChannel>));
+        let read = cadre_protocol::generated::MachinePluginsAssetReadCmd {
+            r#type: cadre_protocol::generated::MachinePluginsAssetReadCmd::TYPE.to_string(),
+            machine_id: "m-1".to_string(),
+            plugin_id: "desktop-pet".to_string(),
+            request_id: "a-1".to_string(),
+            path: "icon.svg".to_string(),
+        };
+        host.handle(ClientCommand::MachinePluginsAssetReadCmd(read), &ctx);
+        for _ in 0..50 {
+            if !replies.frames.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let frames = replies.frames.lock().unwrap().clone();
+        let [(header, payload)] = frames.as_slice() else { panic!("expected one frame, got {frames:?}") };
+        assert_eq!((header.r#type.as_str(), header.request_id.as_str(), header.seq, header.r#final), (crate::plugins::PLUGIN_ASSET_CHUNK, "a-1", Some(0), Some(true)));
+        assert_eq!(header.content_type.as_deref(), Some("image/svg+xml"));
+        assert_eq!(payload, b"<svg/>");
+        assert!(replies.events.lock().unwrap().is_empty(), "no text event beside a successful read");
     }
 
     #[tokio::test]
