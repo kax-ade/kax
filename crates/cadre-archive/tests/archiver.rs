@@ -22,6 +22,9 @@
 //! | `chunk_already_confirmed` arm removed | `resyncs_counters_after_a_lost_confirmation` |
 //! | `generate_symmetric_key()` → reuse the current key in `rotate_key` | `rotates_k_s_leaving_earlier_chunks_readable` |
 //! | `new_key_id <= state.key_id` echo guard removed | `ignores_the_rotate_echo_for_an_epoch_it_claimed_itself` |
+//! | the `posted == 0` check dropped from `post_key_wraps` | `refuses_an_epoch_that_no_recovery_key_could_open` |
+//! | `post_key_wrap` reporting `Ok(true)` for an unconvertible key | `refuses_an_epoch_whose_only_recovery_key_cannot_be_sealed_to` |
+//! | the unconvertible-key skip made a hard `Err` | `archives_when_one_of_two_recovery_keys_is_unusable` |
 //!
 //! Two of these did **not** fail on the first attempt and the tests were strengthened until they
 //! did, which is the whole reason for running the exercise:
@@ -117,6 +120,110 @@ async fn creates_an_archive_and_posts_the_owner_key_wrap() {
     // A fresh archive is created without a parent; the field must be *absent*, not null.
     assert!(body.get("parentSessionId").is_none(), "{body}");
 
+    let Call::PostKeyWrap(_, wrap) = &client.calls_named("postKeyWrap")[0] else {
+        unreachable!()
+    };
+    assert_eq!(wrap["recipient"], "owner");
+    archiver.stop();
+}
+
+/// The durability precondition: an epoch with no wrap is refused rather than archived.
+///
+/// Not a hypothetical input. An owner who never provisioned recovery has a NULL
+/// `recoveryPublicKey`, and `recoveryMode` defaults to `none` so there is no org key either — two
+/// such users existed on the dev relay when this was written. The old code posted **zero** wraps
+/// and returned `Ok(())`, so the chunks uploaded, the manifest looked healthy, and nothing could
+/// ever open them. The plaintext only ever existed on a daemon that is eventually wiped, so the
+/// loss is silent, total and unrepairable.
+///
+/// Refusing here is safe for the session: `cadre-daemon`'s `archive.rs` de-registers the archiver,
+/// prints the failure and calls `allow_session_grants_at_epoch_zero`, so the conversation runs on
+/// with no archive rather than dying.
+#[tokio::test]
+async fn refuses_an_epoch_that_no_recovery_key_could_open() {
+    let client = MockClient::new();
+    client.script(|s| {
+        s.find_archive.always_ok(None);
+        // Neither an owner nor an org recovery key: nothing to seal K_s to.
+        s.create_archive.always_ok(archive_info(None));
+        s.post_key_wrap.always_ok(());
+    });
+    let archiver = SessionArchiver::new(
+        init("S", "M", generate_symmetric_key()),
+        deps(client.clone(), ZeroTranscript::new(4096)),
+    );
+
+    let started = archiver.start().await;
+
+    assert!(
+        started.is_err(),
+        "an archive with no recovery key must fail rather than store unopenable ciphertext"
+    );
+    assert_eq!(
+        archiver.state().expect("state").status,
+        ArchiverStatus::Failed
+    );
+    assert_eq!(client.count("postKeyWrap"), 0, "there was nothing to seal to");
+
+    // The real damage was never the missing wrap, it was the chunks that followed it.
+    archiver.tick().await;
+    assert_eq!(client.count("registerChunk"), 0);
+    assert_eq!(client.count("putObject"), 0);
+}
+
+/// The same refusal when a key is *present but unusable*, which is a separate path to zero wraps.
+///
+/// `post_key_wrap` returns early for a recipient key that will not convert to Curve25519 — a
+/// malformed or small-order point — and that early return is deliberate: one bad key must not take
+/// down archiving for a session whose *other* recovery key is good. But when it is the only key,
+/// the outcome is byte-identical to having none, and counting keys rather than wraps would miss it.
+#[tokio::test]
+async fn refuses_an_epoch_whose_only_recovery_key_cannot_be_sealed_to() {
+    let client = MockClient::new();
+    client.script(|s| {
+        s.find_archive.always_ok(None);
+        s.create_archive
+            .always_ok(archive_info(Some("not-a-public-key".to_owned())));
+        s.post_key_wrap.always_ok(());
+    });
+    let archiver = SessionArchiver::new(
+        init("S", "M", generate_symmetric_key()),
+        deps(client.clone(), ZeroTranscript::new(4096)),
+    );
+
+    let started = archiver.start().await;
+
+    assert!(
+        started.is_err(),
+        "a key that cannot be sealed to is not a wrap recipient"
+    );
+    assert_eq!(client.count("postKeyWrap"), 0);
+    archiver.tick().await;
+    assert_eq!(client.count("registerChunk"), 0);
+}
+
+/// The precondition is "at least one", not "all": a good owner key carries the epoch even though
+/// the org key beside it is unusable. Without this the fix above would be a denial of service on
+/// every workspace that ever stored a malformed org key.
+#[tokio::test]
+async fn archives_when_one_of_two_recovery_keys_is_unusable() {
+    let client = MockClient::new();
+    let owner = generate_signing_key_pair();
+    let mut info = archive_info(Some(owner.public_key));
+    info.org_recovery_public_key = Some("not-a-public-key".to_owned());
+    client.script(|s| {
+        s.find_archive.always_ok(None);
+        s.create_archive.always_ok(info);
+        s.post_key_wrap.always_ok(());
+    });
+    let archiver = SessionArchiver::new(
+        init("S", "M", generate_symmetric_key()),
+        deps(client.clone(), ZeroTranscript::new(0)),
+    );
+
+    archiver.start().await.expect("start");
+
+    assert_eq!(client.count("postKeyWrap"), 1);
     let Call::PostKeyWrap(_, wrap) = &client.calls_named("postKeyWrap")[0] else {
         unreachable!()
     };
