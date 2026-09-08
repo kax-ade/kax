@@ -8,7 +8,8 @@ export function installGearZeroSyncFixture() {
   if (installed) return;
   installed = true;
   const previous = pluginHostRuntime();
-  const state: State = { projectId: "fixture", title: "Little Forest", configured: true,
+  const state: State = { projectId: "fixture", title: "鱼塘小馆", configured: true,
+    presentation: { title: "鱼塘小馆", language: "zh", description: "在蘑菇屋边钓鱼，收集田园食材，为小馆的客人做菜。", localizedTitles: { zh: "鱼塘小馆", en: "Pond & Plate" } },
     build: { kind: "npm", outputDir: "dist" }, server: "https://zero-staging.alayalab.ai", phase: "ready",
     head: "b718c04503e86219a661cb8d92b1706c90a05a81", conflicts: [],
     binding: { gameId: "fixture_game", roomPath: "/coop/fixture", versionId: "fixture_version" },

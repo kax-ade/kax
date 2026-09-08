@@ -16,6 +16,11 @@ for (const width of [1280, 720]) {
     await expect(view.locator("#configuration")).not.toHaveAttribute("open", "");
     expect(await view.locator("main").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     await iframe.screenshot({ path: `screenshots/gear-zero-sync-${width}.png` });
+    await view.locator("#configuration > summary").click();
+    await expect(view.locator("#title")).toHaveValue("鱼塘小馆");
+    await expect(view.locator('#localized input[data-language="en"]')).toHaveValue("Pond & Plate");
+    await expect(view.locator("#description")).toHaveValue(/蘑菇屋/);
+    await iframe.screenshot({ path: `screenshots/gear-zero-sync-presentation-${width}.png` });
     expect(errors).toEqual([]);
   });
 }

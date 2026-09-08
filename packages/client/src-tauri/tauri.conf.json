@@ -30,7 +30,8 @@
     "externalBin": ["binaries/cadre"],
     "resources": {
       "plugin-bundles/asset-studio/": "plugin-bundles/asset-studio/",
-      "plugin-bundles/ui-studio/": "plugin-bundles/ui-studio/"
+      "plugin-bundles/ui-studio/": "plugin-bundles/ui-studio/",
+      "plugin-bundles/gear-zero-sync/": "plugin-bundles/gear-zero-sync/"
     },
     "macOS": {
       "minimumSystemVersion": "13.0"
