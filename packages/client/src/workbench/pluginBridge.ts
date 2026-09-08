@@ -1,7 +1,19 @@
 import { samePluginScope, validPluginScope } from "./pluginContext.js";
+import { machinePlugin } from "./pluginRegistry.js";
 import { PLUGIN_FRAME_DOCUMENT_MESSAGE, PLUGIN_FRAME_LOADED_MESSAGE } from "../plugins/frameLoader.js";
+import { requirePluginHostRuntime } from "../plugins/hostRuntime.js";
 /**
  * The generic host-side half of a plugin editor's message bridge.
+ *
+ * A call names a method, and the method is looked up in two places, in order. First the registry
+ * of handlers client TypeScript installed for that (plugin, contribution, method) -- the built-in
+ * plugins' bridges live there. Failing that, if the machine's roster says the plugin declares a
+ * `service`, the call is **forwarded** to the daemon as a `plugin.call` under the identity this
+ * session validated, and the daemon's method whitelist decides whether the service answers it. A
+ * third-party package with a service and a frame therefore ships no host code at all: its frame
+ * speaks the same wire shape a built-in's does, and every check below -- envelope size, identity,
+ * freshness, replay, the JSON-only result bound -- applies to the forward exactly as it applies to
+ * a registered handler. See {@link forwardingRegistration}.
  */
 
 export interface PluginBridgeIdentity {
@@ -465,11 +477,13 @@ function methodKey(pluginId: string, contributionId: string, method: string): st
 }
 
 /**
- * Phase C's plug-in point: register a handler for one (plugin, contribution, method) triple.
+ * Register a handler for one (plugin, contribution, method) triple. The built-in plugins' bridges
+ * install theirs here -- most at boot from `plugins/hostInstall.ts`, the desktop pet's from its
+ * widget layer.
  *
- * Nothing calls this yet -- Asset Studio's domain methods are out of scope here -- which is the
- * point: every call this bridge receives today finds no registration and is refused with "no
- * handler registered", the generic disabled/refused semantics the task asks for, rather than a
+ * A registration always wins over the service forward below: a call whose method is registered
+ * runs the handler, and a call whose method is not is forwarded only when the plugin declares a
+ * service -- otherwise it is refused with "no handler registered", never answered by a
  * placeholder that pretends to succeed.
  */
 export function registerPluginBridgeMethod(
@@ -511,6 +525,38 @@ function getPluginBridgeMethod(
   method: string,
 ): PluginBridgeMethodRegistration | undefined {
   return methodRegistry.get(methodKey(pluginId, contributionId, method));
+}
+
+/**
+ * A plugin with no client code of its own: an unregistered method becomes a `plugin.call` to the
+ * machine's daemon, which enforces the manifest's method whitelist. Only for a plugin whose roster
+ * entry declares a service; JSON in, JSON out, within the envelope ceiling (spec 2026-09-08 §3.4).
+ *
+ * Deliberately a *bare* registration. No `inputBytesLimit`, so a request carrying `bytes` is
+ * refused by the same check every JSON-only method gets -- binary transfer for third-party
+ * services is not on this path. No `requiresWrite`: the write refusal is the daemon's (its
+ * authorizer answers `read-only-role`), and the bridge has no manifest-side fact it could gate
+ * on without duplicating that decision and risking a different answer. No `retainOnReload`, so a
+ * reload revokes it with everything else.
+ *
+ * `undefined` -- and therefore the usual "no handler registered" refusal -- when the frame has no
+ * machine, no roster has been read for its machine, the roster does not list the plugin, or the
+ * plugin declares no service. A pending roster is refused rather than awaited: a frame that is
+ * up before its machine's `machine.plugins.result` has landed retries, exactly as it would for
+ * any other refusal, and the bridge holds no promise open on its behalf.
+ */
+function forwardingRegistration(request: PluginBridgeCallRequest): PluginBridgeMethodRegistration | undefined {
+  if (request.machineId === undefined) return undefined;
+  const plugin = machinePlugin(request.machineId, request.pluginId);
+  if (!plugin?.manifest.contributions.some((contribution) => contribution.kind === "service")) return undefined;
+  return {
+    handler: (params, identity) => {
+      // The guard has already matched `identity.machineId` against the request's, and the
+      // request's was a string two lines up; this narrows the type, it does not re-decide.
+      if (identity.machineId === undefined) throw new Error(`${request.method} needs a plugin bound to a machine.`);
+      return requirePluginHostRuntime().call(identity as PluginMachineBridgeIdentity, request.method, params);
+    },
+  };
 }
 
 function retainsLocalSnapshot(registration: PluginBridgeMethodRegistration): boolean {
@@ -646,7 +692,12 @@ export class PluginBridgeSession {
     const refusal = this.guard(request);
     if (refusal) return refusal;
 
-    const registration = getPluginBridgeMethod(request.pluginId, request.contributionId, request.method);
+    // A registered handler first; failing that, the daemon forward for a plugin with a service
+    // (`forwardingRegistration`). Neither, and the refusal names the method, which is not a leak:
+    // the frame chose the string. Note the identity handed to the handler below is `this.identity`,
+    // the one the guard matched the request against -- never the request's own fields.
+    const registration = getPluginBridgeMethod(request.pluginId, request.contributionId, request.method)
+      ?? forwardingRegistration(request);
     if (!registration) return this.reject(request, `no handler registered for "${request.method}"`);
     if (this.reloading && (!retainsLocalSnapshot(registration) || request.bytes === undefined)) return undefined;
     if (request.bytes !== undefined && (!(request.bytes instanceof ArrayBuffer)

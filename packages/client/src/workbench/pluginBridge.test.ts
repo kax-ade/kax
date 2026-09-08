@@ -36,11 +36,17 @@ import {
   type PluginBridgeBlobFrame,
   type PluginBridgeCallRequest,
   type PluginBridgeCallResult,
+  type PluginBridgeIdentity,
 } from "./pluginBridge.js";
 import { PLUGIN_FRAME_DOCUMENT_MESSAGE, PLUGIN_FRAME_LOADED_MESSAGE } from "../plugins/frameLoader.js";
+import { resetPluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
+import { resetPluginRegistry, setMachinePlugins } from "./pluginRegistry.js";
+import type { PluginContributionMsg, PluginManifestMsg } from "@cadre/protocol";
 
 afterEach(() => {
   resetPluginBridgeMethods();
+  resetPluginHostRuntime();
+  resetPluginRegistry();
   vi.unstubAllGlobals();
 });
 
@@ -1020,6 +1026,138 @@ describe("PluginBridgeSession binary results", () => {
     // The authority this call was answered under is gone, so the bytes go nowhere -- and nothing
     // was minted in this page that would now need freeing.
     expect(await pending).toBeUndefined();
+  });
+});
+
+/**
+ * The forward for a plugin with no client code (spec 2026-09-08 §3.4): an unregistered method
+ * becomes a `plugin.call` when the roster says the plugin has a service, and stays the refusal it
+ * always was otherwise. A third-party package's frame speaks the same shape the built-in bridges
+ * do, so everything below reuses the session's normal dispatch path.
+ */
+describe("PluginBridgeSession forwarding to a service", () => {
+  /** A frame of the third-party plugin `p`, bound to machine `m`. */
+  const FORWARD_IDENTITY: PluginBridgeIdentity = {
+    pluginId: "p",
+    contributionId: "p.editor",
+    instanceId: "instance-p",
+    machineId: "m",
+    workspacePath: "/w",
+  };
+
+  function stubRuntime(): PluginHostRuntime {
+    return {
+      canWrite: () => true,
+      call: async () => null,
+      upload: async () => null,
+      download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }),
+      sendInput: () => false,
+    };
+  }
+
+  /** A valid manifest for `p` with one editor frame, plus whatever contributions the case adds. */
+  function manifestWith(...extra: PluginContributionMsg[]): PluginManifestMsg {
+    return {
+      id: "p",
+      name: "P",
+      version: "1.0.0",
+      engines: { cadre: "*" },
+      permissions: [],
+      contributions: [
+        { kind: "editor", id: "p.editor", title: "P", entry: "frame/p.html", scope: { min: "project", max: "session" } },
+        ...extra,
+      ],
+    };
+  }
+
+  const SERVICE: PluginContributionMsg = {
+    kind: "service", id: "p.service", name: "S", runtime: "node", entry: "service/s.mjs",
+    methods: [{ name: "status", access: "read" }], scope: { min: "project", max: "session" },
+  };
+
+  function forwardRequest(over: Partial<PluginBridgeCallRequest> = {}): PluginBridgeCallRequest {
+    // `sessionId: undefined` on purpose: `request()` defaults to the studio's session, and this
+    // frame is project-scoped, so leaving it would fail the scope guard rather than exercise dispatch.
+    return request({ ...FORWARD_IDENTITY, sessionId: undefined, nonce: `fwd-${String(Math.random())}`, method: "status", params: { a: 1 }, ...over });
+  }
+
+  it("forwards an unregistered method as a plugin.call when the plugin declares a service, and refuses otherwise", async () => {
+    const call = vi.fn(async () => ({ answered: true }));
+    setPluginHostRuntime({ ...stubRuntime(), call });
+    setMachinePlugins("m", [{ manifest: manifestWith(SERVICE), enabled: true }]);
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
+
+    const answered = await session.handle(forwardRequest({ method: "status", params: { a: 1 } }));
+    expect(answered).toMatchObject({ type: "cadre-plugin-bridge.result", result: { answered: true } });
+    expect(call).toHaveBeenCalledWith(expect.objectContaining({ pluginId: "p", contributionId: "p.editor" }), "status", { a: 1 });
+
+    setMachinePlugins("m", [{ manifest: manifestWith(), enabled: true }]); // no service contribution
+    const refused = await session.handle(forwardRequest({ method: "status" }));
+    expect(refused).toMatchObject({ type: "cadre-plugin-bridge.error", message: 'no handler registered for "status"' });
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses when no roster has been read for the machine, and for a plugin the roster does not list", async () => {
+    const call = vi.fn(async () => ({ answered: true }));
+    setPluginHostRuntime({ ...stubRuntime(), call });
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
+
+    expect(await session.handle(forwardRequest())).toMatchObject({ type: "cadre-plugin-bridge.error", message: 'no handler registered for "status"' });
+    setMachinePlugins("m", [{ manifest: { ...manifestWith(SERVICE), id: "someone-else" }, enabled: true }]);
+    expect(await session.handle(forwardRequest())).toMatchObject({ type: "cadre-plugin-bridge.error", message: 'no handler registered for "status"' });
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("lets a registered method win over the forward", async () => {
+    const call = vi.fn(async () => ({ answered: "daemon" }));
+    setPluginHostRuntime({ ...stubRuntime(), call });
+    setMachinePlugins("m", [{ manifest: manifestWith(SERVICE), enabled: true }]);
+    const handler = vi.fn(async () => ({ answered: "client" }));
+    registerPluginBridgeMethod("p", "p.editor", "status", { handler });
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
+
+    const answered = await session.handle(forwardRequest());
+    expect(answered).toMatchObject({ type: "cadre-plugin-bridge.result", result: { answered: "client" } });
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("forwards the session's validated identity, not a value re-read from the request", async () => {
+    const call = vi.fn<Parameters<PluginHostRuntime["call"]>, Promise<unknown>>(async () => null);
+    setPluginHostRuntime({ ...stubRuntime(), call });
+    setMachinePlugins("m", [{ manifest: manifestWith(SERVICE), enabled: true }]);
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
+
+    await session.handle(forwardRequest({ params: undefined }));
+    expect(call).toHaveBeenCalledTimes(1);
+    // The very object the session was constructed with -- the guard has already matched the
+    // request's fields against it, and the daemon must see what was matched, never what was sent.
+    expect(call.mock.calls[0]?.[0]).toBe(FORWARD_IDENTITY);
+    expect(call.mock.calls[0]?.[1]).toBe("status");
+    expect(call.mock.calls[0]?.[2]).toBeUndefined();
+  });
+
+  it("collapses a rejected forward to the generic failure, never the daemon's text", async () => {
+    const call = vi.fn(async () => { throw new Error("read-only-role: token sk-secret at /home/x"); });
+    setPluginHostRuntime({ ...stubRuntime(), call });
+    setMachinePlugins("m", [{ manifest: manifestWith(SERVICE), enabled: true }]);
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
+
+    const outcome = await session.handle(forwardRequest());
+    expect(outcome).toMatchObject({ type: "cadre-plugin-bridge.error", message: PLUGIN_BRIDGE_GENERIC_FAILURE });
+    expect(JSON.stringify(outcome)).not.toContain("sk-secret");
+    expect(JSON.stringify(outcome)).not.toContain("read-only-role");
+  });
+
+  it("is JSON-only: a forwarded request carrying bytes is refused before the daemon sees it", async () => {
+    const call = vi.fn(async () => ({ answered: true }));
+    setPluginHostRuntime({ ...stubRuntime(), call });
+    setMachinePlugins("m", [{ manifest: manifestWith(SERVICE), enabled: true }]);
+    const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
+
+    const outcome = await session.handle(forwardRequest({ bytes: bytes(8, 1) }));
+    expect(outcome).toMatchObject({ type: "cadre-plugin-bridge.error", message: "binary input is not permitted or exceeds the method limit" });
+    expect(call).not.toHaveBeenCalled();
   });
 });
 
