@@ -145,7 +145,7 @@ describe("controller machine.plugins", () => {
       requestId: cmd.requestId,
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }],
     });
-    await expect(write).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }] });
+    await expect(write).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }], broken: [] });
     expect(store.getState().machines.get("m-1")!.plugins).toEqual([{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }]);
   });
 
@@ -162,7 +162,36 @@ describe("controller machine.plugins", () => {
       requestId: cmd.requestId,
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
     });
-    await expect(p).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }] });
+    // No `broken` on the wire -- a daemon that predates the package loader -- reads as none broken.
+    await expect(p).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken: [] });
+  });
+
+  it("carries the directories the daemon could not load onto the machine row, and none when the result omits them", async () => {
+    const { controller, engine, sent, store } = harness();
+    store.getState().setMachines([machineRow("m-1")]);
+    const broken = [{ directory: "/home/ada/.cadre/plugins/sprite-tools", reason: "manifest.json: invalid JSON at line 3" }];
+
+    const read = controller.readMachinePlugins("m-1");
+    engine.emit({
+      type: "machine.plugins.result",
+      machineId: "m-1",
+      requestId: sent().requestId,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+      broken,
+    });
+    await expect(read).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken });
+    expect(store.getState().machines.get("m-1")!.pluginsBroken).toEqual(broken);
+
+    // The next result names nothing broken: the row says so rather than keeping the old list.
+    const again = controller.readMachinePlugins("m-1");
+    engine.emit({
+      type: "machine.plugins.result",
+      machineId: "m-1",
+      requestId: sent().requestId,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+    });
+    await again;
+    expect(store.getState().machines.get("m-1")!.pluginsBroken).toEqual([]);
   });
 
   it("writes the answer onto the machine's roster row, so the session header can see it turn on", async () => {
@@ -340,7 +369,7 @@ describe("controller machine.plugins", () => {
     expect(store.getState().machines.get("m-1")!.plugins).toEqual([
       { manifest: ASSET_STUDIO_MANIFEST, enabled: true },
     ]);
-    await expect(read).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }] });
+    await expect(read).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken: [] });
   });
 
   it("leaves the roster alone when a result answers nothing this client asked", async () => {
@@ -503,7 +532,7 @@ describe("controller automatic plugin roster", () => {
       requestId: pluginReads(engine)[0].requestId,
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
     });
-    await expect(explicit).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }] });
+    await expect(explicit).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken: [] });
 
     // A roster already known is still re-read on demand: Settings asking again is a refresh.
     void controller.readMachinePlugins("m-1").catch(() => {});

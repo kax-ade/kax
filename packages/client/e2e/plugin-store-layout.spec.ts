@@ -28,8 +28,29 @@ for (const width of [320, 720, 1280]) {
     }
     const installed = page.getByRole("region", { name: "Installed on Studio Workstation" });
     for (const name of names) await expect(installed.getByText(name, { exact: true })).toBeVisible();
-    const glyphs = await catalog.locator('button:first-of-type > span[aria-hidden] > svg').evaluateAll((els) => els.map((el) => el.innerHTML));
-    expect(glyphs).toHaveLength(names.length);
-    expect(new Set(glyphs).size).toBe(names.length);
+    // Every roster entry here is a bundled package, and the tile and the card each say so.
+    await expect(installed.getByText("Bundled", { exact: true })).toHaveCount(names.length);
+    await expect(catalog.getByText("Bundled", { exact: true })).toHaveCount(names.length);
+    /*
+      One piece of artwork per card, and no two alike. Six packages ship an `icon.svg`, which the
+      scenario's asset source serves from `plugins/<dir>/dist/` and `PluginIcon` draws as an `<img>`
+      on a `blob:` URL it minted; gear-zero-sync names no icon and wears the Lucide glyph for its
+      first contribution's kind instead. Waited for rather than sampled: the images arrive after a
+      fetch, and a count taken before it lands would pass on fallbacks alone.
+    */
+    const artwork = catalog.locator('button:first-of-type > span[aria-hidden]');
+    await expect(artwork).toHaveCount(names.length);
+    const images = artwork.locator('img[data-testid="plugin-icon-image"]');
+    await expect(images).toHaveCount(names.length - 1);
+    await expect(artwork.locator('svg[data-testid="plugin-icon-fallback"]')).toHaveCount(1);
+    for (const src of await images.evaluateAll((els) => els.map((el) => (el as HTMLImageElement).src))) expect(src).toMatch(/^blob:/);
+    // The bytes behind each URL are a distinct SVG document -- `PluginIcon` swaps a picture that
+    // fails to decode for the glyph, so six `<img>`s that stayed put are six that drew.
+    const pictures = await images.evaluateAll(async (els) => Promise.all(els.map(async (el) => {
+      const response = await fetch((el as HTMLImageElement).src);
+      return response.text();
+    })));
+    for (const picture of pictures) expect(picture).toContain("<svg");
+    expect(new Set(pictures).size).toBe(names.length - 1);
   });
 }

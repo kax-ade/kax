@@ -1,4 +1,4 @@
-import type { MachinePluginStateMsg, NodeRuntimeResolutionMsg, SessionSummary } from "@cadre/protocol";
+import type { MachinePluginBrokenMsg, MachinePluginStateMsg, NodeRuntimeResolutionMsg, PluginInstalledMsg, SessionSummary } from "@cadre/protocol";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -151,6 +151,8 @@ function enabled(value: boolean): MachinePluginStateMsg {
 
 function seed(options: {
   plugins?: readonly MachinePluginStateMsg[];
+  /** Package directories the daemon could not load, as `machine.plugins.result` reports them. */
+  broken?: readonly MachinePluginBrokenMsg[];
   online?: boolean;
   session?: boolean;
   remote?: boolean;
@@ -173,6 +175,7 @@ function seed(options: {
     capabilities: [],
     lastSeenAt: "2026-09-03T00:00:00.000Z",
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
+    ...(options.broken === undefined ? {} : { pluginsBroken: options.broken }),
   }], options.remote ? SERVER.serverId : undefined);
   if (options.remote) {
     // The relay's own answer about this viewer's role on the machine, as `GET /machines/access` files it.
@@ -202,11 +205,11 @@ const SYSTEM_NODE: NodeRuntimeResolutionMsg = {
 
 function controller(overrides: Partial<Controller> = {}) {
   return {
-    readMachinePlugins: vi.fn(async () => ({ plugins: [PLUGIN] })),
+    readMachinePlugins: vi.fn(async () => ({ plugins: [PLUGIN], broken: [] })),
     // The real controller writes the answer into the store as it settles; a fake that only resolves
     // leaves the row's `nodeRuntime` absent, which is the "not asked yet" the page must stay quiet on.
     readMachineNode: vi.fn(async () => ({ resolution: SYSTEM_NODE, version: "v1", installing: false })),
-    setMachinePluginEnabled: vi.fn(async () => ({ plugins: [PLUGIN] })),
+    setMachinePluginEnabled: vi.fn(async () => ({ plugins: [PLUGIN], broken: [] })),
     readPluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),
     writePluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),
     switchContext: vi.fn(async () => {}),
@@ -315,6 +318,70 @@ describe("PluginStorePage", () => {
     expect(document.activeElement).toBe(tile);
   });
 
+  /**
+   * Where a package came from is on its tile and its card, for the two sources a person can act on.
+   * A bundled package cannot be uninstalled; a sideloaded one (a URL or a local directory) is theirs
+   * to keep in step. A registry install is the ordinary case and says nothing, and so does a roster
+   * from a daemon that predates packages and reports no `installed` at all.
+   */
+  it("badges bundled and sideloaded packages on the tile and the card, and nothing for a registry install", async () => {
+    const installed = (source: PluginInstalledMsg["source"]): PluginInstalledMsg =>
+      ({ version: "0.2.0", source, installedAt: "2026-09-01T00:00:00Z", platform: "any" });
+    const bundled: MachinePluginStateMsg = { ...enabled(true), installed: installed("bundled") };
+    const sideloaded: MachinePluginStateMsg = { ...FUTURE_PLUGIN, enabled: true, installed: installed("path") };
+    const fromRegistry: MachinePluginStateMsg = { ...THEME_PLUGIN, enabled: true, installed: installed("registry") };
+    mount(seed({ plugins: [bundled, sideloaded, fromRegistry] }));
+
+    const tileOf = async (name: string) => screen.findByRole("button", { name: `${name}, installed. View details` });
+    const cardOf = (name: string) => screen.getByRole("button", { name: `View details for ${name}` }).closest("li")!;
+    expect(within(await tileOf("Asset Studio")).getByText("Bundled")).toBeDefined();
+    expect(within(cardOf("Asset Studio")).getByText("Bundled")).toBeDefined();
+    expect(within(await tileOf("Desktop Pet")).getByText("Sideloaded")).toBeDefined();
+    expect(within(cardOf("Desktop Pet")).getByText("Sideloaded")).toBeDefined();
+    expect(within(await tileOf("Gear Zero Theme")).queryByTestId("plugin-source-badge")).toBeNull();
+    expect(within(cardOf("Gear Zero Theme")).queryByTestId("plugin-source-badge")).toBeNull();
+    // Four badges on the page: two plugins, each on its tile and its card.
+    expect(screen.getAllByTestId("plugin-source-badge")).toHaveLength(4);
+  });
+
+  it("wears no provenance badge for a roster whose daemon reports no install source", async () => {
+    mount(seed({ plugins: [enabled(true), FUTURE_PLUGIN] }));
+    await screen.findByRole("button", { name: "Asset Studio, installed. View details" });
+    expect(screen.queryByTestId("plugin-source-badge")).toBeNull();
+  });
+
+  /**
+   * A package directory the daemon found and refused is named, not dropped. Directory and reason are
+   * the daemon's own words about a path on its disk -- the reader's next move is to open that
+   * directory -- so both are shown verbatim. No action yet; that arrives with the install command.
+   */
+  it("lists the directories the daemon could not load, with their reasons, under the installed strip", async () => {
+    const broken: MachinePluginBrokenMsg[] = [
+      { directory: "/home/ada/.cadre/plugins/sprite-tools", reason: "manifest.json: contributions[0].entry must match frame/<name>.html" },
+      { directory: "/home/ada/.cadre/plugins/legacy-pixel", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)" },
+    ];
+    mount(seed({ plugins: [enabled(true)], broken }));
+
+    const section = await screen.findByRole("region", { name: "Not loaded" });
+    expect(within(section).getByText("Package directories on Studio that could not be loaded.")).toBeDefined();
+    const rows = within(section).getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]!).getByText("/home/ada/.cadre/plugins/sprite-tools").tagName).toBe("CODE");
+    expect(within(rows[0]!).getByText("manifest.json: contributions[0].entry must match frame/<name>.html").tagName).toBe("CODE");
+    expect(within(rows[1]!).getByText("/home/ada/.cadre/plugins/legacy-pixel")).toBeDefined();
+    // The section stands below the installed strip and above the catalogue.
+    const installed = screen.getByRole("region", { name: "Installed on Studio" });
+    const catalog = screen.getByRole("region", { name: "Official plugins" });
+    expect(installed.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(section.compareDocumentPosition(catalog) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows no Not loaded section when the daemon reports every directory loaded", async () => {
+    mount(seed({ plugins: [enabled(true)], broken: [] }));
+    await screen.findByRole("region", { name: "Installed on Studio" });
+    expect(screen.queryByRole("region", { name: "Not loaded" })).toBeNull();
+  });
+
   it("narrows the catalog by search text and by contribution type, and clears both at once", async () => {
     mount(seed({ plugins: [PLUGIN, FUTURE_PLUGIN] }));
     const user = userEvent.setup();
@@ -350,7 +417,7 @@ describe("PluginStorePage", () => {
       await pending;
       const plugins = [enabled(value)];
       store.getState().setMachinePlugins("m-1", plugins);
-      return { plugins };
+      return { plugins, broken: [] };
     });
     mount(store, controller({ setMachinePluginEnabled: write }));
     const user = userEvent.setup();
@@ -373,7 +440,7 @@ describe("PluginStorePage", () => {
 
   it("rechecks the active context before a stale install control can send", async () => {
     const store = seed({ plugins: [PLUGIN] });
-    const write = vi.fn(async () => ({ plugins: [enabled(true)] }));
+    const write = vi.fn(async () => ({ plugins: [enabled(true)], broken: [] }));
     mount(store, controller({ setMachinePluginEnabled: write }));
     const install = await screen.findByRole("button", { name: "Install Asset Studio" });
 
@@ -395,7 +462,7 @@ describe("PluginStorePage", () => {
       await pending;
       const plugins = [enabled(false)];
       store.getState().setMachinePlugins("m-1", plugins);
-      return { plugins };
+      return { plugins, broken: [] };
     });
     mount(store, controller({ setMachinePluginEnabled: write }));
     const uninstall = await screen.findByRole("button", { name: "Uninstall Asset Studio" });
@@ -434,7 +501,7 @@ describe("PluginStorePage", () => {
       .mockRejectedValueOnce(new Error("daemon timeout"))
       .mockImplementationOnce(async () => {
         store.getState().setMachinePlugins("m-1", [PLUGIN]);
-        return { plugins: [PLUGIN] } satisfies MachinePluginsSnapshot;
+        return { plugins: [PLUGIN], broken: [] } satisfies MachinePluginsSnapshot;
       });
     mount(store, controller({ readMachinePlugins: read }));
 
@@ -505,7 +572,7 @@ describe("PluginStorePage", () => {
     const readPluginConfig = vi.fn(async () => ({ values: { mode: "none" }, secretsSet: [] }));
     const writePluginConfig = vi.fn(async () => ({ values: { mode: "id:none" }, secretsSet: [] }));
     mount(seed({ plugins: [COLLIDING] }), controller({
-      readMachinePlugins: vi.fn(async () => ({ plugins: [COLLIDING] })),
+      readMachinePlugins: vi.fn(async () => ({ plugins: [COLLIDING], broken: [] })),
       readPluginConfig,
       writePluginConfig,
     }));
@@ -538,7 +605,7 @@ describe("PluginStorePage", () => {
     const writePluginConfig = vi.fn(async () => ({ values: { provider: "retired-engine" }, secretsSet: [] }));
     const readPluginConfigMock = vi.fn(async () => ({ values: { provider: "retired-engine" }, secretsSet: [] }));
     mount(seed({ plugins: [CONFIGURABLE] }), controller({
-      readMachinePlugins: vi.fn(async () => ({ plugins: [CONFIGURABLE] })),
+      readMachinePlugins: vi.fn(async () => ({ plugins: [CONFIGURABLE], broken: [] })),
       readPluginConfig: readPluginConfigMock,
       writePluginConfig,
     }));
@@ -569,7 +636,7 @@ describe("PluginStorePage", () => {
       secretsSet: ["apiKey"],
     }));
     mount(seed({ plugins: [CONFIGURABLE] }), controller({
-      readMachinePlugins: vi.fn(async () => ({ plugins: [CONFIGURABLE] })),
+      readMachinePlugins: vi.fn(async () => ({ plugins: [CONFIGURABLE], broken: [] })),
       readPluginConfig,
       writePluginConfig,
     }));
@@ -615,7 +682,7 @@ describe("PluginStorePage", () => {
 
   it("offers Apply for an enabled theme contribution, which sets the theme and takes its fonts", async () => {
     const store = seed({ plugins: [{ ...THEME_PLUGIN, enabled: true }] });
-    mount(store, controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [{ ...THEME_PLUGIN, enabled: true }] })) }));
+    mount(store, controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [{ ...THEME_PLUGIN, enabled: true }], broken: [] })) }));
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "View details for Gear Zero Theme" }));
     const dialog = screen.getByRole("dialog", { name: "Gear Zero Theme" });
@@ -645,7 +712,7 @@ describe("PluginStorePage", () => {
         contributions: [{ ...THEME_PLUGIN.manifest.contributions[0]!, id: "quiet.editorial" }],
       },
     };
-    mount(seed({ plugins: [colliding] }), controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [colliding] })) }));
+    mount(seed({ plugins: [colliding] }), controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [colliding], broken: [] })) }));
     await userEvent.setup().click(await screen.findByRole("button", { name: "View details for Gear Zero Theme" }));
     const dialog = screen.getByRole("dialog", { name: "Gear Zero Theme" });
     expect(within(dialog).getByText("Theme")).toBeDefined();
@@ -653,7 +720,7 @@ describe("PluginStorePage", () => {
   });
 
   it("offers no Apply for a theme whose plugin is not installed", async () => {
-    mount(seed({ plugins: [THEME_PLUGIN] }), controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [THEME_PLUGIN] })) }));
+    mount(seed({ plugins: [THEME_PLUGIN] }), controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [THEME_PLUGIN], broken: [] })) }));
     await userEvent.setup().click(await screen.findByRole("button", { name: "View details for Gear Zero Theme" }));
     const dialog = screen.getByRole("dialog", { name: "Gear Zero Theme" });
     expect(within(dialog).getByText("Theme")).toBeDefined();
@@ -719,7 +786,7 @@ describe("PluginStorePage", () => {
     pluginEditor.register.mockImplementationOnce(
       () => new Promise((resolve) => { finish = resolve; }),
     );
-    const write = vi.fn(async () => ({ plugins: [enabled(false)] }));
+    const write = vi.fn(async () => ({ plugins: [enabled(false)], broken: [] }));
     openPluginStore("m-1");
     mount(store, controller({ setMachinePluginEnabled: write }));
 
@@ -771,7 +838,7 @@ describe("PluginStorePage", () => {
   it("reads a remote machine's catalog in a relay context and installs on it for a viewer who may manage it", async () => {
     openPluginStore();
     const store = seed({ plugins: [PLUGIN], remote: true });
-    const write = vi.fn(async () => ({ plugins: [enabled(true)] }));
+    const write = vi.fn(async () => ({ plugins: [enabled(true)], broken: [] }));
     const activeController = mount(store, controller({ setMachinePluginEnabled: write }));
 
     expect(await screen.findByRole("button", { name: "View details for Asset Studio" })).toBeDefined();
