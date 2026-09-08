@@ -33,11 +33,13 @@ test("without rustc the host triple is inferred from node, and pnpmArchitecture 
   }
 });
 
-test("requiredServiceFiles names the entry and the target's native paths, and nothing for a package without a service entry", () => {
+test("requiredServiceFiles names the entry, the IPC helper and the target's native paths, and nothing for a package without a service entry", () => {
   const assetStudio = { id: "asset-studio", contributions: [{ kind: "service", id: "s", runtime: "native", entry: "service/service.mjs" }] };
   assert.deepEqual(requiredServiceFiles(assetStudio, "aarch64-apple-darwin"), [
-    "service.mjs", join("node_modules", "@img", "sharp-darwin-arm64"), join("node_modules", "saxes", "saxes.js"),
+    "service.mjs", "cadre-ipc.mjs", join("node_modules", "@img", "sharp-darwin-arm64"), join("node_modules", "saxes", "saxes.js"),
   ]);
+  const uiStudio = { id: "ui-studio", contributions: [{ kind: "service", id: "s", runtime: "node", entry: "service/service.mjs" }] };
+  assert.ok(requiredServiceFiles(uiStudio, "x86_64-pc-windows-msvc").includes("cadre-ipc.mjs"), "every node service ships the helper");
   assert.deepEqual(requiredServiceFiles({ id: "godot-play", contributions: [{ kind: "service", id: "s", runtime: "native" }] }, "x86_64-pc-windows-msvc"), []);
   assert.throws(() => requiredServiceFiles({ id: "stranger", contributions: [{ kind: "service", id: "s", runtime: "node", entry: "service/service.mjs" }] }, "x86_64-pc-windows-msvc"), /lists no files for it/);
 });
