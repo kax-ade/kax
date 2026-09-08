@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { SCENARIOS, scenarioWorkspaceSource } from "./registry.js";
 import { createWorkbenchHost } from "../workbench/host.js";
 import { initWorkbench, setWorkspaceSource } from "../workbench/services.js";
-import { resolvePluginAssetOrigin } from "../workbench/pluginAssetOrigin.js";
+import { resolvePluginFrameLoader } from "../workbench/pluginFrameLoader.js";
 import "../fonts.js";
 import "../styles.css";
 import "./styles.css";
@@ -293,9 +293,9 @@ root.render(<ScenarioMount>{element}</ScenarioMount>);
 void markReady(scenario?.startsWorkbench !== false);
 /*
   Resolved exactly as `src/main.tsx` resolves it, and for the same reason a plugin pane must never
-  build a frame before this settles: there is no Tauri bridge under this harness, so it settles to
-  `"same-origin"` immediately -- matching the app's own dev/web behaviour -- unless a test calls
-  `window.__cadreWorkbench!.setPluginAssetOrigin(...)` first (`e2e/csp.spec.ts`'s isolated-origin
-  proof does exactly that, to exercise the packaged answer with no Tauri runtime to ask for it).
+  build a frame before this settles: the loader document (and, until Task 13 of the plugin-packages
+  plan, each bundled frame) is fetched from the dev server's `/plugin-frames/` -- matching the app's
+  own behaviour -- unless a test forces the answer first through
+  `window.__cadreWorkbench!.setPluginFrameLoader(...)`.
 */
-void resolvePluginAssetOrigin();
+void resolvePluginFrameLoader();

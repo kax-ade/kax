@@ -82,7 +82,7 @@ const cspMeta: Plugin = {
  * icon, `frame/<contribution>.html`) and the loader into `dist-plugin/`; the frames are single-file
  * documents from `vite.plugin.config.ts`, separate because a frame must be self-contained
  * (`inlineDynamicImports`, inlined CSS) where the app is chunked; see
- * `workbench/pluginAssetOrigin.ts`. Missing means "run `pnpm build`" -- a frame that 404s would be
+ * `workbench/pluginFrameLoader.ts`. Missing means "run `pnpm build`" -- a frame that 404s would be
  * a black pane, so the build fails and the dev server says why.
  *
  *   /plugin-frames/plugin-frame-loader.html        dist-plugin/plugin-frame-loader.html

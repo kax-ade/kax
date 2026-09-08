@@ -921,7 +921,7 @@ test("codicons, webfonts, workers and the TextMate wasm all survive packaging", 
  * `AddScriptToExecuteOnDocumentCreated` runs on subframes too), so the sandbox attribute alone
  * never stopped a compromised plugin from calling `cadre_exec`, `cadre_credentials_upsert`, or any
  * of this window's other commands -- it only stopped the DOM access the attribute actually
- * governs. See `src/workbench/pluginAssetOrigin.ts`'s header for the full argument and the fix:
+ * governs. See `src/workbench/pluginFrameLoader.ts`'s header for the full argument and the fix:
  * the frame's document is a `srcdoc` document -- `about:srcdoc`, a URL this app does not serve and
  * no capability matches -- so `Origin::Remote` refuses every command at the Rust core, with or
  * without the injected global still existing in that frame's JS context. (An earlier fix served the

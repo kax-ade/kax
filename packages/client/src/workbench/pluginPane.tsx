@@ -10,7 +10,7 @@ import { isWorkbenchStarted } from "./host.js";
 import { attachPluginBridge, randomPluginInstanceId, type PluginBridgeHost } from "./pluginBridge.js";
 import { pluginEditorMatches, type PluginEditorRef } from "./pluginEditorInput.js";
 import { bundledPluginManifest, pluginBundleUrl, pluginFrameSandbox } from "./pluginBundles.js";
-import { pluginAssetOriginState, whenPluginAssetOriginResolved } from "./pluginAssetOrigin.js";
+import { pluginFrameLoaderState, whenPluginFrameLoaderResolved } from "./pluginFrameLoader.js";
 import { machinePlugin, onMachinePluginsChanged, pluginContributionStatus, type PluginContributionStatus } from "./pluginRegistry.js";
 import { pluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginSaveDirty, onPluginSaveChanged, confirmPluginClose, guardPluginNavigation } from "./pluginSaves.js";
@@ -277,9 +277,9 @@ export class PluginFrameController {
   /** The last state handed to the placeholder, so a store tick that changes nothing redraws nothing. */
   private shown: PluginTabState | undefined;
   private disposed = false;
-  /** Set while a `whenPluginAssetOriginResolved()` wait is outstanding, so `reconcile` does not
+  /** Set while a `whenPluginFrameLoaderResolved()` wait is outstanding, so `reconcile` does not
    * attach a second waiter for every roster write that arrives before the first one settles. */
-  private awaitingAssetOrigin = false;
+  private awaitingDocument = false;
   /** When each recent rebuild happened -- the sliding window {@link PLUGIN_FRAME_REBUILD_BUDGET} is spent against. */
   private rebuilds: number[] = [];
 
@@ -372,21 +372,22 @@ export class PluginFrameController {
     // `live` implies a bundle (`pluginTabState` says `gone(no-bundle)` otherwise); read for its URL.
     const relativeSrc = pluginBundleUrl(target.pluginId, target.contributionId);
     /*
-      The frame's actual document origin, resolved once at boot (`pluginAssetOrigin.ts`) and never
-      guessed at in the meantime: a packaged build must not create this frame at `relativeSrc` --
-      `tauri://localhost` -- while still waiting to learn the isolated loopback URL, because that
-      is precisely the origin the isolation exists to keep this frame off. Folded into the verdict
-      so the tab is never blank: `"pending"` is one more thing to wait for, and `"blocked"` is a
-      document this build will never show -- the same fate as no bundle at all.
+      The frame's actual document, fetched once at boot (`pluginFrameLoader.ts`) and never guessed
+      at in the meantime: a packaged build must not create this frame at `relativeSrc` --
+      `tauri://localhost` -- while still waiting for the document, because that is precisely the
+      origin the `srcdoc` design exists to keep this frame off. Folded into the verdict so the tab
+      is never blank: `"pending"` is one more thing to wait for, and `"blocked"` is a document this
+      build will never show -- the same fate as no bundle at all. (Until Task 13 of the
+      plugin-packages plan the document is the built-in's own bundled frame; then it is the loader.)
     */
-    const assetOrigin = state.kind === "live" && relativeSrc !== undefined ? pluginAssetOriginState(relativeSrc) : undefined;
-    if (assetOrigin?.kind === "blocked") state = { kind: "gone", reason: "no-bundle" };
-    else if (assetOrigin?.kind === "pending") {
+    const frameDocument = state.kind === "live" && relativeSrc !== undefined ? pluginFrameLoaderState(relativeSrc) : undefined;
+    if (frameDocument?.kind === "blocked") state = { kind: "gone", reason: "no-bundle" };
+    else if (frameDocument?.kind === "pending") {
       state = { kind: "waiting", reason: "document-pending" };
-      if (!this.awaitingAssetOrigin) {
-        this.awaitingAssetOrigin = true;
-        void whenPluginAssetOriginResolved(relativeSrc!).then(() => {
-          this.awaitingAssetOrigin = false;
+      if (!this.awaitingDocument) {
+        this.awaitingDocument = true;
+        void whenPluginFrameLoaderResolved(relativeSrc!).then(() => {
+          this.awaitingDocument = false;
           this.reconcile();
         });
       }
@@ -403,10 +404,10 @@ export class PluginFrameController {
       this.options.placeholder?.hide();
       this.shown = state;
     }
-    if (!this.host || this.iframe || relativeSrc === undefined || assetOrigin?.kind !== "ready") return;
-    // The self-contained frame document `pluginAssetOrigin.ts` fetched -- as `srcdoc`, never a URL
+    if (!this.host || this.iframe || relativeSrc === undefined || frameDocument?.kind !== "ready") return;
+    // The self-contained frame document `pluginFrameLoader.ts` fetched -- as `srcdoc`, never a URL
     // on this window's own origin, which Tauri's IPC would treat as local.
-    this.createFrame(target, assetOrigin.srcdoc);
+    this.createFrame(target, frameDocument.srcdoc);
   }
 
   private createFrame(target: PluginFrameTarget, srcdoc: string): void {

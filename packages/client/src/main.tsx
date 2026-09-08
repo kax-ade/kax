@@ -24,7 +24,7 @@ import { buildChatListModel } from "./components/session-list.js";
 import { pathStylesOf, type MachinePathStyles } from "./workbench/hostPlatform.js";
 import { createDaemonFileSystem, createDaemonFsClient } from "./fs/index.js";
 import { installPluginHost } from "./plugins/hostInstall.js";
-import { resolvePluginAssetOrigin } from "./workbench/pluginAssetOrigin.js";
+import { resolvePluginFrameLoader } from "./workbench/pluginFrameLoader.js";
 import "./fonts.js";
 import "./styles.css";
 
@@ -63,11 +63,11 @@ async function main(): Promise<void> {
   /*
    * Kicked off first and never awaited here: a plugin tab cannot open until a session exists and
    * a machine's roster says its plugin is enabled, which is many steps of this boot away, while
-   * this is one local IPC round trip. `PluginFrameController` (`workbench/pluginPane.ts`) is what
-   * actually waits on it, and only once someone opens a plugin editor. See `pluginAssetOrigin.ts`
+   * this is one local IPC round trip. `PluginFrameController` (`workbench/pluginPane.tsx`) is what
+   * actually waits on it, and only once someone opens a plugin editor. See `pluginFrameLoader.ts`
    * for why a plugin frame must never be created before this settles in a packaged build.
    */
-  void resolvePluginAssetOrigin();
+  void resolvePluginFrameLoader();
 
   /*
    * Config and credentials before the store, both of them.
