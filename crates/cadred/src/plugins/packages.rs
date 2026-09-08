@@ -571,7 +571,12 @@ fn package_file(dir: &Path, relative: &str) -> PathBuf {
 /// the check agrees with [`package_file`]'s split. Deliberately **not** `Path::components`: on
 /// Windows that reads `frame/C:\x.html` as three ordinary names, while `join("C:\x.html")` would
 /// restart the path at the drive.
-fn stays_inside(relative: &str) -> bool {
+///
+/// Crate-visible because an uninstall by `directory` joins a caller's string onto the plugins root
+/// and then **deletes** what it reaches: the wire grammar (`PluginPackageDirectory`) already admits
+/// only this shape, and the daemon holds its own API to the same one rather than trusting that the
+/// only caller is the one that was validated.
+pub(crate) fn stays_inside(relative: &str) -> bool {
     !relative.is_empty()
         && relative.split('/').all(|segment| {
             !segment.is_empty()
