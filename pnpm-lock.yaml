@@ -490,6 +490,9 @@ importers:
       '@cadre/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
+      playwright-core:
+        specifier: 1.62.1
+        version: 1.62.1
     devDependencies:
       jsdom:
         specifier: ^24.0.0
