@@ -535,6 +535,22 @@ describe("chat list rows", () => {
     expect(within(live).getByText("Fix the transport race").className).not.toContain("line-through");
   });
 
+  it("places Pin below Rename and toggles the saved preference", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seed(store);
+    renderSidebar(store);
+    await user.click(screen.getByLabelText("more actions for Fix the transport race"));
+    const items = await screen.findAllByRole("menuitem");
+    expect(items[0]!.textContent).toBe("Rename");
+    expect(items[1]!.textContent).toBe("Pin");
+    await user.click(screen.getByLabelText("pin session Fix the transport race"));
+    expect(Object.values(store.getState().pinnedSessions)).toEqual([true]);
+    await user.click(screen.getByLabelText("more actions for Fix the transport race"));
+    await user.click(screen.getByLabelText("unpin session Fix the transport race"));
+    expect(store.getState().pinnedSessions).toEqual({});
+  });
+
   it("renames a session from the row's menu", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
@@ -704,10 +720,10 @@ describe("chat list rows", () => {
       Radix's own `disabled` would drop the item out of the menu's roving focus *and* give it
       `pointer-events: none`, which leaves the sentence saying why reachable by neither arrow keys
       nor a hovering pointer. The two attribute assertions above would pass just the same, which is
-      why the arrow keys are here: a menu opened by pointer starts with nothing highlighted, so two
+      why the arrow keys are here: a menu opened by pointer starts with nothing highlighted, so three
       steps down have to arrive at this item rather than skipping over it to Delete.
     */
-    await user.keyboard("{ArrowDown}{ArrowDown}");
+    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
     expect(document.activeElement).toBe(archive);
     await user.keyboard("{Enter}");
     expect(controller.setSessionDone).not.toHaveBeenCalled();

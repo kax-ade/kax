@@ -135,6 +135,11 @@ export const session = {
     openSessionMentionsAria_other:
       "打开会话 {{title}}，{{count}} 条未回复的提及，{{status}}，活动于 {{when}}",
     renameSessionAria: "重命名会话 {{title}}",
+    pin: "置顶",
+    unpin: "取消置顶",
+    pinned: "已置顶",
+    pinSessionAria: "置顶会话 {{title}}",
+    unpinSessionAria: "取消置顶会话 {{title}}",
     renameTitle: "重命名",
     sessionMenuAria: "{{title}} 的更多操作",
     sessionMenuTitle: "更多操作",

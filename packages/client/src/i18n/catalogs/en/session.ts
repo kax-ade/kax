@@ -406,6 +406,11 @@ export const session = {
     openSessionMentionsAria_other:
       "open session {{title}}, {{count}} unanswered mentions, {{status}}, active {{when}}",
     renameSessionAria: "rename session {{title}}",
+    pin: "Pin",
+    unpin: "Unpin",
+    pinned: "Pinned",
+    pinSessionAria: "pin session {{title}}",
+    unpinSessionAria: "unpin session {{title}}",
     renameTitle: "Rename",
     /**
      * The row's `...` trigger. "More actions" rather than naming any one of them: the list behind it
