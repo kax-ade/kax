@@ -6,13 +6,14 @@ import { contributionAvailability, openPlugin, type PluginUnavailableReason } fr
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
+  Loader2,
   Puzzle,
   Search,
   Settings2,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import type { MachinePluginStateMsg, PluginSettingFieldMsg } from "@cadre/protocol";
+import type { MachinePluginStateMsg, PluginInstallRequestMsg, PluginSettingFieldMsg } from "@cadre/protocol";
 import { useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { selectLocalMachineId } from "../../store/context.js";
 import { useLocale, useT, type MessageKey } from "../../i18n/index.js";
@@ -43,6 +44,10 @@ import {
   DialogTitle,
 } from "../ui/dialog.js";
 import { closeWorkspacePage, getWorkspaceRoute, openMachineSettings } from "./route.js";
+import { PluginInstallDialog } from "./PluginInstallDialog.js";
+import { canInstallFromFile, parseInstallUrl, type InstallUrlRefusal } from "./pluginInstallSources.js";
+import { pickPluginArchive } from "../../tauri/pluginArchive.js";
+import { hasTauriBridge } from "../../store/credentials.js";
 
 type PluginState = MachinePluginStateMsg;
 type Contribution = PluginState["manifest"]["contributions"][number];
@@ -352,6 +357,28 @@ function SectionHeading({ id, title, aside }: { id: string; title: string; aside
 const KIND_ORDER: readonly Contribution["kind"][] = ["editor", "widget", "theme", "service"];
 type KindFilter = Contribution["kind"] | "all";
 
+/** Why a pasted URL was refused, in the reader's words. Reported beside the box, never sent. */
+const URL_REFUSAL_KEYS = {
+  empty: "workspace.pluginStore.packageUrlEmpty",
+  unparsable: "workspace.pluginStore.packageUrlUnparsable",
+  scheme: "workspace.pluginStore.packageUrlScheme",
+  tooLong: "workspace.pluginStore.packageUrlTooLong",
+} as const satisfies Record<InstallUrlRefusal, MessageKey>;
+
+/**
+ * What a pending *delete* is about. Three shapes because the command takes two forms and one of
+ * those forms means two different things to a person:
+ *
+ * - `package` -- an installed package, removed by the id it provides.
+ * - `revert` -- the same command against a package that shadows a bundled twin, which is why the
+ *   confirmation says the bundled version comes back rather than that the plugin goes away.
+ * - `directory` -- a *Not loaded* row, which has no id to name it by. The directory is root-relative
+ *   (`hello-frame/1.0.0`), which is all the daemon ever sends and all it accepts.
+ */
+type DeleteTarget =
+  | { kind: "package" | "revert"; pluginId: string; pluginName: string }
+  | { kind: "directory"; directory: string };
+
 /**
  * The bundled-plugin catalog. Installation deliberately remains the daemon's existing enable bit.
  *
@@ -423,6 +450,20 @@ export function PluginStorePage({
   const [selectedId, setSelectedId] = useState<string>();
   const [query, setQuery] = useState("");
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
+  /*
+    The package layer's own state. All four are about *files on a machine* and none of them touches
+    the app-wide installed set above -- except at the one point `addPackage` records it, which is what
+    keeps an added package from being installed, enabled and offered nowhere.
+  */
+  /** The source a confirmation is open for; `undefined` means no dialog. */
+  const [pendingSource, setPendingSource] = useState<PluginInstallRequestMsg>();
+  /** The inline URL prompt: `undefined` when closed, the draft (possibly empty) when open. */
+  const [urlDraft, setUrlDraft] = useState<string>();
+  /** A URL this page refused. Reported beside the box, because it never reached the daemon. */
+  const [urlProblem, setUrlProblem] = useState<InstallUrlRefusal>();
+  const [pendingDelete, setPendingDelete] = useState<DeleteTarget>();
+  /** An install on the wire. Page-level rather than per-plugin: before the daemon answers there is no id. */
+  const [adding, setAdding] = useState(false);
   const searchBox = useRef<HTMLInputElement>(null);
   const generation = useRef(0);
 
@@ -538,6 +579,95 @@ export function PluginStorePage({
   }
 
   /**
+   * Put a package on this machine, and then make it *offerable*.
+   *
+   * The second half is the part that is easy to leave out and impossible to diagnose afterwards. The
+   * daemon's install sets its own per-machine enable bit; whether a contribution is offered anywhere
+   * is the **app-wide** record (`installedPlugins`, spec §3, D5), and nothing on the daemon side
+   * writes that. An install that skipped it would leave the package installed, enabled, and offered
+   * by no surface in the product -- which reads exactly like an install that silently failed.
+   *
+   * Which id to record is read out of the roster the daemon answers with, by difference: whatever
+   * this machine now provides that it did not before. That covers the case the caller cannot know in
+   * advance -- nobody in this window has opened the archive, so the id is the daemon's to report --
+   * and it deliberately does *not* re-record an id that was already there, because a person who
+   * uninstalled a plugin app-wide and then updated its package did not ask for it back.
+   */
+  async function addPackage(source: PluginInstallRequestMsg) {
+    if (!machineId) return;
+    setPendingSource(undefined);
+    const mine = generation.current;
+    const before = new Set((store.getState().machines.get(machineId)?.plugins ?? []).map((plugin) => plugin.manifest.id));
+    setAdding(true);
+    setError(undefined);
+    try {
+      const snapshot = await controller.installMachinePlugin(machineId, source);
+      if (generation.current !== mine || store.getState().active.contextId !== contextId) return;
+      for (const plugin of snapshot.plugins) {
+        if (!before.has(plugin.manifest.id)) store.getState().setPluginInstalled(plugin.manifest.id, true);
+      }
+    } catch (reason) {
+      if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (generation.current === mine) setAdding(false);
+    }
+  }
+
+  /** Ask the host for an archive path and, if one came back, confirm it. Nothing here reads the file. */
+  async function chooseArchive() {
+    const path = await pickPluginArchive();
+    // `null` covers a dismissed dialog and a window with no host to ask: neither is an error, and
+    // neither is anything to confirm.
+    if (path !== null) setPendingSource({ kind: "path", path });
+  }
+
+  /** Validate the pasted URL and open the confirmation, or report inline and send nothing. */
+  function submitUrl() {
+    const parsed = parseInstallUrl(urlDraft ?? "");
+    if (!parsed.ok) {
+      setUrlProblem(parsed.reason);
+      return;
+    }
+    setUrlDraft(undefined);
+    setUrlProblem(undefined);
+    setPendingSource({ kind: "url", url: parsed.url });
+  }
+
+  /**
+   * Take a package off this machine. One call for all three buttons, because they are one command:
+   * *Delete package*, *Revert to bundled* (the same delete, whose effect is that the bundled twin
+   * loads again) and *Delete* on a *Not loaded* row.
+   *
+   * The daemon's refusals are shown rather than swallowed -- notably its "delete it by id instead"
+   * for a directory `installed.json` still names, which is advice the reader can act on and which
+   * would be invisible if this reported only that something went wrong.
+   */
+  async function deletePackage(target: DeleteTarget) {
+    if (!machineId) return;
+    setPendingDelete(undefined);
+    const mine = generation.current;
+    const busyKey = target.kind === "directory" ? target.directory : target.pluginId;
+    setBusyIds((current) => new Set(current).add(busyKey));
+    setError(undefined);
+    try {
+      await controller.uninstallMachinePlugin(
+        machineId,
+        target.kind === "directory" ? { directory: target.directory } : { pluginId: target.pluginId },
+      );
+    } catch (reason) {
+      if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (generation.current === mine) {
+        setBusyIds((current) => {
+          const next = new Set(current);
+          next.delete(busyKey);
+          return next;
+        });
+      }
+    }
+  }
+
+  /**
    * Open an editor from the Store, standing wherever this page stands: with the active chat when it
    * lives on this page's machine, else on the machine alone -- and `openPlugin` fills in a project
    * from the active project's checkouts here, asking which when several could serve.
@@ -623,6 +753,12 @@ export function PluginStorePage({
   // lists package directories the daemon found and could not load at all, so there is nothing to
   // install or enable. Provenance and enablement are different questions about the same package.
   const notLoaded = machine?.pluginsBroken ?? [];
+  // Plugin ids the daemon says it is still installing. Absent on a daemon that predates installs,
+  // which reads as none -- the same way `pluginsBroken` absent reads as nothing broken.
+  const installingIds = new Set(machine?.pluginsInstalling ?? []);
+  // A path names a file on the machine that reads it, so this is offered for the local box only, and
+  // only where there is a host to open a native dialog.
+  const canAddFile = canInstallFromFile(isThisBox, hasTauriBridge());
 
   // The filter offers only the kinds the catalog actually has, in a fixed order, so a build with
   // no theme plugin does not show a "Theme" pill that can only ever empty the list. A chosen kind
@@ -680,15 +816,25 @@ export function PluginStorePage({
 
   const actionButtons = (plugin: PluginState) => {
     const editor = editorOf(plugin);
-    const busy = busyIds.has(plugin.manifest.id);
+    /*
+      Two kinds of busy, and they must not be confused. `appBusy` is a command *this page* has in
+      flight for the plugin -- the app-wide record, or the machine's enable bit -- and it is what
+      renames the Install/Uninstall button to say so. `installingHere` is the daemon writing a
+      package's files, which disables every action on the card (none of them can be honoured until
+      the files are there) but must **not** relabel the app-layer button: an install in progress
+      once read "Uninstalling…" because both were folded into one flag.
+    */
+    const installingHere = installingIds.has(plugin.manifest.id);
+    const appBusy = busyIds.has(plugin.manifest.id);
+    const busy = appBusy || installingHere;
     const installed = isInstalled(plugin);
     const pendingKey = installed
       ? "workspace.pluginStore.uninstalling"
       : "workspace.pluginStore.installing";
-    const actionLabel = busy
+    const actionLabel = appBusy
       ? t(pendingKey)
       : t(installed ? "workspace.pluginStore.uninstall" : "workspace.pluginStore.install");
-    const actionAria = busy
+    const actionAria = appBusy
       ? t(
         installed ? "workspace.pluginStore.statusUninstalling" : "workspace.pluginStore.statusInstalling",
         { plugin: plugin.manifest.name },
@@ -718,8 +864,34 @@ export function PluginStorePage({
       && projectTargets.some((target) => target.machineId === machineId && contributionAvailability(state,
         { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title }, { machineId, workspacePath: target.workspacePath }) === undefined);
     const canOpen = !busy && editor !== undefined && (withChat || forProject);
+    /*
+      The **package** layer, and the third control on a card: files on this machine, which is not the
+      same question as either of the two above it.
+
+      *Revert to bundled* and *Delete package* are one command (`uninstall { pluginId }`) under two
+      names, because deleting the installed copy of an id this build also ships means the bundled twin
+      loads again -- so `shadowed` decides which sentence is true, and it wins when both could be
+      drawn. A `bundled` package offers neither: the daemon refuses to delete out of its own install
+      tree. So does a roster with no `installed` at all, which is a daemon that predates packages and
+      therefore cannot be asked.
+    */
+    const packageAction = installed && plugin.shadowed !== undefined
+      ? { kind: "revert" as const, label: "workspace.pluginStore.packageRevert" as const, aria: "workspace.pluginStore.packageRevertAria" as const }
+      : plugin.installed !== undefined && plugin.installed.source !== "bundled"
+        ? { kind: "package" as const, label: "workspace.pluginStore.packageDelete" as const, aria: "workspace.pluginStore.packageDeleteAria" as const }
+        : undefined;
     return (
       <>
+        {installingHere ? (
+          <span
+            role="status"
+            aria-label={t("workspace.pluginStore.packageAddingAria", { plugin: plugin.manifest.name, machine: machineName })}
+            className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+          >
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+            {t("workspace.pluginStore.packageAdding")}
+          </span>
+        ) : null}
         {canOpen ? (
           <Button size="sm" aria-label={t("workspace.pluginStore.openAria", { plugin: plugin.manifest.name })}
             onClick={() => void openEditor(plugin, editor)}>
@@ -737,6 +909,18 @@ export function PluginStorePage({
         >
           {actionLabel}
         </Button>
+        {packageAction ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="text-destructive hover:text-destructive"
+            disabled={!writable || offline || busy}
+            aria-label={t(packageAction.aria, { plugin: plugin.manifest.name })}
+            onClick={() => setPendingDelete({ kind: packageAction.kind, pluginId: plugin.manifest.id, pluginName: plugin.manifest.name })}
+          >
+            {t(packageAction.label)}
+          </Button>
+        ) : null}
       </>
     );
   };
@@ -784,17 +968,76 @@ export function PluginStorePage({
           {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
         </header>
 
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-          <Input
-            ref={searchBox}
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={t("workspace.pluginStore.searchPlaceholder")}
-            aria-label={t("workspace.pluginStore.searchPlaceholder")}
-            className="h-11 rounded-full pl-11 pr-4 text-sm"
-          />
+        <div className="grid gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-56 flex-1">
+              <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+              <Input
+                ref={searchBox}
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder={t("workspace.pluginStore.searchPlaceholder")}
+                aria-label={t("workspace.pluginStore.searchPlaceholder")}
+                className="h-11 rounded-full pl-11 pr-4 text-sm"
+              />
+            </div>
+            {/* Drawn only where a picked path would mean something: the local box, in a window with a
+                host to open a native dialog. See `canInstallFromFile`. */}
+            {canAddFile ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!writable || offline || adding}
+                aria-label={t("workspace.pluginStore.packageAddFromFileAria")}
+                onClick={() => void chooseArchive()}
+              >
+                {t("workspace.pluginStore.packageAddFromFile")}
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!writable || offline || adding}
+              aria-label={t("workspace.pluginStore.packageAddFromUrlAria")}
+              onClick={() => { setUrlDraft(""); setUrlProblem(undefined); }}
+            >
+              {t("workspace.pluginStore.packageAddFromUrl")}
+            </Button>
+          </div>
+          {/* The inline prompt, and the inline refusal: a URL this page cannot accept never reaches
+              the daemon, so its reason belongs beside the box rather than on the page's error line. */}
+          {urlDraft !== undefined ? (
+            <form
+              className="grid gap-1.5 rounded-xl border border-border bg-card p-3"
+              onSubmit={(event) => { event.preventDefault(); submitUrl(); }}
+            >
+              <label className="text-xs font-medium" htmlFor="plugin-store-package-url">
+                {t("workspace.pluginStore.packageUrlLabel")}
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  id="plugin-store-package-url"
+                  className="h-8 min-w-56 flex-1 text-xs"
+                  value={urlDraft}
+                  placeholder={t("workspace.pluginStore.packageUrlPlaceholder")}
+                  onChange={(event) => { setUrlDraft(event.target.value); setUrlProblem(undefined); }}
+                />
+                <Button type="submit" size="sm">{t("workspace.pluginStore.packageUrlSubmit")}</Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => { setUrlDraft(undefined); setUrlProblem(undefined); }}
+                >
+                  {t("workspace.pluginStore.packageUrlCancel")}
+                </Button>
+              </div>
+              {urlProblem ? (
+                <p role="alert" className="text-xs text-destructive">{t(URL_REFUSAL_KEYS[urlProblem])}</p>
+              ) : null}
+            </form>
+          ) : null}
         </div>
 
         <section aria-labelledby="plugin-store-installed" className="grid gap-4">
@@ -837,8 +1080,8 @@ export function PluginStorePage({
           bundled package's own directory name), never the machine's absolute path: the daemon does
           not send one, because a roster is readable by a collaborator who has no business knowing
           the owner's user name or checkout layout. It is also exactly what
-          `machine.plugins.uninstall` takes as its `directory`.
-          No action yet: Uninstall for a broken directory arrives with the install command.
+          `machine.plugins.uninstall` takes as its `directory`, which is how the Delete on each row
+          removes one.
         */}
         {notLoaded.length > 0 ? (
           <section aria-labelledby="plugin-store-not-loaded" className="grid gap-4">
@@ -852,6 +1095,22 @@ export function PluginStorePage({
                 <li key={entry.directory} className="grid gap-1 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs">
                   <code className="break-all font-mono font-medium">{entry.directory}</code>
                   <code className="break-words font-mono text-muted-foreground">{entry.reason}</code>
+                  {/* Removed by *directory*, because a package the daemon could not read has no id to
+                      name it by. The daemon refuses a directory `installed.json` still names, telling
+                      the reader to delete by id instead -- a refusal this page shows rather than
+                      swallows, since it is advice they can act on. */}
+                  <div className="pt-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2.5 text-xs text-destructive hover:text-destructive"
+                      disabled={!writable || offline || busyIds.has(entry.directory)}
+                      aria-label={t("workspace.pluginStore.packageDeleteDirectoryAria", { directory: entry.directory })}
+                      onClick={() => setPendingDelete({ kind: "directory", directory: entry.directory })}
+                    >
+                      {t("workspace.pluginStore.packageDeleteDirectory")}
+                    </Button>
+                  </div>
                 </li>
               ))}
             </ul>
@@ -984,6 +1243,46 @@ export function PluginStorePage({
           )}
         </section>
       </div>
+
+      {/* Every add goes through this, file and URL alike: one place says what installing a package
+          grants, so there is no second route that could stop saying it. */}
+      {pendingSource ? (
+        <PluginInstallDialog
+          source={pendingSource}
+          machineName={machineName}
+          onConfirm={(source) => void addPackage(source)}
+          onCancel={() => setPendingSource(undefined)}
+        />
+      ) : null}
+
+      {/* And every delete goes through this one. Three sentences, one command -- see `DeleteTarget`. */}
+      <Dialog open={pendingDelete !== undefined} onOpenChange={(open) => { if (!open) setPendingDelete(undefined); }}>
+        {pendingDelete ? (
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>
+                {t(pendingDelete.kind === "revert" ? "workspace.pluginStore.packageRevertTitle" : "workspace.pluginStore.packageDeleteTitle")}
+              </DialogTitle>
+              <DialogDescription>
+                {pendingDelete.kind === "directory"
+                  ? t("workspace.pluginStore.packageDeleteDirectoryBody", { directory: pendingDelete.directory, machine: machineName })
+                  : t(
+                    pendingDelete.kind === "revert" ? "workspace.pluginStore.packageRevertBody" : "workspace.pluginStore.packageDeleteBody",
+                    { plugin: pendingDelete.pluginName, machine: machineName },
+                  )}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button size="sm" variant="outline" onClick={() => setPendingDelete(undefined)}>
+                {t("workspace.pluginStore.packageDeleteCancel")}
+              </Button>
+              <Button size="sm" variant="destructive" onClick={() => void deletePackage(pendingDelete)}>
+                {t("workspace.pluginStore.packageDeleteConfirm")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        ) : null}
+      </Dialog>
 
       <Dialog open={selected !== undefined} onOpenChange={(open) => { if (!open) setSelectedId(undefined); }}>
         {selected ? (

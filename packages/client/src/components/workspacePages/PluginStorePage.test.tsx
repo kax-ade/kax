@@ -1,7 +1,7 @@
 import type { MachinePluginBrokenMsg, MachinePluginStateMsg, NodeRuntimeResolutionMsg, PluginInstalledMsg, SessionSummary } from "@cadre/protocol";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
 import type { JoinedServer } from "../../store/context.js";
 import type { Controller, MachinePluginsSnapshot } from "../../store/controller.js";
@@ -19,6 +19,19 @@ const pluginEditor = vi.hoisted(() => {
 vi.mock("../../workbench/pluginPane.js", () => ({
   registerPluginEditor: () => pluginEditor.register(),
 }));
+
+/**
+ * The native file dialog, which has no headless equivalent -- see `tauri/pluginArchive.ts`. Mocked
+ * as a module because that is the seam the page imports; whether the *bridge* exists is a separate
+ * question, and `withTauriBridge` below is what answers it.
+ */
+const archive = vi.hoisted(() => ({ pick: vi.fn<[], Promise<string | null>>(async () => null) }));
+vi.mock("../../tauri/pluginArchive.js", () => ({ pickPluginArchive: archive.pick }));
+
+/** Pretend this page is running in a packaged window, which is what `canInstallFromFile` asks about. */
+function withTauriBridge() {
+  (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke: () => {} };
+}
 
 const PLUGIN: MachinePluginStateMsg = {
   manifest: {
@@ -96,6 +109,22 @@ const FUTURE_PLUGIN: MachinePluginStateMsg = {
   enabled: false,
 };
 
+/** What a `machine.plugins.install` puts on a machine: a package with a provenance of its own. */
+const INSTALLED_AT: PluginInstalledMsg = { version: "1.0.0", source: "path", installedAt: "2026-09-09T00:00:00Z", platform: "any" };
+const SIDELOADED: MachinePluginStateMsg = {
+  manifest: {
+    id: "hello-frame",
+    name: "Hello Frame",
+    version: "1.0.0",
+    engines: { cadre: "*" },
+    description: "A package somebody added by hand.",
+    permissions: [],
+    contributions: [{ kind: "editor", id: "hello-frame.editor", title: "Hello Frame", entry: "frame/hello.html", scope: { min: "project", max: "session" } }],
+  },
+  enabled: true,
+  installed: INSTALLED_AT,
+};
+
 const ZERO_PALETTE = {
   bg: "#f0eee9", surface: "#ffffff", fg: "#1a1a1a", muted: "#6a6a6a", border: "#1a1a1a",
   accent: "#2368c4", accentFg: "#ffffff", ok: "#1e7b48", warn: "#8a6400", err: "#b8323d",
@@ -153,6 +182,8 @@ function seed(options: {
   plugins?: readonly MachinePluginStateMsg[];
   /** Package directories the daemon could not load, as `machine.plugins.result` reports them. */
   broken?: readonly MachinePluginBrokenMsg[];
+  /** Plugin ids the daemon says it is still installing, as the same result reports them. */
+  installing?: readonly string[];
   online?: boolean;
   session?: boolean;
   remote?: boolean;
@@ -178,6 +209,7 @@ function seed(options: {
     lastSeenAt: "2026-09-03T00:00:00.000Z",
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
     ...(options.broken === undefined ? {} : { pluginsBroken: options.broken }),
+    ...(options.installing === undefined ? {} : { pluginsInstalling: options.installing }),
   }], options.remote ? SERVER.serverId : undefined);
   // What the first roster would have seeded: the app-wide installed set mirrors what is enabled.
   store.getState().seedInstalledPlugins((options.plugins ?? []).filter((plugin) => plugin.enabled).map((plugin) => plugin.manifest.id));
@@ -209,11 +241,13 @@ const SYSTEM_NODE: NodeRuntimeResolutionMsg = {
 
 function controller(overrides: Partial<Controller> = {}) {
   return {
-    readMachinePlugins: vi.fn(async () => ({ plugins: [PLUGIN], broken: [] })),
+    readMachinePlugins: vi.fn(async () => ({ plugins: [PLUGIN], broken: [], installing: [] })),
     // The real controller writes the answer into the store as it settles; a fake that only resolves
     // leaves the row's `nodeRuntime` absent, which is the "not asked yet" the page must stay quiet on.
     readMachineNode: vi.fn(async () => ({ resolution: SYSTEM_NODE, version: "v1", installing: false })),
-    setMachinePluginEnabled: vi.fn(async () => ({ plugins: [PLUGIN], broken: [] })),
+    setMachinePluginEnabled: vi.fn(async () => ({ plugins: [PLUGIN], broken: [], installing: [] })),
+    installMachinePlugin: vi.fn(async () => ({ plugins: [PLUGIN], broken: [], installing: [] })),
+    uninstallMachinePlugin: vi.fn(async () => ({ plugins: [PLUGIN], broken: [], installing: [] })),
     readPluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),
     writePluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),
     switchContext: vi.fn(async () => {}),
@@ -241,6 +275,13 @@ it("does not claim the Rust Godot Play service requires Node.js", async () => {
   await userEvent.setup().click(screen.getByRole("button", { name: "Open Godot Play" }));
   expect(pluginEditor.open).toHaveBeenCalledWith(
     expect.objectContaining({ pluginId: "godot-play", contributionId: "godot-play.editor", machineId: "m-1", workspacePath: "/work/game", sessionId: "s-1" }), "m-1", "Godot Play");
+});
+
+afterEach(() => {
+  // The bridge is a global; a test that pretended to be packaged must not leave the next one there.
+  delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  archive.pick.mockReset();
+  archive.pick.mockResolvedValue(null);
 });
 
 beforeEach(() => {
@@ -384,7 +425,7 @@ describe("PluginStorePage", () => {
   });
 
   it("shows no Not loaded section when the daemon reports every directory loaded", async () => {
-    mount(seed({ plugins: [enabled(true)], broken: [] }));
+    mount(seed({ broken: [], plugins: [enabled(true)] }));
     await screen.findByRole("region", { name: "Installed plugins" });
     expect(screen.queryByRole("region", { name: "Not loaded" })).toBeNull();
   });
@@ -424,7 +465,7 @@ describe("PluginStorePage", () => {
       await pending;
       const plugins = [enabled(value)];
       store.getState().setMachinePlugins("m-1", plugins);
-      return { plugins, broken: [] };
+      return { plugins, broken: [], installing: [] };
     });
     mount(store, controller({ setMachinePluginEnabled: write }));
     const user = userEvent.setup();
@@ -447,7 +488,7 @@ describe("PluginStorePage", () => {
 
   it("rechecks the active context before a stale install control can send", async () => {
     const store = seed({ plugins: [PLUGIN] });
-    const write = vi.fn(async () => ({ plugins: [enabled(true)], broken: [] }));
+    const write = vi.fn(async () => ({ plugins: [enabled(true)], broken: [], installing: [] }));
     mount(store, controller({ setMachinePluginEnabled: write }));
     const install = await screen.findByRole("button", { name: "Install Asset Studio" });
 
@@ -464,7 +505,7 @@ describe("PluginStorePage", () => {
   /** Uninstalling is the app layer alone: recorded at once, no daemon write, the machine's bit left as it was. */
   it("uninstalls app-wide at once, touching no machine", async () => {
     const store = seed({ plugins: [enabled(true)], session: true });
-    const write = vi.fn(async () => ({ plugins: [enabled(true)], broken: [] }));
+    const write = vi.fn(async () => ({ plugins: [enabled(true)], broken: [], installing: [] }));
     mount(store, controller({ setMachinePluginEnabled: write }));
     const uninstall = await screen.findByRole("button", { name: "Uninstall Asset Studio" });
 
@@ -487,7 +528,7 @@ describe("PluginStorePage", () => {
       await pending;
       const plugins = [enabled(false)];
       store.getState().setMachinePlugins("m-1", plugins);
-      return { plugins, broken: [] };
+      return { plugins, broken: [], installing: [] };
     });
     mount(store, controller({ setMachinePluginEnabled: write }));
     const off = await screen.findByRole("button", { name: "Turn Asset Studio off for Studio" });
@@ -529,7 +570,7 @@ describe("PluginStorePage", () => {
       .mockRejectedValueOnce(new Error("daemon timeout"))
       .mockImplementationOnce(async () => {
         store.getState().setMachinePlugins("m-1", [PLUGIN]);
-        return { plugins: [PLUGIN], broken: [] } satisfies MachinePluginsSnapshot;
+        return { plugins: [PLUGIN], broken: [], installing: [] } satisfies MachinePluginsSnapshot;
       });
     mount(store, controller({ readMachinePlugins: read }));
 
@@ -602,7 +643,7 @@ describe("PluginStorePage", () => {
     const readPluginConfig = vi.fn(async () => ({ values: { mode: "none" }, secretsSet: [] }));
     const writePluginConfig = vi.fn(async () => ({ values: { mode: "id:none" }, secretsSet: [] }));
     mount(seed({ plugins: [COLLIDING] }), controller({
-      readMachinePlugins: vi.fn(async () => ({ plugins: [COLLIDING], broken: [] })),
+      readMachinePlugins: vi.fn(async () => ({ plugins: [COLLIDING], broken: [], installing: [] })),
       readPluginConfig,
       writePluginConfig,
     }));
@@ -635,7 +676,7 @@ describe("PluginStorePage", () => {
     const writePluginConfig = vi.fn(async () => ({ values: { provider: "retired-engine" }, secretsSet: [] }));
     const readPluginConfigMock = vi.fn(async () => ({ values: { provider: "retired-engine" }, secretsSet: [] }));
     mount(seed({ plugins: [CONFIGURABLE] }), controller({
-      readMachinePlugins: vi.fn(async () => ({ plugins: [CONFIGURABLE], broken: [] })),
+      readMachinePlugins: vi.fn(async () => ({ plugins: [CONFIGURABLE], broken: [], installing: [] })),
       readPluginConfig: readPluginConfigMock,
       writePluginConfig,
     }));
@@ -666,7 +707,7 @@ describe("PluginStorePage", () => {
       secretsSet: ["apiKey"],
     }));
     mount(seed({ plugins: [CONFIGURABLE] }), controller({
-      readMachinePlugins: vi.fn(async () => ({ plugins: [CONFIGURABLE], broken: [] })),
+      readMachinePlugins: vi.fn(async () => ({ plugins: [CONFIGURABLE], broken: [], installing: [] })),
       readPluginConfig,
       writePluginConfig,
     }));
@@ -712,7 +753,7 @@ describe("PluginStorePage", () => {
 
   it("offers Apply for an enabled theme contribution, which sets the theme and takes its fonts", async () => {
     const store = seed({ plugins: [{ ...THEME_PLUGIN, enabled: true }] });
-    mount(store, controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [{ ...THEME_PLUGIN, enabled: true }], broken: [] })) }));
+    mount(store, controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [{ ...THEME_PLUGIN, enabled: true }], broken: [], installing: [] })) }));
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "View details for Gear Zero Theme" }));
     const dialog = screen.getByRole("dialog", { name: "Gear Zero Theme" });
@@ -742,7 +783,7 @@ describe("PluginStorePage", () => {
         contributions: [{ ...THEME_PLUGIN.manifest.contributions[0]!, id: "quiet.editorial" }],
       },
     };
-    mount(seed({ plugins: [colliding] }), controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [colliding], broken: [] })) }));
+    mount(seed({ plugins: [colliding] }), controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [colliding], broken: [], installing: [] })) }));
     await userEvent.setup().click(await screen.findByRole("button", { name: "View details for Gear Zero Theme" }));
     const dialog = screen.getByRole("dialog", { name: "Gear Zero Theme" });
     expect(within(dialog).getByText("Theme")).toBeDefined();
@@ -750,7 +791,7 @@ describe("PluginStorePage", () => {
   });
 
   it("offers no Apply for a theme whose plugin is not installed", async () => {
-    mount(seed({ plugins: [THEME_PLUGIN] }), controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [THEME_PLUGIN], broken: [] })) }));
+    mount(seed({ plugins: [THEME_PLUGIN] }), controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [THEME_PLUGIN], broken: [], installing: [] })) }));
     await userEvent.setup().click(await screen.findByRole("button", { name: "View details for Gear Zero Theme" }));
     const dialog = screen.getByRole("dialog", { name: "Gear Zero Theme" });
     expect(within(dialog).getByText("Theme")).toBeDefined();
@@ -816,7 +857,7 @@ describe("PluginStorePage", () => {
     pluginEditor.register.mockImplementationOnce(
       () => new Promise((resolve) => { finish = resolve; }),
     );
-    const write = vi.fn(async () => ({ plugins: [enabled(false)], broken: [] }));
+    const write = vi.fn(async () => ({ plugins: [enabled(false)], broken: [], installing: [] }));
     openPluginStore("m-1");
     mount(store, controller({ setMachinePluginEnabled: write }));
 
@@ -868,7 +909,7 @@ describe("PluginStorePage", () => {
   it("reads a remote machine's catalog in a relay context and installs on it for a viewer who may manage it", async () => {
     openPluginStore();
     const store = seed({ plugins: [PLUGIN], remote: true });
-    const write = vi.fn(async () => ({ plugins: [enabled(true)], broken: [] }));
+    const write = vi.fn(async () => ({ plugins: [enabled(true)], broken: [], installing: [] }));
     const activeController = mount(store, controller({ setMachinePluginEnabled: write }));
 
     expect(await screen.findByRole("button", { name: "View details for Asset Studio" })).toBeDefined();
@@ -887,7 +928,7 @@ describe("PluginStorePage", () => {
    */
   it("lets a viewer who may write but not manage a remote machine install app-wide, but not switch it on there", async () => {
     openPluginStore();
-    const write = vi.fn(async () => ({ plugins: [PLUGIN], broken: [] }));
+    const write = vi.fn(async () => ({ plugins: [PLUGIN], broken: [], installing: [] }));
     mount(seed({ plugins: [PLUGIN], remote: true, remotePermission: "write", remoteManage: false }), controller({ setMachinePluginEnabled: write }));
     const install = await screen.findByRole("button", { name: "Install Asset Studio" });
     expect((install as HTMLButtonElement).disabled).toBe(false);
@@ -897,5 +938,266 @@ describe("PluginStorePage", () => {
     expect(write).not.toHaveBeenCalled();
     expect(await screen.findByText("Installed")).toBeDefined();
     expect((screen.getByRole("button", { name: "Turn Asset Studio on for Studio" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  /**
+   * The **package** layer: files on a machine, added and deleted through the daemon.
+   *
+   * Named apart from upstream's Install/Uninstall on purpose, and the last case in this block is the
+   * regression that naming split exists to prevent -- so it checks the *old* controls, which this
+   * work did not touch, still send exactly what they sent before.
+   */
+  describe("packages", () => {
+    /** The confirmation's own wording, checked here as well as in the dialog's test: the page must route through it. */
+    const PERMISSION_SENTENCE =
+      "This release grants every permission a plugin declares; a service runs with the same access as the daemon.";
+
+    /** A roster the daemon would answer an install with: the plugin that was already there, plus the new one. */
+    const afterInstall = { plugins: [PLUGIN, SIDELOADED], broken: [], installing: [] };
+
+    it("offers no Add from file… in a plain browser tab, where there is no dialog to open", async () => {
+      mount(seed({ plugins: [PLUGIN] }));
+      await screen.findByRole("button", { name: "View details for Asset Studio" });
+      expect(screen.queryByRole("button", { name: "Add a plugin package from a file on this machine" })).toBeNull();
+      // A URL costs the daemon nothing but a fetch, so that one is offered either way.
+      expect(screen.getByRole("button", { name: "Add a plugin package from a URL" })).toBeDefined();
+    });
+
+    /** A path picked here names a file on *this* disk, which the machine across a relay has never seen. */
+    it("offers no Add from file… for a machine that is not the local one, even in a packaged window", async () => {
+      openPluginStore();
+      withTauriBridge();
+      mount(seed({ plugins: [PLUGIN], remote: true }));
+      await screen.findByRole("button", { name: "View details for Asset Studio" });
+      expect(screen.queryByRole("button", { name: "Add a plugin package from a file on this machine" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Add a plugin package from a URL" })).toBeDefined();
+    });
+
+    /**
+     * The whole file path: pick, confirm, send -- and then record the app layer, which is the half
+     * that has no visible symptom of its own. A package installed and enabled but not recorded
+     * app-wide is offered by no surface in the product, which reads as an install that failed.
+     */
+    it("adds a picked archive after the confirmation, and records the app layer as well", async () => {
+      withTauriBridge();
+      archive.pick.mockResolvedValue("C:\\Users\\dee\\Downloads\\hello-frame-1.0.0.tgz");
+      const store = seed({ plugins: [PLUGIN] });
+      const install = vi.fn(async () => {
+        store.getState().setMachinePlugins("m-1", afterInstall.plugins);
+        return afterInstall;
+      });
+      mount(store, controller({ installMachinePlugin: install }));
+      const user = userEvent.setup();
+
+      await user.click(await screen.findByRole("button", { name: "Add a plugin package from a file on this machine" }));
+
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText("hello-frame-1.0.0.tgz")).toBeDefined();
+      expect(within(dialog).getByRole("note").textContent).toBe(PERMISSION_SENTENCE);
+      // Nothing has left yet: the dialog is the consent, not a progress report.
+      expect(install).not.toHaveBeenCalled();
+
+      await user.click(within(dialog).getByRole("button", { name: "Add" }));
+      expect(install).toHaveBeenCalledWith("m-1", { kind: "path", path: "C:\\Users\\dee\\Downloads\\hello-frame-1.0.0.tgz" });
+      // An open Radix dialog aria-hides the page behind it, so the page's own state is only readable
+      // once this has gone.
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(store.getState().installedPlugins).toContain("hello-frame"));
+      // And only the new one: a plugin the person had deliberately not installed app-wide stays out.
+      expect(store.getState().installedPlugins).toEqual(["hello-frame"]);
+    });
+
+    /** A dismissed dialog is not an install, and not an error either. */
+    it("confirms nothing when the file dialog was dismissed", async () => {
+      withTauriBridge();
+      archive.pick.mockResolvedValue(null);
+      const install = vi.fn(async () => afterInstall);
+      mount(seed({ plugins: [PLUGIN] }), controller({ installMachinePlugin: install }));
+
+      await userEvent.setup().click(await screen.findByRole("button", { name: "Add a plugin package from a file on this machine" }));
+
+      await waitFor(() => expect(archive.pick).toHaveBeenCalled());
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(install).not.toHaveBeenCalled();
+    });
+
+    /** Validated on this side, and refused inline: a URL the schema would reject never reaches the wire. */
+    it("refuses a URL it cannot send, beside the box, without asking the daemon", async () => {
+      const install = vi.fn(async () => afterInstall);
+      mount(seed({ plugins: [PLUGIN] }), controller({ installMachinePlugin: install }));
+      const user = userEvent.setup();
+
+      await user.click(await screen.findByRole("button", { name: "Add a plugin package from a URL" }));
+      const box = screen.getByRole("textbox", { name: "Package URL" });
+
+      await user.type(box, "file:///etc/passwd");
+      await user.click(screen.getByRole("button", { name: "Add" }));
+      expect(screen.getByRole("alert").textContent).toBe("Only http and https URLs can be added.");
+      expect(install).not.toHaveBeenCalled();
+      expect(screen.queryByRole("dialog")).toBeNull();
+
+      await user.clear(box);
+      await user.type(box, "example.com/p.tgz");
+      await user.click(screen.getByRole("button", { name: "Add" }));
+      expect(screen.getByRole("alert").textContent).toBe("That is not a URL CADRE can read.");
+      expect(install).not.toHaveBeenCalled();
+    });
+
+    it("adds a valid URL through the same confirmation, trimmed and otherwise as typed", async () => {
+      const store = seed({ plugins: [PLUGIN] });
+      const install = vi.fn(async () => {
+        store.getState().setMachinePlugins("m-1", afterInstall.plugins);
+        return afterInstall;
+      });
+      mount(store, controller({ installMachinePlugin: install }));
+      const user = userEvent.setup();
+
+      await user.click(await screen.findByRole("button", { name: "Add a plugin package from a URL" }));
+      // Userinfo and query survive: the daemon strips those only from what it *records*.
+      await user.type(screen.getByRole("textbox", { name: "Package URL" }), "  https://dee:t@example.com/hello.tgz?k=v  ");
+      await user.click(screen.getByRole("button", { name: "Add" }));
+
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText("https://dee:t@example.com/hello.tgz?k=v")).toBeDefined();
+      expect(within(dialog).getByRole("note").textContent).toBe(PERMISSION_SENTENCE);
+      await user.click(within(dialog).getByRole("button", { name: "Add" }));
+
+      expect(install).toHaveBeenCalledWith("m-1", { kind: "url", url: "https://dee:t@example.com/hello.tgz?k=v" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(store.getState().installedPlugins).toContain("hello-frame"));
+    });
+
+    /** The daemon's refusal goes to the page's own error line, not to a second surface of its own. */
+    it("shows a refused add on the page's error line", async () => {
+      mount(
+        seed({ plugins: [PLUGIN] }),
+        controller({ installMachinePlugin: vi.fn(async () => { throw new Error("only the machine's owner can install a plugin"); }) }),
+      );
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Add a plugin package from a URL" }));
+      await user.type(screen.getByRole("textbox", { name: "Package URL" }), "https://example.com/p.tgz");
+      await user.click(screen.getByRole("button", { name: "Add" }));
+      await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Add" }));
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect((await screen.findByRole("alert")).textContent).toContain("only the machine's owner");
+    });
+
+    it("deletes an installed package by its plugin id, after a confirmation that says where from", async () => {
+      const uninstall = vi.fn(async () => ({ plugins: [PLUGIN], broken: [], installing: [] }));
+      mount(seed({ plugins: [PLUGIN, SIDELOADED] }), controller({ uninstallMachinePlugin: uninstall }));
+      const user = userEvent.setup();
+
+      await user.click(await screen.findByRole("button", { name: "Delete Hello Frame's package from this machine" }));
+      const dialog = await screen.findByRole("dialog", { name: "Delete from this machine" });
+      expect(within(dialog).getByText(/Hello Frame will be removed from Studio/)).toBeDefined();
+      expect(uninstall).not.toHaveBeenCalled();
+
+      await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+      expect(uninstall).toHaveBeenCalledWith("m-1", { pluginId: "hello-frame" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    });
+
+    /** A bundled package cannot be deleted -- the daemon refuses to delete out of its own tree -- and
+     *  neither can one from a daemon that reports no `installed` at all, which cannot be asked. */
+    it("offers no Delete package for a bundled package, nor for a roster that reports no source", async () => {
+      const bundled: MachinePluginStateMsg = {
+        ...enabled(true),
+        installed: { version: "0.2.0", source: "bundled", installedAt: "2026-09-01T00:00:00Z", platform: "any" },
+      };
+      mount(seed({ plugins: [bundled, { ...FUTURE_PLUGIN, enabled: true }] }));
+      await screen.findByRole("button", { name: "View details for Asset Studio" });
+      expect(screen.queryByRole("button", { name: /Delete .*package from this machine/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Revert/ })).toBeNull();
+    });
+
+    /**
+     * Same command, different sentence. A package that shadows a bundled twin is *reverted* rather
+     * than deleted, because deleting it is how the bundled version comes back -- and that is only
+     * true when the daemon says something is shadowed.
+     */
+    it("offers Revert to bundled only for a package that shadows one, and deletes by id", async () => {
+      const shadowing: MachinePluginStateMsg = { ...SIDELOADED, shadowed: { version: "0.9.0" } };
+      const uninstall = vi.fn(async () => ({ plugins: [PLUGIN], broken: [], installing: [] }));
+      mount(seed({ plugins: [shadowing] }), controller({ uninstallMachinePlugin: uninstall }));
+      const user = userEvent.setup();
+
+      const revert = await screen.findByRole("button", { name: "Revert Hello Frame to the bundled version on this machine" });
+      // One control, not two: the revert *is* the delete.
+      expect(screen.queryByRole("button", { name: "Delete Hello Frame's package from this machine" })).toBeNull();
+
+      await user.click(revert);
+      const dialog = await screen.findByRole("dialog", { name: "Revert to bundled" });
+      expect(within(dialog).getByText(/the bundled version loads again/)).toBeDefined();
+      await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+      expect(uninstall).toHaveBeenCalledWith("m-1", { pluginId: "hello-frame" });
+    });
+
+    /**
+     * A *Not loaded* row has no id -- that is why it is a directory in the first place. The directory
+     * is root-relative, which is both all the daemon sends and all it accepts.
+     */
+    it("deletes a Not loaded directory by directory, and shows the daemon's refusal when it says to use the id", async () => {
+      const broken: MachinePluginBrokenMsg[] = [{ directory: "hello-frame/1.0.0", reason: "manifest.json: invalid JSON at line 3" }];
+      const uninstall = vi.fn(async () => { throw new Error("hello-frame/1.0.0 is a recorded install; uninstall it by id instead"); });
+      mount(seed({ plugins: [PLUGIN], broken }), controller({ uninstallMachinePlugin: uninstall }));
+      const user = userEvent.setup();
+
+      await user.click(await screen.findByRole("button", { name: "Delete the package directory hello-frame/1.0.0 from this machine" }));
+      const dialog = await screen.findByRole("dialog", { name: "Delete from this machine" });
+      expect(within(dialog).getByText("hello-frame/1.0.0 will be removed from Studio.")).toBeDefined();
+      await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+      expect(uninstall).toHaveBeenCalledWith("m-1", { directory: "hello-frame/1.0.0" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      // Surfaced rather than swallowed: "delete it by id instead" is advice the reader can act on.
+      expect((await screen.findByRole("alert")).textContent).toContain("uninstall it by id instead");
+    });
+
+    /** An install the daemon says is still running: a spinner, and every action on that card refused. */
+    it("spins and disables the actions for a plugin the daemon is still installing", async () => {
+      mount(seed({ plugins: [enabled(true), SIDELOADED], installing: ["hello-frame"] }));
+
+      expect(await screen.findByRole("status", { name: "Adding Hello Frame to Studio…" })).toBeDefined();
+      expect(screen.queryByRole("status", { name: "Adding Asset Studio to Studio…" })).toBeNull();
+      expect((screen.getByRole("button", { name: "Uninstall Hello Frame" }) as HTMLButtonElement).disabled).toBe(true);
+      expect((screen.getByRole("button", { name: "Delete Hello Frame's package from this machine" }) as HTMLButtonElement).disabled).toBe(true);
+      // Its neighbour is untouched: the spinner is about one package, not about the page.
+      expect((screen.getByRole("button", { name: "Uninstall Asset Studio" }) as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    /**
+     * **The regression this whole naming split exists to prevent.** Upstream spent the words Install
+     * and Uninstall on the *app-wide* record and the switch beside them on the machine's enable bit;
+     * the package controls are new neighbours and must change neither. So this checks code this task
+     * did not touch: Install still writes the machine bit and records app-wide, Uninstall still
+     * touches no machine, the switch still sends `setEnabled` -- and none of the three ever reaches
+     * the install or uninstall commands.
+     */
+    it("leaves upstream's Install, Uninstall and the per-machine switch sending exactly what they sent before", async () => {
+      const store = seed({ plugins: [PLUGIN], session: true });
+      const setEnabled = vi.fn(async (_machineId: string, _pluginId: string, value: boolean) => {
+        const plugins = [enabled(value)];
+        store.getState().setMachinePlugins("m-1", plugins);
+        return { plugins, broken: [], installing: [] };
+      });
+      const active = mount(store, controller({ setMachinePluginEnabled: setEnabled }));
+      const user = userEvent.setup();
+
+      await user.click(await screen.findByRole("button", { name: "Install Asset Studio" }));
+      expect(setEnabled).toHaveBeenCalledWith("m-1", "asset-studio", true);
+      await waitFor(() => expect(store.getState().installedPlugins).toEqual(["asset-studio"]));
+
+      await user.click(screen.getByRole("button", { name: "Turn Asset Studio off for Studio" }));
+      expect(setEnabled).toHaveBeenLastCalledWith("m-1", "asset-studio", false);
+
+      await user.click(screen.getByRole("button", { name: "Uninstall Asset Studio" }));
+      await waitFor(() => expect(store.getState().installedPlugins).toEqual([]));
+      expect(setEnabled).toHaveBeenCalledTimes(2);
+
+      // Neither the app layer nor the enable bit is a package command, and nothing above sent one.
+      expect(active.installMachinePlugin).not.toHaveBeenCalled();
+      expect(active.uninstallMachinePlugin).not.toHaveBeenCalled();
+    });
   });
 });

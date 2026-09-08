@@ -91,6 +91,8 @@ export interface MachinePluginCapability {
   supportedLevels?: PluginScopeLevelMsg[];
   /** Package directories the daemon found and refused, each with its reason. See `MachineRow.pluginsBroken`. */
   broken?: readonly MachinePluginBrokenMsg[];
+  /** Plugin ids with an install still running. See `MachineRow.pluginsInstalling`. */
+  installing?: readonly string[];
 }
 
 export type MachineRow = MachineInfo & {
@@ -107,6 +109,15 @@ export type MachineRow = MachineInfo & {
    * a roster lands; empty when every directory loaded.
    */
   pluginsBroken?: readonly MachinePluginBrokenMsg[];
+  /**
+   * Plugin ids the daemon still has an install running for, from the same result as `plugins`. What
+   * the Store draws a spinner against, with that plugin's actions disabled.
+   *
+   * Goes with `plugins` in every direction, including *away*: a roster that is cleared clears this
+   * too, because a machine whose connection dropped mid-install would otherwise keep a spinner
+   * turning forever against an install nobody can report the end of.
+   */
+  pluginsInstalling?: readonly string[];
   pluginsError?: string;
   /**
    * Which Node the daemon would run a plugin service with, from the last `machine.node.result`

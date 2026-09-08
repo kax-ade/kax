@@ -259,6 +259,58 @@ export const workspace = {
     secretSet: "Set. Leave blank to keep it.",
     secretUnset: "Not set.",
     secretClear: "Clear the saved value",
+    /*
+      The **package** layer: files on one machine. Named apart from `install*`/`uninstall*` above,
+      which this Store spends on the *app-wide* record of whether a plugin is offered anywhere -- two
+      orthogonal questions that would otherwise share a word and teach a reader that one control
+      undoes the other. Hence "Add"/"Delete package" here and "Install"/"Uninstall" there; never
+      reuse an `install*` key for one of these.
+    */
+    packageAddFromFile: "Add from file…",
+    packageAddFromFileAria: "Add a plugin package from a file on this machine",
+    packageAddFromUrl: "Add from URL…",
+    packageAddFromUrlAria: "Add a plugin package from a URL",
+    /** The inline prompt the URL button opens. Refusals are reported here, beside the box. */
+    packageUrlLabel: "Package URL",
+    packageUrlPlaceholder: "https://example.com/plugin-1.0.0.tgz",
+    packageUrlSubmit: "Add",
+    packageUrlCancel: "Cancel",
+    packageUrlEmpty: "Enter the URL of a plugin package.",
+    packageUrlUnparsable: "That is not a URL CADRE can read.",
+    packageUrlScheme: "Only http and https URLs can be added.",
+    packageUrlTooLong: "That URL is too long to send.",
+    /*
+      The confirmation every add goes through. There is no manifest yet -- the daemon is what opens
+      the archive -- so this confirms the *source* and the permission posture, not a plugin's name.
+      `packageConfirmPermissions` is the release's whole security disclosure at this point: there is
+      no per-permission prompt, so it is said here every time.
+    */
+    packageConfirmTitle: "Add this plugin package?",
+    packageConfirmLead: "CADRE will download and unpack it on {{machine}}.",
+    packageConfirmSource: "Source",
+    packageConfirmPermissions:
+      "This release grants every permission a plugin declares; a service runs with the same access as the daemon.",
+    packageConfirmAdd: "Add",
+    packageConfirmCancel: "Cancel",
+    /** On an installed package's card: take its files off this machine. Not "Uninstall" -- see above. */
+    packageDelete: "Delete package",
+    packageDeleteAria: "Delete {{plugin}}'s package from this machine",
+    /** Same command, different meaning: deleting the installed copy lets the bundled twin load again. */
+    packageRevert: "Revert to bundled",
+    packageRevertAria: "Revert {{plugin}} to the bundled version on this machine",
+    packageDeleteTitle: "Delete from this machine",
+    packageDeleteBody: "{{plugin}} will be removed from {{machine}}. Its settings are left alone.",
+    packageRevertTitle: "Revert to bundled",
+    packageRevertBody: "The installed copy of {{plugin}} will be removed from {{machine}}, and the bundled version loads again.",
+    packageDeleteConfirm: "Delete",
+    packageDeleteCancel: "Cancel",
+    /** On a *Not loaded* row, which has no id to name it by -- only its root-relative directory. */
+    packageDeleteDirectory: "Delete",
+    packageDeleteDirectoryAria: "Delete the package directory {{directory}} from this machine",
+    packageDeleteDirectoryBody: "{{directory}} will be removed from {{machine}}.",
+    /** An install the daemon says is still running: a spinner, and this plugin's actions disabled. */
+    packageAdding: "Adding…",
+    packageAddingAria: "Adding {{plugin}} to {{machine}}…",
   },
   /**
    * The headings on the settings page, one per section.

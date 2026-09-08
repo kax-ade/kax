@@ -145,7 +145,7 @@ describe("controller machine.plugins", () => {
       requestId: cmd.requestId,
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }],
     });
-    await expect(write).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }], broken: [] });
+    await expect(write).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }], broken: [], installing: [] });
     expect(store.getState().machines.get("m-1")!.plugins).toEqual([{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }]);
   });
 
@@ -163,7 +163,7 @@ describe("controller machine.plugins", () => {
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
     });
     // No `broken` on the wire -- a daemon that predates the package loader -- reads as none broken.
-    await expect(p).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken: [] });
+    await expect(p).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken: [], installing: [] });
   });
 
   it("carries the directories the daemon could not load onto the machine row, and none when the result omits them", async () => {
@@ -180,7 +180,7 @@ describe("controller machine.plugins", () => {
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
       broken,
     });
-    await expect(read).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken });
+    await expect(read).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken, installing: [] });
     expect(store.getState().machines.get("m-1")!.pluginsBroken).toEqual(broken);
 
     // The next result names nothing broken: the row says so rather than keeping the old list.
@@ -193,6 +193,187 @@ describe("controller machine.plugins", () => {
     });
     await again;
     expect(store.getState().machines.get("m-1")!.pluginsBroken).toEqual([]);
+  });
+
+  /**
+   * The package layer: files on a machine, which is a different question from upstream's app-wide
+   * `installedPlugins` record and from the daemon's per-machine enable bit. Only the shape of what
+   * goes on the wire is checked here -- what the Store does with the answer is the Store's test.
+   */
+  describe("install and uninstall", () => {
+    it("sends an archive path as the install source and resolves with the roster afterwards", async () => {
+      const { controller, engine, sent, store } = harness();
+      store.getState().setMachines([machineRow("m-1")]);
+      const install = controller.installMachinePlugin("m-1", { kind: "path", path: "C:\\Users\\dee\\hello-frame-1.0.0.tgz" });
+      const cmd = sent();
+      expect(cmd).toMatchObject({
+        type: "machine.plugins.install",
+        machineId: "m-1",
+        source: { kind: "path", path: "C:\\Users\\dee\\hello-frame-1.0.0.tgz" },
+      });
+      expect(typeof cmd.requestId).toBe("string");
+      engine.emit({
+        type: "machine.plugins.result",
+        machineId: "m-1",
+        requestId: cmd.requestId,
+        plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }],
+      });
+      await expect(install).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }], broken: [], installing: [] });
+    });
+
+    it("sends a URL install with the URL as typed, userinfo and query included", async () => {
+      const { controller, engine, sent, store } = harness();
+      store.getState().setMachines([machineRow("m-1")]);
+      const url = "https://dee:secret@example.com/hello-frame-1.0.0.tgz?token=abc";
+      const install = controller.installMachinePlugin("m-1", { kind: "url", url });
+      expect(sent()).toMatchObject({ type: "machine.plugins.install", machineId: "m-1", source: { kind: "url", url } });
+      engine.emit({ type: "machine.plugins.result", machineId: "m-1", requestId: sent().requestId, plugins: [] });
+      await expect(install).resolves.toMatchObject({ plugins: [] });
+    });
+
+    /**
+     * The 15-minute deadline is the point of this one. An install downloads and unpacks on the
+     * *daemon's* link, so a client running on `fsTimeoutMs` would reject a healthy install as a
+     * timeout: at the ordinary deadline the promise is still pending, and it only rejects at its own.
+     */
+    it("waits far longer than an ordinary file read before giving up on an install", async () => {
+      vi.useFakeTimers();
+      try {
+        const { controller, store } = harness({ fsTimeoutMs: 1_000 });
+        store.getState().setMachines([machineRow("m-1")]);
+        const install = controller.installMachinePlugin("m-1", { kind: "url", url: "https://example.com/p.tgz" });
+        const settled = vi.fn();
+        void install.then(settled, settled);
+
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(settled).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(15 * 60_000);
+        await expect(install).rejects.toThrow(/machine\.plugins\.install m-1 timeout/);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    /** The daemon's refusal is the correlator's rejection, never a resolve with the old roster. */
+    it("rejects an install the daemon refused rather than swallowing it", async () => {
+      const { controller, engine, sent, store } = harness();
+      store.getState().setMachines([machineRow("m-1")]);
+      const install = controller.installMachinePlugin("m-1", { kind: "path", path: "/tmp/p.tgz" });
+      engine.emit({
+        type: "session.event",
+        sessionId: "vcs",
+        seq: -1,
+        ts: "2026-09-09T00:00:00.000Z",
+        requestId: sent().requestId,
+        event: { kind: "error", data: { message: "only the machine's owner can install a plugin" } },
+      });
+      await expect(install).rejects.toThrow(/only the machine's owner can install a plugin/);
+    });
+
+    it("uninstalls by plugin id, naming nothing else", async () => {
+      const { controller, engine, sent, store } = harness();
+      store.getState().setMachines([machineRow("m-1")]);
+      const gone = controller.uninstallMachinePlugin("m-1", { pluginId: "hello-frame" });
+      const cmd = sent();
+      expect(cmd).toMatchObject({ type: "machine.plugins.uninstall", machineId: "m-1", pluginId: "hello-frame" });
+      // Exactly one of the two, which is the command's own rule: an explicit `directory: undefined`
+      // would serialise as `null` and fail the daemon's parse.
+      expect("directory" in cmd).toBe(false);
+      engine.emit({ type: "machine.plugins.result", machineId: "m-1", requestId: cmd.requestId, plugins: [] });
+      await expect(gone).resolves.toEqual({ plugins: [], broken: [], installing: [] });
+    });
+
+    /** How a *Not loaded* row is removed: it has no id to name it by, only its root-relative directory. */
+    it("uninstalls by root-relative directory, naming nothing else", async () => {
+      const { controller, engine, sent, store } = harness();
+      store.getState().setMachines([machineRow("m-1")]);
+      const gone = controller.uninstallMachinePlugin("m-1", { directory: "hello-frame/1.0.0" });
+      const cmd = sent();
+      expect(cmd).toMatchObject({ type: "machine.plugins.uninstall", machineId: "m-1", directory: "hello-frame/1.0.0" });
+      expect("pluginId" in cmd).toBe(false);
+      engine.emit({ type: "machine.plugins.result", machineId: "m-1", requestId: cmd.requestId, plugins: [] });
+      await expect(gone).resolves.toMatchObject({ plugins: [] });
+    });
+
+    it("rejects an uninstall the daemon refused rather than swallowing it", async () => {
+      const { controller, engine, sent, store } = harness();
+      store.getState().setMachines([machineRow("m-1")]);
+      const gone = controller.uninstallMachinePlugin("m-1", { directory: "hello-frame/1.0.0" });
+      engine.emit({
+        type: "session.event",
+        sessionId: "vcs",
+        seq: -1,
+        ts: "2026-09-09T00:00:00.000Z",
+        requestId: sent().requestId,
+        event: { kind: "error", data: { message: "hello-frame/1.0.0 is a recorded install; uninstall it by id instead" } },
+      });
+      await expect(gone).rejects.toThrow(/uninstall it by id instead/);
+    });
+
+    /**
+     * `installing` lands on the row, and leaves it again. A spinner that outlived its install would
+     * be a plugin no one could ever act on again, so the *second* half is the half worth checking.
+     */
+    it("carries the ids with an install in flight onto the machine row, and clears them", async () => {
+      const { controller, engine, sent, store } = harness();
+      store.getState().setMachines([machineRow("m-1")]);
+
+      const read = controller.readMachinePlugins("m-1");
+      engine.emit({
+        type: "machine.plugins.result",
+        machineId: "m-1",
+        requestId: sent().requestId,
+        plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+        installing: ["hello-frame"],
+      });
+      await expect(read).resolves.toMatchObject({ installing: ["hello-frame"] });
+      expect(store.getState().machines.get("m-1")!.pluginsInstalling).toEqual(["hello-frame"]);
+
+      const again = controller.readMachinePlugins("m-1");
+      engine.emit({
+        type: "machine.plugins.result",
+        machineId: "m-1",
+        requestId: sent().requestId,
+        plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+      });
+      await again;
+      expect(store.getState().machines.get("m-1")!.pluginsInstalling).toEqual([]);
+    });
+
+    /**
+     * And it goes away with the roster. A connection that drops mid-install would otherwise leave a
+     * spinner turning against an install nothing can report the end of.
+     */
+    it("strips the installing ids when the machine's plugins are cleared", async () => {
+      const { controller, engine, sent, store } = harness();
+      store.getState().setMachines([machineRow("m-1")]);
+      const read = controller.readMachinePlugins("m-1");
+      engine.emit({
+        type: "machine.plugins.result",
+        machineId: "m-1",
+        requestId: sent().requestId,
+        plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+        installing: ["hello-frame"],
+      });
+      await read;
+
+      store.getState().clearMachinePlugins("m-1");
+      expect("pluginsInstalling" in store.getState().machines.get("m-1")!).toBe(false);
+
+      // The same is true of the whole-connection clear, which is the path a disconnect takes.
+      const second = controller.readMachinePlugins("m-1");
+      engine.emit({
+        type: "machine.plugins.result",
+        machineId: "m-1",
+        requestId: sent().requestId,
+        plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+        installing: ["hello-frame"],
+      });
+      await second;
+      store.getState().clearAllMachinePlugins();
+      expect("pluginsInstalling" in store.getState().machines.get("m-1")!).toBe(false);
+    });
   });
 
   it("seeds the app-wide installed set from the first roster, and never again", async () => {
@@ -389,7 +570,7 @@ describe("controller machine.plugins", () => {
     expect(store.getState().machines.get("m-1")!.plugins).toEqual([
       { manifest: ASSET_STUDIO_MANIFEST, enabled: true },
     ]);
-    await expect(read).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken: [] });
+    await expect(read).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken: [], installing: [] });
   });
 
   it("leaves the roster alone when a result answers nothing this client asked", async () => {
@@ -552,7 +733,7 @@ describe("controller automatic plugin roster", () => {
       requestId: pluginReads(engine)[0].requestId,
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
     });
-    await expect(explicit).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken: [] });
+    await expect(explicit).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }], broken: [], installing: [] });
 
     // A roster already known is still re-read on demand: Settings asking again is a refresh.
     void controller.readMachinePlugins("m-1").catch(() => {});
