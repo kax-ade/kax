@@ -21,6 +21,12 @@ export function installGearZeroSyncFixture() {
         if (previous) return previous.call(identity, method, params);
         throw new Error("No fixture for this plugin");
       }
+      if (method === "project.directories") {
+        const path = (params as { path: string }).path;
+        const directories: Record<string, string[]> = { ".": ["bus-jam", "games", "pond-kitchen"], games: ["鱼塘 小馆"], "games/鱼塘 小馆": [] };
+        return { ok: true, value: { path, directories: directories[path] ?? [] } };
+      }
+      if (method === "project.inspect" || method === "task.poll") state.projectId = String((params as { project: string }).project);
       if (method === "status") return { ok: true, value: { connected: true, name: "Staging Tester", server: state.server } };
       if (method === "task.start") state.phase = "ready";
       return { ok: true, value: { state, active: false, localChanges: 0, cloudChanged: false,

@@ -126,6 +126,31 @@ pub fn contained(root: &Path, relative: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+pub fn directories(workspace: &Path, relative: &str) -> Result<Vec<String>> {
+    let root = contained(workspace, relative)?;
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(root).map_err(io)? {
+        let entry = entry.map_err(io)?;
+        // file_type does not follow symlinks; only offer directories inspect can use.
+        if !entry.file_type().map_err(io)?.is_dir() {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let path = if relative == "." {
+            name.clone()
+        } else {
+            format!("{relative}/{name}")
+        };
+        if safe(&path).is_ok() {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
 pub fn scan(root: &Path, build: &Build, playable: bool) -> Result<Vec<File>> {
     check_build(build)?;
     let mut out = Vec::new();
