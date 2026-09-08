@@ -357,13 +357,15 @@ describe("PluginStorePage", () => {
 
   /**
    * A package directory the daemon found and refused is named, not dropped. Directory and reason are
-   * the daemon's own words about a path on its disk -- the reader's next move is to open that
-   * directory -- so both are shown verbatim. No action yet; that arrives with the install command.
+   * the daemon's own words about the package, shown verbatim. The directory is **root-relative**
+   * (`<id>/<version>`) because that is all the daemon sends -- a roster carries no absolute path, so
+   * a relay collaborator learns nothing about the owner's disk from one. No action yet; that arrives
+   * with the install command.
    */
   it("lists the directories the daemon could not load, with their reasons, under the installed strip", async () => {
     const broken: MachinePluginBrokenMsg[] = [
-      { directory: "/home/ada/.cadre/plugins/sprite-tools", reason: "manifest.json: contributions[0].entry must match frame/<name>.html" },
-      { directory: "/home/ada/.cadre/plugins/legacy-pixel", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)" },
+      { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html" },
+      { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)" },
     ];
     mount(seed({ plugins: [enabled(true)], broken }));
 
@@ -371,9 +373,9 @@ describe("PluginStorePage", () => {
     expect(within(section).getByText("Package directories on Studio that could not be loaded.")).toBeDefined();
     const rows = within(section).getAllByRole("listitem");
     expect(rows).toHaveLength(2);
-    expect(within(rows[0]!).getByText("/home/ada/.cadre/plugins/sprite-tools").tagName).toBe("CODE");
+    expect(within(rows[0]!).getByText("sprite-tools/0.4.0").tagName).toBe("CODE");
     expect(within(rows[0]!).getByText("manifest.json: contributions[0].entry must match frame/<name>.html").tagName).toBe("CODE");
-    expect(within(rows[1]!).getByText("/home/ada/.cadre/plugins/legacy-pixel")).toBeDefined();
+    expect(within(rows[1]!).getByText("legacy-pixel/1.2.0")).toBeDefined();
     // The section stands below the installed strip and above the catalogue.
     const installed = screen.getByRole("region", { name: "Installed plugins" });
     const catalog = screen.getByRole("region", { name: "Official plugins" });

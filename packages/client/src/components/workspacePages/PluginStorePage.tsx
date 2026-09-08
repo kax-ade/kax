@@ -832,8 +832,12 @@ export function PluginStorePage({
 
         {/*
           What the daemon found and refused. Directory and reason verbatim, in monospace, because
-          both are the daemon's own words about a path on its disk -- the reader's next move is to
-          open that directory, and a paraphrase would cost them the exact file name in the reason.
+          both are the daemon's own words about one package -- a paraphrase would cost the reader the
+          exact file name in the reason. The directory is **root-relative** (`<id>/<version>`, or a
+          bundled package's own directory name), never the machine's absolute path: the daemon does
+          not send one, because a roster is readable by a collaborator who has no business knowing
+          the owner's user name or checkout layout. It is also exactly what
+          `machine.plugins.uninstall` takes as its `directory`.
           No action yet: Uninstall for a broken directory arrives with the install command.
         */}
         {notLoaded.length > 0 ? (
