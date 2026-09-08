@@ -151,7 +151,12 @@ pub fn directories(workspace: &Path, relative: &str) -> Result<Vec<String>> {
     Ok(names)
 }
 
-pub fn scan(root: &Path, build: &Build, playable: bool) -> Result<Vec<File>> {
+pub fn scan(
+    root: &Path,
+    build: &Build,
+    playable: bool,
+    source_paths: &BTreeSet<String>,
+) -> Result<Vec<File>> {
     check_build(build)?;
     let mut out = Vec::new();
     let mut queue = vec![root.to_owned()];
@@ -168,9 +173,9 @@ pub fn scan(root: &Path, build: &Build, playable: bool) -> Result<Vec<File>> {
                 .ok_or_else(|| fail("PATH_ENCODING", "文件名必须是 UTF-8。"))?
                 .replace('\\', "/");
             let name = entry.file_name().to_string_lossy().to_lowercase();
-            if !playable
-                && (matches!(
-                    name.as_str(),
+            let excluded = rel.split('/').any(|part| {
+                matches!(
+                    part.to_lowercase().as_str(),
                     ".git"
                         | ".godot"
                         | ".cadre"
@@ -182,8 +187,21 @@ pub fn scan(root: &Path, build: &Build, playable: bool) -> Result<Vec<File>> {
                         | ".ssh"
                         | ".aws"
                         | ".gnupg"
-                ) || secret(&rel) && name != ".gitmodules"
-                    || build.kind != "static" && rel == build.output_dir && build.output_dir != ".")
+                )
+            }) || secret(&rel) && name != ".gitmodules"
+                || build.kind != "static"
+                    && build.output_dir != "."
+                    && (rel == build.output_dir
+                        || rel.starts_with(&format!("{}/", build.output_dir)));
+            // Keep cloud-tracked source even under ordinary cache/output names,
+            // but never adopt untracked generated siblings in those directories.
+            if !playable
+                && excluded
+                && !source_paths.contains(&rel)
+                && !source_paths
+                    .range(format!("{rel}/")..)
+                    .next()
+                    .is_some_and(|p| p.starts_with(&format!("{rel}/")))
             {
                 continue;
             }
@@ -310,15 +328,16 @@ pub fn merge(
     cloud: &Path,
     result: &Path,
     build: &Build,
+    source_paths: &BTreeSet<String>,
 ) -> Result<Vec<String>> {
     std::fs::create_dir_all(result).map_err(io)?;
     run(result, &["init", "--quiet"])?;
-    replace_tree(result, base, &scan(base, build, false)?)?;
+    replace_tree(result, base, &scan(base, build, false, source_paths)?)?;
     run(result, &["branch", "cloud"])?;
     run(result, &["branch", "-M", "local"])?;
-    replace_tree(result, local, &scan(local, build, false)?)?;
+    replace_tree(result, local, &scan(local, build, false, source_paths)?)?;
     run(result, &["checkout", "--quiet", "cloud"])?;
-    replace_tree(result, cloud, &scan(cloud, build, false)?)?;
+    replace_tree(result, cloud, &scan(cloud, build, false, source_paths)?)?;
     run(result, &["checkout", "--quiet", "local"])?;
     let out = git(
         result,
@@ -336,9 +355,9 @@ pub fn merge(
     }
     let mut paths = BTreeSet::new();
     let mut moved: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let candidates = scan(local, build, false)?
+    let candidates = scan(local, build, false, source_paths)?
         .into_iter()
-        .chain(scan(cloud, build, false)?)
+        .chain(scan(cloud, build, false, source_paths)?)
         .collect::<Vec<_>>();
     for path in conflicts {
         if local.join(&path).exists() || cloud.join(&path).exists() {
@@ -396,9 +415,15 @@ pub fn remove_merged_path(merged: &Path, path: &str) -> Result<()> {
     }
     Ok(())
 }
-pub fn choose_tree(merged: &Path, source: &Path, path: &str, build: &Build) -> Result<()> {
+pub fn choose_tree(
+    merged: &Path,
+    source: &Path,
+    path: &str,
+    build: &Build,
+    source_paths: &BTreeSet<String>,
+) -> Result<()> {
     let prefix = format!("{path}/");
-    let files: Vec<_> = scan(source, build, false)?
+    let files: Vec<_> = scan(source, build, false, source_paths)?
         .into_iter()
         .filter(|f| f.path == path || f.path.starts_with(&prefix))
         .collect();
@@ -429,7 +454,14 @@ struct RestoreStep {
 fn file_state(path: &Path, relative: &str) -> Result<Option<File>> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None)
+        }
         Err(e) => return Err(io(e)),
     };
     if !meta.is_file() {
@@ -461,10 +493,11 @@ pub fn apply(
     after_root: &Path,
     dir: &Path,
     build: &Build,
+    source_paths: &BTreeSet<String>,
 ) -> Result<()> {
-    let before = scan(before_root, build, false)?;
-    let after = scan(after_root, build, false)?;
-    if scan(root, build, false)? != before {
+    let before = scan(before_root, build, false, source_paths)?;
+    let after = scan(after_root, build, false, source_paths)?;
+    if scan(root, build, false, source_paths)? != before {
         return Err(fail("LOCAL_CHANGED", "本地文件已变化，请重新拉取并合并。"));
     }
     let mut journal = Journal {
