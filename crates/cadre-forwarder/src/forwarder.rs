@@ -617,6 +617,10 @@ impl RelayForwarder {
         *self.inner.token.lock().expect("token mutex poisoned") = token.clone();
 
         let owner = self.inner.rest.owner(&token).await?;
+        // Filtered here too, not only in `refresh_grantees`. This is the set `announce` publishes
+        // the initial grants to, so a refused key admitted here would be sealed to once per connect
+        // before the first refresh had a chance to drop it.
+        let owner = self.admit_owner_devices(&owner);
         // The return value is deliberately dropped: this is the *first* answer, so it is always
         // "new information", and `announce` below is what publishes the initial grants. Acting on it
         // here would publish every grant twice per connect.
@@ -1607,15 +1611,18 @@ impl RelayForwarder {
     /// exactly the half-fix issue #103 was filed about. [`crate::rest::RelayRest::shares`] answers
     /// `None` rather than an empty list when the request fails, so a relay that is down or too old
     /// revokes nobody.
-    /// Emit the owner-device audit. The judgement lives in
-    /// [`crate::device_cert::audit_owner_devices`], which is a pure function so it can be tested
-    /// without standing up a relay; this only decides where the lines go.
-    fn audit_owner_devices(&self, owner: &MachineOwnerResponse) {
-        let lines = crate::device_cert::audit_owner_devices(
+    /// Drop the owner device keys this machine will not seal to, and log why.
+    ///
+    /// The judgement lives in [`crate::device_cert::admit_owner_devices`], which is a pure function
+    /// so it can be tested without standing up a relay; this only decides where the lines go and
+    /// hands the filtered answer back for the caller to use in place of the relay's.
+    fn admit_owner_devices(&self, owner: &MachineOwnerResponse) -> MachineOwnerResponse {
+        let admission = crate::device_cert::admit_owner_devices(
             self.inner.pinned_owner_root.as_deref(),
             &self.inner.machine_id,
             owner,
         );
+        let lines = admission.lines;
         /*
          * **Only on a change**, and this is the difference between a warning and noise.
          *
@@ -1634,19 +1641,21 @@ impl RelayForwarder {
             .last_owner_audit
             .lock()
             .expect("owner audit mutex poisoned");
-        if *last == lines {
-            return;
+        if *last != lines {
+            for line in &lines {
+                self.log(line);
+            }
+            *last = lines;
         }
-        for line in &lines {
-            self.log(line);
-        }
-        *last = lines;
+        admission.owner
     }
 
     async fn refresh_grantees(&self) {
         let token = self.token();
         if let Ok(owner) = self.inner.rest.owner(&token).await {
-            self.audit_owner_devices(&owner);
+            // Every use below is of the *admitted* answer, never the relay's: a key this machine
+            // refuses must not reach the grantee map, or the next rotation would seal to it.
+            let owner = self.admit_owner_devices(&owner);
             let changed = self
                 .inner
                 .grantees

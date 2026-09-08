@@ -70,6 +70,13 @@ export const signin = {
     proofVerifying: "正在验证你不是机器人",
   },
 
+  awaitApproval: {
+    title: "在你已在用的机器上添加这台机器",
+    body: "在已登录这个账户的机器上打开「设置 > 账户」，批准这台机器。",
+    codeLabel: "请核对这串数字与那边显示的一致",
+    waiting: "正在等待批准。可以保持这个界面打开，批准后会自动继续。",
+  },
+
   recoveryStep: {
     saveTitle: "保存这个恢复码",
     saveBody: "请保存这个恢复码。如果你丢失了所有设备，它是恢复会话的唯一途径。",

@@ -8,6 +8,7 @@ import type { JoinedServer } from "../../store/context.js";
 import { Avatar } from "../Avatar.js";
 import { RegenerateRecoveryCode, type RegenerateRecoveryCodeProps } from "./RegenerateRecoveryCode.js";
 import { SecurityTier, type SecurityTierProps } from "./SecurityTier.js";
+import { DeviceApprovals, type DeviceApprovalsProps } from "./DeviceApprovals.js";
 
 /**
  * Your account on each server you have joined: the picture people see you as, and recovery.
@@ -45,7 +46,17 @@ type RowState =
    * wraps. Carried as a third value rather than defaulted, because defaulting it either way would
    * state a security property nobody asserted -- see `SecurityTier`'s `tierSummary`.
    */
-  | { kind: "rotatable"; recoveryPublicKey: string | null; secure: boolean | undefined };
+  | {
+      kind: "rotatable";
+      recoveryPublicKey: string | null;
+      secure: boolean | undefined;
+      /**
+       * Device ids the relay says hold no wrap of the account root -- the machines waiting to be
+       * approved. Carried on this arm alone because approving means sealing the root, so it is only
+       * actionable where the root is held and is the right one.
+       */
+      devicesMissingWrap: string[];
+    };
 
 /**
  * The seams the tests and the screenshot scenarios drive, in one bag rather than five drilled props.
@@ -71,6 +82,9 @@ export type AccountSettingsProps = Pick<
   /** The two tier switches, injected for the same jsdom/argon2id reason as `rotateImpl`. */
   secureImpl?: SecurityTierProps["secureImpl"];
   normalImpl?: SecurityTierProps["normalImpl"];
+  /** The approval list and the approval itself — see `DeviceApprovals`. */
+  listImpl?: DeviceApprovalsProps["listImpl"];
+  approveImpl?: DeviceApprovalsProps["approveImpl"];
 };
 
 export function AccountSettings(injected: AccountSettingsProps = {}) {
@@ -96,6 +110,8 @@ export function AccountSettings(injected: AccountSettingsProps = {}) {
 function ServerRow({ server, injected }: { server: JoinedServer; injected: AccountSettingsProps }) {
   const [state, setState] = useState<RowState>({ kind: "loading" });
   const holdsUsk = Boolean(server.usk ?? server.recoverySecretKey);
+  // From *this membership's* own context, never the active one — see `AvatarControl`'s note.
+  const token = useSessionState((s) => s.contexts.get(server.serverId)?.identity?.accessToken);
   const { fetchImpl, statusImpl = getRecoveryStatus } = injected;
 
   useEffect(() => {
@@ -119,7 +135,12 @@ function ServerRow({ server, injected }: { server: JoinedServer; injected: Accou
           setState({ kind: "key-mismatch" });
           return;
         }
-        setState({ kind: "rotatable", recoveryPublicKey: status.recoveryPublicKey, secure: status.secure });
+        setState({
+          kind: "rotatable",
+          recoveryPublicKey: status.recoveryPublicKey,
+          secure: status.secure,
+          devicesMissingWrap: status.devicesMissingWrap ?? [],
+        });
       } catch (err) {
         if (cancelled) return;
         // A relay that cannot be reached is reported as such rather than as "not set up", which would
@@ -138,12 +159,23 @@ function ServerRow({ server, injected }: { server: JoinedServer; injected: Accou
         <div className="text-xs text-muted-foreground">as {server.displayName}</div>
       </div>
       <AvatarControl server={server} injected={injected} />
-      <RowBody state={state} server={server} injected={injected} />
+      <RowBody state={state} server={server} token={token} injected={injected} />
     </div>
   );
 }
 
-function RowBody({ state, server, injected }: { state: RowState; server: JoinedServer; injected: AccountSettingsProps }) {
+function RowBody({
+  state,
+  server,
+  token,
+  injected,
+}: {
+  state: RowState;
+  server: JoinedServer;
+  /** This membership's own bearer token — see `AvatarControl`, which reads it the same way. */
+  token: string | undefined;
+  injected: AccountSettingsProps;
+}) {
   switch (state.kind) {
     case "loading":
       return <p className="text-xs text-muted-foreground">Recovery code: checking...</p>;
@@ -206,6 +238,21 @@ function RowBody({ state, server, injected }: { state: RowState; server: JoinedS
             fetchImpl={injected.fetchImpl}
             secureImpl={injected.secureImpl}
             normalImpl={injected.normalImpl}
+          />
+          {/*
+            In this arm for the same reason, and one more: approving a machine seals *this account's*
+            root to it, so a device holding the wrong key would produce a wrap that opens nothing --
+            which is exactly the successful-looking failure `key-mismatch` exists to catch. The
+            approver has to be a device that holds the right root, and this is the only arm that is.
+          */}
+          <DeviceApprovals
+            server={server}
+            token={token}
+            devicesMissingWrap={state.devicesMissingWrap}
+            selfDeviceId={server.deviceId}
+            fetchImpl={injected.fetchImpl}
+            listImpl={injected.listImpl}
+            approveImpl={injected.approveImpl}
           />
         </div>
       );

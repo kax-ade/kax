@@ -93,6 +93,18 @@ export const signin = {
     proofVerifying: "Verifying you're not a bot",
   },
 
+  /**
+   * The joiner's screen while it waits to be let in. `codeLabel` says *compare*, not *enter*: the
+   * digits are a fingerprint of this machine's own key, read off this screen and checked by eye on
+   * the other one, and a sentence that invites the user to type them somewhere would describe a
+   * mechanism that does not exist.
+   */
+  awaitApproval: {
+    title: "Add this machine from one you already use",
+    body: "Open Settings > Account on a machine that's already signed in to this account, and approve this one.",
+    codeLabel: "Check this code matches the one shown there",
+    waiting: "Waiting for approval. You can leave this open; it'll continue on its own.",
+  },
   recoveryStep: {
     saveTitle: "Save this recovery code",
     saveBody:
