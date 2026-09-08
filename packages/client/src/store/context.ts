@@ -332,6 +332,141 @@ export function deriveServerId(server: { relayUrl: string; userId: string }): st
 }
 
 /**
+ * Whether two stored rows are the **same account reached at two addresses**.
+ *
+ * # The defect this answers
+ *
+ * `deriveServerId` keys a membership on `relayUrl + userId`, so one relay account reached at two
+ * URLs becomes two local accounts. Observed on a real machine: two rows with the *same* `userId` and
+ * the *same* `recoveryPublicKey`, one for `http://localhost:3000` and one for
+ * `http://localhost:8880` — a vite dev port and the gateway in front of the same services — the
+ * second with `usk: null`. A URL difference alone manufactured a duplicate identity, and the
+ * duplicate was the half-identity: two rows in account settings, two contexts, two transcript
+ * pools, and only one of them able to open anything.
+ *
+ * # Why the test is `userId` *and* the recovery key, and not either alone
+ *
+ * `userId` alone is not enough. It is a relay-minted cuid, so a second relay is free to mint or
+ * simply *claim* any id it likes, and matching on it would let one relay's answer be folded into
+ * another's row. Adding the recovery public key raises the bar to "and it knows that account's
+ * long-term public key", which is a fact about the account rather than a label the relay chose.
+ *
+ * The recovery key alone is not enough either: it is `User.recoveryPublicKey`, unique per *user*,
+ * and reading it as an identity on its own would merge two rows that agreed about a key and not
+ * about who holds it.
+ *
+ * # What this deliberately does not claim
+ *
+ * It is not proof. A relay that already knows another account's `userId` and public root can answer
+ * with both and be treated as that account by a client whose user signed in to it. What that buys is
+ * **local** — this client's pins and transcript pool for that membership — and never key material,
+ * because the material stored is the material for the address the user just used. It is the same
+ * trust decision `findExistingIdentity` already makes when it inherits a root across URLs, stated
+ * once here instead of twice, and the alternative (a relay-issued identity) needs a relay change and
+ * a migration of every stored `serverId`.
+ *
+ * An **empty or absent** recovery key never matches. A row that holds none has not been through
+ * provisioning, so there is nothing to compare and nothing to gain by guessing.
+ */
+export function sameAccount(
+  a: { userId: string; recoveryPublicKey?: string },
+  b: { userId: string; recoveryPublicKey?: string },
+): boolean {
+  if (a.userId !== b.userId) return false;
+  const key = a.recoveryPublicKey ?? "";
+  return key !== "" && key === (b.recoveryPublicKey ?? "");
+}
+
+/** What {@link collapseDuplicateIdentities} rewrote, or the input unchanged. */
+export interface CollapsedIdentities {
+  servers: JoinedServer[];
+  pinnedWorkspaces: PinnedWorkspace[];
+  lastContextId?: string;
+  /** True when anything moved, so the caller knows to write the settings blob back. */
+  collapsed: boolean;
+}
+
+/**
+ * Fold rows that are one account reached at two addresses into one row.
+ *
+ * # Why this exists beside the `addServer` match rather than instead of it
+ *
+ * `addServer` stops a *new* duplicate being written, and it is the fix going forward. It cannot help
+ * a machine that already has one: the pair is already on disk, and signing in on either address
+ * would update one row and leave the other sitting beside it forever. So this runs once at load, as
+ * the fifth of `loadSettings`' upgrades, and the write-back retires it.
+ *
+ * # The survivor is the row that holds the root
+ *
+ * Not the first, and not the most recently used. A duplicate pair is asymmetric in exactly one way
+ * that matters — one of them can open the account's archives and the other cannot — and keeping the
+ * wrong one would turn a cosmetic duplicate into an actual loss of reach. When both hold a root, or
+ * neither does, the first in list order wins, which is stable across boots because the list order is.
+ *
+ * # Pins and `lastContextId` move with it
+ *
+ * The dropped row's `serverId` is what its pins and a restored context are filed under, so dropping
+ * the row without rewriting them would silently orphan every workspace that address had pinned —
+ * the same failure `addServer` avoids by keeping the *stored* id when it merges. A pin that would
+ * collide with one the survivor already has is discarded rather than duplicated: two rows for one
+ * `(serverId, workspaceId)` is a rail that draws the same workspace twice.
+ *
+ * `relayUrl` is the survivor's own and is not rewritten. Which address the user would rather reach
+ * the account at is not knowable from stored data, and the survivor's is at least the one whose
+ * material is known to work.
+ */
+export function collapseDuplicateIdentities(
+  servers: JoinedServer[],
+  pinnedWorkspaces: PinnedWorkspace[],
+  lastContextId?: string,
+): CollapsedIdentities {
+  /** Dropped `serverId` -> the survivor's. Empty when there is nothing to collapse. */
+  const remap = new Map<string, string>();
+  const kept: JoinedServer[] = [];
+
+  for (const server of servers) {
+    const survivor = kept.find((existing) => sameAccount(existing, server));
+    if (survivor === undefined) {
+      kept.push(server);
+      continue;
+    }
+    // Which of the two survives, decided now that both are in hand. `holdsRoot` reads both fields
+    // because every other reader in this codebase does; see `approveDevice`.
+    const holdsRoot = (row: JoinedServer): boolean => Boolean(row.usk ?? row.recoverySecretKey);
+    if (!holdsRoot(survivor) && holdsRoot(server)) {
+      // The later row is the one that can open things, so it takes over -- carrying the *earlier*
+      // row's id, so that pins already filed under the survivor do not have to move.
+      const promoted = { ...server, serverId: survivor.serverId };
+      kept[kept.indexOf(survivor)] = promoted;
+      remap.set(server.serverId, survivor.serverId);
+      continue;
+    }
+    remap.set(server.serverId, survivor.serverId);
+  }
+
+  if (remap.size === 0) {
+    return { servers, pinnedWorkspaces, lastContextId, collapsed: false };
+  }
+
+  const seen = new Set<string>();
+  const pins: PinnedWorkspace[] = [];
+  for (const pin of pinnedWorkspaces) {
+    const serverId = remap.get(pin.serverId) ?? pin.serverId;
+    const key = `${serverId} ${pin.workspaceId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    pins.push({ ...pin, serverId });
+  }
+
+  return {
+    servers: kept,
+    pinnedWorkspaces: pins,
+    lastContextId: lastContextId === undefined ? undefined : remap.get(lastContextId) ?? lastContextId,
+    collapsed: true,
+  };
+}
+
+/**
  * Where switching to a server lands: the server, plus the workspace it was last left on.
  *
  * Shared by `bootConnect` and the server switcher so that restoring a server and choosing it from

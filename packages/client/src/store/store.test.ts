@@ -653,6 +653,62 @@ describe("multi-relay settings", () => {
   });
 
   /**
+   * Signing in at a second address for an account already here **updates** its row.
+   *
+   * This is the forward half of §1.2, and the load-time collapse is the backward half: without
+   * this, every sign-in at the other URL would write a second row, and the collapse would have to
+   * keep undoing it. `deriveServerId` keys on `relayUrl + userId`, so the incoming row arrives with
+   * a *different* id and the stored one has to win -- it is what the pins and `lastContextId` point
+   * at, and honouring the incoming id would orphan every workspace that account had pinned.
+   */
+  it("updates the existing row when the same account arrives at another url", () => {
+    const upk = "L5umaE06hNRWxlIoSon0AKo95XIf4oQP/jCrLJk8jnI=";
+    const first = {
+      serverId: "http://localhost:3000#u-1",
+      relayUrl: "http://localhost:3000",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Ada",
+      recoveryPublicKey: upk,
+      usk: "root",
+    };
+
+    const store = createSessionStore();
+    store.getState().addServer(first);
+    store.getState().pinWorkspace({ serverId: first.serverId, workspaceId: "w-1" });
+    store.getState().addServer({
+      ...first,
+      serverId: "http://localhost:8880#u-1",
+      relayUrl: "http://localhost:8880",
+    });
+
+    const { servers, pinnedWorkspaces } = store.getState();
+    expect(servers).toHaveLength(1);
+    expect(servers[0]?.serverId).toBe("http://localhost:3000#u-1");
+    // The address just used is what the row now records -- it is the one that answered.
+    expect(servers[0]?.relayUrl).toBe("http://localhost:8880");
+    // And the pin is untouched, which is the whole reason the stored id is kept.
+    expect(pinnedWorkspaces).toEqual([{ serverId: "http://localhost:3000#u-1", workspaceId: "w-1" }]);
+  });
+
+  // A second *person* on the same relay is not the same account and still lands beside the first.
+  // The cross-URL clause must not widen into "anything with a recovery key I have seen".
+  it("still adds a second identity on one relay as its own row", () => {
+    const store = createSessionStore();
+    const base = {
+      relayUrl: "https://relay.test",
+      publicKey: "pk",
+      secretKey: "sk",
+      recoveryPublicKey: "L5umaE06hNRWxlIoSon0AKo95XIf4oQP/jCrLJk8jnI=",
+    };
+    store.getState().addServer({ ...base, serverId: "https://relay.test#u-1", userId: "u-1", displayName: "Ada" });
+    store.getState().addServer({ ...base, serverId: "https://relay.test#u-2", userId: "u-2", displayName: "Bob" });
+
+    expect(store.getState().servers).toHaveLength(2);
+  });
+
+  /**
    * The repair path for the pins that already exist.
    *
    * A pin is the rail's offline fallback and used to be two ids, so a disconnected rail named every
@@ -947,6 +1003,77 @@ describe("multi-relay settings", () => {
       { serverId: "https://other.test#u-2", workspaceId: "w-2" },
     ]);
     expect(persisted.lastContextId).toBe("https://other.test#u-2");
+  });
+
+  /**
+   * The fifth upgrade, and §1.2 of the multi-machine identity design: one account reached at two
+   * addresses is one account.
+   *
+   * The exact blob a real machine was found holding -- a vite dev port and the gateway in front of
+   * the same services, same `userId`, same `recoveryPublicKey`, and the second row holding no root.
+   * `deriveServerId` keys on `relayUrl + userId`, so the URL difference alone had manufactured two
+   * local accounts, two contexts and two transcript pools, only one of which could open anything.
+   */
+  it("collapses one account reached at two urls, moving its pins and last context", () => {
+    const upk = "L5umaE06hNRWxlIoSon0AKo95XIf4oQP/jCrLJk8jnI=";
+    localStorage.setItem("cadre.settings", JSON.stringify({
+      servers: [
+        // Rootless first, deliberately: the survivor has to be chosen by *which one holds the root*
+        // rather than by list order, or the collapse would keep the half-identity.
+        {
+          serverId: "http://localhost:8880#u-1", relayUrl: "http://localhost:8880", userId: "u-1",
+          publicKey: "pk", secretKey: "sk", displayName: "Ada", recoveryPublicKey: upk,
+        },
+        {
+          serverId: "http://localhost:3000#u-1", relayUrl: "http://localhost:3000", userId: "u-1",
+          publicKey: "pk", secretKey: "sk", displayName: "Ada", recoveryPublicKey: upk,
+          usk: "root", recoverySecretKey: "root",
+        },
+      ],
+      pinnedWorkspaces: [{ serverId: "http://localhost:8880#u-1", workspaceId: "w-1", name: "Design" }],
+      lastContextId: "http://localhost:8880#u-1",
+    }));
+
+    const state = createSessionStore().getState();
+
+    expect(state.servers).toHaveLength(1);
+    expect(state.servers[0]?.usk).toBe("root");
+    // The *first* row's id survives, so the pin already filed under it never had to move.
+    expect(state.servers[0]?.serverId).toBe("http://localhost:8880#u-1");
+    expect(state.pinnedWorkspaces).toEqual([
+      { serverId: "http://localhost:8880#u-1", workspaceId: "w-1", name: "Design" },
+    ]);
+    expect(state.lastContextId).toBe("http://localhost:8880#u-1");
+
+    // Written back, or every boot would re-collapse the same blob and the duplicate would keep
+    // reappearing in whatever else still reads storage directly.
+    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as {
+      servers: { serverId: string; usk?: string }[];
+    };
+    expect(persisted.servers).toHaveLength(1);
+    expect(persisted.servers[0]?.usk).toBe("root");
+  });
+
+  // Two genuinely different accounts on two relays must not be folded together, whatever else they
+  // share. `sameAccount` needs a matching recovery key precisely so that a relay cannot claim
+  // another's `userId` and be handed its row.
+  it("keeps two accounts that share a user id but not a recovery key", () => {
+    localStorage.setItem("cadre.settings", JSON.stringify({
+      servers: [
+        {
+          serverId: "https://a.test#u-1", relayUrl: "https://a.test", userId: "u-1",
+          publicKey: "pk", secretKey: "sk", displayName: "Ada",
+          recoveryPublicKey: "L5umaE06hNRWxlIoSon0AKo95XIf4oQP/jCrLJk8jnI=",
+        },
+        {
+          serverId: "https://b.test#u-1", relayUrl: "https://b.test", userId: "u-1",
+          publicKey: "pk", secretKey: "sk", displayName: "Ada",
+          recoveryPublicKey: "5dc35fmmk4uBIQAfDTw2u4FkTvQrd20HV5oGbEslO4c=",
+        },
+      ],
+    }));
+
+    expect(createSessionStore().getState().servers).toHaveLength(2);
   });
 
   // Dropped rather than kept pointing at nothing - the same "treat as absent" rule `bootConnect`
