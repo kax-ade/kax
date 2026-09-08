@@ -9320,14 +9320,23 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
-      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({
-        ...plugin,
-        enabled: true,
-        // A package installed from a local directory beside the bundled ones: the badge that says so.
-        installed: plugin.manifest.id === "ui-studio" && plugin.installed
-          ? { ...plugin.installed, source: "path" as const, installedAt: "2026-09-07T14:02:00Z" }
-          : plugin.installed,
-      }));
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => {
+        if (plugin.manifest.id !== "ui-studio") return { ...plugin, enabled: true };
+        // A package installed from a local directory beside the bundled ones: the badge that says
+        // so -- and, since a stranger's package cannot name a glyph this build ships, the *other*
+        // icon path. The manifest declares none and the daemon reports the `icon.svg` it found at
+        // the package root, which `PluginIcon` draws as a `blob:` `<img>` from the machine's bytes.
+        const { icon: _glyph, ...manifest } = plugin.manifest;
+        return {
+          ...plugin,
+          manifest,
+          enabled: true,
+          iconFile: "icon.svg" as const,
+          installed: plugin.installed
+            ? { ...plugin.installed, source: "path" as const, installedAt: "2026-09-07T14:02:00Z" }
+            : plugin.installed,
+        };
+      });
       const broken = [
         { directory: "/home/ada/.cadre/plugins/sprite-tools", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")" },
         { directory: "/home/ada/.cadre/plugins/legacy-pixel", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)" },
