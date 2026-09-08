@@ -6995,6 +6995,15 @@
           "items": {
             "type": "string"
           }
+        },
+        "rootWrapKinds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RootWrapKindSchema"
+          }
+        },
+        "secure": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -7553,6 +7562,46 @@
           "$ref": "#/$defs/SessionLeave"
         }
       ]
+    },
+    "RootWrapKindSchema": {
+      "type": "string",
+      "enum": [
+        "password",
+        "code"
+      ]
+    },
+    "RootWrapPutRequest": {
+      "type": "object",
+      "properties": {
+        "wrap": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "wrap"
+      ],
+      "additionalProperties": false
+    },
+    "RootWrapResponse": {
+      "type": "object",
+      "properties": {
+        "recoveryPublicKey": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/RootWrapKindSchema"
+        },
+        "wrap": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "recoveryPublicKey",
+        "kind",
+        "wrap"
+      ],
+      "additionalProperties": false
     },
     "SearchAuthor": {
       "type": "string",

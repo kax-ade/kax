@@ -6,6 +6,9 @@ import type {
   RecoveryStatusResponse,
   RecoveryWrapEntry,
   RecoveryWrapResponse,
+  RootWrapKind,
+  RootWrapPutRequest,
+  RootWrapResponse,
 } from "@cadre/protocol";
 import { relayFailure } from "./errors.js";
 
@@ -39,6 +42,69 @@ export async function getRecoveryStatus(
   });
   if (!res.ok) throw await relayFailure("getting recovery status", res);
   return (await res.json()) as RecoveryStatusResponse;
+}
+
+/**
+ * Read one wrap of this account's root, or `null` when there is none of that kind.
+ *
+ * `null` rather than a throw for the 404, because "this account has no password wrap" is an
+ * ordinary answer on the sign-in path -- it is what every account looked like before root wraps
+ * existed -- and a caller that had to catch would be catching the common case.
+ */
+export async function getRootWrap(
+  relayUrl: string,
+  identity: RelayIdentity,
+  kind: RootWrapKind,
+  fetchImpl: typeof fetch = fetch,
+): Promise<RootWrapResponse | null> {
+  const token = await bearer(relayUrl, identity, fetchImpl);
+  const res = await fetchImpl(`${relayUrl}/auth/recovery/root-wrap/${kind}`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw await relayFailure("getting a root wrap", res);
+  return (await res.json()) as RootWrapResponse;
+}
+
+/** Add or replace one wrap of this account's root. */
+export async function putRootWrap(
+  relayUrl: string,
+  identity: RelayIdentity,
+  kind: RootWrapKind,
+  wrap: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  const token = await bearer(relayUrl, identity, fetchImpl);
+  const body: RootWrapPutRequest = { wrap };
+  const res = await fetchImpl(`${relayUrl}/auth/recovery/root-wrap/${kind}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw await relayFailure("storing a root wrap", res);
+}
+
+/**
+ * Remove one wrap of this account's root.
+ *
+ * The relay answers **409** when this is the last remaining wrap, because removing it would
+ * destroy every archive the account owns. That is surfaced as a throw rather than swallowed: a
+ * caller reaching it has got the tier-switch ordering backwards (the incoming wrap must be written
+ * before the outgoing one is dropped), and silently succeeding would hide the bug until someone
+ * tried to read an archive months later.
+ */
+export async function deleteRootWrap(
+  relayUrl: string,
+  identity: RelayIdentity,
+  kind: RootWrapKind,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  const token = await bearer(relayUrl, identity, fetchImpl);
+  const res = await fetchImpl(`${relayUrl}/auth/recovery/root-wrap/${kind}`, {
+    method: "DELETE",
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw await relayFailure("removing a root wrap", res);
 }
 
 export async function getRecoveryWrap(

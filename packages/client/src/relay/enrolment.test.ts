@@ -36,6 +36,10 @@ function deps(overrides: Partial<EnrolmentDeps> = {}): EnrolmentDeps {
     fetchDevices: vi.fn(async () => []),
     sealUskForDevice: vi.fn(() => ({ wrap: "sealed" })),
     postRecoveryWrap: vi.fn(async () => undefined),
+    // Default to "this account has no password wrap", which is every account before slice 2 and
+    // keeps the pre-existing tests describing the behaviour they were written for.
+    unlockWithPassword: vi.fn(async () => null),
+    adoptPasswordWrap: vi.fn(async () => undefined),
     ...overrides,
   } as EnrolmentDeps;
 }
@@ -141,5 +145,154 @@ describe("enrolDevice", () => {
     const d = deps();
     const result = await enrolDevice({ ...BASE, refreshToken: "rt" }, d);
     expect(result.server.refreshToken).toBe("rt");
+  });
+
+  /*
+   * The reported defect, as a test.
+   *
+   * A second machine used to reach `needs-recovery-code` here and stop. Whoever dismissed that
+   * prompt kept a permanent half-identity: sessions worked (key grants are sealed per *device*,
+   * independent of the root) while archives, healing another device and acting as a recovery
+   * source did not. Three such devices existed on one real account, only the oldest holding the
+   * root -- and the wrap-consumption half of enrolment was dead code, so a recovery code was the
+   * only way in.
+   */
+  it("completes with the account password instead of demanding a recovery code", async () => {
+    const d = deps({
+      getRecoveryStatus: vi.fn(async () => ({
+        provisioned: true,
+        recoveryPublicKey: "RPK",
+        devicesMissingWrap: [] as string[],
+        rootWrapKinds: ["password" as const],
+      })),
+      unlockWithPassword: vi.fn(async (server) => ({ ...server, usk: "USK", recoverySecretKey: "USK" })),
+    });
+
+    const result = await enrolDevice({ ...BASE, password: "pw" }, d);
+
+    expect(result.kind).toBe("complete");
+    expect(result.server.usk).toBe("USK");
+    expect(d.unlockWithPassword).toHaveBeenCalled();
+  });
+
+  // A wrong or stale password must not fail the sign-in: it falls through to the code prompt,
+  // which is the right destination for "the wrap did not open" whatever the reason.
+  it("falls through to the recovery code when the password does not open the wrap", async () => {
+    const d = deps({
+      getRecoveryStatus: vi.fn(async () => ({
+        provisioned: true,
+        recoveryPublicKey: "RPK",
+        devicesMissingWrap: [] as string[],
+        rootWrapKinds: ["password" as const],
+      })),
+      unlockWithPassword: vi.fn(async () => null),
+    });
+
+    const result = await enrolDevice({ ...BASE, password: "wrong" }, d);
+
+    expect(result.kind).toBe("needs-recovery-code");
+  });
+
+  // No password in hand -- a refresh-token re-auth or the device flow -- must behave exactly as
+  // before, which is what makes this slice additive.
+  it("does not attempt a password unlock when no password was supplied", async () => {
+    const d = deps({
+      getRecoveryStatus: vi.fn(async () => ({
+        provisioned: true,
+        recoveryPublicKey: "RPK",
+        devicesMissingWrap: [] as string[],
+        rootWrapKinds: ["password" as const],
+      })),
+    });
+
+    const result = await enrolDevice(BASE, d);
+
+    expect(result.kind).toBe("needs-recovery-code");
+    expect(d.unlockWithPassword).not.toHaveBeenCalled();
+  });
+
+  /*
+   * The migration to normal tier: a root-holding device that signs in with a password and finds
+   * no password wrap adds one, so the *next* machine needs neither a code nor this machine.
+   */
+  it("adopts normal tier when a root holder signs in and no password wrap exists", async () => {
+    const d = deps({
+      getRecoveryStatus: vi.fn(async () => ({
+        provisioned: true,
+        recoveryPublicKey: "RPK",
+        devicesMissingWrap: [] as string[],
+        rootWrapKinds: ["code" as const],
+      })),
+    });
+
+    await enrolDevice(
+      { ...BASE, password: "pw", existing: { usk: "USK", recoverySecretKey: "RSK" } },
+      d,
+    );
+
+    expect(d.adoptPasswordWrap).toHaveBeenCalled();
+  });
+
+  it("does not re-seal a password wrap that already exists", async () => {
+    const d = deps({
+      getRecoveryStatus: vi.fn(async () => ({
+        provisioned: true,
+        recoveryPublicKey: "RPK",
+        devicesMissingWrap: [] as string[],
+        rootWrapKinds: ["code" as const, "password" as const],
+      })),
+    });
+
+    await enrolDevice(
+      { ...BASE, password: "pw", existing: { usk: "USK", recoverySecretKey: "RSK" } },
+      d,
+    );
+
+    expect(d.adoptPasswordWrap).not.toHaveBeenCalled();
+  });
+
+  /*
+   * An older relay omits `rootWrapKinds` entirely, and the absent value must read as "no password
+   * wrap" rather than "there is one". The opposite default would leave the account in secure tier
+   * while the user believed they were in normal, and the next machine would demand a code nobody
+   * expected. The write attempt is made and swallowed, which is the whole cost.
+   */
+  it("treats a missing rootWrapKinds as no password wrap", async () => {
+    const d = deps({
+      getRecoveryStatus: vi.fn(async () => ({
+        provisioned: true,
+        recoveryPublicKey: "RPK",
+        devicesMissingWrap: [] as string[],
+      })),
+    });
+
+    await enrolDevice(
+      { ...BASE, password: "pw", existing: { usk: "USK", recoverySecretKey: "RSK" } },
+      d,
+    );
+
+    expect(d.adoptPasswordWrap).toHaveBeenCalled();
+  });
+
+  // Adopting the tier is a convenience, never a reason to fail a sign-in that already worked.
+  it("completes the sign-in even when adopting normal tier fails", async () => {
+    const d = deps({
+      getRecoveryStatus: vi.fn(async () => ({
+        provisioned: true,
+        recoveryPublicKey: "RPK",
+        devicesMissingWrap: [] as string[],
+        rootWrapKinds: ["code" as const],
+      })),
+      adoptPasswordWrap: vi.fn(async () => {
+        throw new Error("this relay has no root-wrap route");
+      }),
+    });
+
+    const result = await enrolDevice(
+      { ...BASE, password: "pw", existing: { usk: "USK", recoverySecretKey: "RSK" } },
+      d,
+    );
+
+    expect(result.kind).toBe("complete");
   });
 });

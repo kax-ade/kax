@@ -24,12 +24,15 @@
  */
 
 import type { RecoveryStatusResponse } from "@cadre/protocol";
+import { openRootWithPassword, sealRootWithPassword, type RecoveryCodeWrap } from "@cadre/crypto";
 import { buildProvisioning as realBuildProvisioning, recoverUskFromCode, sealUskForDevice as realSealUskForDevice } from "../crypto/recovery.js";
 import {
   getRecoveryCodeWrap,
   getRecoveryStatus as realGetRecoveryStatus,
+  getRootWrap,
   postRecoveryWrap as realPostRecoveryWrap,
   provisionRecovery as realProvisionRecovery,
+  putRootWrap,
 } from "./recovery.js";
 import { deriveServerId, type JoinedServer } from "../store/context.js";
 import { t } from "../i18n/index.js";
@@ -42,6 +45,24 @@ interface DeviceInfoResponse {
 
 /** The seams. Each is the real function in production; the tests replace them wholesale. */
 export interface EnrolmentDeps {
+  /**
+   * Fetch this account's password wrap and open it, answering the unlocked membership or null.
+   *
+   * A single seam rather than a fetch plus a crypto call, because the two are one decision -- "can
+   * this password reach the root" -- and a test that stubbed them separately could describe a
+   * state the pair cannot be in (a wrap that opens but was never fetched).
+   */
+  unlockWithPassword: (
+    server: JoinedServer,
+    password: string,
+    fetchImpl: typeof fetch,
+  ) => Promise<JoinedServer | null>;
+  /** Seal the root under the account password and store it, adopting normal tier. */
+  adoptPasswordWrap: (
+    server: JoinedServer,
+    password: string,
+    fetchImpl: typeof fetch,
+  ) => Promise<void>;
   registerDevice: (relayUrl: string, token: string, publicKey: string, fetchImpl: typeof fetch) => Promise<DeviceInfoResponse>;
   fetchDevices: (relayUrl: string, token: string, fetchImpl: typeof fetch) => Promise<DeviceInfoResponse[]>;
   getRecoveryStatus: typeof realGetRecoveryStatus;
@@ -60,6 +81,15 @@ export interface EnrolmentInput {
   refreshToken?: string;
   /** Key material this client already holds for the server, if it is signing in again. */
   existing?: { usk?: string; recoverySecretKey?: string };
+  /**
+   * The password this sign-in authenticated with, when there was one.
+   *
+   * Held only for the length of this call and never persisted: it is a *passphrase*, not a key, and
+   * the wrap it opens is what gets stored. Absent for any route that did not collect one -- a
+   * refresh-token re-auth, or the device flow -- and every use of it below is guarded, so those
+   * routes behave exactly as before.
+   */
+  password?: string;
 }
 
 /**
@@ -103,6 +133,39 @@ export function defaultDeps(fetchImpl: typeof fetch = fetch): EnrolmentDeps {
     provisionRecovery: realProvisionRecovery,
     sealUskForDevice: realSealUskForDevice,
     postRecoveryWrap: realPostRecoveryWrap,
+    unlockWithPassword: async (server, password, fetch) => {
+      const identity = { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey };
+      const stored = await getRootWrap(server.relayUrl, identity, "password", fetch);
+      if (stored === null) return null;
+
+      let parsed: RecoveryCodeWrap;
+      try {
+        parsed = JSON.parse(stored.wrap) as RecoveryCodeWrap;
+      } catch {
+        // A wrap this client cannot parse is a wrap it cannot use, and the fall-through is the
+        // recovery-code prompt -- which is the right destination for "the stored material is not
+        // something I understand" as much as for "the password does not open it".
+        return null;
+      }
+      const usk = await openRootWithPassword(parsed, password);
+      if (usk === null) return null;
+
+      return {
+        ...server,
+        usk,
+        // The root *is* the recovery secret key -- see `buildProvisioning`, where `usk` is
+        // assigned from `recoverySecretKey`. Both fields are set because the rest of the client
+        // reads whichever one is nearest.
+        recoverySecretKey: usk,
+        recoveryPublicKey: stored.recoveryPublicKey,
+      };
+    },
+    adoptPasswordWrap: async (server, password, fetch) => {
+      if (!server.usk) throw new Error("cannot seal a password wrap without the root key");
+      const identity = { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey };
+      const wrap = await sealRootWithPassword(server.usk, password);
+      await putRootWrap(server.relayUrl, identity, "password", JSON.stringify(wrap), fetch);
+    },
   };
 }
 
@@ -208,6 +271,39 @@ export async function enrolDevice(
     ? { ...server, recoveryPublicKey: status.recoveryPublicKey }
     : server;
 
+  /*
+   * Normal tier: the password this sign-in just used can open the root, so a second machine
+   * completes with no recovery code and no other device involved.
+   *
+   * **This is the fix for the reported defect.** Before root wraps, a machine reaching this point
+   * without local key material fell straight through to `needs-recovery-code` below, and a person
+   * who dismissed that prompt owned a permanent half-identity: able to drive sessions (key grants
+   * are sealed per *device*, independent of the root) and unable to open archives, unable to heal
+   * any other device, unable to act as a recovery source. Three such devices existed on one real
+   * account, of which only the oldest held the root.
+   *
+   * Attempted before the `existing` branch is consulted? No -- deliberately after, because a
+   * machine that already holds the root needs no network round trip and no argon2 pass to prove
+   * it. This runs only when there is nothing local to use.
+   */
+  if (!withPublicKey.usk && input.password) {
+    const unlocked = await deps.unlockWithPassword(withPublicKey, input.password, fetchImpl);
+    if (unlocked) {
+      // `true`, for the same reason the branch below passes it: this device's key was minted
+      // seconds ago and has no wrap, so excluding it would leave a registered device that
+      // recovery can never open.
+      await fulfilMissingWraps(unlocked, input.token, status, deps, true, fetchImpl);
+      return { kind: "complete", server: unlocked };
+    }
+    /*
+     * Fall through rather than fail. A null here is not proof the password is wrong -- the
+     * password authenticated moments ago -- so the likely causes are a *stale* wrap (sealed under
+     * a previous password, the ordinary state after an email reset) or no password wrap at all.
+     * Both are answered by the recovery-code prompt below, and a device that then recovers by
+     * code re-seals the wrap on the way through.
+     */
+  }
+
   if (withPublicKey.usk && withPublicKey.recoverySecretKey) {
     /*
      * `true`, and this is a correction rather than a transcription.
@@ -225,12 +321,65 @@ export async function enrolDevice(
      * `buildProvisioning`, which is the branch above.
      */
     await fulfilMissingWraps(withPublicKey, input.token, status, deps, true, fetchImpl);
+    await adoptNormalTier(withPublicKey, input.password, status, deps, fetchImpl);
     return { kind: "complete", server: withPublicKey };
   }
 
   // Provisioned, but this machine holds nothing. It must not mint new material -- that would
   // orphan every other device's wrap -- so the user's code is the only way through.
   return { kind: "needs-recovery-code", server: withPublicKey, token: input.token, status };
+}
+
+/**
+ * Add a password wrap when the account has none, which is the migration to normal tier.
+ *
+ * # Why this happens without asking
+ *
+ * The chosen migration is "normal tier on next sign-in by a root-holder", and this is the moment
+ * both halves are in hand: the root, because the caller reached a branch that has it, and the
+ * password, because the user typed it seconds ago. Prompting would be asking for something already
+ * given.
+ *
+ * It is a real change in the account's security properties and worth being plain about: afterwards
+ * a stolen database is exposed to an offline dictionary attack on that password, where before it
+ * was not. That is the tier's documented trade, and the account settings switch is how a user who
+ * wants the old properties gets them back -- which is *why* the switch is part of this slice rather
+ * than a later nicety. Every account today is secure-tier by accident rather than by choice: the
+ * only thing that ever wrapped a root was a recovery code, and the defect this slice fixes is that
+ * a second machine could not use one it never received.
+ *
+ * # Why a failure here is swallowed
+ *
+ * The sign-in has already succeeded and the device is already usable. A relay that refuses this
+ * write -- an older deployment with no root-wrap route, a 501 from a read-only half -- must not
+ * turn a working sign-in into a failed one, and the consequence of skipping it is only that the
+ * next machine still needs the recovery code. Adding the wrap is retried on the next sign-in for
+ * free, because this same check runs every time.
+ */
+async function adoptNormalTier(
+  server: JoinedServer,
+  password: string | undefined,
+  status: RecoveryStatusResponse,
+  deps: EnrolmentDeps,
+  fetchImpl: typeof fetch,
+): Promise<void> {
+  if (!password || !server.usk) return;
+  /*
+   * Already normal tier: skip. Re-sealing would be harmless but pointless, and it would cost an
+   * argon2 pass on every sign-in.
+   *
+   * `?? []` treats "this relay did not say" as "no password wrap", so an older relay gets one
+   * write attempt that its missing route refuses -- swallowed below. The reverse default would be
+   * worse: assuming a wrap exists because the field was absent would leave the account in secure
+   * tier while the user was told they were in normal, and the next machine would demand a
+   * recovery code nobody expected.
+   */
+  if ((status.rootWrapKinds ?? []).includes("password")) return;
+  try {
+    await deps.adoptPasswordWrap(server, password, fetchImpl);
+  } catch {
+    // Deliberately silent -- see the note above. The account keeps whatever wraps it had.
+  }
 }
 
 /**

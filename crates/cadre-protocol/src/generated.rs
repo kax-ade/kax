@@ -6464,6 +6464,10 @@ pub struct RecoveryStatusResponse {
     pub provisioned: bool,
     #[serde(rename = "recoveryPublicKey", deserialize_with = "crate::serde_support::required_nullable")]
     pub recovery_public_key: Option<String>,
+    #[serde(rename = "rootWrapKinds", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub root_wrap_kinds: Option<Vec<RootWrapKindSchema>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub secure: Option<bool>,
 }
 
 /// `#/$defs/RecoveryWrapEntry`
@@ -6947,6 +6951,34 @@ impl<'de> serde::Deserialize<'de> for RoomRequest {
             None => Err(D::Error::custom("RoomRequest: missing string `type`")),
         }
     }
+}
+
+/// `#/$defs/RootWrapKindSchema`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum RootWrapKindSchema {
+    #[serde(rename = "password")]
+    Password,
+    #[serde(rename = "code")]
+    Code,
+}
+
+/// `#/$defs/RootWrapPutRequest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RootWrapPutRequest {
+    pub wrap: String,
+}
+
+/// `#/$defs/RootWrapResponse`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RootWrapResponse {
+    pub kind: RootWrapKindSchema,
+    #[serde(rename = "recoveryPublicKey")]
+    pub recovery_public_key: String,
+    pub wrap: String,
 }
 
 /// `#/$defs/SearchAuthor`
