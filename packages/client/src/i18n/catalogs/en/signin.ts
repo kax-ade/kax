@@ -120,6 +120,17 @@ export const signin = {
       "This account already has a recovery key. Use your recovery code to unlock recovery on this device.",
     recoverStartCta: "Recover with code",
     skipCta: "Continue without recovery",
+    /*
+     * What skipping now costs, said before it is chosen.
+     *
+     * It used to cost only recovery -- the machine still drove sessions, because key grants are
+     * sealed per device and do not involve the account root. Daemons now refuse to seal to a device
+     * with no certificate once any device on the account has one, and only a device holding the root
+     * can be certified, so skipping is the choice to stay outside that. Leaving it unsaid would be a
+     * silent degradation: sessions would simply stop arriving, on a machine whose sign-in succeeded.
+     */
+    skipCost:
+      "Skipping keeps you signed in, but this machine won't be able to open your sessions' data once another machine is set up properly. You can come back to this from Settings > Account.",
     codeLabel: "Recovery code",
     codeAria: "recovery code",
     incorrectCode: "incorrect recovery code",

@@ -90,6 +90,8 @@ export const signin = {
     recoverBody: "此账户已有恢复密钥。请使用你的恢复码在此设备上解锁恢复功能。",
     recoverStartCta: "使用恢复码恢复",
     skipCta: "不设置恢复直接继续",
+    skipCost:
+      "跳过之后你仍然是登录状态，但一旦有另一台机器完成设置，这台机器就无法打开会话中的数据。你可以稍后在「设置 > 账户」里再来处理。",
     codeLabel: "恢复码",
     codeAria: "恢复码",
     incorrectCode: "恢复码不正确",
