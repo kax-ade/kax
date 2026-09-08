@@ -570,7 +570,11 @@ describe("PluginFrameController", () => {
     expect(controller.frame).toBeUndefined();
     expect(channels).not.toHaveBeenCalled();
     const notice = host.querySelector('[role="alert"]');
-    expect(notice?.textContent).toContain("This plugin's editor could not be loaded from its machine.");
+    // The sentence names the trigger the retry really has (the test below proves it): a roster write.
+    // Nothing schedules one on a timer, so the notice must not promise one.
+    expect(notice?.textContent).toBe(
+      "This plugin's editor could not be loaded from its machine. It is retried when the machine reports its plugins again; to try now, close and reopen the tab.",
+    );
     // Waiting while the read was out, then the notice in the placeholder's place -- never both, never neither.
     expect(shown).toEqual([{ kind: "waiting", reason: "document-pending" }, "hidden"]);
     controller.dispose();

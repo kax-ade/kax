@@ -475,7 +475,10 @@ export class PluginFrameController {
         the same reason; a stash that outlived the failure would undo that.
       */
       this.document = undefined;
-      this.showNotice("This plugin's editor could not be loaded from its machine. It will be retried; if it does not recover, close and reopen the tab.");
+      // No timer schedules the retry: `reconcile` runs on the machine's next roster write (the shape a
+      // machine coming back takes), on an anchor change, and on a fresh `setTarget`. The sentence
+      // says exactly that, so a reader is not left waiting for a retry that has no trigger.
+      this.showNotice("This plugin's editor could not be loaded from its machine. It is retried when the machine reports its plugins again; to try now, close and reopen the tab.");
       return;
     }
     // The loader as `srcdoc` -- never a URL on this window's own origin, which Tauri's IPC would
