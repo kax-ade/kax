@@ -10,6 +10,9 @@ for (const width of [1280, 720]) {
     const iframe = page.locator('iframe[title="Gear Zero Sync"]');
     const view = iframe.contentFrame();
     await expect(view.getByText("已连接：Staging Tester", { exact: true })).toBeVisible();
+    await expect(view.getByText("已关联 Gear Zero 游戏", { exact: true })).toBeVisible();
+    await expect(view.locator("#binding-name")).toHaveText("鱼塘小馆 · 云端游戏");
+    await expect(view.locator("#binding-detail")).toContainText("fixture_game");
     await expect(view.getByRole("button", { name: "一键打包上传", exact: true })).toBeEnabled();
     await expect(view.getByRole("button", { name: "发布到 Staging Arcade", exact: true })).toBeEnabled();
     await expect(view.getByText("本地 0 个文件有变化 · 云端与共同版本一致")).toBeVisible();
@@ -37,5 +40,11 @@ for (const width of [1280, 720]) {
     await view.getByRole("button", { name: "取消", exact: true }).click();
     await expect(view.locator("#project")).toHaveValue("games/鱼塘 小馆");
     expect(errors).toEqual([]);
+    await view.getByRole("button", { name: "解除本地绑定", exact: true }).click();
+    await expect(view.getByText("未关联 Gear Zero 游戏", { exact: true })).toBeVisible();
+    await expect(view.locator("#binding-name")).toBeHidden();
+    await expect(view.getByRole("button", { name: "打开云端游戏", exact: true })).toBeDisabled();
+    await view.locator(".binding").scrollIntoViewIfNeeded();
+    await iframe.screenshot({ path: `screenshots/gear-zero-sync-unbound-${width}.png` });
   });
 }
