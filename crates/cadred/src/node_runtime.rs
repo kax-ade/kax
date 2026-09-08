@@ -36,6 +36,7 @@ use cadre_protocol::generated::{
 };
 
 use crate::http::{DaemonHttpTransport, DownloadLimits};
+use crate::plugins::unpack::{unpack_archive_with, ArchiveKind, LinkPolicy, MAX_UNPACKED_BYTES};
 
 /// The Node a download installs. Matches what `pack-sidecar.mjs` used to bundle, so a machine that
 /// downloads gets exactly the runtime the Asset Studio service was tested against.
@@ -588,27 +589,28 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Unpack a `.tar.gz` into `into`, refusing any entry that would land outside it.
 fn unpack_tar_gz(bytes: &[u8], into: &Path) -> std::io::Result<()> {
-    let decoder = flate2::read::GzDecoder::new(bytes);
-    let mut archive = tar::Archive::new(decoder);
-    // `tar` already refuses `..` and absolute paths in `unpack`; symlinks pointing out are refused
-    // too since 0.4.36. Preserve permissions so `bin/node` stays executable.
-    archive.set_preserve_permissions(true);
-    archive.set_overwrite(true);
-    archive.unpack(into)
+    unpack_managed(bytes, ArchiveKind::TarGz, into)
 }
 
-#[cfg(windows)]
+/// Unpack a `.zip` into `into`, refusing any entry that would land outside it.
 fn unpack_zip(bytes: &[u8], into: &Path) -> std::io::Result<()> {
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
-        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("not a zip: {err}")))?;
-    archive
-        .extract(into)
-        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("could not unpack: {err}")))
+    unpack_managed(bytes, ArchiveKind::Zip, into)
 }
 
-#[cfg(not(windows))]
-fn unpack_zip(_bytes: &[u8], _into: &Path) -> std::io::Result<()> {
-    Err(std::io::Error::other("zip archives are only unpacked on Windows"))
+/// Both of the above, through the daemon's one unpacker ([`crate::plugins::unpack`]).
+///
+/// There were two unpackers here before this call -- this one and the plugin installer's -- and the
+/// refusals they disagreed on were a hole nobody could see from either call site. What this loses is
+/// worth saying: `tar`'s own `unpack` *created* symlinks (safely, since 0.4.36) and this passes over
+/// them, because [`LinkPolicy::Skip`] is what keeps the download working at all. nodejs.org's Unix
+/// tarball ships `bin/npm` and `bin/npx` as relative symlinks into `lib/node_modules/npm`, so the
+/// default refusal would fail the Settings download button on macOS and Linux over two entries this
+/// daemon does not use -- it probes and runs `bin/node`, and `gear_zero_sync` runs `npm` from PATH,
+/// never from here. A managed install therefore has no `npm`/`npx` shim beside its `node`.
+fn unpack_managed(bytes: &[u8], kind: ArchiveKind, into: &Path) -> std::io::Result<()> {
+    unpack_archive_with(bytes, kind, into, MAX_UNPACKED_BYTES, LinkPolicy::Skip)
+        .map(|_written| ())
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
 }
 
 /// The one sentence the supervisor shows when nothing resolves.
