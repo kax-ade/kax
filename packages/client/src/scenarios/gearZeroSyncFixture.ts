@@ -27,7 +27,19 @@ export function installGearZeroSyncFixture() {
         return { ok: true, value: { path, directories: directories[path] ?? [] } };
       }
       if (method === "project.inspect" || method === "task.poll") state.projectId = String((params as { project: string }).project);
-      if (method === "status") return { ok: true, value: { connected: true, name: "Staging Tester", server: state.server } };
+      if (method === "status") return { ok: true, value: { connected: true, name: "Staging Tester", accountId: "fixture-owner", server: state.server } };
+      if (method === "games.list") return { ok: true, value: { accountId: "fixture-owner", server: state.server, items: [
+        { gameId: "game_cloud_pond", title: "鱼塘小馆 · 云端原作", engine: "godot", updatedAt: "2026-09-08T09:30:00Z", hasSource: true, busy: false },
+        { gameId: "game_cloud_cube", title: "Color Cube", engine: "threejs", updatedAt: "2026-09-08T08:00:00Z", hasSource: true, busy: false },
+        { gameId: "game_cloud_busy", title: "森林冒险", engine: "godot", updatedAt: "2026-09-08T07:00:00Z", hasSource: true, busy: true },
+      ] } };
+      if (method === "task.start" && (params as { action: string }).action === "download") Object.assign(state, {
+        projectId: (params as { project: string }).project, action: "download", configured: false,
+        title: "鱼塘小馆 · 云端原作", presentation: null, build: { kind: "godot", outputDir: "build" },
+        binding: { gameId: (params as { gameId: string }).gameId, roomPath: "/coop/cloud-pond" },
+        log: ["游戏源码已下载并关联；首次上传前请确认构建配置。"],
+      });
+      if (method === "project.configure") state.configured = true;
       if (method === "task.start") state.phase = "ready";
       return { ok: true, value: { state, active: false, localChanges: 0, cloudChanged: false,
         files: ["index.html", "package.json", "package-lock.json", "src/game.ts", "vite.config.ts"].map(path => ({ path, size: 1024 })) } };
