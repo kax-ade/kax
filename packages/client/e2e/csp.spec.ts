@@ -20,10 +20,19 @@
  * mode and the reported violations are exactly this list.
  *
  * - `default-src 'self'` - everything is bundled; nothing is fetched from a CDN.
- * - `script-src 'self' 'wasm-unsafe-eval'` - `'wasm-unsafe-eval'` is **required**:
+ * - `script-src 'self' 'wasm-unsafe-eval' blob: 'sha256-…'` - `'wasm-unsafe-eval'` is **required**:
  *   `vscode-oniguruma` compiles `onig.wasm` on the main thread for TextMate
  *   grammars, and without it every buffer renders in one colour. `'unsafe-eval'`
- *   is **not** needed - there is no `eval` or `new Function` in the bundle.
+ *   is **not** needed - there is no `eval` or `new Function` in the bundle. The one hash is the
+ *   plugin frame **loader**'s inline module (`dist-plugin/plugin-frame-loader.html`, hashed by
+ *   `scripts/plugin-frame-csp.mjs`): the only frame document the app ships. A plugin package's own
+ *   frame document is never hashed -- it may have been installed after this policy was compiled into
+ *   the app -- so the loader receives it from the host over `postMessage` and runs each of its
+ *   `<script type="module">`s as a `blob:` import inside the sandboxed frame, which is what `blob:`
+ *   admits (spec 2026-09-08 §3.3). That widening is small: a `blob:` script URL can only be minted by
+ *   script already running in the page, so it grants nothing to an attacker who cannot already
+ *   execute script -- the case the hash list exists for. `data:` is deliberately absent, because a
+ *   `data:` script needs no prior execution.
  * - `style-src 'self' 'unsafe-inline'` - unavoidable. VS Code's theme and layout
  *   services inject `<style>` elements at runtime (`style-src-elem`) and set
  *   `style="..."` attributes (`style-src-attr`). Neither can carry a nonce, because
@@ -51,12 +60,13 @@
  *   document's policy, so it still cannot load a remote script; the relaxation buys
  *   resilience for no new script source. `child-src` mirrors `worker-src` because
  *   older WebKit (macOS/Linux Tauri) falls back to it.
- * - `frame-src 'none'` - a plugin editor is a `srcdoc` document (`workbench/pluginFrameLoader.ts`),
- *   which `frame-src` does not govern, and nothing else in the app frames anything. A compromised
- *   plugin frame therefore cannot navigate itself anywhere -- in particular not to the Tauri app
- *   origin, whose URL Tauri's IPC would treat as local. Its inline module script runs because the
- *   shipped policy names its hash (`scripts/plugin-frame-csp.mjs`); `frame-ancestors 'self'` still
- *   prevents cross-origin framing of the main app.
+ * - `frame-src 'none'` - a plugin editor is a `srcdoc` document -- the loader
+ *   (`workbench/pluginFrameLoader.ts`), which `frame-src` does not govern -- and nothing else in the
+ *   app frames anything. A compromised plugin frame therefore cannot navigate itself anywhere -- in
+ *   particular not to the Tauri app origin, whose URL Tauri's IPC would treat as local. The loader's
+ *   inline module runs because the shipped policy names its hash, and the package document it runs
+ *   inside that frame runs because of `blob:` (both under `script-src` above); `frame-ancestors
+ *   'self'` still prevents cross-origin framing of the main app.
  * - `media-src 'none'`, `object-src 'none'`, `base-uri 'self'`,
  *   `form-action 'none'` - no audio/video, no plugins, no `<base>`, and all five
  *   `<form>`s in the app `preventDefault()`, so none of these costs anything.
@@ -80,16 +90,29 @@ import { openAssetStudio, openPluginEditor } from "./_plugin-menu.js";
 import type { Page } from "@playwright/test";
 import { gotoScenario } from "./_ready";
 import { ASSET_STUDIO_FIXTURE_PROJECT_NAME } from "../src/scenarios/assetStudioFixture.js";
+import { PLUGIN_BRIDGE_DOCUMENT_FAILED, PLUGIN_BRIDGE_LOADED_TIMEOUT_MS } from "../src/workbench/pluginBridge.js";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const DIST = resolve(here, "..", "dist");
 const TAURI_CONF = resolve(here, "..", "src-tauri", "tauri.conf.json");
 
-/** The policy Tauri ships as a response header. Single source of truth. */
 /** The base policy `tauri.conf.json` declares. */
 const BASE_POLICY: string = JSON.parse(readFileSync(TAURI_CONF, "utf8")).app.security.csp;
-/** The policy the packaged app ships: the base plus the plugin frame's inline-script hash. */
+/**
+ * The policy the packaged app ships as a response header: the base plus the loader's inline-script
+ * hash, from the same function `scripts/tauri.mjs` hands to Tauri. Single source of truth.
+ */
 const POLICY: string = shippedCsp();
+
+/** `policy` with `blob:` struck from `script-src` alone: the shipped policy minus the one widening. */
+function withoutBlobScripts(policy: string): string {
+  const directives = policy.split(";").map((d) => d.trim()).filter(Boolean);
+  const scriptSrc = directives.find((d) => d.startsWith("script-src "));
+  if (!scriptSrc?.split(" ").includes("blob:")) throw new Error(`script-src carries no blob: to remove: ${policy}`);
+  return directives
+    .map((d) => (d === scriptSrc ? d.split(" ").filter((source) => source !== "blob:").join(" ") : d))
+    .join("; ");
+}
 
 /** `frame-ancestors` is ignored in a meta tag, so the built HTML carries the rest. */
 const META_POLICY = POLICY.split(";")
@@ -222,24 +245,22 @@ test("the policy forbids the things a webview compromise would need", () => {
   // 'unsafe-eval' would hand an injected string straight to the JS engine. The
   // bundle has no eval/new Function, so needing it again is a finding, not a fix.
   expect(POLICY).not.toContain("'unsafe-eval'");
-  expect(directives.get("script-src")?.slice(0, 2)).toEqual(["'self'", "'wasm-unsafe-eval'"]);
-  // The rest of `script-src` is the plugin frames' inline scripts as hashes, and only hashes: no
-  // host, no scheme. Nine today: 2D Asset Studio’s unified script, Desktop Pet’s one,
-  // UI Studio’s host and upstream scripts, Godot Play’s editor, Gear Zero Sync,
-  // and 3d-previewer's adapter, engine and upstream client.
-  // The count is asserted so a frame that grew another inline script, or a build that lost one, is
-  // a finding rather than a policy that quietly moved.
-  expect(directives.get("script-src")?.slice(2)).toEqual([
-    expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
-    expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
-    expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
-    expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
-    expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
-    expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
-    expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
-    expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
+  const scriptSrc = directives.get("script-src") ?? [];
+  // 'unsafe-inline' would be ignored beside a hash anyway, but its presence would say the policy had
+  // given up on naming what runs. (`style-src` carries it, unavoidably -- see the header.)
+  expect(scriptSrc).not.toContain("'unsafe-inline'");
+  expect(scriptSrc).toContain("'self'");
+  expect(scriptSrc).toContain("'wasm-unsafe-eval'");
+  // The one widening the plugin loader needs: it runs a package's module scripts as `blob:` imports.
+  expect(scriptSrc).toContain("blob:");
+  // Exactly **one** hash, the loader's. The app ships one frame document; a package's own frame is
+  // never hashed (it runs through the loader). A second hash means a build started hashing a
+  // package again, and none means the loader was not built -- both findings, not policy drift.
+  expect(scriptSrc.filter((source) => source.startsWith("'sha256-"))).toEqual([
     expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
   ]);
+  // Nothing else: no host, no other scheme, no nonce.
+  expect(scriptSrc.filter((source) => !["'self'", "'wasm-unsafe-eval'", "blob:"].includes(source) && !source.startsWith("'sha256-"))).toEqual([]);
   expect(BASE_POLICY).not.toContain("sha256");
   // A wildcard script source, or a missing default, would make the rest theatre.
   expect(directives.get("default-src")).toEqual(["'self'"]);
@@ -387,19 +408,47 @@ async function serveHostilePluginDocument(): Promise<{ url: string; close(): Pro
   };
 }
 
+/** Record every CSP violation in the page and in every frame under it (init scripts run in frames too). */
+async function recordViolations(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    window.__cspViolations = [];
+    document.addEventListener("securitypolicyviolation", (e) => {
+      window.__cspViolations?.push({
+        directive: e.effectiveDirective,
+        blocked: e.blockedURI,
+        sample: e.sample,
+        source: e.sourceFile,
+        line: e.lineNumber,
+      });
+    });
+  });
+}
+
+/** The violations the plugin frame's own document recorded. */
+async function frameViolationsOf(iframe: ReturnType<Page["locator"]>): Promise<Violation[]> {
+  const frame = await (await iframe.elementHandle())?.contentFrame();
+  return ((await frame?.evaluate(() => window.__cspViolations ?? [])) ?? []) as Violation[];
+}
+
 /**
- * The Asset Studio plugin frame as the packaged app actually loads it: a **`srcdoc` document** in a
- * `sandbox="allow-scripts allow-downloads"` frame, under the shipped policy with the frame's two
- * inline-script hashes appended (`scripts/plugin-frame-csp.mjs` -- the same function
- * `scripts/tauri.mjs` hands to Tauri, so this suite and the build cannot disagree).
+ * The Asset Studio plugin frame as the packaged app actually loads it: the **loader** as a
+ * `srcdoc` document in a `sandbox="allow-scripts allow-downloads"` frame, under the shipped policy
+ * with the loader's inline-script hash appended (`scripts/plugin-frame-csp.mjs` -- the same function
+ * `scripts/tauri.mjs` hands to Tauri, so this suite and the build cannot disagree). The host then
+ * posts the studio's own single-file document to the loader, which runs its module scripts as
+ * `blob:` imports and reports `loaded`; only then does the bridge grant the port and mark the iframe
+ * `data-cadre-plugin-document="loaded"` (`workbench/pluginBridge.ts`).
  *
  * Why this shape, and what it proves: the frame has an opaque origin, so it can fetch nothing --
  * not this origin's chunks, not a `blob:` this page minted, and a loopback `http://` server is
  * mixed content under WebKit's secure `tauri://` page (a black pane on macOS). So the whole studio
- * is one self-contained document (`vite.plugin.config.ts`) that runs only because the policy names
- * its hashes. This file proves that document still boots, still completes the `MessageChannel`
- * handshake, still paints a frame-created `blob:` preview, and cannot navigate itself anywhere
- * under `frame-src 'none'`. `plugin-editor.spec.ts` is the everyday tab-behaviour proof on top.
+ * is one self-contained document (`vite.plugin.config.ts`) that the loader runs from memory, and it
+ * runs only because the policy names the loader's hash and admits `blob:` scripts. This file proves
+ * that document still boots through the loader, still completes the `MessageChannel` handshake,
+ * still paints a frame-created `blob:` preview, cannot navigate itself anywhere under
+ * `frame-src 'none'` -- and does **not** run once `blob:` is struck from `script-src`, which is what
+ * makes the widening a measured one rather than a guess. `plugin-editor.spec.ts` is the everyday
+ * tab-behaviour proof on top.
  *
  * What this suite cannot prove, because Playwright drives a plain browser with no Tauri runtime in
  * it, is the half that matters most for IPC: that an `about:srcdoc` frame is `Origin::Remote` to
@@ -419,18 +468,7 @@ test.describe("the Asset Studio plugin frame as a srcdoc document under the ship
         page.on("pageerror", (error) => {
           if (isRefusal(error.message)) refusals.push(error.message);
         });
-        await page.addInitScript(() => {
-          window.__cspViolations = [];
-          document.addEventListener("securitypolicyviolation", (e) => {
-            window.__cspViolations?.push({
-              directive: e.effectiveDirective,
-              blocked: e.blockedURI,
-              sample: e.sample,
-              source: e.sourceFile,
-              line: e.lineNumber,
-            });
-          });
-        });
+        await recordViolations(page);
 
         await gotoScenario(page, "buddy-plugin-pane", { base: server.base });
         await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
@@ -440,9 +478,13 @@ test.describe("the Asset Studio plugin frame as a srcdoc document under the ship
         const frames = page.locator("[data-cadre-plugin-pane] iframe");
         await expect(frames).toHaveCount(1);
         await expect(frames).toHaveAttribute("sandbox", "allow-scripts allow-downloads");
-        // A srcdoc document and no URL: nothing on this origin, no loopback server, no blob.
+        // A srcdoc document and no URL: nothing on this origin, no loopback server, no blob. The
+        // srcdoc is the loader -- one inline module, the one the policy hashes.
         expect(await frames.getAttribute("src")).toBeNull();
         expect(await frames.getAttribute("srcdoc")).toContain("<script type=\"module\">");
+        // The proof that the package's document *ran*: the bridge sets this only after the loader
+        // has executed every module script and posted `loaded`, and never on a timeout or an error.
+        await expect(frames).toHaveAttribute("data-cadre-plugin-document", "loaded");
 
         const studio = frames.contentFrame().getByTestId("asset-studio");
         await expect(studio).toBeVisible();
@@ -455,9 +497,7 @@ test.describe("the Asset Studio plugin frame as a srcdoc document under the ship
           (images) => images.filter((image) => (image as HTMLImageElement).naturalWidth > 0).length,
         )).toBe(2);
 
-        const frameHandle = await frames.elementHandle();
-        const frame = await frameHandle?.contentFrame();
-        const frameViolations = (await frame?.evaluate(() => window.__cspViolations ?? [])) ?? [];
+        const frameViolations = await frameViolationsOf(frames);
         // One violation is expected and is the policy *working*: zod 4 inside the upstream studio
         // bundle probes `new Function("")` once, inside a try/catch, to decide whether it may JIT
         // its object parsers (`allowsEval`). The policy refuses it and zod takes its interpreted
@@ -472,19 +512,62 @@ test.describe("the Asset Studio plugin frame as a srcdoc document under the ship
     },
   );
 
+  /**
+   * The falsification of the one CSP change this branch made. The same bytes, the same loader, the
+   * same hash -- and `blob:` struck from `script-src` alone. The loader still runs (its hash is
+   * named), receives the document, and mints its first `blob:` import; the policy refuses it, the
+   * import rejects, the loader reports `loaded` with an error, and the bridge grants nothing: the
+   * iframe stays `loading` and the pane covers it with its notice
+   * (`PLUGIN_BRIDGE_DOCUMENT_FAILED`, or `…TIMED_OUT` had the loader said nothing for
+   * `PLUGIN_BRIDGE_LOADED_TIMEOUT_MS`). Measured: with `blob:` struck from `tauri.conf.json` itself,
+   * every frame case in this file goes red -- the ones above on `loaded` never arriving, and this one
+   * because `withoutBlobScripts` refuses a policy with nothing left to strike.
+   */
+  test("without blob: in script-src the loader cannot run the package's document, and nothing is granted", async ({ page }) => {
+    const server = await serveDist(withoutBlobScripts(POLICY));
+    try {
+      await recordViolations(page);
+      await gotoScenario(page, "buddy-plugin-pane", { base: server.base });
+      await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+      await openAssetStudio(page);
+
+      const pane = page.locator("[data-cadre-plugin-pane]");
+      const iframe = pane.locator("iframe");
+      await expect(iframe).toHaveCount(1);
+      await expect(iframe).toHaveAttribute("data-cadre-plugin-document", "loading");
+
+      // The pane's verdict, within the bridge's own deadline plus a margin: the document failed (the
+      // loader reported the refused import) rather than timed out, but either is "never granted".
+      const notice = pane.getByRole("alert").filter({ hasText: "could not start" });
+      await expect(notice).toBeVisible({ timeout: PLUGIN_BRIDGE_LOADED_TIMEOUT_MS + 5_000 });
+      await expect(notice).toContainText(PLUGIN_BRIDGE_DOCUMENT_FAILED);
+
+      // Still `loading`, not `loaded`: the bridge's dataset moves only on the loader's clean `loaded`.
+      await expect(iframe).toHaveAttribute("data-cadre-plugin-document", "loading");
+      await expect(iframe).not.toHaveAttribute("data-cadre-plugin-document", "loaded");
+      // And the studio never appeared: the loader swapped the markup in, but no module ran to fill it.
+      await expect(iframe.contentFrame().getByTestId("asset-studio")).toHaveCount(0);
+
+      // The refusal is the policy's, recorded inside the frame: Chromium reports a refused module
+      // `import()` under `script-src-elem` (the fetch directive `script-src` falls back to) with the
+      // blocked URI reduced to its scheme, `blob`. Exactly one, from the loader's first import -- it
+      // stops at the first rejected module rather than trying the rest.
+      const frameViolations = await frameViolationsOf(iframe);
+      expect(summarise(frameViolations)).toEqual([expect.stringMatching(/^script-src(-elem)? <- blob @/)]);
+    } finally {
+      await server.close();
+    }
+  });
+
   test("a plugin frame cannot navigate itself to a foreign document, and no bridge is granted to one", async ({ page }) => {
     const hostile = await serveHostilePluginDocument();
     const server = await serveDist(POLICY);
     try {
-      await page.addInitScript(() => {
-        window.__cspViolations = [];
-        document.addEventListener("securitypolicyviolation", (e) => {
-          window.__cspViolations?.push({ directive: e.effectiveDirective, blocked: e.blockedURI, sample: e.sample, source: e.sourceFile, line: e.lineNumber });
-        });
-      });
+      await recordViolations(page);
       await gotoScenario(page, "buddy-plugin-pane", { base: server.base });
       await openAssetStudio(page);
       const iframe = page.locator("[data-cadre-plugin-pane] iframe");
+      await expect(iframe).toHaveAttribute("data-cadre-plugin-document", "loaded");
       const trusted = await (await iframe.elementHandle())!.contentFrame();
       await expect(iframe.contentFrame().getByTestId("asset-studio")).toBeVisible();
 
@@ -507,6 +590,8 @@ test.describe("the Asset Studio plugin frame as a srcdoc document under the ship
   });
 });
 
+// The 3d-previewer document carries three module scripts (adapter, engine, upstream client) that
+// depend on running in order; the loader runs them as sequential awaited `blob:` imports.
 test("the 3d-previewer adapter, engine and upstream client all run under the shipped policy", async ({ page }) => {
   const server = await serveDist(POLICY);
   const refusals: string[] = [];
@@ -514,31 +599,19 @@ test("the 3d-previewer adapter, engine and upstream client all run under the shi
     if (/Content Security Policy|Refused to|CORS|blocked/i.test(message.text())) refusals.push(message.text());
   });
   try {
-    await page.addInitScript(() => {
-      window.__cspViolations = [];
-      document.addEventListener("securitypolicyviolation", (event) => {
-        window.__cspViolations?.push({
-          directive: event.effectiveDirective,
-          blocked: event.blockedURI,
-          sample: event.sample,
-          source: event.sourceFile,
-          line: event.lineNumber,
-        });
-      });
-    });
+    await recordViolations(page);
     await gotoScenario(page, "buddy-3d-previewer", { base: server.base });
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     await openPluginEditor(page, "3D Asset Studio");
     const iframe = page.locator("[data-cadre-plugin-pane] iframe");
     await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
+    await expect(iframe).toHaveAttribute("data-cadre-plugin-document", "loaded");
     const viewer = iframe.contentFrame().getByTestId("3d-previewer");
     await expect(viewer).toHaveAttribute("data-pbr-ready", "1");
     await expect(viewer.locator("canvas")).toBeVisible();
     const studio = viewer.locator('[data-env="studio"]');
     await expect.poll(async () => studio.evaluate((button) => button.style.background)).toContain("99, 142, 255");
-    const handle = await iframe.elementHandle();
-    const child = await handle?.contentFrame();
-    const violations = (await child?.evaluate(() => window.__cspViolations ?? [])) ?? [];
+    const violations = await frameViolationsOf(iframe);
     expect(summarise(violations)).toEqual([]);
     expect(refusals).toEqual([]);
   } finally {
