@@ -1,7 +1,7 @@
 // @ts-expect-error plain ESM build helper shared with Tauri's CSP wrapper.
 import { shippedCsp } from './scripts/plugin-frame-csp.mjs';
 // @ts-expect-error plain ESM build helper: the package walk and the loader's output directory.
-import { LOADER_DIST, listPackages } from "./scripts/build-plugin-packages.mjs";
+import { LOADER_DIST, listPackages, packageIconFile } from "./scripts/build-plugin-packages.mjs";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import importMetaUrlPlugin from "@codingame/esbuild-import-meta-url-plugin";
@@ -93,7 +93,7 @@ const cspMeta: Plugin = {
  */
 const PLUGIN_FRAME_HINT = "plugin frame not built: run `node scripts/build-plugin-packages.mjs`";
 const PLUGIN_FRAME_LOADER_URL = "/plugin-frames/plugin-frame-loader.html";
-type PluginPackage = { id: string; dir: string; manifest: { id: string; icon?: string; contributions: Array<{ kind: string; id: string; entry?: string }> } };
+type PluginPackage = { id: string; dir: string; manifest: { id: string; contributions: Array<{ kind: string; id: string; entry?: string }> } };
 
 /** The build script's own walk over `plugins/<dir>/manifest.json`, typed for this file. */
 const listPluginPackages = listPackages as () => PluginPackage[];
@@ -144,7 +144,11 @@ const pluginFrames: Plugin = {
     for (const { id, dir, manifest } of listPluginPackages()) {
       const dist = resolve(dir, "dist");
       if (!existsSync(resolve(dist, "manifest.json"))) throw new Error(`${PLUGIN_FRAME_HINT} (${id})`);
-      const files = ["manifest.json", ...(manifest.icon ? [manifest.icon] : [])];
+      // The icon file is *discovered*, not declared: the manifest's `icon` is a glyph and a tone
+      // this build draws from its own art. `packageIconFile` probes the built package the same way
+      // the daemon probes what it loads, so a package with no icon file simply ships none.
+      const icon = packageIconFile(dist);
+      const files = ["manifest.json", ...(icon ? [icon] : [])];
       for (const contribution of manifest.contributions) {
         if ((contribution.kind === "editor" || contribution.kind === "widget") && contribution.entry !== undefined) files.push(contribution.entry);
       }

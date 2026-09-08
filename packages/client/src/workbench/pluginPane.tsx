@@ -130,6 +130,13 @@ export function deserializePluginEditor(raw: string): PluginEditorRef | undefine
  * is now asked per call, through the runtime seam -- see this module's header.
  */
 export interface PluginFrameTarget extends PluginPaneRef {
+  /**
+   * The machine whose package holds this frame's document when the frame itself has no machine
+   * anchor -- an `app`-level widget, which is bound to no machine but whose `frame/<name>.html` is
+   * still a file somewhere. Never sent to the frame, and never a gate: whether an `app` contribution
+   * is offered is the app-wide installed set's answer alone (`pluginTabState`).
+   */
+  rosterMachineId?: string;
   /** Human-readable frame title for accessibility; it is not bridge identity. */
   title?: string;
 }
@@ -161,7 +168,7 @@ function frameStatus(target: { machineId?: string; rosterMachineId?: string; plu
 }
 
 /** How the editor's document is hosted, as its manifest declares; a plain iframe unless it says `native`. */
-function frameKindOf(target: { machineId?: string; pluginId: string; contributionId: string }): "iframe" | "native" {
+function frameKindOf(target: { machineId?: string; rosterMachineId?: string; pluginId: string; contributionId: string }): "iframe" | "native" {
   const contribution = frameManifest(target)?.contributions.find((c) => c.id === target.contributionId);
   return contribution?.kind === "editor" && contribution.frame === "native" ? "native" : "iframe";
 }
