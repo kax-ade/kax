@@ -306,10 +306,11 @@ impl PluginsShared {
     /// **symlink**, whose segments are as plain as any package's. Only what the canonical check
     /// admitted is removed, so the path deleted is the path checked.
     ///
-    /// `installed.json` is deliberately not touched by a `Directory`: this target is for disk the index
-    /// does not account for, and a caller who names the directory the index *does* name gets a roster
-    /// that says so ("installed.json says ... but the package is not there"), which is truthful and
-    /// fixable by uninstalling the id.
+    /// A `Directory` never writes `installed.json`, and therefore **refuses a directory the index
+    /// names** rather than orphaning its record: this target is for disk the index does not account
+    /// for, and removing what it does account for would leave a record pointing at nothing, which the
+    /// roster reports as broken from then on. The refusal names the id to uninstall instead -- taken
+    /// from the index key, so it is there even when the package's manifest is too corrupt to yield one.
     ///
     /// # Errors
     ///
@@ -589,6 +590,19 @@ fn remove_installed(state_dir: &Path, plugin_id: &str) -> Result<(), String> {
     }
 }
 
+/// The plugin id whose recorded package directory `relative` would take with it, if any.
+///
+/// Matched on the **name**, not on disk: `<id>/<version>` as the index spells it, or any directory
+/// above it (`<id>`), because removing that takes the recorded version too. The tolerant reader is the
+/// right one here -- an index this daemon cannot parse records nothing, and the roster already reports
+/// *that* as broken, so a directory removal must not be blocked by it.
+fn recorded_by(state_dir: &Path, relative: &str) -> Option<String> {
+    paths::read_installed_plugins(state_dir).plugins.into_iter().find_map(|(id, record)| {
+        let recorded = format!("{id}/{}", record.version);
+        (recorded == relative || recorded.starts_with(&format!("{relative}/"))).then_some(id)
+    })
+}
+
 /// Remove one directory under the plugins root, named relative to it.
 ///
 /// Three checks, and each one catches something the others cannot:
@@ -607,6 +621,17 @@ fn remove_package_directory(state_dir: &Path, relative: &str) -> Result<(), Stri
     let outside = || format!("{relative:?} is not a package directory inside this machine's plugins root");
     if !packages::stays_inside(relative) {
         return Err(outside());
+    }
+    // Before anything is joined or read: a directory `installed.json` names is not this target's to
+    // remove. Taking it would leave a record pointing at nothing, which the roster then reports as
+    // broken for the rest of the machine's life -- a worse state than a refusal, and not what the
+    // caller asked for. There is a proper verb for it, and the id to use is the index *key*, so the
+    // advice holds even when the package's own manifest is too corrupt to read an id out of.
+    if let Some(id) = recorded_by(state_dir, relative) {
+        return Err(format!(
+            "{relative:?} holds the copy of {id} that installed.json records -- uninstall {id} instead, \
+             so its record goes with its files"
+        ));
     }
     let root = paths::plugins_dir(state_dir);
     let dir = relative.split('/').fold(root.clone(), |path, segment| path.join(segment));
@@ -1387,6 +1412,40 @@ mod tests {
             // not have. The assertion above runs wherever one *can* be planted -- CI's Linux runner.
             Err(err) => eprintln!("[test] symlink escape not exercised here: {err}"),
         }
+    }
+
+    /// A directory the **index names** is refused, and the refusal says which id to uninstall instead.
+    ///
+    /// `Directory` exists for disk `installed.json` does not account for -- an orphan, a tree too
+    /// broken to read an id out of. Letting it take the recorded package would leave a record pointing
+    /// at nothing, which the roster then reports as broken for the rest of the machine's life: a worse
+    /// state than a refusal, and one the caller did not ask for. The advice is actionable because the id
+    /// is the index *key*, so it is there even when the manifest is too corrupt to parse one out of.
+    ///
+    /// Both spellings are refused: the recorded `<id>/<version>`, and the `<id>` above it -- removing
+    /// that directory would take the recorded version with it.
+    #[tokio::test]
+    async fn uninstalling_by_directory_refuses_the_one_the_index_names_and_says_which_id_to_use() {
+        let (state, shared) = shared_for("uninstall-directory-recorded");
+        let archive = scratch("uninstall-recorded").join("hello-frame-1.0.0.tgz");
+        std::fs::write(&archive, tar_gz(&files(None, &[]))).unwrap();
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+        shared.install(InstallSource::Path(archive), &deps).await.expect("installed");
+        // Corrupt the manifest, so the id under test can only have come from the index.
+        std::fs::write(paths::plugin_package_dir(&state, "hello-frame", "1.0.0").join("manifest.json"), "{ not json").unwrap();
+        let before = world(&state, &shared);
+
+        for named in ["hello-frame/1.0.0", "hello-frame"] {
+            let refused = shared.uninstall(UninstallTarget::Directory(named.into())).await.expect_err(named);
+            assert!(refused.contains("hello-frame"), "{named}: the refusal names the id to use: {refused}");
+            assert!(!refused.contains(&state.display().to_string()), "{named}: no daemon path in it: {refused}");
+            assert_eq!(world(&state, &shared), before, "{named}: nothing was removed");
+        }
+
+        // And the verb it pointed at works on exactly this: record, files and all.
+        shared.uninstall(UninstallTarget::Id("hello-frame".into())).await.expect("by id");
+        assert!(!paths::plugins_dir(&state).join("hello-frame").exists());
+        assert!(!paths::read_installed_plugins(&state).plugins.contains_key("hello-frame"));
     }
 
     /// An id nothing on this machine provides: refused by name, and nothing else happens. The

@@ -342,15 +342,18 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
                 for dir in dirs {
                     match load_one(&dir, daemon) {
                         Ok(manifest) => {
-                            if roster.packages.contains_key(&manifest.id) {
+                            if let Some(first) = roster.packages.get(&manifest.id) {
                                 // Two bundled directories claiming one id would make every by-id
                                 // answer (enable, settings, a service call) ambiguous; the first
-                                // keeps the name. The sentence names the **id**, not the directory
-                                // that won: this reason travels to every caller the roster does, and
-                                // the winning package's own path is not theirs to know.
+                                // keeps the name. The sentence names the **winner**, because which
+                                // copy is the one being served is the first thing a person needs --
+                                // by its root-relative directory, under the same rule as the
+                                // `directory` field, so a reason a relay caller reads carries no
+                                // absolute path either.
                                 let reason = format!(
-                                    "id {:?} is already provided by another package on this machine",
-                                    manifest.id
+                                    "id {:?} is already provided by {}",
+                                    manifest.id,
+                                    root_relative(bundled, &first.dir)
                                 );
                                 roster.broken.push(broken(bundled, &dir, reason));
                                 continue;
@@ -751,10 +754,11 @@ mod tests {
         let reasons: std::collections::BTreeMap<String, String> = roster.broken.iter()
             .map(|b| (Path::new(&b.directory).file_name().unwrap().to_string_lossy().into_owned(), b.reason.clone())).collect();
         assert!(reasons["escape"].contains("../secret.html"), "{reasons:?}");
-        // The reason names the **id** that collided, never the other directory's path: this sentence
-        // reaches a read-only collaborator over a relay, and a path would hand them the machine's
-        // layout. Which of the two directories won is what the roster's own `dir` says.
-        assert_eq!(reasons["twin-2"], "id \"twin\" is already provided by another package on this machine");
+        // The reason names the **winner**, by its root-relative directory: which of the two twins is
+        // the one being served is the first thing a person needs, and `twin-1` says it without saying
+        // where the app is installed. The same rule as the `directory` field, applied to prose.
+        assert_eq!(reasons["twin-2"], "id \"twin\" is already provided by twin-1");
+        assert_no_leaked_paths(&roster.broken, &[root.as_path()]);
         assert_eq!(roster.packages.keys().collect::<Vec<_>>(), ["twin"]);
         assert_eq!(roster.packages["twin"].dir, bundled.join("twin-1"));
         assert_eq!(roster.packages["twin"].readable_paths(), ["icon.svg", "frame/twin.editor.html"]);
@@ -1014,16 +1018,31 @@ mod tests {
         );
     }
 
-    /// No `broken` entry may carry an absolute path, whichever entry it is.
+    /// No `broken` entry may carry a path the daemon chose -- **in either field**.
     ///
     /// Asserted over the whole list rather than per case on purpose: the leak this replaces was one
-    /// field on one code path out of eight, so the fence has to be the sweep. `:` catches a Windows
-    /// drive (and a UNC `\\?\C:`), a leading `/` a POSIX root; a root-relative name can hold neither.
-    fn assert_no_absolute_paths(broken: &[MachinePluginBroken]) {
+    /// field on one code path out of eight, so the fence has to be the sweep. And over the `reason` as
+    /// well as the `directory`, because a reason is a whole sentence about a package and is exactly
+    /// where a path would sneak back in -- the duplicate-id one did.
+    ///
+    /// Two different checks, because the two fields can bear different rules. A `directory` is a
+    /// root-relative name, so it can hold no `:` (a Windows drive, or a UNC `\\?\C:`), no leading `/`
+    /// and no `\` at all. A reason is prose and legitimately contains a colon ("could not be read:
+    /// ..."), so what it is held to is that **no root path appears in it** -- which is the property
+    /// actually at stake, checked with the host separator and with `/`, since a leak could arrive
+    /// either way.
+    fn assert_no_leaked_paths(broken: &[MachinePluginBroken], roots: &[&Path]) {
         for entry in broken {
             assert!(!entry.directory.contains(':'), "a drive letter reached the wire: {entry:?}");
             assert!(!entry.directory.starts_with('/'), "an absolute path reached the wire: {entry:?}");
             assert!(!entry.directory.contains('\\'), "a host separator reached the wire: {entry:?}");
+            for root in roots {
+                let native = root.display().to_string();
+                for path in [native.clone(), native.replace('\\', "/")] {
+                    assert!(!entry.directory.contains(&path), "a daemon path reached the wire: {entry:?}");
+                    assert!(!entry.reason.contains(&path), "a daemon path reached a reason: {entry:?}");
+                }
+            }
         }
     }
 
@@ -1047,7 +1066,7 @@ mod tests {
 
         let named: Vec<&str> = roster.broken.iter().map(|entry| entry.directory.as_str()).collect();
         assert_eq!(named, ["noframe", "hello-frame/1.0.0"], "{:?}", roster.broken);
-        assert_no_absolute_paths(&roster.broken);
+        assert_no_leaked_paths(&roster.broken, &[root.as_path()]);
     }
 
     /// The tolerant reader treats a corrupt index as empty so the daemon starts; the roster says
@@ -1105,7 +1124,10 @@ mod tests {
         // was the leak, so the fence has to be the opposite one.)
         let named: BTreeMap<&str, ()> = roster.broken.iter().map(|b| (b.directory.as_str(), ())).collect();
         assert_eq!(named.keys().collect::<Vec<_>>(), [&"ok", &"plugins"], "{:?}", roster.broken);
-        assert_no_absolute_paths(&roster.broken);
+        // The reasons here quote what the *index* said (`"../x"`, `"C:"`), which is the caller's own
+        // text and not a path this daemon chose -- so the sweep is against the roots, not against a
+        // character class.
+        assert_no_leaked_paths(&roster.broken, &[root.as_path()]);
     }
 
     #[test]
