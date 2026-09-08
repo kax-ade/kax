@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createSessionStore } from "../store/store.js";
@@ -9,6 +9,12 @@ import { PluginTargetDialog } from "./PluginTargetDialog.js";
 import { resetWorkspacePage } from "./workspacePages/route.js";
 import manifest from "../../../../plugins/asset-studio/manifest.json" with { type: "json" };
 import { MachinePluginState } from "@cadre/protocol";
+import { resetPluginAssetsForTest, setPluginAssetSource } from "../workbench/pluginAssets.js";
+
+// jsdom has no object-URL API; the icon mints one when its read lands. See Avatar.test.tsx for why
+// these are defined as own properties rather than `??=`.
+Object.defineProperty(URL, "createObjectURL", { value: () => "blob:stub", writable: true, configurable: true });
+Object.defineProperty(URL, "revokeObjectURL", { value: () => {}, writable: true, configurable: true });
 
 const open = vi.fn(async () => {});
 const register = vi.hoisted(() => vi.fn());
@@ -36,7 +42,7 @@ function mount(extraMachine = false) {
   render(<AppProvider value={{ store, controller }}><PluginSidebar /><PluginTargetDialog /></AppProvider>);
   return { store, controller };
 }
-beforeEach(() => { register.mockReset(); open.mockClear(); register.mockResolvedValue({ open }); resetWorkspacePage(); });
+beforeEach(() => { register.mockReset(); open.mockClear(); register.mockResolvedValue({ open }); resetWorkspacePage(); resetPluginAssetsForTest(); });
 it("opens an enabled editor for a project with no chats", async () => {
   const { store } = mount();
   expect(store.getState().sessions.size).toBe(0);
@@ -93,6 +99,19 @@ it("explains a missing project, offline machine and a failed roster", () => {
   expect(screen.getByText(/machines are offline/)).toBeTruthy();
   act(() => store.getState().applyEvent({ type: "project.lifecycle", change: "removed", project }));
   expect(screen.getByText(/Select a project/)).toBeTruthy();
+});
+it("reads the plugin's icon from an online machine rather than an offline one's cached roster", async () => {
+  const read = vi.fn(async () => new TextEncoder().encode("<svg/>"));
+  // Mounted before any source exists, so the read the initial (online m1) render sent went nowhere
+  // and the only read the source sees is the one the state change below provokes.
+  const { store } = mount(true);
+  setPluginAssetSource({ read });
+  // Both machines hold the plugin; the first of the project's machines is offline.
+  act(() => {
+    store.getState().setMachinePlugins("m2", [plugin], true);
+    store.getState().setMachines([{ ...store.getState().machines.get("m1")!, online: false }, store.getState().machines.get("m2")!]);
+  });
+  await waitFor(() => expect(read).toHaveBeenCalledWith("m2", "asset-studio", "icon.svg"));  expect(read).not.toHaveBeenCalledWith("m1", "asset-studio", "icon.svg");
 });
 it("does not open a directory removed while registration was in flight", async () => {
   let finish!: (api: { open: typeof open }) => void;

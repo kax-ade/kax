@@ -1,5 +1,5 @@
 import type { MachinePluginStateMsg, PluginContributionMsg, PluginInstalledMsg, PluginManifestMsg } from "@cadre/protocol";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { resetPluginAssetsForTest, setPluginAssetSource } from "../workbench/pluginAssets.js";
 import { PluginIcon, pluginTone } from "./pluginIcon.js";
@@ -15,7 +15,7 @@ Object.defineProperty(URL, "revokeObjectURL", { value: () => {}, writable: true,
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg"><circle/></svg>';
 const EDITOR: PluginContributionMsg = {
-  kind: "editor", id: "p.editor", title: "P", entry: "editor/index.js", scope: { min: "project", max: "session" },
+  kind: "editor", id: "p.editor", title: "P", entry: "frame/p.editor.html", scope: { min: "project", max: "session" },
 };
 
 /** A valid manifest for one package, with `extra` laid over it (`icon`, `contributions`, `id`). */
@@ -87,6 +87,15 @@ describe("PluginIcon", () => {
     expect(created).not.toHaveBeenCalled();
     expect(errors).not.toHaveBeenCalled();
     expect(warnings).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the glyph when the bytes the machine sent do not decode as an image", async () => {
+    setPluginAssetSource({ read: async () => new TextEncoder().encode("not an image") });
+    render(<PluginIcon machineId="m" plugin={entry({ icon: "icon.png" })} />);
+    const image = await screen.findByTestId("plugin-icon-image");
+    fireEvent.error(image);
+    expect(screen.queryByTestId("plugin-icon-image")).toBeNull();
+    expect(screen.getByTestId("plugin-icon-fallback")).toBeTruthy();
   });
 
   it("picks the glyph by the first contribution's kind, Puzzle for none", () => {
