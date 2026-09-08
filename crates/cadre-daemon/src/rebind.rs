@@ -43,7 +43,6 @@ use cadre_protocol::generated::{
     PermissionWithdrawalCause, RebindActor, RebindTarget, RebindTier, SessionLifecycleChange,
     SessionMode, SessionState, SessionSummary, Vendor,
 };
-use cadre_protocol::lifecycle::Operation as LifecycleOperation;
 use serde_json::Value;
 
 use crate::adapter::{AgentAdapter, AgentSession};
@@ -310,6 +309,10 @@ impl SessionManager {
                 }
                 _ => {}
             }
+            if state.sessions.get(session_id).is_some_and(|s| s.interrupting) {
+                state.reply_error(ctx, session_id, "interruption in progress; retry after it finishes", None);
+                return Plan::Done;
+            }
             let known = state.sessions.contains_key(session_id)
                 && state.summaries.contains_key(session_id)
                 && state.conversation_of.contains_key(session_id);
@@ -520,46 +523,9 @@ impl SessionManager {
         // the query on its way out — but a T0 leaves the process running, so without this the flag
         // would release the lease and let the model change land mid-turn against a turn nobody
         // stopped.
-        if plan.interrupted_turn {
-            plan.agent.interrupt().await;
-            // §4.2's explicit interrupt. No longer the *only* path — `session.interrupt`
-            // (`ops.rs`) is now a command in its own right — but still a distinct one: this
-            // interrupts as a precondition for moving the binding, where that one interrupts
-            // because a person asked and does nothing else.
-            //
-            // **This is what a client sees, and `_rebound` is not.** The interrupt settles the
-            // session with `_cancelled`; the `binding_changed` below is then a settle from `idle`,
-            // whose cell drops its reason (see `use_state::IDLE_SETTLE`). That is the right way
-            // round: the interrupt is when the work actually stopped, which is earlier and truer
-            // than "the model change finished", and it survives a `set_model` that then fails —
-            // waiting for `binding_changed` would leave a session reading `running` after its turn
-            // had been cancelled.
-            self.inner.with_state(|state| {
-                state.note_operation(session_id, LifecycleOperation::Interrupt);
-                // Every question the interrupted turn was still holding. A T1 sweeps these as a
-                // side effect of replacing the process; a T0 leaves the process running and stops
-                // only the *turn*, so without this the ledger kept the id and every attached
-                // client went on offering an actionable Allow / Deny for a call the agent had
-                // already abandoned.
-                //
-                // `cancelled` rather than `session_ended` or `rebound`: the CLI is alive and the
-                // conversation continues. It is the one settling cause that does not claim the
-                // agent went away, and a withdrawal is a permanent record — an archive that said
-                // the session ended here would be false for ever.
-                //
-                // **After the settle, matching `stop`.** The order is the claim
-                // (`stopping_a_session_settles_it_before_its_questions_are_withdrawn`): a client
-                // learns the work stopped, and then that the questions it was holding went with
-                // it. It costs nothing either way — a settle empties the machine's pending set, so
-                // these withdrawals move nothing, and had they come first their own `cancelled`
-                // would have settled it and left the `Interrupt` to find the machine already idle.
-                // One edge either way, because the two carry the same reason.
-                state.withdraw_pending(
-                    session_id,
-                    &PermissionWithdrawalCause::Cancelled,
-                    "the turn holding this call was interrupted",
-                );
-            });
+        if plan.interrupted_turn
+            && !self.interrupt_agent(session_id, Arc::clone(&plan.agent), ctx).await {
+            return;
         }
         /*
           **Only the fields that actually moved.** This used to call `set_model` unconditionally,

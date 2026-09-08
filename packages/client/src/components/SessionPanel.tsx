@@ -1740,15 +1740,8 @@ export function SessionPanel({
                 })}
           />
         ) : null}
-        {pending?.event.kind === "permission_request" ? (
-          resolution ? (
-            <PermissionPrompt
-              requestId={requestId}
-              tool={tool}
-              onDecide={() => {}}
-              resolution={resolution}
-            />
-          ) : withdrawal ? (
+        {pending?.event.kind === "permission_request" && !resolution ? (
+          withdrawal ? (
             /*
               Ahead of the `status !== "running"` branch below, which says only "Session ended -
               decision no longer applicable". That line is right about an ended session and says

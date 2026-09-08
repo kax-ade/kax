@@ -75,6 +75,15 @@ fn turn_plan_updated(params: &Value) -> Vec<NormalizedEvent> {
 
 fn item_started(item: Option<&Value>) -> Vec<NormalizedEvent> {
     let Some(item) = item.filter(|i| i.is_object()) else { return Vec::new() };
+    if item.get("type") == Some(&json!("mcpToolCall")) {
+        let (Some(server), Some(tool)) = (item["server"].as_str(), item["tool"].as_str()) else {
+            return Vec::new();
+        };
+        return vec![NormalizedEvent::new(EventKind::ToolCall, json!({
+            "toolCallId": item["id"], "name": format!("mcp__{server}__{tool}"),
+            "input": item["arguments"],
+        }))];
+    }
     if item.get("type") != Some(&json!("commandExecution")) {
         return Vec::new();
     }
@@ -95,6 +104,11 @@ fn item_completed(item: Option<&Value>) -> Vec<NormalizedEvent> {
             EventKind::AssistantText,
             json!({ "text": item.get("text").and_then(Value::as_str).unwrap_or("") }),
         )],
+        Some("mcpToolCall") => vec![NormalizedEvent::new(EventKind::ToolResult, json!({
+            "toolCallId": item["id"],
+            "output": if item["error"].is_null() { &item["result"] } else { &item["error"] },
+            "isError": item["status"] == "failed" || !item["error"].is_null(),
+        }))],
         Some("commandExecution") => vec![NormalizedEvent::new(
             EventKind::ToolResult,
             json!({
@@ -165,6 +179,29 @@ fn error_text(params: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn issue_646_mcp_calls_keep_their_identity_input_and_terminal_result() {
+        let item = json!({ "type": "mcpToolCall", "id": "mcp-1", "server": "cua_repl",
+            "tool": "js", "arguments": { "code": "await cua.getApp('game')" }, "status": "inProgress" });
+        let started = normalize_app_server_notification("item/started", &json!({ "item": item }));
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0].kind, EventKind::ToolCall);
+        assert_eq!(started[0].data, json!({ "toolCallId": "mcp-1", "name": "mcp__cua_repl__js",
+            "input": { "code": "await cua.getApp('game')" } }));
+        for failed in [false, true] {
+            let mut done = item.clone();
+            done["status"] = json!(if failed { "failed" } else { "completed" });
+            done["result"] = if failed { Value::Null } else { json!({ "content": [{"type": "text", "text": "game window"}] }) };
+            done["error"] = if failed { json!({"message": "CUA unavailable"}) } else { Value::Null };
+            let result = normalize_app_server_notification("item/completed", &json!({ "item": done }));
+            assert_eq!(result.len(), 1);
+            assert_eq!(result[0].kind, EventKind::ToolResult);
+            assert_eq!(result[0].data["toolCallId"], "mcp-1");
+            assert_eq!(result[0].data["isError"], failed);
+            assert!(result[0].data["output"].to_string().contains(if failed { "CUA unavailable" } else { "game window" }));
+        }
+    }
 
     #[test]
     fn token_deltas_are_dropped_and_the_whole_message_arrives_once() {

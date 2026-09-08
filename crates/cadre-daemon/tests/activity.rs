@@ -546,6 +546,37 @@ async fn an_interrupt_stops_the_turn_and_settles_it_as_cancelled() {
     h.manager.stop_all().await;
 }
 
+#[tokio::test]
+async fn issue_646_failed_interrupt_preserves_activity_and_pending_permissions() {
+    let (h, queue) = live().await;
+    queue.push(NormalizedEvent::new(EventKind::PermissionRequest,
+        json!({ "requestId": "r-1", "tool": "Bash" })));
+    h.settle().await;
+    h.adapter.last_session().unwrap().fail_interrupt("Codex did not confirm interruption");
+    h.out.clear();
+    let replies = Sink::new();
+    h.manager.handle(interrupt("s-1", "u-1"), &ctx("c-1", Some(("u-1", "Ann")), &replies)).await;
+    h.settle().await;
+    assert!(replies.errors().iter().any(|s| s.contains("did not confirm")));
+    assert!(states(&h.out).is_empty(), "failure must not claim cancellation");
+    assert!(h.out.session_events(EventKind::PermissionWithdrawn).is_empty());
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn issue_646_vendor_interrupted_completion_is_cancelled_not_successful() {
+    let (h, queue) = live().await;
+    queue.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "working" })));
+    h.settle().await;
+    h.out.clear();
+    queue.push(NormalizedEvent::new(EventKind::Status, json!({
+        "phase": "turn/completed", "detail": { "threadId": "t-1", "turn": { "id": "turn-1", "status": "interrupted" } }
+    })));
+    h.settle().await;
+    assert_eq!(states(&h.out).last().unwrap().2.as_deref(), Some("cancelled"));
+    h.manager.stop_all().await;
+}
+
 /// **Idle is not a refusal.** Nothing is running, so nothing settles — but the request is still
 /// carried out, because "stop" on a session that has just this instant finished is a race a person
 /// cannot win, and answering it with an error would be the daemon reporting a lost race as a

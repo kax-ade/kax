@@ -37,6 +37,7 @@
 //! `respond_permission` had nothing to answer. A `PreToolUse` hook restores exactly that
 //! interception point — same `tool_use_id`, blocking, honoured against `bypassPermissions`.
 
+use cadre_protocol::lifecycle::InterruptOutcome;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1234,13 +1235,13 @@ impl AgentSession for SessionHandle {
     /// Reported for the reason [`PtyChannel::write`] now answers at all: this returns a `Result`, so
     /// a Ctrl-C that never reached the terminal has somewhere to be said, and a rebind that believes
     /// it interrupted a turn it did not is a worse lie than a failed interrupt.
-    async fn interrupt(&self) -> Result<(), AdapterError> {
+    async fn interrupt(&self) -> Result<InterruptOutcome, AdapterError> {
         if !self.0.channel.write(&[0x03]) {
             return Err(AdapterError::BadRequest(
                 "this terminal did not accept the interrupt".to_string(),
             ));
         }
-        Ok(())
+        Ok(InterruptOutcome::Confirmed)
     }
 
     async fn stop(&self) -> Result<(), AdapterError> {

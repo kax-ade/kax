@@ -344,6 +344,97 @@ async fn flush_interrupts_the_running_turn_and_then_sends() {
     h.manager.stop_all().await;
 }
 
+#[tokio::test]
+async fn issue_646_a_failed_interrupt_keeps_the_queue_waiting() {
+    let (h, _agent) = busy().await;
+    let replies = Sink::new();
+    let ctx = common::ctx("c-1", Some(("u-1", "Ann")), &replies);
+    h.manager.handle(queued("do this instead"), &ctx).await;
+    h.settle().await;
+    h.adapter.last_session().unwrap().fail_interrupt("interrupt refused");
+    h.out.clear();
+    h.manager.handle(flush_cmd("u-1"), &ctx).await;
+    h.settle().await;
+    assert!(replies.errors().iter().any(|s| s.contains("interrupt refused")));
+    assert!(sent(&h).is_empty(), "must not send into an unconfirmed running turn");
+    assert!(h.out.session_events(EventKind::StateUpdate).is_empty());
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn issue_646_natural_completion_during_stop_does_not_advance_the_queue() {
+    let (h, events) = busy().await;
+    let ctx = quiet_ctx("c-1", Some(("u-1", "Ann")));
+    h.manager.handle(queued("do this later"), &ctx).await;
+    let agent = h.adapter.last_session().unwrap();
+    let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+    agent.hold_interrupt(gate.clone());
+    let stop = h.manager.handle(ClientCommand::SessionInterrupt(cadre_protocol::generated::SessionInterrupt {
+        r#type: "session.interrupt".into(), session_id: SESSION.into(), user_id: "u-1".into(),
+    }), &ctx);
+    let while_stopping = async {
+        for _ in 0..1000 {
+            if agent.interrupts() == 1 { break; }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(agent.interrupts(), 1);
+        end_turn(&h, &events).await;
+        assert!(sent(&h).is_empty(), "a normal completion while Stop awaits must hold the queue");
+        let replies = Sink::new();
+        h.manager.handle(input_as(("u-1", "Ann"), "new turn", false),
+            &common::ctx("c-1", Some(("u-1", "Ann")), &replies)).await;
+        assert!(replies.errors().iter().any(|e| e.contains("interruption in progress")));
+        gate.notify_one();
+    };
+    tokio::join!(stop, while_stopping);
+    h.settle().await;
+    assert!(sent(&h).is_empty());
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn issue_646_stop_waits_for_an_already_idle_vendors_queued_completion() {
+    let (h, events) = busy().await;
+    let ctx = quiet_ctx("c-1", Some(("u-1", "Ann")));
+    h.manager.handle(queued("later"), &ctx).await;
+    let agent = h.adapter.last_session().unwrap();
+    agent.already_idle_on_interrupt();
+    let stop = h.manager.handle(ClientCommand::SessionInterrupt(cadre_protocol::generated::SessionInterrupt {
+        r#type: "session.interrupt".into(), session_id: SESSION.into(), user_id: "u-1".into(),
+    }), &ctx);
+    let pending_completion = async {
+        for _ in 0..1000 {
+            if agent.interrupts() == 1 { break; }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(agent.interrupts(), 1);
+        let replies = Sink::new();
+        h.manager.handle(input_as(("u-1", "Ann"), "new turn", false),
+            &common::ctx("c-1", Some(("u-1", "Ann")), &replies)).await;
+        assert!(replies.errors().iter().any(|e| e.contains("interruption in progress")));
+        end_turn(&h, &events).await;
+    };
+    tokio::join!(stop, pending_completion);
+    h.settle().await;
+    assert!(sent(&h).is_empty());
+    h.manager.handle(input_as(("u-1", "Ann"), "now", false), &ctx).await;
+    assert!(!sent(&h).is_empty(), "the next message is accepted once the completion was processed");
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn issue_646_vendor_cancellation_holds_the_queue() {
+    let (h, agent) = busy().await;
+    h.manager.handle(queued("wait for my next instruction"), &quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+    h.settle().await;
+    agent.push(NormalizedEvent::new(EventKind::Status, json!({
+        "phase": "turn/completed", "detail": { "turn": { "status": "interrupted" } }
+    })));
+    h.settle().await;
+    assert!(sent(&h).is_empty(), "vendor cancellation must not auto-flush the queue");
+    h.manager.stop_all().await;
+}
+
 /// **A flush that arrives late must not deliver into a turn that has since started.**
 ///
 /// `run_due_flushes` takes a list and awaits each send, so an armed session can wait behind another

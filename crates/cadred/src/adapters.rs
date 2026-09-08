@@ -74,6 +74,7 @@
 //! presence is answered at compile time. What removes the adapter now is a product decision, not
 //! a load failure.)
 
+use cadre_protocol::lifecycle::InterruptOutcome;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -454,13 +455,8 @@ impl dm::AgentSession for BridgedSession {
         self.inner.set_permission_mode(mode).await.map_err(|e| agent_error(&e))
     }
 
-    async fn interrupt(&self) {
-        // The daemon's `interrupt` returns nothing, because §4.2's contract is "best effort, and a
-        // turn that was not running is not a failure" — which is also what every adapter
-        // implementation already does internally (`claude`'s swallows the SDK's rejection). Dropping
-        // the `Result` here therefore discards a value that is already `Ok(())` in practice; it is
-        // spelled out rather than `let _ =`'d silently so nobody reads it as a lost error path.
-        let _ = self.inner.interrupt().await;
+    async fn interrupt(&self) -> Result<InterruptOutcome, dm::AgentError> {
+        self.inner.interrupt().await.map_err(|e| agent_error(&e))
     }
 
     fn tail_offset(&self) -> Option<u64> {

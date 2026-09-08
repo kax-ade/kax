@@ -1201,6 +1201,10 @@ impl SessionManager {
                     );
                     return Next::Done;
                 };
+                if session.interrupting {
+                    state.reply_error(ctx, &session_id, "interruption in progress; retry after it finishes", Some(&msg_id));
+                    return Next::Done;
+                }
                 let agent = Arc::clone(&session.agent);
                 let who = identity_of(ctx, Some(&command.user_id));
                 if state.effective_role(&session_id, &who.user_id) == Role::Observer {
@@ -1733,28 +1737,51 @@ impl SessionManager {
             Some(agent)
         });
         let Some(agent) = agent else { return };
-        // Infallible by the trait (`crate::adapter::AgentSession::interrupt` returns `()` and
-        // defaults to a no-op), so unlike `send` there is no refusal to report. An adapter that
-        // cannot interrupt therefore answers "stopped" for a turn that keeps running — accepted,
-        // because the alternative is a `Result` on every adapter for a case none of the four
-        // shipped ones has, and the next event from the agent corrects the display either way.
-        agent.interrupt().await;
-        self.inner.with_state(|state| {
-            // Publishes `state_update { state: "idle", stopReason: "cancelled" }` when a turn was
-            // actually running — which is what clears the client's activity strip. On the daemon's
-            // word, never optimistically: a strip that hid itself on the click would hide a turn
-            // that an adapter without a real interrupt is still executing.
-            state.note_operation(&session_id, LifecycleOperation::Interrupt);
-            // Same sweep, same order and same reason as `rebind_t0`'s interrupt: settle first, then
-            // withdraw, so a client learns the work stopped and then that the questions holding it
-            // went with it. Without this a cancelled turn's pending permissions stayed actionable
-            // and every viewer went on offering Allow / Deny for a call the agent had abandoned.
-            state.withdraw_pending(
-                &session_id,
-                &PermissionWithdrawalCause::Cancelled,
-                "the turn holding this call was interrupted",
-            );
+        self.interrupt_agent(&session_id, agent, ctx).await;
+    }
+
+    /// Keep the terminal notification and the command's settlement in one protected interval.
+    /// A natural completion racing Stop must not dispatch a new turn in between (#646).
+    pub(crate) async fn interrupt_agent(
+        &self, session_id: &str, agent: Arc<dyn crate::adapter::AgentSession>, ctx: &ReplyContext,
+    ) -> bool {
+        let activity = self.inner.with_state(|state| {
+            let Some(session) = state.sessions.get_mut(session_id) else { return None };
+            if !Arc::ptr_eq(&session.agent, &agent) { return None; }
+            if session.interrupting {
+                state.reply_error(ctx, session_id, "an interruption is already in progress", None);
+                return None;
+            }
+            session.interrupting = true;
+            Some(session.activity.subscribe())
         });
+        let Some(mut activity) = activity else { return false; };
+        let mut result = agent.interrupt().await;
+        if matches!(result, Ok(cadre_protocol::lifecycle::InterruptOutcome::AlreadyIdle)) {
+            // The vendor may have queued its natural completion just before Stop arrived.
+            // Keep sends blocked until the daemon has processed that completion, not merely
+            // until the adapter has received it.
+            let settled = tokio::time::timeout(std::time::Duration::from_secs(10),
+                activity.wait_for(|state| *state == SessionActivityState::Idle)).await;
+            if !matches!(settled, Ok(Ok(_))) {
+                result = Err(AgentError::new("the vendor is idle but its completion has not reached the session"));
+            }
+        }
+
+        self.inner.with_state(|state| {
+            let Some(session) = state.sessions.get_mut(session_id) else { return false };
+            // A replaced binding must never inherit this operation's cancellation.
+            if !Arc::ptr_eq(&session.agent, &agent) { return false; }
+            session.interrupting = false;
+            if let Err(err) = result {
+                state.reply_error(ctx, session_id, &format!("could not interrupt the turn: {err}"), None);
+                return false;
+            }
+            state.note_operation(session_id, LifecycleOperation::Interrupt);
+            state.withdraw_pending(session_id, &PermissionWithdrawalCause::Cancelled,
+                "the turn holding this call was interrupted");
+            true
+        })
     }
 
     /// `session.queue.remove` — drop one of the caller's own queued messages.
@@ -1868,17 +1895,7 @@ impl SessionManager {
             Some(Arc::clone(&session.agent))
         });
         if let Some(agent) = agent {
-            agent.interrupt().await;
-            self.inner.with_state(|state| {
-                state.note_operation(&session_id, LifecycleOperation::Interrupt);
-                // The same sweep `interrupt` performs, and for the same reason: a question the
-                // abandoned turn was holding must not stay actionable.
-                state.withdraw_pending(
-                    &session_id,
-                    &PermissionWithdrawalCause::Cancelled,
-                    "the turn holding this call was interrupted to send queued messages",
-                );
-            });
+            if !self.interrupt_agent(&session_id, agent, ctx).await { return; }
         }
         self.flush_queue(&session_id).await;
     }
@@ -1911,7 +1928,7 @@ impl SessionManager {
             // no session would delete messages nobody had been given, which is precisely the
             // stranding this feature exists to prevent.
             let agent = state.sessions.get(session_id).map(|s| Arc::clone(&s.agent))?;
-            if state.sessions.get(session_id).is_none_or(|s| s.queued().is_empty()) {
+            if state.sessions.get(session_id).is_none_or(|s| s.interrupting || s.queued().is_empty()) {
                 return None;
             }
             /*

@@ -893,7 +893,9 @@ fn a_retyped_field_is_a_finding_and_a_nullable_one_is_not() {
     // silently, because `as_i64` on an object is just `None`. The nullable half matters as much:
     // `["integer","null"]` is how this schema spells an optional integer, and firing on it would
     // make the gate noise.
-    let spec = CONTRACT.iter().find(|s| s.method == "item/completed").expect("in CONTRACT");
+    let spec = &synthetic("item/completed", Role::ServerNotification, &[
+        Claim { at: At::Params, path: "item.exitCode", use_: Use::Reads, shape: Shape::Integer, literals: &[], site: "test fixture" },
+    ]);
     let base = |exit: Value| {
         json!({
             "unionMethods": { "ServerNotification": ["item/completed"] },
@@ -1003,7 +1005,9 @@ fn a_widened_read_is_breaking_and_a_widened_write_is_not() {
     // Asymmetric on purpose. A field we read that becomes `string | object` breaks us — `as_str()`
     // on the object yields `None` and the value is dropped with no error — while a field we write
     // that becomes `string | object` still accepts the string we send.
-    let read_spec = CONTRACT.iter().find(|s| s.method == "item/completed").expect("in CONTRACT");
+    let read_spec = &synthetic("item/completed", Role::ServerNotification, &[
+        Claim { at: At::Params, path: "item.text", use_: Use::Reads, shape: Shape::Text, literals: &[], site: "test fixture" },
+    ]);
     let widened = json!({ "present": true, "types": ["string", "object"], "stringValues": [] });
     let mut paths = Map::new();
     for path in ["item.type", "item.text", "item.id", "item.aggregatedOutput", "item.exitCode"] {
@@ -1029,7 +1033,10 @@ fn a_widened_read_is_breaking_and_a_widened_write_is_not() {
         "a widened read must be breaking: {findings:#?}"
     );
 
-    let write_spec = CONTRACT.iter().find(|s| s.method == "turn/start").expect("in CONTRACT");
+    let write_spec = &synthetic("turn/start", Role::ClientRequest, &[
+        Claim { at: At::Params, path: "threadId", use_: Use::Writes, shape: Shape::Text, literals: &[], site: "test fixture" },
+        Claim { at: At::Params, path: "input", use_: Use::Writes, shape: Shape::Array, literals: &[], site: "test fixture" },
+    ]);
     let snapshot = json!({
         "unionMethods": { "ClientRequest": ["turn/start"] },
         "objects": {
