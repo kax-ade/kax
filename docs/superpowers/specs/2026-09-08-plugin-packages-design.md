@@ -213,13 +213,18 @@ excluded from fan-out broadcast for the same reason `machine.node.install` is:
                                     | { kind: "url", url } | { kind: "path", path } }`
 - `machine.plugins.uninstall { pluginId }`
 - `machine.plugins.asset.read { pluginId, path }` — streams a package file as `binary.frame`
-  chunks with header `{ type: "plugin.asset.chunk", requestId, index, last }` through the
-  existing `ReplyContext::reply_binary`, 256 KiB per chunk, the mechanism `fs.readFile.chunk` uses.
-  `path` must be one the manifest names (an entry, a style, the icon); anything else is refused —
-  a package directory is not a file server. Cap 64 MiB.
+  chunks with the existing `BinaryFrameHeader` (`type: "plugin.asset.chunk"`, `requestId`,
+  `machineId`, `seq`, `final`, `contentType`) through `ReplyContext::reply_binary`, 256 KiB per
+  chunk, the shape `fs.readFile.chunk` uses; an empty file is one `seq 0 / final true` frame, since
+  this command has no terminal text event. `path` must be one the manifest names (an editor or
+  widget entry, or the icon); anything else is refused — a package directory is not a file server.
+  The resolved file must also lie inside the package directory after symlinks are followed.
+  Cap 64 MiB. Any share role may read; a frame document and an icon are what the Store shows.
 - `machine.plugins.result` grows `installing: string[]` (ids with an install in flight) and
   `broken: [{ directory, reason }]` (§2.1).
-- Refusals answer `machine.plugins.error { message }` as `machine.node.error` does.
+- Refusals travel on the out-of-band error channel every `machine.*` command already uses — the
+  `session.event { kind: "error" }` on the `vcs` pseudo-session, correlated by `requestId` — not a
+  new event type.
 
 ### 2.4 Generic Node service router
 
