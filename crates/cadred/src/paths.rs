@@ -1357,6 +1357,27 @@ pub struct Binding {
     /// this one.
     #[serde(default)]
     pub account_id: String,
+    /// The owner's root public key (`User.recoveryPublicKey`) as it stood when this machine was
+    /// enrolled — the key a device certificate is verified against.
+    ///
+    /// # What pinning buys, and what it does not
+    ///
+    /// The relay serves this, so a hostile relay can lie the *first* time and there is no way for a
+    /// daemon to know. What it cannot do is lie **differently later**: once this file records a
+    /// value, a substituted root is visible as a mismatch rather than accepted as the truth. That
+    /// turns "trust the relay forever" into "trust it once, at a moment an operator chose, on a
+    /// machine they were standing at" — which is the whole of what a pin is for, and overstating it
+    /// would be worse than not having one.
+    ///
+    /// Empty means **nothing to pin**, not "pin the empty key": a relay that predates the field
+    /// sends none, and an account that never provisioned recovery has no root at all. A daemon
+    /// treating empty as a pin would refuse every certificate on earth.
+    ///
+    /// `#[serde(default)]` and last, for the reason `account_id` gives: an existing
+    /// `bindings/<id>.json` must keep parsing, and a binding written by the previous version has to
+    /// stay a prefix of one written by this one.
+    #[serde(default)]
+    pub owner_recovery_public_key: String,
 }
 
 /// `user.json` — this machine's *human* identity, used only to authenticate archive uploads.
@@ -2619,6 +2640,7 @@ mod tests {
             secret_key: "sk".into(),
             workspace_id: workspace.into(),
             account_id: account.into(),
+            owner_recovery_public_key: String::new(),
         };
         let mine = binding("http://relay.test", "w-1", "acct-1");
 
@@ -2659,6 +2681,7 @@ mod tests {
             secret_key: "sk".into(),
             workspace_id: "w-1".into(),
             account_id: "acct-1".into(),
+            owner_recovery_public_key: String::new(),
         };
         append_binding(&dir, &binding("zzz", "m-z")).expect("zzz");
         append_binding(&dir, &binding("aaa", "m-a")).expect("aaa");
@@ -2684,6 +2707,7 @@ mod tests {
             secret_key: format!("sk-{machine}"),
             workspace_id: format!("w-{machine}"),
             account_id: format!("acc-{machine}"),
+            owner_recovery_public_key: String::new(),
         };
         let b1 = binding("bbb", "http://relay-b.test", "m-b");
         let b2 = binding("aaa", "http://relay-a.test", "m-a");
@@ -2699,13 +2723,18 @@ mod tests {
                 assert_eq!(mode & 0o777, 0o600, "{id}");
             }
         }
-        // The keys are in `pair.ts`'s insertion order, with `accountId` appended.
+        // The keys are in `pair.ts`'s insertion order, with `accountId` and then
+        // `ownerRecoveryPublicKey` appended.
         //
         // The original point of pinning this was byte-parity with the TypeScript CLI writing the
         // same state dir. That CLI is gone (`packages/cli` was deleted by the Rust port), so the
-        // order is now pinned for a narrower reason: the first six keys must keep their positions,
+        // order is now pinned for a narrower reason: the earlier keys must keep their positions,
         // so a binding written by the previous version stays a prefix of one written by this one
         // and a diff of two state dirs reads as an addition rather than a rewrite.
+        //
+        // `ownerRecoveryPublicKey` going *last* is what keeps that true, and this assertion is
+        // what caught it being right -- an appended key extends the list, while one inserted
+        // anywhere else would have changed a position and shown up here as a reordering.
         let raw = std::fs::read_to_string(binding_path(&dir, "aaa")).expect("read");
         let keys: Vec<&str> = raw
             .lines()
@@ -2714,7 +2743,16 @@ mod tests {
             .collect();
         assert_eq!(
             keys,
-            vec!["bindingId", "relayUrl", "machineId", "publicKey", "secretKey", "workspaceId", "accountId"]
+            vec![
+                "bindingId",
+                "relayUrl",
+                "machineId",
+                "publicKey",
+                "secretKey",
+                "workspaceId",
+                "accountId",
+                "ownerRecoveryPublicKey",
+            ]
         );
     }
 
