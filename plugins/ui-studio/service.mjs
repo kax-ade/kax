@@ -23,7 +23,7 @@ const MAX_BLOB = 24 * 1024 * 1024;
 export const ENDPOINTS = new Set([
   "status", "project.discover", "scene.list", "scene.open", "scene.preview",
   "layout.list", "layout.open", "layout.head", "layout.copy", "layout.copyLocal", "layout.save",
-  "layout.rebaseScene", "layout.importScene", "asset.list", "asset.thumbnail",
+  "layout.rebaseScene", "layout.importScene", "layout.captureRuntime", "asset.list", "asset.thumbnail",
   "design.suggest", "design.create", "design.createBlank", "design.open", "design.save",
   "design.preview", "design.lint", "design.export", "design.verify",
   "context.list", "context.save", "draft.save",
@@ -35,7 +35,7 @@ export const ENDPOINTS = new Set([
  * bit did not allow, whatever the browser asked. A copy of `contract.ts`'s set.
  */
 export const WRITE_ENDPOINTS = new Set([
-  "layout.copy", "layout.copyLocal", "layout.save", "layout.rebaseScene", "layout.importScene",
+  "layout.copy", "layout.copyLocal", "layout.save", "layout.rebaseScene", "layout.importScene", "layout.captureRuntime",
   "design.create", "design.createBlank", "design.save", "design.export", "context.save", "draft.save",
 ]);
 

@@ -44,7 +44,7 @@ const SWEEP_PERIOD_MS: u64 = 60_000;
 pub const METHODS: &[&str] = &[
     "status", "project.discover", "scene.list", "scene.open", "scene.preview",
     "layout.list", "layout.open", "layout.head", "layout.copy", "layout.copyLocal", "layout.save",
-    "layout.rebaseScene", "layout.importScene", "asset.list", "asset.thumbnail",
+    "layout.rebaseScene", "layout.importScene", "layout.captureRuntime", "asset.list", "asset.thumbnail",
     "design.suggest", "design.create", "design.createBlank", "design.open", "design.save",
     "design.preview", "design.lint", "design.export", "design.verify",
     "context.list", "context.save", "draft.save",
@@ -53,7 +53,7 @@ pub const METHODS: &[&str] = &[
 /// The endpoints that write into the project's `.ui-studio/`. Authorised for a writing role
 /// only; the service refuses them again when the write bit it is handed is off.
 const WRITE_METHODS: &[&str] = &[
-    "layout.copy", "layout.copyLocal", "layout.save", "layout.rebaseScene", "layout.importScene",
+    "layout.copy", "layout.copyLocal", "layout.save", "layout.rebaseScene", "layout.importScene", "layout.captureRuntime",
     "design.create", "design.createBlank", "design.save", "design.export", "context.save", "draft.save",
 ];
 
@@ -346,12 +346,13 @@ mod tests {
     }
 
     #[test]
-    fn the_access_split_is_eleven_writes_and_the_rest_reads() {
+    fn the_access_split_is_twelve_writes_and_the_rest_reads() {
         let writes = METHODS.iter().filter(|m| access_of(m) == FsAccess::Write).count();
-        assert_eq!(writes, 11);
-        assert_eq!(METHODS.len(), 27);
+        assert_eq!(writes, 12);
+        assert_eq!(METHODS.len(), 28);
         assert_eq!(access_of("scene.preview"), FsAccess::Read);
         assert_eq!(access_of("design.export"), FsAccess::Write);
+        assert_eq!(access_of("layout.captureRuntime"), FsAccess::Write);
         assert!(WRITE_METHODS.iter().all(|m| METHODS.contains(m)));
     }
 

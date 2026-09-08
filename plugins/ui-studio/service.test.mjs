@@ -64,7 +64,7 @@ after(async () => {
 test("status answers the plugin version whether or not Godot is installed", async () => {
   const reply = await service.call("status", workspace, false);
   assert.equal(reply.ok.value.ok, true, JSON.stringify(reply));
-  assert.equal(reply.ok.value.value.pluginVersion, "0.6.0");
+  assert.equal(reply.ok.value.value.pluginVersion, "0.6.0-cadre.9");
   assert.equal(typeof reply.ok.value.value.available, "boolean");
 });
 
@@ -83,6 +83,12 @@ test("a browser-supplied workspaceId or sessionId does not choose the directory"
 
 test("a write endpoint is refused without the daemon's write bit, before the plugin sees it", async () => {
   const reply = await service.call("layout.save", workspace, false, { projectId: "x", layoutId: "y" });
+  assert.equal(reply.ok.value.ok, false);
+  assert.equal(reply.ok.value.error.details.pluginCode, "FORBIDDEN");
+});
+
+test("runtime capture requires the daemon write bit before scripts can run", async () => {
+  const reply = await service.call("layout.captureRuntime", workspace, false, { allowScripts: true });
   assert.equal(reply.ok.value.ok, false);
   assert.equal(reply.ok.value.error.details.pluginCode, "FORBIDDEN");
 });
