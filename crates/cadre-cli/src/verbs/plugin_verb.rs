@@ -133,6 +133,14 @@ fn default_archive_name(manifest: &PluginManifest) -> Result<String, String> {
 /// Files only: `unpack_archive` creates an entry's parents, so a directory entry would add nothing
 /// the unpacked tree does not already have. Sorted at each level so two packs of one directory
 /// produce the same bytes.
+///
+/// **A link is refused, never followed**, which is the same rule
+/// `cadred::plugins::unpack::unpack_archive` applies to an archive *entry* -- and the two have to
+/// agree, or `pack` produces archives the daemon then refuses. Following one would be worse than
+/// inconsistent: `is_dir()` and `fs::read` both resolve a link, so a `frame/notes -> ~/.ssh/id_ed25519`
+/// planted by a build script or a dependency would put those bytes inside an archive the author then
+/// publishes, and a link to any ancestor would recurse until the stack ran out. Nothing a package
+/// needs is behind a link.
 fn package_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
         let failed = |err: std::io::Error| format!("{} could not be read: {err}", dir.display());
@@ -144,14 +152,24 @@ fn package_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
                 continue;
             };
             let name = format!("{prefix}{name}");
-            // `is_dir` follows a link, which is what makes a symlinked subdirectory recurse rather
-            // than be handed to `fs::read`. What lands in the archive either way is a plain file.
-            if entry.is_dir() {
+            // `symlink_metadata`, so this is the entry itself rather than whatever it points at --
+            // and it is asked *before* `is_dir()`, which would resolve the link and hide it. On
+            // Windows a junction is a reparse point and reports as a link here too, which is the
+            // answer wanted: it is a redirection out of the package like any other.
+            let kind = std::fs::symlink_metadata(&entry)
+                .map_err(|err| format!("{} could not be read: {err}", entry.display()))?
+                .file_type();
+            if kind.is_symlink() {
+                return Err(format!("{name} is a link; a plugin package holds only files and directories"));
+            }
+            if kind.is_dir() {
                 walk(&entry, &format!("{name}/"), out)?;
-            } else {
+            } else if kind.is_file() {
                 let bytes = std::fs::read(&entry)
                     .map_err(|err| format!("{} could not be read: {err}", entry.display()))?;
                 out.push((name, bytes));
+            } else {
+                return Err(format!("{name} is not a file; a plugin package holds only files and directories"));
             }
         }
         Ok(())
@@ -654,6 +672,49 @@ mod tests {
         assert!(refused.contains("frame/hello-frame.editor.html"), "{refused}");
         assert!(refused.contains("is missing from the package"), "{refused}");
         assert!(!scratch.join("out.tgz").exists(), "nothing was written for a refused package");
+    }
+
+    /// A **link** inside the package is refused rather than followed.
+    ///
+    /// Following one puts bytes from outside the package into an archive the author then publishes:
+    /// `is_dir()` and `fs::read` both resolve a link, so `frame/notes -> <somewhere private>` would
+    /// ship that file's contents, and a link to any ancestor would recurse until the stack ran out.
+    /// It is also the rule the daemon's unpacker already applies to an archive *entry*, so a `pack`
+    /// that followed links would emit archives the daemon refuses to install.
+    ///
+    /// Planted as a **junction** on Windows, which needs no privilege -- unlike a symlink, whose
+    /// `SeCreateSymbolicLinkPrivilege` a normal account does not have. `symlink_metadata` reports a
+    /// junction as a link, which is the answer wanted: it is a redirection out of the package.
+    #[test]
+    fn a_link_inside_the_package_is_refused_rather_than_followed() {
+        let scratch = temp("packed-link");
+        let package = scratch.join("pkg");
+        copy_fixture(&package);
+        let outside = scratch.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), b"not the package's").unwrap();
+        let link = package.join("frame").join("borrowed");
+
+        #[cfg(windows)]
+        let planted = {
+            use std::os::windows::process::CommandExt as _;
+            let mut mklink = std::process::Command::new("cmd");
+            mklink.args(["/c", "mklink", "/J"]).arg(&link).arg(&outside);
+            // `CREATE_NO_WINDOW`: a test has no more business flashing a console than the CLI does.
+            mklink.creation_flags(0x0800_0000);
+            mklink.output().map(|made| made.status.success() && link.exists()).unwrap_or(false)
+        };
+        #[cfg(unix)]
+        let planted = std::os::unix::fs::symlink(&outside, &link).is_ok();
+        #[cfg(not(any(windows, unix)))]
+        let planted = false;
+
+        assert!(planted, "the case needs a link on disk to say anything");
+        let refused = pack_package(&package, Some(&scratch.join("out.tgz"))).expect_err("refused");
+        assert!(refused.contains("frame/borrowed"), "the refusal names the entry: {refused}");
+        assert!(refused.contains("link"), "{refused}");
+        assert!(!scratch.join("out.tgz").exists(), "and nothing was written");
+        assert_eq!(std::fs::read(outside.join("secret.txt")).unwrap(), b"not the package's");
     }
 
     /// And a directory that is not a package at all is refused before anything is walked.
