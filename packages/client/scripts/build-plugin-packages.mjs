@@ -28,13 +28,19 @@ export const PLUGINS_ROOT = resolve(PACKAGE_DIR, "../../plugins");
 /** The app's own frame output: the loader. */
 export const LOADER_DIST = resolve(PACKAGE_DIR, "dist-plugin");
 export const FRAMES = JSON.parse(readFileSync(resolve(PACKAGE_DIR, "plugin-frames.json"), "utf8"));
-/** The service half of `cadre-plugin-ipc`; copied beside each service once Task 10 creates it. */
+/**
+ * The JS half of `cadre-plugin-ipc`, copied beside each service as `cadre-ipc.mjs`: that is the
+ * path the service imports, and in the checkout it is a one-line re-export of this file so the
+ * source layout runs too. The copy replaces the shim, so a package never resolves outside itself.
+ */
 const IPC_HELPER = resolve(PLUGINS_ROOT, "frame-runtime/service-ipc.mjs");
+const IPC_HELPER_NAME = "cadre-ipc.mjs";
 
 /**
  * Every service's files beyond its entry, and what its node_modules must hold to run. `required`
  * are paths relative to `service/` whose absence means the package would not run on the target --
- * checked after the install rather than trusted to it.
+ * checked after the install rather than trusted to it. `files` must not name `cadre-ipc.mjs`: the
+ * build writes the real helper there, not the checkout's shim.
  */
 const SERVICES = {
   "asset-studio": {
@@ -100,17 +106,18 @@ export function buildLoaderFrame() {
 
 /**
  * The files under `dist/service/` a package must hold to run on `triple`: the manifest's service
- * entry plus every platform-specific path its `SERVICES` row names. `[]` for a package with no
- * service entry. `pack-sidecar.mjs` checks the same list before it copies a package, so a build
- * that died inside `pnpm install` is refused there with the same sentence it would have failed with
- * here.
+ * entry, the IPC helper it imports, and every platform-specific path its `SERVICES` row names.
+ * `[]` for a package with no service entry. `pack-sidecar.mjs` checks the same list before it
+ * copies a package, so a build that died inside `pnpm install` is refused there with the same
+ * sentence it would have failed with here.
  */
 export function requiredServiceFiles(manifest, triple) {
   const service = manifest.contributions.find((c) => c.kind === "service" && c.entry !== undefined);
   if (service === undefined) return [];
   const table = SERVICES[manifest.id];
   if (table === undefined) throw new Error(`${manifest.id} declares a service entry but scripts/build-plugin-packages.mjs lists no files for it`);
-  return [service.entry.replace(/^service\//, ""), ...table.required(pnpmArchitecture(triple))];
+  if (table.files.includes(IPC_HELPER_NAME)) throw new Error(`${manifest.id}'s files list names ${IPC_HELPER_NAME}; the build writes the shared helper there itself`);
+  return [service.entry.replace(/^service\//, ""), IPC_HELPER_NAME, ...table.required(pnpmArchitecture(triple))];
 }
 
 /** Throws unless every file `requiredServiceFiles` names is under `serviceDir`. */
@@ -157,8 +164,8 @@ function buildService(dir, dist, manifest, triple) {
     mkdirSync(dirname(join(out, file)), { recursive: true });
     cpSync(join(dir, file), join(out, file));
   }
-  // Task 10 creates the helper; until then a service carries its own copy of the framing code.
-  if (existsSync(IPC_HELPER)) cpSync(IPC_HELPER, join(out, "cadre-ipc.mjs"));
+  if (!existsSync(IPC_HELPER)) throw new Error(`the shared service IPC helper is missing at ${IPC_HELPER}`);
+  cpSync(IPC_HELPER, join(out, IPC_HELPER_NAME));
   const vendor = join(dir, "vendor");
   if (existsSync(vendor)) {
     for (const tarball of readdirSync(vendor)) cpSync(join(vendor, tarball), join(out, "vendor", tarball));
