@@ -322,6 +322,7 @@ pub async fn run_enroll_machine(
         secret_key: key_pair.secret_key,
         workspace_id: workspace_id.clone(),
         account_id: options.account_id.clone(),
+        owner_recovery_public_key: String::new(),
     };
     let config_path = cadred::paths::append_binding(&options.config_dir, &binding)
         .map_err(|err| err.to_string())?;
@@ -666,6 +667,7 @@ mod tests {
             secret_key: "sk-existing".into(),
             workspace_id: "w-existing".into(),
             account_id: "acc-existing".into(),
+            owner_recovery_public_key: String::new(),
         };
         cadred::paths::append_binding(&dir, &existing).expect("existing");
 

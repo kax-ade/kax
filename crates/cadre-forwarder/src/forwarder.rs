@@ -42,7 +42,8 @@ use cadre_archive::{ClaimOptions, HttpTransport, SessionKeyStore};
 use cadre_crypto::{generate_symmetric_key, secretbox_open, secretbox_seal, Sealed};
 use cadre_protocol::generated::{
     BinaryEnvelope, BinaryFrameHeader, ClientCommand, DaemonEvent, DaemonProtocolMismatch,
-    EventKind, FrameScope, MachineFencedEvent, MachineShareInfo, MachineShareRevoked, Presence,
+    EventKind, FrameScope, MachineFencedEvent, MachineOwnerResponse, MachineShareInfo,
+    MachineShareRevoked, Presence,
     RegistrySession,
     RegistrySessionStatus, RelayFrame, RelayViewerLeft, SessionForkEvent, SessionLifecycleChange,
     SessionRotateKeyEvent, SessionStatus, SessionSummary, SignalMessage, UplinkHello,
@@ -215,6 +216,13 @@ pub struct RelayForwarderOptions {
     /// Injected so a test can watch the poll do its work without waiting a minute for it. Nothing
     /// in production sets it.
     pub grantee_refresh_interval: Option<std::time::Duration>,
+    /// The owner's root public key as this machine recorded it at enrolment, from
+    /// `Binding::owner_recovery_public_key`.
+    ///
+    /// `None` means nothing was pinned — a binding written before the field, or an account with no
+    /// root — and the audit then reports what the relay claims without being able to contradict it.
+    /// It is **not** an empty pin: treating one as a pin would refuse every certificate on earth.
+    pub pinned_owner_root: Option<String>,
     /// Structured telemetry sink. Defaults to `eprintln!`.
     pub log: Option<LogSink>,
     /// Relay client tuning. Defaults are the client's own, except that `retry_unauthorized` is
@@ -281,6 +289,9 @@ impl RelayForwarderOptions {
             fence: None,
             on_fenced: None,
             grantee_refresh_interval: None,
+            // Nothing pinned by default: a caller that has a binding passes its recorded root, and
+            // one that does not gets an audit against the relay's claim rather than an empty pin.
+            pinned_owner_root: None,
             log: None,
             relay_client: None,
             peer_factory: None,
@@ -420,6 +431,8 @@ struct Inner {
     fence: ClaimOptions,
     on_fenced: Option<Arc<dyn Fn(MachineFencedEvent) + Send + Sync>>,
     grantee_refresh_interval: std::time::Duration,
+    /// See [`ForwarderOptions::pinned_owner_root`].
+    pinned_owner_root: Option<String>,
     /// This uplink is over: `stop` was called, or the event driver returned. See `serve`.
     uplink_finished: AtomicBool,
     log: LogSink,
@@ -549,6 +562,7 @@ impl RelayForwarder {
                 grantee_refresh_interval: options
                     .grantee_refresh_interval
                     .unwrap_or(GRANTEE_REFRESH_INTERVAL),
+                pinned_owner_root: options.pinned_owner_root,
                 log: options.log.unwrap_or_else(|| Arc::new(|line: &str| eprintln!("{line}"))),
                 relay_client_options,
                 machine_key: Mutex::new(String::new()),
@@ -1491,9 +1505,23 @@ impl RelayForwarder {
     /// exactly the half-fix issue #103 was filed about. [`crate::rest::RelayRest::shares`] answers
     /// `None` rather than an empty list when the request fails, so a relay that is down or too old
     /// revokes nobody.
+    /// Emit the owner-device audit. The judgement lives in
+    /// [`crate::device_cert::audit_owner_devices`], which is a pure function so it can be tested
+    /// without standing up a relay; this only decides where the lines go.
+    fn audit_owner_devices(&self, owner: &MachineOwnerResponse) {
+        for line in crate::device_cert::audit_owner_devices(
+            self.inner.pinned_owner_root.as_deref(),
+            &self.inner.machine_id,
+            owner,
+        ) {
+            self.log(&line);
+        }
+    }
+
     async fn refresh_grantees(&self) {
         let token = self.token();
         if let Ok(owner) = self.inner.rest.owner(&token).await {
+            self.audit_owner_devices(&owner);
             let changed =
                 self.inner.grantees.lock().expect("grantees mutex poisoned").set_owner(&owner);
             self.inner.host.set_machine_owner(&owner.user_id);
