@@ -110,6 +110,25 @@ pub fn canonical_cert_json(body: &DeviceCertBody) -> String {
     )
 }
 
+/// A relay-supplied string, made safe to put in a log line.
+///
+/// Device ids come from the relay, so a hostile or broken one can put a newline, a carriage return
+/// or a terminal escape in the middle of what a daemon writes to its log -- forging a line, or
+/// corrupting whatever parses the output. Raised in review. Control characters are replaced rather
+/// than the value dropped, because the id is the useful part of the message and a mangled one still
+/// tells an operator which row to look at.
+///
+/// Truncated too: an id is a cuid, so anything materially longer is not an id and there is no
+/// reason to let the relay decide how much of a log line it gets.
+fn loggable(value: &str) -> String {
+    let cleaned: String = value
+        .chars()
+        .take(64)
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect();
+    cleaned
+}
+
 /// What an owner's device set looks like against the root this machine pinned, as log lines.
 ///
 /// # A pure function, returning lines rather than emitting them
@@ -147,7 +166,17 @@ pub fn audit_owner_devices(
     let reported = owner.upk.as_deref().unwrap_or_default();
     let pinned = pinned.unwrap_or_default();
 
-    if !pinned.is_empty() && !reported.is_empty() && pinned != reported {
+    if !pinned.is_empty() && reported.is_empty() {
+        // A machine only has a pin because the relay served it one, so a relay that has since
+        // stopped reporting a root has regressed or is withholding it. Raised in review: the first
+        // version required both to be non-empty and so said nothing here, which is a false negative
+        // in the one direction a pin is supposed to cover. Verification still falls back to the
+        // pin, which is the safe behaviour -- this reports the state, it does not change it.
+        lines.push(format!(
+            "relay: this relay reports no owner root, but this machine pinned one at enrolment \
+             (machine={machine_id}); certificates are still checked against the pin",
+        ));
+    } else if !pinned.is_empty() && pinned != reported {
         // The one signal a pin exists to produce. Not "a key changed" — an account's root is
         // immutable, so the relay is either serving a different account's root or has been told to.
         lines.push(format!(
@@ -179,7 +208,7 @@ pub fn audit_owner_devices(
             "relay: an owner device key is not certified by the account root ({}); sealing to it \
              anyway for now (machine={machine_id} device={})",
             verdict.reason(),
-            device.device_id.as_deref().unwrap_or("<unnamed>"),
+            loggable(device.device_id.as_deref().unwrap_or("<unnamed>")),
         ));
     }
     lines

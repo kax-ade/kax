@@ -240,7 +240,10 @@ pub async fn add_this_machine(options: &AddOptions<'_>) -> Result<MachineAdded, 
         // and the file name is downstream of it. Recomputed from the machine id the enrolment
         // *settled on*, which on the reuse path is the existing binding's rather than a new one's.
         binding_id: binding_id_for(
-            options.relay_url.strip_suffix('/').unwrap_or(&options.relay_url),
+            options
+                .relay_url
+                .strip_suffix('/')
+                .unwrap_or(&options.relay_url),
             &enrolled.machine_id,
         ),
         machine_id: enrolled.machine_id,
@@ -258,7 +261,9 @@ pub async fn add_this_machine(options: &AddOptions<'_>) -> Result<MachineAdded, 
 /// with one appended is refused by the relay as "not a key" rather than as "malformed input".
 fn read_key_from_stdin() -> Result<String, String> {
     let mut raw = String::new();
-    std::io::stdin().read_to_string(&mut raw).map_err(|err| format!("reading stdin: {err}"))?;
+    std::io::stdin()
+        .read_to_string(&mut raw)
+        .map_err(|err| format!("reading stdin: {err}"))?;
     let key = raw.trim().to_string();
     if key.is_empty() {
         return Err("--key-stdin was given but stdin was empty".to_string());
@@ -278,7 +283,10 @@ pub async fn run_machine_add(args: &crate::cli::MachineAddArgs) -> u8 {
             return 1;
         }
     };
-    let relay_url = args.relay_url.clone().unwrap_or_else(|| user.relay_url.clone());
+    let relay_url = args
+        .relay_url
+        .clone()
+        .unwrap_or_else(|| user.relay_url.clone());
     let auth_key = if args.key_stdin {
         match read_key_from_stdin() {
             Ok(key) => Some(key),
@@ -310,7 +318,10 @@ pub async fn run_machine_add(args: &crate::cli::MachineAddArgs) -> u8 {
         }
     };
 
-    let name = args.name.clone().unwrap_or_else(super::login_verb::default_machine_name);
+    let name = args
+        .name
+        .clone()
+        .unwrap_or_else(super::login_verb::default_machine_name);
     let added = add_this_machine(&AddOptions {
         relay_url,
         workspace: args.workspace.as_deref(),
@@ -326,7 +337,10 @@ pub async fn run_machine_add(args: &crate::cli::MachineAddArgs) -> u8 {
     match added {
         Ok(added) => {
             if args.json {
-                println!("{}", serde_json::to_string(&added.to_json()).unwrap_or_default());
+                println!(
+                    "{}",
+                    serde_json::to_string(&added.to_json()).unwrap_or_default()
+                );
             } else if added.binding_written {
                 println!(
                     "added this machine as {} in workspace {}",
@@ -393,13 +407,32 @@ mod tests {
                 request.url.clone(),
                 body,
             ));
+            /*
+             * The owner read is answered 404 without consuming a queued reply.
+             *
+             * These tests assert an exact *sequence* of calls, and enrolment now reads
+             * `/machines/{id}/owner` to pin the owner's root. Letting that consume a reply would
+             * shift every later answer by one and make each case describe a sequence it does not
+             * mean; queueing an extra reply in all six would say the opposite — that the read is
+             * part of what each is about. It is not: `read_owner_root` treats any failure as
+             * "nothing pinned", so a 404 leaves every assertion here exactly as written.
+             */
+            if request.method == "GET" && request.url.ends_with("/owner") {
+                return Ok(HttpResponse {
+                    status: 404,
+                    body: b"{}".to_vec(),
+                });
+            }
             // Exhausting the list is how a test asserts a call was *not* made: the next request
             // fails loudly instead of quietly matching a catch-all route.
             let next = self.replies.lock().expect("replies").pop_front();
             let (status, payload) = next.unwrap_or_else(|| {
                 panic!("unexpected request: {} {}", request.method, request.url)
             });
-            Ok(HttpResponse { status, body: serde_json::to_vec(&payload).expect("body") })
+            Ok(HttpResponse {
+                status,
+                body: serde_json::to_vec(&payload).expect("body"),
+            })
         }
     }
 
@@ -456,7 +489,10 @@ mod tests {
         let dir = temp_dir("mint");
         let http = Canned::new(vec![
             (200, workspaces("owner")),
-            (200, serde_json::json!({ "authKey": "minted-key", "info": {} })),
+            (
+                200,
+                serde_json::json!({ "authKey": "minted-key", "info": {} }),
+            ),
             (
                 200,
                 serde_json::json!({
@@ -476,15 +512,34 @@ mod tests {
         assert!(added.binding_written, "a fresh enrolment writes a binding");
         assert_eq!(
             added.membership,
-            Some(Membership { user_id: "u-1".into(), role: "member".into() })
+            Some(Membership {
+                user_id: "u-1".into(),
+                role: "member".into()
+            })
         );
 
+        // list, mint, enrol -- in that order, and the owner read enrolment now makes to pin the
+        // root is filtered out rather than counted. The *ordering* is what this asserts, and a
+        // total count would keep breaking on every later call that is not part of it.
         let seen = http.seen.lock().unwrap().clone();
-        assert_eq!(seen.len(), 3, "list, mint, enrol");
-        assert!(seen[1].1.ends_with("/workspaces/w-1/auth-keys"), "minted for the resolved id");
-        assert_eq!(seen[1].2["role"], "member", "least privilege: see SELF_ENROL_ROLE");
-        assert!(seen[2].1.ends_with("/enroll/machine"));
-        assert_eq!(seen[2].2["authKey"], "minted-key", "the minted key is the one redeemed");
+        let flow: Vec<_> = seen
+            .iter()
+            .filter(|(_, url, _)| !url.ends_with("/owner"))
+            .collect();
+        assert_eq!(flow.len(), 3, "list, mint, enrol: {seen:?}");
+        assert!(
+            flow[1].1.ends_with("/workspaces/w-1/auth-keys"),
+            "minted for the resolved id"
+        );
+        assert_eq!(
+            flow[1].2["role"], "member",
+            "least privilege: see SELF_ENROL_ROLE"
+        );
+        assert!(flow[2].1.ends_with("/enroll/machine"));
+        assert_eq!(
+            flow[2].2["authKey"], "minted-key",
+            "the minted key is the one redeemed"
+        );
         // The binding landed, which is what the daemon reads on its next start.
         let bindings = cadred::paths::read_bindings(&dir);
         assert_eq!(bindings.len(), 1);
@@ -509,11 +564,28 @@ mod tests {
         .await
         .expect("added");
 
-        assert_eq!(added.workspace_id, "w-9", "the key names the workspace, not the caller");
+        assert_eq!(
+            added.workspace_id, "w-9",
+            "the key names the workspace, not the caller"
+        );
         let seen = http.seen.lock().unwrap().clone();
-        assert_eq!(seen.len(), 1, "no /workspaces list and no mint");
-        assert!(seen[0].1.ends_with("/enroll/machine"));
-        assert_eq!(seen[0].2["authKey"], "handed-to-me");
+        // Named absences rather than a total count. The count was a proxy for "no mint and no
+        // workspace list", and enrolment now also reads `/owner` to pin the owner's root -- so the
+        // proxy started failing for a request this test has no opinion about. Asserting what it
+        // actually means keeps it from breaking again on the next added call.
+        assert!(
+            !seen.iter().any(|(_, url, _)| url.ends_with("/workspaces")),
+            "no /workspaces list: {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|(_, url, _)| url.ends_with("/auth-keys")),
+            "no mint: {seen:?}"
+        );
+        let enroll = seen
+            .iter()
+            .find(|(_, url, _)| url.ends_with("/enroll/machine"))
+            .expect("the enrolment call");
+        assert_eq!(enroll.2["authKey"], "handed-to-me");
     }
 
     /// The duplicate guard. Without it a second click enrols a second machine row for the same box,
@@ -523,10 +595,18 @@ mod tests {
         let dir = temp_dir("second-run");
         let first = Canned::new(vec![
             (200, workspaces("owner")),
-            (200, serde_json::json!({ "authKey": "minted-key", "info": {} })),
-            (200, serde_json::json!({ "machineId": "m-1", "workspaceId": "w-1" })),
+            (
+                200,
+                serde_json::json!({ "authKey": "minted-key", "info": {} }),
+            ),
+            (
+                200,
+                serde_json::json!({ "machineId": "m-1", "workspaceId": "w-1" }),
+            ),
         ]);
-        add_this_machine(&options(&dir, first, None, None)).await.expect("first");
+        add_this_machine(&options(&dir, first, None, None))
+            .await
+            .expect("first");
 
         // Only the workspace listing is canned: reaching the mint would exhaust the replies and fail.
         let second = Canned::new(vec![(200, workspaces("owner"))]);
@@ -535,8 +615,15 @@ mod tests {
             .expect("second");
 
         assert_eq!(again.machine_id, "m-1", "the same machine, not a new one");
-        assert!(!again.binding_written, "nothing was written the second time");
-        assert_eq!(second.seen.lock().unwrap().len(), 1, "resolved the workspace, then stopped");
+        assert!(
+            !again.binding_written,
+            "nothing was written the second time"
+        );
+        assert_eq!(
+            second.seen.lock().unwrap().len(),
+            1,
+            "resolved the workspace, then stopped"
+        );
         assert_eq!(cadred::paths::read_bindings(&dir).len(), 1);
     }
 
@@ -572,7 +659,10 @@ mod tests {
             .await
             .expect("second");
 
-        assert_eq!(again.machine_id, "m-1", "the machine this daemon carries, not the new row");
+        assert_eq!(
+            again.machine_id, "m-1",
+            "the machine this daemon carries, not the new row"
+        );
         assert!(!again.binding_written, "no second binding");
         assert_eq!(
             again.orphaned_machine_id.as_deref(),
@@ -583,7 +673,10 @@ mod tests {
         // now in the workspace, and it happened whether or not a binding was written.
         assert_eq!(
             again.membership,
-            Some(Membership { user_id: "u-1".into(), role: "member".into() })
+            Some(Membership {
+                user_id: "u-1".into(),
+                role: "member".into()
+            })
         );
         let bindings = cadred::paths::read_bindings(&dir);
         assert_eq!(bindings.len(), 1, "one daemon, one machine, one workspace");
@@ -599,21 +692,32 @@ mod tests {
         let first = Canned::new(vec![
             (200, workspaces("owner")),
             (200, serde_json::json!({ "authKey": "k1", "info": {} })),
-            (200, serde_json::json!({ "machineId": "m-1", "workspaceId": "w-1" })),
+            (
+                200,
+                serde_json::json!({ "machineId": "m-1", "workspaceId": "w-1" }),
+            ),
         ]);
-        add_this_machine(&options(&dir, first, None, None)).await.expect("first");
+        add_this_machine(&options(&dir, first, None, None))
+            .await
+            .expect("first");
 
         let second = Canned::new(vec![
             (200, workspaces("owner")),
             (200, serde_json::json!({ "authKey": "k2", "info": {} })),
-            (200, serde_json::json!({ "machineId": "m-2", "workspaceId": "w-1" })),
+            (
+                200,
+                serde_json::json!({ "machineId": "m-2", "workspaceId": "w-1" }),
+            ),
         ]);
         let added = add_this_machine(&options_as(&dir, second, None, None, "acct-2"))
             .await
             .expect("second account");
 
         assert_eq!(added.machine_id, "m-2");
-        assert!(added.binding_written, "a second account is a second machine, by design");
+        assert!(
+            added.binding_written,
+            "a second account is a second machine, by design"
+        );
         assert_eq!(cadred::paths::read_bindings(&dir).len(), 2);
     }
 
@@ -655,7 +759,13 @@ mod tests {
             .await
             .expect_err("a member cannot mint");
 
-        assert!(refusal.contains("owner or admin"), "names the role gate: {refusal}");
-        assert!(cadred::paths::read_bindings(&dir).is_empty(), "nothing was enrolled");
+        assert!(
+            refusal.contains("owner or admin"),
+            "names the role gate: {refusal}"
+        );
+        assert!(
+            cadred::paths::read_bindings(&dir).is_empty(),
+            "nothing was enrolled"
+        );
     }
 }

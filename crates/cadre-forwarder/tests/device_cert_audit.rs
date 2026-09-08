@@ -150,3 +150,44 @@ fn never_logs_key_material() {
         assert!(!line.contains("secret-looking-key"), "{line}");
     }
 }
+
+/// A pinned machine seeing **no** reported root is a change worth hearing about: the relay only
+/// ever had a pin to give because it served one, so silence now is a regression or a withholding.
+///
+/// The first version required both values to be non-empty and so said nothing here -- a false
+/// negative in the one direction a pin exists to cover. Raised in review.
+#[test]
+fn reports_a_relay_that_has_stopped_serving_a_root() {
+    let pinned = generate_signing_key_pair();
+
+    let lines = audit_owner_devices(Some(&pinned.public_key), "m-1", &owner(None, vec![]));
+
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("reports no owner root")),
+        "{lines:?}"
+    );
+}
+
+/// A control character in a relay-supplied device id must not reach a log line intact: a newline
+/// there forges a line, and an escape sequence corrupts whatever reads the output.
+#[test]
+fn neutralises_control_characters_in_a_device_id() {
+    let root = generate_signing_key_pair();
+
+    let lines = audit_owner_devices(
+        Some(&root.public_key),
+        "m-1",
+        &owner(
+            Some(&root.public_key),
+            vec![uncertified("d-1\nrelay: forged line", "k-1")],
+        ),
+    );
+
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(!lines[0].contains('\n'), "{}", lines[0]);
+    // The id is still recognisable -- the point is to neutralise it, not to discard the one part of
+    // the message that says which row to look at.
+    assert!(lines[0].contains("d-1"), "{}", lines[0]);
+}

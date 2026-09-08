@@ -43,13 +43,10 @@ use cadre_crypto::{generate_symmetric_key, secretbox_open, secretbox_seal, Seale
 use cadre_protocol::generated::{
     BinaryEnvelope, BinaryFrameHeader, ClientCommand, DaemonEvent, DaemonProtocolMismatch,
     EventKind, FrameScope, MachineFencedEvent, MachineOwnerResponse, MachineShareInfo,
-    MachineShareRevoked, Presence,
-    RegistrySession,
-    RegistrySessionStatus, RelayFrame, RelayViewerLeft, SessionForkEvent, SessionLifecycleChange,
-    SessionRotateKeyEvent, SessionStatus, SessionSummary, SignalMessage, UplinkHello,
-    RegistryMentionState,
-    UplinkKeyGrant, UplinkMachineName, UplinkMentionState, UplinkPresence, UplinkSessionUpsert,
-    Viewer, WriterLease,
+    MachineShareRevoked, Presence, RegistryMentionState, RegistrySession, RegistrySessionStatus,
+    RelayFrame, RelayViewerLeft, SessionForkEvent, SessionLifecycleChange, SessionRotateKeyEvent,
+    SessionStatus, SessionSummary, SignalMessage, UplinkHello, UplinkKeyGrant, UplinkMachineName,
+    UplinkMentionState, UplinkPresence, UplinkSessionUpsert, Viewer, WriterLease,
 };
 use cadre_relay_client::{
     event, Envelope, ReconnectPolicy, RelayClient, RelayClientOptions, RelayEvent, RelayEvents,
@@ -71,7 +68,9 @@ use cadre_webrtc::types::{PeerFactory, PeerRole, SignalingChannel};
 use crate::channel::{
     Enqueued, Floor, OutboundChannel, PeerChannel, WebRtcChannel, DEFAULT_CHANNEL_MESSAGE_LIMIT,
 };
-use crate::grants::{build_grant, owner_devices, share_devices, GranteeDevice, GrantScope, Grantees};
+use crate::grants::{
+    build_grant, owner_devices, share_devices, GrantScope, GranteeDevice, Grantees,
+};
 use crate::host::ForwarderHost;
 use crate::rest::{RelayRest, RelayRestError};
 
@@ -431,8 +430,11 @@ struct Inner {
     fence: ClaimOptions,
     on_fenced: Option<Arc<dyn Fn(MachineFencedEvent) + Send + Sync>>,
     grantee_refresh_interval: std::time::Duration,
-    /// See [`ForwarderOptions::pinned_owner_root`].
+    /// See [`RelayForwarderOptions::pinned_owner_root`].
     pinned_owner_root: Option<String>,
+    /// The last owner audit this uplink emitted, so an unchanged one is not repeated every minute.
+    /// See [`RelayForwarder::audit_owner_devices`].
+    last_owner_audit: Mutex<Vec<String>>,
     /// This uplink is over: `stop` was called, or the event driver returned. See `serve`.
     uplink_finished: AtomicBool,
     log: LogSink,
@@ -540,8 +542,10 @@ impl RelayForwarder {
         // `TokenSource` that genuinely mints a new credential per call — which this one does, by
         // re-running challenge/verify — so the expiry case becomes self-healing and the refusal
         // case is bounded by the backoff ceiling.
-        relay_client_options.reconnect =
-            ReconnectPolicy { retry_unauthorized: true, ..relay_client_options.reconnect };
+        relay_client_options.reconnect = ReconnectPolicy {
+            retry_unauthorized: true,
+            ..relay_client_options.reconnect
+        };
 
         Self {
             inner: Arc::new(Inner {
@@ -563,7 +567,10 @@ impl RelayForwarder {
                     .grantee_refresh_interval
                     .unwrap_or(GRANTEE_REFRESH_INTERVAL),
                 pinned_owner_root: options.pinned_owner_root,
-                log: options.log.unwrap_or_else(|| Arc::new(|line: &str| eprintln!("{line}"))),
+                last_owner_audit: Mutex::new(Vec::new()),
+                log: options
+                    .log
+                    .unwrap_or_else(|| Arc::new(|line: &str| eprintln!("{line}"))),
                 relay_client_options,
                 machine_key: Mutex::new(String::new()),
                 token: Mutex::new(String::new()),
@@ -613,14 +620,22 @@ impl RelayForwarder {
         // The return value is deliberately dropped: this is the *first* answer, so it is always
         // "new information", and `announce` below is what publishes the initial grants. Acting on it
         // here would publish every grant twice per connect.
-        let _ = self.inner.grantees.lock().expect("grantees mutex poisoned").set_owner(&owner);
+        let _ = self
+            .inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .set_owner(&owner);
         // `Grantees` is about *keys*: it decides who a registry snapshot is sealed to. The host
         // needs the same fact as a *role*, because the relay never shares a machine with its own
         // owner and so nothing else would ever tell the daemon that this user may read its disk.
         self.inner.host.set_machine_owner(&owner.user_id);
 
-        *self.inner.machine_key.lock().expect("machine key mutex poisoned") =
-            generate_symmetric_key();
+        *self
+            .inner
+            .machine_key
+            .lock()
+            .expect("machine key mutex poisoned") = generate_symmetric_key();
         self.refresh_grantees().await;
 
         let tokens = RestTokens {
@@ -695,14 +710,33 @@ impl RelayForwarder {
         // First, so the daemon stops broadcasting into a forwarder whose client is about to be
         // gone. `send_event` would drop those frames anyway, but a stopped uplink that is still
         // subscribed keeps this object alive inside the manager's handler list.
-        drop(self.inner.events.lock().expect("event subscription mutex poisoned").take());
-        let client = self.inner.client.lock().expect("client mutex poisoned").take();
-        self.inner.reassemblers.lock().expect("reassembler mutex poisoned").clear();
+        drop(
+            self.inner
+                .events
+                .lock()
+                .expect("event subscription mutex poisoned")
+                .take(),
+        );
+        let client = self
+            .inner
+            .client
+            .lock()
+            .expect("client mutex poisoned")
+            .take();
+        self.inner
+            .reassemblers
+            .lock()
+            .expect("reassembler mutex poisoned")
+            .clear();
         let channels: Vec<OutboundChannel> = {
             let mut channels = self.inner.channels.lock().expect("channels mutex poisoned");
             channels.drain().map(|(_, channel)| channel).collect()
         };
-        self.inner.signal_buses.lock().expect("signal bus mutex poisoned").clear();
+        self.inner
+            .signal_buses
+            .lock()
+            .expect("signal bus mutex poisoned")
+            .clear();
         for channel in channels {
             channel.channel().close().await;
         }
@@ -732,8 +766,9 @@ impl RelayForwarder {
             match channels.get(user_id) {
                 Some(existing) => Some(existing.swap(channel)),
                 None => {
-                    let floor: Arc<dyn Floor> =
-                        Arc::new(RelayFloor { inner: Arc::downgrade(&self.inner) });
+                    let floor: Arc<dyn Floor> = Arc::new(RelayFloor {
+                        inner: Arc::downgrade(&self.inner),
+                    });
                     let (handle, pump) = crate::channel::attach(
                         channel,
                         floor,
@@ -768,7 +803,11 @@ impl RelayForwarder {
     /// cleared by [`Self::stop`].
     pub async fn detach_channel(&self, user_id: &str) {
         self.close_channel(user_id).await;
-        self.inner.signal_buses.lock().expect("signal bus mutex poisoned").remove(user_id);
+        self.inner
+            .signal_buses
+            .lock()
+            .expect("signal bus mutex poisoned")
+            .remove(user_id);
     }
 
     /// Close this user's channel and leave a closed stand-in — **without** touching their signal
@@ -804,7 +843,9 @@ impl RelayForwarder {
     /// kill — mutation-checked by deleting it and watching
     /// `a_channel_frame_for_another_machine_is_dropped` stay green.
     pub async fn dispatch_channel_frame(&self, user_id: &str, wire: &str) {
-        let Ok(frame) = serde_json::from_str::<RelayFrame>(wire) else { return };
+        let Ok(frame) = serde_json::from_str::<RelayFrame>(wire) else {
+            return;
+        };
         self.dispatch_frame(&frame, Some(user_id)).await;
     }
 
@@ -863,7 +904,10 @@ impl RelayForwarder {
         // no and the refusal — the one thing that could tell the caller what went wrong — dies
         // here. Everything the gate lets through is mirrored at the *end* of this function instead,
         // where the ordering it needs has already happened. See [`Self::mirror_spawn_answer`].
-        if !session_id.as_deref().is_some_and(|id| self.owns_session(id)) {
+        if !session_id
+            .as_deref()
+            .is_some_and(|id| self.owns_session(id))
+        {
             self.mirror_spawn_answer(event, &value);
         }
         // A session this uplink does not own belongs to another binding's forwarder. A machine-wide
@@ -886,7 +930,11 @@ impl RelayForwarder {
         if let DaemonEvent::Presence(presence) = event {
             // Loop guard: only daemon-local viewers flow up. A relay-merged list carries `verified`,
             // and uplinking one would have the relay merge its own output back into itself.
-            if presence.viewers.iter().all(|viewer| viewer.verified.is_none()) {
+            if presence
+                .viewers
+                .iter()
+                .all(|viewer| viewer.verified.is_none())
+            {
                 self.uplink(&serde_json::json!(UplinkPresence {
                     session_id: presence.session_id.clone(),
                     r#type: UplinkPresence::TYPE.to_owned(),
@@ -1035,7 +1083,9 @@ impl RelayForwarder {
                 // by the client and retried by it; `Malformed` is a payload the relay sent that did
                 // not decode, which is the relay's bug and is logged rather than acted on.
                 RelayEvent::Malformed { name } => {
-                    self.log(&format!("[cadred:relay] dropped a malformed `{name}` from the relay"));
+                    self.log(&format!(
+                        "[cadred:relay] dropped a malformed `{name}` from the relay"
+                    ));
                 }
                 RelayEvent::Reconnected { .. } | RelayEvent::Disconnected { .. } => {}
             }
@@ -1084,7 +1134,9 @@ impl RelayForwarder {
             "mention.state" => {
                 if let Ok(state) = serde_json::from_value::<RegistryMentionState>(data) {
                     if state.machine_id == self.inner.machine_id {
-                        self.inner.host.seed_mentions(&state.session_id, state.pending);
+                        self.inner
+                            .host
+                            .seed_mentions(&state.session_id, state.pending);
                     }
                 }
             }
@@ -1099,8 +1151,11 @@ impl RelayForwarder {
                 }
             }
             "viewer.left" => {
-                let Ok(left) = serde_json::from_value::<RelayViewerLeft>(data) else { return };
-                if left.machine_id != self.inner.machine_id || !self.owns_session(&left.session_id) {
+                let Ok(left) = serde_json::from_value::<RelayViewerLeft>(data) else {
+                    return;
+                };
+                if left.machine_id != self.inner.machine_id || !self.owns_session(&left.session_id)
+                {
                     return;
                 }
                 // Only the session attachment goes. The cached identity deliberately stays: it is
@@ -1122,10 +1177,17 @@ impl RelayForwarder {
     /// Port of `forwarder.ts`'s `onSignal`. An `answer` or an `ice` is routed to the bus of the
     /// exchange it belongs to; an **offer** starts a new one, replacing whatever that user had.
     async fn on_signal(&self, signal: SignalMessage) {
-        let Some(sender) = signal.sender_user_id.clone() else { return };
-        let Some(factory) = self.inner.peer_factory.clone() else { return };
+        let Some(sender) = signal.sender_user_id.clone() else {
+            return;
+        };
+        let Some(factory) = self.inner.peer_factory.clone() else {
+            return;
+        };
 
-        if !matches!(signal.body, cadre_protocol::generated::SignalBody::SignalOffer(_)) {
+        if !matches!(
+            signal.body,
+            cadre_protocol::generated::SignalBody::SignalOffer(_)
+        ) {
             let bus = self
                 .inner
                 .signal_buses
@@ -1145,7 +1207,11 @@ impl RelayForwarder {
         // A fresh peer per attempt (4b §4). Whatever that user's old channel was half way through
         // is unfinishable — a new channel renumbers chunk groups from zero — so the reassembler
         // goes with it, exactly as `this.reassemblers.delete(sender)` does.
-        self.inner.reassemblers.lock().expect("reassembler mutex poisoned").remove(&sender);
+        self.inner
+            .reassemblers
+            .lock()
+            .expect("reassembler mutex poisoned")
+            .remove(&sender);
         // ...and the old *channel* stops carrying frames now, not when the replacement is ready. A
         // re-offer means the client has already torn its side down, so every frame handed to that
         // path for the length of the ICE fetch below would be handed to nothing. Closing here also
@@ -1210,7 +1276,11 @@ impl RelayForwarder {
         // path takes them the other way round: `stop` and `detach_channel` take them one after the
         // other, never nested.
         {
-            let buses = self.inner.signal_buses.lock().expect("signal bus mutex poisoned");
+            let buses = self
+                .inner
+                .signal_buses
+                .lock()
+                .expect("signal bus mutex poisoned");
             match buses.get(&sender) {
                 Some(current) if Arc::ptr_eq(current, &bus) => {}
                 // Superseded. The tasks spawned just above end with the path, which is dropped
@@ -1259,12 +1329,12 @@ impl RelayForwarder {
                 // are commands this daemon will never see. Logged rather than swallowed: the
                 // client's retry is the only recovery, and an operator looking at a hung request
                 // needs to know the frame reached the machine and was discarded inside it.
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => self.log(
-                    &format!(
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                    self.log(&format!(
                         "[cadred:webrtc] dropped {missed} inbound data-channel frames from \
                          {sender}: this daemon could not consume them fast enough"
-                    ),
-                ),
+                    ))
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             }
         }
@@ -1319,13 +1389,26 @@ impl RelayForwarder {
     /// opposite window drops an event during a restart the caller asked for, which is the cheaper
     /// of the two failures. (Raised by an independent review.)
     fn subscribe_to_daemon(&self) {
-        drop(self.inner.events.lock().expect("event subscription mutex poisoned").take());
+        drop(
+            self.inner
+                .events
+                .lock()
+                .expect("event subscription mutex poisoned")
+                .take(),
+        );
         let inner = Arc::downgrade(&self.inner);
-        let subscription = self.inner.host.subscribe_events(Arc::new(move |event: &DaemonEvent| {
-            let Some(inner) = inner.upgrade() else { return };
-            RelayForwarder { inner }.on_daemon_event(event);
-        }));
-        *self.inner.events.lock().expect("event subscription mutex poisoned") = Some(subscription);
+        let subscription =
+            self.inner
+                .host
+                .subscribe_events(Arc::new(move |event: &DaemonEvent| {
+                    let Some(inner) = inner.upgrade() else { return };
+                    RelayForwarder { inner }.on_daemon_event(event);
+                }));
+        *self
+            .inner
+            .events
+            .lock()
+            .expect("event subscription mutex poisoned") = Some(subscription);
     }
 
     /// Everything a connect publishes, in the order it must be published in. See the module docs.
@@ -1334,7 +1417,11 @@ impl RelayForwarder {
 
         let summaries = self.inner.host.list_sessions();
         {
-            let mut owned = self.inner.owned_sessions.lock().expect("owned mutex poisoned");
+            let mut owned = self
+                .inner
+                .owned_sessions
+                .lock()
+                .expect("owned mutex poisoned");
             for summary in &summaries {
                 owned.insert(summary.session_id.clone());
             }
@@ -1353,25 +1440,40 @@ impl RelayForwarder {
             }
         }
 
-        let sessions: Vec<RegistrySession> =
-            summaries.iter().map(|summary| self.to_registry_session(summary)).collect();
+        let sessions: Vec<RegistrySession> = summaries
+            .iter()
+            .map(|summary| self.to_registry_session(summary))
+            .collect();
         // One probe pass, so the vendor list and the mode list in this hello describe the same
         // moment.
         let advertised = self.inner.host.advertisement();
-        let lease = self.inner.lease.lock().expect("lease mutex poisoned").clone();
+        let lease = self
+            .inner
+            .lease
+            .lock()
+            .expect("lease mutex poisoned")
+            .clone();
         self.uplink(&serde_json::json!(UplinkHello {
             // Omitted entirely when empty, and that is the compatibility contract rather than
             // tidiness: `adapters` absent means "this daemon does not advertise modes", so sending
             // `[]` would tell the relay and every client that the machine can execute no mode at
             // all.
-            adapters: if advertised.adapters.is_empty() { None } else { Some(advertised.adapters) },
+            adapters: if advertised.adapters.is_empty() {
+                None
+            } else {
+                Some(advertised.adapters)
+            },
             capabilities: advertised.capabilities,
             // Omitted when empty for exactly `adapters`' reason, and the case is more common here:
             // a machine's vendor model lists are harvested from sessions rather than probed, so a
             // daemon that has just started genuinely has nothing to say. `[]` would tell the relay
             // and every client "this machine can run no model at all", which would empty the picker
             // on every freshly restarted machine.
-            models: if advertised.models.is_empty() { None } else { Some(advertised.models) },
+            models: if advertised.models.is_empty() {
+                None
+            } else {
+                Some(advertised.models)
+            },
             fence_epoch: lease.as_ref().map(|lease| lease.fence_epoch),
             // Stated, never inferred: a client on the far side of the relay cannot read this
             // machine's platform, and guessing from its own is issue #33.
@@ -1509,21 +1611,48 @@ impl RelayForwarder {
     /// [`crate::device_cert::audit_owner_devices`], which is a pure function so it can be tested
     /// without standing up a relay; this only decides where the lines go.
     fn audit_owner_devices(&self, owner: &MachineOwnerResponse) {
-        for line in crate::device_cert::audit_owner_devices(
+        let lines = crate::device_cert::audit_owner_devices(
             self.inner.pinned_owner_root.as_deref(),
             &self.inner.machine_id,
             owner,
-        ) {
-            self.log(&line);
+        );
+        /*
+         * **Only on a change**, and this is the difference between a warning and noise.
+         *
+         * The grantee directory is re-read on a timer for the life of the process, and the expected
+         * state after this ships is a fleet of uncertified devices -- so logging unconditionally
+         * would repeat the same lines every minute, forever, for a condition that is currently
+         * normal. Raised in review, against a comment in this very file arguing that a chatty audit
+         * is one whose real signal gets filtered out.
+         *
+         * Comparing the whole set rather than counting: a device going from uncertified to
+         * *wrongly* certified is the transition most worth hearing about, and it does not change
+         * how many lines there are.
+         */
+        let mut last = self
+            .inner
+            .last_owner_audit
+            .lock()
+            .expect("owner audit mutex poisoned");
+        if *last == lines {
+            return;
         }
+        for line in &lines {
+            self.log(line);
+        }
+        *last = lines;
     }
 
     async fn refresh_grantees(&self) {
         let token = self.token();
         if let Ok(owner) = self.inner.rest.owner(&token).await {
             self.audit_owner_devices(&owner);
-            let changed =
-                self.inner.grantees.lock().expect("grantees mutex poisoned").set_owner(&owner);
+            let changed = self
+                .inner
+                .grantees
+                .lock()
+                .expect("grantees mutex poisoned")
+                .set_owner(&owner);
             self.inner.host.set_machine_owner(&owner.user_id);
             // Only on a change, so a poll over an unmoved directory publishes nothing. `start`
             // reads the owner once before calling this, so its refresh compares equal and
@@ -1558,8 +1687,11 @@ impl RelayForwarder {
         // to await from here on, so the section is short; `note_live_share_change` blocks on it,
         // which is exactly the serialization wanted: a live event lands either before the commit and
         // is honoured as `live`, or after it and overwrites it.
-        let mut watches =
-            self.inner.live_share_changes.lock().expect("live share watch mutex poisoned");
+        let mut watches = self
+            .inner
+            .live_share_changes
+            .lock()
+            .expect("live share watch mutex poisoned");
         let live = take_share_watch(&mut watches, watch);
         // Taken above rather than below, so a failed fetch still closes its watch.
         let Ok(Some(shares)) = shares else { return };
@@ -1642,8 +1774,12 @@ impl RelayForwarder {
     }
 
     fn note_live_share_change(&self, user_id: &str) {
-        for (_, seen) in
-            self.inner.live_share_changes.lock().expect("live share watch mutex poisoned").iter_mut()
+        for (_, seen) in self
+            .inner
+            .live_share_changes
+            .lock()
+            .expect("live share watch mutex poisoned")
+            .iter_mut()
         {
             seen.insert(user_id.to_owned());
         }
@@ -1684,8 +1820,12 @@ impl RelayForwarder {
     /// machine they signed into first and nothing else — issue #180.
     fn admit_sharee(&self, share: &MachineShareInfo) {
         self.inner.host.set_default_role(&share.user_id, share.role);
-        let is_new =
-            self.inner.grantees.lock().expect("grantees mutex poisoned").admit(share);
+        let is_new = self
+            .inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .admit(share);
         if !is_new {
             return;
         }
@@ -1702,7 +1842,12 @@ impl RelayForwarder {
     /// Two copies is how the session half gets fixed in one and not the other.
     fn publish_all_to(&self, grantee_user_id: &str, devices: &[GranteeDevice]) {
         for device in devices {
-            self.publish_grant_to(grantee_user_id, device, &GrantScope::Machine, &self.machine_key());
+            self.publish_grant_to(
+                grantee_user_id,
+                device,
+                &GrantScope::Machine,
+                &self.machine_key(),
+            );
         }
         for (session_id, key) in self.inner.keys.entries() {
             if !self.owns_session(&session_id) {
@@ -1831,7 +1976,11 @@ impl RelayForwarder {
         if self.client().is_none() {
             return;
         }
-        let session_id = if machine_scope { None } else { event_session_id(value) };
+        let session_id = if machine_scope {
+            None
+        } else {
+            event_session_id(value)
+        };
         let key = match &session_id {
             // Everything with no session id — `session.list.result`, `daemon.protocol.mismatch`,
             // `request.cancelled`, every `fs.*` and `project.*` reply — is machine-scoped.
@@ -1841,12 +1990,18 @@ impl RelayForwarder {
             None => self.machine_key(),
             Some(id) => self.ensure_session_key(id),
         };
-        let Ok(sealed) = secretbox_seal(&value.to_string(), &key) else { return };
+        let Ok(sealed) = secretbox_seal(&value.to_string(), &key) else {
+            return;
+        };
         let frame = RelayFrame {
             ciphertext: sealed.ciphertext,
             machine_id: self.inner.machine_id.clone(),
             nonce: sealed.nonce,
-            scope: if session_id.is_some() { FrameScope::Session } else { FrameScope::Machine },
+            scope: if session_id.is_some() {
+                FrameScope::Session
+            } else {
+                FrameScope::Machine
+            },
             sender_user_id: None,
             session_id: session_id.clone(),
             target_user_id: target_user_id.map(str::to_owned),
@@ -1867,9 +2022,11 @@ impl RelayForwarder {
         // carryable by **either** path, because the fallback is per frame and a chunk that fell to
         // the floor after being sized for a larger channel would be refused there instead.
         let limit = if channel_open {
-            channel.as_ref().map_or(MAX_DATACHANNEL_MESSAGE_BYTES, |channel| {
-                channel.message_limit().min(MAX_DATACHANNEL_MESSAGE_BYTES)
-            })
+            channel
+                .as_ref()
+                .map_or(MAX_DATACHANNEL_MESSAGE_BYTES, |channel| {
+                    channel.message_limit().min(MAX_DATACHANNEL_MESSAGE_BYTES)
+                })
         } else {
             MAX_DATACHANNEL_MESSAGE_BYTES
         };
@@ -1956,7 +2113,12 @@ impl RelayForwarder {
 
     /// This user's outbound channel, if one is attached.
     fn channel_for(&self, user_id: &str) -> Option<OutboundChannel> {
-        self.inner.channels.lock().expect("channels mutex poisoned").get(user_id).cloned()
+        self.inner
+            .channels
+            .lock()
+            .expect("channels mutex poisoned")
+            .get(user_id)
+            .cloned()
     }
 
     /// §7.11: a reply too large for one message, split into `transport.chunk` frames.
@@ -1987,16 +2149,23 @@ impl RelayForwarder {
         if is_transport_chunk(&envelope.header) {
             return false;
         }
-        let Some(frame) = from_binary_envelope(envelope) else { return false };
+        let Some(frame) = from_binary_envelope(envelope) else {
+            return false;
+        };
         let Some(chunks) = chunk_binary_frame(
             &frame.header,
             &frame.payload,
-            &ChunkOptions { message_limit: Some(limit), ..ChunkOptions::default() },
+            &ChunkOptions {
+                message_limit: Some(limit),
+                ..ChunkOptions::default()
+            },
         ) else {
             return false;
         };
         for chunk in chunks {
-            let Ok(chunk_value) = serde_json::to_value(&chunk) else { continue };
+            let Ok(chunk_value) = serde_json::to_value(&chunk) else {
+                continue;
+            };
             self.send_event(&chunk_value, target_user_id);
         }
         true
@@ -2044,12 +2213,14 @@ impl RelayForwarder {
             scope = describe_scope(frame.scope),
             // Both bounded: the session id is the sender's own string, and the stamped user id is
             // the relay's but still arrives over a socket.
-            sender = sender
-                .map_or_else(|| "an unstamped client".to_owned(), describe_payload_id),
+            sender = sender.map_or_else(|| "an unstamped client".to_owned(), describe_payload_id),
             session = frame
                 .session_id
                 .as_deref()
-                .map_or_else(String::new, |id| format!(" session={}", describe_payload_id(id))),
+                .map_or_else(String::new, |id| format!(
+                    " session={}",
+                    describe_payload_id(id)
+                )),
             reason = reason.as_str(),
         ));
     }
@@ -2077,7 +2248,11 @@ impl RelayForwarder {
     ) -> bool {
         let key = Self::drop_key(frame, sender, reason);
         let first = {
-            let mut reported = self.inner.reported_drops.lock().expect("reported drop mutex poisoned");
+            let mut reported = self
+                .inner
+                .reported_drops
+                .lock()
+                .expect("reported drop mutex poisoned");
             if reported.len() >= MAX_REPORTED_DROPS && !reported.contains(&key) {
                 reported.clear();
             }
@@ -2113,7 +2288,11 @@ impl RelayForwarder {
         match frame.scope {
             FrameScope::Machine => format!("machine/{}", reason.as_str()),
             FrameScope::Session => {
-                format!("session:{}/{}", frame.session_id.as_deref().unwrap_or_default(), reason.as_str())
+                format!(
+                    "session:{}/{}",
+                    frame.session_id.as_deref().unwrap_or_default(),
+                    reason.as_str()
+                )
             }
         }
     }
@@ -2180,12 +2359,13 @@ impl RelayForwarder {
                 candidates.push((self.machine_key(), true));
             }
         }
-        let sealed =
-            Sealed { nonce: frame.nonce.clone(), ciphertext: frame.ciphertext.clone() };
-        let Some((plain, via_machine_fallback)) = candidates
-            .iter()
-            .find_map(|(key, fallback)| secretbox_open(&sealed, key).map(|plain| (plain, *fallback)))
-        else {
+        let sealed = Sealed {
+            nonce: frame.nonce.clone(),
+            ciphertext: frame.ciphertext.clone(),
+        };
+        let Some((plain, via_machine_fallback)) = candidates.iter().find_map(|(key, fallback)| {
+            secretbox_open(&sealed, key).map(|plain| (plain, *fallback))
+        }) else {
             if frame.scope == FrameScope::Session && !held_session_key {
                 self.report_inbound_drop(
                     frame,
@@ -2258,7 +2438,13 @@ impl RelayForwarder {
             return;
         }
         if let Some(sender) = sender {
-            if self.inner.refused.lock().expect("refused mutex poisoned").contains(sender) {
+            if self
+                .inner
+                .refused
+                .lock()
+                .expect("refused mutex poisoned")
+                .contains(sender)
+            {
                 // **The sixth drop, and the one #186 did not reach.** It is the only one that
                 // *latches*: the mark is set by an incompatible `client.hello` and cleared by
                 // nothing but a compatible one, so a refused sender's every command disappears for
@@ -2319,7 +2505,11 @@ impl RelayForwarder {
         }
         match sender {
             Some(sender) => {
-                self.inner.refused.lock().expect("refused mutex poisoned").remove(sender);
+                self.inner
+                    .refused
+                    .lock()
+                    .expect("refused mutex poisoned")
+                    .remove(sender);
                 // ...and forget that their drops were reported, so a sender who is refused, comes
                 // back compatible, and is refused again is named the second time too. The same
                 // invariant `ensure_session_key` keeps for the no-key mark: a report is suppressed
@@ -2332,26 +2522,33 @@ impl RelayForwarder {
                     .remove(&format!("refused-sender:{sender}"));
                 // The **relay-verified** id wins over the one inside the hello. A client that
                 // claims someone else's userId here is answered as itself.
-                self.inner.identities.lock().expect("identities mutex poisoned").insert(
-                    sender.to_owned(),
-                    Viewer {
-                        name: hello.name.clone(),
-                        user_id: sender.to_owned(),
-                        // The hello carries no picture and could not be trusted with one: the
-                        // avatar is a relay-minted token, and the relay stamps it onto the viewer
-                        // rows it merges in itself (`AddRelayViewer`). Locally we only know the
-                        // name the caller declared.
-                        avatar: None,
-                    },
-                );
+                self.inner
+                    .identities
+                    .lock()
+                    .expect("identities mutex poisoned")
+                    .insert(
+                        sender.to_owned(),
+                        Viewer {
+                            name: hello.name.clone(),
+                            user_id: sender.to_owned(),
+                            // The hello carries no picture and could not be trusted with one: the
+                            // avatar is a relay-minted token, and the relay stamps it onto the viewer
+                            // rows it merges in itself (`AddRelayViewer`). Locally we only know the
+                            // name the caller declared.
+                            avatar: None,
+                        },
+                    );
             }
             None => {
-                *self.inner.legacy_identity.lock().expect("identity mutex poisoned") =
-                    Some(Viewer {
-                        name: hello.name.clone(),
-                        user_id: hello.user_id.clone(),
-                        avatar: None,
-                    });
+                *self
+                    .inner
+                    .legacy_identity
+                    .lock()
+                    .expect("identity mutex poisoned") = Some(Viewer {
+                    name: hello.name.clone(),
+                    user_id: hello.user_id.clone(),
+                    avatar: None,
+                });
             }
         }
     }
@@ -2365,25 +2562,37 @@ impl RelayForwarder {
         if !self.inner.host.handles_binary() {
             return;
         }
-        let Some(frame) = from_binary_envelope(envelope) else { return };
+        let Some(frame) = from_binary_envelope(envelope) else {
+            return;
+        };
         let id = sender.unwrap_or("").to_owned();
         // §7.11: a chunk is held, under a memory cap, until its group is whole and then dispatched
         // as the frame the client sent. An unsplit frame passes straight through and mints no
         // reassembler when this sender has never chunked — but is still fed to one that exists, so
         // ordinary traffic keeps sweeping a group its sender abandoned.
         let complete = {
-            let mut reassemblers =
-                self.inner.reassemblers.lock().expect("reassembler mutex poisoned");
+            let mut reassemblers = self
+                .inner
+                .reassemblers
+                .lock()
+                .expect("reassembler mutex poisoned");
             match reassemblers.get_mut(&id) {
                 Some(existing) => existing.accept(frame),
                 None if !is_transport_chunk(&frame.header) => Some(frame),
                 None => {
                     let log = Arc::clone(&self.inner.log);
-                    let who = if id.is_empty() { "unstamped sender".to_owned() } else { id.clone() };
-                    let reassembler = BinaryChunkReassembler::new(&ChunkReassemblerLimits::default())
-                        .with_drop_reporter(move |reason| {
-                            log(&format!("[cadred:relay] chunk dropped from {who}: {reason}"));
-                        });
+                    let who = if id.is_empty() {
+                        "unstamped sender".to_owned()
+                    } else {
+                        id.clone()
+                    };
+                    let reassembler =
+                        BinaryChunkReassembler::new(&ChunkReassemblerLimits::default())
+                            .with_drop_reporter(move |reason| {
+                                log(&format!(
+                                    "[cadred:relay] chunk dropped from {who}: {reason}"
+                                ));
+                            });
                     reassemblers.entry(id).or_insert(reassembler).accept(frame)
                 }
             }
@@ -2396,7 +2605,10 @@ impl RelayForwarder {
     /// The manager's handle for one relay sender. Must match [`Self::caller_for`] exactly, or a
     /// departure retires nothing.
     fn connection_id_for(&self, sender: &str) -> String {
-        format!("{MACHINE_SCOPE_CONNECTION_PREFIX}:{}:{sender}", self.inner.machine_id)
+        format!(
+            "{MACHINE_SCOPE_CONNECTION_PREFIX}:{}:{sender}",
+            self.inner.machine_id
+        )
     }
 
     /// The reply channel for one relay sender, or the legacy unstamped single slot.
@@ -2427,8 +2639,15 @@ impl RelayForwarder {
                 ),
             ),
             None => (
-                format!("{MACHINE_SCOPE_CONNECTION_PREFIX}:{}", self.inner.machine_id),
-                self.inner.legacy_identity.lock().expect("identity mutex poisoned").clone(),
+                format!(
+                    "{MACHINE_SCOPE_CONNECTION_PREFIX}:{}",
+                    self.inner.machine_id
+                ),
+                self.inner
+                    .legacy_identity
+                    .lock()
+                    .expect("identity mutex poisoned")
+                    .clone(),
             ),
         };
 
@@ -2438,14 +2657,22 @@ impl RelayForwarder {
         let event_target = target.clone();
         let event_forwarder = forwarder.clone();
         let reply = Arc::new(move |event: DaemonEvent| {
-            let Some(inner) = event_forwarder.upgrade() else { return };
-            let Ok(value) = serde_json::to_value(&event) else { return };
+            let Some(inner) = event_forwarder.upgrade() else {
+                return;
+            };
+            let Ok(value) = serde_json::to_value(&event) else {
+                return;
+            };
             RelayForwarder { inner }.send_event(&value, event_target.as_deref());
         });
         let binary = Arc::new(move |header: &BinaryFrameHeader, payload: &[u8]| {
-            let Some(inner) = forwarder.upgrade() else { return };
+            let Some(inner) = forwarder.upgrade() else {
+                return;
+            };
             let envelope = to_binary_envelope(header.clone(), payload);
-            let Ok(value) = serde_json::to_value(&envelope) else { return };
+            let Ok(value) = serde_json::to_value(&envelope) else {
+                return;
+            };
             RelayForwarder { inner }.send_event(&value, target.as_deref());
         });
 
@@ -2497,7 +2724,10 @@ impl RelayForwarder {
     fn restamp_summaries(&self, event: &DaemonEvent, value: &mut serde_json::Value) {
         let stamp = |summary: &mut serde_json::Value, id: &str| {
             if let Some(object) = summary.as_object_mut() {
-                object.insert("machineId".to_owned(), serde_json::Value::String(id.to_owned()));
+                object.insert(
+                    "machineId".to_owned(),
+                    serde_json::Value::String(id.to_owned()),
+                );
             }
         };
         let id = &self.inner.machine_id;
@@ -2585,7 +2815,9 @@ impl RelayForwarder {
     /// Neither is answered, both time out, and the log says why. See [`PendingSpawn::sender`] for
     /// why the entry stays behind rather than being deleted.
     fn remember_spawn(&self, command: &ClientCommand, sender: Option<&str>) {
-        let ClientCommand::SessionSpawn(spawn) = command else { return };
+        let ClientCommand::SessionSpawn(spawn) = command else {
+            return;
+        };
         let (Some(request_id), Some(sender)) = (spawn.request_id.as_deref(), sender) else {
             // An unstamped spawn keeps today's behaviour exactly: nothing is remembered, nothing is
             // mirrored, and the client is on its own. That is the pre-#181 contract, and a daemon
@@ -2595,8 +2827,11 @@ impl RelayForwarder {
         let mut collided = None;
         let mut evicted = None;
         {
-            let mut pending =
-                self.inner.pending_spawns.lock().expect("pending spawn mutex poisoned");
+            let mut pending = self
+                .inner
+                .pending_spawns
+                .lock()
+                .expect("pending spawn mutex poisoned");
             pending.retain(|_, entry| entry.at.elapsed() < PENDING_SPAWN_TTL);
             match pending.get_mut(request_id) {
                 // Already poisoned. Refreshed so the refusal outlives every spawn that could still
@@ -2617,8 +2852,10 @@ impl RelayForwarder {
                 None => {
                     if pending.len() >= MAX_PENDING_SPAWNS {
                         // Oldest first: the newest request is the one whose client is still waiting.
-                        if let Some(oldest) =
-                            pending.iter().min_by_key(|(_, entry)| entry.at).map(|(id, _)| id.clone())
+                        if let Some(oldest) = pending
+                            .iter()
+                            .min_by_key(|(_, entry)| entry.at)
+                            .map(|(id, _)| id.clone())
                         {
                             pending.remove(&oldest);
                             evicted = Some(oldest);
@@ -2693,8 +2930,11 @@ impl RelayForwarder {
         };
         let Some(request_id) = request_id else { return };
         let target = {
-            let mut pending =
-                self.inner.pending_spawns.lock().expect("pending spawn mutex poisoned");
+            let mut pending = self
+                .inner
+                .pending_spawns
+                .lock()
+                .expect("pending spawn mutex poisoned");
             match pending.get(request_id) {
                 // Poisoned by a collision: left in place, because the *other* spawn's answer is
                 // still to come and must find the refusal here rather than an empty slot somebody
@@ -2737,15 +2977,27 @@ impl RelayForwarder {
     }
 
     fn client(&self) -> Option<RelayClient> {
-        self.inner.client.lock().expect("client mutex poisoned").clone()
+        self.inner
+            .client
+            .lock()
+            .expect("client mutex poisoned")
+            .clone()
     }
 
     fn machine_key(&self) -> String {
-        self.inner.machine_key.lock().expect("machine key mutex poisoned").clone()
+        self.inner
+            .machine_key
+            .lock()
+            .expect("machine key mutex poisoned")
+            .clone()
     }
 
     fn token(&self) -> String {
-        self.inner.token.lock().expect("token mutex poisoned").clone()
+        self.inner
+            .token
+            .lock()
+            .expect("token mutex poisoned")
+            .clone()
     }
 
     fn log(&self, line: &str) {
@@ -2843,13 +3095,12 @@ fn describe_payload_id(raw: &str) -> String {
 /// unopenable by the session's viewers, with nothing to say so. A `binary.frame` carries its id one
 /// level in, in the header.
 fn event_session_id(value: &serde_json::Value) -> Option<String> {
-    let holder = if value.get("type").and_then(serde_json::Value::as_str)
-        == Some(BinaryEnvelope::TYPE)
-    {
-        value.get("header")?
-    } else {
-        value
-    };
+    let holder =
+        if value.get("type").and_then(serde_json::Value::as_str) == Some(BinaryEnvelope::TYPE) {
+            value.get("header")?
+        } else {
+            value
+        };
     holder.get("sessionId")?.as_str().map(str::to_owned)
 }
 
@@ -2925,7 +3176,12 @@ impl std::fmt::Debug for RelaySignaling {
 impl RelaySignaling {
     fn new(inner: std::sync::Weak<Inner>) -> Self {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        Self { inner, tx, rx: Mutex::new(Some(rx)), spare: Mutex::new(Vec::new()) }
+        Self {
+            inner,
+            tx,
+            rx: Mutex::new(Some(rx)),
+            spare: Mutex::new(Vec::new()),
+        }
     }
 
     /// Hand one inbound signal to the path, or hold it until the path subscribes.
@@ -2936,12 +3192,19 @@ impl RelaySignaling {
 
 impl SignalingChannel for RelaySignaling {
     fn send_signal(&self, msg: SignalMessage) {
-        let Some(inner) = self.inner.upgrade() else { return };
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
         RelayForwarder { inner }.send_signal(&msg);
     }
 
     fn subscribe(&self) -> tokio::sync::mpsc::UnboundedReceiver<SignalMessage> {
-        if let Some(rx) = self.rx.lock().expect("signal receiver mutex poisoned").take() {
+        if let Some(rx) = self
+            .rx
+            .lock()
+            .expect("signal receiver mutex poisoned")
+            .take()
+        {
             return rx;
         }
         // A second subscribe is a programming error (`WebRtcDataPath::start` calls this once), and
@@ -2950,7 +3213,10 @@ impl SignalingChannel for RelaySignaling {
         // path's driver see `None` and **exit**, killing an exchange rather than merely starving
         // it. Parking the sender here leaves the second subscriber silent and harmless.
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        self.spare.lock().expect("spare sender mutex poisoned").push(tx);
+        self.spare
+            .lock()
+            .expect("spare sender mutex poisoned")
+            .push(tx);
         rx
     }
 }
@@ -2972,7 +3238,11 @@ impl std::fmt::Debug for RestTokens {
 #[async_trait::async_trait]
 impl cadre_relay_client::TokenSource for RestTokens {
     async fn token(&self) -> Result<String, String> {
-        let token = self.rest.authenticate().await.map_err(|err| err.to_string())?;
+        let token = self
+            .rest
+            .authenticate()
+            .await
+            .map_err(|err| err.to_string())?;
         *self.cached.token.lock().expect("token mutex poisoned") = token.clone();
         Ok(token)
     }
@@ -2981,7 +3251,9 @@ impl cadre_relay_client::TokenSource for RestTokens {
     /// is where the machine key already lives. A machine uplink is challenged on every connection,
     /// so this runs as often as `token` does.
     async fn prove_possession(&self, nonce: &str) -> Result<cadre_relay_client::Proof, String> {
-        self.rest.prove_possession(nonce).map_err(|err| err.to_string())
+        self.rest
+            .prove_possession(nonce)
+            .map_err(|err| err.to_string())
     }
 }
 
