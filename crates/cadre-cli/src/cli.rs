@@ -124,6 +124,60 @@ pub enum Command {
     Machine(MachineArgs),
     /// Read or write this machine's relay accounts. The desktop app's credential store.
     Accounts(AccountsArgs),
+    /// Pack a plugin package, install one on this machine, or list what is installed.
+    Plugin(PluginArgs),
+}
+
+/// `cadre plugin <verb>` — see [`crate::verbs::plugin_verb`].
+///
+/// `publish` is deliberately absent rather than stubbed: it belongs to the registry, and a verb that
+/// exists and refuses teaches a reader that the registry is here.
+#[derive(Debug, Args)]
+pub struct PluginArgs {
+    #[command(subcommand)]
+    pub verb: PluginVerb,
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum PluginVerb {
+    /// Validate a package directory and write it out as a `.tgz`, printing its path and sha256.
+    Pack(PluginPackArgs),
+    /// Install a package on this machine from an archive, a package directory, or an http(s) URL.
+    Install(PluginInstallArgs),
+    /// List the plugin packages this machine holds.
+    List(PluginListArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct PluginPackArgs {
+    /// The package directory: the one holding `manifest.json`.
+    pub dir: PathBuf,
+    /// Where to write the archive. Defaults to `<id>-<version>.tgz` in the working directory.
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct PluginInstallArgs {
+    /// An archive, a package directory, or an `http(s)` URL. A path is made absolute before it is
+    /// sent: the daemon resolves nothing on the caller's behalf.
+    pub source: String,
+    /// Install on another machine. **Refused for now** — see [`crate::verbs::plugin_verb`].
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// The daemon socket. Defaults to the loopback daemon on port 7878.
+    #[arg(long)]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct PluginListArgs {
+    /// List another machine's packages. **Refused for now** — see [`crate::verbs::plugin_verb`].
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// The daemon socket. Defaults to the loopback daemon on port 7878.
+    #[arg(long)]
+    pub url: Option<String>,
 }
 
 /// `cadre login <relay-url> [--name <display-name>]`, and its `--key` form.
@@ -513,7 +567,11 @@ impl Command {
             // Reads and writes `~/.cadre/bindings/` through `CADRE_CONFIG_DIR`, like `login` — the
             // verb it is a one-command shorthand for.
             | Self::Machine(_)
-            | Self::Accounts(_) => None,
+            | Self::Accounts(_)
+            // `pack` touches no state dir at all, and `install`/`list` reach a daemon by socket
+            // (`--url`) rather than by state directory — the same reason the relay verbs above take
+            // none. `CADRE_CONFIG_DIR` remains the channel for anything that has to move.
+            | Self::Plugin(_) => None,
             Self::Stop(args) => args.state_dir.as_ref(),
             Self::Restart(args) => args.state_dir.as_ref(),
             Self::Daemon { verb } => match verb {
@@ -579,6 +637,11 @@ pub async fn run(command: Command) -> u8 {
             MachineVerb::Add(add) => crate::verbs::machine_verb::run_machine_add(add).await,
         },
         Command::Accounts(args) => crate::verbs::accounts_verb::run_accounts(&args.verb),
+        Command::Plugin(args) => match &args.verb {
+            PluginVerb::Pack(pack) => crate::verbs::plugin_verb::run_pack(pack),
+            PluginVerb::Install(install) => crate::verbs::plugin_verb::run_install(install).await,
+            PluginVerb::List(list) => crate::verbs::plugin_verb::run_list(list).await,
+        },
     }
 }
 
