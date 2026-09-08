@@ -169,7 +169,8 @@ describe("controller machine.plugins", () => {
   it("carries the directories the daemon could not load onto the machine row, and none when the result omits them", async () => {
     const { controller, engine, sent, store } = harness();
     store.getState().setMachines([machineRow("m-1")]);
-    const broken = [{ directory: "/home/ada/.cadre/plugins/sprite-tools", reason: "manifest.json: invalid JSON at line 3" }];
+    // Root-relative, as the daemon reports it: the roster never carries an absolute path.
+    const broken = [{ directory: "sprite-tools/0.4.0", reason: "manifest.json: invalid JSON at line 3" }];
 
     const read = controller.readMachinePlugins("m-1");
     engine.emit({

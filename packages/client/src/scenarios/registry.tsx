@@ -9338,8 +9338,10 @@ export const SCENARIOS: Scenario[] = [
         };
       });
       const broken = [
-        { directory: "/home/ada/.cadre/plugins/sprite-tools", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")" },
-        { directory: "/home/ada/.cadre/plugins/legacy-pixel", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)" },
+        // Root-relative, the way the daemon reports one: `<id>/<version>` under the plugins root,
+        // never an absolute path (`packages.rs::broken`).
+        { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")" },
+        { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)" },
       ];
       seedPluginRoster(store, "machine-studio", plugins, { broken });
       return renderComponent(

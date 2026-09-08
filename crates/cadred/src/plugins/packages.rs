@@ -144,6 +144,9 @@ impl LoadedPackage {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Roster {
     pub packages: BTreeMap<String, LoadedPackage>,
+    /// Each entry's `directory` is **root-relative** and `/`-joined -- see [`broken`]. `packages`
+    /// carries real absolute paths because the daemon opens files with them; this list is only ever
+    /// read out loud, so it carries names instead.
     pub broken: Vec<MachinePluginBroken>,
 }
 
@@ -339,13 +342,17 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
                 for dir in dirs {
                     match load_one(&dir, daemon) {
                         Ok(manifest) => {
-                            if let Some(first) = roster.packages.get(&manifest.id) {
+                            if roster.packages.contains_key(&manifest.id) {
                                 // Two bundled directories claiming one id would make every by-id
                                 // answer (enable, settings, a service call) ambiguous; the first
-                                // keeps the name.
-                                let reason =
-                                    format!("id {:?} is already provided by {}", manifest.id, first.dir.display());
-                                roster.broken.push(broken(&dir, reason));
+                                // keeps the name. The sentence names the **id**, not the directory
+                                // that won: this reason travels to every caller the roster does, and
+                                // the winning package's own path is not theirs to know.
+                                let reason = format!(
+                                    "id {:?} is already provided by another package on this machine",
+                                    manifest.id
+                                );
+                                roster.broken.push(broken(bundled, &dir, reason));
                                 continue;
                             }
                             let installed = bundled_record(&manifest);
@@ -354,11 +361,13 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
                                 .packages
                                 .insert(manifest.id.clone(), LoadedPackage { manifest, dir, installed, shadowed: None, icon_file });
                         }
-                        Err(reason) => roster.broken.push(broken(&dir, reason)),
+                        Err(reason) => roster.broken.push(broken(bundled, &dir, reason)),
                     }
                 }
             }
-            Err(err) => roster.broken.push(broken(bundled, format!("the bundled plugin root cannot be read: {err}"))),
+            Err(err) => {
+                roster.broken.push(broken(bundled, bundled, format!("the bundled plugin root cannot be read: {err}")));
+            }
         }
     }
 
@@ -366,7 +375,7 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
     let index = match read_index(&roots.state_dir) {
         Ok(index) => index,
         Err(reason) => {
-            roster.broken.push(broken(&plugins_dir, reason));
+            roster.broken.push(broken(&plugins_dir, &plugins_dir, reason));
             return roster;
         }
     };
@@ -375,11 +384,16 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
         // version that is not one plain segment would have `plugin_package_dir` join `..` into the
         // state dir. Refused by name, and nothing is read from wherever it would have pointed.
         if !is_single_segment(id) {
-            roster.broken.push(broken(&plugins_dir, format!("installed.json names a plugin id {id:?} that is not a directory name")));
+            roster.broken.push(broken(
+                &plugins_dir,
+                &plugins_dir,
+                format!("installed.json names a plugin id {id:?} that is not a directory name"),
+            ));
             continue;
         }
         if !is_single_segment(&record.version) {
             roster.broken.push(broken(
+                &plugins_dir,
                 &plugins_dir.join(id),
                 format!("installed.json names a version {:?} for {id} that is not a directory name", record.version),
             ));
@@ -402,11 +416,11 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
                 let icon_file = discovered_icon_file(&dir);
                 roster.packages.insert(id.clone(), LoadedPackage { manifest, dir, installed: record.clone(), shadowed, icon_file });
             }
-            Err(reason) => roster.broken.push(broken(&dir, reason)),
+            Err(reason) => roster.broken.push(broken(&plugins_dir, &dir, reason)),
         }
     }
     for dir in unrecorded_package_dirs(&plugins_dir, &index) {
-        roster.broken.push(broken(&dir, "not recorded in installed.json".to_string()));
+        roster.broken.push(broken(&plugins_dir, &dir, "not recorded in installed.json".to_string()));
     }
     roster
 }
@@ -465,8 +479,38 @@ fn is_single_segment(name: &str) -> bool {
         && !name.contains(['/', '\\'])
 }
 
-fn broken(dir: &Path, reason: String) -> MachinePluginBroken {
-    MachinePluginBroken { directory: dir.display().to_string(), reason }
+/// One `broken` entry, naming `dir` **relative to the root it was found under**.
+///
+/// Never the absolute path. The roster goes to every caller a machine has -- including a read-only
+/// collaborator over a relay -- and a daemon's own package path spells out the person's user name and
+/// the shape of their checkout. A root-relative name says everything the reader needs (`<id>/<version>`
+/// under the plugins root; the package's directory name under a bundled root) and is also the shape
+/// `machine.plugins.uninstall`'s `directory` takes, so what the Store lists is what may be sent back.
+fn broken(root: &Path, dir: &Path, reason: String) -> MachinePluginBroken {
+    MachinePluginBroken { directory: root_relative(root, dir), reason }
+}
+
+/// `dir` under `root`, `/`-joined, with the platform's separator and any drive prefix gone.
+///
+/// The two entries that name a *root* -- an unreadable bundled root, the plugins directory whose
+/// index will not parse -- have no name relative to themselves, and so are reported by their own last
+/// segment: one word (`plugins`, `plugin-bundles`) rather than the path that would say where the app
+/// and the state dir live. A `dir` that is somehow not under `root` takes the same fallback, so this
+/// cannot degrade into printing an absolute path by accident.
+fn root_relative(root: &Path, dir: &Path) -> String {
+    let segments: Vec<String> = dir
+        .strip_prefix(root)
+        .unwrap_or(Path::new(""))
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    if segments.is_empty() {
+        return dir.file_name().map_or_else(|| "plugins".to_string(), |name| name.to_string_lossy().into_owned());
+    }
+    segments.join("/")
 }
 
 /// This build's own version, the one every `engines.cadre` is matched against.
@@ -702,7 +746,10 @@ mod tests {
         let reasons: std::collections::BTreeMap<String, String> = roster.broken.iter()
             .map(|b| (Path::new(&b.directory).file_name().unwrap().to_string_lossy().into_owned(), b.reason.clone())).collect();
         assert!(reasons["escape"].contains("../secret.html"), "{reasons:?}");
-        assert!(reasons["twin-2"].contains("twin-1"), "{reasons:?}");
+        // The reason names the **id** that collided, never the other directory's path: this sentence
+        // reaches a read-only collaborator over a relay, and a path would hand them the machine's
+        // layout. Which of the two directories won is what the roster's own `dir` says.
+        assert_eq!(reasons["twin-2"], "id \"twin\" is already provided by another package on this machine");
         assert_eq!(roster.packages.keys().collect::<Vec<_>>(), ["twin"]);
         assert_eq!(roster.packages["twin"].dir, bundled.join("twin-1"));
         assert_eq!(roster.packages["twin"].readable_paths(), ["icon.svg", "frame/twin.editor.html"]);
@@ -874,7 +921,7 @@ mod tests {
         assert_eq!((a.manifest.version.as_str(), a.installed.source.as_str(), a.shadowed.as_deref()), ("1.0.0", "bundled", None));
         assert_eq!(a.dir, bundled.join("a"));
         let [broken] = roster.broken.as_slice() else { panic!("{:?}", roster.broken) };
-        assert_eq!(broken.directory, crate::paths::plugin_package_dir(&state, "a", "2.0.0").display().to_string());
+        assert_eq!(broken.directory, "a/2.0.0");
         assert_eq!(broken.reason, "installed.json says a 2.0.0 but the package is a 2.0.1");
     }
 
@@ -920,6 +967,9 @@ mod tests {
 
     /// An explicit root that is not a directory is a misconfiguration the person can fix; an empty
     /// roster would have them looking for the plugins instead.
+    ///
+    /// The root is the one thing that has no name *relative to* itself, so it is reported by its own
+    /// last segment -- not the absolute path, which would say where the app is installed.
     #[test]
     fn a_bundled_root_that_cannot_be_read_is_one_broken_entry_naming_it() {
         let root = temp("unreadable-root");
@@ -930,7 +980,7 @@ mod tests {
             let roster = load_roster(&PackageRoots { bundled: Some(missing.clone()), state_dir: root.join("state") }, &version());
             assert!(roster.packages.is_empty());
             let [broken] = roster.broken.as_slice() else { panic!("{:?}", roster.broken) };
-            assert_eq!(broken.directory, missing.display().to_string());
+            assert_eq!(broken.directory, missing.file_name().unwrap().to_string_lossy());
             assert!(broken.reason.starts_with("the bundled plugin root cannot be read:"), "{}", broken.reason);
         }
     }
@@ -953,10 +1003,46 @@ mod tests {
         assert_eq!(
             unrecorded,
             [
-                (crate::paths::plugin_package_dir(&state, "a", "0.9.0").display().to_string(), "not recorded in installed.json".to_string()),
-                (crate::paths::plugin_package_dir(&state, "b", "1.0.0").display().to_string(), "not recorded in installed.json".to_string()),
+                ("a/0.9.0".to_string(), "not recorded in installed.json".to_string()),
+                ("b/1.0.0".to_string(), "not recorded in installed.json".to_string()),
             ]
         );
+    }
+
+    /// No `broken` entry may carry an absolute path, whichever entry it is.
+    ///
+    /// Asserted over the whole list rather than per case on purpose: the leak this replaces was one
+    /// field on one code path out of eight, so the fence has to be the sweep. `:` catches a Windows
+    /// drive (and a UNC `\\?\C:`), a leading `/` a POSIX root; a root-relative name can hold neither.
+    fn assert_no_absolute_paths(broken: &[MachinePluginBroken]) {
+        for entry in broken {
+            assert!(!entry.directory.contains(':'), "a drive letter reached the wire: {entry:?}");
+            assert!(!entry.directory.starts_with('/'), "an absolute path reached the wire: {entry:?}");
+            assert!(!entry.directory.contains('\\'), "a host separator reached the wire: {entry:?}");
+        }
+    }
+
+    /// A broken directory is named **relative to the root it was found under**, `/`-joined: the
+    /// roster is read by a relay collaborator with no rights on this machine, and the daemon's own
+    /// paths spell out the person's username and the shape of their checkout. `<id>/<version>` for
+    /// an installed package, the directory's own name for a bundled one -- and that is also exactly
+    /// the shape `machine.plugins.uninstall`'s `directory` takes, so what the Store shows is what a
+    /// caller may send back.
+    #[test]
+    fn a_broken_directory_is_named_relative_to_its_root_and_never_absolutely() {
+        let root = temp("relative-broken");
+        let bundled = root.join("bundled");
+        let state = root.join("state");
+        // An installed package nothing recorded: the orphan a half-finished install leaves.
+        write_package(&crate::paths::plugin_package_dir(&state, "hello-frame", "1.0.0"), "hello-frame", "1.0.0", "*", true);
+        // And a bundled package that will not load, for the other root.
+        write_package(&bundled.join("noframe"), "noframe", "1.0.0", "*", false);
+
+        let roster = load_roster(&PackageRoots { bundled: Some(bundled), state_dir: state }, &version());
+
+        let named: Vec<&str> = roster.broken.iter().map(|entry| entry.directory.as_str()).collect();
+        assert_eq!(named, ["noframe", "hello-frame/1.0.0"], "{:?}", roster.broken);
+        assert_no_absolute_paths(&roster.broken);
     }
 
     /// The tolerant reader treats a corrupt index as empty so the daemon starts; the roster says
@@ -972,7 +1058,9 @@ mod tests {
         let roster = load_roster(&PackageRoots { bundled: Some(bundled), state_dir: state.clone() }, &version());
         assert_eq!(roster.packages.keys().collect::<Vec<_>>(), ["b"]);
         let [broken] = roster.broken.as_slice() else { panic!("{:?}", roster.broken) };
-        assert_eq!(broken.directory, crate::paths::plugins_dir(&state).display().to_string());
+        // The plugins root has no name relative to itself either: its own last segment, never the
+        // state dir it sits in.
+        assert_eq!(broken.directory, "plugins");
         assert!(broken.reason.starts_with("installed.json is not an index of installed plugins:"), "{}", broken.reason);
     }
 
@@ -1005,10 +1093,14 @@ mod tests {
         if cfg!(windows) {
             assert!(reasons.iter().any(|r| r.contains("\"C:\"") && r.contains("plugin id")), "{reasons:?}");
         }
-        // Refused by name, not by lookup: every entry names the plugins directory (or something
-        // under it), never the place the join would have reached.
-        let plugins_dir = crate::paths::plugins_dir(&state).display().to_string();
-        assert!(roster.broken.iter().all(|b| b.directory.starts_with(&plugins_dir)), "{:?}", roster.broken);
+        // Refused by name, not by lookup: every entry names the plugins directory itself or the id
+        // under it, never the place the join would have reached -- and each is **root-relative**,
+        // which is what keeps the daemon's own layout out of a sentence a relay caller reads. (This
+        // replaces plan 1's assertion that a broken directory *starts with* the plugins dir: that
+        // was the leak, so the fence has to be the opposite one.)
+        let named: BTreeMap<&str, ()> = roster.broken.iter().map(|b| (b.directory.as_str(), ())).collect();
+        assert_eq!(named.keys().collect::<Vec<_>>(), [&"ok", &"plugins"], "{:?}", roster.broken);
+        assert_no_absolute_paths(&roster.broken);
     }
 
     #[test]
