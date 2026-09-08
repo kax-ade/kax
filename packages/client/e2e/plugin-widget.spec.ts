@@ -123,7 +123,8 @@ test.describe("plugin widget", () => {
     // A frame still alive after both is the proof: neither the roster nor the machine was consulted.
     await expect(widget(page)).toHaveCount(1);
     await expect(widget(page).locator("iframe").contentFrame().getByTestId("desktop-pet")).toBeVisible();
-    await page.getByRole("button", { name: "Plugins", exact: true }).click();
-    await expect(page.getByRole("menuitemcheckbox", { name: "Desktop Pet", exact: true })).toHaveAttribute("aria-checked", "true");
+    await openPluginStore(page);
+    await page.getByRole("button", { name: "View details for Desktop Pet" }).click();
+    await expect(page.getByRole("checkbox", { name: "Desktop Pet", exact: true })).toBeChecked();
   });
 });
