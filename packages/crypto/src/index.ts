@@ -317,6 +317,21 @@ export function boxOpen(sealed: Sealed, senderCurvePublicKeyB64: string, recipie
   }
 }
 
+/**
+ * SHA-512 over raw bytes.
+ *
+ * Exported because `tweetnacl` is a dependency of *this* package and not of its consumers, and the
+ * alternative — adding it to the client too — would put a second copy of the primitive one version
+ * bump away from disagreeing with this one. Callers that need a digest ask here, as they already do
+ * for every other primitive.
+ *
+ * Raw bytes in and out: a caller that wants base64 has {@link b64} beside it, and encoding inside
+ * would make the return value the wrong thing to feed a second hash.
+ */
+export function sha512(bytes: Uint8Array): Uint8Array {
+  return nacl.hash(bytes);
+}
+
 const RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const RECOVERY_GROUPS = 4;
 const RECOVERY_GROUP_LEN = 4;

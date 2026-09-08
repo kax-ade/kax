@@ -2033,6 +2033,22 @@ pub struct DeviceAuthStartResponse {
     pub verification_url: String,
 }
 
+/// `#/$defs/DeviceCertBody`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DeviceCertBody {
+    #[serde(rename = "deviceId")]
+    pub device_id: String,
+    #[serde(rename = "devicePublicKey")]
+    pub device_public_key: String,
+    #[serde(rename = "issuedAt")]
+    pub issued_at: Timestamp,
+    pub upk: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
 /// `#/$defs/DeviceInfo`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -2057,10 +2073,14 @@ pub struct DeviceInfo {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DeviceKey {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cert: Option<DeviceCertBody>,
     #[serde(rename = "deviceId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub device_id: Option<String>,
     #[serde(rename = "publicKey")]
     pub public_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub sig: Option<String>,
 }
 
 /// `#/$defs/DeviceKind`
@@ -3714,6 +3734,8 @@ pub struct MachineOwnerResponse {
     pub display_name: String,
     #[serde(rename = "publicKey")]
     pub public_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub upk: Option<String>,
     #[serde(rename = "userId")]
     pub user_id: UserId,
 }

@@ -153,13 +153,19 @@ export function RecoverWithCode({
         </p>
       </div>
       {!showForm ? (
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" onClick={() => setShowForm(true)}>
-            {t("signin.recoveryStep.recoverStartCta")}
-          </Button>
-          <Button type="button" variant="outline" onClick={onSkipped}>
-            {t("signin.recoveryStep.skipCta")}
-          </Button>
+        <div className="grid gap-2">
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" onClick={() => setShowForm(true)}>
+              {t("signin.recoveryStep.recoverStartCta")}
+            </Button>
+            <Button type="button" variant="outline" onClick={onSkipped}>
+              {t("signin.recoveryStep.skipCta")}
+            </Button>
+          </div>
+          {/* Beside the button rather than behind a confirmation: skipping is a legitimate choice
+              and the cost is one sentence, so a dialog would be in the way of a decision it is not
+              helping the user make. See `skipCost` for what changed to make it worth saying. */}
+          <p className="text-xs text-muted-foreground">{t("signin.recoveryStep.skipCost")}</p>
         </div>
       ) : (
         <form

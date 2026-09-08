@@ -12,6 +12,7 @@ import { CredentialsStep, type Credentials } from "./signin/CredentialsStep.js";
 import { RelayStep } from "./signin/RelayStep.js";
 import { RelayCheckStep } from "./signin/RelayCheckStep.js";
 import { RecoverWithCode, ShowRecoveryCode } from "./signin/RecoveryStep.js";
+import { AwaitApproval } from "./signin/AwaitApproval.js";
 
 /**
  * Joining a server: name it, prove who you are, enrol this device.
@@ -70,6 +71,7 @@ export function SignInDialog({
   enrolmentDeps,
   initialRelayUrl,
   officialRelayUrl,
+  approvalPollMs,
 }: {
   onClose: () => void;
   onSignedIn: (server: JoinedServer) => void;
@@ -104,6 +106,11 @@ export function SignInDialog({
    * there is no official relay to offer and the address box is the front door.
    */
   officialRelayUrl?: string;
+  /**
+   * How often the approval screen re-checks. Only tests and screenshots pass it — a screenshot that
+   * kept polling on the real interval would still be issuing requests when it was captured.
+   */
+  approvalPollMs?: number;
 }) {
   const t = useT();
   /*
@@ -199,19 +206,7 @@ export function SignInDialog({
       // A fresh keypair per enrolment. The relay identifies the *device* by this key, and the
       // secret half never leaves this machine.
       const keys = generateSigningKeyPair();
-      /*
-       * Key material this machine already holds for the same identity on the same relay.
-       *
-       * Without it `enrolDevice` always takes the "this device holds nothing" branch, so
-       * re-authenticating a relay whose token merely expired would demand the recovery code
-       * from someone who has never lost anything -- and "Continue without recovery" would then
-       * write a server row with the USK dropped, turning an ordinary re-login into the loss it
-       * was trying to avoid. Matched on relay *and* user, because signing in as somebody else
-       * on the same relay must not inherit their keys.
-       */
-      const existing = knownServers.find(
-        (server) => server.relayUrl === relayUrl && server.userId === credentials.userId,
-      );
+      const existing = findExistingIdentity(knownServers, relayUrl, credentials.userId);
       const result = await enrolDevice(
         {
           relayUrl,
@@ -326,14 +321,39 @@ export function SignInDialog({
         ) : null}
 
         {step.kind === "recover" ? (
-          <RecoverWithCode
-            server={step.server}
-            token={step.token}
-            status={step.status}
-            fetchImpl={fetchImpl}
-            onRecovered={(server) => onSignedIn(server)}
-            onSkipped={() => onSignedIn(step.server)}
-          />
+          <div className="grid gap-3">
+            {/*
+              Two ways through, in the order most people will take them, and both on one screen.
+
+              Approval is first because it is the one that needs nothing kept: a machine you are
+              already signed in on can let this one in, whereas the code has to have been written
+              down when the account was created. Presenting them as a choice rather than a fallback
+              matters -- `enrolDevice` already checked for an approval and found none, so this screen
+              is reached with *neither* available yet, and stacking them as "try this, else that"
+              would suggest the code is a consolation prize for a failed approval.
+            */}
+            <AwaitApproval
+              server={step.server}
+              fetchImpl={fetchImpl}
+              // Taken off the same bag the enrolment chain uses, rather than a prop of its own: a
+              // test that stubbed one and not the other would have this screen polling a real relay
+              // while the chain above it was fully faked.
+              claimImpl={enrolmentDeps?.claimApproval}
+              pollMs={approvalPollMs}
+              // No `live` guard here: the same reasoning as `RecoverWithCode` applies, and
+              // `AwaitApproval` holds its own -- it stops polling when it unmounts, so this can
+              // only fire from a mounted tree.
+              onApproved={(server) => onSignedIn(server)}
+            />
+            <RecoverWithCode
+              server={step.server}
+              token={step.token}
+              status={step.status}
+              fetchImpl={fetchImpl}
+              onRecovered={(server) => onSignedIn(server)}
+              onSkipped={() => onSignedIn(step.server)}
+            />
+          </div>
         ) : null}
 
         {step.kind === "failed" ? (
@@ -456,6 +476,87 @@ function Line({ onClick, label }: { onClick: () => void; label: string }) {
     </p>
   );
 }
+
+/**
+ * Key material this machine already holds for the identity that is signing in.
+ *
+ * # Why this is not just `relayUrl === relayUrl && userId === userId`
+ *
+ * Without any match, `enrolDevice` takes the "this device holds nothing" branch, so re-authenticating
+ * a relay whose token merely expired demands the recovery code from someone who has never lost
+ * anything -- and "Continue without recovery" then writes a server row with the root dropped, turning
+ * an ordinary re-login into the loss it was trying to avoid.
+ *
+ * The exact-URL match misses a real case, observed on a real machine: **one relay reached at two
+ * URLs is one account**. A gateway on `:8880` and a vite dev server on `:3000` in front of the same
+ * services produced two memberships with the same `userId` and the same `recoveryPublicKey`, and the
+ * second one held `usk: null` -- a duplicate identity manufactured out of a URL difference alone.
+ *
+ * So the fallback matches on the account's own cryptographic identity instead of on how it was
+ * reached. `userId` is a cuid minted by one relay's database and `recoveryPublicKey` is an ed25519
+ * key; two genuinely different relays agreeing on **both** is not something to design around, while
+ * two spellings of one relay agreeing on both is the ordinary case. Requiring the public key as well
+ * as the id is what makes that true -- an id alone could collide across relays in a way a key cannot.
+ *
+ * A membership with no `recoveryPublicKey` recorded is never matched this way: it predates the field,
+ * so there is nothing to compare and inheriting on the id alone would be the collision this avoids.
+ *
+ * # What this does not fix
+ *
+ * The duplicate *row* still exists -- both memberships remain in the list, and `serverId` is still
+ * keyed on `relayUrl`. Collapsing them needs the relay to expose an identity of its own (nothing in
+ * `/version` does today) plus a migration of every stored `serverId`, since those key workspace pins,
+ * per-server contexts and transcript pools. That is tracked as the remainder of this slice; this
+ * removes the harm -- the crippled second membership -- rather than the duplication.
+ */
+export function findExistingIdentity(
+  known: readonly JoinedServer[],
+  relayUrl: string,
+  userId: string,
+): JoinedServer | undefined {
+  const holdsRoot = (server: JoinedServer): boolean =>
+    (server.usk ?? server.recoverySecretKey) !== undefined;
+
+  /*
+   * An exact match wins **only if it holds a root**, and that condition is the fix for the case
+   * this function was written for rather than a refinement of it.
+   *
+   * Raised in review, and it is precisely the reported account: `:8880` held the root and `:3000`
+   * held `usk: null`. Returning the exact row unconditionally hands back the empty one, the
+   * fallback never runs, and signing in through `:3000` again reproduces the very half-identity
+   * this exists to end. The first version did exactly that.
+   */
+  const exact = known.find((server) => server.relayUrl === relayUrl && server.userId === userId);
+  if (exact && holdsRoot(exact)) return exact;
+
+  // Only ever from a membership that actually holds something: inheriting an empty one would set
+  // `existing` to a row with no root and take the same dead-end branch, more slowly.
+  const candidates = known.filter(
+    (server) => server.userId === userId && server.recoveryPublicKey !== undefined && holdsRoot(server),
+  );
+  const [first, ...rest] = candidates;
+  if (first === undefined) return undefined;
+  // Every candidate must agree on the key. Two rows claiming this id with *different* recovery keys
+  // is a state this cannot reason about -- it is the "two identities" confusion itself -- so it
+  // declines rather than guessing which one to carry forward.
+  if (rest.some((server) => server.recoveryPublicKey !== first.recoveryPublicKey)) return undefined;
+  return first;
+}
+
+/*
+ * Not `sameAccount`, and the difference is not an oversight.
+ *
+ * `sameAccount` compares two rows that both already carry a recovery key, which is what deciding
+ * whether *stored* rows are one account requires. Here the incoming side has no key yet -- the
+ * status read that produces one has not happened, because this is what decides what to send *into*
+ * enrolment -- so there is nothing to compare it against and the test has to be one-sided. What the
+ * two share is the trust decision: a matching `userId` plus a recovery key is treated as one
+ * account. `store/context.ts` states the reasoning and its limits once, for both.
+ *
+ * They meet immediately afterwards: `persist(result.server)` reaches `addServer` with a row whose
+ * `recoveryPublicKey` came from the relay's status, at which point `sameAccount` can and does fold
+ * it onto the row this function inherited from.
+ */
 
 /**
  * `${protocol}//${host}`, which is what `probeRelay` hands back and so what a step holds.
