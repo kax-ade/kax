@@ -39,8 +39,7 @@ import { installAssetStudioFixture } from "./assetStudioFixture.js";
 import { installUiStudioFixture } from "./uiStudioFixture.js";
 import { installGodotPlayFixture } from "./godotPlayFixture.js";
 import { installGearZeroSyncFixture } from "./gearZeroSyncFixture.js";
-import gearZeroSyncManifest from "../../../../plugins/gear-zero-sync/manifest.json" with { type: "json" };
-import godotPlayManifest from "../../../../plugins/godot-play/manifest.json" with { type: "json" };
+import { BUNDLED_PLUGIN_ROSTER } from "./pluginRoster.js";
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
@@ -1060,7 +1059,9 @@ function ScenarioOpenUserCard({ sessionId }: { sessionId: string }) {
 }
 
 /** Opens the real Plugin Store details drawer for one plugin and holds the screenshot until its portal is ready. */
-function ScenarioPluginStoreDetails({ plugin = "Asset Studio" }: { plugin?: string }) {
+// The default is the manifest's `name` (`plugins/asset-studio/manifest.json`), which is what the
+// card's aria-label carries; the scenario waited forever on the pre-#624 name.
+function ScenarioPluginStoreDetails({ plugin = "2D Asset Studio" }: { plugin?: string }) {
   const [opened, setOpened] = useState(false);
   const clicked = useRef(false);
 
@@ -3562,113 +3563,6 @@ const MACHINE_MODELS_FRESH: MachineModel[] = [
   { vendor: "gemini", id: "gemini-3-pro", label: "gemini-3-pro", source: "custom" },
 ];
 
-/**
- * The auth half: claude signed in through the CLI, codex pointed at a CADRE profile, gemini bare.
- *
- * The `reference` entries are a *display* of the vendors' own files and nothing here can edit them --
- * which is the property the whole page rests on. Gemini carries none at all, because CADRE reads no
- * gemini configuration: an empty entry list would claim a look that never happened.
- */
-/**
- * The bundled plugins, exactly as `crates/cadred/src/plugins.rs::bundled_manifests`
- * describes them -- kept in step by hand rather than generated, the same way every other roster
- * fixture in this file stands in for a daemon this scenario has none of.
- */
-const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
-  { manifest: godotPlayManifest as MachinePluginStateMsg["manifest"], enabled: false },
-  { manifest: gearZeroSyncManifest as MachinePluginStateMsg["manifest"], enabled: false },
-  {
-    manifest: {
-      id: "asset-studio",
-      name: "2D Asset Studio",
-      version: "0.2.0",
-      engines: { cadre: "*" },
-      description: "FluxSprite game asset studio, hosted as an isolated CADRE plugin.",
-      permissions: ["network", "storage", "downloads"],
-      contributions: [
-        { kind: "editor", id: "asset-studio.editor", title: "2D Asset Studio", entry: "frame/asset-studio.editor.html", scope: { min: "project", max: "session" } },
-        { kind: "service", id: "asset-studio.service", name: "Asset Studio Service", scope: { min: "project", max: "session" } },
-      ],
-    },
-    // Disabled is the default for every plugin on a fresh machine; the `-enabled` scenario is the
-    // one that flips this.
-    enabled: false,
-  },
-  {
-    manifest: {
-      id: "desktop-pet",
-      name: "Desktop Pet",
-      version: "0.1.0",
-      engines: { cadre: "*" },
-      description: "A small companion that floats over the workbench and mirrors what the active session's agent is doing.",
-      permissions: [],
-      contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "frame/desktop-pet.widget.html", scope: { min: "app", max: "app" } }],
-    },
-    enabled: false,
-  },
-  {
-    manifest: {
-      id: "zero-theme",
-      name: "Gear Zero Theme",
-      version: "0.1.0",
-      engines: { cadre: "*" },
-      description: "The Gear Zero look: paper and ink, one blue, hard offset shadows on every raised surface. Recommends Space Grotesk and Space Mono, which CADRE bundles; CJK text falls back to the system font.",
-      permissions: [],
-      contributions: [{
-        kind: "theme",
-        id: "zero-theme.zero",
-        name: "Gear Zero",
-        radius: "12px",
-        density: "comfortable",
-        light: {
-          bg: "#f0eee9", surface: "#ffffff", fg: "#1a1a1a", muted: "#6a6a6a", border: "#1a1a1a",
-          accent: "#2368c4", accentFg: "#ffffff", ok: "#1e7b48", warn: "#8a6400", err: "#b8323d",
-        },
-        dark: {
-          bg: "#1a1a1a", surface: "#262626", fg: "#f0eee9", muted: "#a3a3a3", border: "#e5e2da",
-          accent: "#5b9cf0", accentFg: "#1a1a1a", ok: "#4fc07f", warn: "#e6b422", err: "#ff7b86",
-        },
-        fonts: { display: "Space Grotesk", body: "Space Grotesk", mono: "Space Mono" },
-        surface: { borderWidth: "2px", popShadow: "4px" },
-      }],
-    },
-    enabled: false,
-  },
-  {
-    manifest: {
-      id: "3d-previewer",
-      name: "3D Asset Studio",
-      version: "0.1.0",
-      engines: { cadre: "*" },
-      description: "Upstream PBRRender model viewer for GLB, glTF and FBX assets, hosted as an isolated read-only CADRE plugin.",
-      permissions: [],
-      contributions: [
-        { kind: "editor", id: "3d-previewer.editor", title: "3D Asset Studio", entry: "frame/3d-previewer.editor.html", scope: { min: "project", max: "project" } },
-      ],
-    },
-    enabled: false,
-  },
-  {
-    manifest: {
-      id: "ui-studio",
-      name: "UI Studio",
-      version: "0.6.0",
-      engines: { cadre: "*" },
-      description: "Turns the session's Godot 4 project into a visual asset library and an editable screen-design canvas, then hands the agent a strict implementation contract. Project scripts are never executed and source scenes are never edited.",
-      permissions: ["storage"],
-      contributions: [
-        { kind: "editor", id: "ui-studio.editor", title: "UI Studio", entry: "frame/ui-studio.editor.html", scope: { min: "project", max: "session" } },
-        { kind: "service", id: "ui-studio.service", name: "UI Studio Service", scope: { min: "project", max: "session" } },
-      ],
-      settings: [
-        { key: "godotPath", kind: "text", label: "Godot executable", labels: { "zh-CN": "Godot 可执行文件" }, placeholder: "/Applications/Godot.app/Contents/MacOS/Godot" },
-        { key: "renderTimeoutMs", kind: "text", label: "Render timeout (ms)", labels: { "zh-CN": "渲染超时（毫秒）" }, placeholder: "30000" },
-      ],
-    },
-    enabled: false,
-  },
-];
-
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
   "godot-play": { action: "godot-play:godot-play.editor", title: "Godot Play" },
@@ -3682,6 +3576,13 @@ type PluginOpenTarget = keyof typeof PLUGIN_OPEN_TARGETS;
 /** What the Plugin Store's Apply button sets for the Zero theme, for the scenarios that paint in it. */
 const ZERO_FONTS: FontSelection = { display: "Space Grotesk", body: "Space Grotesk", mono: "Space Mono" };
 
+/**
+ * The auth half: claude signed in through the CLI, codex pointed at a CADRE profile, gemini bare.
+ *
+ * The `reference` entries are a *display* of the vendors' own files and nothing here can edit them --
+ * which is the property the whole page rests on. Gemini carries none at all, because CADRE reads no
+ * gemini configuration: an empty entry list would claim a look that never happened.
+ */
 const MACHINE_PROVIDERS: MachineProvider[] = [
   {
     vendor: "claude",
@@ -9315,7 +9216,7 @@ export const SCENARIOS: Scenario[] = [
           ...controller,
           readMachinePlugins: async (machineId) => {
             store.getState().setMachinePlugins(machineId, BUNDLED_PLUGIN_ROSTER);
-            return { plugins: BUNDLED_PLUGIN_ROSTER };
+            return { plugins: BUNDLED_PLUGIN_ROSTER, broken: [] };
           },
         },
         <PluginStorePage />,
@@ -9341,7 +9242,7 @@ export const SCENARIOS: Scenario[] = [
           ...controller,
           readMachinePlugins: async (machineId) => {
             store.getState().setMachinePlugins(machineId, BUNDLED_PLUGIN_ROSTER);
-            return { plugins: BUNDLED_PLUGIN_ROSTER };
+            return { plugins: BUNDLED_PLUGIN_ROSTER, broken: [] };
           },
         },
         <PluginStorePage />,
@@ -9360,7 +9261,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins: BUNDLED_PLUGIN_ROSTER }),
+          readMachinePlugins: async () => ({ plugins: BUNDLED_PLUGIN_ROSTER, broken: [] }),
         },
         <ScenarioPluginStoreDetails />,
       );
@@ -9380,7 +9281,40 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins }),
+          readMachinePlugins: async () => ({ plugins, broken: [] }),
+        },
+        <PluginStorePage />,
+      );
+    },
+  },
+  {
+    id: "plugin-store-not-loaded",
+    title: "Plugin Store — packages the daemon could not load",
+    description:
+      "The daemon found two directories under its installed root and refused both -- one with a manifest it could "
+      + "not parse, one whose engine range excludes this CADRE -- and the Store names them under the installed strip "
+      + "rather than letting a package a person put there vanish without a word. One roster entry is sideloaded.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({
+        ...plugin,
+        enabled: true,
+        // A package installed from a local directory beside the bundled ones: the badge that says so.
+        installed: plugin.manifest.id === "ui-studio" && plugin.installed
+          ? { ...plugin.installed, source: "path" as const, installedAt: "2026-09-07T14:02:00Z" }
+          : plugin.installed,
+      }));
+      const broken = [
+        { directory: "/home/ada/.cadre/plugins/sprite-tools", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")" },
+        { directory: "/home/ada/.cadre/plugins/legacy-pixel", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)" },
+      ];
+      store.getState().setMachinePlugins("machine-studio", plugins, { broken });
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachinePlugins: async () => ({ plugins, broken }),
         },
         <PluginStorePage />,
       );
@@ -9399,7 +9333,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins }),
+          readMachinePlugins: async () => ({ plugins, broken: [] }),
         },
         <ScenarioPluginStoreDetails plugin="Gear Zero Theme" />,
       );
@@ -9418,7 +9352,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          readMachinePlugins: async () => ({ plugins }),
+          readMachinePlugins: async () => ({ plugins, broken: [] }),
         },
         <PluginStorePage />,
       );

@@ -9,6 +9,7 @@ import type {
   MachineModelDefault,
   MachineModelVersion,
   LoopSchedule,
+  MachinePluginBrokenMsg,
   MachinePluginStateMsg,
   PluginScopeLevelMsg,
   NodeRuntimeResolutionMsg,
@@ -210,14 +211,17 @@ export interface MachineModelsSnapshot {
 /**
  * One machine's whole plugin roster, from one reading of `machine.plugins.result`.
  *
- * Every bundled plugin this build ships, joined against whether each is enabled on this machine --
- * the same join `crates/cadred/src/plugins.rs::PluginsStore::list` performs, echoed back rather
- * than recomputed here.
+ * Every package the daemon loaded from its two roots (bundled and installed --
+ * `crates/cadred/src/plugins/packages.rs::load_roster`), joined against whether each is enabled on
+ * this machine, echoed back rather than recomputed here; and beside it, the directories it found
+ * and could not load. `broken` is always an array: a daemon that predates the loader sends none,
+ * and "none reported" and "none broken" read the same to the Store.
  */
 export interface MachinePluginsSnapshot {
   supportsProjectContext?: boolean;
   supportedLevels?: PluginScopeLevelMsg[];
   plugins: readonly MachinePluginStateMsg[];
+  broken: readonly MachinePluginBrokenMsg[];
 }
 
 /** One plugin's configured settings on a machine: values, and which secrets are set (never their values). */
@@ -2683,7 +2687,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if ((pluginsApplied.get(machineId) ?? 0) >= seq) return;
       pluginsApplied.set(machineId, seq);
     }
-    store.getState().setMachinePlugins(machineId, snapshot.plugins, { supportsProjectContext: snapshot.supportsProjectContext, supportedLevels: snapshot.supportedLevels }, store.getState().active.contextId);
+    store.getState().setMachinePlugins(machineId, snapshot.plugins, { supportsProjectContext: snapshot.supportsProjectContext, supportedLevels: snapshot.supportedLevels, broken: snapshot.broken }, store.getState().active.contextId);
     mirrorMachinePlugins(machineId, snapshot.plugins);
     pluginRoster.set(machineId, { phase: "known" });
   }
@@ -3268,7 +3272,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       });
     }
     if (event.type === "machine.plugins.result") {
-      settlePlugins(event.requestId, event.machineId, event.revision, { plugins: event.plugins, supportsProjectContext: event.supportsProjectContext, supportedLevels: event.supportedLevels });
+      settlePlugins(event.requestId, event.machineId, event.revision, {
+        plugins: event.plugins,
+        supportsProjectContext: event.supportsProjectContext,
+        supportedLevels: event.supportedLevels,
+        broken: event.broken ?? [],
+      });
     }
     if (event.type === "machine.plugins.config.result") {
       settlePluginConfig(event);

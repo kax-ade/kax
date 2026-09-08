@@ -165,6 +165,21 @@ export const workspace = {
     installedCount_other: "{{count}} plugins",
     installedNone: "Nothing installed yet. Pick a plugin below to get started.",
     installedTileAria: "{{plugin}}, installed. View details",
+    /**
+     * Where a package came from, on its tile and card. Only the two sources a person can act on
+     * are named: a bundled package ships with the app and cannot be removed; a sideloaded one was
+     * put there by hand (a URL or a local directory) and is theirs to keep in step. A registry
+     * install is the ordinary case and wears nothing.
+     */
+    badgeBundled: "Bundled",
+    badgeSideloaded: "Sideloaded",
+    /**
+     * Package directories the daemon found and could not load, each with its reason. Named rather
+     * than dropped: a package a person installed that vanished from the catalog with no word would
+     * read as the Store losing it.
+     */
+    notLoaded: "Not loaded",
+    notLoadedLead: "Package directories on {{machine}} that could not be loaded.",
     filterAria: "Filter by contribution type",
     filterAll: "All",
     catalogSection: "Official plugins",

@@ -74,6 +74,35 @@ function contributionName(contribution: Contribution): string {
   return "title" in contribution ? contribution.title : contribution.name;
 }
 
+/**
+ * The provenance badge a tile or card wears, or `undefined` for none.
+ *
+ * Only the sources a person can *do* something about are named: `bundled` ships with the app and
+ * cannot be uninstalled; `url` and `path` were put there by hand, outside any registry, and are
+ * theirs to keep in step. A `registry` install is the ordinary case and wears nothing -- as does an
+ * entry with no `installed` at all, which is a daemon that predates packages.
+ */
+function sourceBadgeKey(plugin: PluginState): MessageKey | undefined {
+  switch (plugin.installed?.source) {
+    case "bundled": return "workspace.pluginStore.badgeBundled";
+    case "url":
+    case "path": return "workspace.pluginStore.badgeSideloaded";
+    default: return undefined;
+  }
+}
+
+/** The small provenance badge itself; nothing when {@link sourceBadgeKey} names none. */
+function SourceBadge({ plugin }: { plugin: PluginState }) {
+  const t = useT();
+  const key = sourceBadgeKey(plugin);
+  if (key === undefined) return null;
+  return (
+    <span data-testid="plugin-source-badge" className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] text-muted-foreground">
+      {t(key)}
+    </span>
+  );
+}
+
 /** A manifest string in the reader's language when the plugin ships one, else as written. */
 function localized(text: string, translations: Readonly<Record<string, string>> | undefined, locale: string): string {
   return translations?.[locale] ?? translations?.[locale.split("-")[0] ?? locale] ?? text;
@@ -541,12 +570,15 @@ export function PluginStorePage({
       : undefined;
   }
 
-  // Every plugin the daemon reports is one this build bundles (`crates/cadred/src/plugins.rs`
-  // embeds the manifests), so the roster *is* the catalog. An allowlist here once hid Desktop Pet
-  // from the only page that can turn a plugin on.
+  // Every plugin the daemon reports is a package it loaded from one of its two roots -- the bundled
+  // packages this build ships and the ones a person installed (`crates/cadred/src/plugins/packages.rs`
+  // reads both) -- so the roster *is* the catalog. An allowlist here once hid Desktop Pet from the
+  // only page that can turn a plugin on. The directories it found and could *not* load are listed
+  // apart, below the installed strip.
   const catalogPlugins = plugins ?? [];
   const selected = catalogPlugins.find((plugin) => plugin.manifest.id === selectedId);
   const installedPlugins = catalogPlugins.filter((plugin) => plugin.enabled);
+  const notLoaded = machine?.pluginsBroken ?? [];
 
   // The filter offers only the kinds the catalog actually has, in a fixed order, so a build with
   // no theme plugin does not show a "Theme" pill that can only ever empty the list. A chosen kind
@@ -734,12 +766,37 @@ export function PluginStorePage({
                   >
                     <PluginIcon machineId={machineId} plugin={plugin} className="h-12 w-12" />
                     <span className="w-full text-xs font-medium leading-snug [overflow-wrap:anywhere]">{plugin.manifest.name}</span>
+                    <SourceBadge plugin={plugin} />
                   </button>
                 </li>
               ))}
             </ul>
           )}
         </section>
+
+        {/*
+          What the daemon found and refused. Directory and reason verbatim, in monospace, because
+          both are the daemon's own words about a path on its disk -- the reader's next move is to
+          open that directory, and a paraphrase would cost them the exact file name in the reason.
+          No action yet: Uninstall for a broken directory arrives with the install command.
+        */}
+        {notLoaded.length > 0 ? (
+          <section aria-labelledby="plugin-store-not-loaded" className="grid gap-4">
+            <SectionHeading
+              id="plugin-store-not-loaded"
+              title={t("workspace.pluginStore.notLoaded")}
+              aside={t("workspace.pluginStore.notLoadedLead", { machine: machineName })}
+            />
+            <ul className="grid gap-2">
+              {notLoaded.map((entry) => (
+                <li key={entry.directory} className="grid gap-1 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs">
+                  <code className="break-all font-mono font-medium">{entry.directory}</code>
+                  <code className="break-words font-mono text-muted-foreground">{entry.reason}</code>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
 
         <section aria-labelledby="plugin-store-catalog" className="grid gap-4">
           {kinds.length > 1 ? (
@@ -823,6 +880,7 @@ export function PluginStorePage({
                               <span>{t("workspace.pluginStore.installed")}</span>
                             </span>
                           ) : null}
+                          <SourceBadge plugin={plugin} />
                           {availability ? (
                             <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] text-muted-foreground">{availability}</span>
                           ) : null}
