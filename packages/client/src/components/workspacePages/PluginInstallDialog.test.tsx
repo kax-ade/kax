@@ -59,6 +59,22 @@ describe("PluginInstallDialog", () => {
     expect(within(dialog).getByText(url).tagName).toBe("CODE");
   });
 
+  /**
+   * A file is read, a URL is downloaded, and this dialog says which. Its whole job is to state
+   * accurately what is about to happen, and one shared "download and unpack" sentence told a person
+   * picking a local file that CADRE was about to go to the network.
+   */
+  it("says what it will actually do: read a local file, download a URL", () => {
+    mount({ kind: "path", path: "/home/dee/hello-frame-1.0.0.tgz" });
+    expect(within(screen.getByRole("dialog")).getByText("CADRE will read and unpack it on Studio.")).toBeDefined();
+    expect(within(screen.getByRole("dialog")).queryByText(/download/)).toBeNull();
+  });
+
+  it("says it will download a URL", () => {
+    mount({ kind: "url", url: "https://example.com/hello-frame-1.0.0.tgz" });
+    expect(within(screen.getByRole("dialog")).getByText("CADRE will download and unpack it on Studio.")).toBeDefined();
+  });
+
   /** No plugin name anywhere: there is no manifest before the install, and a file name is not one. */
   it("names the machine the package is going onto", () => {
     mount({ kind: "url", url: "https://example.com/p.tgz" });

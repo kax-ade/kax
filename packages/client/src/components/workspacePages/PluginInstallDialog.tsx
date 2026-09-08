@@ -52,7 +52,18 @@ export function PluginInstallDialog({
         <DialogHeader>
           <DialogTitle>{t("workspace.pluginStore.packageConfirmTitle")}</DialogTitle>
           <DialogDescription>
-            {t("workspace.pluginStore.packageConfirmLead", { machine: machineName })}
+            {/*
+              Per source, because only one of the two is true: a `path` names a file already on that
+              machine's disk and nothing is fetched, while a URL is downloaded over the daemon's own
+              link. Saying "download" for a local file would be inaccurate in the one dialog whose
+              whole job is to state accurately what is about to happen.
+            */}
+            {t(
+              source.kind === "path"
+                ? "workspace.pluginStore.packageConfirmLeadFile"
+                : "workspace.pluginStore.packageConfirmLead",
+              { machine: machineName },
+            )}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-3 text-sm">

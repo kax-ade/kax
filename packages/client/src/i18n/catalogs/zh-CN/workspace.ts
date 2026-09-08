@@ -197,6 +197,7 @@ export const workspace = {
     packageUrlTooLong: "这个网址太长，无法发送。",
     packageConfirmTitle: "要添加这个插件包吗？",
     packageConfirmLead: "CADRE 将在 {{machine}} 上下载并解包。",
+    packageConfirmLeadFile: "CADRE 将在 {{machine}} 上读取并解包。",
     packageConfirmSource: "来源",
     packageConfirmPermissions: "此版本会授予插件声明的所有权限；服务将以与守护进程相同的权限运行。",
     packageConfirmAdd: "添加",
