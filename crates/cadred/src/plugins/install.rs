@@ -1,4 +1,6 @@
-//! Installing one plugin package: fetch, verify, unpack, validate, publish.
+//! Installing one plugin package: fetch, verify, unpack, validate, publish. And removing one again
+//! ([`PluginsShared::uninstall`]), which lives here because it undoes exactly what this file does and
+//! shares the claim that keeps two commands for one plugin from interleaving.
 //!
 //! Spec: docs/superpowers/specs/2026-09-08-plugin-packages-design.md §2.2.
 //!
@@ -73,6 +75,22 @@ pub enum InstallSource {
     /// An archive **or an unpacked package directory** already on this machine's disk. A directory is
     /// copied, never moved: the caller's build tree is not the daemon's to consume.
     Path(PathBuf),
+}
+
+/// Which package an uninstall names.
+///
+/// Two ways, because a package that will not load has no id to be named by. The wire carries exactly
+/// this pair (`machine.plugins.uninstall` takes one of `pluginId` / `directory`, `validateUninstall`
+/// refuses both and neither).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UninstallTarget {
+    /// Whatever provides this plugin id: the installed package, or -- when only the app's own copy
+    /// does -- the bundled one, which is switched off rather than deleted.
+    Id(String),
+    /// One directory **relative to the plugins root**, `/`-joined, as the roster reported it
+    /// (`<id>/<version>`): how a caller removes a package too broken to read an id out of, or a
+    /// version directory `installed.json` does not account for.
+    Directory(String),
 }
 
 /// What an install did.
@@ -263,6 +281,90 @@ impl PluginsShared {
         drop(claim);
         self.publish_roster();
         Ok(InstallOutcome { plugin_id, version, replaced })
+    }
+
+    /// Remove one package, and publish the roster that is left.
+    ///
+    /// # What each target does
+    ///
+    /// An **installed** id is undone in the order that leaves nothing half-done: the router is
+    /// detached (a package that is gone has nothing to route to, and its supervisor's child would
+    /// otherwise answer out of a directory that no longer exists until it idled out), the enable bit
+    /// is cleared, the record leaves `installed.json` through [`paths::update_installed_plugins`] --
+    /// read-modify-write under the plugin lock, the only correct way to touch that file -- and the
+    /// files go last. Every version directory under `plugins/<id>/` goes, not only the recorded one:
+    /// the person asked for this plugin to be gone, and an unrecorded sibling left behind is what the
+    /// roster would then report as broken. `Directory` is the target for removing *one* version.
+    ///
+    /// A **bundled** id clears the enable bit and stops. Those files are the application's, not the
+    /// daemon's -- deleting them would vandalise the app bundle and break the next enable, since a
+    /// bundled plugin must come back the moment it is switched on again.
+    ///
+    /// A **directory** is joined onto the plugins root, canonicalized, and required to stay inside the
+    /// canonicalized root. Both halves are load-bearing: the grammar refuses `..` and an absolute path
+    /// lexically, and the canonical check refuses what the grammar cannot see -- a planted directory
+    /// **symlink**, whose segments are as plain as any package's. Only what the canonical check
+    /// admitted is removed, so the path deleted is the path checked.
+    ///
+    /// `installed.json` is deliberately not touched by a `Directory`: this target is for disk the index
+    /// does not account for, and a caller who names the directory the index *does* name gets a roster
+    /// that says so ("installed.json says ... but the package is not there"), which is truthful and
+    /// fixable by uninstalling the id.
+    ///
+    /// # Errors
+    ///
+    /// One sentence for a person, naming the plugin or the relative directory and **never a path the
+    /// daemon chose**: this reaches whoever asked, who may be a collaborator over a relay. Nothing is
+    /// removed by a refusal.
+    pub async fn uninstall(self: &Arc<Self>, target: UninstallTarget) -> Result<(), String> {
+        // Serialised against an install of the same plugin -- a double click on Uninstall behind a
+        // slow download must not have one command's `rename` land inside the other's
+        // `remove_dir_all`. The id is the first segment of a directory by construction of the layout.
+        // Claimed with `None`, so an uninstall never shows up in `installing()`.
+        let key = match &target {
+            UninstallTarget::Id(plugin_id) => plugin_id.clone(),
+            UninstallTarget::Directory(relative) => relative.split('/').next().unwrap_or_default().to_string(),
+        };
+        let claim = self.claim(format!("plugin:{key}"), None).await;
+
+        let state_dir = self.state_dir().to_path_buf();
+        match &target {
+            UninstallTarget::Id(plugin_id) => {
+                // The id becomes two path segments (`plugins/<id>/<version>`) on the way to a
+                // `remove_dir_all`, so it is held to the grammar before it is joined -- and a
+                // refusal here has read nothing and removed nothing.
+                if !packages::is_plugin_id(plugin_id) {
+                    return Err(format!("{plugin_id:?} is not a plugin id"));
+                }
+                let installed = paths::read_installed_plugins(&state_dir).plugins.contains_key(plugin_id);
+                if !installed && self.package(plugin_id).is_none() {
+                    return Err(format!("{plugin_id} is not installed on this machine"));
+                }
+                if installed {
+                    self.detach_service(plugin_id);
+                }
+                paths::set_plugin_enabled(&state_dir, plugin_id, false)
+                    .map_err(|err| format!("{plugin_id} could not be turned off: {err}"))?;
+                if installed {
+                    let (id, state_dir) = (plugin_id.clone(), state_dir.clone());
+                    tokio::task::spawn_blocking(move || remove_installed(&state_dir, &id))
+                        .await
+                        .map_err(|err| format!("{plugin_id} could not be removed: {err}"))??;
+                }
+            }
+            UninstallTarget::Directory(relative) => {
+                let relative = relative.clone();
+                tokio::task::spawn_blocking(move || remove_package_directory(&state_dir, &relative))
+                    .await
+                    .map_err(|err| format!("this package directory could not be removed: {err}"))??;
+            }
+        }
+
+        // Released before the broadcast, as an install's is: the roster every window receives is the
+        // one this machine has now, with nothing of this command still in flight.
+        drop(claim);
+        self.publish_roster();
+        Ok(())
     }
 
     /// Claim `key` for the caller, waiting for whoever holds it first.
@@ -466,6 +568,57 @@ fn publish(
         eprintln!("[cadre] {plugin_id} was installed but could not be enabled: {err}");
     }
     Ok(replaced)
+}
+
+/// Drop one installed plugin's record and then every version directory it has.
+///
+/// The record first: an index naming a directory that is not there is what a roster reports as broken,
+/// while a directory nothing names it reports as unrecorded -- and if the removal below fails halfway
+/// (a file locked by a running child, on Windows), unrecorded is the state a person can act on.
+///
+/// Blocking: a read-modify-write under the plugin lock, and a tree removal.
+fn remove_installed(state_dir: &Path, plugin_id: &str) -> Result<(), String> {
+    paths::update_installed_plugins(state_dir, |index| index.plugins.remove(plugin_id).is_some())
+        .map_err(|err| format!("{plugin_id} could not be removed from this machine's plugin index: {err}"))?;
+    let dir = paths::plugins_dir(state_dir).join(plugin_id);
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => Ok(()),
+        // Already gone is the outcome asked for: a record whose directory a person deleted by hand.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("{plugin_id}'s files could not be removed: {err}")),
+    }
+}
+
+/// Remove one directory under the plugins root, named relative to it.
+///
+/// Three checks, and each one catches something the others cannot:
+///
+/// 1. **The grammar** ([`packages::stays_inside`]): plain `/`-joined segments, no `.` or `..`, no `\`
+///    or `:` inside one. Lexical, so it refuses `../x` and `C:/Windows` before anything is joined.
+/// 2. **Existence**, as a directory. A refusal here has removed nothing and names only what the caller
+///    sent.
+/// 3. **Canonical containment**: the resolved path must lie inside the resolved root. This is the check
+///    the grammar cannot make -- a directory *symlink* under the root has segments as plain as any
+///    package's, and joining `escape` onto the root reaches wherever it points. What is removed is the
+///    canonical path, so the path checked is the path deleted.
+///
+/// Blocking: `canonicalize` and a tree removal.
+fn remove_package_directory(state_dir: &Path, relative: &str) -> Result<(), String> {
+    let outside = || format!("{relative:?} is not a package directory inside this machine's plugins root");
+    if !packages::stays_inside(relative) {
+        return Err(outside());
+    }
+    let root = paths::plugins_dir(state_dir);
+    let dir = relative.split('/').fold(root.clone(), |path, segment| path.join(segment));
+    if !dir.is_dir() {
+        return Err(format!("there is no plugin package directory {relative:?} on this machine"));
+    }
+    let root = std::fs::canonicalize(&root).map_err(|_| outside())?;
+    let resolved = std::fs::canonicalize(&dir).map_err(|_| outside())?;
+    if !resolved.starts_with(&root) || resolved == root {
+        return Err(outside());
+    }
+    std::fs::remove_dir_all(&resolved).map_err(|err| format!("{relative:?} could not be removed: {err}"))
 }
 
 /// The staging directory, removed when this goes out of scope.
@@ -1078,6 +1231,176 @@ mod tests {
         assert_eq!(versions_on_disk(&state, "hello-frame"), ["1.0.0"]);
         assert_eq!(staging_left(&state), Vec::<String>::new());
         assert!(shared.installing().is_empty(), "and nothing is installing afterwards");
+    }
+
+    /// A directory symlink, or `None` on a platform (or an account) that cannot plant one.
+    ///
+    /// Windows needs `SeCreateSymbolicLinkPrivilege`, which a normal account does not have: the call
+    /// fails with raw OS error 1314, whose `ErrorKind` is `Uncategorized` -- **not**
+    /// `PermissionDenied` -- so it cannot be matched on and the only honest thing is to try it.
+    fn plant_directory_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+        #[cfg(windows)]
+        {
+            match std::os::windows::fs::symlink_dir(target, link) {
+                Ok(()) => return Ok(()),
+                // A **junction** is the unprivileged way to plant a directory reparse point on
+                // Windows, and `canonicalize` resolves one exactly as it resolves a symlink -- so the
+                // escape this case exists for is reachable here after all, without the privilege.
+                Err(err) => {
+                    use std::os::windows::process::CommandExt as _;
+                    let mut mklink = std::process::Command::new("cmd");
+                    mklink.args(["/c", "mklink", "/J"]).arg(link).arg(target);
+                    // `CREATE_NO_WINDOW`, the rule `tests/no_console_flash.rs` holds every spawn in
+                    // this tree to: a test has no more business flashing a console than the daemon.
+                    mklink.creation_flags(0x0800_0000);
+                    let made = mklink.output().map_err(|_| err)?;
+                    return if made.status.success() && link.exists() {
+                        Ok(())
+                    } else {
+                        Err(std::io::Error::other(format!(
+                            "neither a symlink ({}) nor a junction ({}) could be planted",
+                            std::os::windows::fs::symlink_dir(target, link).unwrap_err(),
+                            String::from_utf8_lossy(&made.stderr).trim()
+                        )))
+                    };
+                }
+            }
+        }
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, link);
+        #[cfg(not(any(windows, unix)))]
+        return Err(std::io::Error::other("no symlinks on this platform"));
+    }
+
+    /// Uninstalling what was installed: the router goes, the bit goes, the record goes, the files go.
+    ///
+    /// The router first and by name (`detach_service`), because a package that is gone has nothing to
+    /// route to -- and its supervisor's child would otherwise go on answering out of a directory that
+    /// no longer exists until it idled out.
+    #[tokio::test]
+    async fn uninstalling_an_installed_package_removes_its_router_bit_record_and_files() {
+        let (state, shared) = shared_for("uninstall-installed");
+        let dir = scratch("uninstall-installed");
+        let mut with_service = fixture_manifest();
+        with_service["contributions"].as_array_mut().unwrap().push(node_service_contribution());
+        std::fs::write(dir.join("p.tgz"), tar_gz(&node_service_files(&with_service))).unwrap();
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+        shared.install(InstallSource::Path(dir.join("p.tgz")), &deps).await.expect("installed");
+        let router = shared.service("hello-frame").expect("routed");
+
+        shared.uninstall(UninstallTarget::Id("hello-frame".into())).await.expect("uninstalled");
+
+        assert!(shared.service("hello-frame").is_none(), "the router is gone");
+        assert_eq!(router.generation(), 1, "and was settled off on the way out");
+        assert!(!paths::plugins_dir(&state).join("hello-frame").exists(), "and every version directory with it");
+        assert!(!paths::read_installed_plugins(&state).plugins.contains_key("hello-frame"), "installed.json no longer holds it");
+        assert!(!crate::plugins::is_enabled(&state, "hello-frame"), "and the enable bit is cleared");
+        let roster = shared.roster();
+        assert!(!roster.packages.contains_key("hello-frame"), "the roster no longer lists it");
+        assert!(roster.broken.is_empty(), "and nothing is left behind to report: {:?}", roster.broken);
+    }
+
+    /// A **bundled** package is not the daemon's to delete: uninstall clears its enable bit and stops
+    /// there. The files belong to the app's own install tree, and the plugin has to come back the
+    /// moment it is switched on again -- deleting them would break the next enable and, on the desktop,
+    /// vandalise the application bundle.
+    #[tokio::test]
+    async fn uninstalling_a_bundled_package_only_turns_it_off_and_leaves_its_files_alone() {
+        let (state, shared) = shared_for("uninstall-bundled");
+        let bundled = shared.roots().bundled.clone().expect("a bundled root");
+        paths::set_plugin_enabled(&state, "desktop-pet", true).unwrap();
+
+        shared.uninstall(UninstallTarget::Id("desktop-pet".into())).await.expect("switched off");
+
+        assert!(!crate::plugins::is_enabled(&state, "desktop-pet"), "the enable bit is cleared");
+        assert!(bundled.join("desktop-pet").join("manifest.json").is_file(), "the package directory is untouched");
+        let roster = shared.roster();
+        assert!(roster.packages.contains_key("desktop-pet"), "and the roster still lists it, disabled");
+        assert!(roster.broken.is_empty(), "{:?}", roster.broken);
+    }
+
+    /// By directory: how a package too broken to read an id out of is removed, and the two ways that
+    /// is refused.
+    ///
+    /// The grammar (`PluginPackageDirectory`, re-checked here) stops `..` and an absolute path. It
+    /// cannot stop a **symlink**, whose segments are as plain as any other's -- that is what the
+    /// canonical containment check is for, and it is the check a reviewer should try deleting.
+    #[tokio::test]
+    async fn uninstalling_by_directory_removes_a_planted_package_and_refuses_anything_outside_the_root() {
+        let (state, shared) = shared_for("uninstall-directory");
+        // An orphan: a directory under the plugins root that `installed.json` does not name, which is
+        // exactly what the roster reports as broken and what this target exists to clear.
+        let planted = paths::plugin_package_dir(&state, "hello-frame", "1.0.0");
+        std::fs::create_dir_all(planted.join("frame")).unwrap();
+        for (name, contents) in files(None, &[]) {
+            let path = name.split('/').fold(planted.clone(), |path, segment| path.join(segment));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+        assert_eq!(
+            shared.roster().broken.iter().map(|entry| entry.directory.clone()).collect::<Vec<_>>(),
+            ["hello-frame/1.0.0"],
+            "the roster names it the way this command takes it"
+        );
+
+        shared.uninstall(UninstallTarget::Directory("hello-frame/1.0.0".into())).await.expect("removed");
+        assert!(!planted.exists());
+        assert!(shared.roster().broken.is_empty());
+
+        // A directory that is not there: refused by name, and the refusal carries no absolute path.
+        let before = world(&state, &shared);
+        let absent = shared
+            .uninstall(UninstallTarget::Directory("hello-frame/9.9.9".into()))
+            .await
+            .expect_err("nothing to remove");
+        assert!(absent.contains("hello-frame/9.9.9"), "{absent}");
+        assert!(!absent.contains(&state.display().to_string()), "no daemon path in it: {absent}");
+        assert_eq!(world(&state, &shared), before, "nothing was removed");
+
+        // A traversal, which the wire grammar refuses and this refuses again: the daemon is not the
+        // only caller of its own API, and this one joins the string onto a path it then deletes.
+        let outside = scratch("uninstall-outside");
+        std::fs::write(outside.join("secret.txt"), "not the daemon's").unwrap();
+        for escape in ["../../secret.txt", "/etc", "a/../../b", "C:/Windows"] {
+            let refused = shared.uninstall(UninstallTarget::Directory(escape.into())).await.expect_err(escape);
+            assert!(refused.contains("plugins root") || refused.contains("not a package directory"), "{escape}: {refused}");
+            assert_eq!(world(&state, &shared), before, "{escape}: nothing was removed");
+        }
+        assert!(outside.join("secret.txt").is_file());
+
+        // And the case only the *canonical* check can catch: a directory symlink out of the root.
+        let link = paths::plugins_dir(&state).join("escape");
+        match plant_directory_symlink(&outside, &link) {
+            Ok(()) => {
+                // Taken with the link in place, so the only difference a failure can show is what the
+                // uninstall did -- the link itself is expected to be there in both snapshots.
+                let planted_world = world(&state, &shared);
+                let refused = shared.uninstall(UninstallTarget::Directory("escape".into())).await.expect_err("symlink");
+                assert!(refused.contains("plugins root") || refused.contains("not a package directory"), "{refused}");
+                assert!(outside.join("secret.txt").is_file(), "and what it pointed at is still there");
+                assert_eq!(world(&state, &shared), planted_world, "and nothing under the root was removed either");
+                std::fs::remove_dir(&link).unwrap();
+            }
+            // Skipped out loud, not silently passed: on Windows a symlink needs
+            // SeCreateSymbolicLinkPrivilege (raw OS error 1314, whose `ErrorKind` is `Uncategorized`
+            // rather than `PermissionDenied`, so it cannot be matched on), which a normal account does
+            // not have. The assertion above runs wherever one *can* be planted -- CI's Linux runner.
+            Err(err) => eprintln!("[test] symlink escape not exercised here: {err}"),
+        }
+    }
+
+    /// An id nothing on this machine provides: refused by name, and nothing else happens. The
+    /// sentence names the plugin, never a path, because it travels to whoever asked.
+    #[tokio::test]
+    async fn uninstalling_a_plugin_that_is_not_here_refuses_by_name_and_changes_nothing() {
+        let (state, shared) = shared_for("uninstall-absent");
+        let before = world(&state, &shared);
+        for id in ["sprite-tools", "../evil", "Hello_Frame"] {
+            let refused = shared.uninstall(UninstallTarget::Id(id.into())).await.expect_err(id);
+            assert!(refused.contains(id), "{id}: {refused}");
+            assert!(!refused.contains(&state.display().to_string()), "{id}: no daemon path in it: {refused}");
+            assert_eq!(world(&state, &shared), before, "{id}: nothing changed");
+        }
     }
 
     #[test]
