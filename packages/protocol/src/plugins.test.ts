@@ -411,6 +411,14 @@ describe("machine.plugins.install / uninstall", () => {
     expect(install({ kind: "torrent", url: "https://x/y.tgz" })).toBe(false);
   });
 
+  // A registry base is fetched by the daemon exactly as a `url` source is, so it carries the same
+  // scheme guard: `z.string().url()` alone admits `file:` and `ftp:`, which would turn "where do I
+  // resolve a plugin id" into "read this off the daemon's own disk" once the registry lands.
+  it("refuses a registry that is not reached over http", () => {
+    expect(install({ kind: "registry", registry: "file:///c:/r", pluginId: "a", version: "1.0.0" })).toBe(false);
+    expect(install({ kind: "registry", registry: "ftp://r", pluginId: "a", version: "1.0.0" })).toBe(false);
+  });
+
   it("names a package directory as plain segments under the plugins root, never a path out of it", () => {
     expect(PluginPackageDirectory.safeParse("hello-frame/1.0.0").success).toBe(true);
     for (const bad of ["../x", "/abs", "C:/abs", "a//b", "a/../b", ".hidden", ""]) {

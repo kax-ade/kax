@@ -5907,7 +5907,8 @@
         "registry": {
           "type": "string",
           "format": "uri",
-          "maxLength": 2048
+          "maxLength": 2048,
+          "pattern": "^https?:\\/\\/"
         },
         "pluginId": {
           "$ref": "#/$defs/PluginId"
