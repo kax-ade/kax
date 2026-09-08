@@ -350,6 +350,12 @@ export class MultiMachineTransport implements SessionTransport {
       // A package file is read from the one machine that holds the package; broadcasting would
       // make every machine in the pool stream its own copy back at the same `requestId`.
       case "machine.plugins.asset.read":
+      // And the pair that changes what a machine has installed, for the sharpest form of the
+      // `machine.node.install` reason: broadcasting an install would download and unpack one
+      // person's package onto every machine in the pool, and broadcasting an uninstall would
+      // delete it off all of them. A package lives on one machine's disk; the machine is named.
+      case "machine.plugins.install":
+      case "machine.plugins.uninstall":
       case "machine.node.read":
       case "machine.node.write":
       case "machine.node.install":

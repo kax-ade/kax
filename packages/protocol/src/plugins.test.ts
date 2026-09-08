@@ -2,9 +2,11 @@ import { describe, it, expect } from "vitest";
 import {
   MachinePluginState,
   MachinePluginsAssetReadCmd,
+  MachinePluginsInstallCmd,
   MachinePluginsReadCmd,
   MachinePluginsResult,
   MachinePluginsSetEnabledCmd,
+  type MachinePluginsUninstallCmdMsg,
   PLUGIN_ASSET_CHUNK,
   PluginCall,
   PluginContribution,
@@ -13,10 +15,12 @@ import {
   PluginContributionTheme,
   PluginError,
   PluginManifest,
+  PluginPackageDirectory,
   PluginPermission,
   PluginResult,
   PluginScope,
   validatePluginManifest,
+  validateUninstall,
 } from "./plugins.js";
 
 const editorContribution = {
@@ -388,5 +392,38 @@ describe("plugin.call / result / error", () => {
       message: "unknown contribution",
     };
     expect(PluginError.parse(msg)).toEqual(msg);
+  });
+});
+
+describe("machine.plugins.install / uninstall", () => {
+  const install = (source: unknown) =>
+    MachinePluginsInstallCmd.safeParse({ type: "machine.plugins.install", machineId: "m-1", source, requestId: "r-1" }).success;
+
+  it("takes a registry entry, a URL or a local path as its source", () => {
+    expect(install({ kind: "url", url: "https://x/y.tgz" })).toBe(true);
+    expect(install({ kind: "path", path: "C:/x/y.tgz" })).toBe(true);
+    expect(install({ kind: "registry", registry: "https://r", pluginId: "a", version: "1.0.0" })).toBe(true);
+  });
+
+  it("refuses a non-http URL, an unparseable registry version and an unknown kind", () => {
+    expect(install({ kind: "url", url: "ftp://x/y.tgz" })).toBe(false);
+    expect(install({ kind: "registry", registry: "https://r", pluginId: "a", version: "1.0" })).toBe(false);
+    expect(install({ kind: "torrent", url: "https://x/y.tgz" })).toBe(false);
+  });
+
+  it("names a package directory as plain segments under the plugins root, never a path out of it", () => {
+    expect(PluginPackageDirectory.safeParse("hello-frame/1.0.0").success).toBe(true);
+    for (const bad of ["../x", "/abs", "C:/abs", "a//b", "a/../b", ".hidden", ""]) {
+      expect(PluginPackageDirectory.safeParse(bad).success, bad).toBe(false);
+    }
+  });
+
+  it("uninstalls by plugin id or by directory, and rejects both together or neither", () => {
+    const cmd = (rest: Record<string, unknown>) =>
+      ({ type: "machine.plugins.uninstall", machineId: "m-1", requestId: "r-1", ...rest }) as MachinePluginsUninstallCmdMsg;
+    expect(validateUninstall(cmd({ pluginId: "asset-studio" }))).toEqual([]);
+    expect(validateUninstall(cmd({ directory: "asset-studio/1.0.0" }))).toEqual([]);
+    expect(validateUninstall(cmd({ pluginId: "asset-studio", directory: "asset-studio/1.0.0" }))).toHaveLength(1);
+    expect(validateUninstall(cmd({}))).toHaveLength(1);
   });
 });

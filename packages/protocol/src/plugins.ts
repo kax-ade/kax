@@ -572,3 +572,126 @@ export type MachinePluginsAssetReadCmdMsg = z.infer<typeof MachinePluginsAssetRe
 export const PLUGIN_ASSET_CHUNK = "plugin.asset.chunk";
 /** The largest package file the daemon will stream. */
 export const PLUGIN_ASSET_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Fetch a package from a registry by id and version.
+ *
+ * Accepted by this schema, and **refused by the daemon in this release**: there is no registry to
+ * resolve `pluginId`/`version` against yet, so a daemon that receives one answers with an error
+ * rather than an install. The branch is here now because the wire is the thing that has to be
+ * agreed before both ends exist — when the registry service lands, an already-shipped client can
+ * send this without a protocol bump. Do not read its presence as working support.
+ */
+export const PluginInstallSourceRegistry = z.object({
+  kind: z.literal("registry"),
+  registry: z.string().url().max(2048),
+  pluginId: PluginId,
+  version: PluginVersion,
+});
+export type PluginInstallSourceRegistryMsg = z.infer<typeof PluginInstallSourceRegistry>;
+/**
+ * Download a package archive from a URL the person pasted. `http`/`https` only: the daemon fetches
+ * this itself, so a scheme it would hand to some other handler (`file:`, and anything a URL parser
+ * admits that a fetch stack might resolve locally) is a way to make the daemon read its own disk
+ * through a field that reads like a download.
+ */
+export const PluginInstallSourceUrl = z.object({
+  kind: z.literal("url"),
+  url: z.string().url().max(2048).regex(/^https?:\/\//),
+});
+export type PluginInstallSourceUrlMsg = z.infer<typeof PluginInstallSourceUrl>;
+/**
+ * Install from an archive already on the daemon's disk — how a plugin author tries a build without
+ * publishing it. An arbitrary absolute path, deliberately: the caller is naming a file on the
+ * machine they are installing to, and the daemon's own share-role check is what decides whether
+ * they may. Contrast `PluginPackageDirectory`, which names a place the daemon *owns*.
+ */
+export const PluginInstallSourcePath = z.object({
+  kind: z.literal("path"),
+  path: z.string().min(1).max(4096),
+});
+export type PluginInstallSourcePathMsg = z.infer<typeof PluginInstallSourcePath>;
+
+// One exported const per branch, for the reason `PluginContribution` gives: an inline object
+// literal emits as an anonymous JSON Schema object a struct generator has no name for.
+export const PluginInstallRequest = z.discriminatedUnion("kind", [
+  PluginInstallSourceRegistry,
+  PluginInstallSourceUrl,
+  PluginInstallSourcePath,
+]);
+export type PluginInstallRequestMsg = z.infer<typeof PluginInstallRequest>;
+
+/**
+ * Install a package onto a machine. `requestId` is required rather than optional, unlike the
+ * roster's read: an install takes long enough that the client has to be able to match the answer
+ * to the attempt, and a second install started meanwhile must not settle the first one's promise.
+ *
+ * The reply is the roster (`machine.plugins.result`), so a caller learns what it now has rather
+ * than only that something happened.
+ */
+export const MachinePluginsInstallCmd = z.object({
+  type: z.literal("machine.plugins.install"),
+  machineId: MachineId,
+  source: PluginInstallRequest,
+  requestId: RequestId,
+});
+export type MachinePluginsInstallCmdMsg = z.infer<typeof MachinePluginsInstallCmd>;
+
+/**
+ * One package directory, **relative to the daemon's plugins root**: a sequence of plain segments,
+ * each starting with a letter or a digit, so it can be neither absolute (`/x`, `C:/x`) nor a
+ * traversal (`../x`, `a/../b`) nor a dotfile, and empty segments (`a//b`) are out too.
+ *
+ * The grammar buys two things, and the second is the point. A caller cannot name a place outside
+ * the root — but also, the daemon holding to this shape means it **never has an absolute path to
+ * send back**. A review found the roster shipping the daemon's own absolute package paths to every
+ * relay role, which handed anyone who could read a roster the machine's username and the shape of
+ * its checkout; a root-relative name is the fix, and it is a fix only while nothing is allowed to
+ * widen this regex back into "any string that happens to be under the root".
+ */
+export const PluginPackageDirectory = z
+  .string()
+  .min(1)
+  .max(256)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/);
+
+/**
+ * Remove an installed package. Named either by `pluginId` — remove whatever provides that id — or
+ * by `directory`, which is how a caller removes one of two installed versions, or a package so
+ * broken the daemon could not read an id out of it (`MachinePluginBroken` reports a directory for
+ * exactly that reason). Exactly one of the two: see `validateUninstall`.
+ *
+ * A bundled package cannot be uninstalled; the daemon refuses that rather than deleting out of its
+ * own install tree.
+ */
+export const MachinePluginsUninstallCmd = z.object({
+  type: z.literal("machine.plugins.uninstall"),
+  machineId: MachineId,
+  pluginId: PluginId.optional(),
+  directory: PluginPackageDirectory.optional(),
+  requestId: RequestId,
+});
+export type MachinePluginsUninstallCmdMsg = z.infer<typeof MachinePluginsUninstallCmd>;
+
+/**
+ * The one cross-field rule an uninstall has: exactly one of `pluginId` and `directory`. Neither
+ * names nothing; both could name two different packages, and a daemon guessing which the caller
+ * meant would delete by coin flip.
+ *
+ * A function beside the schema rather than a `.superRefine` on it, for the reason
+ * `validatePluginManifest` gives: a refinement is invisible to the JSON Schema emitter, and the
+ * emit is fenced — `schema/fence.test.ts` makes every refinement pay for itself by being
+ * transcribed into `refinements.json`, fuzzed and vectored, and the generated Rust struct would
+ * still carry both fields as `Option` whatever the rule said. The daemon applies this rule in
+ * Rust; a client can apply it here before sending. Run it after `MachinePluginsUninstallCmd.parse`,
+ * never instead of it.
+ */
+export const validateUninstall = (cmd: MachinePluginsUninstallCmdMsg): string[] => {
+  const named = [cmd.pluginId, cmd.directory].filter((value) => value !== undefined).length;
+  if (named === 1) return [];
+  return [
+    named === 0
+      ? "an uninstall must name either a pluginId or a directory"
+      : "an uninstall must name either a pluginId or a directory, not both",
+  ];
+};

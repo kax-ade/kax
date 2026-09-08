@@ -1111,6 +1111,10 @@ pub enum ClientCommand {
     MachinePluginsConfigWriteCmd(MachinePluginsConfigWriteCmd),
     /// `type`: `machine.plugins.asset.read`
     MachinePluginsAssetReadCmd(MachinePluginsAssetReadCmd),
+    /// `type`: `machine.plugins.install`
+    MachinePluginsInstallCmd(MachinePluginsInstallCmd),
+    /// `type`: `machine.plugins.uninstall`
+    MachinePluginsUninstallCmd(MachinePluginsUninstallCmd),
     /// `type`: `plugin.call`
     PluginCall(PluginCall),
     /// `type`: `machine.node.read`
@@ -1361,6 +1365,12 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("machine.plugins.asset.read") => serde_json::from_value(value)
                 .map(Self::MachinePluginsAssetReadCmd)
+                .map_err(D::Error::custom),
+            Some("machine.plugins.install") => serde_json::from_value(value)
+                .map(Self::MachinePluginsInstallCmd)
+                .map_err(D::Error::custom),
+            Some("machine.plugins.uninstall") => serde_json::from_value(value)
+                .map(Self::MachinePluginsUninstallCmd)
                 .map_err(D::Error::custom),
             Some("plugin.call") => serde_json::from_value(value)
                 .map(Self::PluginCall)
@@ -3869,6 +3879,24 @@ impl MachinePluginsConfigWriteCmd {
     pub const TYPE: &'static str = "machine.plugins.config.write";
 }
 
+/// `#/$defs/MachinePluginsInstallCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachinePluginsInstallCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub source: PluginInstallRequest,
+    pub r#type: String,
+}
+
+impl MachinePluginsInstallCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.plugins.install";
+}
+
 /// `#/$defs/MachinePluginsReadCmd`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -3932,6 +3960,27 @@ pub struct MachinePluginsSetEnabledCmd {
 impl MachinePluginsSetEnabledCmd {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "machine.plugins.setEnabled";
+}
+
+/// `#/$defs/MachinePluginsUninstallCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachinePluginsUninstallCmd {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub directory: Option<PluginPackageDirectory>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "pluginId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub plugin_id: Option<PluginId>,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl MachinePluginsUninstallCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.plugins.uninstall";
 }
 
 /// `#/$defs/MachineProvider`
@@ -5614,6 +5663,54 @@ pub enum PluginIconTone {
 /// `#/$defs/PluginId`
 pub type PluginId = String;
 
+/// `#/$defs/PluginInstallRequest`
+///
+/// Dispatched on `kind`. `#[serde(untagged)]` would be the obvious
+/// mapping and is the wrong one: its arms are tried in order and unknown keys are
+/// ignored, so a narrower message deserialises as a wider sibling. The
+/// `Deserialize` impl below reads `kind` once and matches it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(untagged)]
+pub enum PluginInstallRequest {
+    /// `kind`: `registry`
+    PluginInstallSourceRegistry(PluginInstallSourceRegistry),
+    /// `kind`: `url`
+    PluginInstallSourceUrl(PluginInstallSourceUrl),
+    /// `kind`: `path`
+    PluginInstallSourcePath(PluginInstallSourcePath),
+}
+
+impl<'de> serde::Deserialize<'de> for PluginInstallRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let tag = match value.get("kind") {
+            None => None,
+            Some(serde_json::Value::String(tag)) => Some(tag.as_str()),
+            Some(other) => {
+                return Err(D::Error::custom(format!(
+                    "PluginInstallRequest: `kind` must be a string, got {other}"
+                )))
+            }
+        };
+        match tag {
+            Some("registry") => serde_json::from_value(value)
+                .map(Self::PluginInstallSourceRegistry)
+                .map_err(D::Error::custom),
+            Some("url") => serde_json::from_value(value)
+                .map(Self::PluginInstallSourceUrl)
+                .map_err(D::Error::custom),
+            Some("path") => serde_json::from_value(value)
+                .map(Self::PluginInstallSourcePath)
+                .map_err(D::Error::custom),
+            Some(other) => Err(D::Error::custom(format!(
+                "PluginInstallRequest: unknown `kind` {other:?}"
+            ))),
+            None => Err(D::Error::custom("PluginInstallRequest: missing string `kind`")),
+        }
+    }
+}
+
 /// `#/$defs/PluginInstallSource`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PluginInstallSource {
@@ -5625,6 +5722,53 @@ pub enum PluginInstallSource {
     Url,
     #[serde(rename = "path")]
     Path,
+}
+
+/// `#/$defs/PluginInstallSourcePath`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginInstallSourcePath {
+    pub kind: String,
+    pub path: String,
+}
+
+impl PluginInstallSourcePath {
+    /// The value the artifact pins `kind` to.
+    pub const KIND: &'static str = "path";
+}
+
+/// `#/$defs/PluginInstallSourceRegistry`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginInstallSourceRegistry {
+    pub kind: String,
+    #[serde(rename = "pluginId")]
+    pub plugin_id: PluginId,
+    /// `format: uri` in the artifact — asserted by nobody.
+    pub registry: String,
+    pub version: PluginVersion,
+}
+
+impl PluginInstallSourceRegistry {
+    /// The value the artifact pins `kind` to.
+    pub const KIND: &'static str = "registry";
+}
+
+/// `#/$defs/PluginInstallSourceUrl`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginInstallSourceUrl {
+    pub kind: String,
+    /// `format: uri` in the artifact — asserted by nobody.
+    pub url: String,
+}
+
+impl PluginInstallSourceUrl {
+    /// The value the artifact pins `kind` to.
+    pub const KIND: &'static str = "url";
 }
 
 /// `#/$defs/PluginInstalled`
@@ -5664,6 +5808,9 @@ pub struct PluginManifest {
     pub settings: Option<Vec<PluginSettingField>>,
     pub version: PluginVersion,
 }
+
+/// `#/$defs/PluginPackageDirectory`
+pub type PluginPackageDirectory = String;
 
 /// `#/$defs/PluginPermission`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
