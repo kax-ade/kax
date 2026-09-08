@@ -10,6 +10,123 @@ fn phase(dir: &Path, state: &mut State, name: &str, message: &str) -> Result<()>
     }
     save(&dir.join("state.json"), state)
 }
+
+async fn capture(state_dir: &Path, op: &Path, godot: bool) -> Result<Vec<u8>> {
+    let node = crate::node_runtime::NodeRuntimeStore::new(
+        state_dir,
+        Arc::new(crate::http::DaemonHttpTransport::default()),
+    )
+    .resolve()
+    .node
+    .ok_or_else(|| {
+        fail(
+            "SCREENSHOT_NODE",
+            "请在设置中配置 Node.js 后重新上传以补拍截图。",
+        )
+    })?;
+    let service = crate::asset_studio::supervisor::configured_service(PLUGIN_ID);
+    let reference = op.join("reference/promo/screenshot.png");
+    std::fs::create_dir_all(reference.parent().unwrap()).map_err(io)?;
+    let home = op.join("capture-home");
+    std::fs::create_dir_all(&home).map_err(io)?;
+    let log_path = op.join("capture.log");
+    let log = std::fs::File::create(&log_path).map_err(io)?;
+    let browser_log = std::fs::File::create(op.join("capture-chrome.log")).map_err(io)?;
+    // Playwright launches Chrome in a detached process group. Launch it here
+    // instead, so dropping this task owns and kills both process groups.
+    let chrome = Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+    let profile = op.join("capture-profile");
+    if profile.exists() {
+        std::fs::remove_dir_all(&profile).map_err(io)?;
+    }
+    let mut browser_command = tokio::process::Command::new(chrome);
+    browser_command
+        .args([
+            "--headless=new",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-networking",
+            "--remote-debugging-port=0",
+            "--remote-debugging-address=127.0.0.1",
+        ])
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .arg("about:blank")
+        .env_clear()
+        .envs(crate::asset_studio::filtered_service_env(std::env::vars()))
+        .env("HOME", &home)
+        .stdin(std::process::Stdio::null())
+        .stdout(browser_log.try_clone().map_err(io)?)
+        .stderr(browser_log)
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    browser_command.process_group(0);
+    let mut browser = crate::godot_play::runtime::OwnedChild::new(
+        browser_command
+            .spawn()
+            .map_err(|_| fail("SCREENSHOT_CHROME", "请安装 Chrome 后重新上传以补拍截图。"))?,
+    )
+    .map_err(io)?;
+    let port = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Ok(text) = std::fs::read_to_string(profile.join("DevToolsActivePort")) {
+                if let Some(port) = text.lines().next().and_then(|line| line.parse::<u16>().ok()) { return Ok(port); }
+            }
+            tokio::select! {
+                _ = browser.wait() => return Err(fail("SCREENSHOT_CHROME", "Chrome 启动失败，请检查截图日志后重试。")),
+                _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+            }
+        }
+    }).await.map_err(|_| fail("SCREENSHOT_CHROME", "Chrome 启动超时；请重试截图。"))??;
+    let mut command = tokio::process::Command::new(node.path);
+    command
+        .arg(service)
+        .arg(op.join("playable"))
+        .arg(&reference)
+        .arg(format!("http://127.0.0.1:{port}"))
+        .arg(if godot { "godot" } else { "web" })
+        .current_dir(op)
+        .env_clear()
+        .envs(crate::asset_studio::filtered_service_env(std::env::vars()))
+        .env("HOME", home)
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone().map_err(io)?)
+        .stderr(log)
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child =
+        crate::godot_play::runtime::OwnedChild::new(command.spawn().map_err(io)?).map_err(io)?;
+    let status = tokio::time::timeout(Duration::from_secs(120), child.wait())
+        .await
+        .map_err(|_| {
+            fail(
+                "SCREENSHOT_TIMEOUT",
+                "实机截图超时；请确认游戏可以加载后重新上传。",
+            )
+        })?
+        .map_err(io)?;
+    if !status.success() {
+        return Err(fail(
+            "SCREENSHOT_FAILED",
+            &format!(
+                "实机截图失败，请确认本机已安装 Chrome 后重新上传。{}",
+                std::fs::read_to_string(log_path)
+                    .unwrap_or_default()
+                    .chars()
+                    .take(1500)
+                    .collect::<String>()
+            ),
+        ));
+    }
+    let bytes = std::fs::read(reference).map_err(io)?;
+    if bytes.len() > 8 * 1024 * 1024 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(fail(
+            "SCREENSHOT_INVALID",
+            "实机截图无效或超过 8 MiB；请重新上传。",
+        ));
+    }
+    Ok(bytes)
+}
 async fn command(
     root: &Path,
     exe: &Path,
@@ -183,6 +300,61 @@ async fn build(root: &Path, dir: &Path, state: &mut State, godot: Option<&str>) 
 mod packaging_smoke {
     use super::*;
 
+    fn web_capture_fixture(op: &Path) {
+        std::fs::create_dir_all(op.join("playable")).unwrap();
+        std::fs::write(op.join("playable/index.html"), r#"<style>body{margin:0}</style><div id="status">Score: 10</div><canvas id="game" width="1280" height="720"></canvas><script>const c=document.querySelector('canvas').getContext('2d');let s=123;for(let y=0;y<720;y+=4)for(let x=0;x<1280;x+=4){s=(s*1664525+1013904223)>>>0;c.fillStyle=`hsl(${s%360} 80% 60%)`;c.fillRect(x,y,4,4)}</script>"#).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires macOS Chrome and Node; runs the real packaged capture worker"]
+    async fn chrome_capture_accepts_a_permanent_web_status_hud() {
+        let dir = tempfile::tempdir().unwrap();
+        web_capture_fixture(dir.path());
+        let bytes = capture(dir.path(), dir.path(), false).await.unwrap();
+        assert!(bytes.len() > 30000);
+        assert_eq!(&bytes[16..24], &[0, 0, 5, 0, 0, 0, 2, 208]);
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires macOS Chrome and Node; verifies actual process cleanup on cancel"]
+    async fn cancelling_capture_kills_the_owned_browser_group() {
+        let dir = tempfile::tempdir().unwrap();
+        web_capture_fixture(dir.path());
+        let op = dir.path().to_owned();
+        let task = tokio::spawn(async move { capture(&op, &op, false).await });
+        tokio::time::timeout(Duration::from_secs(25), async {
+            while !dir
+                .path()
+                .join("capture-profile/DevToolsActivePort")
+                .is_file()
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let live = || {
+            let output = std::process::Command::new("ps")
+                .args(["-axo", "command"])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&output.stdout).contains(&format!(
+                "--user-data-dir={}",
+                dir.path().join("capture-profile").display()
+            ))
+        };
+        assert!(live(), "test must observe the browser before cancelling");
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while live() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the cancelled capture leaked Chrome");
+    }
+
     #[tokio::test]
     #[ignore = "Requires the official macOS Godot editor and installed Web templates"]
     async fn official_godot_exports_wasm_and_pck() {
@@ -209,7 +381,7 @@ mod packaging_smoke {
         )
         .await
         .unwrap_or_else(|e| panic!("{e:?}\n{:?}", state.log));
-        let files = project::scan(&output, &state.build, true).unwrap();
+        let files = project::scan(&output, &state.build, true, &state.source_paths).unwrap();
         for extension in ["html", "wasm", "pck"] {
             assert!(
                 files
@@ -247,10 +419,19 @@ mod packaging_smoke {
         );
     }
 }
-fn replace_base(dir: &Path, source: &Path, build: &Build) -> Result<String> {
+fn replace_base(
+    dir: &Path,
+    source: &Path,
+    build: &Build,
+    source_paths: &std::collections::BTreeSet<String>,
+) -> Result<String> {
     let name = format!("base-{}", uuid::Uuid::new_v4());
     let temp = dir.join(&name);
-    project::copy_snapshot(source, &temp, &project::scan(source, build, false)?)?;
+    project::copy_snapshot(
+        source,
+        &temp,
+        &project::scan(source, build, false, source_paths)?,
+    )?;
     Ok(name)
 }
 
@@ -262,7 +443,14 @@ pub(super) fn writeback_upload(
     head: &str,
 ) -> Result<()> {
     let merged = op.join("merged");
-    let applied = project::apply(root, &op.join("local"), &merged, op, &state.build);
+    let applied = project::apply(
+        root,
+        &op.join("local"),
+        &merged,
+        op,
+        &state.build,
+        &state.source_paths,
+    );
     state.server_job = None;
     if let Err(error) = applied {
         // These cloud changes have not reached the user's tree. Retain the old
@@ -277,7 +465,12 @@ pub(super) fn writeback_upload(
             ),
         )
     } else {
-        state.base_snapshot = Some(replace_base(dir, &merged, &state.build)?);
+        state.base_snapshot = Some(replace_base(
+            dir,
+            &merged,
+            &state.build,
+            &state.source_paths,
+        )?);
         state.head = Some(head.into());
         phase(
             dir,
@@ -317,66 +510,46 @@ impl Router {
                 }
             }
             phase(dir, state, "snapshot", "检查并复制本地源码")?;
-            project::copy_snapshot(root, &local, &project::scan(root, &state.build, false)?)?;
+            project::copy_snapshot(
+                root,
+                &local,
+                &project::scan(root, &state.build, false, &state.source_paths)?,
+            )?;
             // Explicit build configuration travels with the version and is read
             // by the cloud Host. Original scripts/presets are never rewritten.
             if let Some(binding) = state.binding.as_ref() {
                 let game = text(binding, "gameId")?.to_owned();
                 phase(dir, state, "downloading", "检查并下载云端修改")?;
-                let snapshot = self
-                    .api(&server, "GET", &format!("/games/{game}/source"), None, true)
-                    .await?;
-                state.cloud_head = snapshot["head"].as_str().map(str::to_owned);
-                std::fs::create_dir_all(&cloud).map_err(io)?;
-                let files = snapshot["files"]
-                    .as_array()
-                    .ok_or_else(|| fail("SOURCE_RESPONSE", "云端源码清单无效。"))?;
-                let mut total = 0u64;
-                if files.len() > 20000 {
-                    return Err(fail("SOURCE_LIMIT", "云端文件过多。"));
-                }
-                for file in files {
-                    let path = text(file, "path")?;
-                    project::safe(path)?;
-                    let size = file["size"]
-                        .as_u64()
-                        .ok_or_else(|| fail("SOURCE_RESPONSE", "文件大小无效。"))?;
-                    total += size;
-                    if size > project::MAX_FILE || total > project::MAX_TOTAL {
-                        return Err(fail("SOURCE_LIMIT", "云端源码超过大小限制。"));
-                    }
-                    let id = text(file, "fileId")?;
-                    if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-                        return Err(fail("SOURCE_RESPONSE", "文件标识无效。"));
-                    }
-                    let mut data = Vec::new();
-                    for offset in (0..size.max(1)).step_by(4 * 1024 * 1024) {
-                        let chunk = self
-                            .bytes(
-                                &server,
-                                "GET",
-                                &format!("/games/{game}/files/{id}?offset={offset}"),
-                                None,
-                                false,
-                                true,
-                            )
-                            .await?;
-                        if chunk.len() as u64 != (size - offset).min(4 * 1024 * 1024) {
-                            return Err(fail("SOURCE_SIZE", "下载文件大小不符。"));
+                let pinned = op.join("download-source.json");
+                let snapshot = if state.action == "download" && pinned.exists() {
+                    load(&pinned)?
+                } else {
+                    let value = self
+                        .api(&server, "GET", &format!("/games/{game}/source"), None, true)
+                        .await?;
+                    if state.action == "download" {
+                        let head = value["head"].as_str().unwrap_or_default();
+                        if !matches!(head.len(), 40 | 64)
+                            || !head.bytes().all(|b| b.is_ascii_hexdigit())
+                            || value["files"]
+                                .as_array()
+                                .is_none_or(|files| files.is_empty())
+                        {
+                            return Err(fail("SOURCE_EMPTY", "该游戏尚无可下载的源码。"));
                         }
-                        data.extend(chunk);
+                        super::download::validate_snapshot(&value)?;
+                        save(&pinned, &value)?;
                     }
-                    if project::digest(&data) != text(file, "sha256")? {
-                        return Err(fail("SOURCE_DIGEST", "下载文件摘要校验失败。"));
-                    }
-                    let target = cloud.join(path);
-                    std::fs::create_dir_all(target.parent().unwrap()).map_err(io)?;
-                    std::fs::write(target, data).map_err(io)?;
-                    project::set_mode(
-                        &cloud.join(path),
-                        file["mode"].as_str().unwrap_or("100644"),
-                    )?;
-                }
+                    value
+                };
+                state.cloud_head = snapshot["head"].as_str().map(str::to_owned);
+                state.source_paths.extend(
+                    super::download::validate_snapshot(&snapshot)?
+                        .into_iter()
+                        .map(|file| file.path),
+                );
+                self.download_source(&server, &game, &snapshot, &cloud)
+                    .await?;
                 let base = dir.join(state.base_snapshot.as_deref().unwrap_or("base"));
                 if !base.exists() && state.head.is_some() {
                     return Err(fail(
@@ -386,7 +559,14 @@ impl Router {
                 }
                 std::fs::create_dir_all(&base).map_err(io)?;
                 phase(dir, state, "merging", "三方合并本地与云端源码")?;
-                state.conflicts = project::merge(&base, &local, &cloud, &merged, &state.build)?;
+                state.conflicts = project::merge(
+                    &base,
+                    &local,
+                    &cloud,
+                    &merged,
+                    &state.build,
+                    &state.source_paths,
+                )?;
                 // Persist unresolved paths before publishing the marker that
                 // lets a restarted daemon skip preparation.
                 save(&dir.join("state.json"), state)?;
@@ -402,7 +582,7 @@ impl Router {
                 project::copy_snapshot(
                     &local,
                     &merged,
-                    &project::scan(&local, &state.build, false)?,
+                    &project::scan(&local, &state.build, false, &state.source_paths)?,
                 )?;
                 save(&merged.join(project::CONFIG), &state.build)?;
                 save(&op.join("prepared.json"), &true)?;
@@ -411,16 +591,52 @@ impl Router {
         if !state.conflicts.is_empty() {
             return Err(fail("CONFLICTS", "请先解决所有冲突。"));
         }
-        if state.action == "pull" {
-            if merged.join(project::CONFIG).exists() {
-                state.build = load(&merged.join(project::CONFIG))?;
-                project::check_build(&state.build)?;
+        if matches!(state.action.as_str(), "pull" | "download") {
+            let build = if merged.join(project::CONFIG).exists() {
+                let build = load(&merged.join(project::CONFIG))?;
+                project::check_build(&build)?;
+                build
+            } else if state.action == "download" {
+                State::new(&merged, server.clone()).build
+            } else {
+                state.build.clone()
+            };
+            if state.action == "pull" {
+                state.build = build.clone();
             }
             phase(dir, state, "applying", "安全写回本地文件")?;
-            project::apply(root, &local, &merged, &op, &state.build)?;
-            state.base_snapshot = Some(replace_base(dir, &cloud, &state.build)?);
+            if let Err(error) = project::apply(
+                root,
+                &local,
+                &merged,
+                &op,
+                &state.build,
+                &state.source_paths,
+            ) {
+                if state.action == "download" && !op.join("apply.json").exists() {
+                    // Re-snapshot new local edits on retry, retaining the pinned cloud snapshot.
+                    std::fs::remove_file(op.join("prepared.json")).map_err(io)?;
+                }
+                return Err(error);
+            }
+            state.base_snapshot = Some(replace_base(
+                dir,
+                &cloud,
+                &state.build,
+                &state.source_paths,
+            )?);
             state.head = state.cloud_head.clone();
-            phase(dir, state, "ready", "云端修改已合并到本地")?;
+            state.build = build;
+            phase(
+                dir,
+                state,
+                "ready",
+                if state.action == "download" {
+                    "游戏源码已下载并关联；首次上传前请确认构建配置。"
+                } else {
+                    "云端修改已合并到本地"
+                },
+            )?;
             return Ok(());
         }
         let manifest_path = op.join("manifest.json");
@@ -436,7 +652,7 @@ impl Router {
             project::copy_snapshot(
                 &merged,
                 &built,
-                &project::scan(&merged, &state.build, false)?,
+                &project::scan(&merged, &state.build, false, &state.source_paths)?,
             )?;
             let output = build(
                 &built,
@@ -445,18 +661,23 @@ impl Router {
                 config.get("godotPath").and_then(Value::as_str),
             )
             .await?;
-            let playable = project::scan(&output, &state.build, true)?;
+            let playable = project::scan(&output, &state.build, true, &state.source_paths)?;
             project::copy_snapshot(&output, &op.join("playable"), &playable)?;
-            let source = project::scan(&merged, &state.build, false)?;
-            let files:Vec<Value>=source.iter().map(|f|json!({"kind":"source","path":f.path,"sha256":f.sha256,"size":f.size,"mode":f.mode}))
+            let source = project::scan(&merged, &state.build, false, &state.source_paths)?;
+            let mut files:Vec<Value>=source.iter().map(|f|json!({"kind":"source","path":f.path,"sha256":f.sha256,"size":f.size,"mode":f.mode}))
                 .chain(playable.iter().map(|f|json!({"kind":"playable","path":f.path,"sha256":f.sha256,"size":f.size}))).collect();
-            let value = json!({"operationId":state.operation,"expectedHead":state.cloud_head.as_ref().or(state.head.as_ref()),"build":state.build,"files":files});
+            phase(dir, state, "capturing", "正在截取 1280 × 720 实机参考画面")?;
+            match capture(&self.0.state_dir, &op, state.build.kind == "godot").await {
+                Ok(bytes) => files.push(json!({"kind":"reference","path":"promo/screenshot.png","sha256":project::digest(&bytes),"size":bytes.len()})),
+                Err(error) => { state.log.push(format!("{} 上传和试玩将继续；封面暂停生成。可重新上传以重试截图。", error.message)); }
+            }
+            let value = json!({"operationId":state.operation,"expectedHead":state.cloud_head.as_ref().or(state.head.as_ref()),"build":state.build,"presentation":state.presentation,"files":files});
             save(&manifest_path, &value)?;
             value
         };
         if state.binding.is_none() {
             phase(dir, state, "binding", "创建私有 Gear Zero 游戏")?;
-            state.binding=Some(self.api(&server,"POST","/projects",Some(json!({"localProjectId":state.project_id,"title":state.title,"build":state.build})),true).await?);
+            state.binding=Some(self.api(&server,"POST","/projects",Some(json!({"localProjectId":state.project_id,"title":state.title,"build":state.build,"presentation":manifest["presentation"]})),true).await?);
             save(&dir.join("state.json"), state)?;
         }
         let game = text(state.binding.as_ref().unwrap(), "gameId")?.to_owned();
@@ -489,6 +710,8 @@ impl Router {
                 project::safe(path)?;
                 let data = std::fs::read(if file["kind"] == "source" {
                     merged.join(path)
+                } else if file["kind"] == "reference" {
+                    op.join("reference").join(path)
                 } else {
                     op.join("playable").join(path)
                 })

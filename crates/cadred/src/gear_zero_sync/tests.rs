@@ -12,6 +12,40 @@ fn config() -> Build {
 }
 
 #[test]
+fn directory_browser_lists_only_selectable_children_and_fences_navigation() {
+    let dir = tempfile::tempdir().unwrap();
+    for path in [
+        "games/鱼塘 小馆/index.html",
+        "empty/.keep",
+        ".git/config",
+        "node_modules/pkg/index.js",
+    ] {
+        put(dir.path(), path, b"fixture");
+    }
+    put(dir.path(), "README.md", b"file");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.path().join("games"), dir.path().join("link")).unwrap();
+    assert_eq!(
+        directories(dir.path(), ".").unwrap(),
+        vec!["empty", "games"]
+    );
+    assert_eq!(directories(dir.path(), "games").unwrap(), vec!["鱼塘 小馆"]);
+    assert!(directories(dir.path(), "empty").unwrap().is_empty());
+    for path in [
+        "..",
+        "/tmp",
+        "games/../empty",
+        ".git",
+        "missing",
+        "README.md",
+    ] {
+        assert!(directories(dir.path(), path).is_err(), "{path}");
+    }
+    #[cfg(unix)]
+    assert!(directories(dir.path(), "link").is_err());
+}
+
+#[test]
 fn edits_during_upload_do_not_turn_unapplied_cloud_changes_into_deletions() {
     let dir = tempfile::tempdir().unwrap();
     let user = dir.path().join("user");
@@ -30,9 +64,16 @@ fn edits_during_upload_do_not_turn_unapplied_cloud_changes_into_deletions() {
     assert_eq!(state.head.as_deref(), Some("old-head"));
     assert!(state.base_snapshot.is_none());
     let result = dir.path().join("next-merge");
-    assert!(merge(&base, &user, &cloud, &result, &config())
-        .unwrap()
-        .is_empty());
+    assert!(merge(
+        &base,
+        &user,
+        &cloud,
+        &result,
+        &config(),
+        &Default::default()
+    )
+    .unwrap()
+    .is_empty());
     assert_eq!(
         std::fs::read(result.join("cloud-only.js")).unwrap(),
         b"cloud improvement"
@@ -55,13 +96,34 @@ fn file_directory_conflict_choices_use_real_paths_and_preserve_selected_tree() {
         put(&local, "clash/child", b"local-child");
         put(&cloud, "clash", b"cloud-file");
         assert_eq!(
-            merge(&base, &local, &cloud, &merged, &config()).unwrap(),
+            merge(
+                &base,
+                &local,
+                &cloud,
+                &merged,
+                &config(),
+                &Default::default()
+            )
+            .unwrap(),
             vec!["clash"]
         );
-        choose_tree(&merged, &dir.path().join(choice), "clash", &config()).unwrap();
+        choose_tree(
+            &merged,
+            &dir.path().join(choice),
+            "clash",
+            &config(),
+            &Default::default(),
+        )
+        .unwrap();
         assert_eq!(
-            scan(&merged, &config(), false).unwrap(),
-            scan(&dir.path().join(choice), &config(), false).unwrap()
+            scan(&merged, &config(), false, &Default::default()).unwrap(),
+            scan(
+                &dir.path().join(choice),
+                &config(),
+                false,
+                &Default::default()
+            )
+            .unwrap()
         );
         assert_eq!(std::fs::read(cloud.join("clash")).unwrap(), b"cloud-file");
     }
@@ -81,7 +143,7 @@ fn excludes_credentials_but_keeps_source_config_and_lockfile() {
     ] {
         put(root.path(), name, b"x");
     }
-    let files = scan(root.path(), &config(), false).unwrap();
+    let files = scan(root.path(), &config(), false, &Default::default()).unwrap();
     assert_eq!(
         files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
         vec![".env.example", "index.html", "package-lock.json"]
@@ -114,10 +176,25 @@ fn merges_both_sides_and_preserves_real_git_index() {
     put(&user, "index.html", b"ONE\ntwo\nthree\nfour\nfive\n");
     put(&cloud, "index.html", b"one\ntwo\nthree\nfour\nFIVE\n");
     put(&user, ".git/index", b"sentinel");
-    assert!(merge(&base, &local, &cloud, &merged, &config())
-        .unwrap()
-        .is_empty());
-    apply(&user, &local, &merged, dir.path(), &config()).unwrap();
+    assert!(merge(
+        &base,
+        &local,
+        &cloud,
+        &merged,
+        &config(),
+        &Default::default()
+    )
+    .unwrap()
+    .is_empty());
+    apply(
+        &user,
+        &local,
+        &merged,
+        dir.path(),
+        &config(),
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(
         std::fs::read(user.join("index.html")).unwrap(),
         b"ONE\ntwo\nthree\nfour\nFIVE\n"
@@ -140,7 +217,15 @@ fn conflicting_text_and_binary_wait_without_changing_local() {
         put(root, "image.bin", &[&[0], value].concat());
     }
     assert_eq!(
-        merge(&base, &local, &cloud, &merged, &config()).unwrap(),
+        merge(
+            &base,
+            &local,
+            &cloud,
+            &merged,
+            &config(),
+            &Default::default()
+        )
+        .unwrap(),
         vec!["code.txt", "image.bin"]
     );
     assert_eq!(std::fs::read(local.join("code.txt")).unwrap(), b"local");
@@ -154,7 +239,15 @@ fn refuses_writeback_when_user_kept_editing() {
     put(&before, "game.js", b"before");
     put(&after, "game.js", b"after");
     put(&user, "game.js", b"user kept editing");
-    assert!(apply(&user, &before, &after, dir.path(), &config()).is_err());
+    assert!(apply(
+        &user,
+        &before,
+        &after,
+        dir.path(),
+        &config(),
+        &Default::default()
+    )
+    .is_err());
     assert_eq!(
         std::fs::read(user.join("game.js")).unwrap(),
         b"user kept editing"
@@ -173,15 +266,31 @@ fn file_directory_replacements_and_deletions_are_reversible() {
     }
     put(&after, "was-file/child", b"new-child");
     put(&after, "was-dir", b"new-file");
-    apply(&user, &before, &after, dir.path(), &config()).unwrap();
+    apply(
+        &user,
+        &before,
+        &after,
+        dir.path(),
+        &config(),
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(
-        scan(&user, &config(), false).unwrap(),
-        scan(&after, &config(), false).unwrap()
+        scan(&user, &config(), false, &Default::default()).unwrap(),
+        scan(&after, &config(), false, &Default::default()).unwrap()
     );
-    apply(&user, &after, &before, dir.path(), &config()).unwrap();
+    apply(
+        &user,
+        &after,
+        &before,
+        dir.path(),
+        &config(),
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(
-        scan(&user, &config(), false).unwrap(),
-        scan(&before, &config(), false).unwrap()
+        scan(&user, &config(), false, &Default::default()).unwrap(),
+        scan(&before, &config(), false, &Default::default()).unwrap()
     );
 }
 #[test]
@@ -195,7 +304,15 @@ fn delete_modify_conflict_requires_explicit_resolution() {
     std::fs::create_dir_all(&local).unwrap();
     put(&cloud, "code.txt", b"cloud");
     assert_eq!(
-        merge(&base, &local, &cloud, &merged, &config()).unwrap(),
+        merge(
+            &base,
+            &local,
+            &cloud,
+            &merged,
+            &config(),
+            &Default::default()
+        )
+        .unwrap(),
         vec!["code.txt"]
     );
     assert!(!local.join("code.txt").exists());
@@ -209,10 +326,10 @@ fn interrupted_write_restores_only_unchanged_applied_files() {
     put(&before, "game.js", b"old");
     put(&after, "game.js", b"new");
     put(&user, "game.js", b"new");
-    save(&dir.path().join("apply.json"),&json!({"before":scan(&before,&config(),false).unwrap(),"after":scan(&after,&config(),false).unwrap(),"applied":["game.js"]})).unwrap();
+    save(&dir.path().join("apply.json"),&json!({"before":scan(&before,&config(),false, &Default::default()).unwrap(),"after":scan(&after,&config(),false, &Default::default()).unwrap(),"applied":["game.js"]})).unwrap();
     recover(&user, &before, dir.path()).unwrap();
     assert_eq!(std::fs::read(user.join("game.js")).unwrap(), b"old");
-    save(&dir.path().join("apply.json"),&json!({"before":scan(&before,&config(),false).unwrap(),"after":scan(&after,&config(),false).unwrap(),"applied":["game.js"]})).unwrap();
+    save(&dir.path().join("apply.json"),&json!({"before":scan(&before,&config(),false, &Default::default()).unwrap(),"after":scan(&after,&config(),false, &Default::default()).unwrap(),"applied":["game.js"]})).unwrap();
     put(&user, "game.js", b"edited after interruption");
     assert!(recover(&user, &before, dir.path()).is_err());
     assert_eq!(
@@ -227,7 +344,7 @@ fn refuses_symlinks_and_never_reads_outside_root() {
     let outside = tempfile::tempdir().unwrap();
     put(outside.path(), "private", b"secret");
     std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).unwrap();
-    assert!(scan(dir.path(), &config(), false).is_err());
+    assert!(scan(dir.path(), &config(), false, &Default::default()).is_err());
     assert!(contained(dir.path(), "link/private").is_err());
 }
 
@@ -242,7 +359,7 @@ fn recovery_uses_exact_displaced_editor_bytes_and_rejects_unsafe_backup() {
     put(&user, "game.js", b"uploaded");
     let backup = ".gear-zero/sync-recovery/0123456789abcdef0123456789abcdef";
     put(&user, backup, b"editor saved during atomic exchange");
-    let mut journal = json!({"before":scan(&before,&config(),false).unwrap(),"after":scan(&after,&config(),false).unwrap(),"applied":["game.js"],"backups":{"game.js":backup}});
+    let mut journal = json!({"before":scan(&before,&config(),false, &Default::default()).unwrap(),"after":scan(&after,&config(),false, &Default::default()).unwrap(),"applied":["game.js"],"backups":{"game.js":backup}});
     save(&dir.path().join("apply.json"), &journal).unwrap();
     recover(&user, &before, dir.path()).unwrap();
     assert_eq!(
@@ -272,7 +389,7 @@ fn configured_output_exclusion_keeps_build_scripts_and_executable_modes() {
         kind: "npm".into(),
         output_dir: "public-out".into(),
     };
-    let files = scan(root.path(), &build, false).unwrap();
+    let files = scan(root.path(), &build, false, &Default::default()).unwrap();
     assert_eq!(files.len(), 3);
     assert!(files
         .iter()
@@ -291,15 +408,18 @@ fn a_second_interrupted_recovery_keeps_its_displaced_file_and_mode() {
     let backup = ".gear-zero/sync-recovery/0123456789abcdef0123456789abcdef";
     put(&user, backup, b"saved during recovery");
     set_mode(&user.join(backup), "100755").unwrap();
-    let old = scan(&before, &config(), false).unwrap();
-    let uploaded = scan(&after, &config(), false).unwrap();
+    let old = scan(&before, &config(), false, &Default::default()).unwrap();
+    let uploaded = scan(&after, &config(), false, &Default::default()).unwrap();
     save(&dir.path().join("apply.json"),&json!({"before":old,"after":uploaded,"applied":["game.js"],"restoring":{"game.js":{"expected":uploaded[0],"desired":old[0],"source":before.join("game.js"),"backup":backup}}})).unwrap();
     recover(&user, &before, dir.path()).unwrap();
     assert_eq!(
         std::fs::read(user.join("game.js")).unwrap(),
         b"saved during recovery"
     );
-    assert_eq!(scan(&user, &config(), false).unwrap()[0].mode, "100755");
+    assert_eq!(
+        scan(&user, &config(), false, &Default::default()).unwrap()[0].mode,
+        "100755"
+    );
 }
 
 #[test]
@@ -313,9 +433,12 @@ fn mode_only_changes_are_restored() {
     }
     set_mode(&after.join("run.sh"), "100755").unwrap();
     set_mode(&user.join("run.sh"), "100755").unwrap();
-    save(&dir.path().join("apply.json"),&json!({"before":scan(&before,&config(),false).unwrap(),"after":scan(&after,&config(),false).unwrap(),"applied":["run.sh"]})).unwrap();
+    save(&dir.path().join("apply.json"),&json!({"before":scan(&before,&config(),false, &Default::default()).unwrap(),"after":scan(&after,&config(),false, &Default::default()).unwrap(),"applied":["run.sh"]})).unwrap();
     recover(&user, &before, dir.path()).unwrap();
-    assert_eq!(scan(&user, &config(), false).unwrap()[0].mode, "100644");
+    assert_eq!(
+        scan(&user, &config(), false, &Default::default()).unwrap()[0].mode,
+        "100644"
+    );
 }
 
 #[test]
@@ -329,8 +452,8 @@ fn structural_recovery_can_resume_after_all_files_are_restored() {
     put(&user, "a/child", b"original");
     let backup = ".gear-zero/sync-recovery/0123456789abcdef0123456789abcdef";
     put(&user, backup, b"uploaded");
-    let old = scan(&before, &config(), false).unwrap();
-    let uploaded = scan(&after, &config(), false).unwrap();
+    let old = scan(&before, &config(), false, &Default::default()).unwrap();
+    let uploaded = scan(&after, &config(), false, &Default::default()).unwrap();
     save(&dir.path().join("apply.json"),&json!({"before":old,"after":uploaded,"applied":["a/child","a"],"restoring":{"a":{"expected":uploaded[0],"desired":null,"source":before.join("a"),"backup":backup}}})).unwrap();
     recover(&user, &before, dir.path()).unwrap();
     assert_eq!(std::fs::read(user.join("a/child")).unwrap(), b"original");
@@ -338,8 +461,12 @@ fn structural_recovery_can_resume_after_all_files_are_restored() {
 
     // The symmetric replacement: the original ancestor file is restored,
     // so probing the now-absent descendant returns ENOTDIR rather than ENOENT.
-    save(&dir.path().join("apply.json"), &json!({"before":uploaded,"after":old,"applied":["a","a/child"]})).unwrap();
+    save(
+        &dir.path().join("apply.json"),
+        &json!({"before":uploaded,"after":old,"applied":["a","a/child"]}),
+    )
+    .unwrap();
     recover(&after, &after, dir.path()).unwrap();
-    assert_eq!(std::fs::read(after.join("a")).unwrap(),b"uploaded");
+    assert_eq!(std::fs::read(after.join("a")).unwrap(), b"uploaded");
     assert!(!dir.path().join("apply.json").exists());
 }

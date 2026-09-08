@@ -15,7 +15,7 @@ import { cn } from "../lib/utils.js";
 /** Every checkout of the active project on a machine the roster knows: where a project plugin may open. */
 export function pluginProjectTargets(model: ChatListModel): PluginProjectCandidate[] {
   if (!model.active || model.active.kind === "none") return [];
-  return model.hosts.filter((host) => host.known && !host.pending).flatMap((host) =>
+  return model.hosts.filter((host) => host.known).flatMap((host) =>
     host.paths.map(({ path }) => ({ machineId: host.machineId, machineName: host.name, workspacePath: normalize(path) })),
   );
 }
@@ -33,13 +33,14 @@ export function PluginSidebar() {
   const model = useChatListModel();
   const machines = useSessionState((s) => s.machines);
   const contextId = useSessionState((s) => s.active.contextId);
+  const installed = useSessionState((s) => s.installedPlugins);
   const targets = pluginProjectTargets(model);
   const [expanded, setExpanded] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const contentId = useId();
   useEffect(() => { setError(undefined); }, [contextId, model.active?.key]);
-  const actions = [...new Map(targets.flatMap((target) => pluginHeaderActions(machines.get(target.machineId)?.plugins, "project"))
+  const actions = [...new Map(targets.flatMap((target) => pluginHeaderActions(machines.get(target.machineId)?.plugins, "project", installed))
     .map((action) => [`${action.pluginId}:${action.contributionId}`, action] as const)).values()];
   const eligible = (action: PluginHeaderAction) => targets.filter((target) =>
     contributionAvailability(store.getState(), action, { machineId: target.machineId, workspacePath: target.workspacePath }) === undefined);

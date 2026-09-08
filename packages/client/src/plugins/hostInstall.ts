@@ -22,7 +22,9 @@ import {
   type AssetStudioDownloadResult,
   type AssetStudioUploadRequest,
 } from "./assetStudioTransfers.js";
-import { setPluginHostRuntime, type PluginHostRuntime } from "./hostRuntime.js";
+import { setPluginHostRuntime, type PluginAnchorState, type PluginHostRuntime } from "./hostRuntime.js";
+import { isPluginInstalled } from "../workbench/pluginScope.js";
+import { installPluginWidgetStorage, readPluginWidgetPrefs } from "../workbench/pluginWidgets.js";
 import { PluginClient, type PluginIdentity } from "./pluginClient.js";
 
 /**
@@ -35,7 +37,7 @@ import { PluginClient, type PluginIdentity } from "./pluginClient.js";
 export type PluginWriteState = Pick<
   SessionState,
   "active" | "contexts" | "servers" | "userId" | "presence" | "sessions"
-> & Partial<Pick<SessionState, "machines" | "machineAccess" | "relayScoped" | "machineAccessStatus">>;
+> & Partial<Pick<SessionState, "machines" | "machineAccess" | "relayScoped" | "machineAccessStatus" | "installedPlugins" | "pluginWidgets" | "setPluginWidgets">>;
 
 /** The absolute workspace owned by this exact machine/session pair, if it is still live. */
 export function pluginSessionWorkspace(
@@ -91,6 +93,24 @@ export function pluginWorkspace(state: PluginWriteState, scope: PluginWriteScope
 }
 
 /**
+ * Whether a scope's machine and chat are here, as of this state. Another connection's anchors are
+ * `unknown`: the store holds only the active connection's rows. A dead chat whose vendor allows a
+ * takeover is still `present` -- the tab may follow it into the resumed session; one whose vendor
+ * refuses is as ended as an ended one.
+ */
+export function pluginAnchorState(state: PluginWriteState, scope: PluginWriteScope): PluginAnchorState {
+  const foreign = scope.contextId !== undefined && scope.contextId !== state.active.contextId;
+  const machineRow = scope.machineId === undefined || foreign ? undefined : state.machines?.get(scope.machineId);
+  const machine = scope.machineId === undefined ? "none" : machineRow === undefined ? "unknown" : machineRow.online === false ? "offline" : "online";
+  const session = state.sessions.get(scope.sessionId ?? "");
+  const sessionState = scope.sessionId === undefined ? "none"
+    : foreign || session === undefined || session.machineId !== scope.machineId ? "unknown"
+    : session.status === "ended" || (session.state === "dead" && takeoverRefusal(session.vendor) !== undefined) ? "ended"
+    : "present";
+  return { machine, session: sessionState };
+}
+
+/**
  * **May this viewer mutate this scope, as of this state?** By level: an `app` instance writes to
  * nothing on a machine, so the answer is yes; a `session` instance follows the session's presence
  * roster; a `project` or `machine` instance follows the viewer's share role on the machine. A
@@ -140,6 +160,34 @@ export function pluginAgentSessions(state: PluginWriteState, identity: PluginIde
  * service behind it; a call that does gets this.
  */
 export const PLUGIN_HOST_CALL_TIMEOUT_MS = 125_000;
+
+/** The `localStorage` key widget preferences lived under before they joined the GUI document. */
+export const LEGACY_WIDGET_PREFS_KEY = "cadre.pluginWidgets";
+
+/**
+ * Widget preferences live in `Settings.pluginWidgets` now (spec §5). Installs the workbench's
+ * persistence seam over the store, and adopts the old `localStorage` document exactly once: when the
+ * store holds nothing and the key is present, its entries move over and the key goes, so a viewer
+ * keeps where they had parked the pet and never sees two copies disagree.
+ */
+export function installWidgetPrefs(store: { getState(): Pick<PluginWriteState, "pluginWidgets" | "setPluginWidgets"> }): () => void {
+  try {
+    const legacy = globalThis.localStorage?.getItem(LEGACY_WIDGET_PREFS_KEY);
+    if (legacy !== null && legacy !== undefined) {
+      if (Object.keys(store.getState().pluginWidgets ?? {}).length === 0) {
+        const adopted = readPluginWidgetPrefs(JSON.parse(legacy));
+        if (Object.keys(adopted).length > 0) store.getState().setPluginWidgets?.(adopted);
+      }
+      globalThis.localStorage?.removeItem(LEGACY_WIDGET_PREFS_KEY);
+    }
+  } catch {
+    // An unreadable legacy document is dropped; the store's own copy stands.
+  }
+  return installPluginWidgetStorage({
+    read: () => store.getState().pluginWidgets,
+    write: (next) => store.getState().setPluginWidgets?.(next),
+  });
+}
 
 /** What {@link installPluginHost} needs from the boot path, and nothing more. */
 export interface PluginHostDeps {
@@ -235,6 +283,11 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     canWrite(machineId, sessionId, workspacePath, contextId): boolean {
       return pluginTargetWritable(store.getState(), { machineId, sessionId, workspacePath, contextId });
     },
+    anchorState: (anchors) => pluginAnchorState(store.getState(), anchors),
+    isPluginInstalled: (pluginId) => isPluginInstalled(store.getState().installedPlugins, pluginId),
+    // Any store change may move a machine or a chat; the pane compares the derived state and acts
+    // only when it changed, so a listener per open tab is cheap.
+    onAnchorStateChanged: (listener) => store.subscribe?.(listener) ?? (() => {}),
     async call(identity: PluginIdentity, method: string, params?: unknown): Promise<unknown> {
       return await client.call(identity, method, params, PLUGIN_HOST_CALL_TIMEOUT_MS);
     },
@@ -279,6 +332,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
   };
 
   const uninstall = setPluginHostRuntime(runtime);
+  const uninstallWidgets = installWidgetPrefs(store);
   // Every bundled plugin registers against the one seam, keyed by plugin and contribution.
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterUiStudio = registerUiStudioBridge();
@@ -318,6 +372,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
       disposed = true;
       lifetime.abort();
       uninstall();
+      uninstallWidgets();
       unregister();
       // `transfers` before `client`: disposing the transfers fails its open transfers *through* the
       // calls they were opened under, and those calls are the client's. The other order would fail

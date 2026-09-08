@@ -1105,6 +1105,9 @@
           "$ref": "#/$defs/MachineModelsWriteCmd"
         },
         {
+          "$ref": "#/$defs/CommandsList"
+        },
+        {
           "$ref": "#/$defs/MachineNameReadCmd"
         },
         {
@@ -1358,6 +1361,69 @@
       "type": "string",
       "minLength": 1
     },
+    "CommandsList": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "commands.list"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "vendor",
+        "cwd",
+        "requestId"
+      ],
+      "additionalProperties": true
+    },
+    "CommandsListResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "commands.list.result"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SlashCommand"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "vendor",
+        "cwd",
+        "commands"
+      ],
+      "additionalProperties": true
+    },
     "ConversationId": {
       "type": "string",
       "minLength": 1
@@ -1445,6 +1511,9 @@
         },
         {
           "$ref": "#/$defs/SessionCommands"
+        },
+        {
+          "$ref": "#/$defs/CommandsListResult"
         },
         {
           "$ref": "#/$defs/Turn"
@@ -3930,9 +3999,6 @@
     "MachinePluginState": {
       "type": "object",
       "properties": {
-        "installed": {
-          "type": "boolean"
-        },
         "manifest": {
           "$ref": "#/$defs/PluginManifest"
         },
@@ -4116,9 +4182,6 @@
     "MachinePluginsSetEnabledCmd": {
       "type": "object",
       "properties": {
-        "installed": {
-          "type": "boolean"
-        },
         "type": {
           "type": "string",
           "const": "machine.plugins.setEnabled"
@@ -5587,6 +5650,44 @@
         "native"
       ]
     },
+    "PluginIcon": {
+      "type": "object",
+      "properties": {
+        "glyph": {
+          "$ref": "#/$defs/PluginIconGlyph"
+        },
+        "tone": {
+          "$ref": "#/$defs/PluginIconTone"
+        }
+      },
+      "required": [
+        "glyph",
+        "tone"
+      ],
+      "additionalProperties": true
+    },
+    "PluginIconGlyph": {
+      "type": "string",
+      "enum": [
+        "canvas",
+        "volume",
+        "interface",
+        "play",
+        "companion",
+        "theme"
+      ]
+    },
+    "PluginIconTone": {
+      "type": "string",
+      "enum": [
+        "violet",
+        "emerald",
+        "sky",
+        "rose",
+        "amber",
+        "slate"
+      ]
+    },
     "PluginId": {
       "type": "string",
       "minLength": 1,
@@ -5635,6 +5736,9 @@
           "items": {
             "$ref": "#/$defs/PluginSettingField"
           }
+        },
+        "icon": {
+          "$ref": "#/$defs/PluginIcon"
         }
       },
       "required": [
@@ -6891,6 +6995,15 @@
           "items": {
             "type": "string"
           }
+        },
+        "rootWrapKinds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RootWrapKindSchema"
+          }
+        },
+        "secure": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -7449,6 +7562,46 @@
           "$ref": "#/$defs/SessionLeave"
         }
       ]
+    },
+    "RootWrapKindSchema": {
+      "type": "string",
+      "enum": [
+        "password",
+        "code"
+      ]
+    },
+    "RootWrapPutRequest": {
+      "type": "object",
+      "properties": {
+        "wrap": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "wrap"
+      ],
+      "additionalProperties": true
+    },
+    "RootWrapResponse": {
+      "type": "object",
+      "properties": {
+        "recoveryPublicKey": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/RootWrapKindSchema"
+        },
+        "wrap": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "recoveryPublicKey",
+        "kind",
+        "wrap"
+      ],
+      "additionalProperties": true
     },
     "SearchAuthor": {
       "type": "string",

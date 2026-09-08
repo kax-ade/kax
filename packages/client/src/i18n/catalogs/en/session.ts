@@ -451,6 +451,9 @@ export const session = {
     thisMachineNotAdded: "not on this server yet",
     addThisMachineAria: "add this machine to the workspace",
     addThisMachineTitle: "Add this machine and start a session on it",
+    addThisMachinePrompt: "Work from this machine",
+    addThisMachineDetail: "Add this machine to the workspace to start chats here.",
+    addThisMachineCta: "Add this machine",
     addingThisMachine: "Adding this machine…",
   },
 
@@ -1180,6 +1183,7 @@ export const session = {
       rewound: "Conversation rewound",
       exited: "Agent exited",
       vendorVersion: "Vendor version",
+      vendorCommands: "Vendor commands learned",
       apiError: "API error",
       init: "Session initialized",
       thinkingTokens: "Thinking",

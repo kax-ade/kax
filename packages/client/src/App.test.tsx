@@ -116,6 +116,7 @@ function noopController(): Controller {
     writeMachineModels: vi.fn(async () => ({ models: [], modelVersions: [], modelDefaults: [] })),
     readMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
     readMachinePlugins: vi.fn(async () => ({ plugins: [] })),
+    listCommands: vi.fn(async () => []),
     setMachinePluginEnabled: vi.fn(async () => ({ plugins: [] })),
     readPluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),
     writePluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),

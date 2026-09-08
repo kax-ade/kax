@@ -21,6 +21,20 @@
  * a capability, in every locale.
  */
 export const workspace = {
+  pluginTab: {
+    waitingMachineUnknown: "Waiting for {{machine}} to appear on this connection.",
+    waitingMachineOffline: "Waiting for {{machine}} to come online.",
+    waitingRoster: "Waiting for {{machine}}'s plugins.",
+    waitingSession: "Waiting for the chat this tab belongs to.",
+    waitingDocument: "Loading {{plugin}}…",
+    goneDisabled: "{{plugin}} is turned off on {{machine}}.",
+    goneNotInstalled: "{{plugin}} is not installed.",
+    goneNoBundle: "This build of CADRE cannot show {{plugin}}.",
+    goneSessionEnded: "The chat this tab belonged to has ended.",
+    openStore: "Open Plugin Store",
+    reopenForProject: "Reopen for {{directory}}",
+    close: "Close",
+  },
   pluginSidebar: {
     resumeChat: "{{chat}} (resumes on send)",
     toggle: "Toggle plugin shortcuts",
@@ -147,7 +161,7 @@ export const workspace = {
     lead: "Extend CADRE on {{machine}} with editors, widgets and services.",
     searchPlaceholder: "Search plugins",
     /** The strip of tiles for what is turned on, named for the machine because that is where "installed" holds. */
-    installedSection: "Installed on {{machine}}",
+    installedSection: "Installed plugins",
     installedCount_one: "{{count}} plugin",
     installedCount_other: "{{count}} plugins",
     installedNone: "Nothing installed yet. Pick a plugin below to get started.",
@@ -193,6 +207,10 @@ export const workspace = {
     statusDisabled: "{{plugin}} disabled",
     uninstall: "Uninstall",
     uninstallAria: "Uninstall {{plugin}}",
+    enabledOn: "On {{machine}}",
+    disabledOn: "Off on {{machine}}",
+    enableOnAria: "Turn {{plugin}} on for {{machine}}",
+    disableOnAria: "Turn {{plugin}} off for {{machine}}",
     uninstalling: "Uninstalling…",
     statusNotInstalled: "{{plugin}} is not installed",
     statusInstalled: "{{plugin}} installed",
@@ -201,6 +219,7 @@ export const workspace = {
     open: "Open",
     openAria: "Open {{plugin}}",
     refusedDisabled: "{{plugin}} is turned off on this machine.",
+    refusedNotInstalled: "{{plugin}} is not installed.",
     refusedOffline: "This machine is offline.",
     refusedNoProject: "{{plugin}} needs a project on this machine to open.",
     refusedNoBundle: "This build of CADRE cannot show {{plugin}}.",

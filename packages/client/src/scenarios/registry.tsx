@@ -1,4 +1,5 @@
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
+import { pluginAnchorState } from "../plugins/hostInstall.js";
 import { emptyConfigStore } from "../store/configStore.js";
 import { emptyCredentialStore } from "../store/credentials.js";
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
@@ -12,7 +13,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, Vendor, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgProjectNode, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, Vendor, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -219,6 +220,12 @@ declare global {
        * needs a way to trigger one mid-session regardless.
        */
       setMachinePluginEnabled(pluginId: string, enabled: boolean): void;
+      /** Test hook: take this scenario's machine offline or bring it back, as a `machine.list` refresh would. */
+      setMachineOnline(online: boolean): void;
+      /** Test hook: the app-wide layer -- what the Plugin Store's Install/Uninstall records. */
+      setPluginInstalled(pluginId: string, installed: boolean): void;
+      /** Test hook: end one chat, as a `session.lifecycle` with `change: "ended"` would. */
+      endSession(sessionId: string): void;
       /**
        * Test hook: force the answer `pluginAssetOrigin.ts`'s `resolvePluginAssetOrigin()` would
        * otherwise only ever get from a real Tauri `invoke` -- there is no Tauri runtime under
@@ -733,6 +740,23 @@ function answerProjectAdd(mock: MockSessionTransport): void {
   };
 }
 
+/**
+ * Answer a draft's `commands.list` with `commands`, the way `answerProjectAdd` answers a registration:
+ * the same advertisement a session in that folder would get, so the draft's menu in a shot is the
+ * session's menu. Wrapped over whatever `send` already is, so it stacks with the other answerers.
+ */
+function answerCommandsList(mock: MockSessionTransport, commands: readonly SlashCommand[]): void {
+  const send = mock.send.bind(mock);
+  (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
+    send(command as never);
+    if (command.type !== "commands.list" || typeof command.requestId !== "string") return;
+    const { requestId, vendor, cwd } = command;
+    queueMicrotask(() => {
+      mock.emit({ type: "commands.list.result", requestId, vendor, cwd, commands: [...commands] } as never);
+    });
+  };
+}
+
 function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   const store = createSessionStore();
   activeScenarioStore = store;
@@ -952,7 +976,21 @@ const SLASH_ADVERTISEMENT: readonly SlashCommand[] = [
  * Shared by the `@` and `/` shots: the two differ only in what is typed, and a second copy of this
  * polling would be a second place for the `data-scenario-loading` handshake to go wrong.
  */
-function ScenarioTypeaheadMenu({ sessionId, text }: { sessionId: string; text: string }) {
+/**
+ * Type `text` into whichever composer `children` renders — a session's by default — and hold the
+ * loading marker until the typeahead has opened, so the shot is of the menu and not of the moment
+ * before it. The draft composer carries the same `data-cadre-composer` attribute, which is what lets
+ * one helper serve both.
+ */
+function ScenarioTypeaheadMenu({
+  sessionId,
+  text,
+  children,
+}: {
+  sessionId?: string;
+  text: string;
+  children?: React.ReactNode;
+}) {
   const [typed, setTyped] = useState(false);
   const done = useRef(false);
 
@@ -983,7 +1021,7 @@ function ScenarioTypeaheadMenu({ sessionId, text }: { sessionId: string; text: s
   return (
     <>
       {typed ? null : <span data-scenario-loading hidden />}
-      <SessionPanel sessionId={sessionId} />
+      {children ?? (sessionId === undefined ? null : <SessionPanel sessionId={sessionId} />)}
     </>
   );
 }
@@ -1024,7 +1062,7 @@ function ScenarioOpenUserCard({ sessionId }: { sessionId: string }) {
 }
 
 /** Opens the real Plugin Store details drawer for one plugin and holds the screenshot until its portal is ready. */
-function ScenarioPluginStoreDetails({ plugin = "Asset Studio" }: { plugin?: string }) {
+function ScenarioPluginStoreDetails({ plugin = "2D Asset Studio" }: { plugin?: string }) {
   const [opened, setOpened] = useState(false);
   const clicked = useRef(false);
 
@@ -2232,6 +2270,7 @@ function WorkbenchBoot({
       let pinned = scenarioWorkspaceSource();
       /** Filled by `watchEditorPlacement`; see its comment. */
       let placements: string[][][] = [];
+      let rosterWhileOffline: { plugins: readonly MachinePluginStateMsg[]; supportsProjectContext?: boolean; supportedLevels?: PluginScopeLevelMsg[] } | undefined;
       window.__cadreWorkbench = {
         panes: await panes.initSessionPanes(),
         mounted: () => panes.mountedSessionPanes(),
@@ -2270,6 +2309,26 @@ function WorkbenchBoot({
           // Both writes `Controller.settlePlugins` would make -- see the note where the plugin
           // roster is first seeded in `workbenchScenario`.
           mirrorMachinePlugins(machineId, next);
+        },
+        setPluginInstalled(pluginId: string, installed: boolean) {
+          store.getState().setPluginInstalled(pluginId, installed);
+        },
+        setMachineOnline(online: boolean) {
+          // Going offline forgets the roster (the controller does that for real); coming back
+          // re-answers it at once, standing in for the daemon this scenario does not have.
+          const row = store.getState().machines.get(machineId);
+          if (!online && row?.plugins) rosterWhileOffline = { plugins: row.plugins, supportsProjectContext: row.supportsProjectContext, supportedLevels: row.supportedLevels };
+          store.getState().setMachines([...store.getState().machines.values()].map((r) => (r.machineId === machineId ? { ...r, online } : r)));
+          if (online && rosterWhileOffline) {
+            store.getState().setMachinePlugins(machineId, rosterWhileOffline.plugins, { supportsProjectContext: rosterWhileOffline.supportsProjectContext, supportedLevels: rosterWhileOffline.supportedLevels });
+            mirrorMachinePlugins(machineId, rosterWhileOffline.plugins);
+            rosterWhileOffline = undefined;
+          }
+        },
+        endSession(sessionId: string) {
+          const summary = store.getState().sessions.get(sessionId);
+          if (!summary) throw new Error(`no session ${sessionId}`);
+          store.getState().applyEvent({ type: "session.lifecycle", sessionId, change: "ended", summary: { ...summary, status: "ended", state: "dead" } });
         },
         setPluginAssetOrigin: setPluginAssetOriginForTest,
         async runCommand(id: string, ...args: unknown[]) {
@@ -2688,7 +2747,7 @@ function workbenchScenario(
         || (options.godotPlayEnabled === true && plugin.manifest.id === "godot-play")
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "gear-zero-sync"),
     }));
-    store.getState().setMachinePlugins("machine-studio", enabled, { supportsProjectContext: true, supportedLevels: ["machine", "project", "session"] });
+    seedPluginRoster(store, "machine-studio", enabled, { supportsProjectContext: true, supportedLevels: ["machine", "project", "session"] });
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
     // paths read this, never the store -- see `pluginRegistry.ts`'s header). A real boot keeps the
     // two in step through `Controller.settlePlugins`; this scenario has no controller round trip
@@ -2704,7 +2763,14 @@ function workbenchScenario(
     if (options.pbrEnabled) installThreeDPreviewerFixture(store);
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported);
     if (options.gearZeroSyncEnabled) installGearZeroSyncFixture();
-    setPluginHostRuntime({ ...requirePluginHostRuntime(), currentContextId: () => store.getState().active.contextId });
+    // The fixtures' seam, bound to this scenario's store for what only the store knows: the active
+    // connection, and whether a tab's machine and chat are here (the pane's placeholder reads these).
+    setPluginHostRuntime({
+      ...requirePluginHostRuntime(),
+      currentContextId: () => store.getState().active.contextId,
+      anchorState: (anchors) => pluginAnchorState(store.getState(), anchors),
+      onAnchorStateChanged: (listener) => store.subscribe(listener),
+    });
   }
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
@@ -3502,6 +3568,16 @@ const MACHINE_MODELS_FRESH: MachineModel[] = [
  * describes them -- kept in step by hand rather than generated, the same way every other roster
  * fixture in this file stands in for a daemon this scenario has none of.
  */
+/**
+ * Seed one machine's roster the way `Controller.applyPlugins` lands a real `machine.plugins.result`:
+ * the roster row, and -- once, for a store that never recorded one -- the app-wide installed set from
+ * what is enabled there (spec §3). Scenarios must do both, or nothing is offered anywhere.
+ */
+function seedPluginRoster(store: StoreApi<SessionState>, machineId: string, plugins: readonly MachinePluginStateMsg[], capability?: Parameters<SessionState["setMachinePlugins"]>[2]): void {
+  store.getState().setMachinePlugins(machineId, plugins, capability);
+  store.getState().seedInstalledPlugins(plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.manifest.id));
+}
+
 const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
   { manifest: godotPlayManifest as MachinePluginStateMsg["manifest"], enabled: false },
   { manifest: gearZeroSyncManifest as MachinePluginStateMsg["manifest"], enabled: false },
@@ -3512,6 +3588,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       version: "0.2.0",
       description: "FluxSprite game asset studio, hosted as an isolated CADRE plugin.",
       permissions: ["network", "storage", "downloads"],
+      icon: { glyph: "canvas", tone: "violet" },
       contributions: [
         { kind: "editor", id: "asset-studio.editor", title: "2D Asset Studio", entry: "asset-studio.html", scope: { min: "project", max: "session" } },
         { kind: "service", id: "asset-studio.service", name: "Asset Studio Service", scope: { min: "project", max: "session" } },
@@ -3528,6 +3605,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       version: "0.1.0",
       description: "A small companion that floats over the workbench and mirrors what the active session's agent is doing.",
       permissions: [],
+      icon: { glyph: "companion", tone: "amber" },
       contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "desktop-pet.html", scope: { min: "app", max: "app" } }],
     },
     enabled: false,
@@ -3539,6 +3617,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       version: "0.1.0",
       description: "The Gear Zero look: paper and ink, one blue, hard offset shadows on every raised surface. Recommends Space Grotesk and Space Mono, which CADRE bundles; CJK text falls back to the system font.",
       permissions: [],
+      icon: { glyph: "theme", tone: "slate" },
       contributions: [{
         kind: "theme",
         id: "zero-theme.zero",
@@ -3566,6 +3645,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       version: "0.1.0",
       description: "Upstream PBRRender model viewer for GLB, glTF and FBX assets, hosted as an isolated read-only CADRE plugin.",
       permissions: [],
+      icon: { glyph: "volume", tone: "emerald" },
       contributions: [
         { kind: "editor", id: "3d-previewer.editor", title: "3D Asset Studio", entry: "3d-previewer.html", scope: { min: "project", max: "project" } },
       ],
@@ -3579,6 +3659,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
       version: "0.6.0",
       description: "Turns the session's Godot 4 project into a visual asset library and an editable screen-design canvas, then hands the agent a strict implementation contract. Project scripts are never executed and source scenes are never edited.",
       permissions: ["storage"],
+      icon: { glyph: "interface", tone: "sky" },
       contributions: [
         { kind: "editor", id: "ui-studio.editor", title: "UI Studio", entry: "ui-studio.html", scope: { min: "project", max: "session" } },
         { kind: "service", id: "ui-studio.service", name: "UI Studio Service", scope: { min: "project", max: "session" } },
@@ -6576,6 +6657,57 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
+     * **The argument stage.** The name is complete and a space typed, so the menu offers what may
+     * follow it — here `/goal`'s three status words — and Enter completes the word rather than
+     * sending. Free text after the name closes it; this is the one shape where it stays open.
+     */
+    id: "composer-slash-menu-argument",
+    title: "Composer - completing a command's argument",
+    description:
+      "Once a command's name is complete, the menu offers its arguments: pause, resume and clear "
+      + "for /goal; intervals and the same three for /loop; the machine's models for /model. "
+      + "Free text closes it, so the prompt after /loop 5m is never typed under a menu.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", mentionTranscriptSample());
+      store.getState().setCommands(sessionId, SLASH_ADVERTISEMENT);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioTypeaheadMenu sessionId={sessionId} text="/goal " />,
+      );
+    },
+  },
+  {
+    /**
+     * **The menu in a new-chat draft**, which had none: the draft is a plain textarea, and before
+     * this it answered `/` with nothing at all. The list is the daemon's answer to `commands.list`
+     * for the draft's machine, vendor and folder — the same advertisement a session there gets —
+     * with the three surfaces greyed, because a session that does not exist yet has nothing to
+     * diff, review or list.
+     */
+    id: "draft-slash-menu",
+    title: "New chat - the / menu before a session exists",
+    description:
+      "A draft asks the machine what it offers for the chosen vendor and folder and shows the same "
+      + "list a session would. /model changes the draft's model; /goal and /loop ride the spawn and "
+      + "run once the session exists; /diff, /review and /mcp are greyed - nothing exists to open yet.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      seedDraft(store, { path: SIDEBAR_PROJECT.path, vendor: "claude", model: "default" });
+      answerCommandsList(mock, SLASH_ADVERTISEMENT);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioTypeaheadMenu text="/">
+          <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />
+        </ScenarioTypeaheadMenu>,
+      );
+    },
+  },
+  {
+    /**
      * **The card, open on the name that opened it.**
      *
      * The shot is the anchoring: five facts beside the mention rather than a column taken over or a
@@ -8558,6 +8690,66 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "settings-account-tier-normal",
+    title: "Settings - Account (normal tier)",
+    description: "An account whose password unlocks its data, with the switch to secure offered.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      store.setState({ servers: [{ ...RELAY_USER, usk: accountKey.secretKey }] });
+      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
+        provisioned: true,
+        recoveryPublicKey: accountKey.publicKey,
+        devicesMissingWrap: [],
+        rootWrapKinds: ["code", "password"],
+        secure: false,
+      });
+      return renderComponent(store, controller, <AccountSettings statusImpl={statusImpl} />);
+    },
+  },
+  {
+    id: "settings-account-tier-secure",
+    title: "Settings - Account (secure tier)",
+    description: "An account whose password cannot reach its root; only the switch to normal is offered.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      store.setState({ servers: [{ ...RELAY_USER, usk: accountKey.secretKey }] });
+      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
+        provisioned: true,
+        recoveryPublicKey: accountKey.publicKey,
+        devicesMissingWrap: [],
+        rootWrapKinds: ["code"],
+        secure: true,
+      });
+      return renderComponent(store, controller, <AccountSettings statusImpl={statusImpl} />);
+    },
+  },
+  {
+    id: "settings-account-tier-consent",
+    title: "Settings - Account (secure tier consent)",
+    description: "The caveat read before secure tier is adopted, while the password still works.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      store.setState({ servers: [{ ...RELAY_USER, usk: accountKey.secretKey }] });
+      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
+        provisioned: true,
+        recoveryPublicKey: accountKey.publicKey,
+        devicesMissingWrap: [],
+        rootWrapKinds: ["code", "password"],
+        secure: false,
+      });
+      return renderComponent(
+        store,
+        controller,
+        <AutoClickByLabel label="Switch to secure">
+          <AccountSettings statusImpl={statusImpl} />
+        </AutoClickByLabel>,
+      );
+    },
+  },
+  {
     id: "recovery-ceremony",
     title: "Recovery Ceremony",
     description: "Manual quorum share entry for guardian or org-key recovery.",
@@ -9194,13 +9386,21 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
+      // The roster this machine answers with, flipped in place by the enable write below: the two
+      // layers (spec §3) are only provable when Install can land its machine half without a daemon.
+      let roster: MachinePluginStateMsg[] = BUNDLED_PLUGIN_ROSTER;
       return renderComponent(
         store,
         {
           ...controller,
           readMachinePlugins: async (machineId) => {
-            store.getState().setMachinePlugins(machineId, BUNDLED_PLUGIN_ROSTER);
-            return { plugins: BUNDLED_PLUGIN_ROSTER };
+            seedPluginRoster(store, machineId, roster);
+            return { plugins: roster };
+          },
+          setMachinePluginEnabled: async (machineId, pluginId, enabled) => {
+            roster = roster.map((plugin) => (plugin.manifest.id === pluginId ? { ...plugin, enabled } : plugin));
+            store.getState().setMachinePlugins(machineId, roster);
+            return { plugins: roster };
           },
         },
         <PluginStorePage />,
@@ -9225,7 +9425,7 @@ export const SCENARIOS: Scenario[] = [
         {
           ...controller,
           readMachinePlugins: async (machineId) => {
-            store.getState().setMachinePlugins(machineId, BUNDLED_PLUGIN_ROSTER);
+            seedPluginRoster(store, machineId, BUNDLED_PLUGIN_ROSTER);
             return { plugins: BUNDLED_PLUGIN_ROSTER };
           },
         },
@@ -9240,7 +9440,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
-      store.getState().setMachinePlugins("machine-studio", BUNDLED_PLUGIN_ROSTER);
+      seedPluginRoster(store, "machine-studio", BUNDLED_PLUGIN_ROSTER);
       return renderComponent(
         store,
         {
@@ -9259,8 +9459,9 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: new URLSearchParams(location.search).get("mode") === "dark" ? "dark" : "light" });
       seedMachineSettings(store);
       store.getState().setActiveSession("chat-scratch");
-      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin, index) => ({ ...plugin, enabled: index !== 1, installed: true }));
-      store.getState().setMachinePlugins("machine-studio", plugins);
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin, index) => ({ ...plugin, enabled: index !== 1 }));
+      seedPluginRoster(store, "machine-studio", plugins);
+      for (const plugin of plugins) store.getState().setPluginInstalled(plugin.manifest.id, true);
       return renderComponent(
         store,
         {
@@ -9279,7 +9480,7 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
       const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: plugin.manifest.id === "zero-theme" }));
-      store.getState().setMachinePlugins("machine-studio", plugins);
+      seedPluginRoster(store, "machine-studio", plugins);
       return renderComponent(
         store,
         {
@@ -9298,7 +9499,7 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: "light", themeId: "zero-theme-zero", fonts: ZERO_FONTS });
       seedMachineSettings(store);
       const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: true }));
-      store.getState().setMachinePlugins("machine-studio", plugins);
+      seedPluginRoster(store, "machine-studio", plugins);
       return renderComponent(
         store,
         {
@@ -12230,16 +12431,16 @@ export const SCENARIOS: Scenario[] = [
   },
   /**
    * #51's whole point, in the state a new member actually lands in: a workspace with **no machines**,
-   * offering this box as a row you can click. Before this the sidebar simply said nothing was here, and
-   * the route to a machine was three CLI commands the GUI never mentioned.
+   * offering a separate setup callout. Before this the sidebar simply said nothing was here, and the
+   * route to a machine was three CLI commands the GUI never mentioned. The first GUI version put the
+   * call to action in a fake machine row, which made it look like an offline machine.
    */
   {
     id: "sidebar-this-machine",
-    title: "Sidebar - This machine, not added yet",
+    title: "Sidebar - add this machine",
     description:
-      "A joined workspace with an empty roster: the local daemon is offered as a \"This machine\" row "
-      + "whose `+` enrols this box. The dot beside it says not-added rather than offline - a pending row "
-      + "is not an unreachable machine, and the two call for opposite next moves.",
+      "A joined workspace with an empty roster: a setup callout offers to add the local machine. "
+      + "It is outside the ONLINE/OFFLINE roster because an unregistered box has no liveness yet.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedOrgUnenrolledWorkspace(store);

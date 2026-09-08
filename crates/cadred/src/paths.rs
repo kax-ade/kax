@@ -2069,12 +2069,19 @@ pub fn plugins_path(state_dir: &Path) -> PathBuf {
     state_dir.join("plugins.json")
 }
 
-/// Installed plugin ids and the enabled subset. Older files contain only `enabled`;
-/// readers and writers treat those ids as installed too. Bundled manifests remain the catalog.
+/// The document `plugins.json` holds: the id of every plugin a person has turned on.
+///
+/// **A set of enabled ids, not a map of every known plugin to a bool.** The bundled registry
+/// ([`crate::plugins::bundled_manifests`]) is what enumerates every plugin this build ships, and it
+/// changes with the build; this file only has to say which of *whatever a given daemon ships* a
+/// person opted into. That is also why a plugin id no longer bundled is harmless to leave here: it
+/// is simply absent from `machine.plugins.result` the next time it is joined against the registry,
+/// rather than a stale key the registry has to explain.
+///
+/// Every plugin starts **disabled**: an id absent from `enabled` — including every id, on a machine
+/// that has never written this file — is off. That is why the type has no separate "unset" state.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct StoredPlugins {
-    #[serde(default)]
-    pub installed: std::collections::BTreeSet<String>,
     #[serde(default)]
     pub enabled: std::collections::BTreeSet<String>,
 }
@@ -2084,16 +2091,18 @@ pub struct StoredPlugins {
 /// direction for "the roster could not be read" is the same default a fresh install has.
 #[must_use]
 pub fn read_enabled_plugins(state_dir: &Path) -> std::collections::BTreeSet<String> {
-    read_stored_plugins(state_dir).enabled
-}
-
-/// Legacy enabled entries also represent installed plugins.
-#[must_use]
-pub fn read_stored_plugins(state_dir: &Path) -> StoredPlugins {
-    let mut stored: StoredPlugins = std::fs::read_to_string(plugins_path(state_dir))
-        .ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
-    stored.installed.extend(stored.enabled.iter().cloned());
-    stored
+    let Ok(raw) = std::fs::read_to_string(plugins_path(state_dir)) else {
+        return std::collections::BTreeSet::new();
+    };
+    match serde_json::from_str::<StoredPlugins>(&raw) {
+        Ok(stored) => stored.enabled,
+        Err(err) => {
+            eprintln!(
+                "[cadre] plugins.json is invalid ({err}) -- ignoring it and treating every plugin as disabled"
+            );
+            std::collections::BTreeSet::new()
+        }
+    }
 }
 
 /// Turn one plugin on or off, leaving every other id in the roster alone.
@@ -2105,8 +2114,9 @@ pub fn read_stored_plugins(state_dir: &Path) -> StoredPlugins {
 /// `plugins.json` that the next boot would read as "every plugin disabled", silently undoing
 /// whatever else was on already.
 ///
-/// This legacy helper installs/enables or uninstalls a plugin. Use `set_plugin_state`
-/// to retain installation while disabling. Neither operation discards plugin data or settings.
+/// **Disabling never discards anything**, because there is nothing here to discard: this file holds
+/// only the on/off bit, never a plugin's own data, so removing an id from `enabled` is the complete
+/// and only effect of a disable.
 ///
 /// Refuses an unparseable existing file rather than overwriting it — the same rule every other
 /// writer in this module holds, and the reason is the same: a write must not silently delete a
@@ -2121,24 +2131,7 @@ pub fn set_plugin_enabled(
     plugin_id: &str,
     enabled: bool,
 ) -> std::io::Result<PathBuf> {
-    set_plugin_state(state_dir, plugin_id, enabled, enabled)
-}
-
-/// Persist installation separately from enablement; plugin configuration and data stay intact.
-///
-/// # Errors
-/// Returns an error for enabled-but-uninstalled state or a failed atomic roster write.
-pub fn set_plugin_state(
-    state_dir: &Path,
-    plugin_id: &str,
-    enabled: bool,
-    installed: bool,
-) -> std::io::Result<PathBuf> {
-    if enabled && !installed {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "an enabled plugin must be installed"));
-    }
     update_enabled_plugins(state_dir, |stored| {
-        if installed { stored.installed.insert(plugin_id.to_string()); } else { stored.installed.remove(plugin_id); }
         if enabled { stored.enabled.insert(plugin_id.to_string()); } else { stored.enabled.remove(plugin_id); }
         true
     })
@@ -2150,8 +2143,6 @@ pub fn migrate_pixel_studio(state_dir: &Path) -> std::io::Result<()> {
     update_enabled_plugins(state_dir, |stored| {
         if !stored.enabled.remove("aseprite") { return false; }
         stored.enabled.insert("asset-studio".to_string());
-        stored.installed.remove("aseprite");
-        stored.installed.insert("asset-studio".to_string());
         true
     })?;
     Ok(())
@@ -2173,7 +2164,6 @@ fn update_enabled_plugins(state_dir: &Path, change: impl FnOnce(&mut StoredPlugi
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => StoredPlugins::default(),
         Err(err) => return Err(err),
     };
-    stored.installed.extend(stored.enabled.iter().cloned());
     #[cfg(test)]
     if let Ok(marker) = std::env::var("CADRE_TEST_PLUGIN_WRITE_MARKER") {
         std::fs::write(marker, b"read")?;
@@ -3272,24 +3262,6 @@ mod tests {
     fn a_plugin_this_machine_has_never_seen_is_disabled_by_default() {
         let dir = temp_dir("plugins-default-disabled");
         assert!(read_enabled_plugins(&dir).is_empty());
-    }
-
-    #[test]
-    fn disabled_plugins_remain_installed_across_reads_and_uninstall_separately() {
-        let dir = temp_dir("plugins-disabled-installed");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(plugins_path(&dir), r#"{"enabled":["asset-studio","desktop-pet"]}"#).unwrap();
-        assert!(read_stored_plugins(&dir).installed.contains("asset-studio"));
-        set_plugin_state(&dir, "asset-studio", false, true).unwrap();
-        let disabled = read_stored_plugins(&dir);
-        assert!(disabled.installed.contains("asset-studio"));
-        assert!(!disabled.enabled.contains("asset-studio"));
-        assert!(disabled.installed.contains("desktop-pet"));
-        set_plugin_state(&dir, "asset-studio", true, true).unwrap();
-        assert!(read_enabled_plugins(&dir).contains("asset-studio"));
-        set_plugin_state(&dir, "asset-studio", false, false).unwrap();
-        assert!(!read_stored_plugins(&dir).installed.contains("asset-studio"));
-        assert!(set_plugin_state(&dir, "asset-studio", true, false).is_err());
     }
 
     #[test]

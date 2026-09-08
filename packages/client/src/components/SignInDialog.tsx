@@ -223,6 +223,10 @@ export function SignInDialog({
           existing: existing
             ? { usk: existing.usk, recoverySecretKey: existing.recoverySecretKey }
             : undefined,
+          // Present for a password sign-in and absent for every other route, which is what makes
+          // this additive: enrolment guards each use of it, so a refresh-token re-auth behaves
+          // exactly as it did before.
+          password: credentials.password,
         },
         enrolmentDeps,
         fetchImpl,

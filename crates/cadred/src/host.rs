@@ -1271,7 +1271,6 @@ mod tests {
 
         host.handle(
             ClientCommand::MachinePluginsSetEnabledCmd(MachinePluginsSetEnabledCmd {
-                installed: None,
                 r#type: MachinePluginsSetEnabledCmd::TYPE.to_string(),
                 machine_id: "m-1".to_string(),
                 plugin_id: "asset-studio".to_string(),

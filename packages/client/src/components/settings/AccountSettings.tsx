@@ -7,6 +7,7 @@ import { toAvatarPng } from "../../lib/avatar-image.js";
 import type { JoinedServer } from "../../store/context.js";
 import { Avatar } from "../Avatar.js";
 import { RegenerateRecoveryCode, type RegenerateRecoveryCodeProps } from "./RegenerateRecoveryCode.js";
+import { SecurityTier, type SecurityTierProps } from "./SecurityTier.js";
 
 /**
  * Your account on each server you have joined: the picture people see you as, and recovery.
@@ -39,7 +40,12 @@ type RowState =
   | { kind: "provisioned-elsewhere" }
   /** Provisioned, a key is held here, and it is the *wrong* key -- see `expectedRecoveryPublicKey`. */
   | { kind: "key-mismatch" }
-  | { kind: "rotatable"; recoveryPublicKey: string | null };
+  /**
+   * `secure` is `undefined` when the relay did not report a tier, which is a relay predating root
+   * wraps. Carried as a third value rather than defaulted, because defaulting it either way would
+   * state a security property nobody asserted -- see `SecurityTier`'s `tierSummary`.
+   */
+  | { kind: "rotatable"; recoveryPublicKey: string | null; secure: boolean | undefined };
 
 /**
  * The seams the tests and the screenshot scenarios drive, in one bag rather than five drilled props.
@@ -62,6 +68,9 @@ export type AccountSettingsProps = Pick<
    * owns whether the resize is correct; this seam owns whether its output is what leaves.
    */
   toAvatarPngImpl?: typeof toAvatarPng;
+  /** The two tier switches, injected for the same jsdom/argon2id reason as `rotateImpl`. */
+  secureImpl?: SecurityTierProps["secureImpl"];
+  normalImpl?: SecurityTierProps["normalImpl"];
 };
 
 export function AccountSettings(injected: AccountSettingsProps = {}) {
@@ -110,7 +119,7 @@ function ServerRow({ server, injected }: { server: JoinedServer; injected: Accou
           setState({ kind: "key-mismatch" });
           return;
         }
-        setState({ kind: "rotatable", recoveryPublicKey: status.recoveryPublicKey });
+        setState({ kind: "rotatable", recoveryPublicKey: status.recoveryPublicKey, secure: status.secure });
       } catch (err) {
         if (cancelled) return;
         // A relay that cannot be reached is reported as such rather than as "not set up", which would
@@ -175,12 +184,28 @@ function RowBody({ state, server, injected }: { state: RowState; server: JoinedS
       );
     case "rotatable":
       return (
-        <div className="grid gap-2">
-          <p className="text-xs text-muted-foreground">Recovery code: configured</p>
-          <RegenerateRecoveryCode
+        <div className="grid gap-3">
+          <div className="grid gap-2">
+            <p className="text-xs text-muted-foreground">Recovery code: configured</p>
+            <RegenerateRecoveryCode
+              server={server}
+              expectedRecoveryPublicKey={state.recoveryPublicKey ?? undefined}
+              {...injected}
+            />
+          </div>
+          {/*
+            Only in this arm, and that is a real constraint rather than tidiness: both directions of
+            a tier switch have to seal the root under a new passphrase, so a device that does not
+            hold the root -- or holds the wrong one -- has nothing to seal. Offering the buttons in
+            the other arms would produce a control whose only outcome is a refusal.
+          */}
+          <SecurityTier
             server={server}
+            secure={state.secure}
             expectedRecoveryPublicKey={state.recoveryPublicKey ?? undefined}
-            {...injected}
+            fetchImpl={injected.fetchImpl}
+            secureImpl={injected.secureImpl}
+            normalImpl={injected.normalImpl}
           />
         </div>
       );

@@ -102,6 +102,11 @@ export function bundledPluginManifest(pluginId: string): PluginManifestMsg | und
   return MANIFESTS.get(pluginId);
 }
 
+/** Every manifest this build ships, in a fixed order -- what an `app`-level surface enumerates instead of a roster. */
+export function bundledPluginManifests(): readonly PluginManifestMsg[] {
+  return [...MANIFESTS.values()];
+}
+
 /**
  * The `sandbox` tokens a frame is created with. `allow-scripts` for every frame and never
  * `allow-same-origin`; `allow-downloads` only for a plugin whose manifest declares the `downloads`

@@ -1,7 +1,10 @@
 /**
  * What a contribution's declared scope is, and whether an entry point may offer it.
  *
- * The roster is the authority, but a roster can predate `scope`: a daemon built before the field
+ * Whether a contribution is *offerable* has two layers -- installed app-wide, enabled on the machine --
+ * and one rule, `contributionOffered`, applies both.
+ *
+ * The roster is the authority on scope, but a roster can predate `scope`: a daemon built before the field
  * existed reports the same manifests without it. Rather than a hand-written table keyed on plugin
  * id, the gap is filled from this build's own copy of the same `manifest.json`
  * (`pluginBundles.ts`), and a plugin this build does not ship falls back to `session..session` --
@@ -34,9 +37,28 @@ export function contributionScope(manifest: PluginManifestMsg, contributionId: s
   return fallback ?? SESSION_ONLY;
 }
 
-/** Whether an entry point standing at `level` may offer this contribution: enabled, and `level >= min`. */
-export function contributionOffered(plugin: MachinePluginStateMsg, contributionId: string, level: PluginScopeLevelMsg): boolean {
-  if (!plugin.enabled) return false;
+/** The app-wide installed set as the store holds it: `undefined` is "never recorded", which offers nothing. */
+export type InstalledPlugins = readonly string[] | undefined;
+
+export function isPluginInstalled(installed: InstalledPlugins, pluginId: string): boolean {
+  return installed !== undefined && installed.includes(pluginId);
+}
+
+/**
+ * Whether an entry point standing at `level` may offer this contribution. One rule for both layers
+ * of enablement (spec §3, D5): the plugin must be installed app-wide, and -- unless the contribution
+ * is `app`-level, which no machine has a say in -- enabled on the machine whose roster `plugin` came
+ * from, with `level` at or above the contribution's `min`.
+ */
+export function contributionOffered(
+  plugin: Pick<MachinePluginStateMsg, "manifest"> & Partial<Pick<MachinePluginStateMsg, "enabled">>,
+  contributionId: string,
+  level: PluginScopeLevelMsg,
+  installed: InstalledPlugins,
+): boolean {
+  if (!isPluginInstalled(installed, plugin.manifest.id)) return false;
   const scope = contributionScope(plugin.manifest, contributionId);
-  return scope !== undefined && pluginLevelAtLeast(level, scope.min);
+  if (scope === undefined || !pluginLevelAtLeast(level, scope.min)) return false;
+  if (scope.min === "app" && level === "app") return true;
+  return plugin.enabled === true;
 }

@@ -29,9 +29,9 @@ describe("independent local plugin connection", () => {
     const active = store.getState().active;
     await local.load();
     await local.controller.readMachinePlugins("this-machine");
-    await local.controller.setMachinePluginEnabled("this-machine", "desktop-pet", false, true);
+    await local.controller.setMachinePluginEnabled("this-machine", "desktop-pet", false);
     expect(engine.connect).toHaveBeenCalledWith(store.getState().daemonUrl, expect.any(Object));
-    expect(engine.send).toHaveBeenCalledWith(expect.objectContaining({ type: "machine.plugins.setEnabled", machineId: "this-machine", enabled: false, installed: true }));
+    expect(engine.send).toHaveBeenCalledWith(expect.objectContaining({ type: "machine.plugins.setEnabled", machineId: "this-machine", enabled: false }));
     expect(base.switchContext).not.toHaveBeenCalled();
     expect(store.getState().active).toEqual(active);
     await expect(local.controller.setMachinePluginEnabled("remote", "desktop-pet", true)).rejects.toThrow("this machine");
@@ -61,7 +61,7 @@ it("applies local broadcasts in revision order without overwriting a shared mach
   store.getState().upsertContext(emptyContext("relay", "shared"));
   store.getState().setActiveScope({ contextId: "shared" });
   store.getState().setMachines([remote]);
-  const plugin = { manifest: { id: "pet", name: "Pet", version: "1", permissions: [], contributions: [] }, installed: true, enabled: false };
+  const plugin = { manifest: { id: "pet", name: "Pet", version: "1", permissions: [], contributions: [] }, enabled: false };
   emit({ type: "machine.plugins.result", machineId: "this-machine", revision: 5, plugins: [plugin] });
   emit({ type: "machine.plugins.result", machineId: "this-machine", revision: 4, plugins: [] });
   expect(store.getState().contexts.get("local")?.machines.get("this-machine")?.plugins).toEqual([plugin]);
@@ -78,7 +78,7 @@ it("accepts a restarted daemon's lower revision after reconnecting", async () =>
   engine.status = () => disconnected ? "disconnected" : "connected";
   engine.connect.mockImplementation(async () => { disconnected = false; });
   await local.controller.readMachinePlugins("this-machine");
-  const plugin = { manifest: { id: "pet", name: "Pet", version: "1", permissions: [], contributions: [] }, installed: true, enabled: true };
+  const plugin = { manifest: { id: "pet", name: "Pet", version: "1", permissions: [], contributions: [] }, enabled: true };
   emit({ type: "machine.plugins.result", machineId: "this-machine", revision: 1, plugins: [plugin] });
   expect(store.getState().contexts.get("local")?.machines.get("this-machine")?.plugins).toEqual([plugin]);
   local.dispose();

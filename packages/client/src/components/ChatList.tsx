@@ -11,7 +11,7 @@ import { useChatListModel } from "./use-chat-list.js";
 import { MachineSection } from "./MachineSection.js";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu.js";
 import { setDoneReason, useIsSessionObserver } from "./session-done.js";
-import { AddThisMachineButton } from "./AddThisMachine.js";
+import { AddThisMachineCallout } from "./AddThisMachine.js";
 import { openDraftPane } from "../workbench/openDraft.js";
 import { useEnrolThisMachine } from "../daemon/useEnrolThisMachine.js";
 import { applyMachineSessionView, categorizeHosts, lastActivityAt, relativeTime, sessionTitle } from "./session-list.js";
@@ -86,11 +86,10 @@ export function ChatList({
     give the two surfaces two `busy` latches and two error slots for one act.
   */
   const enrolment = useEnrolThisMachine({ label: t("session.chatList.thisMachine") });
-  const { active, entries, hosts } = useChatListModel(enrolment.pending);
+  const { active, entries, hosts } = useChatListModel();
   /*
-    Unsent chats, one per machine. Read here rather than inside `SessionRow` so the placeholder row
-    and the `+` above it are decided in the same render from the same value - the whole point of the
-    row is that it says a draft exists, and two subscriptions could disagree for a frame.
+    Unsent chats, one per machine. Read here rather than inside `SessionRow` so a successful
+    enrollment and the draft it opens are decided in the same render from the same value.
   */
   const drafts = useSessionState((s) => s.drafts);
   const setDraft = useSessionState((s) => s.setDraft);
@@ -129,17 +128,16 @@ export function ChatList({
   /*
     Display order, computed from `hosts` rather than baked into it. `hosts` keeps its build order for
     the consumers that read it positionally; how a sidebar chooses to stack rows is this file's
-    business. See `categorizeHosts` for the three buckets and why `pending` is one of them.
+    business. The enrollment callout is deliberately not part of these machine categories.
   */
   const machines = useMemo(() => categorizeHosts(hosts), [hosts]);
   /**
    * One machine, wherever its category put it.
    *
-   * A function rather than a component because everything it closes over -- the enrolment latch, the
-   * drafts, the clock, the active markers -- belongs to this render and would otherwise be eleven
-   * props threaded through a wrapper that adds nothing. It is called from three places now (online,
-   * offline, the enrol offer), which is precisely why it is written once: three copies of a
-   * `<MachineSection>` invocation is three chances for one category's rows to drift from another's.
+   * A function rather than a component because everything it closes over -- the drafts, the clock,
+   * and the active markers -- belongs to this render and would otherwise be threaded through a
+   * wrapper that adds nothing. It is called from the online and offline groups, so one rendering
+   * keeps their rows in step.
    *
    * No hooks in here, and there must not be: it runs a variable number of times per render.
    * `MachineSection` and `MachineSessions` are real components, so the hooks they need are their own.
@@ -148,39 +146,6 @@ export function ChatList({
     <MachineSection
       key={host.machineId}
       host={host}
-      /*
-        Only the pending row passes anything here, and a pending row gets *no* `...`.
-
-        Not a `+` that spawns: there is no machine to spawn on yet. One click enrols this box
-        and then opens a draft against the id the relay just gave it. A menu in its place would
-        be three dead items - a machine that is not enrolled has no sessions to order and no
-        settings to open - and the enrol button is the one affordance a reader in this state
-        needs. Every other row gets `MachineRowMenu` by default.
-      */
-      addSlot={
-        host.pending ? (
-          <AddThisMachineButton
-            name={host.name}
-            busy={enrolment.busy}
-            onAdd={async () => {
-              const outcome = await enrolment.enrol();
-              // A `problem` is already rendered below as the section's error, and `null` means
-              // nothing was attempted; either way there is nothing to open.
-              if (outcome === null || !("machineId" in outcome)) return;
-              /*
-                Straight into a draft chat. This used to hoist a `SpawnFlow` up to this
-                component, because enrolment succeeding is exactly what removes the pending row
-                and a dialog owned by that row would be unmounted in the tick it opened. A draft
-                does not have that problem at all: it is store state keyed by the machine id the
-                relay just minted and a tab in the editor area, neither of which is inside the
-                row that vanishes. So the hoisted state is gone rather than moved.
-              */
-              if (drafts[outcome.machineId] === undefined) setDraft(outcome.machineId, {});
-              void openDraftPane(outcome.machineId);
-            }}
-          />
-        ) : undefined
-      }
     >
       <MachineSessions
         host={host}
@@ -228,6 +193,19 @@ export function ChatList({
         </h2>
       ) : null}
       <div className="scrollbar-monaco min-h-0 flex-1 overflow-y-auto px-1 pb-2">
+        {enrolment.pending ? (
+          <AddThisMachineCallout
+            busy={enrolment.busy}
+            error={enrolment.error}
+            onAdd={async () => {
+              const outcome = await enrolment.enrol();
+              // The error is rendered below and `null` means no attempt was made.
+              if (outcome === null || !("machineId" in outcome)) return;
+              if (drafts[outcome.machineId] === undefined) setDraft(outcome.machineId, {});
+              void openDraftPane(outcome.machineId);
+            }}
+          />
+        ) : null}
         {/* Guidance, not a second control. "Add project" has exactly one home - the project menu -
             and a sidebar that says nothing at all leaves a first-run user with no way to guess it.
             It moved here from the retired Projects pane, which was the only surface that said it.
@@ -295,21 +273,6 @@ export function ChatList({
             <p aria-hidden className={CATEGORY_HEADING}>{t("session.chatList.categoryOffline")}</p>
             {machines.offline.map(renderHost)}
           </div>
-        ) : null}
-        {/* Last, and under neither heading. The enrol offer is *this* box before the relay has given
-            it an identity, so it has no liveness to be grouped by -- filing it under OFFLINE would
-            state a fact about a machine the relay has never heard of. See `categorizeHosts`. */}
-        {machines.pending.map(renderHost)}
-        {/* No banner between the list and the error. There used to be one carrying "this machine
-            was added; it joins the workspace when the local daemon restarts", with [Restart now]
-            beside it. The daemon picks the binding up on its own, so the sentence has nothing left to
-            say and the button has nothing left to do. */}
-        {enrolment.error !== null ? (
-          <p role="alert" className="mx-1 mb-1 px-2 py-1 text-xs text-destructive">
-            {/* The CLI's own sentence. It names the role gate an ordinary member hits, which is what
-                tells them to ask an admin for a key rather than retry the click. */}
-            {enrolment.error}
-          </p>
         ) : null}
       </div>
     </section>

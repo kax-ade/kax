@@ -54,6 +54,7 @@ export function createLocalPluginController(store: StoreApi<SessionState>, base:
       revision = result.revision;
     } else if (seq <= applied) return;
     applied = Math.max(seq, applied);
+    store.getState().seedInstalledPlugins(result.plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.manifest.id));
     store.getState().setMachinePlugins(machineId, result.plugins, { supportsProjectContext: result.supportsProjectContext, supportedLevels: result.supportedLevels }, "local");
   }
   const unsubscribeBroadcast = engine.onEvent((event) => {
@@ -79,9 +80,9 @@ export function createLocalPluginController(store: StoreApi<SessionState>, base:
     controller: {
       ...base,
       async readMachinePlugins(id) { await requireLocal(id); return roster({ type: "machine.plugins.read", machineId: id }); },
-      async setMachinePluginEnabled(id, pluginId, enabled, installed?: boolean) {
+      async setMachinePluginEnabled(id, pluginId, enabled) {
         await requireLocal(id);
-        return roster({ type: "machine.plugins.setEnabled", machineId: id, pluginId, enabled, ...(installed === undefined ? {} : { installed }) });
+        return roster({ type: "machine.plugins.setEnabled", machineId: id, pluginId, enabled });
       },
       async readMachineNode(id) {
         await requireLocal(id);

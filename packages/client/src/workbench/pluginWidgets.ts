@@ -1,8 +1,12 @@
 /**
- * Where each plugin widget sits and whether it is showing -- a per-viewer preference, persisted in
- * this browser and nowhere else. A widget is *enabled* by the machine's roster (`pluginRegistry.ts`)
- * and *shown* by this; both must say yes for `PluginWidgetLayer` to mount it. Hiding is not
- * disabling: the plugin stays on and its menu item stays offered, so showing it again is one click.
+ * Where each plugin widget sits and whether it is showing -- a per-viewer preference. A widget is
+ * *installed* by the app-wide set (`pluginScope.ts`) and *shown* by this; both must say yes for
+ * `PluginWidgetLayer` to mount it. Hiding is not uninstalling: the plugin stays installed and its
+ * menu item stays offered, so showing it again is one click.
+ *
+ * Persistence is a seam, not a `localStorage` key: the workbench may not read the store, so the
+ * app installs a {@link PluginWidgetStorage} over `Settings.pluginWidgets` at boot
+ * (`hostInstall.ts`), and a page with none installed keeps the preferences for its own lifetime.
  */
 
 export interface PluginWidgetPrefs {
@@ -30,12 +34,18 @@ const DEFAULT_RIGHT = 24;
 /** Clears the composer toolbar while keeping the pet near its bottom-right anchor. */
 const DEFAULT_BOTTOM = 96;
 
-const STORAGE_KEY = "cadre.pluginWidgets";
 /** Farther than any screen; a corrupt or hostile value cannot park a widget off in the distance. */
 const MAX_OFFSET = 20_000;
 
 const DEFAULT: PluginWidgetPrefs = { hidden: false, dx: 0, dy: 0 };
 
+/** Where the preferences live between page loads. `read` may hand back anything a document held. */
+export interface PluginWidgetStorage {
+  read(): unknown;
+  write(next: Record<string, PluginWidgetPrefs>): void;
+}
+
+let storage: PluginWidgetStorage | undefined;
 let cache: Record<string, PluginWidgetPrefs> | undefined;
 /** Per widget, the height its frame last reported. Not persisted: a fresh frame reports again. */
 const extents = new Map<string, number>();
@@ -72,20 +82,37 @@ export function widgetFits(viewport: PluginWidgetViewport): boolean {
   return viewport.width >= WIDGET_WIDTH && viewport.height >= WIDGET_HEIGHT + DEFAULT_BOTTOM;
 }
 
+/** A stored document as preferences: every entry validated, a bad entry costs that entry. */
+export function readPluginWidgetPrefs(value: unknown): Record<string, PluginWidgetPrefs> {
+  const out: Record<string, PluginWidgetPrefs> = {};
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return out;
+  for (const [k, v] of Object.entries(value as Record<string, Partial<PluginWidgetPrefs> | null>)) {
+    if (typeof v !== "object" || v === null) continue;
+    out[k] = { hidden: v.hidden === true, dx: clamp(v.dx), dy: clamp(v.dy) };
+  }
+  return out;
+}
+
+/**
+ * Install the persistence seam. Replaces the cache with what the storage holds and tells every
+ * listener, so a widget mounted before boot finished reads its stored place. Returns the uninstall.
+ */
+export function installPluginWidgetStorage(next: PluginWidgetStorage): () => void {
+  storage = next;
+  cache = undefined;
+  for (const listener of [...listeners]) listener();
+  return () => {
+    if (storage === next) storage = undefined;
+  };
+}
+
 function load(): Record<string, PluginWidgetPrefs> {
   if (cache) return cache;
-  cache = {};
   try {
-    const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
-    const parsed: unknown = raw ? JSON.parse(raw) : undefined;
-    if (typeof parsed === "object" && parsed !== null) {
-      for (const [k, v] of Object.entries(parsed as Record<string, Partial<PluginWidgetPrefs>>)) {
-        if (typeof v !== "object" || v === null) continue;
-        cache[k] = { hidden: v.hidden === true, dx: clamp(v.dx), dy: clamp(v.dy) };
-      }
-    }
+    cache = readPluginWidgetPrefs(storage?.read());
   } catch {
-    // Unreadable storage or a malformed document: every widget is at its default.
+    // Unreadable storage: every widget is at its default.
+    cache = {};
   }
   return cache;
 }
@@ -93,9 +120,9 @@ function load(): Record<string, PluginWidgetPrefs> {
 function save(next: Record<string, PluginWidgetPrefs>): void {
   cache = next;
   try {
-    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(next));
+    storage?.write(next);
   } catch {
-    // Storage full or unavailable: the preference lives for this page only.
+    // Storage unavailable: the preference lives for this page only.
   }
   for (const listener of [...listeners]) listener();
 }
@@ -166,10 +193,6 @@ export function pluginWidgetExtent(pluginId: string, contributionId: string): nu
 
 export function resetPluginWidgetPrefsForTest(): void {
   cache = undefined;
+  storage = undefined;
   extents.clear();
-  try {
-    globalThis.localStorage?.removeItem(STORAGE_KEY);
-  } catch {
-    // nothing to clear
-  }
 }

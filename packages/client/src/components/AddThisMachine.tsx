@@ -1,33 +1,34 @@
-import { useState } from "react";
-import { Loader2, Plus } from "lucide-react";
+import { useId, useState } from "react";
+import { Loader2, MonitorUp } from "lucide-react";
 import { useT } from "../i18n/index.js";
-import { HIT_TARGET_24 } from "./ui/hit-target.js";
+import { Button } from "./ui/button.js";
 
 /**
  * The one control that turns "I joined this server" into "I can work on my own box" (#51).
  *
- * Sits where `MachineSpawnButton`'s `+` sits, on the pending host row, and is deliberately the same
- * glyph: from the user's side it is the same act — start a session on that machine — and the fact
- * that a relay identity has to be minted first is machinery, not a decision they were asked to make.
- * The button says what it does in its label and title; it does not ask.
+ * Deliberately **not** a machine row. Until this succeeds the relay has no machine record and no
+ * liveness to report, so placing the offer beside ONLINE/OFFLINE machines makes an unregistered box
+ * look like an unreachable one. This callout is setup UI: it explains the missing step, performs it,
+ * and disappears when the real machine arrives in the roster.
  *
  * Split from `MachineSpawnButton` rather than folded into it because the two share nothing but the
  * icon. That one opens a dialog synchronously against an id it already has; this one runs a network
  * round trip, can fail with a sentence worth reading, and has no id until it succeeds. One component
  * doing both would be a component whose every branch is `pending ? … : …`.
  */
-export function AddThisMachineButton({
-  name,
+export function AddThisMachineCallout({
   busy,
+  error,
   onAdd,
 }: {
-  /** What the row calls this machine, so the accessible name matches what is on screen. */
-  name: string;
   /** True while *any* enrolment is in flight — the hook holds one busy latch for the app. */
   busy: boolean;
+  /** The CLI's actionable refusal, kept beside and associated with the control that caused it. */
+  error: string | null;
   onAdd: () => Promise<void>;
 }) {
   const t = useT();
+  const errorId = useId();
   /*
     Local, in addition to `busy`, so a second click cannot start a second enrolment in the window
     between this click and the shared latch being observed. `addThisMachine` refuses a concurrent call
@@ -38,26 +39,49 @@ export function AddThisMachineButton({
   const inFlight = busy || clicked;
 
   return (
-    <button
-      type="button"
-      aria-label={t("session.chatList.addThisMachineAria")}
-      title={inFlight ? t("session.chatList.addingThisMachine") : t("session.chatList.addThisMachineTitle")}
-      disabled={inFlight}
-      aria-busy={inFlight}
-      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 disabled:hover:bg-transparent ${HIT_TARGET_24}`}
-      onClick={() => {
-        setClicked(true);
-        // Cleared either way: a refusal leaves the row on screen with its error beneath it, and a
-        // button that stayed disabled would make the retry impossible.
-        void onAdd().finally(() => setClicked(false));
-      }}
+    <aside
+      aria-label={t("session.chatList.addThisMachinePrompt")}
+      className="mx-1 mb-2 grid gap-2 rounded-md border border-border bg-muted/30 p-2"
     >
+      <div className="flex gap-2">
+        <MonitorUp className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+        <div className="min-w-0">
+          <p className="text-xs font-medium">{t("session.chatList.addThisMachinePrompt")}</p>
+          <p className="text-[11px] leading-4 text-muted-foreground">
+            {t("session.chatList.addThisMachineDetail")}
+          </p>
+        </div>
+      </div>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        aria-label={t("session.chatList.addThisMachineAria")}
+        aria-describedby={error === null ? undefined : errorId}
+        title={inFlight ? t("session.chatList.addingThisMachine") : t("session.chatList.addThisMachineTitle")}
+        disabled={inFlight}
+        aria-busy={inFlight}
+        className="w-full"
+        onClick={() => {
+          setClicked(true);
+          // Cleared either way: a refusal leaves the callout on screen with its error beneath it,
+          // and a button that stayed disabled would make the retry impossible.
+          void onAdd().finally(() => setClicked(false));
+        }}
+      >
+        {inFlight ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
+        {inFlight ? t("session.chatList.addingThisMachine") : t("session.chatList.addThisMachineCta")}
+      </Button>
       {inFlight ? (
-        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
-      ) : (
-        <Plus className="h-3.5 w-3.5" aria-hidden />
-      )}
-      <span className="sr-only">{name}</span>
-    </button>
+        <span className="sr-only" role="status" aria-live="polite">
+          {t("session.chatList.addingThisMachine")}
+        </span>
+      ) : null}
+      {error !== null ? (
+        <p id={errorId} role="alert" className="text-[11px] leading-4 text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </aside>
   );
 }

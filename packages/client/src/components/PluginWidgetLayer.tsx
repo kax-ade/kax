@@ -1,17 +1,16 @@
+import { selectEnabledAppPlugins } from "../store/enabledAppPlugins.js";
 /**
- * Plugin widgets floating over the workbench: one sandboxed frame per enabled, shown `widget`
- * contribution. A widget is an `app`-level instance -- bound to no machine and no chat -- that
- * *observes* the active session through its host methods, so switching chats never rebuilds it.
+ * Plugin widgets floating over the workbench: one sandboxed frame per installed, shown `widget`
+ * contribution. A widget is an `app`-level instance -- bound to no machine and no chat, gated by the
+ * app-wide installed set alone -- that *observes* the active session through its host methods, so
+ * switching chats never rebuilds it, and it is there with no daemon in reach at all.
  *
  * Every security decision is the editor pane's, reused rather than restated: `PluginFrameController`
- * owns the iframe, the bridge and the roster's tri-state load rule (`workbench/pluginPane.ts`), so a
- * widget is granted a frame under exactly the conditions a tab is. Until an app-wide installed set
- * exists, the roster that gates it is the active session's machine's (`rosterMachineId`) -- the one
- * enablement there is -- but that machine is the gate, not an anchor the frame is told about. What
- * this layer adds is *where* it sits -- a fixed box anchored to the bottom-right corner, moved by
- * the frame's own drag gesture through `pet.move` and remembered per viewer
- * (`workbench/pluginWidgets.ts`) -- and the pet's host methods, registered here because this is the
- * only thing that mounts a widget.
+ * owns the iframe, the bridge and the load rule (`workbench/pluginPane.tsx`), so a widget is granted
+ * a frame under exactly the conditions a tab is. What this layer adds is *where* it sits -- a fixed
+ * box anchored to the bottom-right corner, moved by the frame's own drag gesture through `pet.move`
+ * and remembered per viewer (`workbench/pluginWidgets.ts`) -- and the pet's host methods,
+ * registered here because this is the only thing that mounts a widget.
  */
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
@@ -35,22 +34,18 @@ export function usePluginWidgetPrefs(pluginId: string, contributionId: string): 
 
 export function PluginWidgetLayer() {
   const store = useStoreApi();
-  const activeSessionId = useSessionState((s) => s.activeSessionId);
-  const machineId = useSessionState((s) => (s.activeSessionId ? s.sessions.get(s.activeSessionId)?.machineId : undefined));
-  const plugins = useSessionState((s) => (machineId ? s.machines.get(machineId)?.plugins : undefined));
+  const installed = useSessionState(selectEnabledAppPlugins);
   // Registered once per layer, for as long as it lives: the frame's identity names this plugin and
   // contribution, so no other frame can reach these handlers.
   useEffect(() => registerDesktopPetBridge(store), [store]);
-  if (!activeSessionId || !machineId) return null;
   return (
     <>
-      {pluginWidgetActions(plugins).map((action) => (
+      {pluginWidgetActions(installed).map((action) => (
         <PluginWidget
           key={`${action.pluginId}:${action.contributionId}`}
           target={{
             pluginId: action.pluginId,
             contributionId: action.contributionId,
-            rosterMachineId: machineId,
             title: action.title,
           }}
         />
@@ -92,7 +87,7 @@ function PluginWidget({ target }: { target: PluginFrameTarget }) {
 
   useEffect(() => {
     controller.current?.setTarget(target);
-  }, [prefs.hidden, fits, target.pluginId, target.contributionId, target.rosterMachineId, target.title]);
+  }, [prefs.hidden, fits, target.pluginId, target.contributionId, target.title]);
 
   if (prefs.hidden || !fits) return null;
   const { right, bottom } = widgetPlacement(prefs, viewportSize);

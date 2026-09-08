@@ -122,7 +122,7 @@ test.describe("plugin editor tab", () => {
     expect((await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.typeId).toBe("cadre.pluginEditor");
   });
 
-  test("is not brought back by a reload, and leaves no empty column behind", async ({ page }) => {
+  test("is brought back by a reload, live, in the group it was in", async ({ page }) => {
     await gotoScenario(page, "buddy-plugin-pane");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     await openAssetStudio(page);
@@ -132,25 +132,25 @@ test.describe("plugin editor tab", () => {
     expect(before).toHaveLength(2);
 
     // `ForRestore`: the boot opens nothing itself, so whatever comes back came from the persisted
-    // layout. The file the scenario seeded is restored the way it always was; the plugin tab,
-    // which registers no serializer on purpose, is not -- and the reader does not meet a column
-    // that opened before they asked for anything.
+    // layout. The plugin tab comes back the way the file does -- and, its machine and roster being
+    // right here, with its frame rather than a placeholder.
     await reloadWorkbenchForRestore(page);
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
 
     const after = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
-    expect(after.some((group) => group.typeIds.includes("cadre.pluginEditor"))).toBe(false);
-    expect(after.every((group) => group.typeIds.length > 0)).toBe(true);
-    await expect(pluginFrames(page)).toHaveCount(0);
+    expect(after.filter((group) => group.typeIds.includes("cadre.pluginEditor"))).toHaveLength(1);
+    expect(after).toHaveLength(2);
+    await expect(pluginFrames(page)).toHaveCount(1);
+    await expect(page.locator("[data-cadre-plugin-placeholder]")).toHaveCount(0);
   });
 
   /**
-   * Item 7's own claim, exercised live: disabling a plugin closes its open tabs immediately, with
-   * no reload and no re-read. `store.setMachinePlugins` is the exact call `Controller.settlePlugins`
-   * makes when a real `machine.plugins.result` reports the change; driving it directly is what lets
-   * this test flip the switch mid-session without a daemon to answer a `machine.plugins.setEnabled`.
+   * Disabling a plugin revokes its frame immediately, with no reload and no re-read -- and the tab
+   * stays, saying so, rather than vanishing (spec §6, D3). `store.setMachinePlugins` is the exact
+   * call `Controller.settlePlugins` makes when a real `machine.plugins.result` reports the change;
+   * driving it directly is what lets this test flip the switch mid-session without a daemon.
    */
-  test("disabling the plugin closes its editor tab immediately", async ({ page }) => {
+  test("disabling the plugin removes its frame at once and says so in the tab", async ({ page }) => {
     await gotoScenario(page, "buddy-plugin-pane");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     await openAssetStudio(page);
@@ -163,19 +163,21 @@ test.describe("plugin editor tab", () => {
     await expect(pluginFrames(page)).toHaveCount(1);
 
     await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled("asset-studio", false));
-    // The authority goes first and does not wait on the group's close: no frame, hence no live
-    // `MessageChannel`, for a plugin this machine has just turned off.
+    // The authority goes first: no frame, hence no live `MessageChannel`, for a plugin this machine
+    // has just turned off. The tab itself stays and explains.
     await expect(pluginFrames(page)).toHaveCount(0);
-    await expect
-      .poll(() => page.evaluate(() =>
-        window.__cadreWorkbench!.editorLayout().then((groups) => groups.some((g) => g.typeIds.includes("cadre.pluginEditor"))),
-      ))
-      .toBe(false);
-    // The session and the file (if any) are untouched -- only the plugin's own tab is gone.
+    const gone = page.locator('[data-cadre-plugin-placeholder="gone"][data-cadre-plugin-reason="disabled"]');
+    await expect(gone).toBeVisible();
+    await expect(gone.getByRole("button", { name: "Open Plugin Store" })).toBeVisible();
     expect(
       (await page.evaluate(() => window.__cadreWorkbench!.editorLayout()))
-        .some((group) => group.typeIds.includes("cadre.sessionEditor")),
+        .some((group) => group.typeIds.includes("cadre.pluginEditor")),
     ).toBe(true);
+
+    // Turned back on: the frame returns and the explanation goes.
+    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled("asset-studio", true));
+    await expect(pluginFrames(page)).toHaveCount(1);
+    await expect(page.locator("[data-cadre-plugin-placeholder]")).toHaveCount(0);
     await expect(page.locator("[data-workbench-problem]")).toHaveCount(0);
   });
 });

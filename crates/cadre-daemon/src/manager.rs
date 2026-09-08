@@ -14,7 +14,8 @@ use cadre_daemon_support::mirror_title::{MirrorTitleStore, DEFAULT_MIRROR_TITLE_
 use cadre_daemon_support::session_meta::{SessionMetaStore, DEFAULT_SESSION_META_CAP};
 use cadre_daemon_support::liveness::{DefaultProcessProbe, ProcessProbe};
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, Presence, RebindTarget, RebindTier, Role, SessionEvent,
+    ClientCommand, CommandsListResult, DaemonEvent, Presence, RebindTarget, RebindTier, Role,
+    SessionEvent,
     SessionLifecycleChange, SessionListResult, SessionState, SessionStatus, SessionSummary,
     SpawnTarget, Vendor, Viewer,
 };
@@ -288,6 +289,10 @@ pub struct Deps {
     /// How many transcripts' titles are remembered. See
     /// [`cadre_daemon_support::mirror_title::DEFAULT_MIRROR_TITLE_CAP`].
     pub mirror_title_cap: usize,
+    /// The home directory a vendor's on-disk command set is read from (`~/.claude/commands`, its
+    /// skills, its enabled plugins). Defaults to the user's; injected so a test reads a seeded temp
+    /// directory rather than the developer's. See [`crate::disk_commands::DiskCommandCache`].
+    pub vendor_home: std::path::PathBuf,
     /// Where `locate` results are remembered across restarts. The same `SqliteConversationStore`
     /// once more, a fourth facet of the one `cadre.db`.
     ///
@@ -359,6 +364,7 @@ impl Deps {
             session_meta_cap: DEFAULT_SESSION_META_CAP,
             mirror_title_store: None,
             mirror_title_cap: DEFAULT_MIRROR_TITLE_CAP,
+            vendor_home: cadre_daemon_support::home::home_dir(),
             mirror_entry_store: None,
             mirror_entry_cap: DEFAULT_MIRROR_ENTRY_CAP,
         }
@@ -410,6 +416,10 @@ pub(crate) struct Inner {
     /// same measured reason: a waiter-minted entry cannot tell "not started yet" from "already
     /// finished", and the difference between those is a return and a hang.
     archiver_starts: Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
+    /// What a vendor offers under `/` before its agent has said, read from disk. Beside the state
+    /// for the reason [`Self::pty_bridges`] is: the read walks directories and must never happen
+    /// under the state lock.
+    pub(crate) disk_commands: crate::disk_commands::DiskCommandCache,
     pub(crate) deps: Arc<Deps>,
 }
 
@@ -767,6 +777,7 @@ impl SessionManager {
             pty_bridges: Mutex::new(HashMap::new()),
             connection_channels: Mutex::new(HashMap::new()),
             archiver_starts: Mutex::new(HashMap::new()),
+            disk_commands: crate::disk_commands::DiskCommandCache::new(deps.vendor_home.clone()),
             deps,
         });
         Self { inner }
@@ -881,6 +892,40 @@ impl SessionManager {
                         DaemonEvent::SessionListResult(SessionListResult {
                             r#type: SessionListResult::TYPE.to_string(),
                             sessions,
+                        }),
+                    );
+                });
+            }
+            /*
+              A draft's `/` menu. Sessionless, so nothing here touches `state.sessions`: the answer
+              is what a session of this vendor in this directory *would* be advertised — CADRE's
+              commands priced by the adapter that would run it, then what disk says the vendor
+              offers. Replied, never broadcast; see `CommandsList` in the protocol.
+
+              The adapter is the vendor's default, or failing that any registered one of that
+              vendor — the same answer `spawn` would reach with no `adapterId`, and the fallback
+              is what lets a harness that registers its fake under another id price the row.
+            */
+            ClientCommand::CommandsList(cmd) => {
+                let registry = &self.inner.deps.registry;
+                let can_set_model = registry
+                    .resolve(cmd.vendor, None)
+                    .or_else(|| registry.harvesters(Some(cmd.vendor)).into_iter().next())
+                    .is_some_and(|adapter| adapter.can_set_model());
+                let vendor_rows = self.inner.disk_commands.get(cmd.vendor, &cmd.cwd).await;
+                let commands = crate::commands_registry::merge(
+                    crate::commands_registry::cadre_commands(can_set_model),
+                    vendor_rows,
+                );
+                self.inner.with_state(|state| {
+                    state.reply(
+                        ctx,
+                        DaemonEvent::CommandsListResult(CommandsListResult {
+                            r#type: CommandsListResult::TYPE.to_string(),
+                            request_id: cmd.request_id.clone(),
+                            vendor: cmd.vendor,
+                            cwd: cmd.cwd.clone(),
+                            commands,
                         }),
                     );
                 });

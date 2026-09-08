@@ -37,10 +37,23 @@ import { COMPOSER_FOCUS_ATTR } from "./Transcript.js";
 
 /** The run of text the caret is inside, in UTF-16 code units. */
 export interface TypeaheadRun {
-  /** Index of the trigger character. */
+  /** Index of the trigger character — or, on a later stage, of the run that stage replaces. */
   readonly start: number;
   /** What has been typed after it. */
   readonly query: string;
+  /**
+   * Which part of a two-stage trigger the caret is in. Absent means the only stage there is — the
+   * `@` menu has one — and the `/` menu reads `"argument"` to offer a command's arguments instead
+   * of its names. See `slashQuery.ts`.
+   */
+  readonly stage?: "name" | "argument";
+  /** The command whose argument is being typed, when `stage` is `"argument"`. */
+  readonly command?: string;
+}
+
+/** Two runs that would draw the same menu. */
+function sameRun(a: TypeaheadRun, b: TypeaheadRun): boolean {
+  return a.start === b.start && a.query === b.query && a.stage === b.stage && a.command === b.command;
 }
 
 /** A textarea edit: the whole new value, and where the caret should land in it. */
@@ -55,26 +68,35 @@ export interface TypeaheadEdit {
  * Everything here is pure and testable without a DOM, which is the point of the split: the rules
  * that differ between `@` and `/` are exactly these four functions, and the 300 lines of event
  * handling that do not differ are not duplicated to express them.
+ *
+ * `T` is what the menu is *given* (people, commands); `R` is what it *draws*. They are the same
+ * type for the `@` menu, and differ for the `/` menu once a second stage offers a command's
+ * arguments beside its names — rows that are not commands, matched from the same command list.
  */
-export interface TypeaheadSpec<T> {
+export interface TypeaheadSpec<T, R = T> {
   /** The run being typed at `caret`, or `undefined` when the caret is not in one. */
   find(text: string, caret: number): TypeaheadRun | undefined;
-  /** The candidates worth offering, best first. **An empty result closes the menu.** */
-  match(query: string, items: readonly T[]): T[];
+  /**
+   * The rows worth offering, best first. **An empty result closes the menu.**
+   *
+   * `run` is what {@link TypeaheadSpec.find} returned, so a two-stage trigger can answer
+   * differently per stage; a one-stage trigger ignores it.
+   */
+  match(query: string, items: readonly T[], run: TypeaheadRun): R[];
   /**
    * The edit that accepting `item` makes — or `undefined` for "handled, write nothing", which lets
    * a trigger act on a choice instead of inserting text for it.
    */
-  replace(text: string, run: TypeaheadRun, caret: number, item: T): TypeaheadEdit | undefined;
-  /** A stable identity per item, for React keys and `aria-activedescendant`. */
-  key(item: T): string;
+  replace(text: string, run: TypeaheadRun, caret: number, item: R): TypeaheadEdit | undefined;
+  /** A stable identity per row, for React keys and `aria-activedescendant`. */
+  key(item: R): string;
   /**
-   * The item a **typed space** finishes outright, if any. Omit for a trigger with no such rule.
+   * The row a **typed space** finishes outright, if any. Omit for a trigger with no such rule.
    *
    * Only ever consulted for a typed space, which is narrower than "an input happened" and
    * deliberately so — see the call site.
    */
-  completeOnSpace?(query: string, items: readonly T[]): T | undefined;
+  completeOnSpace?(query: string, items: readonly T[]): R | undefined;
 }
 
 /**
@@ -124,22 +146,28 @@ export interface Typeahead<T> {
   highlight(index: number): void;
 }
 
-export function useComposerTypeahead<T>({
+export function useComposerTypeahead<T, R = T>({
   spec,
   items,
   onPick,
   disabled = false,
 }: {
-  spec: TypeaheadSpec<T>;
+  spec: TypeaheadSpec<T, R>;
   /** Everything offerable, already ordered the way the menu should show it. */
   items: readonly T[];
-  /** Called with the accepted item, after any edit has been written. */
-  onPick?: (item: T) => void;
+  /** Called with the accepted row, after any edit has been written. */
+  onPick?: (item: R) => void;
   disabled?: boolean;
-}): Typeahead<T> {
+}): Typeahead<R> {
   const anchor = useRef<HTMLDivElement | null>(null);
   const listId = useId();
-  const [query, setQuery] = useState<string | undefined>();
+  /**
+   * The run the caret is in, or `undefined` for a closed menu.
+   *
+   * The whole run rather than its query, because `match` is handed it: a two-stage trigger answers
+   * `/goal ` and `/go` from the same items, and only the run says which stage is being asked.
+   */
+  const [run, setRun] = useState<TypeaheadRun | undefined>();
   const [active, setActive] = useState(0);
 
   /**
@@ -161,8 +189,8 @@ export function useComposerTypeahead<T>({
   const dismissedRun = useRef<number | undefined>(undefined);
 
   const matches = useMemo(
-    () => (query === undefined ? [] : spec.match(query, items)),
-    [query, items, spec],
+    () => (run === undefined ? [] : spec.match(run.query, items, run)),
+    [run, items, spec],
   );
 
   /*
@@ -178,7 +206,7 @@ export function useComposerTypeahead<T>({
     otherwise mutate them before its DOM is committed, and an already-attached keydown handler would
     then act on a list the reader is not looking at. Raised by an independent review.
   */
-  const matchesRef = useRef<readonly T[]>([]);
+  const matchesRef = useRef<readonly R[]>([]);
   const selectedRef = useRef(0);
   const itemsRef = useRef<readonly T[]>(items);
   const specRef = useRef(spec);
@@ -196,7 +224,7 @@ export function useComposerTypeahead<T>({
   }, []);
 
   const choose = useCallback(
-    (item: T) => {
+    (item: R) => {
       const node = composer();
       if (node === null) return;
       /*
@@ -221,6 +249,13 @@ export function useComposerTypeahead<T>({
       */
       const end = Math.max(caret, node.selectionEnd ?? caret);
       const next = specRef.current.replace(node.value, found, end, item);
+      /**
+       * What the menu shows once this choice is made: nothing, unless the completion has landed the
+       * caret in a run of a **different stage** — `/go` completed to `/goal ` sits at the start of
+       * the argument stage, and that menu opens at once rather than waiting for a keystroke. The
+       * same stage is the run just completed, and is latched below instead.
+       */
+      let follows: TypeaheadRun | undefined;
       if (next === undefined) {
         /*
           "Handled, write nothing." The run is still sitting in the field, so it has to be latched
@@ -236,8 +271,13 @@ export function useComposerTypeahead<T>({
           sync saw an unlatched, freshly-completed run and completed it again, without end.
         */
         const completed = specRef.current.find(next.text, next.caret);
-        dismissed.current =
-          completed === undefined ? undefined : `${completed.start}:${completed.query}`;
+        if (completed !== undefined && completed.stage !== found.stage) {
+          follows = completed;
+          dismissed.current = undefined;
+        } else {
+          dismissed.current =
+            completed === undefined ? undefined : `${completed.start}:${completed.query}`;
+        }
         writeComposer(node, next.text, next.caret);
       }
       /*
@@ -246,7 +286,7 @@ export function useComposerTypeahead<T>({
         `@Cara ` is still a well-formed query -- an `@` after whitespace, with `Cara ` between it and
         the caret -- so every later `sync` parses it, matches Cara again, and puts the menu back. The
         `input` this write dispatches is the first such sync; the `keyup` of the very Enter that
-        chose is the second, and that one lands *after* `setQuery(undefined)` below, so closing here
+        chose is the second, and that one lands *after* `setRun(undefined)` below, so closing here
         is not enough on its own. Shipped as a bug for exactly that reason.
 
         Computed from the text after the write rather than from the item, because whether a trailing
@@ -257,7 +297,7 @@ export function useComposerTypeahead<T>({
         `@Car` or adding a letter reopens the menu, which is what those edits should do.
       */
       onPick?.(item);
-      setQuery(undefined);
+      setRun(follows);
       setActive(0);
     },
     [composer, onPick],
@@ -269,7 +309,7 @@ export function useComposerTypeahead<T>({
 
   useEffect(() => {
     if (disabled) {
-      setQuery(undefined);
+      setRun(undefined);
       return;
     }
     let node: HTMLTextAreaElement | null = null;
@@ -280,7 +320,7 @@ export function useComposerTypeahead<T>({
       const found = specRef.current.find(node.value, caret);
       if (found === undefined) {
         dismissed.current = undefined;
-        setQuery(undefined);
+        setRun(undefined);
         return;
       }
       const key = `${found.start}:${found.query}`;
@@ -293,12 +333,15 @@ export function useComposerTypeahead<T>({
           return;
         }
       }
-      setQuery((previous) => {
-        // `active` resets only when the query changes. `sync` also runs on `keyup`, which fires
+      setRun((previous) => {
+        // `active` resets only when the run changes. `sync` also runs on `keyup`, which fires
         // after the arrow key that moved the selection — resetting unconditionally put the highlight
-        // back on the first row the instant it was moved off.
-        if (previous !== found.query) setActive(0);
-        return found.query;
+        // back on the first row the instant it was moved off. Compared by value and the *previous*
+        // object returned when nothing moved, because `find` mints a fresh object per call: handing
+        // React a new one on every keyup would re-render and re-match a menu nothing changed in.
+        if (previous !== undefined && sameRun(previous, found)) return previous;
+        setActive(0);
+        return found;
       });
     };
 
@@ -359,7 +402,7 @@ export function useComposerTypeahead<T>({
           // Dismiss the menu without dismissing anything behind it — the reader is still writing.
           event.preventDefault();
           event.stopPropagation();
-          setQuery(undefined);
+          setRun(undefined);
           return;
         }
         default:

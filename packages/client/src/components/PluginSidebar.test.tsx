@@ -23,6 +23,7 @@ function mount(extraMachine = false) {
     ...(extraMachine ? [{ machineId: "m2", name: "PC", online: true, capabilities: [], lastSeenAt: "" }] : [])]);
   store.getState().applyEvent({ type: "project.list.result", projects: [project] });
   store.getState().setMachinePlugins("m1", [plugin], true);
+  store.getState().setPluginInstalled("asset-studio", true);
   if (extraMachine) {
     store.getState().applyEvent({ type: "project.list.result", projects: [{ ...project, projectId: "p2", machineId: "m2", path: "/pc/game" }] });
     store.getState().setOrgTree({ workspaces: [{ workspaceId: "w1", name: "Games", role: "owner", createdAt: "", projects: [{
