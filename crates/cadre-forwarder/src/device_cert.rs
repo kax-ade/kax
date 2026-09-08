@@ -1,0 +1,160 @@
+//! Verifying the account root's signature over a device key.
+//!
+//! # What this is for
+//!
+//! [`crate::grants`] seals a scope key to every device the relay lists as the owner's. So the
+//! answer to *whose device is this* came from the relay alone, and a relay that inserted a row into
+//! its own device table would be sealed the session key — to a key it holds. Nothing else in the
+//! protocol contradicted it.
+//!
+//! A certificate makes the account answer instead. The signature is made by the user's root, whose
+//! public half is `User.recoveryPublicKey` and whose secret half no server receives, so a relay can
+//! store and serve certificates and cannot forge one.
+//!
+//! # This is a twin of `packages/client/src/crypto/device-cert.ts`
+//!
+//! The client issues; this verifies. The two must agree byte for byte about what was signed, so the
+//! canonical form is written out here member by member exactly as it is there, in the order
+//! `DeviceCertBody` declares — and neither side serialises a certificate any other way.
+//!
+//! Two things beyond member order that a Rust implementation has to get right, and both are silent
+//! when wrong:
+//!
+//! - The signed message is the **UTF-8 bytes of that JSON**. `verify_detached` takes its message
+//!   base64-encoded and decodes before verifying, so the base64 here is that function's transport
+//!   and not part of the format.
+//! - `serde_json` does not HTML-escape, which matches `JSON.stringify`. (Go's `encoding/json` does
+//!   by default, which is the trap a Go verifier would hit.) The members this body carries — two
+//!   cuids, two base64 keys and an ISO-8601 timestamp — contain no character the encoders disagree
+//!   about, so the agreement holds today and would need re-checking the moment a free-text member
+//!   is added.
+
+use cadre_crypto::{b64_encode, verify_detached};
+use cadre_protocol::generated::DeviceCertBody;
+
+/// Why a device key was or was not accepted.
+///
+/// Distinct reasons rather than a boolean, because a daemon logs these and the responses differ. A
+/// certificate naming a different root is an account whose root was reset — expected, and fixed by
+/// re-enrolling this machine — while a bad signature is corruption or a forgery attempt. Collapsing
+/// them would bury the second in the noise of the first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertVerdict {
+    /// Signed by the pinned root, for this account, this device and this key.
+    Ok,
+    /// No certificate at all. **Not invalid**: every device enrolled before certificates existed
+    /// has none, and no backfill is possible because only a device holding the root can sign one.
+    NoCert,
+    /// Issued for a different account. Only reachable when two accounts share a root, which is why
+    /// signing `userId` is not enough on its own — it takes this comparison.
+    WrongAccount,
+    /// Issued under a different root generation than the one this daemon pinned.
+    WrongRoot,
+    /// A genuine certificate served beside the wrong key or under the wrong device id.
+    WrongDevice,
+    /// The pinned root did not make this signature.
+    BadSignature,
+}
+
+impl CertVerdict {
+    /// Whether this key may be sealed to under a strict policy.
+    #[must_use]
+    pub fn accepted(self) -> bool {
+        matches!(self, Self::Ok)
+    }
+
+    /// A short reason for a log line. Never includes key material.
+    #[must_use]
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::NoCert => "no certificate",
+            Self::WrongAccount => "issued for a different account",
+            Self::WrongRoot => "issued under a different account root",
+            Self::WrongDevice => "issued for a different device",
+            Self::BadSignature => "signature does not verify against the pinned root",
+        }
+    }
+}
+
+/// The exact bytes a certificate's signature covers.
+///
+/// # Assembled by hand, and `serde_json::json!` is specifically wrong here
+///
+/// The first version of this used `json!{...}`, and the cross-language vector caught it on the
+/// first run. `serde_json::Value`'s object is a `BTreeMap` unless the `preserve_order` feature is
+/// on, so `json!` emits members **alphabetically** — `deviceId, devicePublicKey, issuedAt, upk,
+/// userId` — while `JSON.stringify` over an object literal emits them in insertion order. Two
+/// different byte sequences for one logical certificate, and the only symptom is that every
+/// signature the client produces fails to verify, which reads as a bad key.
+///
+/// So the members are concatenated in `DeviceCertBody`'s declaration order, and only the *values*
+/// go through `serde_json` — which is what escapes them, identically to `JSON.stringify`, without
+/// being able to reorder anything.
+///
+/// Public so the tests can sign with **this** function rather than a copy of it. A copy is how the
+/// two drift: the round-trip tests would keep passing while the real verifier and the real issuer
+/// disagreed, which is precisely the failure the frozen TypeScript vector exists to catch.
+#[must_use]
+pub fn canonical_cert_json(body: &DeviceCertBody) -> String {
+    // `to_string` on a `&str` cannot fail, so the fallback is unreachable; it is written rather
+    // than unwrapped because a panic in a verifier is a worse failure than a refused certificate.
+    let quote = |value: &str| serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned());
+    format!(
+        r#"{{"userId":{},"deviceId":{},"devicePublicKey":{},"upk":{},"issuedAt":{}}}"#,
+        quote(&body.user_id),
+        quote(&body.device_id),
+        quote(&body.device_public_key),
+        quote(&body.upk),
+        quote(&body.issued_at),
+    )
+}
+
+/// Check a device key against the root this daemon pinned at enrolment.
+///
+/// `device_id` is compared only when the caller has one: `DeviceKey.deviceId` is optional on the
+/// wire, and refusing a certificate because the *listing* omitted an id would reject a valid one
+/// for a reason that has nothing to do with the account.
+#[must_use]
+pub fn verify_device_cert(
+    pinned_upk: &str,
+    user_id: &str,
+    device_id: Option<&str>,
+    device_public_key: &str,
+    cert: Option<&DeviceCertBody>,
+    sig: Option<&str>,
+) -> CertVerdict {
+    let (Some(cert), Some(sig)) = (cert, sig) else {
+        return CertVerdict::NoCert;
+    };
+    if cert.user_id != user_id {
+        return CertVerdict::WrongAccount;
+    }
+    // Before the signature check: a certificate for a different root fails that too, and the less
+    // specific answer would win the race to be reported.
+    if cert.upk != pinned_upk {
+        return CertVerdict::WrongRoot;
+    }
+    /*
+     * The certificate has to be about the key that is actually going to be sealed to. Without this,
+     * a relay could serve device A's genuine certificate beside device B's public key, and a
+     * verifier checking only the signature would accept it — which is the whole substitution a
+     * certificate exists to prevent.
+     */
+    if cert.device_public_key != device_public_key {
+        return CertVerdict::WrongDevice;
+    }
+    if device_id.is_some_and(|id| cert.device_id != id) {
+        return CertVerdict::WrongDevice;
+    }
+
+    if verify_detached(
+        &b64_encode(canonical_cert_json(cert).as_bytes()),
+        sig,
+        pinned_upk,
+    ) {
+        CertVerdict::Ok
+    } else {
+        CertVerdict::BadSignature
+    }
+}
