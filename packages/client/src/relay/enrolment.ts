@@ -25,6 +25,7 @@
 
 import type { RecoveryStatusResponse } from "@cadre/protocol";
 import { openRootWithPassword, sealRootWithPassword, signingKeyMatchesPublicKey, type RecoveryCodeWrap } from "@cadre/crypto";
+import { issueDeviceCert } from "../crypto/device-cert.js";
 import { buildProvisioning as realBuildProvisioning, recoverUskFromCode, sealUskForDevice as realSealUskForDevice } from "../crypto/recovery.js";
 import {
   getRecoveryCodeWrap,
@@ -32,6 +33,7 @@ import {
   getRootWrap,
   postRecoveryWrap as realPostRecoveryWrap,
   provisionRecovery as realProvisionRecovery,
+  putDeviceCert,
   putRootWrap,
 } from "./recovery.js";
 import { deriveServerId, type JoinedServer } from "../store/context.js";
@@ -63,6 +65,13 @@ export interface EnrolmentDeps {
     password: string,
     fetchImpl: typeof fetch,
   ) => Promise<void>;
+  /**
+   * Sign this device's key with the account root and store the certificate.
+   *
+   * Only reachable once the membership holds the root, which is what makes the certificate mean
+   * anything: a device that cannot open the account cannot assert whose it is.
+   */
+  certifySelf: (server: JoinedServer, token: string, fetchImpl: typeof fetch) => Promise<void>;
   registerDevice: (relayUrl: string, token: string, publicKey: string, fetchImpl: typeof fetch) => Promise<DeviceInfoResponse>;
   fetchDevices: (relayUrl: string, token: string, fetchImpl: typeof fetch) => Promise<DeviceInfoResponse[]>;
   getRecoveryStatus: typeof realGetRecoveryStatus;
@@ -181,6 +190,21 @@ export function defaultDeps(fetchImpl: typeof fetch = fetch): EnrolmentDeps {
       const wrap = await sealRootWithPassword(server.usk, password);
       await putRootWrap(server.relayUrl, identity, "password", JSON.stringify(wrap), fetch);
     },
+    certifySelf: async (server, token, fetch) => {
+      const usk = server.usk ?? server.recoverySecretKey;
+      if (!usk || server.deviceId === undefined || server.recoveryPublicKey === undefined) return;
+      const { cert, sig } = issueDeviceCert(usk, {
+        userId: server.userId,
+        deviceId: server.deviceId,
+        devicePublicKey: server.publicKey,
+        // The root this device believes it is signing under. A daemon compares it against its own
+        // pin, so a certificate from a superseded generation is visible as that rather than as an
+        // unexplained signature failure.
+        upk: server.recoveryPublicKey,
+        issuedAt: new Date().toISOString(),
+      });
+      await putDeviceCert(server.relayUrl, token, server.deviceId, JSON.stringify(cert), sig, fetch);
+    },
   };
 }
 
@@ -270,21 +294,20 @@ export async function enrolDevice(
       },
       fetchImpl,
     );
-    return {
-      kind: "show-recovery-code",
-      recoveryCode: material.recoveryCode,
-      server: {
-        ...server,
-        usk: material.usk,
-        recoverySecretKey: material.recoverySecretKey,
-        recoveryPublicKey: material.recoveryPublicKey,
-      },
+    const provisioned: JoinedServer = {
+      ...server,
+      usk: material.usk,
+      recoverySecretKey: material.recoverySecretKey,
+      recoveryPublicKey: material.recoveryPublicKey,
     };
+    await certify(provisioned, input.token, deps, fetchImpl);
+    return { kind: "show-recovery-code", recoveryCode: material.recoveryCode, server: provisioned };
   }
 
-  const withPublicKey: JoinedServer = status.recoveryPublicKey
-    ? { ...server, recoveryPublicKey: status.recoveryPublicKey }
-    : server;
+  const withPublicKey: JoinedServer = dropAStaleInheritedRoot(
+    status.recoveryPublicKey ? { ...server, recoveryPublicKey: status.recoveryPublicKey } : server,
+    status.recoveryPublicKey,
+  );
 
   /*
    * Normal tier: the password this sign-in just used can open the root, so a second machine
@@ -308,6 +331,7 @@ export async function enrolDevice(
       // seconds ago and has no wrap, so excluding it would leave a registered device that
       // recovery can never open.
       await fulfilMissingWraps(unlocked, input.token, status, deps, true, fetchImpl);
+      await certify(unlocked, input.token, deps, fetchImpl);
       return { kind: "complete", server: unlocked };
     }
     /*
@@ -337,12 +361,72 @@ export async function enrolDevice(
      */
     await fulfilMissingWraps(withPublicKey, input.token, status, deps, true, fetchImpl);
     await adoptNormalTier(withPublicKey, input.password, status, deps, fetchImpl);
+    await certify(withPublicKey, input.token, deps, fetchImpl);
     return { kind: "complete", server: withPublicKey };
   }
 
   // Provisioned, but this machine holds nothing. It must not mint new material -- that would
   // orphan every other device's wrap -- so the user's code is the only way through.
   return { kind: "needs-recovery-code", server: withPublicKey, token: input.token, status };
+}
+
+/**
+ * Discard a carried-over root that is not this account's, before anything is sealed with it.
+ *
+ * # Why a carried root can be the wrong one
+ *
+ * `existing` comes from what this machine already had on disk, and two things can make it stale.
+ * The account's root can have been reset, leaving every local membership holding the previous
+ * generation; and the cross-URL inheritance in `findExistingIdentity` matches on `userId` plus the
+ * *locally recorded* recovery key, which is a comparison between two local rows rather than against
+ * the relay's current answer.
+ *
+ * Raised in review, and the consequence is not a failed sign-in -- it is a successful one that
+ * spreads the wrong key. `fulfilMissingWraps` would seal the stale root to every other device, and
+ * `adoptNormalTier` could store it as the account's password wrap; the account then holds wraps
+ * that agree with each other and open none of its archives.
+ *
+ * `status.recoveryPublicKey` is the account's real root, straight from the relay, so it is the one
+ * thing on hand that can tell a right root from a wrong one -- the same check
+ * `rotateRecoveryCode`, the tier switches and `unlockWithPassword` each make before they seal.
+ *
+ * Dropping rather than failing: without a local root this becomes an ordinary "this device holds
+ * nothing" enrolment, which is exactly what it is, and the recovery-code prompt or the password
+ * wrap resolves it. An account with no root at all (`recoveryPublicKey` null) keeps whatever it
+ * carried, because there is nothing to check against and the un-provisioned branch does not seal.
+ */
+function dropAStaleInheritedRoot(server: JoinedServer, accountRoot: string | null): JoinedServer {
+  const held = server.usk ?? server.recoverySecretKey;
+  if (held === undefined || accountRoot === null) return server;
+  if (signingKeyMatchesPublicKey(held, accountRoot)) return server;
+  return { ...server, usk: undefined, recoverySecretKey: undefined };
+}
+
+/**
+ * Certify this device with the account root, when the membership ended up holding one.
+ *
+ * Called at every exit that has the root -- first provisioning, a password unlock, and a sign-in
+ * that already held it -- because a certificate is what makes this device's key mean anything to a
+ * daemon, and a device that silently never got one is exactly the half-identity this whole slice is
+ * about. `recoverWithCode` covers the fourth exit.
+ *
+ * **Failures are swallowed, deliberately.** The sign-in has already succeeded and the device is
+ * already usable; a relay too old to know the route, or one that refuses the write, must not turn a
+ * working sign-in into a failed one. The consequence of skipping is that this device stays
+ * uncertified, which is the state every device is in today and which daemons warn about rather than
+ * refuse. It is retried free on the next sign-in, because this runs every time.
+ */
+async function certify(
+  server: JoinedServer,
+  token: string,
+  deps: EnrolmentDeps,
+  fetchImpl: typeof fetch,
+): Promise<void> {
+  try {
+    await deps.certifySelf(server, token, fetchImpl);
+  } catch {
+    // See above. The account keeps whatever certificate it had.
+  }
 }
 
 /**
@@ -446,5 +530,8 @@ export async function recoverWithCode(
   };
   const recoveryStatus = status ?? (await deps.getRecoveryStatus(server.relayUrl, identity, fetchImpl));
   await fulfilMissingWraps(unlocked, token, recoveryStatus, deps, true, fetchImpl);
+  // The fourth exit that ends up holding the root, and the one most likely to be a *new* machine --
+  // so leaving it uncertified would be the odd omission.
+  await certify(unlocked, token, deps, fetchImpl);
   return unlocked;
 }

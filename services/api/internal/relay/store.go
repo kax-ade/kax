@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -162,6 +163,19 @@ type WorkspaceMember struct {
 type DeviceKey struct {
 	DeviceID  string `json:"deviceId,omitempty"`
 	PublicKey string `json:"publicKey"`
+	// Cert is the canonical JSON body the account root signed over this key, and Sig its detached
+	// signature. Both **pass through verbatim**: this service does not parse, validate or verify
+	// them, because it cannot -- the signing key is the user's root and the relay never holds it.
+	//
+	// `json.RawMessage` rather than a decoded struct for exactly that reason. A verifier has to
+	// hash the bytes the issuer hashed, and re-encoding through a Go struct would re-order or
+	// re-space them; every signature in the fleet would then fail, for a reason that looks like a
+	// bad key rather than a serialisation difference.
+	//
+	// `omitempty` on both: a device enrolled before certificates has neither, and the wire schema
+	// types them optional. An absent pair means *uncertified*, which is not the same as invalid.
+	Cert json.RawMessage `json:"cert,omitempty"`
+	Sig  string          `json:"sig,omitempty"`
 }
 
 // User is the directory row a share carries to a daemon.
@@ -190,6 +204,15 @@ type User struct {
 	// store that mutated the array in place would move both sides together, so the change would
 	// compare equal and the re-seal would never be sent.
 	Devices []DeviceKey
+	// RootPublicKey is `User."recoveryPublicKey"`: the key a device certificate verifies against.
+	//
+	// Served so a daemon can pin it at enrolment. Note the shape of what pinning buys: the relay
+	// hands this out, so a hostile one can lie the first time -- what it cannot do is lie
+	// *differently later*, which is what turns "trust the relay forever" into "trust it once, on a
+	// machine the operator was standing at".
+	//
+	// Empty for an account that never provisioned recovery, which is a real state and not an error.
+	RootPublicKey string
 }
 
 // PublicKey is the oldest live device's key, or `""` when there is none.
