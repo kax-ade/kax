@@ -1,3 +1,4 @@
+import { DEFAULT_REGISTRY_URL } from "@cadre/protocol";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { EngineSettings } from "./EngineSettings.js";
@@ -39,6 +40,50 @@ describe("EngineSettings", () => {
     render(<AppProvider value={{ store, controller: noop() }}><EngineSettings /></AppProvider>);
     fireEvent.change(screen.getByLabelText("daemon url"), { target: { value: "ws://10.0.0.2:7878" } });
     expect(store.getState().daemonUrl).toBe("ws://10.0.0.2:7878");
+  });
+
+  /**
+   * The Registry URL (spec 2026-09-08 §3.5): one registry, defaulted to the official one, refused
+   * inline when it is not an address the Store could ever reach, and kept in the `~/.cadre/gui`
+   * config document through the same `saveSettings` seam every other field on this page uses.
+   */
+  describe("registry url", () => {
+    it("starts at the official registry", () => {
+      const store = createSessionStore();
+      render(<AppProvider value={{ store, controller: noop() }}><EngineSettings /></AppProvider>);
+      expect(screen.getByLabelText<HTMLInputElement>("plugin registry url").value).toBe(DEFAULT_REGISTRY_URL);
+      expect(store.getState().registryUrl).toBe(DEFAULT_REGISTRY_URL);
+    });
+
+    it("persists an edit into the settings document, trimmed", () => {
+      const store = createSessionStore();
+      render(<AppProvider value={{ store, controller: noop() }}><EngineSettings /></AppProvider>);
+      fireEvent.change(screen.getByLabelText("plugin registry url"), { target: { value: "  http://localhost:8792  " } });
+
+      expect(store.getState().registryUrl).toBe("http://localhost:8792");
+      // The config document, not a key of this field's own: the same blob `saveSettings` writes.
+      expect(JSON.parse(localStorage.getItem("cadre.settings")!).registryUrl).toBe("http://localhost:8792");
+      // And nothing invented a second home for it.
+      expect(Object.keys(localStorage).filter((key) => /registry/i.test(key))).toEqual([]);
+      // A fresh store reads it back rather than falling to the default.
+      expect(createSessionStore().getState().registryUrl).toBe("http://localhost:8792");
+    });
+
+    it("refuses a non-http(s) address beside the box and stores nothing", () => {
+      const store = createSessionStore();
+      render(<AppProvider value={{ store, controller: noop() }}><EngineSettings /></AppProvider>);
+      fireEvent.change(screen.getByLabelText("plugin registry url"), { target: { value: "file:///etc/passwd" } });
+
+      expect(screen.getByRole("alert").textContent).toContain("https://");
+      expect(store.getState().registryUrl).toBe(DEFAULT_REGISTRY_URL);
+      expect(localStorage.getItem("cadre.settings")).toBeNull();
+    });
+
+    /** A document a person hand-edited into a shape the client cannot address falls back, not through. */
+    it("ignores a stored address the field would have refused", () => {
+      localStorage.setItem("cadre.settings", JSON.stringify({ registryUrl: "ftp://registry.example" }));
+      expect(createSessionStore().getState().registryUrl).toBe(DEFAULT_REGISTRY_URL);
+    });
   });
 
   /**

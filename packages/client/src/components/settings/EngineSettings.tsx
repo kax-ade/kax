@@ -28,12 +28,14 @@
  */
 
 import { Dot } from "lucide-react";
+import { useState } from "react";
 import { useSessionState } from "../../react/context.js";
 import { LocalDaemonSettings } from "../DaemonControls.js";
 import { RelayOnlySwitch } from "../RelayOnlySwitch.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
+import { parseRegistryUrl, type RegistryUrlRefusal } from "../../plugins/registryUrl.js";
 
 /** Keys, not labels: resolving at module scope would freeze these in the launch language. */
 const TRANSPORT_LABEL_KEYS = {
@@ -41,6 +43,65 @@ const TRANSPORT_LABEL_KEYS = {
   relay: "settings.connection.transportRelay",
   direct: "settings.connection.transportDirect",
 } as const satisfies Record<string, MessageKey>;
+
+/** Why a typed registry base was refused, in the reader's words. Drawn beside the box, never stored. */
+const REGISTRY_REFUSAL_KEYS = {
+  empty: "settings.connection.registryUrlEmpty",
+  unparsable: "settings.connection.registryUrlUnparsable",
+  scheme: "settings.connection.registryUrlScheme",
+  tooLong: "settings.connection.registryUrlTooLong",
+} as const satisfies Record<RegistryUrlRefusal, MessageKey>;
+
+/**
+ * Where the Plugin Store looks for packages — one registry, never a list (spec §3.5).
+ *
+ * A **draft** rather than a write-through box, unlike the daemon URL above it. A daemon URL that is
+ * nonsense costs a failed connection the status line reports; a registry base that is nonsense makes
+ * the catalog quietly empty, with the reason buried inside a client nothing draws. So an inadmissible
+ * value is refused beside the field and never reaches the config document: the last good value keeps
+ * working while the person edits.
+ *
+ * The draft is seeded from the stored value and dropped on blur, which is what makes an abandoned
+ * half-typed URL disappear rather than sit there looking saved.
+ */
+function RegistryUrlField() {
+  const t = useT();
+  const registryUrl = useSessionState((s) => s.registryUrl);
+  const setRegistryUrl = useSessionState((s) => s.setRegistryUrl);
+  /** `undefined` means "showing what is stored"; a string is what is being typed. */
+  const [draft, setDraft] = useState<string>();
+  const [problem, setProblem] = useState<RegistryUrlRefusal>();
+
+  return (
+    <div className="flex flex-col gap-1">
+      <Label htmlFor="settings-registry-url" className="text-xs font-medium text-muted-foreground">
+        {t("settings.connection.registryUrl")}
+      </Label>
+      <Input
+        id="settings-registry-url"
+        aria-label={t("settings.connection.registryUrlAria")}
+        aria-invalid={problem !== undefined || undefined}
+        value={draft ?? registryUrl}
+        onChange={(event) => {
+          const next = event.target.value;
+          setDraft(next);
+          const parsed = parseRegistryUrl(next);
+          setProblem(parsed.ok ? undefined : parsed.reason);
+          // Committed on every admissible keystroke, exactly as the daemon URL is: there is no Save
+          // on this page, so waiting for blur would lose the edit of anyone who closes the dialog.
+          if (parsed.ok) setRegistryUrl(parsed.url);
+        }}
+        onBlur={() => {
+          setDraft(undefined);
+          setProblem(undefined);
+        }}
+      />
+      {problem === undefined
+        ? <span className="text-[10px] text-muted-foreground">{t("settings.connection.registryUrlHint")}</span>
+        : <span role="alert" className="text-[10px] text-destructive">{t(REGISTRY_REFUSAL_KEYS[problem])}</span>}
+    </div>
+  );
+}
 
 export function EngineSettings() {
   const t = useT();
@@ -61,6 +122,8 @@ export function EngineSettings() {
         <Input id="settings-daemon-url" aria-label={t("settings.connection.daemonUrlAria")} value={daemonUrl} onChange={(e) => setDaemonUrl(e.target.value)} />
         {connection === "connected" ? <span className="text-[10px] text-muted-foreground">{t("settings.connection.applyOnNextConnect")}</span> : null}
       </div>
+
+      <RegistryUrlField />
 
       {/* The bundled-daemon spec's running-daemon surface: origin, versions and the Stop it only
           offers for a daemon this session started. Renders nothing where there is no local daemon

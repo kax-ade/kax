@@ -23,6 +23,8 @@ import type {
   WorktreeInfo,
   WorktreeStatus,
 } from "@cadre/protocol";
+import { DEFAULT_REGISTRY_URL } from "@cadre/protocol";
+import { parseRegistryUrl } from "../plugins/registryUrl.js";
 import {
   deriveServerId,
   emptyContext,
@@ -214,6 +216,19 @@ export const UNCHANGED: unique symbol = Symbol("patchContext.unchanged");
 
 export interface SessionState {
   daemonUrl: string;
+  /**
+   * The plugin registry the Store browses, as typed in Settings › Connection.
+   *
+   * One registry, not a list (spec 2026-09-08 §3.5): a catalog row's *Get* names one base and the
+   * daemon is handed that base, so two would need a source per row and a rule for which wins an id
+   * collision — decisions this release has no need to make.
+   *
+   * Always a value: {@link DEFAULT_REGISTRY_URL} out of the box, so a fresh install browses the
+   * official catalog rather than an empty page. Held to {@link parseRegistryUrl} on the way in from
+   * the field *and* on the way in from storage, because the document is a file a person can edit and
+   * a base the client cannot address makes the catalog silently empty.
+   */
+  registryUrl: string;
   userId: string;
   name: string;
   servers: JoinedServer[];
@@ -676,6 +691,12 @@ export interface SessionState {
   /** Nothing is outstanding at all - what tearing the pool down does, beside its dial failures. */
   clearAwaitedSessionLists(): void;
   setDaemonUrl(url: string): void;
+  /**
+   * Keep a registry base. **Refuses anything {@link parseRegistryUrl} refuses**, silently, because
+   * the field beside it is what says why — a store that accepted `ftp://…` would persist a value
+   * every later read has to re-refuse. The value stored is the trimmed one.
+   */
+  setRegistryUrl(url: string): void;
   setUserId(userId: string): void;
   /** Add or refresh names in {@link SessionState.knownUsers}. Later names win. */
   rememberUsers(users: readonly { userId: string; name: string }[]): void;
@@ -901,6 +922,8 @@ const STORAGE_KEY = "cadre.settings";
 
 interface PersistedSettings {
   daemonUrl: string;
+  /** See {@link SessionState.registryUrl}. */
+  registryUrl: string;
   userId: string;
   name: string;
   lastContextId?: string;
@@ -983,6 +1006,10 @@ function defaultSettings(): PersistedSettings {
   const userId = `gui-${Math.random().toString(36).slice(2, 8)}`;
   return {
     daemonUrl: "ws://127.0.0.1:7878",
+    // The official catalog, so a fresh install has something to browse. A self-hosted fork points
+    // the *setting* at its own registry; the dev stack's `http://localhost:8792` is that setting's
+    // value on a developer's machine and never this default.
+    registryUrl: DEFAULT_REGISTRY_URL,
     userId,
     name: userId,
     themeId: "quiet-editorial",
@@ -1028,6 +1055,13 @@ function loadKeybindings(value: unknown, fallback: KeyBindings): KeyBindings {
   const pick = (key: keyof KeyBindings): string =>
     typeof stored[key] === "string" && stored[key].length > 0 ? (stored[key] as string) : fallback[key];
   return { navBack: pick("navBack"), navForward: pick("navForward"), openSearch: pick("openSearch") };
+}
+
+/** A stored registry base if the field would have accepted it, else the default. */
+function registryUrlOr(value: unknown, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+  const parsed = parseRegistryUrl(value);
+  return parsed.ok ? parsed.url : fallback;
 }
 
 /**
@@ -1336,6 +1370,14 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       // Same strictness, and it matters more here: anything that is not literally `true` must read
       // as *off*, because the failure direction is installing software nobody agreed to.
       autoInstallUpdates: persistedFields.autoInstallUpdates === true,
+      /*
+        Validated rather than spread, for `logLevel`'s reason and one of its own: `parsed` is a cast,
+        so a hand-edited `"ftp://x"` would arrive typed as a string and be handed to
+        `createRegistryClient`, which would answer `baseUrl: undefined` and make every catalog read
+        fail with a message nothing on the page draws. A value the field would refuse falls back to
+        the default alone, and the trimmed form is what is kept.
+      */
+      registryUrl: registryUrlOr(persistedFields.registryUrl, fallback.registryUrl),
       // After the spread, for the same reason `lastContextId` is: `persistedFields` carries the raw
       // stored value, and this one has been validated entry by entry and possibly migrated.
       selectionMemory,
@@ -1692,6 +1734,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
   const s = get();
   return {
     daemonUrl: s.daemonUrl,
+    registryUrl: s.registryUrl,
     userId: s.userId,
     name: s.name,
     lastContextId: s.lastContextId,
@@ -2000,6 +2043,7 @@ export function createSessionStore(options: {
 
   return createStore<SessionState>((set, get) => ({
     daemonUrl: initial.daemonUrl,
+    registryUrl: initial.registryUrl,
     userId: initial.userId,
     name: initial.name,
     lastContextId: initial.lastContextId,
@@ -2223,6 +2267,12 @@ export function createSessionStore(options: {
       return { machineKeyRefusals };
     }),
     setDaemonUrl: (url) => { set({ daemonUrl: url }); saveSettings(currentSettings(get)); },
+    setRegistryUrl: (url) => {
+      const parsed = parseRegistryUrl(url);
+      if (!parsed.ok) return;
+      set({ registryUrl: parsed.url });
+      saveSettings(currentSettings(get));
+    },
     setUserId: (userId) => { set({ userId }); saveSettings(currentSettings(get)); },
     clearMentions: () => {
       get().patchContext(get().active.contextId, (ctx) => {
