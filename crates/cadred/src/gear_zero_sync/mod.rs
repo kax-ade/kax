@@ -2,11 +2,15 @@
 mod download;
 #[cfg(test)]
 mod download_tests;
+mod ignore;
+#[cfg(test)]
+mod ignore_tests;
 mod presentation;
 mod progress;
 #[cfg(test)]
 mod progress_tests;
 mod project;
+mod scope;
 #[cfg(test)]
 mod tests;
 mod workflow;
@@ -36,8 +40,10 @@ pub const METHODS: &[&str] = &[
     "auth.poll",
     "auth.logout",
     "project.inspect",
+    "project.excludedStats",
     "project.directories",
     "project.configure",
+    "scope.confirm",
     "project.unbind",
     "task.start",
     "task.poll",
@@ -120,6 +126,10 @@ pub struct State {
     pub local_apply_status: Option<String>,
     #[serde(default)]
     pub recovery_required: bool,
+    #[serde(default)]
+    pub ignore_supported: bool,
+    #[serde(default)]
+    pub scope: Option<scope::Scope>,
 }
 impl State {
     fn new(root: &Path, server: String) -> Self {
@@ -181,6 +191,8 @@ impl State {
             next_query_at: None,
             local_apply_status: None,
             recovery_required: false,
+            ignore_supported: false,
+            scope: None,
         }
     }
 }
@@ -313,7 +325,12 @@ impl Router {
         if !response.ok() {
             let value: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
             if response.status == 429 || response.status >= 500 {
-                return Err(fail("NETWORK", value["error"]["message"].as_str().unwrap_or("云端暂时无法响应，请稍后重试。")));
+                return Err(fail(
+                    "NETWORK",
+                    value["error"]["message"]
+                        .as_str()
+                        .unwrap_or("云端暂时无法响应，请稍后重试。"),
+                ));
             }
             if path == "/presentation/localize" && response.status == 404 {
                 return Err(fail(
@@ -556,6 +573,25 @@ impl Router {
             return Err(fail("TASK_ACTIVE", "当前项目已有同步任务。"));
         }
         let mut state = self.state(&root, &dir, &server)?;
+        if state.phase == "scope"
+            && matches!(call.method.as_str(), "project.configure" | "project.unbind")
+        {
+            return Err(fail(
+                "SCOPE_PENDING",
+                "请先确认当前范围，或取消本轮同步后再修改项目配置。",
+            ));
+        }
+        if call.method == "scope.confirm" {
+            return self.confirm_scope(&root, &dir, &mut state, &params).await;
+        }
+        if call.method == "project.excludedStats" {
+            return ignore::stats(
+                &root,
+                &ignore::Rules::read_for(&root, &state.build, &state.source_paths)?,
+                &state.build,
+                &state.source_paths,
+            );
+        }
         if call.method == "project.inspect" {
             if state.presentation.is_none()
                 && state.server_job.is_none()
@@ -566,10 +602,12 @@ impl Router {
                 state.configured = false;
                 save(&dir.join("state.json"), &state)?;
             }
-            let files = project::scan(&root, &state.build, false, &state.source_paths)?;
+            let rules = ignore::Rules::read_for(&root, &state.build, &state.source_paths)?;
+            let files =
+                project::scan_scoped(&root, &state.build, false, &state.source_paths, &rules)?;
             let base = dir.join(state.base_snapshot.as_deref().unwrap_or("base"));
             let previous = if base.exists() {
-                project::scan(&base, &state.build, false, &state.source_paths)?
+                project::scan_scoped(&base, &state.build, false, &state.source_paths, &rules)?
             } else {
                 vec![]
             };
@@ -597,7 +635,7 @@ impl Router {
                 }
             }
             return Ok(
-                json!({"state":state,"files":files,"localChanges":changed,"cloudChanged":cloud["head"].as_str()!=state.head.as_deref()}),
+                json!({"state":state,"files":files,"gitignores":rules.files,"localChanges":changed,"cloudChanged":cloud["head"].as_str()!=state.head.as_deref()}),
             );
         }
         if matches!(call.method.as_str(), "project.configure" | "project.unbind")
@@ -610,7 +648,12 @@ impl Router {
             if state.action == "download" && state.head.is_none() {
                 return Err(fail("DOWNLOAD_PENDING", "请先完成下载，再确认构建配置。"));
             }
-            if state.server_job.is_some() && !matches!(state.server_status.as_deref(), Some("failed" | "cancelled" | "ready")) {
+            if state.server_job.is_some()
+                && !matches!(
+                    state.server_status.as_deref(),
+                    Some("failed" | "cancelled" | "ready")
+                )
+            {
                 return Err(fail("TASK_PENDING", "请先完成或取消上次上传。"));
             }
             state.build = serde_json::from_value(params["build"].clone())
@@ -629,12 +672,18 @@ impl Router {
             }
             state.configured = true;
             save(&dir.join("state.json"), &state)?;
+            let rules = ignore::Rules::read_for(&root, &state.build, &state.source_paths)?;
             return Ok(
-                json!({"state":state,"files":project::scan(&root,&state.build,false, &state.source_paths)?}),
+                json!({"state":state,"files":project::scan_scoped(&root,&state.build,false, &state.source_paths, &rules)?,"gitignores":rules.files}),
             );
         }
         if call.method == "project.unbind" {
-            if state.server_job.is_some() && !matches!(state.server_status.as_deref(), Some("failed" | "cancelled" | "ready")) {
+            if state.server_job.is_some()
+                && !matches!(
+                    state.server_status.as_deref(),
+                    Some("failed" | "cancelled" | "ready")
+                )
+            {
                 return Err(fail("TASK_PENDING", "请先完成或取消上次上传。"));
             }
             state = State::new(&root, server);
@@ -645,8 +694,9 @@ impl Router {
             let op = operation_dir(&dir, &state)?;
             project::recover(&root, &op.join("local"), &op)?;
             state.recovery_required = false;
-            state.local_apply_status = (state.action == "upload" && state.server_status.as_deref() == Some("ready"))
-                .then(|| "pending".into());
+            state.local_apply_status = (state.action == "upload"
+                && state.server_status.as_deref() == Some("ready"))
+            .then(|| "pending".into());
             state.error = None;
             save(&dir.join("state.json"), &state)?;
             return Ok(json!({"recovered":true,"state":state}));
@@ -676,12 +726,18 @@ impl Router {
             let target = op.join("merged").join(path);
             let choice = text(&params, "choice")?;
             if matches!(choice, "local" | "cloud") {
-                project::choose_tree(
+                let rules = state
+                    .scope
+                    .as_ref()
+                    .map(|s| s.rules.clone())
+                    .unwrap_or(ignore::Rules::read(&op.join("merged"))?);
+                project::choose_tree_scoped(
                     &op.join("merged"),
                     &op.join(choice),
                     path,
                     &state.build,
                     &state.source_paths,
+                    &rules,
                 )?;
                 state
                     .conflicts
@@ -785,6 +841,12 @@ impl Router {
                 ));
             }
             let action = text(&params, "action")?;
+            if state.phase == "scope" && action != "resume" {
+                return Err(fail(
+                    "SCOPE_PENDING",
+                    "请确认当前同步范围，或取消后重新检查。",
+                ));
+            }
             if !state.configured
                 && (action == "upload" || (action == "resume" && state.action == "upload"))
             {
@@ -829,6 +891,9 @@ impl Router {
                 ));
             }
             if action != "resume" {
+                // The protocol, like the scope and cloud head, belongs to this
+                // operation. A service upgrade must not reinterpret an old manifest.
+                state.ignore_supported = account["capabilities"]["sourceIgnoreVersion"] == 1;
                 state.operation = Some(uuid::Uuid::new_v4().simple().to_string());
                 state.action = action.into();
                 state.server_job = None;
@@ -843,6 +908,7 @@ impl Router {
                 state.next_query_at = None;
                 state.phase_started_at = Some(progress::now_ms());
                 state.local_apply_status = None;
+                state.scope = None;
             }
             state.error = None;
             state.connection_error = None;
