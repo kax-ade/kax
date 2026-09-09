@@ -2697,6 +2697,20 @@ function workbenchScenario(
     /** Which switcher entry the window is scoped to; the model's own default when absent. */
     activeProjectKey?: string;
     /**
+     * Register **no** project, so the chat is one running in a directory nobody registered.
+     *
+     * This is the only state that produces a **chat**-anchored plugin tab. With a project on the
+     * machine the Store deliberately prefers the *project* anchor, so a project-capable tool
+     * survives a chat switch (`PluginStorePage`'s `openEditor`; its own "uses project scope only
+     * when the daemon supports it" test pins both directions). Dropping only the chat's
+     * `projectId` is not enough -- the chat's directory *is* the project's, and the Store's
+     * preference is per machine rather than per chat, so the project is still offered.
+     *
+     * Implies no `openFile`: the workspace roots come from the project, so there is nothing the
+     * `cadre://` provider is allowed to read.
+     */
+    noProject?: boolean;
+    /**
      * Give the seeded session a name far wider than the sidebar, so the chat row is photographed
      * under the one condition that broke it.
      *
@@ -2832,12 +2846,18 @@ function workbenchScenario(
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
   // to read, so a shell with sessions and no project can open no file at all.
-  store.getState().applyEvent({ type: "project.list.result", projects: [WORKBENCH_PROJECT, ...(options.extraPluginProject ? [{ ...WORKBENCH_PROJECT, projectId: "project-other", name: "Other Game", path: "C:/work/other-game" }] : [])] });
+  // `noProject` opts out on purpose; see its doc for the one case that needs it.
+  if (!options.noProject) {
+    store.getState().applyEvent({ type: "project.list.result", projects: [WORKBENCH_PROJECT, ...(options.extraPluginProject ? [{ ...WORKBENCH_PROJECT, projectId: "project-other", name: "Other Game", path: "C:/work/other-game" }] : [])] });
+  }
   if (!options.noSession) {
   seedSession(
     store,
     claudeSession("session-editor", EDITOR_CWD, {
-      machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 5,
+      machineId: "machine-studio", lastSeq: 5,
+      // A chat in an unregistered directory belongs to no project or worktree; claiming one that
+      // `project.list.result` never carried would be a dangling reference, not a fixture.
+      ...(options.noProject ? {} : { projectId: "project-cadre", worktreeId: "wt-main" }),
       ...(options.mcpVendor === undefined ? {} : { vendor: options.mcpVendor }),
       ...(options.longChatTitle
         ? { name: "Investigate why the relay reconnect handshake drops the first frame after a TURN credential refresh" }
@@ -11458,6 +11478,24 @@ export const SCENARIOS: Scenario[] = [
         themeMode: "dark",
         layoutMode: "buddy",
         pressSplitEditor: true,
+      });
+    },
+  },
+  {
+    id: "buddy-plugin-pane-chat-anchored",
+    title: "Buddy - Asset Studio opened for a chat, not a project",
+    description:
+      "A chat running in a directory nobody registered as a project: with no project checkout on the "
+      + "machine for the Store to prefer, Asset Studio opens anchored to the *chat*, at the chat's own "
+      + "directory. That is the anchor that ends with its chat, so it is the state "
+      + "`plugin-restore.spec.ts`'s chat-ended case needs -- the tab says the chat is gone rather than "
+      + "vanishing with it.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        pluginEnabled: true,
+        noProject: true,
       });
     },
   },
