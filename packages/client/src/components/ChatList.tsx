@@ -1,6 +1,7 @@
+import { sessionPinKey } from "../store/sessionPins.js";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Archive, ArchiveRestore, MessageSquarePlus, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, MessageSquarePlus, MoreHorizontal, Pencil, Pin, PinOff, Trash2 } from "lucide-react";
 import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
@@ -322,6 +323,7 @@ function MachineSessions({
 }) {
   const t = useT();
   const { sort, window, setWindow } = useMachineSessionView(host.machineId);
+  const pinnedSessions = useSessionState((s) => s.pinnedSessions);
   /*
     The @-mention badges, and *this reader's* own id to filter them by.
 
@@ -338,7 +340,7 @@ function MachineSessions({
     still be open elsewhere is not pinned into a list that has stopped pointing at it.
   */
   const sessions = applyMachineSessionView(
-    host.sessions, { sort, window }, transcripts, liveEventAt, now, activeSessionId,
+    host.sessions, { sort, window }, transcripts, liveEventAt, now, activeSessionId, pinnedSessions,
   );
   /*
     Rows the daemon has not yet named, which `applyMachineSessionView` is holding back so that none
@@ -548,7 +550,7 @@ function RowMenuItem({
 }
 
 /**
- * The row's `...` menu: rename, archive, delete.
+ * The row's `...` menu: rename, pin, archive, delete.
  *
  * ## Why a menu where there used to be a pencil
  *
@@ -591,6 +593,8 @@ function SessionRowMenu({
   const t = useT();
   const controller = useController();
   const isObserver = useIsSessionObserver(session.sessionId);
+  const pinned = useSessionState((s) => !!s.pinnedSessions[sessionPinKey(session.machineId, session.sessionId)]);
+  const setPinned = useSessionState((s) => s.setSessionPinned);
   const done = session.done === true;
   const archiveReason = setDoneReason(session.state, isObserver, done);
 
@@ -622,6 +626,14 @@ function SessionRowMenu({
         >
           <Pencil className="h-3.5 w-3.5 shrink-0" aria-hidden />
           <span className="text-sm">{t("session.chatList.renameTitle")}</span>
+        </RowMenuItem>
+        <RowMenuItem
+          label={t(pinned ? "session.chatList.unpinSessionAria" : "session.chatList.pinSessionAria", { title })}
+          reason={undefined}
+          onSelect={() => setPinned(session.machineId, session.sessionId, !pinned)}
+        >
+          {pinned ? <PinOff className="h-3.5 w-3.5 shrink-0" aria-hidden /> : <Pin className="h-3.5 w-3.5 shrink-0" aria-hidden />}
+          <span className="text-sm">{t(pinned ? "session.chatList.unpin" : "session.chatList.pin")}</span>
         </RowMenuItem>
         <RowMenuItem
           label={done
@@ -685,6 +697,8 @@ const SessionRow = memo(function SessionRow({
 }) {
   const t = useT();
   const controller = useController();
+  const pinned = useSessionState((s) => !!s.pinnedSessions[sessionPinKey(session.machineId, session.sessionId)]);
+  const pinDescriptionId = useId();
   const [draft, setDraft] = useState<string | undefined>();
   // `undefined` rather than 0 so there is one test for "is there a badge", used by both the numeral
   // and the label that replaces the row's sentence.
@@ -766,6 +780,7 @@ const SessionRow = memo(function SessionRow({
       <li className={shell}>
         <div className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-2">
           <StatusDot status={session.status} />
+          {pinned && <Pin className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden />}
           <input
             autoFocus
             aria-label={t("session.chatList.sessionNameAria")}
@@ -788,6 +803,7 @@ const SessionRow = memo(function SessionRow({
     <li className={shell}>
       <button
         ref={openRef}
+        aria-describedby={pinned ? pinDescriptionId : undefined}
         type="button"
         /* The label carries what the row shows. A flat `open session ${title}` **replaces** the
            button's children, so the timestamp and the status dot inside it - the two facts that
@@ -815,6 +831,7 @@ const SessionRow = memo(function SessionRow({
         onClick={() => onOpenSession(session.sessionId)}
       >
         <StatusDot status={session.status} />
+        {pinned && <Pin className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden />}
         {/* The only elastic cell on the row: everything on either side of it is `shrink-0`, so a
             long title is truncated rather than pushing the time off the end of a narrow sidebar.
 
@@ -885,6 +902,7 @@ const SessionRow = memo(function SessionRow({
         ) : null}
         <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">{when}</span>
       </button>
+      {pinned && <span id={pinDescriptionId} className="sr-only">{t("session.chatList.pinned")}</span>}
       <SessionRowMenu session={session} title={title} onRename={() => setDraft(session.name)} />
     </li>
   );
