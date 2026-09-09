@@ -104,7 +104,7 @@ mod tests {
     /// hides files the daemon would have installed. `gz` is what covers `.tar.gz`.
     #[test]
     fn every_kind_the_daemon_unpacks_can_be_picked() {
-        for name in ["asset-studio-1.2.0.tgz", "asset-studio.tar.gz", "asset-studio.zip"] {
+        for name in ["asset-studio-1.2.0.tgz", "cadre.asset-studio.tar.gz", "cadre.asset-studio.zip"] {
             let extension = name.rsplit('.').next().unwrap();
             assert!(
                 ARCHIVE_EXTENSIONS.contains(&extension),

@@ -1,6 +1,6 @@
 import { setPluginHostRuntime, resetPluginHostRuntime } from "./hostRuntime.js";
 /**
- * The host side of 3d-previewer, driven through the real `PluginBridgeSession` so what is checked
+ * The host side of cadre.3d-previewer, driven through the real `PluginBridgeSession` so what is checked
  * is what a frame's message becomes: a bounded scan of the workspace, one model's bytes as a
  * transferred buffer, a model's own resources and no others, and a refusal -- readable or generic,
  * as the contract says -- for everything the frame must not have.
@@ -44,8 +44,8 @@ import {
 import { fenceViewerPath, fitListToBudget, registerThreeDPreviewerBridge, scanModelFiles, viewerStrings } from "./threeDPreviewerBridge.js";
 
 const IDENTITY = {
-  pluginId: "3d-previewer",
-  contributionId: "3d-previewer.editor",
+  pluginId: "cadre.3d-previewer",
+  contributionId: "cadre.3d-previewer.editor",
   instanceId: "instance-1",
   machineId: "m-1",
   sessionId: "s-1",

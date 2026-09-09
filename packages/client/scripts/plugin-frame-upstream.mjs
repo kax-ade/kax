@@ -9,7 +9,7 @@
 // that moves or adds a call site fails the build here instead of shipping a button that does nothing.
 const PATCHES = {
   // `dsh-game-asset-studio/client`
-  "asset-studio": [
+  "cadre.asset-studio": [
     // `createProject` and `renameCurrent`: both `async () => { const name = window.prompt(…` already.
     { from: /const name = window\.prompt\(/g, to: "const name = await __cadreDialogs.prompt(", count: 2 },
     // `archiveCurrent`, already async.
@@ -22,7 +22,7 @@ const PATCHES = {
     },
   ],
   // `ui-studio/client`
-  "ui-studio": [
+  "cadre.ui-studio": [
     // `createBlank`, a `useCallback(async () => …)`: the name of a new blank layout.
     { from: /window\.prompt\("Layout name", "New screen"\)/g, to: '(await __cadreDialogs.prompt("Layout name", "New screen"))', count: 1 },
     // `exportDesign`, `async (send) => …`: replacing a non-empty composer draft. The frame's draft is
@@ -34,7 +34,7 @@ const PATCHES = {
     },
   ],
   // `pbr-render/client`: the engine and every fetch are supplied by CADRE's byte bridge.
-  "3d-previewer": [
+  "cadre.3d-previewer": [
     {
       from: /function loadThree\(\) \{\n      const url =/g,
       to: "function loadThree() {\n      if (window.__PBRRenderAssets__?.THREE) return Promise.resolve(window.__PBRRenderAssets__);\n      const url =",

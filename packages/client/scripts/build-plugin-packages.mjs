@@ -44,17 +44,17 @@ const IPC_HELPER_NAME = "cadre-ipc.mjs";
  * build writes the real helper there, not the checkout's shim.
  */
 const SERVICES = {
-  "asset-studio": {
+  "cadre.asset-studio": {
     files: ["service.mjs", "storage.mjs", "workspace.mjs", "images.mjs", "pixel/ase-codec.js", "pixel/editor.js", "pixel/LICENSE"],
     // `sharp` is native and per-platform: the *target's* binary, or the build fails.
     required: (arch) => [join("node_modules", "@img", arch.sharp), join("node_modules", "saxes", "saxes.js")],
   },
-  "gear-zero-sync": {
+  "cadre.gear-zero-sync": {
     files: ["service.mjs"],
     // Pure JS: `playwright-core` drives the Chrome already on the machine, and downloads no browser.
     required: () => [join("node_modules", "playwright-core", "package.json")],
   },
-  "ui-studio": {
+  "cadre.ui-studio": {
     files: ["service.mjs"],
     // Pure JS (`pngjs`), plus the GDScript worker the service launches inside Godot.
     required: () => [join("node_modules", "ui-studio", "godot", "worker.gd"), join("node_modules", "pngjs", "package.json")],

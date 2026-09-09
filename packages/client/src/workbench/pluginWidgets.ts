@@ -9,6 +9,8 @@
  * (`hostInstall.ts`), and a page with none installed keeps the preferences for its own lifetime.
  */
 
+import { migratedPluginWidgetKey } from "../plugins/builtinPluginIds.js";
+
 export interface PluginWidgetPrefs {
   hidden: boolean;
   /** Offset from the widget's default anchor (the bottom-right corner), in CSS px. */
@@ -82,13 +84,18 @@ export function widgetFits(viewport: PluginWidgetViewport): boolean {
   return viewport.width >= WIDGET_WIDTH && viewport.height >= WIDGET_HEIGHT + DEFAULT_BOTTOM;
 }
 
-/** A stored document as preferences: every entry validated, a bad entry costs that entry. */
+/**
+ * A stored document as preferences: every entry validated, a bad entry costs that entry, and a key
+ * naming a built-in by the flat id it shipped with read under the namespaced one it took
+ * (`plugins/builtinPluginIds.ts`). Without that last part, upgrading un-hides a widget the person
+ * hid and returns a moved one to its default corner.
+ */
 export function readPluginWidgetPrefs(value: unknown): Record<string, PluginWidgetPrefs> {
   const out: Record<string, PluginWidgetPrefs> = {};
   if (typeof value !== "object" || value === null || Array.isArray(value)) return out;
   for (const [k, v] of Object.entries(value as Record<string, Partial<PluginWidgetPrefs> | null>)) {
     if (typeof v !== "object" || v === null) continue;
-    out[k] = { hidden: v.hidden === true, dx: clamp(v.dx), dy: clamp(v.dy) };
+    out[migratedPluginWidgetKey(k)] = { hidden: v.hidden === true, dx: clamp(v.dx), dy: clamp(v.dy) };
   }
   return out;
 }

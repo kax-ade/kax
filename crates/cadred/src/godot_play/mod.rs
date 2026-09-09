@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use crate::asset_studio::{StudioAuthorizer, StudioError, StudioResult};
 use runtime::Run;
 
-pub const PLUGIN_ID: &str = "godot-play";
+pub const PLUGIN_ID: &str = "cadre.godot-play";
 const METHODS: &[&str] = &[
     "status",
     "project.list",
@@ -152,7 +152,7 @@ impl Router {
         if call.plugin_id != PLUGIN_ID
             || !matches!(
                 call.contribution_id.as_str(),
-                "godot-play.editor" | "godot-play.service"
+                "cadre.godot-play.editor" | "cadre.godot-play.service"
             )
             || !METHODS.contains(&call.method.as_str())
         {

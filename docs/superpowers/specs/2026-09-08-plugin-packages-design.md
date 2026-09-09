@@ -150,13 +150,31 @@ daemon serves. See §3.4 for the precedence the client draws with.
 ### 1.3 Ids and the one-time migration
 
 Lands with the registry (plan 3), which is what needs namespaces; until then the built-ins keep
-their flat ids and the regex admits both forms. The six built-ins are then renamed `cadre.asset-studio`, `cadre.3d-previewer`, `cadre.ui-studio`,
-`cadre.godot-play`, `cadre.desktop-pet`, `cadre.zero-theme`. Contribution ids keep their local
-suffix (`cadre.asset-studio.editor`). The daemon migrates on first read, once, the way
-`migrate_pixel_studio` does: the enabled set in `plugins.json`, `<state_dir>/<old>.json` →
-`<state_dir>/<new>.json`, and `<old>.secrets.json` likewise; a new-name file that already exists
-wins and the old one is left. The client's contract constants change in place. The `.dsh/` project
-data directories are the plugin's own and keyed by name, not id; they are untouched.
+their flat ids and the regex admits both forms. The **seven** built-ins are then renamed
+`cadre.asset-studio`, `cadre.3d-previewer`, `cadre.ui-studio`, `cadre.godot-play`,
+`cadre.desktop-pet`, `cadre.zero-theme` and `cadre.gear-zero-sync` — this section said six while
+Gear Zero Sync was in flight beside it, and it is a built-in like the rest, with a compiled-in
+daemon router that has to move with its manifest or install-time validation refuses the package by
+name. Contribution ids keep their local suffix (`cadre.asset-studio.editor`).
+
+The daemon migrates on first read, once, the way `migrate_pixel_studio` does
+(`crate::paths::migrate_plugin_ids`): the enabled set in `plugins.json`, `<state_dir>/<old>.json` →
+`<state_dir>/<new>.json`, `<old>.secrets.json` likewise, and — added in the build —
+`<state_dir>/<old>/`, because Gear Zero Sync keeps a directory of per-project sync state under its
+id and leaving it behind would make every project re-sync from nothing. A new-name file that
+already exists wins and the old one is left. **Leaving that old file standing is what makes the
+migration need a marker** rather than the natural idempotence `migrate_pixel_studio` has: a flat
+file still on disk is a live source, so a second run after the person cleared the new name would
+put the old contents back. `<state_dir>/.plugin-ids-migrated` records that the rename has happened
+and is written even when there was nothing to move.
+
+The client's contract constants change in place. Three things the client persists are keyed by an
+id and the daemon cannot reach, so they migrate on read in `plugins/builtinPluginIds.ts`: the
+app-wide `installedPlugins` set (without which every plugin a person had installed stops being
+offered), the `pluginWidgets` `[pluginId, contributionId]` keys, and `themeId` — a plugin theme's
+client id is derived from its contribution id, so `zero-theme-zero` became
+`cadre-zero-theme-zero`. The `.dsh/` project data directories are the plugin's own and keyed by
+name, not id; they are untouched.
 
 ## 2. Daemon
 

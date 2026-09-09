@@ -25,7 +25,7 @@ import {
 
 const editorContribution = {
   kind: "editor",
-  id: "asset-studio.editor",
+  id: "cadre.asset-studio.editor",
   title: "Asset Studio",
   entry: "frame/asset-studio.editor.html",
   scope: { min: "project", max: "session" },
@@ -33,7 +33,7 @@ const editorContribution = {
 
 const serviceContribution = {
   kind: "service",
-  id: "asset-studio.service",
+  id: "cadre.asset-studio.service",
   name: "Asset Studio Service",
   scope: { min: "project", max: "session" },
   runtime: "daemon",
@@ -65,7 +65,7 @@ const themeContribution = {
 };
 
 const assetStudioManifest = {
-  id: "asset-studio",
+  id: "cadre.asset-studio",
   name: "Asset Studio",
   version: "0.1.0",
   engines: { cadre: ">=0.2.0" },
@@ -152,7 +152,7 @@ describe("plugin scope", () => {
 
   it("every bundled manifest parses", async () => {
     const fs = await import("node:fs/promises");
-    for (const id of ["asset-studio", "desktop-pet", "zero-theme", "3d-previewer", "ui-studio", "godot-play", "gear-zero-sync"]) {
+    for (const id of ["cadre.asset-studio", "cadre.desktop-pet", "cadre.zero-theme", "cadre.3d-previewer", "cadre.ui-studio", "cadre.godot-play", "cadre.gear-zero-sync"]) {
       const raw = JSON.parse(await fs.readFile(new URL(`../../../plugins/${id}/manifest.json`, import.meta.url), "utf8"));
       const parsed = PluginManifest.safeParse(raw);
       expect(parsed.success, `${id}: ${parsed.success ? "" : JSON.stringify(parsed.error.issues)}`).toBe(true);
@@ -179,12 +179,12 @@ describe("PluginManifest", () => {
 
 describe("PluginManifest as a package manifest", () => {
   const base = {
-    id: "asset-studio",
+    id: "cadre.asset-studio",
     name: "2D Asset Studio",
     version: "0.3.0",
     engines: { cadre: ">=0.2.0" },
     permissions: [],
-    contributions: [{ kind: "editor", id: "asset-studio.editor", title: "2D", entry: "frame/asset-studio.editor.html", scope: { min: "project", max: "session" } }],
+    contributions: [{ kind: "editor", id: "cadre.asset-studio.editor", title: "2D", entry: "frame/asset-studio.editor.html", scope: { min: "project", max: "session" } }],
   };
 
   it("accepts a flat id and a publisher.name id, and refuses anything else", () => {
@@ -325,7 +325,7 @@ describe("machine.plugins.read / setEnabled / result", () => {
     const msg = {
       type: "machine.plugins.setEnabled",
       machineId: "m-1",
-      pluginId: "asset-studio",
+      pluginId: "cadre.asset-studio",
       enabled: true,
     };
     expect(MachinePluginsSetEnabledCmd.parse(msg)).toEqual(msg);
@@ -350,8 +350,8 @@ describe("plugin.call / result / error", () => {
     const msg = {
       type: "plugin.call",
       context: { machineId: "m-1" },
-      pluginId: "asset-studio",
-      contributionId: "asset-studio.service",
+      pluginId: "cadre.asset-studio",
+      contributionId: "cadre.asset-studio.service",
       method: "generate",
       requestId: "r-1",
     };
@@ -362,8 +362,8 @@ describe("plugin.call / result / error", () => {
     const msg = {
       type: "plugin.call",
       context: { machineId: "m-1", sessionId: "s-1" },
-      pluginId: "asset-studio",
-      contributionId: "asset-studio.editor",
+      pluginId: "cadre.asset-studio",
+      contributionId: "cadre.asset-studio.editor",
       method: "createAsset",
       params: { prompt: "a red sword" },
     };
@@ -374,8 +374,8 @@ describe("plugin.call / result / error", () => {
     const msg = {
       type: "plugin.result",
       context: { machineId: "m-1" },
-      pluginId: "asset-studio",
-      contributionId: "asset-studio.editor",
+      pluginId: "cadre.asset-studio",
+      contributionId: "cadre.asset-studio.editor",
       instanceId: "instance-1",
       requestId: "r-1",
       result: { url: "x" },
@@ -387,8 +387,8 @@ describe("plugin.call / result / error", () => {
     const msg = {
       type: "plugin.error",
       context: { machineId: "m-1" },
-      pluginId: "asset-studio",
-      contributionId: "asset-studio.editor",
+      pluginId: "cadre.asset-studio",
+      contributionId: "cadre.asset-studio.editor",
       message: "unknown contribution",
     };
     expect(PluginError.parse(msg)).toEqual(msg);
@@ -429,9 +429,9 @@ describe("machine.plugins.install / uninstall", () => {
   it("uninstalls by plugin id or by directory, and rejects both together or neither", () => {
     const cmd = (rest: Record<string, unknown>) =>
       ({ type: "machine.plugins.uninstall", machineId: "m-1", requestId: "r-1", ...rest }) as MachinePluginsUninstallCmdMsg;
-    expect(validateUninstall(cmd({ pluginId: "asset-studio" }))).toEqual([]);
+    expect(validateUninstall(cmd({ pluginId: "cadre.asset-studio" }))).toEqual([]);
     expect(validateUninstall(cmd({ directory: "asset-studio/1.0.0" }))).toEqual([]);
-    expect(validateUninstall(cmd({ pluginId: "asset-studio", directory: "asset-studio/1.0.0" }))).toHaveLength(1);
+    expect(validateUninstall(cmd({ pluginId: "cadre.asset-studio", directory: "asset-studio/1.0.0" }))).toHaveLength(1);
     expect(validateUninstall(cmd({}))).toHaveLength(1);
   });
 });

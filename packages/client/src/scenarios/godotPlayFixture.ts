@@ -26,7 +26,7 @@ export function installGodotPlayFixture(unsupported = false): () => void {
   const runtime: PluginHostRuntime = {
     canWrite: (machineId, sessionId, workspacePath, contextId) => previous?.canWrite(machineId, sessionId, workspacePath, contextId) ?? true,
     async call(identity, method, params) {
-      if (identity.pluginId !== "godot-play") {
+      if (identity.pluginId !== "cadre.godot-play") {
         if (previous) return previous.call(identity, method, params);
         throw new Error("No runtime answers this scenario plugin");
       }

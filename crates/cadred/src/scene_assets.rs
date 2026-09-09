@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-pub const PLUGIN_ID: &str = "3d-previewer";
+pub const PLUGIN_ID: &str = "cadre.3d-previewer";
 const HELPER: &str = include_str!("../../../plugins/3d-previewer/scene-assets.gd");
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 const METHODS: &[&str] = &[
@@ -164,7 +164,7 @@ impl Router {
         if call.plugin_id != PLUGIN_ID
             || !matches!(
                 call.contribution_id.as_str(),
-                "3d-previewer.editor" | "3d-previewer.service"
+                "cadre.3d-previewer.editor" | "cadre.3d-previewer.service"
             )
             || !METHODS.contains(&call.method.as_str())
         {
@@ -335,7 +335,7 @@ impl Router {
                 serde_json::to_vec(&json!({"scene":scene,"nodes":nodes,"output":job}))
                     .map_err(io)?,
             )?;
-            let config = crate::paths::read_plugin_config(&self.0.state, "godot-play");
+            let config = crate::paths::read_plugin_config(&self.0.state, "cadre.godot-play");
             let (engine, _) =
                 projects::engine(config.get("godotPath").and_then(Value::as_str)).await?;
             // Only the private project is imported; original scripts, autoloads and editor plugins never enter it.

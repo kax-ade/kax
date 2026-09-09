@@ -1151,6 +1151,6 @@ mod tests {
             ids.push(parsed.id);
         }
         ids.sort();
-        assert_eq!(ids, ["3d-previewer", "asset-studio", "desktop-pet", "gear-zero-sync", "godot-play", "ui-studio", "zero-theme"]);
+        assert_eq!(ids, ["cadre.3d-previewer", "cadre.asset-studio", "cadre.desktop-pet", "cadre.gear-zero-sync", "cadre.godot-play", "cadre.ui-studio", "cadre.zero-theme"]);
     }
 }

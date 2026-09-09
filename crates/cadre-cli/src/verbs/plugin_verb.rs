@@ -781,13 +781,13 @@ mod tests {
     fn the_listing_is_four_columns_sorted_by_id() {
         let rows = format_roster(&[
             state("hello-frame", "1.0.0", PluginInstallSource::Path, "t", false),
-            state("asset-studio", "0.1.0", PluginInstallSource::Bundled, "t", true),
+            state("cadre.asset-studio", "0.1.0", PluginInstallSource::Bundled, "t", true),
         ]);
         assert_eq!(
             rows,
             [
-                "asset-studio  0.1.0  bundled  enabled".to_string(),
-                "hello-frame   1.0.0  path     disabled".to_string(),
+                "cadre.asset-studio  0.1.0  bundled  enabled".to_string(),
+                "hello-frame         1.0.0  path     disabled".to_string(),
             ]
         );
         assert!(format_roster(&[]).is_empty());

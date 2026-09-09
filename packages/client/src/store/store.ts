@@ -60,6 +60,7 @@ import {
   type SelectionMemory,
 } from "./selectionMemory.js";
 import { readPluginWidgetPrefs, type PluginWidgetPrefs } from "../workbench/pluginWidgets.js";
+import { migratedPluginId, migratedPluginThemeId } from "../plugins/builtinPluginIds.js";
 import {
   clearDraft,
   draftIsDurable,
@@ -1129,10 +1130,23 @@ function loadRecentSearches(value: unknown): string[] {
  * a machine id the roster no longer has costs one dead entry, and dropping it here would forget the
  * fold on a machine that is merely offline.
  */
-/** `undefined` for anything but an array: absence is the "never recorded" state and must not be invented. */
+/**
+ * `undefined` for anything but an array: absence is the "never recorded" state and must not be
+ * invented.
+ *
+ * A built-in's flat id is read as the namespaced one it was renamed to (`builtinPluginIds.ts`).
+ * Read-time rather than a one-shot rewrite, because that is what makes it *once*: the value is
+ * persisted in its migrated form by the next write, and mapping an already-migrated id is a no-op,
+ * so nothing has to remember whether the rename has happened. A document holding both forms --
+ * possible only across a downgrade and back -- collapses to one entry, or the plugin would be
+ * offered twice.
+ */
 function loadInstalledPlugins(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
-  return value.filter((id): id is string => typeof id === "string" && id.length > 0);
+  const migrated = value
+    .filter((id): id is string => typeof id === "string" && id.length > 0)
+    .map(migratedPluginId);
+  return [...new Set(migrated)];
 }
 
 function loadCollapsedMachines(value: unknown): Record<string, true> {
@@ -1374,6 +1388,12 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       // After the spread: `persistedFields` still carries the *stored* one, which may be a relay
       // url this version cannot resolve.
       lastContextId,
+      // After the spread too, and for `installedPlugins`' reason: a plugin theme's id is derived
+      // from its contribution id, so the built-ins' rename moved `zero-theme-zero` to
+      // `cadre-zero-theme-zero` and a stored choice would otherwise resolve to nothing and fall
+      // back to another theme (`selectThemeId`). A `themeId` that is not a renamed one -- every
+      // built-in theme, every user file -- is returned as it came.
+      themeId: migratedPluginThemeId(typeof persistedFields.themeId === "string" ? persistedFields.themeId : fallback.themeId),
       // Fixed rather than spread, and no longer merely validated: the stored value is not
       // read at all. An unknown one never was - it would leave a window that enforces
       // nothing and explains nothing, because every reader tests for `"buddy"` - and

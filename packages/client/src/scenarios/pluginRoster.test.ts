@@ -11,7 +11,7 @@ import { BUNDLED_PLUGIN_ROSTER } from "./pluginRoster.js";
 describe("BUNDLED_PLUGIN_ROSTER", () => {
   it("lists the seven bundled packages once each, by id", () => {
     expect(BUNDLED_PLUGIN_ROSTER.map((plugin) => plugin.manifest.id).sort()).toEqual([
-      "3d-previewer", "asset-studio", "desktop-pet", "gear-zero-sync", "godot-play", "ui-studio", "zero-theme",
+      "cadre.3d-previewer", "cadre.asset-studio", "cadre.desktop-pet", "cadre.gear-zero-sync", "cadre.godot-play", "cadre.ui-studio", "cadre.zero-theme",
     ]);
   });
 

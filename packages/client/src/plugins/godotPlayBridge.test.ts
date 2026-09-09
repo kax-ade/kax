@@ -5,7 +5,7 @@ import { registerGodotPlayBridge } from "./godotPlayBridge.js";
 import { godotNativeRect, godotOverlayVisible, godotPlayFrame, registerGodotPlayFrame, resetGodotPlayFrames, type GodotNativeApi } from "./godotPlayNative.js";
 import { resetPluginHostRuntime, setPluginHostRuntime } from "./hostRuntime.js";
 
-const IDENTITY = { pluginId: "godot-play", contributionId: "godot-play.editor", instanceId: "tab-1", machineId: "mac-1", sessionId: "session-1" };
+const IDENTITY = { pluginId: "cadre.godot-play", contributionId: "cadre.godot-play.editor", instanceId: "tab-1", machineId: "mac-1", sessionId: "session-1" };
 let nonce = 0;
 const request = (method: string, params: unknown = {}): PluginBridgeCallRequest => ({ type: "cadre-plugin-bridge.call", nonce: `test-${++nonce}`, ts: Date.now(), ...IDENTITY, method, params });
 const deferred = <T,>() => { let resolve!: (value: T) => void; let reject!: (reason: Error) => void; const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; }); return { promise, resolve, reject }; };

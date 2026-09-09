@@ -1331,7 +1331,7 @@ pub(crate) mod tests {
         tar_gz(&node_service_files(&manifest))
     }
 
-    /// The `service` contribution ui-studio's real manifest declares, in miniature: a `node` runtime,
+    /// The `service` contribution cadre.ui-studio's real manifest declares, in miniature: a `node` runtime,
     /// an entry under `service/`, and the method list the generic router admits calls from.
     fn node_service_contribution() -> serde_json::Value {
         serde_json::json!({
@@ -2388,14 +2388,14 @@ pub(crate) mod tests {
     async fn uninstalling_a_bundled_package_only_turns_it_off_and_leaves_its_files_alone() {
         let (state, shared) = shared_for("uninstall-bundled");
         let bundled = shared.roots().bundled.clone().expect("a bundled root");
-        paths::set_plugin_enabled(&state, "desktop-pet", true).unwrap();
+        paths::set_plugin_enabled(&state, "cadre.desktop-pet", true).unwrap();
 
-        shared.uninstall(UninstallTarget::Id("desktop-pet".into())).await.expect("switched off");
+        shared.uninstall(UninstallTarget::Id("cadre.desktop-pet".into())).await.expect("switched off");
 
-        assert!(!crate::plugins::is_enabled(&state, "desktop-pet"), "the enable bit is cleared");
-        assert!(bundled.join("desktop-pet").join("manifest.json").is_file(), "the package directory is untouched");
+        assert!(!crate::plugins::is_enabled(&state, "cadre.desktop-pet"), "the enable bit is cleared");
+        assert!(bundled.join("cadre.desktop-pet").join("manifest.json").is_file(), "the package directory is untouched");
         let roster = shared.roster();
-        assert!(roster.packages.contains_key("desktop-pet"), "and the roster still lists it, disabled");
+        assert!(roster.packages.contains_key("cadre.desktop-pet"), "and the roster still lists it, disabled");
         assert!(roster.broken.is_empty(), "{:?}", roster.broken);
     }
 

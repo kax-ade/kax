@@ -1168,7 +1168,7 @@ const scenarioRegistryDown = (async () => {
  * what a roster entry draws -- the update button is the only difference.
  */
 function scenarioOutdatedPackage(): MachinePluginStateMsg {
-  const base = BUNDLED_PLUGIN_ROSTER.find((plugin) => plugin.manifest.id === "ui-studio")!;
+  const base = BUNDLED_PLUGIN_ROSTER.find((plugin) => plugin.manifest.id === "cadre.ui-studio")!;
   return {
     ...base,
     manifest: { ...base.manifest, id: "acme.sprite-tools", name: "Sprite Tools", version: "1.0.0" },
@@ -1207,7 +1207,7 @@ function registryCatalogScenarios(): Scenario[] {
         installMachinePlugin: async (_machineId, source) => {
           (window.__cadrePluginInstalls ??= []).push(JSON.stringify(source));
           if (source.kind !== "registry") return { plugins: options.plugins, broken: [], installing: [] };
-          const landed = BUNDLED_PLUGIN_ROSTER.find((plugin) => plugin.manifest.id === "ui-studio")!;
+          const landed = BUNDLED_PLUGIN_ROSTER.find((plugin) => plugin.manifest.id === "cadre.ui-studio")!;
           const arrived: MachinePluginStateMsg = {
             ...landed,
             manifest: {
@@ -2406,7 +2406,7 @@ function WorkbenchBoot({
         await nextFrame();
       }
       if (openPlugin) {
-        const target = PLUGIN_OPEN_TARGETS[openPlugin === true ? "asset-studio" : openPlugin];
+        const target = PLUGIN_OPEN_TARGETS[openPlugin === true ? "cadre.asset-studio" : openPlugin];
         // The header's plugins menu, then the plugin's item -- the reader's route. Radix opens
         // the menu on `pointerdown` (a synthetic `click()` would not), and the item selects on click.
         const pluginsMenu = (): HTMLButtonElement | null =>
@@ -2447,13 +2447,13 @@ function WorkbenchBoot({
         ) {
           return;
         }
-        if (target.action === "3d-previewer:3d-previewer.editor") {
+        if (target.action === "cadre.3d-previewer:cadre.3d-previewer.editor") {
           if (
             !(await settleWhen(
               marker,
               () => unless(
                 (window.__cadreThreeDPreviewerFixture?.rendered.length ?? 0) > 0,
-                "3d-previewer to finish its first model",
+                "cadre.3d-previewer to finish its first model",
               ),
               alive,
             ))
@@ -2918,14 +2918,14 @@ function workbenchScenario(
     petEnabled?: boolean;
     /** With `pluginEnabled`, turn UI Studio on too, answered by its in-page fixture. */
     uiStudioEnabled?: boolean;
-    /** With `pluginEnabled`, turn 3d-previewer on too, answered by its in-page model fixture. */
+    /** With `pluginEnabled`, turn cadre.3d-previewer on too, answered by its in-page model fixture. */
     pbrEnabled?: boolean;
     godotPlayEnabled?: boolean;
     gearZeroSyncEnabled?: boolean;
     godotPlayUnsupported?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
-     * "zero-theme-zero"` to actually paint in it; on its own it only makes the theme available.
+     * "cadre-zero-theme-zero"` to actually paint in it; on its own it only makes the theme available.
      */
     zeroThemeEnabled?: boolean;
     /**
@@ -2955,13 +2955,13 @@ function workbenchScenario(
   if (options.pluginEnabled) {
     const enabled = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({
       ...plugin,
-      enabled: plugin.manifest.id === "asset-studio"
-        || (options.petEnabled === true && plugin.manifest.id === "desktop-pet")
-        || (options.zeroThemeEnabled === true && plugin.manifest.id === "zero-theme")
-        || (options.uiStudioEnabled === true && plugin.manifest.id === "ui-studio")
-        || (options.pbrEnabled === true && plugin.manifest.id === "3d-previewer")
-        || (options.godotPlayEnabled === true && plugin.manifest.id === "godot-play")
-        || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "gear-zero-sync"),
+      enabled: plugin.manifest.id === "cadre.asset-studio"
+        || (options.petEnabled === true && plugin.manifest.id === "cadre.desktop-pet")
+        || (options.zeroThemeEnabled === true && plugin.manifest.id === "cadre.zero-theme")
+        || (options.uiStudioEnabled === true && plugin.manifest.id === "cadre.ui-studio")
+        || (options.pbrEnabled === true && plugin.manifest.id === "cadre.3d-previewer")
+        || (options.godotPlayEnabled === true && plugin.manifest.id === "cadre.godot-play")
+        || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync"),
     }));
     seedPluginRoster(store, "machine-studio", enabled, { supportsProjectContext: true, supportedLevels: ["machine", "project", "session"] });
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
@@ -3784,11 +3784,11 @@ function seedPluginRoster(store: StoreApi<SessionState>, machineId: string, plug
 
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
-  "godot-play": { action: "godot-play:godot-play.editor", title: "Godot Play" },
-  "gear-zero-sync": { action: "gear-zero-sync:gear-zero-sync.editor", title: "Gear Zero Sync" },
-  "asset-studio": { action: "asset-studio:asset-studio.editor", title: "2D Asset Studio" },
-  "3d-previewer": { action: "3d-previewer:3d-previewer.editor", title: "3D Asset Studio" },
-  "ui-studio": { action: "ui-studio:ui-studio.editor", title: "UI Studio" },
+  "cadre.godot-play": { action: "cadre.godot-play:cadre.godot-play.editor", title: "Godot Play" },
+  "cadre.gear-zero-sync": { action: "cadre.gear-zero-sync:cadre.gear-zero-sync.editor", title: "Gear Zero Sync" },
+  "cadre.asset-studio": { action: "cadre.asset-studio:cadre.asset-studio.editor", title: "2D Asset Studio" },
+  "cadre.3d-previewer": { action: "cadre.3d-previewer:cadre.3d-previewer.editor", title: "3D Asset Studio" },
+  "cadre.ui-studio": { action: "cadre.ui-studio:cadre.ui-studio.editor", title: "UI Studio" },
 } as const;
 type PluginOpenTarget = keyof typeof PLUGIN_OPEN_TARGETS;
 
@@ -9525,7 +9525,7 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
       const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => {
-        if (plugin.manifest.id !== "ui-studio") return { ...plugin, enabled: true };
+        if (plugin.manifest.id !== "cadre.ui-studio") return { ...plugin, enabled: true };
         // A package installed from a local directory beside the bundled ones: the badge that says
         // so -- and, since a stranger's package cannot name a glyph this build ships, the *other*
         // icon path. The manifest declares none and the daemon reports the `icon.svg` it found at
@@ -9598,7 +9598,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
-      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: plugin.manifest.id === "zero-theme" }));
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: plugin.manifest.id === "cadre.zero-theme" }));
       seedPluginRoster(store, "machine-studio", plugins);
       return renderComponent(
         store,
@@ -9615,7 +9615,7 @@ export const SCENARIOS: Scenario[] = [
     title: "Plugin Store — painted in the Zero theme",
     description: "The store itself after the Zero theme has been applied: paper background, ink borders and hard offset shadows on every raised surface.",
     render() {
-      const { store, controller } = createScenarioContext({ themeMode: "light", themeId: "zero-theme-zero", fonts: ZERO_FONTS });
+      const { store, controller } = createScenarioContext({ themeMode: "light", themeId: "cadre-zero-theme-zero", fonts: ZERO_FONTS });
       seedMachineSettings(store);
       const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: true }));
       seedPluginRoster(store, "machine-studio", plugins);
@@ -11433,7 +11433,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       return workbenchScenario({
         themeMode: "light",
-        themeId: "zero-theme-zero",
+        themeId: "cadre-zero-theme-zero",
         fonts: ZERO_FONTS,
         layoutMode: "buddy",
         pluginEnabled: true,
@@ -11448,7 +11448,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       return workbenchScenario({
         themeMode: "dark",
-        themeId: "zero-theme-zero",
+        themeId: "cadre-zero-theme-zero",
         fonts: ZERO_FONTS,
         layoutMode: "buddy",
         pluginEnabled: true,
@@ -11472,8 +11472,8 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "buddy-3d-previewer",
-    title: "Buddy - 3d-previewer enabled",
-    description: "3d-previewer is enabled for the session's machine and offered in the plugins menu beside an open file.",
+    title: "Buddy - cadre.3d-previewer enabled",
+    description: "cadre.3d-previewer is enabled for the session's machine and offered in the plugins menu beside an open file.",
     render() {
       return workbenchScenario({
         themeMode: "dark",
@@ -11486,7 +11486,7 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "buddy-3d-previewer-open",
-    title: "Buddy - 3d-previewer animation gallery",
+    title: "Buddy - cadre.3d-previewer animation gallery",
     description: "Three original animated models: an orbital engine, neon robot, and prismatic mechanical flower, with clip selection and playback controls.",
     render() {
       return workbenchScenario({
@@ -11495,7 +11495,7 @@ export const SCENARIOS: Scenario[] = [
         openFile: true,
         pluginEnabled: true,
         pbrEnabled: true,
-        openPlugin: "3d-previewer",
+        openPlugin: "cadre.3d-previewer",
       });
     },
   },
@@ -11510,19 +11510,19 @@ export const SCENARIOS: Scenario[] = [
     id: "buddy-gear-zero-sync",
     title: "Gear Zero Sync - private staged version",
     description: "Real plugin frame and bridge with a daemon double. Actual uploads are tested only in staging.",
-    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroSyncEnabled: true, openPlugin: "gear-zero-sync" }); },
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroSyncEnabled: true, openPlugin: "cadre.gear-zero-sync" }); },
   },
   {
     id: "buddy-godot-play",
     title: "Buddy - Godot Play ready in the desktop workbench",
     description: "The real sandboxed Godot Play controls with explicit daemon and native test doubles. Native rendering is verified separately in Tauri.",
-    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, godotPlayEnabled: true, openPlugin: "godot-play" }); },
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, godotPlayEnabled: true, openPlugin: "cadre.godot-play" }); },
   },
   {
     id: "buddy-godot-play-unsupported",
     title: "Buddy - Godot Play requires a local Mac desktop",
     description: "The same product frame explains the unsupported browser or remote connection and disables running.",
-    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, godotPlayEnabled: true, godotPlayUnsupported: true, openPlugin: "godot-play" }); },
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, godotPlayEnabled: true, godotPlayUnsupported: true, openPlugin: "cadre.godot-play" }); },
   },
   {
     id: "buddy-ui-studio-pane",
@@ -11553,7 +11553,7 @@ export const SCENARIOS: Scenario[] = [
         openFile: true,
         pluginEnabled: true,
         uiStudioEnabled: true,
-        openPlugin: "ui-studio",
+        openPlugin: "cadre.ui-studio",
       });
     },
   },

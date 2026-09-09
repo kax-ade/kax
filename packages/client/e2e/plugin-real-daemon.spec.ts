@@ -58,7 +58,7 @@ async function boot(page: Page, projectOnly: boolean): Promise<void> {
   writeFileSync(join(cwd, ".dsh", "asset-studio", "index.json"), JSON.stringify({ formatVersion: 1, projects: [] }));
   writeFileSync(join(cwd, ".dsh", "asset-studio", "projects", ".migrated-from-dsh"), "");
   // Deterministic is the real built-in image pipeline, with no network or credential dependency.
-  writeFileSync(join(stateDir, "asset-studio.json"), JSON.stringify({ provider: "deterministic" }));
+  writeFileSync(join(stateDir, "cadre.asset-studio.json"), JSON.stringify({ provider: "deterministic" }));
 
   daemon = await startDaemon({
     stateDir,

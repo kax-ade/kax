@@ -48,22 +48,22 @@ describe("startThemeBootstrap", () => {
     const root = document.createElement("div");
     const mql = { matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList;
     const store = createSessionStore();
-    store.getState().seedInstalledPlugins(["zero-theme"]);
-    store.getState().setThemeId("zero-theme-zero");
+    store.getState().seedInstalledPlugins(["cadre.zero-theme"]);
+    store.getState().setThemeId("cadre-zero-theme-zero");
     store.getState().setThemeMode("light");
 
     const stop = startThemeBootstrap(store, { mql, root });
     expect(root.style.getPropertyValue("--background")).toBe("#f0eee9");
     expect(root.dataset.surface).toBe("pop");
 
-    store.getState().setPluginInstalled("zero-theme", false);
+    store.getState().setPluginInstalled("cadre.zero-theme", false);
     const fallback = BUILTIN_THEMES[0]!;
     expect(root.style.getPropertyValue("--background")).toBe(fallback.light.bg);
     expect(root.dataset.surface).toBe("flat");
     expect(root.style.getPropertyValue("--shadow-pop")).toBe("0 0 #0000");
-    expect(store.getState().themeId).toBe("zero-theme-zero");
+    expect(store.getState().themeId).toBe("cadre-zero-theme-zero");
 
-    store.getState().setPluginInstalled("zero-theme", true);
+    store.getState().setPluginInstalled("cadre.zero-theme", true);
     expect(root.style.getPropertyValue("--background")).toBe("#f0eee9");
     stop();
   });
@@ -80,7 +80,7 @@ describe("startThemeBootstrap", () => {
     const root = document.createElement("div");
     const mql = { matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList;
     const store = createSessionStore();
-    store.getState().setThemeId("zero-theme-zero");
+    store.getState().setThemeId("cadre-zero-theme-zero");
     store.getState().setThemeMode("dark");
 
     const stop = startThemeBootstrap(store, { mql, root });
@@ -95,9 +95,9 @@ describe("startThemeBootstrap", () => {
     expect(root.style.getPropertyValue("--background")).toBe(fallback.light.bg);
 
     // The first roster seeds the set and says yes: the choice is painted, and `themeId` was never touched.
-    store.getState().seedInstalledPlugins(["zero-theme"]);
+    store.getState().seedInstalledPlugins(["cadre.zero-theme"]);
     expect(root.style.getPropertyValue("--background")).toBe("#f0eee9");
-    expect(store.getState().themeId).toBe("zero-theme-zero");
+    expect(store.getState().themeId).toBe("cadre-zero-theme-zero");
 
     // A connection going away changes nothing here: the theme is the app's, not a daemon's.
     store.getState().clearAllMachinePlugins();

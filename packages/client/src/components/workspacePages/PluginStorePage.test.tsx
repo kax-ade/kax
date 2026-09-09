@@ -36,15 +36,15 @@ function withTauriBridge() {
 
 const PLUGIN: MachinePluginStateMsg = {
   manifest: {
-    id: "asset-studio",
+    id: "cadre.asset-studio",
     name: "Asset Studio",
     version: "0.2.0",
     engines: { cadre: "*" },
     description: "Generate and manage game assets from within CADRE.",
     permissions: ["network", "storage"],
     contributions: [
-      { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
-      { kind: "service", id: "asset-studio.service", name: "Asset Studio Service", scope: { min: "project", max: "session" } },
+      { kind: "editor", id: "cadre.asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
+      { kind: "service", id: "cadre.asset-studio.service", name: "Asset Studio Service", scope: { min: "project", max: "session" } },
     ],
   },
   enabled: false,
@@ -99,13 +99,13 @@ const COLLIDING: MachinePluginStateMsg = {
 
 const FUTURE_PLUGIN: MachinePluginStateMsg = {
   manifest: {
-    id: "desktop-pet",
+    id: "cadre.desktop-pet",
     name: "Desktop Pet",
     version: "0.1.0",
     engines: { cadre: "*" },
     description: "A future widget contribution.",
     permissions: [],
-    contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "pet.html", scope: { min: "app", max: "app" } }],
+    contributions: [{ kind: "widget", id: "cadre.desktop-pet.widget", title: "Desktop Pet", entry: "pet.html", scope: { min: "app", max: "app" } }],
   },
   enabled: false,
 };
@@ -133,7 +133,7 @@ const ZERO_PALETTE = {
 
 const THEME_PLUGIN: MachinePluginStateMsg = {
   manifest: {
-    id: "zero-theme",
+    id: "cadre.zero-theme",
     name: "Gear Zero Theme",
     version: "0.1.0",
     engines: { cadre: "*" },
@@ -141,7 +141,7 @@ const THEME_PLUGIN: MachinePluginStateMsg = {
     permissions: [],
     contributions: [{
       kind: "theme",
-      id: "zero-theme.zero",
+      id: "cadre.zero-theme.zero",
       name: "Gear Zero",
       radius: "12px",
       density: "comfortable",
@@ -275,7 +275,7 @@ it("does not claim the Rust Godot Play service requires Node.js", async () => {
   expect(screen.getByRole("note", { name: /Asset Studio requires Node/ })).toBeDefined();
   await userEvent.setup().click(screen.getByRole("button", { name: "Open Godot Play" }));
   expect(pluginEditor.open).toHaveBeenCalledWith(
-    expect.objectContaining({ pluginId: "godot-play", contributionId: "godot-play.editor", machineId: "m-1", workspacePath: "/work/game", sessionId: "s-1" }), "m-1", "Godot Play");
+    expect.objectContaining({ pluginId: "cadre.godot-play", contributionId: "cadre.godot-play.editor", machineId: "m-1", workspacePath: "/work/game", sessionId: "s-1" }), "m-1", "Godot Play");
 });
 
 afterEach(() => {
@@ -489,7 +489,7 @@ describe("PluginStorePage", () => {
     const install = await screen.findByRole("button", { name: "Install Asset Studio" }) as HTMLButtonElement;
 
     await user.click(install);
-    expect(write).toHaveBeenCalledWith("m-1", "asset-studio", true);
+    expect(write).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true);
     expect(install.disabled).toBe(true);
     expect(install.getAttribute("aria-busy")).toBe("true");
     expect(screen.getByRole("status").textContent).toBe("Installing Asset Studio…");
@@ -552,7 +552,7 @@ describe("PluginStorePage", () => {
     expect(off.getAttribute("aria-pressed")).toBe("true");
 
     await userEvent.setup().click(off);
-    expect(write).toHaveBeenCalledWith("m-1", "asset-studio", false);
+    expect(write).toHaveBeenCalledWith("m-1", "cadre.asset-studio", false);
     expect(screen.getByText("Installed")).toBeDefined();
     expect(screen.getByRole("button", { name: "Turn Asset Studio off for Studio" }).getAttribute("aria-pressed")).toBe("true");
     act(() => finish());
@@ -677,7 +677,7 @@ describe("PluginStorePage", () => {
     await pickOption(user, mode, "Encoded-looking");
     await user.click(within(dialog).getByRole("button", { name: "Save settings" }));
     await waitFor(() =>
-      expect(writePluginConfig).toHaveBeenCalledWith("m-1", "asset-studio", { mode: "id:none" }, undefined),
+      expect(writePluginConfig).toHaveBeenCalledWith("m-1", "cadre.asset-studio", { mode: "id:none" }, undefined),
     );
   });
 
@@ -710,7 +710,7 @@ describe("PluginStorePage", () => {
     await waitFor(() =>
       expect(writePluginConfig).toHaveBeenCalledWith(
         "m-1",
-        "asset-studio",
+        "cadre.asset-studio",
         { provider: "retired-engine", model: "" },
         undefined,
       ),
@@ -733,7 +733,7 @@ describe("PluginStorePage", () => {
     const dialog = screen.getByRole("dialog", { name: "Asset Studio" });
 
     // Read on open, for this machine and plugin; the stored choice is what the select shows.
-    await waitFor(() => expect(readPluginConfig).toHaveBeenCalledWith("m-1", "asset-studio"));
+    await waitFor(() => expect(readPluginConfig).toHaveBeenCalledWith("m-1", "cadre.asset-studio"));
     // The rendered label, because a Radix trigger has no `.value`: what it shows is the stored
     // choice's row text, which is the fact this line was always about.
     const provider = within(dialog).getByLabelText("Image provider");
@@ -748,7 +748,7 @@ describe("PluginStorePage", () => {
     // Every non-secret field travels (so an emptied one clears); the secret travels only because it was typed.
     await waitFor(() => expect(writePluginConfig).toHaveBeenCalledWith(
       "m-1",
-      "asset-studio",
+      "cadre.asset-studio",
       { provider: "openai-compatible", model: "gpt-image-1" },
       { apiKey: "sk-live-1" },
     ));
@@ -762,7 +762,7 @@ describe("PluginStorePage", () => {
     await user.click(within(dialog).getByRole("button", { name: "Save settings" }));
     await waitFor(() => expect(writePluginConfig).toHaveBeenCalledWith(
       "m-1",
-      "asset-studio",
+      "cadre.asset-studio",
       { provider: "openai-compatible", model: "gpt-image-1" },
       undefined,
     ));
@@ -778,7 +778,7 @@ describe("PluginStorePage", () => {
 
     const before = store.getState().fonts;
     await user.click(within(dialog).getByRole("button", { name: "Apply the Gear Zero theme" }));
-    expect(store.getState().themeId).toBe("zero-theme-zero");
+    expect(store.getState().themeId).toBe("cadre-zero-theme-zero");
     // Only the roles the theme recommends move; the display font it did not name is left alone.
     expect(store.getState().fonts).toEqual({ ...before, body: "Space Grotesk", mono: "Space Mono" });
     const applied = within(dialog).getByRole("button", { name: "Apply the Gear Zero theme" }) as HTMLButtonElement;
@@ -840,7 +840,7 @@ describe("PluginStorePage", () => {
 
     // Opened with the chat and its directory: the Store stands where the active chat stands.
     expect(pluginEditor.open).toHaveBeenCalledWith(
-      expect.objectContaining({ pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", workspacePath: "/work/game", sessionId: "s-1" }),
+      expect.objectContaining({ pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", machineId: "m-1", workspacePath: "/work/game", sessionId: "s-1" }),
       "m-1",
       "Asset Studio",
     );
@@ -935,7 +935,7 @@ describe("PluginStorePage", () => {
     expect(screen.queryByText(/only available locally/)).toBeNull();
 
     await userEvent.setup().click(screen.getByRole("button", { name: "Install Asset Studio" }));
-    expect(write).toHaveBeenCalledWith("m-1", "asset-studio", true);
+    expect(write).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true);
   });
 
   /**
@@ -1053,9 +1053,9 @@ describe("PluginStorePage", () => {
       archive.pick.mockResolvedValue("C:\\Users\\dee\\Downloads\\asset-studio-0.3.0.tgz");
       // Enabled on the machine, so the first roster seeded it app-wide as an existing user's would.
       const store = seed({ plugins: [{ ...PLUGIN, enabled: true }] });
-      expect(store.getState().installedPlugins).toEqual(["asset-studio"]);
+      expect(store.getState().installedPlugins).toEqual(["cadre.asset-studio"]);
       // ...and then the person took it off app-wide, which is the state the bug needed.
-      store.getState().setPluginInstalled("asset-studio", false);
+      store.getState().setPluginInstalled("cadre.asset-studio", false);
       expect(store.getState().installedPlugins).toEqual([]);
 
       // The roster afterwards holds the *same id* -- now a sideloaded 0.3.0 shadowing the bundled
@@ -1073,7 +1073,7 @@ describe("PluginStorePage", () => {
           plugins: [upgraded],
           broken: [],
           installing: [],
-          installed: { pluginId: "asset-studio", version: "0.3.0", replaced: "0.2.0" },
+          installed: { pluginId: "cadre.asset-studio", version: "0.3.0", replaced: "0.2.0" },
         };
       });
       mount(store, controller({ installMachinePlugin: install }));
@@ -1083,7 +1083,7 @@ describe("PluginStorePage", () => {
       await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Add" }));
 
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      await waitFor(() => expect(store.getState().installedPlugins).toEqual(["asset-studio"]));
+      await waitFor(() => expect(store.getState().installedPlugins).toEqual(["cadre.asset-studio"]));
       // And the page says so: the strip of installed plugins is what "offered" looks like here.
       expect(screen.getByRole("button", { name: "Uninstall Asset Studio" })).toBeDefined();
     });
@@ -1393,11 +1393,11 @@ describe("PluginStorePage", () => {
       const user = userEvent.setup();
 
       await user.click(await screen.findByRole("button", { name: "Install Asset Studio" }));
-      expect(setEnabled).toHaveBeenCalledWith("m-1", "asset-studio", true);
-      await waitFor(() => expect(store.getState().installedPlugins).toEqual(["asset-studio"]));
+      expect(setEnabled).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true);
+      await waitFor(() => expect(store.getState().installedPlugins).toEqual(["cadre.asset-studio"]));
 
       await user.click(screen.getByRole("button", { name: "Turn Asset Studio off for Studio" }));
-      expect(setEnabled).toHaveBeenLastCalledWith("m-1", "asset-studio", false);
+      expect(setEnabled).toHaveBeenLastCalledWith("m-1", "cadre.asset-studio", false);
 
       await user.click(screen.getByRole("button", { name: "Uninstall Asset Studio" }));
       await waitFor(() => expect(store.getState().installedPlugins).toEqual([]));
