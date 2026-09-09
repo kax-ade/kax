@@ -674,16 +674,17 @@ impl Router {
                     load(&pinned)?
                 } else {
                     let value = if let Some(scope) = &state.scope {
-                        self.api(
-                            &server,
+                        let body = json!({"commitId":scope.head,"sourceIgnore":scope.manifest(),"rulePaths":scope.cloud.files.keys().collect::<Vec<_>>()});
+                        self.source_api(
+                            dir,
+                            state,
                             "POST",
                             &format!("/games/{game}/source"),
-                            Some(json!({"commitId":scope.head,"sourceIgnore":scope.manifest(),"rulePaths":scope.cloud.files.keys().collect::<Vec<_>>()})),
-                            true,
+                            Some(body),
                         )
                         .await?
                     } else {
-                        self.api(&server, "GET", &format!("/games/{game}/source"), None, true)
+                        self.source_api(dir, state, "GET", &format!("/games/{game}/source"), None)
                             .await?
                     };
                     if state.action == "download" {

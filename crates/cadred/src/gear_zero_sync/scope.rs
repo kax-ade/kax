@@ -89,14 +89,14 @@ impl Router {
         let mut metadata: Value = if metadata_path.exists() {
             load(&metadata_path)?
         } else if let Some(binding) = &state.binding {
-            let game = text(binding, "gameId")?;
+            let game = text(binding, "gameId")?.to_owned();
             let value = self
-                .api(
-                    &state.server,
+                .source_api(
+                    dir,
+                    state,
                     "GET",
                     &format!("/games/{game}/source?scopeVersion=1&metadataOnly=true"),
                     None,
-                    true,
                 )
                 .await?;
             if value["scopeVersion"] != 1 {
@@ -166,13 +166,14 @@ impl Router {
         &self,
         root: &Path,
         dir: &Path,
-        state: &State,
+        state: &mut State,
         metadata: &mut Value,
         scope: &mut Scope,
     ) -> Result<()> {
         let Some(binding) = &state.binding else {
             return Ok(());
         };
+        let game = text(binding, "gameId")?.to_owned();
         if metadata["paths"].as_array().is_some_and(|paths| paths.len() > 100000) {
             return Err(fail("SOURCE_LIMIT", "云端目录超过 100000 个路径，请先整理项目。"));
         }
@@ -209,8 +210,8 @@ impl Router {
                 .cloned()
                 .chain(candidates.iter().cloned())
                 .collect();
-            let response = self.api(&state.server, "POST", &format!("/games/{}/source", text(binding,"gameId")?),
-                Some(json!({"commitId":scope.head,"sourceIgnore":scope.manifest(),"metadataOnly":true,"rulePaths":requested})), true).await?;
+            let response = self.source_api(dir, state, "POST", &format!("/games/{game}/source"),
+                Some(json!({"commitId":scope.head,"sourceIgnore":scope.manifest(),"metadataOnly":true,"rulePaths":requested}))).await?;
             if response["head"].as_str() != scope.head.as_deref() || response["scopeVersion"] != 1 {
                 return Err(fail("SOURCE_CHANGED", "云端规则与固定版本不一致。"));
             }
@@ -351,19 +352,7 @@ impl Router {
         state: &mut State,
         params: &Value,
     ) -> Result<Value> {
-        let mut scope = state
-            .scope
-            .clone()
-            .ok_or_else(|| fail("SCOPE_MISSING", "请先开始同步以检查范围。"))?;
-        if state.phase != "scope" || scope.confirmed {
-            return Err(fail("SCOPE_FINISHED", "当前没有待确认的范围。"));
-        }
-        if params["revision"].as_str() != Some(&scope.revision) {
-            return Err(fail(
-                "SCOPE_CHANGED",
-                "同步范围已变化，请查看最新清单再确认。",
-            ));
-        }
+        let mut scope = pending_scope(state, params)?;
         if Rules::read_fixed(root, &state.build, &state.source_paths, &scope.local)? != scope.local
         {
             return Err(fail("IGNORE_CHANGED", "本地规则已变化，请取消并重新检查。"));
@@ -419,4 +408,21 @@ impl Router {
         save(&dir.join("state.json"), state)?;
         Ok(json!({"state":state}))
     }
+}
+
+pub(super) fn pending_scope(state: &State, params: &Value) -> Result<Scope> {
+    let scope = state
+        .scope
+        .clone()
+        .ok_or_else(|| fail("SCOPE_MISSING", "请先开始同步以检查范围。"))?;
+    if state.phase != "scope" || scope.confirmed {
+        return Err(fail("SCOPE_FINISHED", "当前没有待确认的范围。"));
+    }
+    if params["revision"].as_str() != Some(&scope.revision) {
+        return Err(fail(
+            "SCOPE_CHANGED",
+            "同步范围已变化，请查看最新清单再确认。",
+        ));
+    }
+    Ok(scope)
 }
