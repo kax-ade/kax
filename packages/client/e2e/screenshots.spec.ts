@@ -48,7 +48,7 @@ for (const mode of ["light", "dark"]) {
   test(`captures plugin-tab-waiting-${mode}`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await gotoScenario(page, "plugin-sidebar-standalone", { query: { mode } });
-    await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
+    await openPluginEditor(page, "2D Asset Studio");
     await expect(page.locator('[data-cadre-plugin-pane] iframe[title="2D Asset Studio"]')).toBeVisible();
     await page.evaluate(() => window.__cadreWorkbench!.setMachineOnline(false));
     await expect(page.locator('[data-cadre-plugin-placeholder="waiting"]')).toBeVisible();

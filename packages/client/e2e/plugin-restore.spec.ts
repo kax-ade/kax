@@ -11,7 +11,7 @@ import { openAssetStudio } from "./_plugin-menu.js";
 test.describe.serial("plugin tab restore", () => {
   test("a project tab waits for its machine, naming it, and loads when the machine is back", async ({ page }) => {
     await gotoScenario(page, "plugin-sidebar-standalone");
-    await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
+    await openAssetStudio(page);
     const frame = page.locator('[data-cadre-plugin-pane] iframe[title="2D Asset Studio"]');
     await expect(frame).toBeVisible();
 
@@ -31,7 +31,7 @@ test.describe.serial("plugin tab restore", () => {
 
   test("a project tab comes back from a reload with its checkout label and its frame", async ({ page }) => {
     await gotoScenario(page, "plugin-sidebar-standalone");
-    await page.getByRole("region", { name: "Plugins", exact: true }).getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
+    await openAssetStudio(page);
     await expect(page.locator('[data-cadre-plugin-pane] iframe[title="2D Asset Studio"]')).toBeVisible();
 
     await reloadWorkbenchForRestore(page);
