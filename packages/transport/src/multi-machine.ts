@@ -326,6 +326,12 @@ export class MultiMachineTransport implements SessionTransport {
       // machine in the pool spend its own credential on an outbound request nobody asked it for.
       // Addressed, for that reason before the attribution one.
       case "machine.providers.discover":
+      // The probe, and here the cost of a broadcast is the highest on this list: it does not send a
+      // request, it **starts a vendor agent and spends a turn** — so one press of Test would bill
+      // the reader once per machine in the pool, on machines nobody was looking at. Addressed for
+      // that reason first, and for the attribution one second: the verdict rides
+      // `machine.providers.read`'s frame, which carries no machine id.
+      case "machine.providers.probe":
       // The plugin system, for the same two reasons and one more: a plugin is turned on **for a
       // machine**, a plugin's settings are that machine's, and the Node runtime a service runs on
       // is the one on the daemon's own box. Broadcasting a `setEnabled` would install a plugin on

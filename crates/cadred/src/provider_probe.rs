@@ -567,8 +567,26 @@ mod tests {
         ProvidersStore::with_home(dir.join("state"), dir.join("home"))
     }
 
+    /// Serialises the cases that read or write [`in_flight`].
+    ///
+    /// That set is **process-wide by design** — a machine has one set of vendor processes whatever
+    /// asks about them — and `cargo test` runs these in parallel threads of one process. So a case
+    /// holding a claim for gemini and a case asserting that every vendor is `unprobed` are not
+    /// independent, and they interleaved on the first run: the second saw the first's claim and read
+    /// it as `probing`.
+    ///
+    /// A lock rather than a weaker assertion, because "every vendor is unprobed" is exactly the
+    /// claim worth keeping — it is what a fresh install reports, and the wire's whole
+    /// backward-compatibility story rests on it. `into_inner` on a poisoned lock for the reason the
+    /// production code does it: a panic in one case must not cascade into unrelated failures.
+    fn in_flight_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn a_vendor_nobody_has_asked_about_is_unprobed_rather_than_absent() {
+        let _serial = in_flight_lock();
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let verdicts = verdicts(&store, &Vec::new());
@@ -624,6 +642,53 @@ mod tests {
         );
     }
 
+    /// **A viewer on a shared machine cannot spend the owner's credential**, and the refusal has to
+    /// happen before anything starts.
+    ///
+    /// The same rule and the same permit as `machine.providers.discover`, and here the stake is
+    /// larger than a request to a gateway: this starts a vendor agent and runs a turn on somebody
+    /// else's box. Asserted on the *cache* rather than on the message alone, because a refusal that
+    /// still probed would have spent the turn before saying no.
+    #[tokio::test]
+    async fn a_viewer_who_may_not_write_cannot_spend_a_turn_on_this_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let registry = dm::AdapterRegistry::new();
+        let command = cadre_protocol::generated::ClientCommand::MachineProvidersProbeCmd(
+            cadre_protocol::generated::MachineProvidersProbeCmd {
+                r#type: cadre_protocol::generated::MachineProvidersProbeCmd::TYPE.to_string(),
+                machine_id: "m1".to_string(),
+                vendors: Some(vec![Vendor::Claude]),
+                force: Some(true),
+                request_id: Some("r1".to_string()),
+            },
+        );
+        let answer = answer_probe(
+            &registry,
+            &store,
+            &|| dm::registry::AdapterAdvertisement::default(),
+            &Vec::new(),
+            false,
+            &|| "2026-09-09T00:00:00.000Z".to_string(),
+            &command,
+        )
+        .await
+        .expect("a refusal is still an answer");
+        let cadre_protocol::generated::DaemonEvent::SessionEvent(event) = answer else {
+            panic!("expected the out-of-band refusal, got {answer:?}")
+        };
+        let message = event
+            .event
+            .data
+            .and_then(|data| data.get("message").and_then(|m| m.as_str()).map(str::to_string))
+            .unwrap_or_default();
+        assert!(message.contains("owner"), "{message}");
+        assert!(
+            read_cache(store.state_dir()).is_empty(),
+            "a refused probe must not have spent a turn first"
+        );
+    }
+
     #[test]
     fn a_token_value_never_reaches_the_cache_key() {
         assert!(looks_like_a_secret("ANTHROPIC_AUTH_TOKEN"));
@@ -671,6 +736,7 @@ mod tests {
     /// being permanent. Both halves in one test, because either alone passes for the wrong reason.
     #[test]
     fn probing_is_visible_while_a_turn_is_held_and_gone_afterwards() {
+        let _serial = in_flight_lock();
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let state_of = |store: &ProvidersStore| {
