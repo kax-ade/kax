@@ -51,6 +51,16 @@ services/api/migrations/*.sql text eol=lf
 # that renders identical on screen. The relay's api-token-contract.test.ts reads the same file.
 services/api/testdata/*.json text eol=lf
 
+# The registry's embedded copy of the protocol artifact, for the same reason yet again -- and this
+# one is not covered by the `packages/protocol/schema/generated/*.json` pin above, because it is a
+# second file in a second place. The registry ships as a container with no checkout to read, so it
+# carries its own copy, and `manifest_schema_test.go` holds that copy *byte-identical* to the
+# emitted artifact. The artifact is pinned to LF; without this line core.autocrlf hands a fresh
+# Windows clone a CRLF copy, and the freshness test fails on all 11,052 lines with a diff that
+# renders identical on screen -- indistinguishable from the copy having genuinely gone stale, which
+# is the one thing it exists to tell you.
+services/api/internal/registry/manifest.schema.json text eol=lf
+
 # The committed reference schema is byte-compared against a fresh pg_dump run through
 # migrations/testdata/normalize.py, and that script writes LF to a binary stdout.
 #
