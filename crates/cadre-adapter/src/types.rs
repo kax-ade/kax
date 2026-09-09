@@ -341,6 +341,31 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
         ))
     }
 
+    /// Ask the vendor for this session's MCP roster again, republishing it as an `mcp_status`.
+    ///
+    /// **Defaults to a refusal, and the default is the capability advertisement** — the same shape
+    /// [`AgentSession::answer_question`] uses, and for the same reason: a separate boolean is a
+    /// thing that can disagree with the running process. Claude reports its roster once, on the
+    /// `init` frame, and its control surface has no subtype that would ask for another, so its
+    /// session inherits this `Err` and the daemon turns it into a *reported* refusal — never a
+    /// silent nothing, and never a re-emission of the roster it already had, which would read as a
+    /// fresh answer to a question nobody asked the vendor.
+    ///
+    /// **A re-query, not a reconnect.** An implementation reports where the servers stand; a
+    /// server that failed to start is still failed afterwards. Relaunching one is a restart of the
+    /// agent (`RebindTarget::restart`), which is priced at T1 and is not this method's business.
+    ///
+    /// The refreshed roster leaves by the same door every roster leaves by — an `mcp_status` event
+    /// on the session's stream — rather than as a return value, so a driver that learns of a
+    /// change on its own and one that was asked produce identical output.
+    async fn refresh_mcp(&self) -> Result<(), AdapterError> {
+        Err(AdapterError::Other(
+            "this agent reports its MCP servers once and cannot be asked again; restart it to \
+             reconnect them"
+                .into(),
+        ))
+    }
+
     /// Is this session able to honour `capability`? See [`crate::contract`] for the split this
     /// belongs to.
     ///

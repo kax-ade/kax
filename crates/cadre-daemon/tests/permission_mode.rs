@@ -280,6 +280,7 @@ async fn a_general_rebind_cannot_move_the_gate_and_says_where_to_send_it_instead
                     mcp_servers: None,
                     cols: None,
                     rows: None,
+                    restart: None,
                 },
                 accept_tier: RebindTier::T0,
                 interrupt: false,

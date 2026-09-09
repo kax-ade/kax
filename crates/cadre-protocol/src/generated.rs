@@ -993,6 +993,8 @@ pub enum ClientCommand {
     SessionRebind(SessionRebind),
     /// `type`: `session.interrupt`
     SessionInterrupt(SessionInterrupt),
+    /// `type`: `session.mcp.refresh`
+    SessionMcpRefresh(SessionMcpRefresh),
     /// `type`: `session.input`
     SessionInput(SessionInput),
     /// `type`: `session.queue.remove`
@@ -1182,6 +1184,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("session.interrupt") => serde_json::from_value(value)
                 .map(Self::SessionInterrupt)
+                .map_err(D::Error::custom),
+            Some("session.mcp.refresh") => serde_json::from_value(value)
+                .map(Self::SessionMcpRefresh)
                 .map_err(D::Error::custom),
             Some("session.input") => serde_json::from_value(value)
                 .map(Self::SessionInput)
@@ -6378,6 +6383,8 @@ pub struct RebindTarget {
     #[serde(rename = "permissionMode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub permission_mode: Option<PermissionMode>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub restart: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub rows: Option<SharedCols>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub vendor: Option<Vendor>,
@@ -7679,6 +7686,23 @@ pub struct SessionLoopSetStatus {
 impl SessionLoopSetStatus {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "session.loop.setStatus";
+}
+
+/// `#/$defs/SessionMcpRefresh`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionMcpRefresh {
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+impl SessionMcpRefresh {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.mcp.refresh";
 }
 
 /// `#/$defs/SessionMode`

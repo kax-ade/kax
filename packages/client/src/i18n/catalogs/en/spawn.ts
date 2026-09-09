@@ -263,6 +263,9 @@ export const spawn = {
     keystrokes: "Your keystrokes were not sent",
     terminalSwitch: "Your switch to the terminal was not sent",
     stop: "Your stop request was not sent",
+    /** The MCP column's two. A refresh and a restart fail differently and are worth saying apart. */
+    mcpRefresh: "Your MCP refresh was not sent",
+    restart: "Your restart was not sent",
     modelSwitch: "Your model change was not sent",
     permissionMode: "Your approval setting was not sent",
     /** `{{decision}}` is the wire enum the user chose (`approve`, `deny`, ...), never translated. */
