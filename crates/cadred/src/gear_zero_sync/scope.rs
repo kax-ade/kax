@@ -1,6 +1,7 @@
 //! A durable scope decision precedes snapshotting and survives interrupted preparation.
 use super::*;
 use ignore::Rules;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
