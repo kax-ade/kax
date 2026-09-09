@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BUILTIN_MODELS,
+  type CustomModelInput,
   type MachineModel,
   type MachineModelHarvest,
   type MachineProvider,
   type ProviderAuthMode,
+  type ProviderExecutable,
   type ProviderProfile,
   type Vendor,
 } from "@cadre/protocol";
@@ -468,7 +470,7 @@ export function ProvidersSection({
   }, [machineId, snapshot]);
 
   const writeModels = useCallback(
-    async (forVendor: Vendor, ids: readonly string[], defaultModel?: string) => {
+    async (forVendor: Vendor, models: readonly CustomModelInput[], defaultModel?: string) => {
       // Belt as well as braces, the same guard `LocalFoldersSection.add` carries: every control that
       // reaches this is disabled, so arriving here means an access answer changed under a form that
       // was already open.
@@ -490,7 +492,7 @@ export function ProvidersSection({
       */
       const expected = versionFor(loaded.snapshot?.modelVersions, forVendor);
       try {
-        const written = await controller.writeMachineModels(machineId, forVendor, ids, expected, defaultModel);
+        const written = await controller.writeMachineModels(machineId, forVendor, models, expected, defaultModel);
         // The daemon's answer, not the `ids` that were sent: it drops a custom id the vendor already
         // reported, so echoing the request would show a row the machine does not hold. The auth half
         // is untouched by a models write, so it is carried over rather than re-read.
@@ -633,6 +635,16 @@ export function ProvidersSection({
           list is a consequence of the auth above it and reads as one.
         */
         <div className="flex flex-col gap-5">
+          {/*
+            **Which binary, and which build** — first on the page, above the auth it is the subject
+            of. Everything below describes how *this* program signs in, and a reader who has several
+            `claude` installations (or has just upgraded one) cannot tell which from anything else
+            here. See `ProviderExecutable`.
+          */}
+          <ExecutableCard
+            vendor={vendor}
+            executable={snapshot.providers.find((entry) => entry.vendor === vendor)?.executable}
+          />
           <AuthGroup
             vendor={vendor}
             machineId={machineId}
@@ -681,6 +693,82 @@ export function ProvidersSection({
         </p>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * **The program this machine would launch for one vendor, and which build of it.**
+ *
+ * # Why it is on this page at all
+ *
+ * Because nothing else here identifies what is being configured. `CADRE_CLAUDE_PATH` outranks the
+ * `PATH` search, a version manager can put a shim in front, and a machine may carry several Claude
+ * Code installations — so "which one" is a real question with a non-obvious answer. And `claude`
+ * **updates itself in place**, which makes "which build" the question a reader asks immediately
+ * after the upgrade that changed their model list.
+ *
+ * # Four states, and none of them is a blank
+ *
+ * - a **path and a version** — the ordinary case;
+ * - a **path with no version yet**, which is a fresh daemon before its detached probe has answered,
+ *   or a binary that upgraded itself since the last one. The daemon says so in `detail` rather than
+ *   leaving a gap, because a version-shaped hole with no explanation reads as a probe that failed;
+ * - **no path**, with the resolver's own sentence — the vendor is not installed, said rather than
+ *   hidden, which is `VendorUnavailable`'s argument;
+ * - **the whole object absent**, which is a daemon older than the field and the one case that
+ *   renders nothing at all. Guessing there would put a wrong path on the page.
+ *
+ * The path is truncated with the full string on `title`, because a Windows npm path is longer than
+ * this column and the interesting half is the end.
+ */
+function ExecutableCard({
+  vendor,
+  executable,
+}: {
+  vendor: Vendor;
+  executable: ProviderExecutable | undefined;
+}) {
+  const t = useT();
+  const label = VENDOR_LABELS[vendor];
+  // An older daemon. Nothing is rendered rather than a row that says "unknown", which would be a
+  // claim about the machine when the truth is a claim about the daemon.
+  if (executable === undefined) return null;
+  return (
+    <section className="flex flex-col gap-1">
+      <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        {t("machine.providers.executable.heading")}
+      </h4>
+      <div className="flex flex-col gap-0.5 rounded bg-accent px-3 py-2">
+        {executable.path === undefined ? (
+          <p className="text-xs text-muted-foreground">
+            {t("machine.providers.executable.notFound", { vendor: label })}
+          </p>
+        ) : (
+          <div className="flex min-w-0 items-baseline gap-2">
+            {/* `break-all` rather than `truncate`: a path is read from the end, and a middle
+                ellipsis is not something CSS offers. The `title` carries the whole of it anyway. */}
+            <span className="min-w-0 flex-1 break-all font-mono text-xs" title={executable.path}>
+              {executable.path}
+            </span>
+            {executable.version === undefined ? null : (
+              <span className="shrink-0 text-[10px] text-muted-foreground">
+                {t("machine.providers.executable.version", { version: executable.version })}
+              </span>
+            )}
+          </div>
+        )}
+        {/* The `--version` line verbatim where it says more than the number — `claude` names the
+            product in it — and only when it is not simply the version repeated. */}
+        {executable.raw !== undefined && executable.raw !== executable.version ? (
+          <p className="truncate text-[10px] text-muted-foreground" title={executable.raw}>
+            {executable.raw}
+          </p>
+        ) : null}
+        {executable.detail === undefined ? null : (
+          <p className="text-[10px] text-muted-foreground">{executable.detail}</p>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -1495,12 +1583,26 @@ function ModelsGroup({
    */
   readOnly: boolean;
   onNotice: (message: string | undefined) => void;
-  onWrite: (vendor: Vendor, ids: readonly string[], defaultModel?: string) => Promise<void>;
+  onWrite: (vendor: Vendor, models: readonly CustomModelInput[], defaultModel?: string) => Promise<void>;
 }) {
   const t = useT();
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState({ id: "", name: "" });
   const label = VENDOR_LABELS[vendor];
   const customIds = rows.custom.map((row) => row.id);
+  /**
+   * The custom list as the command wants it — **id and name**, which is what makes every write on
+   * this page carry the names rather than flattening them.
+   *
+   * Reconstructed from the rows rather than held in state, and that is what keeps a *removal* or a
+   * *default change* from silently unnaming everything else: those writes send the whole list too,
+   * so a list of bare ids would erase every name the machine holds. `ModelRow.label` is the name
+   * the daemon read back, and a row whose label is its id had none — which is exactly the round
+   * trip `ModelsStore::custom` performs in the other direction.
+   */
+  const customModels: CustomModelInput[] = rows.custom.map((row) => ({
+    id: row.id,
+    ...(row.label === row.id ? {} : { name: row.label }),
+  }));
 
   /**
    * The ids the default may be set to, **as advertised strings rather than as display ids**.
@@ -1547,7 +1649,8 @@ function ModelsGroup({
   }
 
   const submit = () => {
-    const id = draft.trim();
+    const id = draft.id.trim();
+    const name = draft.name.trim();
     if (id === "") return;
     /*
       A duplicate is not an error and is not sent. Checked against every **advertised string**, and
@@ -1567,10 +1670,13 @@ function ModelsGroup({
       return;
     }
     onNotice(undefined);
-    setDraft("");
+    setDraft({ id: "", name: "" });
     // No `defaultModel`: absent means *keep*, so adding an id cannot disturb the default. That
     // asymmetry is the whole reason the command's field is three-valued.
-    void onWrite(vendor, [...customIds, id]);
+    //
+    // The name is spread rather than sent as `""`, because absent and empty are the same statement
+    // here and the wire spells that absence — see `CustomModelInput`.
+    void onWrite(vendor, [...customModels, { id, ...(name === "" ? {} : { name }) }]);
   };
 
   return (
@@ -1692,7 +1798,7 @@ function ModelsGroup({
                 command's *clear*, and never `undefined`, which would be *keep* and make this control
                 do nothing.
               */
-              void onWrite(vendor, customIds, valueForItem(next));
+              void onWrite(vendor, customModels, valueForItem(next));
             }}
           >
             <SelectTrigger
@@ -1741,14 +1847,26 @@ function ModelsGroup({
         <ul className="flex flex-col gap-1">
           {rows.custom.map((row) => (
             <li key={row.id} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
-              <span className="min-w-0 flex-1 break-all font-medium">{row.id}</span>
+              {/*
+                **Name and id, in the offered list's layout** — which is the whole point of storing
+                a name. A row that carries none is its own label, so the `id` line beside it would
+                be the same string twice and is dropped rather than repeated.
+              */}
+              <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                <span className="min-w-0 break-all font-medium">{row.label}</span>
+                {row.label === row.id ? null : (
+                  <span className="min-w-0 break-all text-[10px] text-muted-foreground">{row.id}</span>
+                )}
+              </span>
               <Button
                 variant="ghost"
                 size="sm"
                 disabled={busy || readOnly}
                 aria-label={t("machine.providers.models.removeAria", { id: row.id, vendor: label })}
                 onClick={() =>
-                  void onWrite(vendor, rows.custom.filter((other) => other.id !== row.id).map((other) => other.id))
+                  // The whole list minus this one, **names and all**: a removal that sent bare ids
+                  // would strip every other row's name on its way past.
+                  void onWrite(vendor, customModels.filter((other) => other.id !== row.id))
                 }
               >
                 {t("machine.providers.models.remove")}
@@ -1766,24 +1884,39 @@ function ModelsGroup({
           submit();
         }}
       >
+        {/*
+          **The name first, then the id**, in the order the row reads. It is the narrower of the two
+          because a model id is as long as it is and the field that must not wrap is that one.
+        */}
         <Input
-          value={draft}
+          value={draft.name}
+          disabled={busy || readOnly}
+          aria-label={t("machine.providers.models.addNameAria", { vendor: label })}
+          placeholder={t("machine.providers.models.addNamePlaceholder")}
+          className="h-7 w-32 text-xs"
+          onChange={(event) => setDraft((d) => ({ ...d, name: event.target.value }))}
+        />
+        <Input
+          value={draft.id}
           disabled={busy || readOnly}
           aria-label={t("machine.providers.models.addAria", { vendor: label })}
           placeholder={t("machine.providers.models.addPlaceholder")}
           className="h-7 flex-1 text-xs"
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) => setDraft((d) => ({ ...d, id: event.target.value }))}
         />
         {/*
           An `aria-label`, because the visible word is "Add" on more than one form on this page: a
           screen reader's button list would otherwise hold two controls with one name and no way to
           tell which of them belongs to the model field.
+
+          **Gated on the id alone**, because the name is optional: an id is a perfectly good thing
+          to call a model, and requiring a name would make this form refuse a paste.
         */}
         <Button
           type="submit"
           variant="outline"
           size="sm"
-          disabled={busy || readOnly || draft.trim() === ""}
+          disabled={busy || readOnly || draft.id.trim() === ""}
           aria-label={t("machine.providers.models.addSubmitAria", { vendor: label })}
         >
           {t("machine.providers.models.add")}

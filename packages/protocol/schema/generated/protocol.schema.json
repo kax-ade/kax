@@ -1431,6 +1431,23 @@
       "type": "string",
       "minLength": 1
     },
+    "CustomModelInput": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": true
+    },
     "DaemonBindingInfo": {
       "type": "object",
       "properties": {
@@ -3745,6 +3762,12 @@
             "minLength": 1
           }
         },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CustomModelInput"
+          }
+        },
         "expectedVersion": {
           "type": "string",
           "minLength": 1
@@ -4276,6 +4299,9 @@
         },
         "settingsFile": {
           "$ref": "#/$defs/ProviderSettingsFile"
+        },
+        "executable": {
+          "$ref": "#/$defs/ProviderExecutable"
         }
       },
       "required": [
@@ -6348,6 +6374,25 @@
         "settings-file",
         "profile"
       ]
+    },
+    "ProviderExecutable": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string"
+        },
+        "raw": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
     },
     "ProviderProfile": {
       "type": "object",

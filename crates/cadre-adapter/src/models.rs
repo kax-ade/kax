@@ -276,10 +276,6 @@ impl ModelCatalog {
         stamp: Option<Stamp>,
         models: Vec<MachineModel>,
     ) {
-        if models.is_empty() {
-            self.record_outcome(vendor, ModelHarvestOutcome::Empty, None);
-            return;
-        }
         // **The list first, the `Ok` second, and the order is not arbitrary.**
         //
         // The two maps have opposite replacement rules and so cannot share one lock's worth of
@@ -295,11 +291,47 @@ impl ModelCatalog {
         // exactly what a legal serial schedule produces when a failing harvest for the same vendor
         // finishes last, and "the last attempt failed, here is what the one before it found" is a
         // true sentence. Both maps are last-writer-wins over independent facts, deliberately.
+        if self.record_list(vendor, executable, stamp, models) {
+            self.record_outcome(vendor, ModelHarvestOutcome::Ok, None);
+        } else {
+            self.record_outcome(vendor, ModelHarvestOutcome::Empty, None);
+        }
+    }
+
+    /// File a list and **nothing else** — no outcome, and `false` when there was nothing to file.
+    ///
+    /// [`Self::record`] is this plus an outcome, and the split exists because a harvest can now come
+    /// from two places at once. `cadred`'s refresh asks the provider **endpoint** (which is the
+    /// authority on what will actually be accepted) *and* the vendor CLI (which is the only source
+    /// of the `default` sentinel, the `sonnet`/`opus` aliases and the `[1m]` variants), then files
+    /// **one** outcome describing both. A helper that filed its own would make the last writer's
+    /// half the whole story: an endpoint that answered 39 ids followed by a CLI that is not
+    /// installed would report `vendor-error` over a perfectly good list.
+    ///
+    /// So the outcome belongs to whoever knows about both attempts, and this records the half it was
+    /// given. Everything [`Self::record`] says about the empty case and about the caller's `stamp`
+    /// applies here word for word — the return value is what replaces its `record_outcome(Empty)`.
+    ///
+    /// `key` is the (vendor, executable) map's second half and does not have to be an executable:
+    /// an endpoint harvest files under `endpoint:<redacted-url>` with **no stamp**, which
+    /// [`Self::get`] keeps for the reason a bare `codex` is kept — there is no file to `stat` and
+    /// there never will be. [`Self::for_vendor`] then unions the two keys and de-duplicates by id,
+    /// which is exactly the merge this arrangement wants, for free.
+    pub fn record_list(
+        &self,
+        vendor: Vendor,
+        key: &str,
+        stamp: Option<Stamp>,
+        models: Vec<MachineModel>,
+    ) -> bool {
+        if models.is_empty() {
+            return false;
+        }
         self.memo
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert((vendor, executable.to_string()), (stamp, models));
-        self.record_outcome(vendor, ModelHarvestOutcome::Ok, None);
+            .insert((vendor, key.to_string()), (stamp, models));
+        true
     }
 
     /// File what became of a harvest attempt, **without touching the list it could not replace**.

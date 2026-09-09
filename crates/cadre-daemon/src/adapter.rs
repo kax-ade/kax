@@ -503,5 +503,18 @@ pub trait AgentAdapter: Send + Sync {
         cadre_protocol::generated::ModelHarvestOutcome::Unsupported
     }
 
+    /// **Which program this adapter would launch**, resolved — or the reason it cannot be found.
+    ///
+    /// The daemon's half of `cadre_adapter::types::AgentAdapter::executable`, which carries the
+    /// reasoning. `None` for an adapter that launches nothing, which is the same "unknown, not
+    /// unavailable" [`Self::probe`] returns `None` for.
+    ///
+    /// **A path resolution and never a process**, the rule [`Self::models`] keeps: the version
+    /// beside it on the Providers page costs a `--version` call, and that belongs to the one caller
+    /// that chose to pay for it (`cadred::providers::probe_executables`).
+    fn executable(&self) -> Option<Result<String, String>> {
+        None
+    }
+
     async fn start(&self, opts: SpawnOptions) -> Result<StartedAgent, AgentError>;
 }

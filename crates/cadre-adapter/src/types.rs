@@ -567,6 +567,24 @@ pub trait AgentAdapter: Send + Sync + std::fmt::Debug {
         None
     }
 
+    /// **Which program this adapter would launch**, resolved — or the reason it cannot be found.
+    ///
+    /// [`Self::probe`]'s answer with the path instead of the boolean, and it shares that probe's
+    /// memo, so asking costs one `stat` after the first call. `None` for an adapter that launches
+    /// nothing (a fake, a transcript tailer), which is the same "unknown, not unavailable" that
+    /// `probe` returns `None` for.
+    ///
+    /// It exists because the Providers page reports the executable and its version, and *which*
+    /// `claude` is a question no reader can answer from their side: `CADRE_CLAUDE_PATH` outranks the
+    /// search, a version manager may put a shim in front, and `claude` updates itself in place. The
+    /// version is `crate::version`'s to answer; this is the path it is asked about.
+    ///
+    /// **No process is started here**, the same rule [`Self::models`] keeps: this is a path
+    /// resolution, and the `--version` call belongs to a caller who chose to pay for it.
+    fn executable(&self) -> Option<Result<String, String>> {
+        None
+    }
+
     /// Harvest this vendor's model list **now**, starting a process if that is what it takes.
     ///
     /// The one method here that is allowed to, and the exception is narrow enough to state as a
