@@ -2179,9 +2179,9 @@ function WorkbenchBoot({
         }
       }
       if (pressMcpStrip) {
-        // Our own markup: the strip's button is what a user presses to open the column.
-        const button = document.querySelector<HTMLElement>('[data-testid="mcp-strip"] button');
-        if (!button) throw new Error("pressMcpStrip: no MCP strip above the composer");
+        // Our own markup: the icon-only plug button is what a user presses to open the column.
+        const button = document.querySelector<HTMLElement>('[data-testid="mcp-strip"]');
+        if (!button) throw new Error("pressMcpStrip: no MCP plug in the composer");
         button.click();
         for (
           let attempts = 0;
@@ -6976,20 +6976,20 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
-     * The MCP strip above the board, on a session whose roster has something wrong in it.
+     * The MCP plug in the composer, on a session whose roster has something wrong in it.
      *
      * Mixed on purpose: a roster of three connected servers reads the same as one with none of them
-     * failing, and the strip's job is to make a failed server visible without being opened. So one
+     * failing, and the plug's accessible label preserves that status without adding another box. So one
      * of CADRE's own servers is up, one of the machine's is down with the vendor's message, and a
      * third is still starting — every count the line can carry, on one line. The roster sits at the
      * *front* of the transcript, where claude's init frame puts it, so the fold has to reach past
      * every later event to find it.
      */
     id: "session-mcp-strip",
-    title: "Session - MCP servers above the board",
+    title: "Session - MCP plug in the composer",
     description:
-      "One line above the plan: how many MCP servers are connected, how many failed, how many are "
-      + "still starting. Clicking it opens the MCP column in the right group.",
+      "An icon-only plug beside Attach; its label says how many MCP servers are connected, failed, "
+      + "or starting. Clicking it opens the MCP column in the right group.",
     render() {
       const { store, controller } = createScenarioContext();
       const events = roundsTranscriptSample();
@@ -11278,10 +11278,10 @@ export const SCENARIOS: Scenario[] = [
      * open", exercised by a reference that is not a file.
      */
     id: "buddy-mcp-strip",
-    title: "Buddy - the MCP strip, column closed",
+    title: "Buddy - the MCP plug, column closed",
     description:
-      "Buddy mode with only the conversation open and an MCP roster reported: the strip above the "
-      + "composer is the one thing that says a server failed, and pressing it opens the MCP column.",
+      "Buddy mode with only the conversation open and an MCP roster reported: the plug inside the "
+      + "composer carries the status and opens the MCP column.",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", mcpRoster: true });
     },

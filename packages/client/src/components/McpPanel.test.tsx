@@ -105,10 +105,11 @@ describe("McpStrip", () => {
     const onOpen = vi.fn();
     mount(<McpStrip events={[roster(0, MIXED)]} onOpen={onOpen} />);
     const strip = screen.getByTestId("mcp-strip");
-    expect(strip.textContent).toBe("1 MCP server connected · 1 failed · 1 starting");
+    expect(strip.getAttribute("aria-label")).toBe("Show the MCP servers");
+    expect(strip.getAttribute("title")).toBe("Show the MCP servers: 1 MCP server connected · 1 failed · 1 starting");
     expect(strip.dataset.connected).toBe("1");
     expect(strip.dataset.broken).toBe("1");
-    fireEvent.click(screen.getByRole("button"));
+    fireEvent.click(strip);
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
 
@@ -125,7 +126,7 @@ describe("McpStrip", () => {
         onOpen={() => {}}
       />,
     );
-    expect(screen.getByTestId("mcp-strip").textContent).toBe("2 MCP servers connected");
+    expect(screen.getByTestId("mcp-strip").getAttribute("title")).toBe("Show the MCP servers: 2 MCP servers connected");
   });
 });
 
