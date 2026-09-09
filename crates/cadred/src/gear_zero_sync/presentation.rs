@@ -3,6 +3,55 @@ use std::io::Read;
 
 pub const LANGUAGES: &[&str] = &["zh", "en", "zh-Hant", "es", "ja", "ko"];
 
+impl Router {
+    pub(super) async fn localize_presentation(
+        &self,
+        server: &str,
+        params: &Value,
+        generation: u64,
+    ) -> Result<Value> {
+        let mut preview = Presentation {
+            title: text(params, "title")?.into(),
+            language: "zh".into(),
+            description: match params.get("description") {
+                None => String::new(),
+                Some(Value::String(value)) => value.clone(),
+                _ => return Err(fail("PRESENTATION", "玩法简介无效。")),
+            },
+            localized_titles: BTreeMap::new(),
+        };
+        preview.validate()?;
+        let token = self.secret(server, "token");
+        let result = self
+            .api(
+                server,
+                "POST",
+                "/presentation/localize",
+                Some(json!({"title":preview.title,"description":preview.description})),
+                true,
+            )
+            .await?;
+        self.check_generation(generation)?;
+        if self.server()? != server || self.secret(server, "token") != token {
+            return Err(fail(
+                "ACCOUNT_CHANGED",
+                "账号或环境已变化，请重新检查项目后重试。",
+            ));
+        }
+        preview.localized_titles = serde_json::from_value(result["localizedTitles"].clone())
+            .map_err(|_| fail("SERVER_RESPONSE", "生成的名称无效，请重试。"))?;
+        if preview.localized_titles.len() != LANGUAGES.len()
+            || LANGUAGES
+                .iter()
+                .any(|language| !preview.localized_titles.contains_key(*language))
+        {
+            return Err(fail("SERVER_RESPONSE", "生成的名称不完整，请重试。"));
+        }
+        preview.validate()?;
+        Ok(json!({"localizedTitles":preview.localized_titles}))
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Presentation {
@@ -146,6 +195,145 @@ pub fn detect(root: &Path) -> Presentation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugins::ServicePlugin;
+    use cadre_archive::{ArchiveError, HttpResponse};
+
+    struct NoSessions;
+    impl crate::asset_studio::SessionWorkspaces for NoSessions {
+        fn cwd_of(&self, _: &str) -> Option<String> {
+            None
+        }
+    }
+    struct PreviewHttp {
+        status: u16,
+        value: Value,
+        calls: Mutex<Vec<HttpRequest>>,
+    }
+    #[async_trait::async_trait]
+    impl HttpTransport for PreviewHttp {
+        async fn send(
+            &self,
+            request: HttpRequest,
+        ) -> std::result::Result<HttpResponse, ArchiveError> {
+            self.calls.lock().unwrap().push(request);
+            Ok(HttpResponse {
+                status: self.status,
+                body: serde_json::to_vec(&self.value).unwrap(),
+            })
+        }
+    }
+    fn preview_fixture(root: &Path, status: u16, value: Value) -> (Router, Arc<PreviewHttp>) {
+        let authorizer = StudioAuthorizer::new(
+            Arc::new(NoSessions),
+            Arc::new(cadre_fs::FsAuthorizer::new(
+                cadre_fs::FsRootSources::new().build(),
+                Arc::new(|_| Some(Role::Owner)),
+            )),
+        );
+        let mut router = Router::new(authorizer, root.to_owned());
+        let http = Arc::new(PreviewHttp {
+            status,
+            value,
+            calls: Mutex::new(vec![]),
+        });
+        Arc::get_mut(&mut router.0).unwrap().http = http.clone();
+        router.set_enabled(true);
+        router
+            .put_secret(
+                &router.server().unwrap(),
+                "token",
+                Some("device-token".into()),
+            )
+            .unwrap();
+        (router, http)
+    }
+    fn names() -> Value {
+        json!({"localizedTitles":{"zh":"模型中文","en":"Pond Kitchen","zh-Hant":"魚塘小館","ja":"池の食堂","ko":"연못 식당","es":"Cocina del estanque"}})
+    }
+    #[tokio::test]
+    async fn preview_forwards_device_auth_without_saving_a_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let (router, http) = preview_fixture(dir.path(), 200, names());
+        let server = router.server().unwrap();
+        let result = router
+            .localize_presentation(
+                &server,
+                &json!({"title":" 鱼塘小馆 ","description":" 钓鱼、做菜。 "}),
+                router.generation(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["localizedTitles"]["zh"], "鱼塘小馆");
+        assert_eq!(result["localizedTitles"]["en"], "Pond Kitchen");
+        let calls = http.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "POST");
+        assert_eq!(
+            calls[0].url,
+            format!("{server}/api/desktop/presentation/localize")
+        );
+        assert!(calls[0]
+            .headers
+            .contains(&("authorization".into(), "Bearer device-token".into())));
+        assert_eq!(
+            serde_json::from_slice::<Value>(calls[0].body.as_ref().unwrap()).unwrap(),
+            json!({"title":"鱼塘小馆","description":"钓鱼、做菜。"})
+        );
+        assert!(!dir.path().join(PLUGIN_ID).exists());
+        assert!(METHODS.contains(&"presentation.localize"));
+    }
+    #[tokio::test]
+    async fn preview_rejects_invalid_input_partial_output_and_old_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (router, http) = preview_fixture(dir.path(), 200, names());
+        for params in [
+            json!({"title":" "}),
+            json!({"title":"字".repeat(41)}),
+            json!({"title":"鱼塘","description":false}),
+            json!({"title":"鱼塘","description":"字".repeat(2001)}),
+        ] {
+            assert!(router
+                .localize_presentation(&router.server().unwrap(), &params, router.generation())
+                .await
+                .is_err());
+        }
+        assert!(http.calls.lock().unwrap().is_empty());
+        let mut too_long = names();
+        too_long["localizedTitles"]["ja"] = json!("字".repeat(41));
+        for value in [json!({"localizedTitles":{"en":"Partial"}}), too_long] {
+            let (router, _) = preview_fixture(dir.path(), 200, value);
+            assert!(router
+                .localize_presentation(
+                    &router.server().unwrap(),
+                    &json!({"title":"鱼塘"}),
+                    router.generation()
+                )
+                .await
+                .is_err());
+        }
+        let (router, _) = preview_fixture(dir.path(), 404, Value::Null);
+        let error = router
+            .localize_presentation(
+                &router.server().unwrap(),
+                &json!({"title":"鱼塘"}),
+                router.generation(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "SERVER_UPDATE_REQUIRED");
+        router
+            .put_secret(&router.server().unwrap(), "token", None)
+            .unwrap();
+        let error = router
+            .localize_presentation(
+                &router.server().unwrap(),
+                &json!({"title":"鱼塘"}),
+                router.generation(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "LOGIN_REQUIRED");
+    }
     #[test]
     fn official_godot_and_bilingual_names_win_over_folder() {
         let root = tempfile::tempdir().unwrap();

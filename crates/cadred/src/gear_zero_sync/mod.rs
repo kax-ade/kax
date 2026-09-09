@@ -31,6 +31,7 @@ pub const PLUGIN_ID: &str = "gear-zero-sync";
 pub const METHODS: &[&str] = &[
     "status",
     "games.list",
+    "presentation.localize",
     "auth.start",
     "auth.poll",
     "auth.logout",
@@ -310,8 +311,15 @@ impl Router {
                 )
             })?;
         if !response.ok() {
+            let value: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
             if response.status == 429 || response.status >= 500 {
-                return Err(fail("NETWORK", "云端暂时无法响应，正在重试查询。"));
+                return Err(fail("NETWORK", value["error"]["message"].as_str().unwrap_or("云端暂时无法响应，请稍后重试。")));
+            }
+            if path == "/presentation/localize" && response.status == 404 {
+                return Err(fail(
+                    "SERVER_UPDATE_REQUIRED",
+                    "当前 Gear Zero 环境尚未支持名称生成，请更新服务端后重试。",
+                ));
             }
             if path == "/games" && response.status == 404 {
                 return Err(fail(
@@ -319,7 +327,6 @@ impl Router {
                     "当前 Gear Zero 环境尚未支持游戏列表，请更新服务端后重试。",
                 ));
             }
-            let value: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
             return Err(fail(
                 value["error"]["code"].as_str().unwrap_or("GEAR_ZERO_ERROR"),
                 value["error"]["message"]
@@ -429,6 +436,11 @@ impl Router {
         let params = call.params.clone().unwrap_or_else(|| json!({}));
         let server = self.server()?;
         match call.method.as_str() {
+            "presentation.localize" => {
+                return self
+                    .localize_presentation(&server, &params, generation)
+                    .await
+            }
             "status" => {
                 let account = if self.secret(&server, "token").is_some() {
                     self.api(&server, "GET", "/me", None, true).await?
@@ -598,7 +610,7 @@ impl Router {
             if state.action == "download" && state.head.is_none() {
                 return Err(fail("DOWNLOAD_PENDING", "请先完成下载，再确认构建配置。"));
             }
-            if state.server_job.is_some() {
+            if state.server_job.is_some() && !matches!(state.server_status.as_deref(), Some("failed" | "cancelled" | "ready")) {
                 return Err(fail("TASK_PENDING", "请先完成或取消上次上传。"));
             }
             state.build = serde_json::from_value(params["build"].clone())
@@ -622,7 +634,7 @@ impl Router {
             );
         }
         if call.method == "project.unbind" {
-            if state.server_job.is_some() {
+            if state.server_job.is_some() && !matches!(state.server_status.as_deref(), Some("failed" | "cancelled" | "ready")) {
                 return Err(fail("TASK_PENDING", "请先完成或取消上次上传。"));
             }
             state = State::new(&root, server);
@@ -633,7 +645,8 @@ impl Router {
             let op = operation_dir(&dir, &state)?;
             project::recover(&root, &op.join("local"), &op)?;
             state.recovery_required = false;
-            state.local_apply_status = Some("local_changes".into());
+            state.local_apply_status = (state.action == "upload" && state.server_status.as_deref() == Some("ready"))
+                .then(|| "pending".into());
             state.error = None;
             save(&dir.join("state.json"), &state)?;
             return Ok(json!({"recovered":true,"state":state}));
@@ -802,6 +815,11 @@ impl Router {
                     self.api(&server, "DELETE", &format!("/imports/{job}"), None, true)
                         .await?;
                 }
+                state.server_job = None;
+            }
+            // A ready import is immutable and cannot be cancelled. An explicit
+            // new sync keeps the old common base for its next three-way merge.
+            if state.server_status.as_deref() == Some("ready") && action != "resume" {
                 state.server_job = None;
             }
             if state.server_job.is_some() && action != "resume" {

@@ -105,6 +105,7 @@ async fn a_boot_keeps_the_title_of_a_conversation_in_a_registered_folder() {
             secret_key: "sk".to_string(),
             workspace_id: "w-boot-title".to_string(),
             account_id: "acct-boot-title".to_string(),
+            owner_recovery_public_key: String::new(),
         },
     )
     .expect("binding");

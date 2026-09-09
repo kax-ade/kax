@@ -128,6 +128,12 @@ var columnsAddedAfterBaseline = map[string]string{
 	// `GET /users/{id}/avatar` immutably cacheable. Nullable together -- see the migration's
 	// all-or-none constraint below -- so every pre-existing row reads as "no picture" without a
 	// backfill.
+	// Migration 00014, both. The account root's signature over this device's key, so "whose device
+	// is this" stops being a question only the relay answers. Nullable together and with no
+	// backfill possible: only a device holding the account root can sign one, and the server does
+	// not hold it -- so absent means uncertified rather than invalid.
+	"Device.cert":        "migration 00014; the canonical body the account root signed over this device key",
+	"Device.certSig":     "migration 00014; the detached signature over that body",
 	"User.avatarData":    "migration 00010; the profile picture bytes",
 	"User.avatarMime":    "migration 00010; the Content-Type the picture is served under",
 	"User.avatarVersion": "migration 00010; hex SHA-256 of avatarData, the cache key clients fetch by",

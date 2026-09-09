@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -211,6 +212,7 @@ func registerAccountWrites(mux *http.ServeMux, routes *AccountRoutes) {
 	guarded("POST /auth/device/deny", handlers.deviceDeny)
 	guarded("POST /auth/devices", handlers.registerDevice)
 	guarded("DELETE /auth/devices/{id}", handlers.revokeDevice)
+	guarded("PUT /auth/devices/{id}/cert", handlers.setDeviceCert)
 }
 
 // The write routes, split by whether they authenticate, in one place so the served and the
@@ -235,6 +237,7 @@ var (
 	authenticatedWritePatterns = []string{
 		"POST /auth/devices",
 		"DELETE /auth/devices/{id}",
+		"PUT /auth/devices/{id}/cert",
 		// User-only: the approver's own id is what the device receives a token for.
 		"POST /auth/device/approve",
 	}
@@ -1320,6 +1323,62 @@ func (h *accountWriteHandlers) revokeDevice(w http.ResponseWriter, r *http.Reque
 		}
 		return session.RevokeDevice(ctx, deviceID, time.Now())
 	}, func() { writeOK(w) })
+}
+
+// setDeviceCert serves `PUT /auth/devices/{id}/cert`: the account root's signature over a device
+// key, stored so a daemon can verify whose device it is without asking the relay to be honest.
+//
+// **Ownership, not self.** A device certifies itself at sign-in, and in the approval flow a device
+// that holds the root certifies a *different* one -- so the gate is "this device is the caller's",
+// exactly the gate `revokeDevice` uses, and a stranger's device takes the same non-committal 401
+// for the same anti-enumeration reason.
+//
+// The payload is opaque and unvalidated here; see `accounts.Session.SetDeviceCert` for why a
+// partial check would be worse than none.
+func (h *accountWriteHandlers) setDeviceCert(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	deviceID := r.PathValue("id")
+	body, parseErr := decodeBody(r, decodeDeviceCertRequest)
+
+	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
+		if parseErr != nil || body.Cert == "" || body.Sig == "" {
+			return errRouteInvalidRequest
+		}
+		/*
+		 * Syntactic JSON, and this is a storage-integrity precondition rather than a security
+		 * check -- the distinction matters, because the doc on `SetDeviceCert` argues that a
+		 * *partial* validation would be worse than none.
+		 *
+		 * It is required because the directory read casts this column (`d."cert"::json`, so the
+		 * body embeds as JSON rather than as a string containing JSON). Raised in review: without
+		 * this, an owner storing `not-json` makes every later `FindUser` for themselves fail at the
+		 * cast -- so `/machines/:id/owner` 500s and the share fan-out that reads the same directory
+		 * breaks. A self-inflicted outage, reachable through a route the owner is allowed to call.
+		 *
+		 * It still validates nothing about the *signature*, which is the part this service cannot
+		 * check and does not pretend to.
+		 */
+		if !json.Valid([]byte(body.Cert)) {
+			return errRouteInvalidRequest
+		}
+		if err := session.OwnDevice(ctx, deviceID, principal.ID); errors.Is(err, accounts.ErrNotFound) {
+			return errRouteUnauthorized
+		} else if err != nil {
+			return err
+		}
+		return session.SetDeviceCert(ctx, deviceID, body.Cert, body.Sig)
+	}, func() { writeOK(w) })
+}
+
+type deviceCertRequest struct {
+	Cert string `json:"cert"`
+	Sig  string `json:"sig"`
+}
+
+func decodeDeviceCertRequest(raw []byte) (deviceCertRequest, error) {
+	return decodeObject(raw, func(r reader) deviceCertRequest {
+		return deviceCertRequest{Cert: r.str("cert"), Sig: r.str("sig")}
+	})
 }
 
 // --- the gate and the response mapping --------------------------------------------------------

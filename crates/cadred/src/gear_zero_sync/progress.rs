@@ -75,9 +75,25 @@ impl Router {
         if current.operation != state.operation || current.server_job != state.server_job {
             return Ok(current);
         }
+        // A resume may have acquired the project lock after the first abort.
+        // We now own the lock, so no replacement worker can start its workflow.
+        {
+            let mut tasks = self.0.tasks.lock().unwrap();
+            if tasks
+                .get(dir)
+                .is_some_and(|(operation, _)| Some(operation) == current.operation.as_ref())
+            {
+                if let Some((_, task)) = tasks.remove(dir) {
+                    task.abort();
+                }
+            }
+        }
         let mut state = current;
         state.phase = "cancelled".into();
         state.server_job = None;
+        state.server_status = None;
+        state.error = None;
+        state.connection_error = None;
         save(&dir.join("state.json"), &state)?;
         Ok(state)
     }
@@ -127,19 +143,25 @@ impl Router {
     }
 
     pub(super) async fn poll_import(&self, dir: &Path, state: &mut State) -> Result<()> {
+        if matches!(
+            state.server_status.as_deref(),
+            Some("ready" | "failed" | "cancelled")
+        ) {
+            return Ok(());
+        }
         // Persist the deadline so page and host polls share one retry cadence,
         // including after the daemon restarts with no workflow in memory.
-        if state.next_query_at.is_some_and(|next| now_ms() < next) {
+        let now = now_ms();
+        if state
+            .next_query_at
+            .is_some_and(|next| now < next && next <= now.saturating_add(30_000))
+        {
             return Ok(());
         }
         if let Err(error) = self.check_import(dir, state).await {
             let delay = [3, 6, 12, 30][state.query_failures.min(3)];
             state.query_failures = state.query_failures.saturating_add(1);
             state.next_query_at = Some(now_ms() + delay * 1000);
-            if error.code != "NETWORK" {
-                state.phase = "interrupted".into();
-                state.error = Some(error.message.clone());
-            }
             state.connection_error = Some(error.message);
             save(&dir.join("state.json"), state)?;
         }

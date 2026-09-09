@@ -179,6 +179,7 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 pub mod channel;
+pub mod device_cert;
 pub mod forwarder;
 pub mod grants;
 pub mod host;

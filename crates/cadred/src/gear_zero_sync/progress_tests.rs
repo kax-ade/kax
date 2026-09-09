@@ -48,10 +48,13 @@ fn fixture(root: &Path, replies: Vec<(u16, Value)>) -> (Router, State, Arc<Cloud
         delete_gate: Mutex::new(None),
         delete_entered: tokio::sync::Notify::new(),
     });
+    let granted = root.to_string_lossy().into_owned();
     let auth = StudioAuthorizer::new(
         Arc::new(NoSessions),
         Arc::new(cadre_fs::FsAuthorizer::new(
-            cadre_fs::FsRootSources::new().build(),
+            cadre_fs::FsRootSources::new()
+                .projects(move || vec![cadre_fs::RootSource::new("fixture", granted.clone())])
+                .build(),
             Arc::new(|_| Some(Role::Owner)),
         )),
     );
@@ -67,6 +70,162 @@ fn fixture(root: &Path, replies: Vec<(u16, Value)>) -> (Router, State, Arc<Cloud
     state.head = Some("old_local_base".into());
     state.binding = Some(json!({"gameId":"game","roomPath":"/coop/game"}));
     (router, state, cloud)
+}
+
+#[tokio::test]
+async fn terminal_imports_do_not_keep_querying_the_cloud() {
+    for status in ["failed", "cancelled", "ready"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (router, mut state, cloud) = fixture(dir.path(), vec![]);
+        state.server_status = Some(status.into());
+        router.poll_import(dir.path(), &mut state).await.unwrap();
+        assert!(cloud.calls.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn failed_queries_preserve_task_phase_and_clock_rollback_cannot_delay_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (router, mut state, cloud) = fixture(
+        dir.path(),
+        vec![(
+            404,
+            json!({"error":{"code":"import_not_found","message":"Not found"}}),
+        )],
+    );
+    state.next_query_at = Some(progress::now_ms() + 3_600_000);
+    router.poll_import(dir.path(), &mut state).await.unwrap();
+    assert_eq!(cloud.calls.lock().unwrap().len(), 1);
+    assert_eq!(state.phase, "finalizing");
+    assert!(state.connection_error.is_some());
+}
+
+#[tokio::test]
+async fn quota_errors_keep_the_actionable_server_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let (router, state, _) = fixture(
+        dir.path(),
+        vec![(
+            429,
+            json!({"error":{"code":"too_many_imports","message":"Cancel or finish pending uploads first"}}),
+        )],
+    );
+    let error = router
+        .api(
+            &state.server,
+            "POST",
+            "/games/game/imports",
+            Some(json!({})),
+            true,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, "Cancel or finish pending uploads first");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn terminal_uploads_allow_config_changes_and_journal_recovery_has_an_honest_next_step() {
+    use crate::plugins::ServicePlugin;
+    struct Local;
+    impl ReplyContext for Local {
+        fn connection_id(&self) -> &str {
+            "fixture-local"
+        }
+        fn reply(&self, _: cadre_protocol::generated::DaemonEvent) {}
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let workspace = root.join("project");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let (router, mut state, cloud) = fixture(&root, vec![]);
+    router.set_enabled(true);
+    state.server = router.server().unwrap();
+    router
+        .put_secret(&state.server, "token", Some("fixture-token".into()))
+        .unwrap();
+    cloud
+        .replies
+        .lock()
+        .unwrap()
+        .extend([(200, json!({"id":"owner"})), (200, json!({"id":"owner"}))]);
+    state.phase = "interrupted".into();
+    let state_dir = router.dir(&workspace, &state.server);
+    let call = |method: &str| PluginCall {
+        r#type: PluginCall::TYPE.into(),
+        plugin_id: PLUGIN_ID.into(),
+        contribution_id: "gear-zero-sync.editor".into(),
+        instance_id: None,
+        request_id: None,
+        method: method.into(),
+        context: cadre_protocol::generated::PluginContextRef {
+            machine_id: "local".into(),
+            session_id: None,
+            workspace_path: Some(workspace.to_string_lossy().into_owned()),
+        },
+        params: Some(
+            json!({"project":".","title":"Fixed config","build":{"kind":"static","outputDir":"."}}),
+        ),
+    };
+    for status in ["failed", "cancelled", "ready"] {
+        state.server_status = Some(status.into());
+        for method in ["project.configure", "project.unbind"] {
+            save(&state_dir.join("state.json"), &state).unwrap();
+            router
+                .answer(&call(method), &Local, router.generation())
+                .await
+                .unwrap();
+        }
+    }
+    for action in ["upload", "pull"] {
+        state.configured = true;
+        state.server_status = Some("ready".into());
+        state.local_apply_status = Some("pending".into());
+        save(&state_dir.join("state.json"), &state).unwrap();
+        let mut start = call("task.start");
+        start.params.as_mut().unwrap()["action"] = json!(action);
+        let result = router
+            .answer(&start, &Local, router.generation())
+            .await
+            .unwrap();
+        assert_eq!(result["active"], true);
+        assert_eq!(result["state"]["serverJob"], Value::Null);
+        assert_eq!(result["state"]["head"], "old_local_base");
+        assert_ne!(result["state"]["operation"], "aa");
+        router.set_enabled(false);
+        tokio::task::yield_now().await;
+        router.set_enabled(true);
+    }
+    for action in ["upload", "pull", "download"] {
+        state.action = action.into();
+        state.server_status = (action == "upload").then(|| "ready".into());
+        state.recovery_required = true;
+        state.local_apply_status = Some("recovery_required".into());
+        save(&state_dir.join("state.json"), &state).unwrap();
+        save(
+            &state_dir.join("aa/apply.json"),
+            &json!({"before":[],"after":[],"applied":[]}),
+        )
+        .unwrap();
+        let result = router
+            .answer(&call("recover"), &Local, router.generation())
+            .await
+            .unwrap();
+        assert_eq!(
+            result["state"]["localApplyStatus"],
+            if action == "upload" {
+                json!("pending")
+            } else {
+                Value::Null
+            }
+        );
+        assert_eq!(result["state"]["recoveryRequired"], false);
+    }
+    let calls = cloud.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(calls
+        .iter()
+        .all(|(request, _)| request == &format!("GET {}/api/desktop/me", state.server)));
 }
 
 #[tokio::test(start_paused = true)]
