@@ -1596,6 +1596,45 @@ describe("PluginStorePage", () => {
     });
 
     /**
+     * Three version documents that pass Zod and must still not become a confirmation. Each names
+     * the right id and version at the envelope, so the pre-existing mismatch check lets all three
+     * through; each was found by an independent review pass.
+     *
+     * - **yanked**: a withdrawn release stays *downloadable* by exact version, which is what keeps
+     *   an existing install working (§4.3) — but offering a new one is the one thing yanking is
+     *   for, and the catalog list is up to a day old so it cannot know.
+     * - **a manifest that disagrees**: the manifest is what the daemon reads and what the package
+     *   becomes, so an envelope that agrees while the manifest does not is the same substitution.
+     * - **no assets**: nothing to download is nothing to confirm; the daemon refused it on the far
+     *   side of the dialog.
+     */
+    it.each([
+      ["a withdrawn release", { ...VERSION_DOC, yanked: true }],
+      ["a manifest naming another package", {
+        ...VERSION_DOC,
+        manifest: { ...VERSION_DOC.manifest, id: "acme.something-else" },
+      }],
+      ["a manifest naming another version", {
+        ...VERSION_DOC,
+        manifest: { ...VERSION_DOC.manifest, version: "9.9.9" },
+      }],
+      ["a release with no archive", { ...VERSION_DOC, assets: [] }],
+    ])("refuses %s before it can be confirmed", async (_name, document) => {
+      const store = seed({ plugins: [PLUGIN] });
+      const fetchImpl = vi.fn(async (input: unknown) => {
+        const body = String(input).includes("/versions/") ? document : { entries: [CATALOG_ENTRY] };
+        return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+      });
+      const { active } = mountWithRegistry(store, clientOver(fetchImpl as ReturnType<typeof registryFetch>));
+
+      await userEvent.setup().click(await screen.findByRole("button", { name: /^Get Sprite Tools/ }));
+
+      expect(await screen.findByRole("alert")).toBeDefined();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(active.installMachinePlugin).not.toHaveBeenCalled();
+    });
+
+    /**
      * *Update* on an installed row, when the catalog has something newer this daemon can run. Same
      * source, same confirmation: replacing running software is not a quieter operation than adding
      * it.
@@ -1678,6 +1717,27 @@ describe("PluginStorePage", () => {
         </AppProvider>,
       );
       await waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+    });
+
+    /**
+     * A snapshot for a registry that is no longer the configured one is dropped, not stored.
+     *
+     * A catalog read has a ten-second deadline and the Registry URL is a setting, so registry A's
+     * answer can land after the person has moved to B. Storing it replaced B's (cleared) catalog
+     * with A's rows *and* stamped `pluginCatalogCheckedAt`, so B was then not read for a day and
+     * the nav badge counted versions B does not publish. Raised by an independent review pass.
+     */
+    it("drops a catalog snapshot for a registry that is no longer configured", () => {
+      const store = seed({ plugins: [PLUGIN] });
+      act(() => void store.getState().setRegistryUrl("https://elsewhere.example"));
+
+      act(() => {
+        store.getState().setPluginCatalog({ registryUrl: REGISTRY, ok: true, entries: [CATALOG_ENTRY] });
+      });
+
+      expect(store.getState().pluginCatalog).toBeUndefined();
+      // And nothing was stamped, so the configured registry is still due a read.
+      expect(store.getState().pluginCatalogCheckedAt).toBeUndefined();
     });
 
     /** A refusal is not retried on remount either: reopening a page is not evidence of recovery. */

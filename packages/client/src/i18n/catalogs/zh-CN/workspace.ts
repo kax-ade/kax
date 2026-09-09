@@ -131,6 +131,8 @@ export const workspace = {
     catalogGetAria: "从插件仓库获取 {{plugin}} {{version}}",
     catalogGetting: "获取中…",
     catalogMismatch: "插件仓库返回的不是 {{plugin}}。未安装任何内容。",
+    catalogYanked: "{{plugin}} {{version}} 已从插件仓库撤回。未安装任何内容。",
+    catalogNoAsset: "{{plugin}} {{version}} 没有可下载的归档文件。未安装任何内容。",
     catalogUpdate: "更新到 {{version}}",
     catalogUpdateAria: "从插件仓库将 {{plugin}} 更新到 {{version}}",
     catalogUpdatesAria_one: "有 {{count}} 个插件可更新",

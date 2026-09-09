@@ -2348,6 +2348,15 @@ export function createSessionStore(options: {
       saveSettings(currentSettings(get));
     },
     setPluginCatalog: (snapshot, at = new Date()) => {
+      /*
+        A snapshot describes the registry it was read from, and by the time it lands that may not be
+        the configured one any more: a read takes up to ten seconds and the Registry URL is a
+        setting. Dropping the late answer is what keeps `setRegistryUrl`'s clearing meaningful —
+        without this, registry A's reply arriving after the switch to B replaces B's catalog *and*
+        stamps `pluginCatalogCheckedAt`, so B is then not re-read for a day and the badge counts A's
+        versions. Raised by an independent review pass.
+      */
+      if (snapshot.registryUrl !== get().registryUrl) return;
       if (!snapshot.ok) {
         // No timestamp: the in-memory snapshot is what stops a refusal being re-asked this run, and
         // a relaunch should retry rather than wait out a day it never got an answer in.

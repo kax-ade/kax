@@ -220,6 +220,8 @@ export const workspace = {
     catalogGetting: "Getting…",
     /** The registry answered a version document for a different plugin or version than was asked for. */
     catalogMismatch: "The registry answered with a different package than {{plugin}}. Nothing was installed.",
+    catalogYanked: "{{plugin}} {{version}} has been withdrawn from the registry. Nothing was installed.",
+    catalogNoAsset: "{{plugin}} {{version}} has no archive to download. Nothing was installed.",
     /** On an *installed* row, when the catalog has a newer version this daemon can run. */
     catalogUpdate: "Update to {{version}}",
     catalogUpdateAria: "Update {{plugin}} to {{version}} from the registry",

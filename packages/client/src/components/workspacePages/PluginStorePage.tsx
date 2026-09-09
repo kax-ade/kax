@@ -795,8 +795,33 @@ export function PluginStorePage({
         confirmation exists to make impossible. The daemon checks this again on its side (plan 3
         task 10) -- twice, because neither end being wrong is the property, not either one.
       */
-      if (result.value.id !== entry.id || result.value.version !== version) {
+      if (result.value.id !== entry.id || result.value.version !== version
+        // The *manifest* too, and not only the document's own two fields. They are what the daemon
+        // reads and what the package becomes once it lands, so a document whose envelope agrees and
+        // whose manifest does not is the same substitution wearing a different hat. Added by an
+        // independent review; the daemon checks both halves as well (install.rs), which is the
+        // point — neither end being wrong is the property.
+        || result.value.manifest.id !== entry.id || result.value.manifest.version !== version) {
         setError(t("workspace.pluginStore.catalogMismatch", { plugin: entry.displayName }));
+        return;
+      }
+      /*
+        A yanked release is still *downloadable* by exact version — that is what keeps an existing
+        install working (§4.3) — but it is withdrawn, and not offering a new one is the whole
+        purpose of yanking it. The catalog list cannot know: it is fetched at most once a day, so
+        the version it names may have been withdrawn since. This document is the first thing that
+        says so, and it said so and was ignored. Raised by an independent review.
+      */
+      if (result.value.yanked) {
+        setError(t("workspace.pluginStore.catalogYanked", { plugin: entry.displayName, version }));
+        return;
+      }
+      /*
+        And a release with no archive at all is nothing to confirm. The daemon refuses it after the
+        confirmation, which is the wrong side of the dialog to learn it on.
+      */
+      if (result.value.assets.length === 0) {
+        setError(t("workspace.pluginStore.catalogNoAsset", { plugin: entry.displayName, version }));
         return;
       }
       // Only for a release that ships one archive; see `PluginInstallDetails`.

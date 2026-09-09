@@ -28,7 +28,7 @@
  */
 
 import { Dot } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSessionState } from "../../react/context.js";
 import { LocalDaemonSettings } from "../DaemonControls.js";
 import { RelayOnlySwitch } from "../RelayOnlySwitch.js";
@@ -36,6 +36,15 @@ import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { parseRegistryUrl, type RegistryUrlRefusal } from "../../plugins/registryUrl.js";
+
+/**
+ * How long the Registry URL field holds an admissible value before committing it.
+ *
+ * Long enough that typing a hostname does not commit each prefix, short enough that a person who
+ * types and immediately clicks a catalog row sees the new registry. Blur and unmount commit at
+ * once, so this bounds nothing but the keystroke path.
+ */
+export const REGISTRY_URL_COMMIT_DELAY_MS = 500;
 
 /** Keys, not labels: resolving at module scope would freeze these in the launch language. */
 const TRANSPORT_LABEL_KEYS = {
@@ -71,6 +80,21 @@ function RegistryUrlField() {
   /** `undefined` means "showing what is stored"; a string is what is being typed. */
   const [draft, setDraft] = useState<string>();
   const [problem, setProblem] = useState<RegistryUrlRefusal>();
+  /** The last admissible value typed and not yet committed, with the timer that will commit it. */
+  const pending = useRef<string>();
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+
+  const commit = useCallback(() => {
+    if (timer.current !== undefined) clearTimeout(timer.current);
+    timer.current = undefined;
+    const next = pending.current;
+    pending.current = undefined;
+    if (next !== undefined) setRegistryUrl(next);
+  }, [setRegistryUrl]);
+
+  // Committed on the way out, so leaving the field or closing the dialog loses nothing — which is
+  // what lets the keystroke path wait.
+  useEffect(() => commit, [commit]);
 
   return (
     <div className="flex flex-col gap-1">
@@ -87,11 +111,28 @@ function RegistryUrlField() {
           setDraft(next);
           const parsed = parseRegistryUrl(next);
           setProblem(parsed.ok ? undefined : parsed.reason);
-          // Committed on every admissible keystroke, exactly as the daemon URL is: there is no Save
-          // on this page, so waiting for blur would lose the edit of anyone who closes the dialog.
-          if (parsed.ok) setRegistryUrl(parsed.url);
+          if (!parsed.ok) return;
+          /*
+            Held for a moment rather than committed on the keystroke, which is what the daemon URL
+            field beside it does.
+
+            The difference is what a commit *costs* here. `setRegistryUrl` clears the catalog and
+            the badge, which makes the Store's read eligible again — and the Store page stays
+            mounted behind this modal, so it re-reads. Typing `https://registry.example` a character
+            at a time therefore fired one catalog request per prefix that parses as a URL (from
+            `https://r` on), to a dozen hostnames the person had not finished naming, each with a
+            ten-second deadline, plus one config-document write per keystroke. Found by an
+            independent review pass; `catalogCheck.ts` was already written to prevent exactly this
+            shape of request storm from the search box, and this route walked around it.
+
+            `commit` runs on blur and on unmount, so the wait costs no edit.
+          */
+          pending.current = parsed.url;
+          if (timer.current !== undefined) clearTimeout(timer.current);
+          timer.current = setTimeout(commit, REGISTRY_URL_COMMIT_DELAY_MS);
         }}
         onBlur={() => {
+          commit();
           setDraft(undefined);
           setProblem(undefined);
         }}

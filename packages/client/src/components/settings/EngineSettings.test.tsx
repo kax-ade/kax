@@ -1,7 +1,7 @@
 import { DEFAULT_REGISTRY_URL } from "@cadre/protocol";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
-import { EngineSettings } from "./EngineSettings.js";
+import { render, screen, fireEvent, act } from "@testing-library/react";
+import { EngineSettings, REGISTRY_URL_COMMIT_DELAY_MS } from "./EngineSettings.js";
 import { LocalDaemonProvider } from "../../daemon/context.js";
 import type { LocalDaemon } from "../../platform/localDaemon.js";
 import { AppProvider } from "../../react/context.js";
@@ -58,7 +58,10 @@ describe("EngineSettings", () => {
     it("persists an edit into the settings document, trimmed", () => {
       const store = createSessionStore();
       render(<AppProvider value={{ store, controller: noop() }}><EngineSettings /></AppProvider>);
-      fireEvent.change(screen.getByLabelText("plugin registry url"), { target: { value: "  http://localhost:8792  " } });
+      const field = screen.getByLabelText("plugin registry url");
+      fireEvent.change(field, { target: { value: "  http://localhost:8792  " } });
+      // Leaving the field commits at once; the keystroke path waits (see the debounce case below).
+      fireEvent.blur(field);
 
       expect(store.getState().registryUrl).toBe("http://localhost:8792");
       // The config document, not a key of this field's own: the same blob `saveSettings` writes.
@@ -77,6 +80,41 @@ describe("EngineSettings", () => {
       expect(screen.getByRole("alert").textContent).toContain("https://");
       expect(store.getState().registryUrl).toBe(DEFAULT_REGISTRY_URL);
       expect(localStorage.getItem("cadre.settings")).toBeNull();
+    });
+
+    /**
+     * Typing a hostname commits **once**, not once per prefix that happens to parse.
+     *
+     * `setRegistryUrl` clears the plugin catalog and the update badge, and the Store page — which
+     * stays mounted behind this modal — re-reads the catalog when it does. So a commit per
+     * keystroke was a network request per keystroke, to every half-typed hostname on the way, plus
+     * a config-document write for each. Raised by an independent review pass.
+     */
+    it("commits a typed address once, not once per keystroke", () => {
+      vi.useFakeTimers();
+      try {
+        const store = createSessionStore();
+        const commits: string[] = [];
+        const unsubscribe = store.subscribe((state, previous) => {
+          if (state.registryUrl !== previous.registryUrl) commits.push(state.registryUrl);
+        });
+        render(<AppProvider value={{ store, controller: noop() }}><EngineSettings /></AppProvider>);
+        const field = screen.getByLabelText("plugin registry url");
+
+        // Every one of these parses as a URL, so every one of them used to commit.
+        for (const value of ["https://r", "https://re", "https://reg.example", "https://reg.example.com"]) {
+          fireEvent.change(field, { target: { value } });
+        }
+        expect(commits).toEqual([]);
+
+        act(() => void vi.advanceTimersByTime(REGISTRY_URL_COMMIT_DELAY_MS));
+
+        expect(commits).toEqual(["https://reg.example.com"]);
+        expect(store.getState().registryUrl).toBe("https://reg.example.com");
+        unsubscribe();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     /** A document a person hand-edited into a shape the client cannot address falls back, not through. */
