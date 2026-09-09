@@ -143,7 +143,10 @@ describe("the Node runtime section", () => {
 
   it("saves the typed path with the token from the read", async () => {
     const user = userEvent.setup();
-    const controller = mount();
+    let controller!: Controller;
+    // Finish the daemon's initial status/read effects before typing: the status
+    // transition replaces the first input, leaving userEvent holding a detached node.
+    await act(async () => { controller = mount(); });
     await user.type(await field(), "/usr/local/bin/node");
     await waitFor(() => { expect((screen.getByLabelText("node path") as HTMLInputElement).value).toBe("/usr/local/bin/node"); });
     await user.click(screen.getByLabelText("save node path"));
