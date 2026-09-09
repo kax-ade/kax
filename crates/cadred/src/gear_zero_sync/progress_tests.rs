@@ -246,6 +246,41 @@ async fn assistance_machine_scope_and_completion_check_the_account_and_uploaded_
 }
 
 #[tokio::test]
+async fn frozen_legacy_upload_finishes_writeback_after_client_upgrade() {
+    let temp = tempfile::tempdir().unwrap();
+    let ready = json!({"status":"ready","versionId":"v1","head":"new-head"});
+    let (router, mut state, cloud) = fixture(temp.path(), vec![(200, ready.clone()), (200, ready)]);
+    let root = temp.path().join("project");
+    let dir = temp.path().join("sync");
+    let op = dir.join("aa");
+    for (path, content) in [
+        (&root, b"old".as_slice()),
+        (&op.join("local"), b"old"),
+        (&op.join("merged"), b"cloud edit"),
+    ] {
+        std::fs::create_dir_all(path.join("artifacts")).unwrap();
+        std::fs::write(path.join(ignore::FILE), b"artifacts/\n").unwrap();
+        std::fs::write(path.join("artifacts/file.txt"), content).unwrap();
+    }
+    state.action = "upload".into();
+    state.ignore_supported = false;
+    save(&op.join("prepared.json"), &json!({})).unwrap();
+    save(&op.join("manifest.json"), &json!({"files":[]})).unwrap();
+    router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap();
+    assert_eq!(state.phase, "ready");
+    assert_eq!(state.head.as_deref(), Some("new-head"));
+    assert!(state.scope.is_none());
+    assert_eq!(
+        std::fs::read(root.join("artifacts/file.txt")).unwrap(),
+        b"cloud edit"
+    );
+    assert_eq!(cloud.calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn failed_queries_preserve_task_phase_and_clock_rollback_cannot_delay_them() {
     let dir = tempfile::tempdir().unwrap();
     let (router, mut state, cloud) = fixture(
@@ -283,6 +318,82 @@ async fn quota_errors_keep_the_actionable_server_message() {
         .await
         .unwrap_err();
     assert_eq!(error.message, "Cancel or finish pending uploads first");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn resume_preserves_the_operations_protocol_after_a_server_upgrade() {
+    use crate::plugins::ServicePlugin;
+    struct Local;
+    impl ReplyContext for Local {
+        fn connection_id(&self) -> &str {
+            "fixture-local"
+        }
+        fn reply(&self, _: cadre_protocol::generated::DaemonEvent) {}
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let workspace = root.join("project");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let (router, mut state, _) = fixture(
+        &root,
+        vec![
+            (
+                200,
+                json!({"id":"owner","capabilities":{"sourceIgnoreVersion":1}}),
+            ),
+            (
+                200,
+                json!({"id":"owner","capabilities":{"sourceIgnoreVersion":1}}),
+            ),
+        ],
+    );
+    state.server = router.server().unwrap();
+    state.phase = "interrupted".into();
+    state.action = "pull".into();
+    state.configured = true;
+    state.server_job = None;
+    state.cloud_head = Some("pinned-cloud-head".into());
+    let state_dir = router.dir(&workspace, &state.server);
+    for (action, supported) in [("resume", false), ("pull", true)] {
+        router.set_enabled(true);
+        router
+            .put_secret(&state.server, "token", Some("fixture-token".into()))
+            .unwrap();
+        let mut legacy = serde_json::to_value(&state).unwrap();
+        legacy.as_object_mut().unwrap().remove("ignoreSupported");
+        legacy.as_object_mut().unwrap().remove("scope");
+        save(&state_dir.join("state.json"), &legacy).unwrap();
+        let call = PluginCall {
+            r#type: PluginCall::TYPE.into(),
+            plugin_id: PLUGIN_ID.into(),
+            contribution_id: "gear-zero-sync.editor".into(),
+            instance_id: None,
+            request_id: None,
+            method: "task.start".into(),
+            context: cadre_protocol::generated::PluginContextRef {
+                machine_id: "local".into(),
+                session_id: None,
+                workspace_path: Some(workspace.to_string_lossy().into_owned()),
+            },
+            params: Some(json!({"project":".","action":action})),
+        };
+        let result = router
+            .answer(&call, &Local, router.generation())
+            .await
+            .unwrap();
+        assert_eq!(result["state"]["ignoreSupported"], supported);
+        assert_eq!(
+            result["state"]["cloudHead"],
+            if action == "resume" {
+                json!("pinned-cloud-head")
+            } else {
+                Value::Null
+            }
+        );
+        router.set_enabled(false);
+        tokio::task::yield_now().await;
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -329,6 +440,19 @@ async fn terminal_uploads_allow_config_changes_and_journal_recovery_has_an_hones
             json!({"project":".","title":"Fixed config","build":{"kind":"static","outputDir":"."}}),
         ),
     };
+    state.phase = "scope".into();
+    for method in ["project.configure", "project.unbind"] {
+        save(&state_dir.join("state.json"), &state).unwrap();
+        assert_eq!(
+            router
+                .answer(&call(method), &Local, router.generation())
+                .await
+                .unwrap_err()
+                .code,
+            "SCOPE_PENDING"
+        );
+    }
+    state.phase = "interrupted".into();
     for status in ["failed", "cancelled", "ready"] {
         state.server_status = Some(status.into());
         for method in ["project.configure", "project.unbind"] {

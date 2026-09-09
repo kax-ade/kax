@@ -15,6 +15,7 @@ struct Cloud {
     calls: Mutex<Vec<String>>,
     fail_once: AtomicBool,
     corrupt: bool,
+    supports_ignore: AtomicBool,
     pause_detail: AtomicBool,
     detail_started: tokio::sync::Notify,
     detail_release: tokio::sync::Notify,
@@ -23,9 +24,11 @@ struct Cloud {
 #[async_trait::async_trait]
 impl HttpTransport for Cloud {
     async fn send(&self, request: HttpRequest) -> std::result::Result<HttpResponse, ArchiveError> {
-        assert_eq!(
-            request.method, "GET",
-            "download must never create or upload a game"
+        assert!(
+            request.method == "GET"
+                || request.method == "POST"
+                    && request.url.split('?').next().unwrap().ends_with("/source"),
+            "download must never upload or publish"
         );
         self.calls.lock().unwrap().push(request.url.clone());
         let scoped_path = request
@@ -40,12 +43,16 @@ impl HttpTransport for Cloud {
             );
         }
         let path = if help {
-            scoped_path.split('?').next().unwrap()
-        } else {
             scoped_path
+                .replace("?helpRequestId=help_1", "")
+                .replace("&helpRequestId=help_1", "")
+        } else {
+            scoped_path.to_owned()
         };
-        let value = match path {
-            "/me" => json!({"id":"owner"}),
+        let value = match path.as_str() {
+            "/me" => {
+                json!({"id":"owner","capabilities":{"sourceIgnoreVersion":if self.supports_ignore.load(Ordering::SeqCst) {1} else {0}}})
+            }
             "/games/game_native" => {
                 if self.pause_detail.load(Ordering::SeqCst) {
                     self.detail_started.notify_one();
@@ -58,7 +65,76 @@ impl HttpTransport for Cloud {
                 }
                 value
             }
-            "/games/game_native/source" => self.snapshot.clone(),
+            "/games/game_native/source?scopeVersion=1&metadataOnly=true" => {
+                let files = self.snapshot["files"].as_array().unwrap();
+                let gitignores: BTreeMap<_, _> = files
+                    .iter()
+                    .filter(|f| ignore::is_rule_file(f["path"].as_str().unwrap()))
+                    .map(|f| {
+                        (
+                            f["path"].as_str().unwrap().to_owned(),
+                            String::from_utf8(self.files[f["fileId"].as_str().unwrap()].clone())
+                                .unwrap(),
+                        )
+                    })
+                    .collect();
+                let active = ignore::Rules { files: gitignores }.normalized().unwrap();
+                json!({"head":self.snapshot["head"],"scopeVersion":1,"gitignores":active.files,"paths":files.iter().map(|f|f["path"].clone()).collect::<Vec<_>>()})
+            }
+            "/games/game_native/source" => {
+                let mut snapshot = self.snapshot.clone();
+                if request.method == "POST" {
+                    let payload: Value =
+                        serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+                    assert_eq!(payload["commitId"], snapshot["head"]);
+                    let rules = ignore::Rules {
+                        files: serde_json::from_value(
+                            payload["sourceIgnore"]["gitignores"].clone(),
+                        )
+                        .unwrap(),
+                    };
+                    let mut matcher = ignore::Matcher::new(&rules).unwrap();
+                    let all_rules = ignore::Rules {
+                        files: self.snapshot["files"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter(|f| ignore::is_rule_file(f["path"].as_str().unwrap()))
+                            .map(|f| {
+                                (
+                                    f["path"].as_str().unwrap().to_owned(),
+                                    String::from_utf8(
+                                        self.files[f["fileId"].as_str().unwrap()].clone(),
+                                    )
+                                    .unwrap(),
+                                )
+                            })
+                            .collect(),
+                    };
+                    let mut cloud_rules = all_rules.clone().normalized().unwrap();
+                    for path in payload["rulePaths"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                    {
+                        if let Some(value) = all_rules.files.get(path) {
+                            cloud_rules.files.insert(path.into(), value.clone());
+                        }
+                    }
+                    if payload["metadataOnly"] == true {
+                        return Ok(HttpResponse { status: 200, body: serde_json::to_vec(&json!({"head":snapshot["head"],"scopeVersion":1,"gitignores":cloud_rules.files,"paths":snapshot["files"].as_array().unwrap().iter().map(|f|f["path"].clone()).collect::<Vec<_>>()})).unwrap() });
+                    }
+                    snapshot["files"].as_array_mut().unwrap().retain(|f| {
+                        cloud_rules.files.contains_key(f["path"].as_str().unwrap())
+                            || !matcher
+                                .excludes(f["path"].as_str().unwrap(), false)
+                                .unwrap()
+                    });
+                    snapshot["scopeVersion"] = json!(1);
+                }
+                snapshot
+            }
             _ => {
                 if self.fail_once.swap(false, Ordering::SeqCst) {
                     return Ok(HttpResponse {
@@ -105,6 +181,7 @@ fn fixture(
         calls: Mutex::new(vec![]),
         fail_once: AtomicBool::new(fail_once),
         corrupt,
+        supports_ignore: AtomicBool::new(false),
         pause_detail: AtomicBool::new(false),
         detail_started: tokio::sync::Notify::new(),
         detail_release: tokio::sync::Notify::new(),
@@ -141,43 +218,497 @@ fn params() -> Value {
 }
 
 #[tokio::test]
-async fn helper_download_scopes_every_request_and_keeps_grant_in_restart_state() {
+async fn ignored_download_retries_with_fixed_rules_and_never_requests_recordings() {
     let temp = tempfile::tempdir().unwrap();
     let (router, cloud) = fixture(
         temp.path(),
-        &[("index.html", b"cloud source")],
-        false,
+        &[
+            ("index.html", b"cloud"),
+            (ignore::FILE, b"artifacts/\n"),
+            ("artifacts/big.webm", b"never download"),
+        ],
+        true,
         false,
     );
-    cloud.assistance.store(true, Ordering::SeqCst);
-    let mut input = params();
-    input["helpRequestId"] = json!("help_1");
+    cloud.supports_ignore.store(true, Ordering::SeqCst);
     router
-        .start_download(temp.path(), SERVER, &input, router.generation())
+        .start_download(temp.path(), SERVER, &params(), router.generation())
         .await
         .unwrap();
     let root = temp.path().join("downloaded").canonicalize().unwrap();
-    let state = finished(&router, &root).await;
-    assert_eq!(state.phase, "ready", "{:?}", state.error);
-    assert_eq!(state.binding.as_ref().unwrap()["helpRequestId"], "help_1");
-    assert!(
-        state.help_import_id.is_none(),
-        "a download is not a delivered version"
+    let dir = router.dir(&root, SERVER);
+    let mut state = finished(&router, &root).await;
+    assert_eq!(state.phase, "interrupted", "{:?}", state.error);
+    let revision = state.scope.as_ref().unwrap().revision.clone();
+    std::fs::create_dir_all(root.join("artifacts")).unwrap();
+    std::fs::write(root.join("artifacts/local.mp4"), b"new local recording").unwrap();
+    // Serialized state is what a restarted daemon receives.
+    state = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap();
+    assert_eq!(state.phase, "ready");
+    assert_eq!(state.scope.as_ref().unwrap().revision, revision);
+    assert_eq!(
+        std::fs::read(root.join(ignore::FILE)).unwrap(),
+        b"artifacts/\n"
     );
     assert_eq!(
-        std::fs::read(root.join("index.html")).unwrap(),
-        b"cloud source"
+        std::fs::read(root.join("artifacts/local.mp4")).unwrap(),
+        b"new local recording"
     );
-    assert!(
-        root.join(".git").is_dir(),
-        "isolate a project downloaded below an existing Git repository"
-    );
-    assert!(cloud
+    assert!(!root.join("artifacts/big.webm").exists());
+    assert!(!cloud
         .calls
         .lock()
         .unwrap()
         .iter()
-        .any(|url| url.ends_with("/source?helpRequestId=help_1")));
+        .any(|url| url.contains("/files/file_2")));
+    assert_eq!(
+        cloud
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|url| url.contains("metadataOnly"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        project::scan(&root, &state.build, false, &state.source_paths)
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn rule_migration_pauses_for_review_and_preserves_local_history_on_pull() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, cloud) = fixture(
+        temp.path(),
+        &[
+            ("index.html", b"cloud edit"),
+            ("artifacts/history.mp4", b"old cloud recording"),
+        ],
+        false,
+        false,
+    );
+    cloud.supports_ignore.store(true, Ordering::SeqCst);
+    let root = temp.path().join("user");
+    std::fs::create_dir_all(root.join("artifacts")).unwrap();
+    std::fs::write(root.join("index.html"), b"base").unwrap();
+    std::fs::write(root.join(ignore::FILE), b"artifacts/\n").unwrap();
+    std::fs::write(root.join("artifacts/history.mp4"), b"local recording").unwrap();
+    let dir = router.dir(&root, SERVER);
+    std::fs::create_dir_all(dir.join("base")).unwrap();
+    std::fs::write(dir.join("base/index.html"), b"base").unwrap();
+    let mut state = State::new(&root, SERVER.into());
+    state.head = Some("old-head".into());
+    state.action = "pull".into();
+    state.binding = Some(json!({"gameId":"game_native"}));
+    state.operation = Some("aabb".into());
+    state.ignore_supported = true;
+    router
+        .workflow(&root, &dir, &mut state, false)
+        .await
+        .unwrap();
+    assert_eq!(state.phase, "scope");
+    let scope = state.scope.as_ref().unwrap();
+    assert_eq!(scope.excluded_paths, ["artifacts/history.mp4"]);
+    let revision = scope.revision.clone();
+    assert!(!cloud
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|url| url.contains("/files/")));
+    assert!(router
+        .confirm_scope(&root, &dir, &mut state, &json!({"revision":"stale"}))
+        .await
+        .is_err());
+    router
+        .confirm_scope(&root, &dir, &mut state, &json!({"revision":revision}))
+        .await
+        .unwrap();
+    router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap();
+    assert_eq!(state.phase, "ready");
+    assert_eq!(
+        std::fs::read(root.join("index.html")).unwrap(),
+        b"cloud edit"
+    );
+    assert_eq!(
+        std::fs::read(root.join("artifacts/history.mp4")).unwrap(),
+        b"local recording"
+    );
+    assert_eq!(state.head, state.cloud_head);
+}
+
+#[tokio::test]
+async fn nested_rule_conflict_is_resolved_before_source_conflicts_and_requires_review() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, cloud) = fixture(
+        temp.path(),
+        &[
+            ("index.html", b"cloud\n"),
+            ("assets/.gitignore", b"cloud.tmp\n"),
+        ],
+        false,
+        false,
+    );
+    cloud.supports_ignore.store(true, Ordering::SeqCst);
+    let root = temp.path().join("user");
+    std::fs::create_dir_all(root.join("assets")).unwrap();
+    std::fs::write(root.join("index.html"), b"local\n").unwrap();
+    std::fs::write(root.join("assets/.gitignore"), b"local.tmp\n").unwrap();
+    let dir = router.dir(&root, SERVER);
+    std::fs::create_dir_all(dir.join("base/assets")).unwrap();
+    std::fs::write(dir.join("base/index.html"), b"base\n").unwrap();
+    std::fs::write(dir.join("base/assets/.gitignore"), b"base.tmp\n").unwrap();
+    let mut state = State::new(&root, SERVER.into());
+    state.head = Some("old-head".into());
+    state.action = "pull".into();
+    state.binding = Some(json!({"gameId":"game_native"}));
+    state.operation = Some("aabbcc".into());
+    state.ignore_supported = true;
+    router
+        .workflow(&root, &dir, &mut state, false)
+        .await
+        .unwrap();
+    assert_eq!(state.phase, "scope");
+    assert!(state.conflicts.is_empty());
+    assert_eq!(
+        state.scope.as_ref().unwrap().rule_conflicts,
+        ["assets/.gitignore"]
+    );
+    assert!(!cloud
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|url| url.contains("/files/")));
+    let revision = state.scope.as_ref().unwrap().revision.clone();
+    router
+        .confirm_scope(
+            &root,
+            &dir,
+            &mut state,
+            &json!({"revision":revision,"path":"assets/.gitignore","choice":"cloud"}),
+        )
+        .await
+        .unwrap();
+    assert!(!state.scope.as_ref().unwrap().confirmed);
+    assert!(!state.scope.as_ref().unwrap().conflict);
+    assert_ne!(state.scope.as_ref().unwrap().revision, revision);
+    assert!(router
+        .confirm_scope(&root, &dir, &mut state, &json!({"revision":revision}))
+        .await
+        .is_err());
+    let revision = state.scope.as_ref().unwrap().revision.clone();
+    router
+        .confirm_scope(&root, &dir, &mut state, &json!({"revision":revision}))
+        .await
+        .unwrap();
+    router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap();
+    assert_eq!(state.phase, "conflicts");
+    assert_eq!(state.conflicts, ["index.html"]);
+    assert_eq!(
+        std::fs::read(root.join("assets/.gitignore")).unwrap(),
+        b"local.tmp\n"
+    );
+}
+
+#[tokio::test]
+async fn legacy_download_resumes_after_server_upgrade_without_changing_wire_protocol() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, cloud) = fixture(temp.path(), &[("index.html", b"cloud")], true, false);
+    router
+        .start_download(temp.path(), SERVER, &params(), router.generation())
+        .await
+        .unwrap();
+    let root = temp.path().join("downloaded").canonicalize().unwrap();
+    let mut state = finished(&router, &root).await;
+    assert_eq!(state.phase, "interrupted");
+    let mut legacy = serde_json::to_value(&state).unwrap();
+    legacy.as_object_mut().unwrap().remove("ignoreSupported");
+    legacy.as_object_mut().unwrap().remove("scope");
+    state = serde_json::from_value(legacy).unwrap();
+    cloud.supports_ignore.store(true, Ordering::SeqCst);
+    router
+        .workflow(&root, &router.dir(&root, SERVER), &mut state, true)
+        .await
+        .unwrap();
+    assert_eq!(state.phase, "ready");
+    assert!(state.scope.is_none());
+    assert!(!cloud
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|url| url.contains("scopeVersion")));
+}
+
+#[tokio::test]
+async fn reentering_local_rule_file_conflicts_before_writeback_and_can_be_reedited() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, cloud) = fixture(
+        temp.path(),
+        &[
+            ("index.html", b"cloud"),
+            (ignore::FILE, b""),
+            ("assets/.gitignore", b"cloud.tmp\n"),
+        ],
+        false,
+        false,
+    );
+    cloud.supports_ignore.store(true, Ordering::SeqCst);
+    let root = temp.path().join("user");
+    std::fs::create_dir_all(root.join("assets")).unwrap();
+    std::fs::write(root.join("index.html"), b"base").unwrap();
+    std::fs::write(root.join(ignore::FILE), b"assets/\n").unwrap();
+    std::fs::write(root.join("assets/.gitignore"), b"local.tmp\n").unwrap();
+    let dir = router.dir(&root, SERVER);
+    std::fs::create_dir_all(dir.join("base")).unwrap();
+    std::fs::write(dir.join("base/index.html"), b"base").unwrap();
+    std::fs::write(dir.join("base/.gitignore"), b"assets/\n").unwrap();
+    let mut state = State::new(&root, SERVER.into());
+    state.head = Some("old-head".into());
+    state.action = "pull".into();
+    state.binding = Some(json!({"gameId":"game_native"}));
+    state.operation = Some("112233".into());
+    state.ignore_supported = true;
+    router
+        .workflow(&root, &dir, &mut state, false)
+        .await
+        .unwrap();
+    assert_eq!(state.phase, "scope");
+    assert_eq!(
+        state.scope.as_ref().unwrap().rule_conflicts,
+        ["assets/.gitignore"]
+    );
+    assert!(!cloud
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|url| url.contains("/files/")));
+    for content in ["mistake.tmp\n", "resolved.tmp\n"] {
+        let revision = state.scope.as_ref().unwrap().revision.clone();
+        router.confirm_scope(&root, &dir, &mut state, &json!({"revision":revision,"path":"assets/.gitignore","choice":"manual","content":content})).await.unwrap();
+        assert!(!state.scope.as_ref().unwrap().confirmed);
+        assert_eq!(
+            state.scope.as_ref().unwrap().rules.files["assets/.gitignore"],
+            content
+        );
+    }
+    let revision = state.scope.as_ref().unwrap().revision.clone();
+    router
+        .confirm_scope(&root, &dir, &mut state, &json!({"revision":revision}))
+        .await
+        .unwrap();
+    let before_apply = state.clone();
+    router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap();
+    assert_eq!(state.phase, "ready");
+    assert_eq!(
+        std::fs::read(root.join("assets/.gitignore")).unwrap(),
+        b"resolved.tmp\n"
+    );
+    // Simulate a crash after all files were written but before state was saved.
+    state = load(&dir.join("state.json")).unwrap();
+    state.head = before_apply.head;
+    state.base_snapshot = before_apply.base_snapshot;
+    state.phase = "applying".into();
+    save(&dir.join("state.json"), &state).unwrap();
+    state = load(&dir.join("state.json")).unwrap();
+    router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap();
+    assert_eq!(state.phase, "ready");
+    assert_eq!(
+        state.head.as_deref(),
+        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
+    assert_eq!(state.head, state.cloud_head);
+    assert_eq!(
+        std::fs::read(root.join("assets/.gitignore")).unwrap(),
+        b"resolved.tmp\n"
+    );
+    std::fs::write(root.join(ignore::FILE), b"unexpected/\n").unwrap();
+    assert_eq!(
+        router
+            .workflow(&root, &dir, &mut state, true)
+            .await
+            .unwrap_err()
+            .code,
+        "IGNORE_CHANGED"
+    );
+}
+
+#[tokio::test]
+async fn reentering_cloud_rules_are_reviewed_before_blobs_and_remain_pinned_after_reedit() {
+    for reexclude in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let (router, cloud) = fixture(
+            temp.path(),
+            &[
+                ("index.html", b"cloud"),
+                (ignore::FILE, b"artifacts/\n"),
+                ("artifacts/.gitignore", b"*.tmp\n"),
+                ("artifacts/cache.tmp", b"never download"),
+            ],
+            false,
+            false,
+        );
+        let root = temp.path().join("user");
+        std::fs::create_dir_all(root.join("artifacts")).unwrap();
+        std::fs::write(root.join("index.html"), b"base").unwrap();
+        std::fs::write(root.join(ignore::FILE), b"").unwrap();
+        std::fs::write(root.join("artifacts/.gitignore"), b"local.tmp\n").unwrap();
+        let dir = router.dir(&root, SERVER);
+        std::fs::create_dir_all(dir.join("base")).unwrap();
+        std::fs::write(dir.join("base/index.html"), b"base").unwrap();
+        std::fs::write(dir.join("base/.gitignore"), b"artifacts/\n").unwrap();
+        let mut state = State::new(&root, SERVER.into());
+        state.head = Some("old-head".into());
+        state.action = "pull".into();
+        state.binding = Some(json!({"gameId":"game_native"}));
+        state.operation = Some("778899".into());
+        state.ignore_supported = true;
+        router
+            .workflow(&root, &dir, &mut state, false)
+            .await
+            .unwrap();
+        assert_eq!(state.phase, "scope");
+        assert_eq!(
+            state.scope.as_ref().unwrap().rule_conflicts,
+            ["artifacts/.gitignore"]
+        );
+        assert!(!cloud
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.contains("/files/")));
+        let revision = state.scope.as_ref().unwrap().revision.clone();
+        router
+            .confirm_scope(
+                &root,
+                &dir,
+                &mut state,
+                &json!({"revision":revision,"path":"artifacts/.gitignore","choice":"cloud"}),
+            )
+            .await
+            .unwrap();
+        if reexclude {
+            let revision = state.scope.as_ref().unwrap().revision.clone();
+            router.confirm_scope(&root, &dir, &mut state, &json!({"revision":revision,"path":ignore::FILE,"choice":"manual","content":"artifacts/\n"})).await.unwrap();
+        }
+        let revision = state.scope.as_ref().unwrap().revision.clone();
+        router
+            .confirm_scope(&root, &dir, &mut state, &json!({"revision":revision}))
+            .await
+            .unwrap();
+        router
+            .workflow(&root, &dir, &mut state, true)
+            .await
+            .unwrap();
+        assert_eq!(state.phase, "ready");
+        assert_eq!(
+            std::fs::read(root.join("artifacts/.gitignore")).unwrap(),
+            if reexclude {
+                b"local.tmp\n".as_slice()
+            } else {
+                b"*.tmp\n"
+            }
+        );
+        let ignored_id = cloud.snapshot["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"] == "artifacts/cache.tmp")
+            .unwrap()["fileId"]
+            .as_str()
+            .unwrap();
+        assert!(!cloud
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.contains(&format!("/files/{ignored_id}"))));
+    }
+}
+
+#[tokio::test]
+async fn first_upload_rule_review_can_be_edited_again_before_confirmation() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, cloud) = fixture(temp.path(), &[("index.html", b"unused")], false, false);
+    let root = temp.path().join("unbound");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join(ignore::FILE), b"artifacts/\n").unwrap();
+    std::fs::write(root.join("index.html"), b"local").unwrap();
+    let dir = router.dir(&root, SERVER);
+    let mut state = State::new(&root, SERVER.into());
+    state.action = "upload".into();
+    state.operation = Some("445566".into());
+    state.ignore_supported = true;
+    router
+        .workflow(&root, &dir, &mut state, false)
+        .await
+        .unwrap();
+    assert_eq!(state.phase, "scope");
+    for content in ["mistake/\n", "artifacts/\n"] {
+        let revision = state.scope.as_ref().unwrap().revision.clone();
+        router.confirm_scope(&root, &dir, &mut state, &json!({"revision":revision,"path":ignore::FILE,"choice":"manual","content":content})).await.unwrap();
+        assert!(!state.scope.as_ref().unwrap().confirmed);
+        assert_eq!(
+            state.scope.as_ref().unwrap().rules.files[ignore::FILE],
+            content
+        );
+    }
+    let revision = state.scope.as_ref().unwrap().revision.clone();
+    router
+        .confirm_scope(&root, &dir, &mut state, &json!({"revision":revision}))
+        .await
+        .unwrap();
+    assert!(state.scope.as_ref().unwrap().confirmed);
+    assert!(cloud.calls.lock().unwrap().is_empty());
+    assert_eq!(
+        std::fs::read(root.join(ignore::FILE)).unwrap(),
+        b"artifacts/\n"
+    );
+}
+
+#[tokio::test]
+async fn scope_can_be_cancelled_without_an_active_worker_or_server_job() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, _) = fixture(temp.path(), &[("index.html", b"cloud")], false, false);
+    let root = temp.path().join("user");
+    std::fs::create_dir_all(&root).unwrap();
+    let dir = router.dir(&root, SERVER);
+    let mut state = State::new(&root, SERVER.into());
+    state.phase = "scope".into();
+    state.operation = Some("123abc".into());
+    save(&dir.join("state.json"), &state).unwrap();
+    assert!(!router.active(&dir));
+    assert_eq!(
+        router
+            .cancel_sync_task(&root, &dir, SERVER)
+            .await
+            .unwrap()
+            .phase,
+        "cancelled"
+    );
 }
 
 #[tokio::test]
@@ -408,5 +939,65 @@ fn validates_entire_manifest_before_fetching_any_file() {
         let mut other = file.clone();
         other["path"] = json!(path);
         assert!(download::validate_snapshot(&json!({"files":[file,other]})).is_err());
+    }
+}
+
+#[tokio::test]
+async fn helper_download_scopes_every_request_and_keeps_grant_in_restart_state() {
+    for scoped in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let (router, cloud) = fixture(
+            temp.path(),
+            if scoped {
+                &[
+                    ("index.html", b"cloud source"),
+                    (".gitignore", b"artifacts/\n"),
+                    ("artifacts/big.webm", b"recording"),
+                ]
+            } else {
+                &[("index.html", b"cloud source")]
+            },
+            false,
+            false,
+        );
+        cloud.assistance.store(true, Ordering::SeqCst);
+        cloud.supports_ignore.store(scoped, Ordering::SeqCst);
+        let mut input = params();
+        input["helpRequestId"] = json!("help_1");
+        router
+            .start_download(temp.path(), SERVER, &input, router.generation())
+            .await
+            .unwrap();
+        let root = temp.path().join("downloaded").canonicalize().unwrap();
+        let state = finished(&router, &root).await;
+        assert_eq!(state.phase, "ready", "{:?}", state.error);
+        assert_eq!(state.binding.as_ref().unwrap()["helpRequestId"], "help_1");
+        assert!(
+            state.help_import_id.is_none(),
+            "a download is not a delivered version"
+        );
+        assert_eq!(
+            std::fs::read(root.join("index.html")).unwrap(),
+            b"cloud source"
+        );
+        assert!(
+            root.join(".git").is_dir(),
+            "isolate a project downloaded below an existing Git repository"
+        );
+        assert!(!root.join("artifacts/big.webm").exists());
+        if scoped {
+            assert!(cloud
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|url| url.contains("scopeVersion=1&metadataOnly=true&helpRequestId=help_1")));
+        }
+        assert!(cloud
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|url| url.ends_with("/source?helpRequestId=help_1")));
     }
 }

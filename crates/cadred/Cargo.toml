@@ -49,6 +49,7 @@ fake-adapter = []
 
 [dependencies]
 base64 = { workspace = true }
+tempfile = "3"
 # The frame this daemon writes to the supervised Asset Studio child (`plugins/asset-studio/service.mjs`).
 cadre-plugin-ipc = { path = "../cadre-plugin-ipc" }
 cadre-adapter = { path = "../cadre-adapter" }
@@ -146,8 +147,4 @@ bytes = "1"
 # "https is no longer refused" is a claim only a completed handshake can support. Same 0.13 pin as
 # `cadre-transport`'s TLS test, which is already what `webrtc 0.17` compiles.
 rcgen = "0.13"
-# The Asset Studio's workspace fixtures. Every case that resolves a workspace needs a directory
-# that really exists, because the authorizer resolves symlinks and a path that cannot be
-# canonicalized fails closed -- so a `/tmp/made-up` string would pass for the wrong reason.
-tempfile = "3"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }

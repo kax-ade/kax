@@ -137,11 +137,13 @@ async fn command(
     dir: &Path,
     state: &mut State,
 ) -> Result<()> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::{BufRead, Read, Seek, SeekFrom};
     let home = root.join(".gear-zero/build-home");
     std::fs::create_dir_all(&home).map_err(io)?;
     let log_path = root.join(".gear-zero/build.log");
-    let mut log = std::fs::File::create(&log_path).map_err(io)?;
+    let error_path = root.join(".gear-zero/build.stderr.log");
+    let log = std::fs::File::create(&log_path).map_err(io)?;
+    let error_log = std::fs::File::create(&error_path).map_err(io)?;
     let mut cmd = tokio::process::Command::new(exe);
     cmd.current_dir(root)
         .args(args)
@@ -153,7 +155,7 @@ async fn command(
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone().map_err(io)?)
-        .stderr(log.try_clone().map_err(io)?);
+        .stderr(error_log);
     // Godot's templates are installed under the user's standard data directory.
     if state.build.kind == "godot" {
         if let Some(home) = std::env::var_os("HOME") {
@@ -168,18 +170,51 @@ async fn command(
         .await
         .map_err(|_| fail("BUILD_TIMEOUT", "构建超时；请检查导出配置或依赖。"))?
         .map_err(io)?;
-    log = std::fs::File::open(log_path).map_err(io)?;
-    let length = log.metadata().map_err(io)?.len();
-    log.seek(SeekFrom::Start(length.saturating_sub(32000)))
-        .map_err(io)?;
-    let mut bytes = Vec::new();
-    log.take(32000).read_to_end(&mut bytes).map_err(io)?;
-    if !bytes.is_empty() {
-        state.log.push(String::from_utf8_lossy(&bytes).into_owned());
+    // Godot can exit successfully despite a missing resource or script error.
+    // Keep stderr separate so an unterminated stdout progress line cannot hide
+    // its diagnostics. Retain the first error even when it precedes the log tail.
+    let mut godot_error = None;
+    if state.build.kind == "godot" {
+        let mut reader = std::io::BufReader::new(std::fs::File::open(&error_path).map_err(io)?);
+        let mut line = Vec::new();
+        let mut continuation = false;
+        while (&mut reader)
+            .take(64 * 1024)
+            .read_until(b'\n', &mut line)
+            .map_err(io)?
+            > 0
+        {
+            let text = String::from_utf8_lossy(&line);
+            if !continuation
+                && (text.trim_start().starts_with("ERROR:")
+                    || text.trim_start().starts_with("SCRIPT ERROR:")
+                    || text.trim_start().starts_with("USER ERROR:")
+                    || text.trim_start().starts_with("USER SCRIPT ERROR:"))
+            {
+                godot_error = Some(text.trim().chars().take(1000).collect::<String>());
+                break;
+            }
+            continuation = line.last() != Some(&b'\n');
+            line.clear();
+        }
+    }
+    for path in [&log_path, &error_path] {
+        let mut log = std::fs::File::open(path).map_err(io)?;
+        let length = log.metadata().map_err(io)?.len();
+        log.seek(SeekFrom::Start(length.saturating_sub(32000)))
+            .map_err(io)?;
+        let mut bytes = Vec::new();
+        log.take(32000).read_to_end(&mut bytes).map_err(io)?;
+        if !bytes.is_empty() {
+            state.log.push(String::from_utf8_lossy(&bytes).into_owned());
+        }
     }
     save(&dir.join("state.json"), state)?;
     if !result.success() {
         return Err(fail("BUILD_FAILED", "构建失败，详见日志；尚未上传新版本。"));
+    }
+    if let Some(error) = godot_error {
+        return Err(fail("BUILD_DEPENDENCY", &format!("Godot 构建报告错误：{error}。请检查项目依赖与源码排除规则；详细日志：{}。尚未上传新版本。", error_path.display())));
     }
     Ok(())
 }
@@ -302,6 +337,56 @@ async fn build(root: &Path, dir: &Path, state: &mut State, godot: Option<&str>) 
 #[cfg(test)]
 mod packaging_smoke {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn successful_godot_exit_still_rejects_errors_before_the_log_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("snapshot");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut state = State::new(&root, "https://zero-staging.alayalab.ai".into());
+        state.build.kind = "godot".into();
+        let error = command(
+            &root,
+            Path::new("/bin/sh"),
+            &["-c", "printf 'unterminated progress'; printf 'ERROR: missing ignored resource\\n' >&2; i=0; while [ $i -lt 4000 ]; do printf 'import progress\\n' >&2; i=$((i + 1)); done"],
+            dir.path(),
+            &mut state,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "BUILD_DEPENDENCY");
+        assert!(error.message.contains("missing ignored resource"));
+        assert!(!state
+            .log
+            .last()
+            .unwrap()
+            .contains("missing ignored resource"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn successful_commands_do_not_treat_stdout_or_other_tools_as_godot_diagnostics() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("snapshot");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut state = State::new(&root, "https://zero-staging.alayalab.ai".into());
+        for (kind, script) in [
+            ("godot", "printf 'ERROR: example text on stdout\\n'"),
+            ("npm", "printf 'ERROR: example text on stderr\\n' >&2"),
+        ] {
+            state.build.kind = kind.into();
+            command(
+                &root,
+                Path::new("/bin/sh"),
+                &["-c", script],
+                dir.path(),
+                &mut state,
+            )
+            .await
+            .unwrap();
+        }
+    }
 
     fn web_capture_fixture(op: &Path) {
         std::fs::create_dir_all(op.join("playable")).unwrap();
@@ -427,13 +512,14 @@ fn replace_base(
     source: &Path,
     build: &Build,
     source_paths: &std::collections::BTreeSet<String>,
+    rules: &ignore::Rules,
 ) -> Result<String> {
     let name = format!("base-{}", uuid::Uuid::new_v4());
     let temp = dir.join(&name);
     project::copy_snapshot(
         source,
         &temp,
-        &project::scan(source, build, false, source_paths)?,
+        &project::scan_scoped(source, build, false, source_paths, rules)?,
     )?;
     Ok(name)
 }
@@ -453,13 +539,19 @@ pub(super) fn writeback_upload(
         state.help_import_id = state.server_job.clone().or(state.help_import_id.clone());
     }
     let merged = op.join("merged");
-    let applied = project::apply(
+    let rules = state
+        .scope
+        .as_ref()
+        .map(|s| s.rules.clone())
+        .unwrap_or_default();
+    let applied = project::apply_scoped(
         root,
         &op.join("local"),
         &merged,
         op,
         &state.build,
         &state.source_paths,
+        &rules,
     );
     if let Err(error) = applied {
         // These cloud changes have not reached the user's tree. Retain the old
@@ -496,6 +588,7 @@ pub(super) fn writeback_upload(
             &merged,
             &state.build,
             &state.source_paths,
+            &rules,
         )?);
         state.head = Some(head.into());
         state.server_job = None;
@@ -530,6 +623,28 @@ impl Router {
         let cloud = op.join("cloud");
         let merged = op.join("merged");
         let server = state.server.clone();
+        let legacy_prepared =
+            resume && !state.ignore_supported && op.join("prepared.json").exists();
+        if !legacy_prepared && !self.prepare_scope(root, dir, state).await? {
+            phase(
+                dir,
+                state,
+                "scope",
+                "请先检查并确认源码同步范围；本地排除文件始终保留",
+            )?;
+            return Ok(());
+        }
+        // Frozen legacy snapshots retain their original, unfiltered contract.
+        let rules = state
+            .scope
+            .as_ref()
+            .map(|s| s.rules.clone())
+            .unwrap_or_default();
+        let local_rules = state
+            .scope
+            .as_ref()
+            .map(|s| s.local.clone())
+            .unwrap_or_else(|| rules.clone());
         if !resume || !op.join("prepared.json").exists() {
             // An interrupted download is not a complete merge input. Restart
             // preparation using only disposable operation-owned directories.
@@ -542,8 +657,19 @@ impl Router {
             project::copy_snapshot(
                 root,
                 &local,
-                &project::scan(root, &state.build, false, &state.source_paths)?,
+                &project::scan_scoped(root, &state.build, false, &state.source_paths, &rules)?,
             )?;
+            if ignore::Rules::read_fixed(root, &state.build, &state.source_paths, &local_rules)?
+                != local_rules
+            {
+                return Err(fail(
+                    "IGNORE_CHANGED",
+                    "复制源码期间排除规则已变化，请取消并重新检查范围。",
+                ));
+            }
+            // Preserve original rule inputs in the disposable local side even
+            // when the agreed scope excludes one of their parent directories.
+            local_rules.write(&local)?;
             // Explicit build configuration travels with the version and is read
             // by the cloud Host. Original scripts/presets are never rewritten.
             if let Some(binding) = state.binding.as_ref() {
@@ -551,10 +677,22 @@ impl Router {
                 let source_route = assistance::route(binding, &format!("/games/{game}/source"));
                 phase(dir, state, "downloading", "检查并下载云端修改")?;
                 let pinned = op.join("download-source.json");
-                let snapshot = if state.action == "download" && pinned.exists() {
+                let pin_snapshot = state.scope.is_some() || state.action == "download";
+                let snapshot = if pin_snapshot && pinned.exists() {
                     load(&pinned)?
                 } else {
-                    let value = self.api(&server, "GET", &source_route, None, true).await?;
+                    let value = if let Some(scope) = &state.scope {
+                        self.api(
+                            &server,
+                            "POST",
+                            &source_route,
+                            Some(json!({"commitId":scope.head,"sourceIgnore":scope.manifest(),"rulePaths":scope.cloud.files.keys().collect::<Vec<_>>()})),
+                            true,
+                        )
+                        .await?
+                    } else {
+                        self.api(&server, "GET", &source_route, None, true).await?
+                    };
                     if state.action == "download" {
                         let head = value["head"].as_str().unwrap_or_default();
                         if !matches!(head.len(), 40 | 64)
@@ -566,6 +704,31 @@ impl Router {
                             return Err(fail("SOURCE_EMPTY", "该游戏尚无可下载的源码。"));
                         }
                         super::download::validate_snapshot(&value)?;
+                    }
+                    if let Some(scope) = &state.scope {
+                        if value["head"].as_str() != scope.head.as_deref()
+                            || value["scopeVersion"] != 1
+                        {
+                            return Err(fail(
+                                "SOURCE_CHANGED",
+                                "云端快照与已确认范围不一致，请重新检查。",
+                            ));
+                        }
+                        let mut excluded = ignore::Matcher::new(&rules)?;
+                        for file in super::download::validate_snapshot(&value)? {
+                            // Original cloud rules are merge inputs, even when
+                            // their directory exits the agreed source scope.
+                            if !scope.cloud.files.contains_key(&file.path)
+                                && excluded.excludes(&file.path, false)?
+                            {
+                                return Err(fail(
+                                    "SOURCE_SCOPE",
+                                    "服务器返回了已排除文件，请更新服务后重试。",
+                                ));
+                            }
+                        }
+                    }
+                    if pin_snapshot {
                         save(&pinned, &value)?;
                     }
                     value
@@ -584,6 +747,20 @@ impl Router {
                     state.binding.as_ref().unwrap(),
                 )
                 .await?;
+                if let Some(scope) = &state.scope {
+                    if ignore::Rules::read_fixed(
+                        &cloud,
+                        &state.build,
+                        &state.source_paths,
+                        &scope.cloud,
+                    )? != scope.cloud
+                    {
+                        return Err(fail(
+                            "SOURCE_SCOPE",
+                            "云端规则文件与固定快照不一致，请重新检查。",
+                        ));
+                    }
+                }
                 let base = dir.join(state.base_snapshot.as_deref().unwrap_or("base"));
                 if !base.exists() && state.head.is_some() {
                     return Err(fail(
@@ -593,13 +770,14 @@ impl Router {
                 }
                 std::fs::create_dir_all(&base).map_err(io)?;
                 phase(dir, state, "merging", "三方合并本地与云端源码")?;
-                state.conflicts = project::merge(
+                state.conflicts = project::merge_scoped(
                     &base,
                     &local,
                     &cloud,
                     &merged,
                     &state.build,
                     &state.source_paths,
+                    &rules,
                 )?;
                 // Persist unresolved paths before publishing the marker that
                 // lets a restarted daemon skip preparation.
@@ -616,8 +794,15 @@ impl Router {
                 project::copy_snapshot(
                     &local,
                     &merged,
-                    &project::scan(&local, &state.build, false, &state.source_paths)?,
+                    &project::scan_scoped(
+                        &local,
+                        &state.build,
+                        false,
+                        &state.source_paths,
+                        &rules,
+                    )?,
                 )?;
+                rules.write(&merged)?;
                 save(&merged.join(project::CONFIG), &state.build)?;
                 save(&op.join("prepared.json"), &true)?;
             }
@@ -639,13 +824,14 @@ impl Router {
                 state.build = build.clone();
             }
             phase(dir, state, "applying", "安全写回本地文件")?;
-            if let Err(error) = project::apply(
+            if let Err(error) = project::apply_scoped(
                 root,
                 &local,
                 &merged,
                 &op,
                 &state.build,
                 &state.source_paths,
+                &rules,
             ) {
                 if state.action == "download" && !op.join("apply.json").exists() {
                     // Re-snapshot new local edits on retry, retaining the pinned cloud snapshot.
@@ -658,6 +844,7 @@ impl Router {
                 &cloud,
                 &state.build,
                 &state.source_paths,
+                &rules,
             )?);
             state.head = state.cloud_head.clone();
             state.build = build;
@@ -704,7 +891,7 @@ impl Router {
             project::copy_snapshot(
                 &merged,
                 &built,
-                &project::scan(&merged, &state.build, false, &state.source_paths)?,
+                &project::scan_scoped(&merged, &state.build, false, &state.source_paths, &rules)?,
             )?;
             let output = build(
                 &built,
@@ -715,7 +902,8 @@ impl Router {
             .await?;
             let playable = project::scan(&output, &state.build, true, &state.source_paths)?;
             project::copy_snapshot(&output, &op.join("playable"), &playable)?;
-            let source = project::scan(&merged, &state.build, false, &state.source_paths)?;
+            let source =
+                project::scan_scoped(&merged, &state.build, false, &state.source_paths, &rules)?;
             let mut files:Vec<Value>=source.iter().map(|f|json!({"kind":"source","path":f.path,"sha256":f.sha256,"size":f.size,"mode":f.mode}))
                 .chain(playable.iter().map(|f|json!({"kind":"playable","path":f.path,"sha256":f.sha256,"size":f.size}))).collect();
             phase(dir, state, "capturing", "正在截取 1280 × 720 实机参考画面")?;
@@ -731,6 +919,9 @@ impl Router {
                 "presentation":if help_id.is_some() { None } else { state.presentation.as_ref() },"files":files});
             if let Some(id) = help_id {
                 value["helpRequestId"] = json!(id);
+            }
+            if let Some(scope) = &state.scope {
+                value["sourceIgnore"] = scope.manifest();
             }
             save(&manifest_path, &value)?;
             value
