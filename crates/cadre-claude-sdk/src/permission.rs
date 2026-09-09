@@ -63,7 +63,11 @@ impl PermissionKey {
 #[serde(tag = "behavior", rename_all = "lowercase")]
 pub enum PermissionResult {
     Allow {
-        /// Replaces the tool input the model proposed. `None` means "run it as asked".
+        /// Replaces the tool input the model proposed. `None` means "run it as asked" — and is
+        /// filled in with the ask's original input by [`crate::Session::respond_permission`], which
+        /// is the only thing that puts this on the wire. The field reaches the CLI populated either
+        /// way, because the vendor requires it on this branch; `None` selects *which* input, not
+        /// whether one is sent.
         #[serde(skip_serializing_if = "Option::is_none", rename = "updatedInput")]
         updated_input: Option<Value>,
         /// Vendor `PermissionUpdate[]`; typically echoed back from
@@ -83,7 +87,8 @@ pub enum PermissionResult {
 }
 
 impl PermissionResult {
-    /// Plain allow, input unchanged.
+    /// Plain allow: run the tool with the input the model proposed, which
+    /// [`crate::Session::respond_permission`] echoes back as `updatedInput`.
     pub fn allow() -> Self {
         PermissionResult::Allow { updated_input: None, updated_permissions: None }
     }
