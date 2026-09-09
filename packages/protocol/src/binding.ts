@@ -830,6 +830,81 @@ export const ProviderExecutable = z.object({
 });
 export type ProviderExecutable = z.infer<typeof ProviderExecutable>;
 
+/**
+ * Where a vendor's **verification** stands: has a real turn against the resolved route succeeded?
+ *
+ * `unprobed` is a member rather than an absent object, and that distinction is the whole
+ * backward-compatibility story. A daemon that supports probing always reports one of these, so
+ * *absent* means exactly one thing — this daemon is older than the feature and no verdict is ever
+ * coming. A client may therefore disable a control on `unprobed` (a probe is being asked for right
+ * now and will settle in seconds) while leaving it enabled on an absent object, instead of bricking
+ * every machine running a daemon that predates the field.
+ */
+export const PROVIDER_PROBE_STATES = [
+  /** Never asked, or the cached verdict was invalidated by an input change. */
+  "unprobed",
+  /** A turn is in flight. Never persisted: a daemon that dies mid-probe comes back `unprobed`. */
+  "probing",
+  /** A turn completed and the vendor answered. */
+  "pass",
+  /** The turn did not complete. {@link ProviderProbe.error} carries the vendor's own words. */
+  "fail",
+] as const;
+export const ProviderProbeState = openEnum(PROVIDER_PROBE_STATES);
+export type ProviderProbeState = OpenEnum<(typeof PROVIDER_PROBE_STATES)[number]>;
+
+/**
+ * **Whether this vendor can actually complete a turn on this machine**, proved by spending one.
+ *
+ * # Why nothing that already exists answers this
+ *
+ * Four things look like they do and none of them does. `AvailabilityProbe` answers *is the binary on
+ * PATH*; `VersionProbe` answers *what `--version` prints*; {@link ProviderReference} answers *the
+ * vendor's files name an account*; and `discovery.rs` — the closest — sends one `GET /models` and its
+ * own header says "Not a validation". So a stale OAuth session, a revoked key and a dead proxy in
+ * `ANTHROPIC_BASE_URL` all read as ready everywhere in CADRE and fail at the first real turn, with
+ * the vendor's raw error, in a chat the reader had just started.
+ *
+ * # What a `pass` claims
+ *
+ * That the route {@link route} names authenticated and the vendor produced an assistant reply — no
+ * more. It is **not** a claim about a model id: `set_model` answers success for ids no endpoint
+ * serves, which is what {@link ProviderProfile.models} and the endpoint discovery command exist for.
+ *
+ * # Why it can be trusted to agree with a spawn
+ *
+ * The probe resolves its environment by calling the same `ProvidersStore::session_env` a spawn calls,
+ * and drives the same SDK for each vendor. A probe that read those fields a second time could pass
+ * while spawning still failed, which is the one outcome that would make this field worse than
+ * nothing.
+ *
+ * **Never a credential.** A route name, a timestamp, an opaque key and the vendor's error text. The
+ * cache key is derived from whether a token env var is *present*, never from its value — see the
+ * daemon-side note, because a key derived from a secret is a secret at rest for no benefit.
+ */
+export const ProviderProbe = z.object({
+  state: ProviderProbeState,
+  /**
+   * Which of `cli` | `settings-file` | `profile` actually answered — the mode as *resolved*, which
+   * can differ from {@link MachineProvider.mode} when the selected one has nothing behind it.
+   */
+  route: ProviderAuthMode,
+  /** When the verdict was reached. Absent while `unprobed`. */
+  checkedAt: z.string().optional(),
+  /**
+   * Digest of the inputs that decided the verdict — binary identity, route, credential reference,
+   * base URL, token-env presence. Opaque to a client: it exists so the daemon can tell a still-valid
+   * verdict from one whose world moved, and so a reader can see *that* it moved.
+   */
+  key: z.string().optional(),
+  /**
+   * Why it failed, **in the vendor's own words**. Composing a CADRE sentence here would throw away
+   * the one thing that tells a person what to fix.
+   */
+  error: z.string().optional(),
+});
+export type ProviderProbe = z.infer<typeof ProviderProbe>;
+
 /** One vendor's whole provider configuration on one machine: how it authenticates, and with what. */
 export const MachineProvider = z.object({
   vendor: Vendor,
@@ -850,6 +925,14 @@ export const MachineProvider = z.object({
    * for a vendor that is not installed.
    */
   executable: ProviderExecutable.optional(),
+  /**
+   * Whether a real turn has proved this vendor works here.
+   *
+   * **Absent means the daemon predates probing**, and a client must read that as "no verdict is
+   * coming" rather than as a failure — see {@link ProviderProbe} on why `unprobed` is a member
+   * instead of this object being dropped.
+   */
+  probe: ProviderProbe.optional(),
 });
 export type MachineProvider = z.infer<typeof MachineProvider>;
 
