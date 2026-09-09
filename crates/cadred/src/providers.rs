@@ -152,6 +152,10 @@ impl ProvidersStore {
                 let entry = stored.get(vendor_wire_name(vendor));
                 MachineProvider {
                     vendor,
+                    // **Filled by `result`, not here.** `describe` reads files; the executable
+                    // comes from a path resolver and a version memo, and keeping the two apart is
+                    // what lets every test of this function stay independent of the host's `PATH`.
+                    executable: None,
                     mode: entry
                         .and_then(|e| e.mode.clone())
                         .map_or(ProviderAuthMode::Cli, ProviderAuthMode::from),
@@ -763,6 +767,87 @@ impl ProvidersStore {
             .cloned()
     }
 
+    /// **The endpoint a model harvest should ask for `vendor`, and the credential to ask it with.**
+    ///
+    /// **The selected mode goes first**, because the question is "which endpoint will my sessions
+    /// talk to" and [`Self::session_env`] is the authority on that: under `profile` it is the active
+    /// profile's, under `settings-file` it is the vendor's own file. The other one is then tried as a
+    /// fallback rather than ignored — half an answer about an endpoint the machine demonstrably
+    /// knows about beats no answer at all, and the endpoint that answered is reported beside the
+    /// list either way (`crate::models`' harvest detail), so a reader is never left guessing which.
+    ///
+    /// The two sources:
+    ///
+    /// - **the active CADRE profile**, whose URL and token are `providers.json`';
+    /// - **the vendor's own settings file** — `~/.claude/settings.json`'s `env` block,
+    ///   `~/.codex/config.toml`'s selected provider plus `~/.codex/auth.json`. Read through
+    ///   [`Self::settings_file_env`], so this is the same map that mode would inject rather than a
+    ///   second reading of the same files.
+    ///
+    /// # Why `cli` mode gets the settings file rather than nothing
+    ///
+    /// Because otherwise the feature does nothing on the commonest configuration there is. A machine
+    /// whose claude is proxied through `~/.claude/settings.json` and whose CADRE mode is the default
+    /// `cli` has an endpoint — the one every `claude` on it uses — and refusing to ask it would
+    /// leave the harvest with the vendor CLI's six aliases while the endpoint served 39 ids.
+    ///
+    /// Asking is also *safe* in a way `session_env` is not: nothing is injected, nothing is stored,
+    /// and no session starts. The only thing spent is one `GET` with a credential the machine
+    /// already holds for exactly that host.
+    ///
+    /// The endpoint is reported to the client beside the list (`crate::models`' harvest detail), so
+    /// a reader is never left guessing which of the two rungs answered.
+    ///
+    /// # The credential
+    ///
+    /// Returned **by value and only here**, for the reason [`Self::profile_endpoint`] gives about
+    /// itself: discovery is the one operation that must use a token with no session in existence.
+    /// It goes straight to an `Authorization` header and reaches no wire type — `crate::discovery`'s
+    /// header is the fence, and its `no_failure_message_can_carry_the_token` test is the enforcement.
+    ///
+    /// `None` when neither rung names a URL: **a refusal rather than a fall back to the vendor's own
+    /// public API**, which is `DiscoveryFailure::NoEndpoint`'s rule one level up. A CLI-OAuth user
+    /// has no API key at all, so asking `api.anthropic.com` would be an unauthenticated request to a
+    /// host nobody configured here — and the vendor CLI harvest is the right answer for them.
+    #[must_use]
+    pub fn harvest_endpoint(&self, vendor: Vendor) -> Option<(String, Option<String>)> {
+        let stored = crate::paths::read_providers_config(&self.state_dir);
+        let entry = stored.get(vendor_wire_name(vendor));
+        let profile = || {
+            let profile = entry.and_then(active_profile)?;
+            let url = profile.base_url.as_deref().map(str::trim).filter(|url| !url.is_empty())?;
+            Some((url.to_string(), profile.token.clone()))
+        };
+        let settings_file = || {
+            // The same two lines `provider_reference` uses to split one env map into an endpoint and
+            // a credential, asked of the same function that *names* the endpoint variable — so a
+            // vendor whose spelling changes changes in one place.
+            let env = self.settings_file_env(vendor);
+            let endpoint_names = cadre_protocol::binding::endpoint_env(vendor, "");
+            let url = endpoint_names
+                .keys()
+                .find_map(|name| env.get(name))
+                .map(|url| url.trim())
+                .filter(|url| !url.is_empty())?;
+            // Everything that is not the endpoint is the credential, which is
+            // `provider_reference`'s rule for the same map. First one wins; neither vendor's file
+            // holds two.
+            let token = env
+                .iter()
+                .find(|(name, _)| !endpoint_names.contains_key(*name))
+                .map(|(_, value)| value.clone());
+            Some((url.to_string(), token))
+        };
+        // A mode this build does not know falls in with `cli`, deliberately: a newer daemon may
+        // inject something for it, and guessing which of these two that is would be worse than
+        // asking the endpoint the vendor's own installation names.
+        if entry.and_then(|entry| entry.mode.as_deref()) == Some("profile") {
+            profile().or_else(settings_file)
+        } else {
+            settings_file().or_else(profile)
+        }
+    }
+
     /// The token that describes this vendor's stored configuration right now.
     #[must_use]
     pub fn version(&self, vendor: Vendor) -> String {
@@ -970,13 +1055,14 @@ struct CodexProvider {
 pub fn answer(
     store: &ProvidersStore,
     advertised: &dyn Fn() -> cadre_daemon::registry::AdapterAdvertisement,
+    executables: &Executables,
     may_write: bool,
     now: &dyn Fn() -> String,
     command: &ClientCommand,
 ) -> Option<DaemonEvent> {
     match command {
         ClientCommand::MachineProvidersReadCmd(cmd) => {
-            Some(result(store, advertised, cmd.request_id.clone()))
+            Some(result(store, advertised, executables, cmd.request_id.clone()))
         }
         ClientCommand::MachineProvidersWriteCmd(cmd) => {
             if !may_write {
@@ -993,7 +1079,7 @@ pub fn answer(
                 &cmd.profiles,
                 cmd.expected_version.as_deref(),
             ) {
-                Ok(_) => Some(result(store, advertised, cmd.request_id.clone())),
+                Ok(_) => Some(result(store, advertised, executables, cmd.request_id.clone())),
                 // **Its own sentence**, for the reason `crate::models::answer` gives one to the
                 // stale model list: every other error here is "the machine could not save this",
                 // and this one is "the machine has something newer than what you were looking at".
@@ -1015,6 +1101,146 @@ pub fn answer(
         }
         _ => None,
     }
+}
+
+/// The per-vendor executable report the Providers page renders — see `ProviderExecutable`.
+pub type Executables = Vec<(Vendor, cadre_protocol::generated::ProviderExecutable)>;
+
+/// **Which program each vendor would launch here, and which build of it — without starting
+/// anything.**
+///
+/// # Why it must not start anything
+///
+/// Because its caller is `machine.providers.read`, which is answered synchronously. Every other
+/// part of that page is a sub-kilobyte read of a local file, and a `--version` call is a process:
+/// awaiting one would put a page load behind three of them, and the only way to await inside a
+/// synchronous `SessionHost::handle` is to `tokio::spawn` — which would reorder the
+/// read/write pair whose writes are compare-and-swapped in arrival order (#419). Neither cost is
+/// worth paying for a string.
+///
+/// So the two halves come from two places that are each already free:
+///
+/// - **the path** from `AgentAdapter::executable`, which shares the availability probe's memo and
+///   costs one `stat` after the first ask;
+/// - **the version** from `VersionProbe::memoised`, which is the memo lookup with no process behind
+///   it. A miss is reported as a path with no version, and [`warm_executables`] is what turns the
+///   next read into a hit.
+///
+/// # What a failure looks like
+///
+/// Never an absence. A vendor that cannot be resolved is reported with `detail` carrying the
+/// resolver's own sentence — the same one a spawn would fail with, which is `VendorUnavailable`'s
+/// argument — and a version that could not be read is reported beside a path that could. Silence
+/// would be indistinguishable from a daemon too old to answer, which is the one thing the field's
+/// absence is reserved for.
+///
+/// # One adapter per vendor
+///
+/// `AdapterRegistry::harvesters(None)` is exactly that list and is reused rather than reasoned about
+/// again: claude has two adapters resolving one `claude`, and reporting both would put two rows on a
+/// page that has one per vendor.
+#[must_use]
+pub fn read_executables(
+    adapters: &[std::sync::Arc<dyn cadre_daemon::adapter::AgentAdapter>],
+    probe: &cadre_adapter::version::VersionProbe,
+) -> Executables {
+    use cadre_adapter::version::VendorVersion;
+    use cadre_protocol::generated::ProviderExecutable;
+
+    let mut out: Executables = Vec::new();
+    for adapter in adapters {
+        let vendor = adapter.vendor();
+        let Some(resolved) = adapter.executable() else { continue };
+        let path = match resolved {
+            Ok(path) => path,
+            // Resolution failed, so there is nothing to date. The resolver's message already names
+            // the executable it looked for and the two fixes (install it, or set
+            // `CADRE_CLAUDE_PATH`/`CADRE_CODEX_PATH`), so it is carried verbatim rather than
+            // reworded — the same rule `cadre_adapter::availability` states about its own reason.
+            Err(reason) => {
+                out.push((
+                    vendor,
+                    ProviderExecutable {
+                        path: None,
+                        version: None,
+                        raw: None,
+                        detail: Some(bounded(&reason)),
+                    },
+                ));
+                continue;
+            }
+        };
+        let report = match probe.memoised(&path) {
+            Some(VendorVersion::Known { raw, version }) => ProviderExecutable {
+                path: Some(bounded(&path)),
+                version: Some(format!("{}.{}.{}", version.major, version.minor, version.patch)),
+                // Kept verbatim because it carries more than the number — `claude` names the
+                // product in it, and a bug report wants the line the user would have seen.
+                raw: Some(bounded(&raw)),
+                detail: None,
+            },
+            // The output is the evidence and the next person needs it more than we need a tidy
+            // answer, so it is reported *as* the raw line with the failure said plainly beside it.
+            // An unrecognised version is normal the day after a vendor update.
+            Some(VendorVersion::Unreadable { raw }) => ProviderExecutable {
+                path: Some(bounded(&path)),
+                version: None,
+                raw: Some(bounded(&raw)),
+                detail: Some("--version answered with no recognisable version".to_string()),
+            },
+            Some(VendorVersion::Unavailable { reason }) => ProviderExecutable {
+                path: Some(bounded(&path)),
+                version: None,
+                raw: None,
+                detail: Some(bounded(&reason)),
+            },
+            // **Nothing has dated this binary yet**, which is a fourth state and not a failure: no
+            // session of this vendor has run and no warm-up has finished. Said rather than left
+            // blank, because a version-shaped gap with no explanation reads as a probe that failed.
+            None => ProviderExecutable {
+                path: Some(bounded(&path)),
+                version: None,
+                raw: None,
+                detail: Some("this build has not been dated yet".to_string()),
+            },
+        };
+        out.push((vendor, report));
+    }
+    // Sorted for the reason `AdapterRegistry::advertisement` sorts its own lists: this is copied
+    // onto a message a client may diff against the last one it saw, and registration order would
+    // show it a change nothing caused.
+    out.sort_by_key(|(vendor, _)| vendor_wire_name(*vendor));
+    out
+}
+
+/// **Fill the memo [`read_executables`] reads**, by actually running `--version`.
+///
+/// The other half of that function's arrangement, and the reason it can stay synchronous. Run
+/// detached: at daemon start, and again on every `machine.models.refresh` — the second is what makes
+/// it self-healing, because `claude` updates itself in place and the memo is keyed on *(path,
+/// size+mtime)*, so an upgrade correctly turns the next read into a miss and the refresh button
+/// correctly fixes it.
+///
+/// **Never awaited by anything a person is waiting on**, which is the whole point. Nothing reads the
+/// result: the answer's destination is `VersionProbe`'s own memo.
+///
+/// Concurrent rather than sequential, unlike the model harvest beside it. That harvest starts a
+/// vendor *session* — 30s of a real CLI holding an API connection — while this is `--version`,
+/// measured at 83ms for codex and 123ms for claude, and there is no reason to make the second wait
+/// for the first.
+pub async fn warm_executables(
+    adapters: &[std::sync::Arc<dyn cadre_daemon::adapter::AgentAdapter>],
+    probe: &cadre_adapter::version::VersionProbe,
+) {
+    let asks = adapters.iter().filter_map(|adapter| {
+        // Only a resolvable path is asked about. A vendor that is not installed has nothing to run,
+        // and `read_executables` already reports the resolver's own sentence for it.
+        let path = adapter.executable()?.ok()?;
+        Some(async move {
+            probe.of(&path).await;
+        })
+    });
+    futures::future::join_all(asks).await;
 }
 
 /// The answer to `machine.providers.discover`, or `None` when the command is not that one.
@@ -1091,7 +1317,10 @@ pub async fn answer_discovery(
                 // from a third party's JSON rather than from a hand-edited file, which is if
                 // anything the stronger case. `crate::discovery` has already dropped anything
                 // over-long or control-carrying, so this is the second fence rather than the first.
-                model_ids: found.ids.iter().map(|id| bounded(id)).collect(),
+                // Ids alone, because a profile's `models` field is a list of ids and stays one:
+                // the labels discovery now reads are for the *machine's* model advertisement,
+                // where a picker shows them. See `DiscoveredModel`.
+                model_ids: found.ids().iter().map(|id| bounded(id)).collect(),
                 // `i64` on the wire; the count is bounded by the response size cap long before it
                 // could approach the conversion's edge, and saturating is the honest direction.
                 reported: i64::try_from(found.reported).unwrap_or(i64::MAX),
@@ -1117,13 +1346,38 @@ pub async fn answer_discovery(
 fn result(
     store: &ProvidersStore,
     advertised: &dyn Fn() -> cadre_daemon::registry::AdapterAdvertisement,
+    executables: &Executables,
     request_id: Option<String>,
 ) -> DaemonEvent {
     let models = crate::models::ModelsStore::new(store.state_dir());
     let (advertised, model_versions, model_defaults) =
         crate::models::consistent_reading(&models, advertised);
     // One reading for both halves of the auth answer — see [`ProvidersStore::describe`].
-    let (providers, provider_versions) = store.describe();
+    let (mut providers, provider_versions) = store.describe();
+    /*
+      **The executable is attached here rather than inside `describe`**, and the seam is the point:
+      `describe` reads files, and this comes from a process. Keeping the probe out of that function
+      is what lets `machine.providers.read` stay answerable from memory in every test that does not
+      care which `claude` the host has — and what stops this file growing a dependency on the
+      registry.
+
+      A vendor absent from `executables` keeps no `executable` field, which on the wire is the "this
+      daemon does not report it" state. That is the honest answer for a vendor nothing asked about:
+      `probe_executables` reports a *resolver failure* rather than an absence, so absence here means
+      no adapter was consulted.
+
+      **A write's answer carries it too**, which is why the caller probes for both commands rather
+      than for the read alone. Every write on this page replaces the client's whole snapshot with
+      the answer, so omitting the field here would make the executable block vanish the moment
+      somebody saved an auth mode — and it costs nothing to keep: the version probe memoises on
+      *(path, size+mtime)* and the page's own read has just filled it.
+    */
+    for provider in &mut providers {
+        if let Some((_, report)) = executables.iter().find(|(vendor, _)| *vendor == provider.vendor)
+        {
+            provider.executable = Some(report.clone());
+        }
+    }
     DaemonEvent::MachineProvidersResult(MachineProvidersResult {
         r#type: MachineProvidersResult::TYPE.to_string(),
         providers,
@@ -1928,9 +2182,9 @@ mod tests {
                 request_id: Some("w-1".to_string()),
             })
         };
-        answer(&store, &advertisement, true, &now, &write(&seen, "First")).expect("the first write is answered");
+        answer(&store, &advertisement, &Executables::new(), true, &now, &write(&seen, "First")).expect("the first write is answered");
 
-        let refusal = answer(&store, &advertisement, true, &now, &write(&seen, "Second"))
+        let refusal = answer(&store, &advertisement, &Executables::new(), true, &now, &write(&seen, "Second"))
             .expect("the second must be answered too");
         let DaemonEvent::SessionEvent(event) = refusal else {
             panic!("a stale write must not answer with a result: {refusal:?}")
@@ -1968,7 +2222,7 @@ mod tests {
             machine_id: "m-1".to_string(),
             request_id: None,
         });
-        let before = token(&answer(&store, &advertisement, true, &now, &read).expect("an answer"));
+        let before = token(&answer(&store, &advertisement, &Executables::new(), true, &now, &read).expect("an answer"));
 
         let write = |expected: &str, name: &str| {
             ClientCommand::MachineProvidersWriteCmd(cadre_protocol::generated::MachineProvidersWriteCmd {
@@ -1983,9 +2237,9 @@ mod tests {
             })
         };
         // That token authorises exactly one write, and the write's own answer authorises the next.
-        let after = token(&answer(&store, &advertisement, true, &now, &write(&before, "First")).expect("an answer"));
+        let after = token(&answer(&store, &advertisement, &Executables::new(), true, &now, &write(&before, "First")).expect("an answer"));
         assert_ne!(after, before, "the write answered with the token of the state it replaced");
-        answer(&store, &advertisement, true, &now, &write(&after, "Second")).expect("an answer");
+        answer(&store, &advertisement, &Executables::new(), true, &now, &write(&after, "Second")).expect("an answer");
         let providers = store.providers();
         assert_eq!(provider_for(&providers, Vendor::Claude).profiles[0].name, "Second");
     }
@@ -2546,7 +2800,7 @@ mod tests {
             machine_id: "m-1".to_string(),
             request_id: Some("r1".to_string()),
         });
-        let event = answer(&store, &advertisement, false, &now, &read).expect("a read is answered");
+        let event = answer(&store, &advertisement, &Executables::new(), false, &now, &read).expect("a read is answered");
         let DaemonEvent::MachineProvidersResult(result) = event else { panic!("expected a result") };
         assert_eq!(result.providers.len(), 3);
         assert_eq!(result.request_id.as_deref(), Some("r1"));
@@ -2563,13 +2817,13 @@ mod tests {
             expected_version: None,
             request_id: Some("r2".to_string()),
         });
-        let refusal = answer(&store, &advertisement, false, &now, &write).expect("a refusal is answered");
+        let refusal = answer(&store, &advertisement, &Executables::new(), false, &now, &write).expect("a refusal is answered");
         let DaemonEvent::SessionEvent(event) = refusal else { panic!("expected an error event") };
         assert_eq!(event.request_id.as_deref(), Some("r2"));
         assert!(!store.state_dir_has_providers(), "a refused write must not have written");
 
         // And with the permit, it lands.
-        let written = answer(&store, &advertisement, true, &now, &write).expect("a write is answered");
+        let written = answer(&store, &advertisement, &Executables::new(), true, &now, &write).expect("a write is answered");
         assert!(matches!(written, DaemonEvent::MachineProvidersResult(_)));
         assert!(store.state_dir_has_providers());
     }
@@ -2917,5 +3171,248 @@ mod tests {
         });
         assert!(answer_discovery(&store, &http, true, &now, &read).await.is_none());
         assert!(http.requests().is_empty());
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Which binary, and which build — `read_executables` / `warm_executables`.
+    // ---------------------------------------------------------------------------------------
+
+    /// An adapter that reports a fixed executable and starts nothing.
+    struct FakeAdapter {
+        vendor: Vendor,
+        executable: Option<Result<String, String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl cadre_daemon::adapter::AgentAdapter for FakeAdapter {
+        fn id(&self) -> &str {
+            "fake"
+        }
+
+        fn vendor(&self) -> Vendor {
+            self.vendor
+        }
+
+        fn capabilities(&self) -> cadre_daemon::adapter::AdapterCapabilities {
+            cadre_daemon::adapter::AdapterCapabilities::default()
+        }
+
+        fn executable(&self) -> Option<Result<String, String>> {
+            self.executable.clone()
+        }
+
+        async fn start(
+            &self,
+            _opts: cadre_daemon::adapter::SpawnOptions,
+        ) -> Result<cadre_daemon::adapter::StartedAgent, cadre_daemon::adapter::AgentError> {
+            unreachable!("this adapter exists to be asked about, not to be started")
+        }
+    }
+
+    fn fake(
+        vendor: Vendor,
+        executable: Option<Result<String, String>>,
+    ) -> std::sync::Arc<dyn cadre_daemon::adapter::AgentAdapter> {
+        std::sync::Arc::new(FakeAdapter { vendor, executable })
+    }
+
+    fn stamped() -> impl Fn(&str) -> Option<cadre_adapter::version::Stamp> + Send + Sync + 'static {
+        |_| Some(cadre_adapter::version::Stamp { len: 1, modified_ms: 0 })
+    }
+
+    /// **A cold memo is a path with no version, and it says so** rather than leaving a blank.
+    ///
+    /// This is the state on the very first page open of a daemon's life, before `warm_executables`
+    /// has finished. It has to be distinguishable from a probe that ran and failed, or a reader
+    /// cannot tell "not yet" from "broken" — the same distinction `MachineModelHarvest` exists for.
+    #[test]
+    fn a_binary_nothing_has_dated_is_reported_as_a_path_and_said_to_be_undated() {
+        let probe = cadre_adapter::version::VersionProbe::scripted(
+            |_| unreachable!("read_executables must never start a process"),
+            stamped(),
+        );
+        let found = read_executables(&[fake(Vendor::Claude, Some(Ok("/usr/bin/claude".into())))], &probe);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1.path.as_deref(), Some("/usr/bin/claude"));
+        assert_eq!(found[0].1.version, None);
+        assert_eq!(found[0].1.detail.as_deref(), Some("this build has not been dated yet"));
+    }
+
+    /// Once warmed, the same read carries the version **and** the raw line.
+    #[tokio::test]
+    async fn a_warmed_probe_gives_the_page_a_version_and_the_line_it_came_from() {
+        let probe = cadre_adapter::version::VersionProbe::scripted(
+            |_| Ok("2.1.218 (Claude Code)".to_string()),
+            stamped(),
+        );
+        let adapters = [fake(Vendor::Claude, Some(Ok("/usr/bin/claude".into())))];
+        warm_executables(&adapters, &probe).await;
+        let found = read_executables(&adapters, &probe);
+        assert_eq!(found[0].1.version.as_deref(), Some("2.1.218"));
+        // The line verbatim, because it names the product and a bug report wants what the user saw.
+        assert_eq!(found[0].1.raw.as_deref(), Some("2.1.218 (Claude Code)"));
+        assert_eq!(found[0].1.detail, None);
+    }
+
+    /// **A vendor that is not installed is reported, not omitted** — with the resolver's own
+    /// sentence, which names what was looked for and how to fix it.
+    ///
+    /// Silence would be indistinguishable from a daemon too old to answer, and that absence is
+    /// reserved for exactly one meaning.
+    #[test]
+    fn a_vendor_that_cannot_be_resolved_carries_the_resolvers_reason_rather_than_vanishing() {
+        let probe = cadre_adapter::version::VersionProbe::scripted(|_| Ok(String::new()), stamped());
+        let found = read_executables(
+            &[fake(Vendor::Codex, Some(Err("CADRE cannot find codex: set CADRE_CODEX_PATH".into())))],
+            &probe,
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1.path, None);
+        assert_eq!(
+            found[0].1.detail.as_deref(),
+            Some("CADRE cannot find codex: set CADRE_CODEX_PATH")
+        );
+    }
+
+    /// A `--version` that answers with something unrecognisable keeps the output as the evidence.
+    #[tokio::test]
+    async fn an_unreadable_version_reports_the_line_rather_than_pretending_to_know_nothing() {
+        let probe = cadre_adapter::version::VersionProbe::scripted(
+            |_| Ok("claude (nightly)".to_string()),
+            stamped(),
+        );
+        let adapters = [fake(Vendor::Claude, Some(Ok("/usr/bin/claude".into())))];
+        warm_executables(&adapters, &probe).await;
+        let found = read_executables(&adapters, &probe);
+        assert_eq!(found[0].1.version, None);
+        assert_eq!(found[0].1.raw.as_deref(), Some("claude (nightly)"));
+        assert!(found[0].1.detail.as_deref().is_some_and(|d| d.contains("no recognisable version")));
+    }
+
+    /// Ordered by vendor, so a client diffing machine records sees no change nothing caused.
+    #[test]
+    fn the_report_is_ordered_by_vendor_rather_than_by_registration() {
+        let probe = cadre_adapter::version::VersionProbe::scripted(|_| Ok(String::new()), stamped());
+        let found = read_executables(
+            &[
+                fake(Vendor::Gemini, Some(Ok("/g".into()))),
+                fake(Vendor::Codex, Some(Ok("/c".into()))),
+                fake(Vendor::Claude, Some(Ok("/a".into()))),
+            ],
+            &probe,
+        );
+        let vendors: Vec<Vendor> = found.into_iter().map(|(vendor, _)| vendor).collect();
+        assert_eq!(vendors, vec![Vendor::Claude, Vendor::Codex, Vendor::Gemini]);
+    }
+
+    /// An adapter that launches nothing contributes no row — "unknown", not "unavailable".
+    #[test]
+    fn an_adapter_that_launches_nothing_is_left_out_entirely() {
+        let probe = cadre_adapter::version::VersionProbe::scripted(|_| Ok(String::new()), stamped());
+        assert!(read_executables(&[fake(Vendor::Claude, None)], &probe).is_empty());
+    }
+
+    /// **The page's read reaches the wire**, which is the half a unit test of `read_executables`
+    /// cannot show: `describe` builds the providers and `result` attaches the executable to them.
+    #[test]
+    fn the_providers_result_carries_the_executable_for_the_vendor_it_belongs_to() {
+        let dir = temp_dir("executable-on-the-wire");
+        let store = ProvidersStore::with_home(&dir, &dir);
+        let probe = cadre_adapter::version::VersionProbe::scripted(|_| Ok(String::new()), stamped());
+        let executables =
+            read_executables(&[fake(Vendor::Claude, Some(Ok("/usr/bin/claude".into())))], &probe);
+        let read = ClientCommand::MachineProvidersReadCmd(
+            cadre_protocol::generated::MachineProvidersReadCmd {
+                r#type: cadre_protocol::generated::MachineProvidersReadCmd::TYPE.to_string(),
+                machine_id: "m-1".to_string(),
+                request_id: None,
+            },
+        );
+        let answered = answer(&store, &advertisement, &executables, true, &now, &read)
+            .expect("a providers result");
+        let DaemonEvent::MachineProvidersResult(result) = answered else { panic!("{answered:?}") };
+        let claude = result
+            .providers
+            .iter()
+            .find(|provider| provider.vendor == Vendor::Claude)
+            .expect("a claude row");
+        assert_eq!(
+            claude.executable.as_ref().and_then(|e| e.path.as_deref()),
+            Some("/usr/bin/claude")
+        );
+        // And a vendor nobody asked about keeps **no** field, which on the wire is "this daemon
+        // does not report it" rather than "this vendor is not installed".
+        let codex = result
+            .providers
+            .iter()
+            .find(|provider| provider.vendor == Vendor::Codex)
+            .expect("a codex row");
+        assert!(codex.executable.is_none(), "{:?}", codex.executable);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Which endpoint a harvest asks — `harvest_endpoint`.
+    // ---------------------------------------------------------------------------------------
+
+    /// **`cli` mode still yields the vendor's own endpoint**, which is the case the whole route
+    /// turns on: a machine proxied through `~/.claude/settings.json` with CADRE's default mode had
+    /// no endpoint to ask, so the harvest fell straight through to the CLI's six aliases.
+    #[test]
+    fn cli_mode_falls_back_to_the_endpoint_the_vendors_own_settings_file_names() {
+        let dir = temp_dir("harvest-endpoint-cli");
+        let home = temp_dir("harvest-endpoint-cli-home");
+        claude_settings(
+            &home,
+            r#"{"env":{"ANTHROPIC_BASE_URL":"http://gw.example","ANTHROPIC_AUTH_TOKEN":"sk-file"}}"#,
+        );
+        let store = ProvidersStore::with_home(&dir, &home);
+        let (url, token) = store.harvest_endpoint(Vendor::Claude).expect("an endpoint");
+        assert_eq!(url, "http://gw.example");
+        assert_eq!(token.as_deref(), Some("sk-file"), "the file's credential is what asks");
+    }
+
+    /// **The selected mode decides which of the two wins.** Under `profile` the profile's endpoint
+    /// is what a session would use, so it is what the harvest asks — even with a settings file
+    /// beside it naming somewhere else.
+    #[test]
+    fn profile_mode_asks_the_profiles_endpoint_rather_than_the_settings_file() {
+        let dir = temp_dir("harvest-endpoint-profile");
+        let home = temp_dir("harvest-endpoint-profile-home");
+        claude_settings(&home, r#"{"env":{"ANTHROPIC_BASE_URL":"http://from-the-file"}}"#);
+        std::fs::write(
+            crate::paths::providers_path(&dir),
+            serde_json::json!({
+                "providers": {
+                    "claude": {
+                        "mode": "profile",
+                        "activeProfileId": "p1",
+                        "profiles": [
+                            { "id": "p1", "name": "Proxy", "baseUrl": "http://from-the-profile",
+                              "token": "sk-profile" }
+                        ],
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .expect("providers.json");
+        let store = ProvidersStore::with_home(&dir, &home);
+        let (url, token) = store.harvest_endpoint(Vendor::Claude).expect("an endpoint");
+        assert_eq!(url, "http://from-the-profile");
+        assert_eq!(token.as_deref(), Some("sk-profile"));
+    }
+
+    /// **No endpoint anywhere is `None`, not the vendor's public API.**
+    ///
+    /// A CLI-OAuth user has no API key at all, so asking `api.anthropic.com` would be an
+    /// unauthenticated request to a host nobody configured here — and the CLI harvest is the right
+    /// answer for them. `DiscoveryFailure::NoEndpoint`'s rule, one level up.
+    #[test]
+    fn a_machine_that_names_no_endpoint_is_not_pointed_at_the_vendors_public_api() {
+        let dir = temp_dir("harvest-endpoint-none");
+        let home = temp_dir("harvest-endpoint-none-home");
+        let store = ProvidersStore::with_home(&dir, &home);
+        assert_eq!(store.harvest_endpoint(Vendor::Claude), None);
+        assert_eq!(store.harvest_endpoint(Vendor::Gemini), None);
     }
 }

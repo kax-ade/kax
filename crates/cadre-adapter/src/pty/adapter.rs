@@ -486,6 +486,13 @@ impl AgentAdapter for ClaudePtyAdapter {
         Some(crate::claude::claude_availability(SpawnVia::PortablePty).check())
     }
 
+    /// The same executable under the PTY spawn method's own probe — which can resolve differently
+    /// from the SDK adapter's, and that is the whole reason `claude_availability` is keyed on the
+    /// method: an npm-installed Claude Code on Windows is launchable by one and not the other.
+    fn executable(&self) -> Option<Result<String, String>> {
+        Some(crate::claude::claude_availability(SpawnVia::PortablePty).resolved())
+    }
+
     async fn start(
         &self,
         opts: SpawnOptions,
