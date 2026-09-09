@@ -6,6 +6,7 @@ import {
   SessionList,
   SessionAttach,
   SessionTakeover,
+  SessionMcpRefresh,
   ClientCommand,
 } from "./commands.js";
 
@@ -129,5 +130,20 @@ describe("SessionTakeover", () => {
   it("rejects a takeover missing userId", () => {
     const r = ClientCommand.safeParse({ type: "session.takeover", sessionId: "s-1", clientMsgId: "c-1", force: false });
     expect(r.success).toBe(false);
+  });
+});
+
+describe("SessionMcpRefresh", () => {
+  it("parses through the union, and names no server", () => {
+    const msg = { type: "session.mcp.refresh", sessionId: "s-1", userId: "u-1" };
+    expect(ClientCommand.parse(msg)).toEqual(msg);
+    // A server name is *stripped*, not honoured: both vendors report the whole roster at once, so
+    // the daemon could only ignore one — and a field that is ignored is a promise the wire does
+    // not keep. The strip is what makes the omission checkable rather than merely documented.
+    expect(SessionMcpRefresh.parse({ ...msg, server: "weather" })).toEqual(msg);
+  });
+
+  it("requires userId, because re-querying someone else's session is a write", () => {
+    expect(SessionMcpRefresh.safeParse({ type: "session.mcp.refresh", sessionId: "s-1" }).success).toBe(false);
   });
 });

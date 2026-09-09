@@ -188,6 +188,9 @@ impl AgentAdapter for CodexAppServerAdapter {
         let request_sink = sink.clone();
         let pending = Arc::clone(&approvals);
         let roster: Arc<Mutex<mcp::McpRoster>> = Arc::default();
+        // The session's own handle on the roster the notification handler is about to take: an
+        // asked-for refresh folds into the same one rather than into a second copy.
+        let session_roster = Arc::clone(&roster);
         // `Weak`, not `Arc`: these handlers are owned by the client, so a strong handle here would
         // be a cycle that kept the client and its transport alive after the session dropped them.
         let roster_client = Arc::downgrade(&client);
@@ -302,7 +305,9 @@ impl AgentAdapter for CodexAppServerAdapter {
             turn_operation: tokio::sync::Mutex::new(()),
             thread_id: roster_thread,
             mcp_config,
-            _sink: sink,
+            roster: session_roster,
+            session_mcp,
+            sink,
         };
         session.init(&opts).await?;
 
@@ -519,7 +524,12 @@ pub struct CodexAppServerSession {
     /// The `config` override `thread/start` carries — see [`mcp::thread_config`]. `None` sends the
     /// byte-identical request that shipped before.
     mcp_config: Option<Value>,
-    _sink: crate::queue::EventSink,
+    /// Shared with the notification handler, so an asked-for refresh folds its answer into the same
+    /// roster the notifications fold into. Two rosters would be two answers to one question.
+    roster: Arc<Mutex<mcp::McpRoster>>,
+    /// The names CADRE itself passed for this session, which is what stamps each row's `origin`.
+    session_mcp: Arc<BTreeSet<String>>,
+    sink: crate::queue::EventSink,
 }
 
 /// The notification codex sends as each MCP server moves through startup.
@@ -570,40 +580,86 @@ fn on_mcp_startup(
     let sink = sink.clone();
     let thread_id = Arc::clone(thread_id);
     tokio::spawn(async move {
-        // **Wait for the thread id, bounded.** A fast server reports `ready` while `thread/start`
-        // is still being answered, and a list asked without `threadId` answers from the global
-        // config — the servers this session added are not in it (measured). So the id is polled
-        // for rather than read once; a `None` after the bound means the thread never started,
-        // and the global list is the honest fallback.
-        let mut id = None;
-        for _ in 0..MCP_LIST_THREAD_ID_POLLS {
-            id = thread_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-            if id.is_some() {
-                break;
-            }
+        // The error is dropped on purpose here: a failed list loses a tool count and nothing else,
+        // because the roster already said the server is connected, which is the fact that matters.
+        // The *asked-for* refresh keeps it — see [`CodexAppServerSession::refresh_mcp`].
+        let _ = harvest_roster(&client, &roster, &session_mcp, &sink, &thread_id, Harvest::Startup)
+            .await;
+    });
+}
+
+/// Which caller a [`harvest_roster`] is serving. The two differ in what they are willing to wait
+/// for and in what silence means to them, and both differences are decisions rather than defaults.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Harvest {
+    /// A server just came up. The thread id may not exist yet, and an unchanged roster is a
+    /// non-event nobody is waiting on.
+    Startup,
+    /// Somebody asked. The thread has long since started, and an unchanged roster is the *answer* —
+    /// a person who pressed refresh and saw nothing has been told nothing.
+    Refresh,
+}
+
+/// Ask `mcpServerStatus/list` for what the notification does not carry, and republish the roster.
+///
+/// Shared by the startup handler and by an explicit refresh, deliberately: two paths to the same
+/// answer would be two chances to disagree about what a roster is, and the second one would be the
+/// one nobody notices is wrong.
+async fn harvest_roster(
+    client: &JsonRpcClient,
+    roster: &Arc<Mutex<mcp::McpRoster>>,
+    session_mcp: &BTreeSet<String>,
+    sink: &crate::queue::EventSink,
+    thread_id: &Arc<Mutex<Option<String>>>,
+    caller: Harvest,
+) -> Result<(), String> {
+    // **Wait for the thread id, bounded.** A fast server reports `ready` while `thread/start` is
+    // still being answered, and a list asked without `threadId` answers from the global config —
+    // the servers this session added are not in it (measured). So the id is polled for rather than
+    // read once; a `None` after the bound means the thread never started, and the global list is
+    // the honest fallback. A refresh reads it once: by the time anyone can press a button the
+    // thread has started, and sleeping two seconds to discover otherwise helps nobody.
+    let polls = match caller {
+        Harvest::Startup => MCP_LIST_THREAD_ID_POLLS,
+        Harvest::Refresh => 1,
+    };
+    let mut id = None;
+    for poll in 0..polls {
+        id = thread_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if id.is_some() {
+            break;
+        }
+        if poll + 1 < polls {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        let mut params = json!({ "detail": "toolsAndAuthOnly" });
-        if let Some(thread_id) = id {
-            params["threadId"] = json!(thread_id);
-        }
-        // A failure here loses a tool count and nothing else: the roster already said the server
-        // is connected, which is the fact that matters, and an older build without the method
-        // answers an error that is not worth an event of its own.
-        let Ok(Ok(answer)) =
-            tokio::time::timeout(MCP_LIST_TIMEOUT, client.request("mcpServerStatus/list", params))
-                .await
-        else {
-            return;
-        };
-        let republish = {
-            let mut roster = roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            roster.apply_list(&answer).then(|| roster.snapshot(&session_mcp))
-        };
-        if let Some(snapshot) = republish {
-            sink.emit(EventKind::McpStatus, snapshot);
-        }
-    });
+    }
+    let mut params = json!({ "detail": "toolsAndAuthOnly" });
+    if let Some(thread_id) = id {
+        params["threadId"] = json!(thread_id);
+    }
+    let answer = match tokio::time::timeout(
+        MCP_LIST_TIMEOUT,
+        client.request("mcpServerStatus/list", params),
+    )
+    .await
+    {
+        Ok(Ok(answer)) => answer,
+        // An older build without the method answers an error, and a build that never answers hits
+        // the bound. Both are reported as text to whoever asked, and both are ignored by startup.
+        Ok(Err(error)) => return Err(error),
+        Err(_) => return Err("codex did not answer mcpServerStatus/list in time".to_string()),
+    };
+    let publish = {
+        let mut roster = roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changed = roster.apply_list(&answer);
+        // The snapshot is taken under the lock that applied the answer, so a refresh publishes the
+        // roster this answer produced rather than one a concurrent notification wrote afterwards.
+        (changed || caller == Harvest::Refresh).then(|| roster.snapshot(session_mcp))
+    };
+    if let Some(snapshot) = publish {
+        sink.emit(EventKind::McpStatus, snapshot);
+    }
+    Ok(())
 }
 
 impl CodexAppServerSession {
@@ -717,6 +773,33 @@ impl AgentSession for CodexAppServerSession {
         true
     }
 
+    /// The one adapter that can be asked for its MCP roster twice.
+    ///
+    /// `mcpServerStatus/list` is the same request the startup handler already makes, taken through
+    /// the same [`harvest_roster`] — so what a person gets by pressing refresh is exactly what they
+    /// would have got had a server finished starting a moment later, and there is no second reading
+    /// of a roster that could disagree with the first.
+    ///
+    /// Awaited rather than detached, unlike the startup harvest: somebody is waiting for this one,
+    /// and a failure they are not told about is a button that appears to work. It is still bounded
+    /// by `MCP_LIST_TIMEOUT`, so a codex that never answers refuses rather than hangs.
+    ///
+    /// **A re-query, not a reconnect** — see [`AgentSession::refresh_mcp`]. A server that failed at
+    /// startup is reported as failed again, which is the honest answer and the reason the panel
+    /// offers a restart beside this.
+    async fn refresh_mcp(&self) -> Result<(), AdapterError> {
+        harvest_roster(
+            &self.client,
+            &self.roster,
+            &self.session_mcp,
+            &self.sink,
+            &self.thread_id,
+            Harvest::Refresh,
+        )
+        .await
+        .map_err(AdapterError::Other)
+    }
+
     async fn respond_permission(
         &self,
         request_id: &str,
@@ -765,7 +848,7 @@ impl AgentSession for CodexAppServerSession {
                 } else { false }
             });
             let Some(target) = target else { return Ok(InterruptOutcome::AlreadyIdle) };
-            let mut intent = InterruptGuard { turns: &self.turns, sink: &self._sink, committed: false };
+            let mut intent = InterruptGuard { turns: &self.turns, sink: &self.sink, committed: false };
             let request = self.client.request("turn/interrupt", json!({
                 "threadId": target.0, "turnId": target.1,
             }));
@@ -1492,6 +1575,126 @@ mod tests {
                   "error": "MCP client for `probe` failed to start: MCP startup failed: program not found" },
             ] })
         );
+    }
+
+    /// The `mcpServerStatus/list` a refresh sends, once one is in flight.
+    async fn awaited_list(transport: &ScriptedTransport) -> Value {
+        spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|m| m.get("method") == Some(&json!("mcpServerStatus/list")))
+        })
+        .await
+        .expect("a refresh must ask mcpServerStatus/list")
+    }
+
+    /// An answer naming one server with `n` tools.
+    fn list_answer(id: &Value, tools: usize) -> Value {
+        let tools: serde_json::Map<String, Value> =
+            (0..tools).map(|i| (format!("t{i}"), json!({}))).collect();
+        json!({ "jsonrpc": "2.0", "id": id, "result": { "data": [
+            { "name": "docs", "authStatus": "unsupported", "tools": tools },
+        ] } })
+    }
+
+    /**
+        **The re-query behind `session.mcp.refresh`.** Nothing has come up on its own here — no
+        startup notification is fed — so the only thing that can put a `mcpServerStatus/list` on the
+        wire is the ask, and the only thing that can produce an `mcp_status` is its answer.
+
+        Falsified by removing the `refresh_mcp` override: the session inherits the trait's refusal,
+        no list is ever sent, and `awaited_list` panics.
+    */
+    #[tokio::test]
+    async fn a_refresh_asks_the_list_again_and_republishes_the_roster() {
+        let (transport, session, mut events) =
+            started(with_mcp(json!({ "docs": { "type": "http", "url": "https://d/mcp" } })), "t-1")
+                .await;
+
+        let task = tokio::spawn(async move {
+            let result = session.refresh_mcp().await;
+            (session, result)
+        });
+        let list = awaited_list(&transport).await;
+        assert_eq!(
+            list["params"],
+            json!({ "detail": "toolsAndAuthOnly", "threadId": "t-1" }),
+            "asked about this thread — the global list omits the servers thread/start added"
+        );
+        transport.feed(list_answer(&list["id"], 3));
+
+        let (session, result) = task.await.unwrap();
+        result.expect("codex answered");
+        let published = next_of(&mut events, EventKind::McpStatus).await;
+        assert_eq!(
+            published.data,
+            json!({ "servers": [
+                { "name": "docs", "status": "connected", "origin": "session", "tools": 3 },
+            ] })
+        );
+        session.stop().await.unwrap();
+    }
+
+    /**
+        **An unchanged roster is still published to whoever asked**, which is the one place the
+        refresh deliberately differs from the startup harvest.
+
+        A person who pressed refresh and received nothing has been told nothing — they cannot tell a
+        roster that is unchanged from a button that is broken. Startup keeps the change-gate because
+        nobody is waiting on it.
+
+        Falsified by dropping `|| caller == Harvest::Refresh` from `harvest_roster`: the second
+        answer changes nothing, no second event is emitted, and the `next_of` below hangs.
+    */
+    #[tokio::test]
+    async fn a_second_refresh_republishes_a_roster_that_did_not_change() {
+        let (transport, session, mut events) =
+            started(with_mcp(json!({ "docs": { "type": "http", "url": "https://d/mcp" } })), "t-1")
+                .await;
+        let session = Arc::<dyn AgentSession>::from(session);
+
+        for round in 0..2 {
+            let asking = Arc::clone(&session);
+            let task = tokio::spawn(async move { asking.refresh_mcp().await });
+            let list = spin_for(|| {
+                let sent = transport.sent();
+                let mut lists = sent
+                    .into_iter()
+                    .filter(|m| m.get("method") == Some(&json!("mcpServerStatus/list")));
+                lists.nth(round)
+            })
+            .await
+            .expect("each refresh asks its own list");
+            transport.feed(list_answer(&list["id"], 3));
+            task.await.unwrap().expect("codex answered");
+            let published = next_of(&mut events, EventKind::McpStatus).await;
+            assert_eq!(published.data["servers"][0]["tools"], json!(3), "round {round}");
+        }
+        session.stop().await.unwrap();
+    }
+
+    /// A vendor that was asked and refused reports *that*, rather than a silent success — the
+    /// difference between "this cannot be asked" and "this was asked and could not answer".
+    #[tokio::test]
+    async fn a_refresh_reports_what_the_vendor_said_when_the_list_fails() {
+        let (transport, session, _events) =
+            started(with_mcp(json!({ "docs": { "type": "http", "url": "https://d/mcp" } })), "t-1")
+                .await;
+
+        let task = tokio::spawn(async move {
+            let result = session.refresh_mcp().await;
+            (session, result)
+        });
+        let list = awaited_list(&transport).await;
+        transport.feed(json!({ "jsonrpc": "2.0", "id": list["id"], "error": {
+            "code": -32601, "message": "Method not found",
+        } }));
+
+        let (session, result) = task.await.unwrap();
+        let message = result.expect_err("a refused list is not a refresh").to_string();
+        assert!(message.contains("Method not found"), "{message}");
+        session.stop().await.unwrap();
     }
 
     /*

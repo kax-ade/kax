@@ -829,6 +829,9 @@ impl SessionManager {
                     mcp_servers: None,
                     cols: None,
                     rows: None,
+                    // A model switch never restarts on purpose. Where it must, the tier says so
+                    // and the pinned T0 ceiling refuses it — that is not this field's business.
+                    restart: None,
                 };
                 self.enqueue_rebind(&cmd.session_id, to, RebindTier::T0, false, ctx).await;
             }
@@ -879,6 +882,7 @@ impl SessionManager {
             }
             ClientCommand::SessionInput(cmd) => self.input(cmd, ctx, false).await,
             ClientCommand::SessionInterrupt(cmd) => self.interrupt(cmd, ctx).await,
+            ClientCommand::SessionMcpRefresh(cmd) => self.refresh_mcp(cmd, ctx).await,
             ClientCommand::SessionQueueRemove(cmd) => self.queue_remove(cmd, ctx),
             ClientCommand::SessionQueueClear(cmd) => self.queue_clear(cmd, ctx),
             ClientCommand::SessionQueueFlush(cmd) => self.queue_flush(cmd, ctx).await,

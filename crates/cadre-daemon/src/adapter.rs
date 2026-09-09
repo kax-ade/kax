@@ -194,6 +194,27 @@ pub trait AgentSession: Send + Sync {
         ))
     }
 
+    /// Ask the vendor for this session's MCP roster again, republishing it as an `mcp_status`.
+    ///
+    /// **Defaults to a refusal**, which is also the capability advertisement — the same shape
+    /// [`AgentSession::answer_question`] takes, and the same reason. Claude reports its roster once
+    /// on the `init` frame and has no control request that would ask for another, so it inherits
+    /// this and [`crate::ops`] reports the refusal. Re-emitting the roster already held would be
+    /// the alternative, and it would be a success that says a stale answer is a fresh one.
+    ///
+    /// A **re-query, not a reconnect**: it reports where the servers stand, and a server that
+    /// failed at startup fails again. What relaunches one is a restart (`RebindTarget.restart`).
+    ///
+    /// The answer leaves by the session's event stream rather than through this return value, so a
+    /// roster somebody asked for looks exactly like one a server coming up produced.
+    async fn refresh_mcp(&self) -> Result<(), AgentError> {
+        Err(AgentError(
+            "this agent reports its MCP servers once and cannot be asked again; restart it to \
+             reconnect them"
+                .into(),
+        ))
+    }
+
     async fn stop(&self) -> Result<(), AgentError>;
 
     /// The vendor's own session/thread id, once the agent knows it. Names the transcript to resume,

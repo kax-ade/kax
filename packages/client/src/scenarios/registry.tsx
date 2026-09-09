@@ -2687,6 +2687,13 @@ function workbenchScenario(
      */
     mcpRoster?: boolean;
     /**
+     * Run the primary session on `codex` instead of `claude`, which is what decides **which of the
+     * two refresh affordances** the MCP column draws: codex can be asked for its roster again, so
+     * each row offers a re-query; claude cannot, so each row offers a restart behind a
+     * confirmation. Only interesting with `mcpRoster`, and the reason two shots of one column exist.
+     */
+    mcpVendor?: "claude" | "codex";
+    /**
      * Enable Asset Studio on `machine-studio`, so `SessionHeader`'s plugins menu offers its editor.
      *
      * Written straight onto the store's roster row, the same fact `Controller.settlePlugins`
@@ -2781,6 +2788,7 @@ function workbenchScenario(
     store,
     claudeSession("session-editor", EDITOR_CWD, {
       machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 5,
+      ...(options.mcpVendor === undefined ? {} : { vendor: options.mcpVendor }),
       ...(options.longChatTitle
         ? { name: "Investigate why the relay reconnect handshake drops the first frame after a TURN credential refresh" }
         : {}),
@@ -11168,9 +11176,33 @@ export const SCENARIOS: Scenario[] = [
     title: "Buddy - the MCP column open",
     description:
       "The strip has been pressed: the MCP column sits in the right group as a tab named MCP, the "
-      + "session holds the left group alone, and the list reads problems first.",
+      + "session holds the left group alone, and the list reads problems first. On claude each row's "
+      + "control offers a reconnect, because claude reports its roster once and only a restart can "
+      + "change it.",
     render() {
       return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", mcpRoster: true, pressMcpStrip: true });
+    },
+  },
+  {
+    /**
+     * The same column on the vendor that *can* be asked again, which is the only difference between
+     * the two shots and the whole of what `vendorCanRequeryMcp` decides. Worth its own scenario
+     * because the control changes what it promises: "Refresh" here, "Reconnect" beside it.
+     */
+    id: "buddy-mcp-column-codex",
+    title: "Buddy - the MCP column, a codex session",
+    description:
+      "The MCP column over a codex session: each row's control re-queries the roster, because codex "
+      + "answers mcpServerStatus/list on demand. The claude shot beside this one offers a restart "
+      + "instead — the same control, the only thing the vendor makes possible.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        mcpRoster: true,
+        pressMcpStrip: true,
+        mcpVendor: "codex",
+      });
     },
   },
   {

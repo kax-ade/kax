@@ -15,7 +15,8 @@ use cadre_protocol::generated::{
     BindingSpec, EventKind, InjectedSpanKind, McpServerConfig, PermissionDecision,
     PermissionDecisionScope, RebindTier,
     PermissionWithdrawalCause, RebindTarget, Role, SessionActivityState, SessionInput,
-    SessionInterrupt, SessionLifecycleChange, SessionMode, SessionQueueClear, SessionQueueFlush,
+    SessionInterrupt, SessionLifecycleChange, SessionMcpRefresh, SessionMode, SessionQueueClear,
+    SessionQueueFlush,
     SessionQueueRemove, SessionSetPermissionMode, SessionSpawn, SessionState,
     SessionStatus, SessionSummary, SessionTakeover, SpawnArgs, Vendor, Viewer,
 };
@@ -1742,6 +1743,84 @@ impl SessionManager {
         self.interrupt_agent(&session_id, agent, ctx).await;
     }
 
+    /// `session.mcp.refresh` — ask the vendor for the session's MCP roster again.
+    ///
+    /// The answer does not come back on this reply. It arrives where every roster arrives, as an
+    /// `mcp_status` on the session's stream, so a refresh somebody asked for and one a server
+    /// coming up produced are indistinguishable to every reader — which is what lets the panel
+    /// stay a fold over the transcript rather than growing a second source of truth.
+    ///
+    /// # Refusals go to the sender, not to the stream
+    ///
+    /// [`Self::interrupt`]'s rule, for [`Self::interrupt`]'s reason: this writes nothing until it
+    /// succeeds, so a refusal is news for the person who pressed the button and for nobody else.
+    /// Putting "cannot re-query" in the transcript would mark a session that is working fine.
+    ///
+    /// The order matches the other write commands' — unknown, then state, then role — so the same
+    /// wrong state produces the same sentence whichever command asked.
+    ///
+    /// # Why an observer is refused, when this changes nothing
+    ///
+    /// A re-query mutates no vendor state, so the line is not obvious, and it is drawn here on
+    /// purpose: this makes CADRE talk to somebody else's agent on your behalf, and the reply is
+    /// broadcast to everyone watching. "Read-only" that can put a request on another person's
+    /// process and republish their roster is not read-only. An observer keeps the roster they were
+    /// already being sent, which is the same one anyone else's refresh will hand them.
+    ///
+    /// # A vendor that cannot be asked twice refuses here
+    ///
+    /// Claude reports its roster once, on the `init` frame, and has no control request that would
+    /// ask for another — so [`crate::adapter::AgentSession::refresh_mcp`] refuses by default and
+    /// this reports that refusal verbatim. Re-emitting the roster already held would be the
+    /// alternative, and it would be a lie in the shape of a success: a fresh answer to a question
+    /// the vendor was never asked. The client knows this before the click (`vendorCanRequeryMcp`)
+    /// and offers a restart instead, which is what actually reconnects a server.
+    pub(crate) async fn refresh_mcp(&self, command: SessionMcpRefresh, ctx: &ReplyContext) {
+        let session_id = command.session_id.clone();
+        let agent = self.inner.with_state(|state| {
+            if !state.summaries.contains_key(&session_id) {
+                state.reply_error(ctx, &session_id, &format!("unknown session {session_id}"), None);
+                return None;
+            }
+            match state.state_of(&session_id) {
+                SessionState::Occupied => {
+                    let message = state.occupied_refusal(&session_id);
+                    state.reply_error(ctx, &session_id, &message, None);
+                    return None;
+                }
+                SessionState::Dead => {
+                    state.reply_error(
+                        ctx,
+                        &session_id,
+                        "the session is not running, so there is nothing to ask about its MCP servers",
+                        None,
+                    );
+                    return None;
+                }
+                SessionState::Alive => {}
+            }
+            let session = state.sessions.get(&session_id)?;
+            let agent = Arc::clone(&session.agent);
+            let who = identity_of(ctx, Some(&command.user_id));
+            if state.effective_role(&session_id, &who.user_id) == Role::Observer {
+                state.reply_error(ctx, &session_id, "observer role is read-only", None);
+                return None;
+            }
+            Some(agent)
+        });
+        let Some(agent) = agent else { return };
+        if let Err(err) = agent.refresh_mcp().await {
+            self.inner.with_state(|state| {
+                state.reply_error(
+                    ctx,
+                    &session_id,
+                    &format!("could not refresh the MCP servers: {err}"),
+                    None,
+                );
+            });
+        }
+    }
+
     /// Keep the terminal notification and the command's settlement in one protected interval.
     /// A natural completion racing Stop must not dispatch a new turn in between (#646).
     pub(crate) async fn interrupt_agent(
@@ -2910,6 +2989,8 @@ impl SessionManager {
             mcp_servers: None,
             cols: None,
             rows: None,
+            // A gate change is T0 by construction — see `rebind_tier`. Nothing here restarts.
+            restart: None,
         };
         self.enqueue_rebind(&command.session_id, to, RebindTier::T0, false, ctx).await;
     }
