@@ -380,11 +380,20 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
   const activeSessionId = useSessionState((s) => s.activeSessionId);
   const activeSession = useSessionState((s) => activeSessionId ? s.sessions.get(activeSessionId) : undefined);
   const machineRows = useSessionState((s) => s.contexts.get("local")?.machines);
+  const activeMachines = useSessionState((s) => s.machines);
   const contextId = useSessionState((s) => s.active.contextId);
   // Installation always addresses this computer, independently of the selected workspace.
   const machineId = localMachineId;
   const machine = machineId ? machineRows?.get(machineId) : undefined;
-  const plugins = machine?.plugins ?? APP_CATALOG;
+  // Opening an editor follows the active workspace; installs and settings stay local.
+  const projectMachines = [...new Set(projectTargets.map((target) => target.machineId))];
+  const editorMachineId = activeSession?.machineId
+    ?? (contextId === "local" ? machineId : projectMachines.length === 1 ? projectMachines[0] : undefined);
+  const editorMachine = editorMachineId ? activeMachines.get(editorMachineId) : undefined;
+  const localPlugins = machine?.plugins ?? APP_CATALOG;
+  const plugins = [...localPlugins, ...(editorMachine?.plugins ?? [])
+    .filter((plugin) => !localPlugins.some((local) => local.manifest.id === plugin.manifest.id))
+    .map((plugin) => ({ ...plugin, enabled: false }))];
   // Which Node the daemon would run a service with, from its last `machine.node.result`. Absent
   // until the read below lands; absent never reads as "no Node".
   const nodeRuntime = machine?.nodeRuntime;
@@ -445,19 +454,19 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
     through `read`. The roster's arrival is the evidence the failure is stale.
   */
   useEffect(() => {
-    if (plugins !== undefined) setError(undefined);
-  }, [plugins]);
+    if (machine?.plugins !== undefined) setError(undefined);
+  }, [machine?.plugins]);
 
   async function setInstalled(pluginId: string, enabled: boolean, installed = enabled) {
     const current = store.getState();
     if (current.active.contextId !== contextId) return;
     const currentPlugin = machineId ? current.contexts.get("local")?.machines.get(machineId)?.plugins?.find((plugin) => plugin.manifest.id === pluginId) : undefined;
     const actionablePlugin = currentPlugin ?? APP_CATALOG.find((plugin) => plugin.manifest.id === pluginId);
-    if (!actionablePlugin) return;
     if (!installed) {
       current.setPluginInstalled(pluginId, false);
       return;
     }
+    if (!actionablePlugin) return;
     if (appOnly(actionablePlugin)) {
       if (!isPluginInstalled(current.installedPlugins, pluginId)) current.setPluginInstalled(pluginId, true);
       store.getState().setAppPluginEnabled(pluginId, enabled);
@@ -492,6 +501,7 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
    * from the active project's checkouts here, asking which when several could serve.
    */
   async function openEditor(plugin: PluginState, editor: Extract<Contribution, { kind: "editor" }>) {
+    const machineId = editorMachineId;
     if (!machineId) return;
     const requestedFrom = getWorkspaceRoute();
     const mine = generation.current;
@@ -503,7 +513,7 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
     const hasProject = contributionOffered(plugin, editor.id, "project", store.getState().installedPlugins)
       && projectTargets.some((target) => target.machineId === machineId
         && contributionAvailability(store.getState(), action, { machineId, workspacePath: target.workspacePath }) === undefined);
-    const known = editor.scope.max !== "machine" && !hasProject && activeSession?.machineId === machineId
+    const known = contributionScope(plugin.manifest, editor.id)?.max !== "machine" && !hasProject && activeSession?.machineId === machineId
       ? { machineId, workspacePath: activeSession.cwd || undefined, sessionId: activeSession.sessionId }
       : { machineId };
     try {
@@ -608,9 +618,11 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
     && plugin.manifest.contributions.some((contribution) => contribution.kind === "service" && (contribution.runtime ?? "node") === "node");
 
   const actionButtons = (plugin: PluginState) => {
-    const editors = plugin.manifest.contributions.filter((c): c is Extract<Contribution, { kind: "editor" }> => c.kind === "editor");
+    const editorPlugin = editorMachine?.plugins?.find((candidate) => candidate.manifest.id === plugin.manifest.id);
+    const editors = (editorPlugin ?? plugin).manifest.contributions.filter((c): c is Extract<Contribution, { kind: "editor" }> => c.kind === "editor");
     const editor = editors[0];
     const busy = busyIds.has(plugin.manifest.id);
+    const locallyAvailable = localPlugins.some((local) => local.manifest.id === plugin.manifest.id);
     const installed = isInstalled(plugin);
     const pending = pendingActions.get(plugin.manifest.id);
     const action = installed ? "uninstall" : "install";
@@ -625,20 +637,21 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
     // Offerable from where this page stands: with the active chat (session level), or for one of
     // the active project's checkouts on this machine (project level) -- the resolver asks which.
     const state = store.getState();
+    const machineId = editorMachineId;
     const sessionMatches = activeSession !== undefined && activeSession.machineId === machineId;
     const openButtons = editors.map((entry) => {
       const action = { pluginId: plugin.manifest.id, contributionId: entry.id, title: entry.title };
-      const offered = (level: "machine" | "project" | "session") => contributionOffered(plugin, entry.id, level, state.installedPlugins);
+      const offered = (level: "machine" | "project" | "session") => editorPlugin !== undefined && contributionOffered(editorPlugin, entry.id, level, state.installedPlugins);
       const withChat = machineId !== undefined && sessionMatches && offered("session")
         && contributionAvailability(state, action, { machineId, workspacePath: activeSession.cwd || undefined, sessionId: activeSession.sessionId }) === undefined;
       const forProject = machineId !== undefined && offered("project")
         && projectTargets.some((target) => target.machineId === machineId && contributionAvailability(state, action, { machineId, workspacePath: target.workspacePath }) === undefined);
       const forMachine = machineId !== undefined && offered("machine")
         && contributionAvailability(state, action, { machineId }) === undefined;
-      if (offline || busy || !(withChat || forProject || forMachine)) return null;
+      if (busy || !(withChat || forProject || forMachine)) return null;
       return <Button key={entry.id} size="sm" variant="default" className="h-7 rounded-full px-3 text-xs"
         aria-label={t("workspace.pluginStore.openAria", { plugin: editors.length > 1 ? entry.title : plugin.manifest.name })}
-        onClick={() => void openEditor(plugin, entry)}>
+        onClick={() => void openEditor(editorPlugin!, entry)}>
         {editors.length > 1 ? entry.title : t("workspace.pluginStore.open")}
       </Button>;
     });
@@ -649,7 +662,7 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
           size="sm"
           variant={installed ? "outline" : "default"}
           className={cn("h-7 rounded-full px-3 text-xs", installed && "bg-zinc-200 text-zinc-800 shadow-none hover:bg-zinc-300 hover:text-zinc-900 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700 dark:hover:text-zinc-100")}
-          disabled={busy || (!installed && !appOnly(plugin) && (!writable || offline))}
+          disabled={busy || (!installed && (!locallyAvailable || (!appOnly(plugin) && (!writable || offline))))}
           aria-label={actionAria}
           aria-busy={busy}
           onClick={() => void setInstalled(plugin.manifest.id, !installed)}
@@ -659,7 +672,7 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
         {installed && (!isEnabled(plugin) || editor === undefined) ? (
           <Button size="sm" variant={isEnabled(plugin) ? "outline" : "default"}
             className={cn("h-7 rounded-full px-3 text-xs", isEnabled(plugin) && "bg-zinc-200 text-zinc-800 shadow-none hover:bg-zinc-300 hover:text-zinc-900 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700 dark:hover:text-zinc-100")}
-            disabled={busy || (!appOnly(plugin) && (!writable || offline))}
+            disabled={busy || !locallyAvailable || (!appOnly(plugin) && (!writable || offline))}
             aria-busy={busy && (pending === "disable" || pending === "enable")}
             aria-label={t(isEnabled(plugin) ? "workspace.pluginStore.disableAria" : "workspace.pluginStore.enableAria", { plugin: plugin.manifest.name })}
             onClick={() => void setInstalled(plugin.manifest.id, !isEnabled(plugin), true)}>

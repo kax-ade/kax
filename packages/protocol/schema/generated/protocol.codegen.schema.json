@@ -1138,6 +1138,9 @@
           "$ref": "#/$defs/SessionInterrupt"
         },
         {
+          "$ref": "#/$defs/SessionMcpRefresh"
+        },
+        {
           "$ref": "#/$defs/SessionInput"
         },
         {
@@ -6857,6 +6860,9 @@
         },
         "rows": {
           "$ref": "#/$defs/Shared_cols"
+        },
+        "restart": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -8239,6 +8245,27 @@
         "type",
         "sessionId",
         "status"
+      ],
+      "additionalProperties": false
+    },
+    "SessionMcpRefresh": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.mcp.refresh"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "userId"
       ],
       "additionalProperties": false
     },

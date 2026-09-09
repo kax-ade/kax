@@ -178,6 +178,32 @@ export const SessionInterrupt = z.object({
 });
 export type SessionInterruptMsg = z.infer<typeof SessionInterrupt>;
 
+/**
+ * Ask the vendor for this session's MCP roster again.
+ *
+ * A **re-query, not a reconnect**, and the distinction is the whole reason this message is small.
+ * It reports where the servers stand right now; a server that failed to start is still failed
+ * afterwards, only freshly so. What relaunches a failed server is a restart, which is
+ * {@link RebindTarget.restart} and is priced accordingly — this one costs a request.
+ *
+ * **Session-wide, with no server name on it.** Both vendors that report a roster report all of it
+ * at once (codex's `mcpServerStatus/list`; claude's `init` frame), so a name here would be a
+ * parameter the daemon could only ignore — and a field that is ignored is a promise the wire does
+ * not keep. A UI that puts the control on one row is welcome to; it is asking about the list.
+ *
+ * `userId` for the reason {@link SessionInterrupt} carries one: acting on someone else's session is
+ * a write, so it is role-checked, and over the relay the stamped identity wins.
+ *
+ * Refused, never silently ignored, on a vendor that cannot be asked twice — see
+ * `vendorCanRequeryMcp`, which lets a client know that before the click rather than after it.
+ */
+export const SessionMcpRefresh = z.object({
+  type: z.literal("session.mcp.refresh"),
+  sessionId: SessionId,
+  userId: UserId,
+});
+export type SessionMcpRefreshMsg = z.infer<typeof SessionMcpRefresh>;
+
 export const SessionInput = z.object({
   type: z.literal("session.input"),
   sessionId: SessionId,
@@ -908,6 +934,10 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // Additive: a daemon that predates it drops what it cannot parse, and a client that gets no
   // `state_update` back learns the turn was not stopped here.
   SessionInterrupt,
+  // Additive: a daemon that predates it drops what it cannot parse, and a client that gets no
+  // fresh `mcp_status` back learns this machine cannot re-query — which is the safe way round,
+  // because the roster it could not refresh is the one it was already showing.
+  SessionMcpRefresh,
   SessionInput,
   // Additive: a daemon that predates them drops what it cannot parse, and a client whose
   // `queueWhenBusy` was likewise ignored never has a queue to remove anything from.

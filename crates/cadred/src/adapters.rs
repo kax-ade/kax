@@ -406,6 +406,16 @@ impl dm::AgentSession for BridgedSession {
         self.inner.answer_question(request_id, &translated).await.map_err(|e| agent_error(&e))
     }
 
+    /// Forwarded, so the driver's own refusal text is what the client reads.
+    ///
+    /// **Not defaulted away here.** Both traits default this method to a refusal, so omitting the
+    /// line would compile and would answer for codex — the one driver that *can* re-query — with
+    /// the sentence that says it cannot. That is the flattening the `supports` bridge below warns
+    /// about, in the one place where the two defaults happen to agree.
+    async fn refresh_mcp(&self) -> Result<(), dm::AgentError> {
+        self.inner.refresh_mcp().await.map_err(|e| agent_error(&e))
+    }
+
     async fn stop(&self) -> Result<(), dm::AgentError> {
         self.inner.stop().await.map_err(|e| agent_error(&e))
     }

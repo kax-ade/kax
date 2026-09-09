@@ -20,14 +20,11 @@
  * immediately before its upstream client.
  */
 import { readFileSync } from "node:fs";
-import { readFile, rm, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin, type UserConfigFnObject } from "vite";
 import base from "./vite.config";
-// @ts-expect-error plain ESM shared with the build scripts
-import { patchUpstream } from "./scripts/plugin-frame-upstream.mjs";
+import { frameAssembly, type FrameSpec } from "./plugin-frame-assembly";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 
@@ -36,77 +33,18 @@ const __dirname = fileURLToPath(new URL(".", import.meta.url));
  * and emitting) and `scripts/build-plugin-frames.mjs` (building) read too. Keys are the document
  * names under `dist-plugin/` and `/plugin-frames/`.
  */
-const PLUGIN_FRAMES = JSON.parse(readFileSync(resolve(__dirname, "plugin-frames.json"), "utf8")) as Record<string, {
-  entry: string;
-  upstream?: string;
-  bootstrap?: string[];
-  package?: string;
-}>;
-
+const PLUGIN_FRAMES = JSON.parse(readFileSync(resolve(__dirname, "plugin-frames.json"), "utf8")) as Record<string, FrameSpec>;
 const FRAME = process.env.CADRE_PLUGIN_FRAME ?? "asset-studio";
 const spec = PLUGIN_FRAMES[FRAME];
 if (spec === undefined) throw new Error(`CADRE_PLUGIN_FRAME=${FRAME} names no plugin frame; one of: ${Object.keys(PLUGIN_FRAMES).join(", ")}`);
 
-const singleFile: Plugin = {
-  name: "cadre-plugin-frame-single-file",
-  apply: "build",
-  enforce: "post",
-  // After every other plugin has written its files: Vite's own import-analysis pass rewrites
-  // `__VITE_PRELOAD__` in `generateBundle` *after* user plugins, so the assembly reads the finished
-  // files from disk rather than the in-memory chunks.
-  async closeBundle() {
-    const outDir = resolve(__dirname, "dist-plugin");
-    const page = join(outDir, spec.entry);
-    let html = await readFile(page, "utf8");
-    const taken: string[] = [];
-    const take = async (url: string) => {
-      const file = join(outDir, url.replace(/^\//, ""));
-      taken.push(file);
-      return await readFile(file, "utf8");
-    };
-    for (const match of [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"[^>]*><\/script>/g)]) {
-      // `</script` inside the code would end the element early; `<\/script` is the same string to JS.
-      // A function replacer: a megabyte of JS is bound to contain `$'` or `$&`, which a string
-      // replacement would expand into pieces of the surrounding document.
-      const code = (await take(match[1]!)).replace(/<\/script/gi, "<\\/script");
-      html = html.replace(match[0], () => `<script type="module">${code}</script>`);
-    }
-    for (const match of [...html.matchAll(/<link\b[^>]*\brel="stylesheet"[^>]*\bhref="([^"]+)"[^>]*>/g)]) {
-      const css = await take(match[1]!);
-      html = html.replace(match[0], () => `<style>${css}</style>`);
-    }
-    html = html.replace(/[ \t]*<link\b[^>]*\brel="modulepreload"[^>]*>\n?/g, "");
-    if (spec.upstream !== undefined || spec.bootstrap !== undefined) {
-      if (spec.package === undefined) throw new Error(`plugin frame ${FRAME} names an upstream script but no package to resolve it from`);
-      const packageRequire = createRequire(resolve(__dirname, `node_modules/${spec.package}/package.json`));
-      const bootstrapOverride = process.env.CADRE_PLUGIN_BOOTSTRAP_PATH;
-      if (bootstrapOverride !== undefined && (spec.bootstrap?.length ?? 0) !== 1) {
-        throw new Error("CADRE_PLUGIN_BOOTSTRAP_PATH requires a frame with exactly one bootstrap script");
-      }
-      const scripts = await Promise.all((spec.bootstrap ?? []).map(async (entry) => {
-        const path = bootstrapOverride === undefined ? packageRequire.resolve(entry) : resolve(bootstrapOverride);
-        if (bootstrapOverride !== undefined) console.log(`[cadre] ${FRAME} frame uses local bootstrap ${path}`);
-        return (await readFile(path, "utf8")).replace(/<\/script/gi, "<\\/script");
-      }));
-      if (spec.upstream !== undefined) {
-        // Counted source patches adapt APIs that cannot work in an opaque frame; a changed upstream
-        // release fails the build instead of silently leaving a dead dialog or network path.
-        const override = process.env.CADRE_PLUGIN_UPSTREAM_PATH;
-        const upstreamPath = override === undefined ? packageRequire.resolve(spec.upstream) : resolve(override);
-        if (override !== undefined) console.log(`[cadre] ${FRAME} frame uses local upstream ${upstreamPath}`);
-        const upstream = patchUpstream(FRAME, await readFile(upstreamPath, "utf8"));
-        scripts.push(upstream.replace(/<\/script/gi, "<\\/script"));
-      }
-      html = html.replace(/<\/script>/, () => `</script>\n${scripts.map((script) => `<script type="module">${script}</script>`).join("\n")}`);
-    }
-    if (/<(script|link)\b[^>]*\b(src|href)="\/assets\//.test(html)) throw new Error("plugin frame still references /assets/ after inlining");
-    if (/url\((["']?)\/assets\//.test(html)) throw new Error("plugin frame still references an /assets/ file from CSS or JS after inlining");
-    await writeFile(page, html);
-    for (const file of taken) await rm(file, { force: true });
-    await rm(join(outDir, "assets"), { recursive: true, force: true });
-    await rm(join(outDir, "favicon.png"), { force: true });
-  },
-};
+/** The assembly for the frame this invocation was asked to build. */
+const singleFile = frameAssembly({
+  frame: FRAME,
+  spec,
+  outDir: resolve(__dirname, "dist-plugin"),
+  packageRoot: __dirname,
+});
 
 export default defineConfig(async (env) => {
   const config = await (base as UserConfigFnObject)(env);

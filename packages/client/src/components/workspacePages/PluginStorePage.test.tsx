@@ -793,6 +793,52 @@ describe("PluginStorePage", () => {
     expect(screen.queryByRole("combobox", { name: "machine whose plugins to show" })).toBeNull();
   });
 
+  it("opens an installed remote editor while the local daemon is unavailable", async () => {
+    const store = seed({ plugins: [enabled(true)], remote: true, session: true, remoteManage: false });
+    const activeController = controller();
+    localBridge.create.mockReturnValue({ load: async () => { throw new Error("Local unavailable"); }, dispose: vi.fn(), controller: activeController });
+    mount(store, activeController);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Open Asset Studio" }));
+    expect(pluginEditor.open).toHaveBeenCalledWith(
+      expect.objectContaining({ pluginId: "asset-studio", machineId: "m-1", sessionId: "s-1", contextId: SERVER.serverId }),
+      "m-1", "Asset Studio");
+    expect(activeController.setMachinePluginEnabled).not.toHaveBeenCalled();
+    expect(store.getState().active.contextId).toBe(SERVER.serverId);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Uninstall Asset Studio" }));
+    expect(store.getState().installedPlugins).not.toContain("asset-studio");
+    expect(activeController.setMachinePluginEnabled).not.toHaveBeenCalled();
+  });
+
+  it("opens a remote editor whose older roster omits contribution scope", async () => {
+    const legacy = JSON.parse(JSON.stringify(enabled(true))) as MachinePluginStateMsg;
+    for (const contribution of legacy.manifest.contributions) Reflect.deleteProperty(contribution, "scope");
+    const store = seed({ plugins: [legacy], remote: true, session: true });
+    localBridge.create.mockReturnValue({ load: async () => {}, dispose: vi.fn(), controller: controller() });
+    mount(store);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Open Asset Studio" }));
+    expect(pluginEditor.open).toHaveBeenCalledWith(
+      expect.objectContaining({ machineId: "m-1", sessionId: "s-1", contextId: SERVER.serverId }),
+      "m-1", "Asset Studio");
+  });
+
+  it("disables local installation for an app plugin advertised only by the remote machine", async () => {
+    const remoteTheme = { ...THEME_PLUGIN, manifest: { ...THEME_PLUGIN.manifest, id: "remote-only-theme", name: "Remote Theme" } };
+    const store = seed({ plugins: [enabled(true), remoteTheme], remote: true, session: true });
+    localBridge.create.mockReturnValue({ load: async () => {}, dispose: vi.fn(), controller: controller() });
+    mount(store);
+    expect(await screen.findByRole("button", { name: "Install Remote Theme" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Install Desktop Pet" })).toHaveProperty("disabled", false);
+  });
+
+  it("does not open a remote editor disabled on its target machine", async () => {
+    const store = seed({ plugins: [enabled(false)], remote: true, session: true });
+    store.getState().seedInstalledPlugins(["asset-studio"]);
+    localBridge.create.mockReturnValue({ load: async () => {}, dispose: vi.fn(), controller: controller() });
+    mount(store);
+    await screen.findByRole("button", { name: "View details for Asset Studio" });
+    expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
+  });
+
   it("does not fall back to remote machines when Local is unavailable", async () => {
     const store = seed({ plugins: [PLUGIN], remote: true });
     const activeController = controller();

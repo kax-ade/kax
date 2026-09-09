@@ -407,6 +407,7 @@ async fn a_t0_rebind_that_interrupts_a_turn_reports_the_cancellation_and_not_the
                     mcp_servers: None,
                     cols: None,
                     rows: None,
+                    restart: None,
                 },
                 accept_tier: RebindTier::T0,
                 interrupt: true,
