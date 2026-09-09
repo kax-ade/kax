@@ -264,6 +264,9 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Verify UI Studio source matches the shipped plugin
+        run: pnpm --filter ui-studio verify:vendor
+
       - name: Typecheck
         run: pnpm typecheck
 
