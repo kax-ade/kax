@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachineProvider, Vendor } from "@cadre/protocol";
@@ -57,6 +57,11 @@ function signedIn(vendor: Vendor): MachineProvider {
 
 function signedOut(vendor: Vendor): MachineProvider {
   return { vendor, mode: "cli", profiles: [], reference: { entries: [] } } as unknown as MachineProvider;
+}
+
+/** Signed in, and a real turn against it failed — the state the probe exists to expose. */
+function broken(vendor: Vendor, error: string): MachineProvider {
+  return { ...signedIn(vendor), probe: { state: "fail", route: "cli", error } } as MachineProvider;
 }
 
 function snapshot(providers: MachineProvider[]): MachineProvidersSnapshot {
@@ -122,7 +127,10 @@ function mount(options: {
   providers?: MachineProvider[];
 } = {}) {
   const readMachineProviders = vi.fn(async () => snapshot(options.providers ?? []));
-  const controller = { readMachineProviders } as unknown as Controller;
+  // The page asks for a verdict on mount, so every case needs one — and answering with the same
+  // snapshot keeps the ask invisible to the cases that are about something else.
+  const probeMachineProviders = vi.fn(async () => snapshot(options.providers ?? []));
+  const controller = { readMachineProviders, probeMachineProviders } as unknown as Controller;
   render(
     <PlatformProvider value={desktopPlatform()}>
       <AppProvider value={{ store: options.store ?? localStore(), controller }}>
@@ -132,7 +140,7 @@ function mount(options: {
       </AppProvider>
     </PlatformProvider>,
   );
-  return { readMachineProviders };
+  return { readMachineProviders, probeMachineProviders };
 }
 
 /** Which step the page is offering, read the way a screen reader would. */
@@ -301,7 +309,10 @@ describe("LocalHomePage", () => {
           <AppProvider
             value={{
               store: localStore({ connected: false }),
-              controller: { readMachineProviders: vi.fn(async () => snapshot([])) } as unknown as Controller,
+              controller: {
+                readMachineProviders: vi.fn(async () => snapshot([])),
+                probeMachineProviders: vi.fn(async () => snapshot([])),
+              } as unknown as Controller,
             }}
           >
             <LocalDaemonContext.Provider value={daemon}>
@@ -371,7 +382,12 @@ describe("LocalHomePage", () => {
           <AppProvider
             value={{
               store: localStore({ capabilities: ["claude"] }),
-              controller: { readMachineProviders } as unknown as Controller,
+              controller: {
+                readMachineProviders,
+                // Answers with the same never-settling promise shape is unnecessary here: this case is
+                // about the *read* latch, and a probe that resolves immediately leaves it alone.
+                probeMachineProviders: vi.fn(async () => snapshot([])),
+              } as unknown as Controller,
             }}
           >
             <LocalDaemonContext.Provider value={daemonAt("running")}>
@@ -413,5 +429,87 @@ describe("LocalHomePage", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("asks the machine to prove an agent works, once, without forcing it", async () => {
+    const { probeMachineProviders } = mount({
+      store: localStore({ capabilities: ["claude"], projects: 1 }),
+      providers: [broken("claude", "401 Unauthorized")],
+    });
+    await waitFor(() => expect(probeMachineProviders).toHaveBeenCalledTimes(1));
+    // Unforced: an automatic ask must be answerable from the daemon's cache, or a page render would
+    // bill somebody every time it opened.
+    expect(probeMachineProviders.mock.calls[0]?.[1]).toBeUndefined();
+  });
+
+  /**
+   * The warning's three properties, in the order they matter: it says which vendor and why in the
+   * **vendor's own words**, it does not block anything, and closing it is "not now" rather than
+   * "never".
+   */
+  it("warns about a vendor whose test failed, without blocking the machine", async () => {
+    mount({
+      store: localStore({ capabilities: ["claude"], projects: 1 }),
+      providers: [broken("claude", "401 Unauthorized")],
+    });
+
+    await waitFor(() => expect(screen.getByTestId("agent-warning")).toBeDefined());
+    expect(screen.getByText(/401 Unauthorized/)).toBeDefined();
+    // Not a gate: the machine is set up by the checklist's reckoning, so the hub is what is on
+    // screen — New chat and all.
+    expect(screen.getByLabelText("start a new chat on this machine")).toBeDefined();
+
+    await userEvent.setup().click(screen.getByLabelText("hide this warning"));
+    expect(screen.queryByTestId("agent-warning")).toBeNull();
+  });
+
+  /**
+   * §D7, and the reason it is a test rather than a comment: a dismissal that persisted would be
+   * dismissed once in the first ten seconds and the machine would never mention it again.
+   */
+  it("brings the warning back on the next mount", async () => {
+    const options = {
+      store: localStore({ capabilities: ["claude"], projects: 1 }),
+      providers: [broken("claude", "401 Unauthorized")],
+    };
+    mount(options);
+    await waitFor(() => expect(screen.getByTestId("agent-warning")).toBeDefined());
+    await userEvent.setup().click(screen.getByLabelText("hide this warning"));
+    expect(screen.queryByTestId("agent-warning")).toBeNull();
+
+    cleanup();
+    mount({ ...options, store: localStore({ capabilities: ["claude"], projects: 1 }) });
+    await waitFor(() => expect(screen.getByTestId("agent-warning")).toBeDefined());
+  });
+
+  it("warns when nothing is configured at all, and says so in different words", async () => {
+    mount({
+      store: localStore({ capabilities: ["claude"] }),
+      providers: [signedOut("claude")],
+    });
+    await waitFor(() => expect(screen.getByTestId("agent-warning")).toBeDefined());
+    expect(screen.getByText("No agent is set up on this machine")).toBeDefined();
+  });
+
+  it("says nothing about agents while the engine is down", async () => {
+    // Every vendor is `unknown` with no daemon to ask, and "no agent is set up" built out of that
+    // silence would be an accusation rather than a report.
+    mount({ daemon: daemonAt("stopped"), store: localStore({ connected: false }) });
+    await waitFor(() => expect(offered()).toBe("engine"));
+    expect(screen.queryByTestId("agent-warning")).toBeNull();
+  });
+
+  it("re-tests with force when the reader presses the warning's button", async () => {
+    const { probeMachineProviders } = mount({
+      store: localStore({ capabilities: ["claude"], projects: 1 }),
+      providers: [broken("claude", "401 Unauthorized")],
+    });
+    await waitFor(() => expect(probeMachineProviders).toHaveBeenCalledTimes(1));
+
+    await userEvent.setup().click(screen.getByText("Test again"));
+    // `force`, because an unforced retry would be answered from the very cache entry the reader is
+    // disputing — the same failure reported again without anything having been re-tested.
+    await waitFor(() => expect(probeMachineProviders).toHaveBeenCalledTimes(2));
+    expect(probeMachineProviders.mock.calls[1]?.[1]).toEqual({ force: true });
   });
 });

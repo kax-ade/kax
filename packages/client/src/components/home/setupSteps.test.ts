@@ -4,6 +4,7 @@ import {
   agentStatus,
   agentStatuses,
   agentToOffer,
+  agentsToWarnAbout,
   isSetUp,
   setupSteps,
   type SetupInput,
@@ -163,12 +164,100 @@ describe("agentStatus", () => {
   });
 
   it("reads an empty reference as signed out and a filled one as signed in", () => {
-    expect(agentStatus("claude", { capabilities: ["claude"] }, [signedIn("claude")]).state).toBe("ready");
+    expect(agentStatus("claude", { capabilities: ["claude"] }, [signedIn("claude")]).state).toBe("configured");
     expect(agentStatus("claude", { capabilities: ["claude"] }, [signedOut("claude")]).state).toBe("no-credential");
     // A daemon that reports no reference at all for a vendor it can launch: read as signed out, so
     // the offer is made. See `hasCredential` on why that asymmetry is the safe one.
     expect(agentStatus("claude", { capabilities: ["claude"] }, [{ vendor: "claude", mode: "cli", profiles: [] } as unknown as MachineProvider]).state)
       .toBe("no-credential");
+  });
+
+  /**
+   * The probe's whole contribution: *configured* and *working* are two claims, and only the second
+   * is evidence.
+   */
+  it("separates a vendor that is configured from one a real turn has proved", () => {
+    const withProbe = (probe: MachineProvider["probe"]): MachineProvider[] => [
+      { ...signedIn("claude"), ...(probe === undefined ? {} : { probe }) },
+    ];
+    const state = (probe: MachineProvider["probe"]) =>
+      agentStatus("claude", { capabilities: ["claude"] }, withProbe(probe)).state;
+
+    expect(state({ state: "pass", route: "cli" })).toBe("verified");
+    expect(state({ state: "fail", route: "cli", error: "401" })).toBe("broken");
+    // Asked-but-unanswered and never-asked are both *configured* here, deliberately: this page does
+    // not gate on the verdict, so a pending probe must not make a signed-in vendor look worse than
+    // it did before the feature existed.
+    expect(state({ state: "unprobed", route: "cli" })).toBe("configured");
+    expect(state({ state: "probing", route: "cli" })).toBe("configured");
+    expect(state(undefined)).toBe("configured");
+  });
+
+  it("carries the vendor's own error for a failed turn, never a sentence of ours", () => {
+    const reason = "Invalid bearer token";
+    const status = agentStatus("claude", { capabilities: ["claude"] }, [
+      { ...signedIn("claude"), probe: { state: "fail", route: "profile", error: reason } },
+    ]);
+    expect(status.reason).toBe(reason);
+  });
+
+  /**
+   * Gemini is the one vendor a probe can say something new about: `READS_A_REFERENCE` is false for
+   * it, so before this there was no evidence about it anywhere — only launchability.
+   */
+  it("lets a probe answer for the vendor no reference can", () => {
+    const gemini = (probe: MachineProvider["probe"]): MachineProvider[] => [
+      { vendor: "gemini", mode: "cli", profiles: [], ...(probe === undefined ? {} : { probe }) },
+    ];
+    const state = (probe: MachineProvider["probe"]) =>
+      agentStatus("gemini", { capabilities: ["gemini"] }, gemini(probe)).state;
+    expect(state({ state: "pass", route: "cli" })).toBe("verified");
+    expect(state({ state: "fail", route: "cli", error: "no API key" })).toBe("broken");
+    expect(state(undefined)).toBe("configured");
+  });
+
+  /**
+   * §D6, and the reason it is worth a test of its own: the temptation is to make `verified` the bar
+   * once it exists. It is not — a failed probe warns and disables the picker entry, and gates
+   * nothing here.
+   */
+  it("does not let a failed probe block setup", () => {
+    const steps = setupSteps({
+      connected: true,
+      machine: { capabilities: ["claude"] },
+      providers: [{ ...signedIn("claude"), probe: { state: "fail", route: "cli", error: "401" } }],
+      projectCount: 1,
+    });
+    expect(isSetUp(steps)).toBe(true);
+  });
+
+  it("warns about a broken vendor, and about a machine with nothing configured at all", () => {
+    const broken = agentStatuses({ capabilities: ["claude"] }, [
+      { ...signedIn("claude"), probe: { state: "fail", route: "cli", error: "401" } },
+    ]);
+    expect(agentsToWarnAbout(broken).broken.map((agent) => agent.vendor)).toEqual(["claude"]);
+    // Configured, so this is not the "nothing is set up" case even though it is broken.
+    expect(agentsToWarnAbout(broken).noneConfigured).toBe(false);
+
+    const none = agentStatuses({ capabilities: ["claude"] }, [signedOut("claude")]);
+    expect(agentsToWarnAbout(none)).toEqual({ broken: [], noneConfigured: true });
+
+    // A working Claude does not silence a broken Codex: the reader who picks Codex tomorrow is who
+    // this warning is for.
+    const mixed = agentStatuses({ capabilities: ["claude", "codex"] }, [
+      { ...signedIn("claude"), probe: { state: "pass", route: "cli" } },
+      { ...signedIn("codex"), probe: { state: "fail", route: "cli", error: "expired" } },
+    ]);
+    expect(agentsToWarnAbout(mixed).broken.map((agent) => agent.vendor)).toEqual(["codex"]);
+    expect(agentsToWarnAbout(mixed).noneConfigured).toBe(false);
+
+    // And an uninstalled vendor is an absence rather than a fault — the setup step offers to install
+    // it, and a banner about every vendor somebody chose not to have would be permanent noise.
+    const absent = agentStatuses(
+      { capabilities: ["claude"], unavailable: [{ vendor: "codex", reason: "not found" }] },
+      [{ ...signedIn("claude"), probe: { state: "pass", route: "cli" } }],
+    );
+    expect(agentsToWarnAbout(absent)).toEqual({ broken: [], noneConfigured: false });
   });
 
   it("recommends signing in over installing, whatever the list order", () => {
@@ -211,9 +300,9 @@ describe("agentStatus", () => {
    * and the provider poll ran for the life of the page.
    */
   it("judges a vendor CADRE reads nothing for on launchability alone", () => {
-    expect(agentStatus("gemini", { capabilities: ["gemini"] }, []).state).toBe("ready");
+    expect(agentStatus("gemini", { capabilities: ["gemini"] }, []).state).toBe("configured");
     // And without waiting for a read that could not speak to it either way.
-    expect(agentStatus("gemini", { capabilities: ["gemini"] }, undefined).state).toBe("ready");
+    expect(agentStatus("gemini", { capabilities: ["gemini"] }, undefined).state).toBe("configured");
     // Still `missing` when the daemon says it cannot launch it — launchability is the whole test.
     expect(agentStatus("gemini", { capabilities: [], unavailable: [{ vendor: "gemini", reason: "not found" }] }, []).state)
       .toBe("missing");

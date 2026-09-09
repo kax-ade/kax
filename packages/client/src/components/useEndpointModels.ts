@@ -74,9 +74,124 @@ export function rememberEndpointModels(machineId: string, snapshot: MachineProvi
   for (const notify of [...listeners]) notify();
 }
 
+/**
+ * Machines this window has already asked for a probe, so the ask happens **once**.
+ *
+ * # Why a latch is needed on top of the daemon's own cache
+ *
+ * The daemon refuses to spend a turn for inputs it already has a verdict for, so a repeated ask is
+ * usually free — but free is not the same as *instant*. An unforced ask still crosses the wire, and
+ * it still waits behind any turn already running, so a hook that re-asked on every render would
+ * queue requests behind a cold `claude` for as long as a menu was open.
+ *
+ * It also closes the one loop this design could have: a vendor the machine cannot launch is never
+ * probed and therefore stays `unprobed` for ever, so "ask while anything is unprobed" without a
+ * latch would ask again on every answer.
+ *
+ * Module-level and keyed by machine, like {@link answers}, so a split editor's two panes and a
+ * menu's six rows are one ask.
+ */
+const probed = new Set<string>();
+
 /** Test seam: forget every read, so a case can count the requests its own render makes. */
 export function resetEndpointModelsCache(): void {
   answers.clear();
+  probed.clear();
+}
+
+/**
+ * **One machine's whole provider snapshot**, from the shared cache — the read
+ * {@link useEndpointModels} was already making, given a name so other readers can have it too.
+ *
+ * Extracted rather than duplicated because the second reader is the new-chat provider picker, which
+ * needs `MachineProvider.probe` from the very frame this hook already holds. A second hook with its
+ * own cache would double the round trips and give the menu and the line under its rows two different
+ * readings of one machine.
+ */
+export function useMachineProviders(
+  machineId: string,
+  enabled: boolean,
+): MachineProvidersSnapshot | undefined {
+  const controller = useController();
+  /** The answer **and the machine it is about** — see {@link useEndpointModels}'s own note. */
+  const [read, setRead] = useState<{ key: string; snapshot: MachineProvidersSnapshot | undefined } | undefined>();
+  const [generation, setGeneration] = useState(0);
+  useEffect(() => {
+    const notify = () => setGeneration((n) => n + 1);
+    listeners.add(notify);
+    return () => {
+      listeners.delete(notify);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!enabled || machineId === "") return;
+    let answer = answers.get(machineId);
+    if (answer === undefined) {
+      answer = controller.readMachineProviders(machineId).catch(() => {
+        // Not an answer, so it must not be remembered as one — see `answers`.
+        answers.delete(machineId);
+        return undefined;
+      });
+      answers.set(machineId, answer);
+    }
+    let live = true;
+    void answer.then((snapshot) => {
+      if (live) setRead({ key: machineId, snapshot });
+    });
+    return () => {
+      live = false;
+    };
+  }, [controller, enabled, machineId, generation]);
+
+  return read === undefined || read.key !== machineId ? undefined : read.snapshot;
+}
+
+/**
+ * The same snapshot, **and a probe asked for once** when the machine has vendors it has not verified.
+ *
+ * # Why the picker asks rather than waiting to be told
+ *
+ * Because the gate it feeds refuses an unverified vendor, so a menu that only ever *read* would
+ * disable every vendor on a machine nobody had probed — permanently, with no control in the menu
+ * able to change it. Asking is what makes `unprobed` a state that resolves in seconds instead of a
+ * lock-out. The open box asks too; between them they spend at most one turn per vendor, because the
+ * daemon answers a still-valid verdict from its cache.
+ *
+ * Unforced, always. `force` belongs to a person pressing **Test**, and a menu opening is not that.
+ *
+ * The result is pushed back through {@link rememberEndpointModels}, so every other mounted picker
+ * gets the verdicts without a second round trip.
+ */
+export function useProbedProviders(
+  machineId: string,
+  enabled: boolean,
+): MachineProvidersSnapshot | undefined {
+  const controller = useController();
+  const snapshot = useMachineProviders(machineId, enabled);
+
+  useEffect(() => {
+    if (!enabled || machineId === "" || snapshot === undefined) return;
+    if (probed.has(machineId)) return;
+    /*
+      Nothing to ask for when the daemon reports no verdicts at all: an absent `probe` on every row
+      is a daemon that predates the command, and sending it one would be a request it drops and a
+      client timeout for an answer that was never coming. That machine's vendors stay selectable —
+      the lock-out guard — so there is nothing a probe could improve.
+    */
+    if (!snapshot.providers.some((provider) => provider.probe?.state === "unprobed")) return;
+    probed.add(machineId);
+    void controller
+      .probeMachineProviders(machineId)
+      .then((fresh) => rememberEndpointModels(machineId, fresh))
+      .catch(() => {
+        // Left latched. A probe that could not be sent is a machine that is not answering, and
+        // retrying on every render would be a request loop against an unreachable daemon. The next
+        // mount re-arms it, which is the same bargain `answers` makes for a failed read.
+      });
+  }, [controller, enabled, machineId, snapshot]);
+
+  return snapshot;
 }
 
 /**
@@ -106,51 +221,15 @@ export function resetEndpointModelsCache(): void {
  * disabled has nothing to describe.
  */
 export function useEndpointModels(machineId: string, vendor: Vendor | undefined, enabled: boolean): EndpointModels {
-  const controller = useController();
-  /**
-   * The answer **and the machine it is about**, because the question moves under a mounted component:
-   * one draft pane is re-pointed at another machine without remounting. Holding the bare list let a
-   * previous machine's endpoint describe the new machine's rows, which is a wrong claim rather than a
-   * stale one.
-   */
-  const [read, setRead] = useState<{ key: string; snapshot: MachineProvidersSnapshot | undefined } | undefined>();
-  /**
-   * Bumped whenever {@link rememberEndpointModels} replaces an answer, which is what re-runs the
-   * effect below against the new one. A counter rather than the snapshot itself, because this hook
-   * must not hold a machine's answer twice — the cache is the single copy, and a second one here
-   * would be a place for the two to disagree.
-   */
-  const [generation, setGeneration] = useState(0);
-  useEffect(() => {
-    const notify = () => setGeneration((n) => n + 1);
-    listeners.add(notify);
-    return () => {
-      listeners.delete(notify);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!enabled || machineId === "" || vendor === undefined) return;
-    let answer = answers.get(machineId);
-    if (answer === undefined) {
-      answer = controller.readMachineProviders(machineId).catch(() => {
-        // Not an answer, so it must not be remembered as one — see `answers`.
-        answers.delete(machineId);
-        return undefined;
-      });
-      answers.set(machineId, answer);
-    }
-    let live = true;
-    void answer.then((snapshot) => {
-      if (live) setRead({ key: machineId, snapshot });
-    });
-    return () => {
-      live = false;
-    };
-  }, [controller, enabled, machineId, vendor, generation]);
-
-  if (vendor === undefined || read === undefined || read.key !== machineId) return UNKNOWN;
-  return endpointModelsOf(read.snapshot, vendor);
+  /*
+    The read is {@link useMachineProviders}' now — the same cache, the same replacement listener, the
+    same "which machine is this answer about" guard, which used to live here. The vendor gate stays,
+    because it is this hook's question rather than the read's: a picker with no provider chosen has
+    nothing to describe, and `endpointModelsOf` needs a vendor to narrow to.
+  */
+  const snapshot = useMachineProviders(machineId, enabled && vendor !== undefined);
+  if (vendor === undefined) return UNKNOWN;
+  return endpointModelsOf(snapshot, vendor);
 }
 
 /**

@@ -22,14 +22,26 @@
  *
  * # What it claims about an agent
  *
- * **Configured, never verified** (§D10). A `reference` means the vendor's own files name an account
- * or an endpoint; a stale token behind that name still reads as signed in here and fails at the
- * first turn. The deferred probe spec is what will tell the two apart; until then the copy says
- * "signed in", which is what the file says.
+ * **Configured and verified are now two different claims**, and the copy keeps them apart. A
+ * `reference` means the vendor's own files name an account — *signed in*. A passing `probe` means a
+ * real turn against the resolved route completed — *working*. Only the second is evidence, which is
+ * why it is the one that unlocks the vendor in the new-chat picker.
+ *
+ * # The warning, and why it comes back
+ *
+ * A failed probe **does not block** anything here (provider-probe spec §D6): the steps still gate on
+ * *configured*, so a reader whose proxy is down can still add a folder and open a chat. What it does
+ * is put a banner on this page naming the vendor and its own error, with a link into Providers and a
+ * button to try again.
+ *
+ * That banner is closable and its dismissal is **`useState`, deliberately not persisted** (§D7). A
+ * warning about a machine that cannot run an agent, dismissed once and gone for ever, is a warning
+ * that will be dismissed in the first ten seconds and never seen again — so it returns on the next
+ * mount and the next launch, for exactly as long as the condition holds.
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, Circle, Loader2 } from "lucide-react";
+import { AlertTriangle, Check, Circle, Loader2, X } from "lucide-react";
 import type { MachineProvider, Vendor } from "@cadre/protocol";
 import { useLocalDaemonControls } from "../../daemon/context.js";
 import { canOfferStart } from "../../daemon/status.js";
@@ -44,6 +56,7 @@ import { FOCUS_RING } from "../ui/focus.js";
 import {
   agentStatuses,
   agentToOffer,
+  agentsToWarnAbout,
   isSetUp,
   setupSteps,
   type AgentStatus,
@@ -156,6 +169,149 @@ function useProviders(machineId: string | undefined): {
   return { providers, refresh: read };
 }
 
+/**
+ * `machine.providers.probe`, asked at most once per mount unless somebody presses Retry.
+ *
+ * # Why the once-per-mount latch is not the daemon's cache
+ *
+ * The daemon already refuses to spend a turn for inputs it has a verdict for, so a repeated *asked*
+ * probe is usually free. What it is not is *instant*: an unforced ask still crosses the wire and
+ * still waits for the daemon to finish any turn already running, so an effect that re-fired on every
+ * render would queue requests behind a cold `claude` for as long as the page was open. The ref is
+ * about this client's request rate; the cache is about the machine's spending. Both are needed.
+ *
+ * `force` re-arms it, which is what Retry means: *ignore what you think you know*.
+ *
+ * A failure is swallowed for the reason {@link useProviders} swallows one — a probe that could not be
+ * sent is a daemon that is not answering, which the engine row states in its own words, and turning
+ * that into a second error message would be two sentences about one fact.
+ */
+function useProviderProbe(
+  machineId: string | undefined,
+  /** Re-read afterwards, so the page sees the verdicts this probe filed. */
+  refresh: () => void,
+): { probe: (options?: { force?: boolean }) => void; probing: boolean } {
+  const controller = useController();
+  const asked = useRef(false);
+  const [probing, setProbing] = useState(false);
+  /** Guards a `setProbing(false)` after unmount, and one from a superseded ask. */
+  const generation = useRef(0);
+
+  // Re-armed when the machine changes: a different box has different verdicts, and a latch that
+  // survived the switch would leave the second machine permanently unasked.
+  useEffect(() => {
+    asked.current = false;
+    return () => {
+      generation.current += 1;
+    };
+  }, [machineId]);
+
+  const probe = useCallback(
+    (options?: { force?: boolean }) => {
+      const force = options?.force ?? false;
+      if (machineId === undefined) return;
+      if (asked.current && !force) return;
+      asked.current = true;
+      const mine = ++generation.current;
+      setProbing(true);
+      void controller
+        .probeMachineProviders(machineId, force ? { force: true } : undefined)
+        .catch(() => undefined)
+        .finally(() => {
+          if (generation.current !== mine) return;
+          setProbing(false);
+          // The probe's own reply carries the verdicts, but this page reads providers through
+          // `useProviders` and that is the copy it renders — so ask it to catch up rather than
+          // teaching two hooks to hold the same snapshot.
+          refresh();
+        });
+    },
+    [controller, machineId, refresh],
+  );
+
+  return { probe, probing };
+}
+
+/**
+ * **The banner that says this machine cannot be trusted to run an agent yet.**
+ *
+ * Closable, and it comes back: `dismissed` is state on this component and is not persisted anywhere
+ * (spec §D7). Closing it means "not now", never "never".
+ *
+ * Two shapes under one heading, because the reader's next move is the same either way: nothing is
+ * configured at all, or something is configured and a real turn against it failed. The second names
+ * each vendor with the vendor's **own** error text.
+ */
+function AgentWarning({
+  broken,
+  noneConfigured,
+  probing,
+  onConfigure,
+  onRetry,
+}: {
+  broken: readonly AgentStatus[];
+  noneConfigured: boolean;
+  probing: boolean;
+  onConfigure?: () => void;
+  onRetry: () => void;
+}) {
+  const t = useT();
+  const [dismissed, setDismissed] = useState(false);
+  if (dismissed) return null;
+
+  return (
+    <div
+      role="status"
+      data-testid="agent-warning"
+      className="flex flex-col gap-2 rounded-md border border-warn/40 bg-warn/10 p-3"
+    >
+      <div className="flex items-start gap-2">
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warn" aria-hidden />
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <p className="text-xs font-medium">
+            {t(broken.length > 0 ? "workspace.home.warnBrokenTitle" : "workspace.home.warnNoneTitle")}
+          </p>
+          {broken.length > 0 ? (
+            broken.map((agent) => (
+              <p key={agent.vendor} className="text-xs text-muted-foreground">
+                {t("workspace.home.warnBrokenVendor", {
+                  vendor: VENDOR_LABELS[agent.vendor],
+                  reason: agent.reason ?? "",
+                })}
+              </p>
+            ))
+          ) : (
+            <p className="text-xs text-muted-foreground">{t("workspace.home.warnNoneLead")}</p>
+          )}
+        </div>
+        <button
+          type="button"
+          aria-label={t("workspace.home.warnDismissAria")}
+          className={`rounded p-0.5 text-muted-foreground hover:text-foreground ${FOCUS_RING}`}
+          onClick={() => setDismissed(true)}
+        >
+          <X className="h-3.5 w-3.5" aria-hidden />
+        </button>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 pl-6">
+        {onConfigure === undefined ? null : (
+          <Button size="sm" onClick={onConfigure}>
+            {t("workspace.home.warnConfigure")}
+          </Button>
+        )}
+        {/*
+          `force`, because Retry over an unforced probe would be answered from the very cache entry
+          the reader is disputing — a button that reports the same failure without having re-tested,
+          which is worse than no button.
+        */}
+        <Button size="sm" variant="ghost" disabled={probing} onClick={onRetry}>
+          {t(probing ? "workspace.home.warnTesting" : "workspace.home.warnRetry")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /** The tick, the spinner or the empty ring at the head of a step row. */
 function StepMark({ state, busy }: { state: SetupStep["state"]; busy: boolean }) {
   if (busy) return <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" aria-hidden />;
@@ -266,7 +422,27 @@ function AgentRow({ agent, offered }: { agent: AgentStatus; offered: boolean }) 
   const platform = usePlatform();
   const label = VENDOR_LABELS[agent.vendor];
 
-  if (agent.state === "ready") {
+  /*
+    **Three good-ish states, and the words for them are not interchangeable.**
+
+    `verified` is the only one allowed to say *working*: a turn completed. `configured` says *signed
+    in*, which is what a `reference` proves and no more. `probing` says a turn is in flight, and it
+    is drawn over whichever verdict is being re-tested rather than replacing it — see
+    `AgentStatus.probing`.
+  */
+  if (agent.probing === true) {
+    return (
+      <p role="status" className="text-xs text-muted-foreground">
+        {t("workspace.home.agentTesting", { vendor: label })}
+      </p>
+    );
+  }
+  if (agent.state === "verified") {
+    return (
+      <p className="text-xs text-muted-foreground">{t("workspace.home.agentWorking", { vendor: label })}</p>
+    );
+  }
+  if (agent.state === "configured") {
     return (
       <p className="text-xs text-muted-foreground">{t("workspace.home.agentReady", { vendor: label })}</p>
     );
@@ -278,7 +454,11 @@ function AgentRow({ agent, offered }: { agent: AgentStatus; offered: boolean }) 
       <p className="text-xs text-muted-foreground">
         {agent.state === "missing"
           ? t("workspace.home.agentMissing", { vendor: label, reason: agent.reason ?? "" })
-          : t("workspace.home.agentSignedOut", { vendor: label })}
+          : agent.state === "broken"
+            // The vendor's own sentence, verbatim — the same treatment `missing` gives the
+            // resolver's. It is the only thing here that says what to fix.
+            ? t("workspace.home.agentBroken", { vendor: label, reason: agent.reason ?? "" })
+            : t("workspace.home.agentSignedOut", { vendor: label })}
       </p>
       {/*
         Only on the one row the page chose. Everywhere else these are a *report* — the engine is
@@ -340,7 +520,29 @@ export function LocalHomePage({
   const { providers, refresh } = useProviders(machineId);
   const resolved = agentStatuses(machine, providers);
   const toOffer = agentToOffer(resolved);
-  const agentReady = resolved.some((entry) => entry.state === "ready");
+  const agentReady = resolved.some(
+    (entry) => entry.state === "verified" || entry.state === "configured",
+  );
+  const { broken, noneConfigured } = agentsToWarnAbout(resolved);
+  const { probe, probing: probeInFlight } = useProviderProbe(machineId, refresh);
+  /*
+    **Ask for a verdict once the machine has told us what it can launch**, and never before: the
+    daemon's default vendor set is `capabilities`, so probing ahead of the roster would ask about
+    nothing. Unforced, so a machine whose verdicts are still valid answers from the daemon's cache
+    and spends nothing — which is what lets this, the provider menu and the Providers page all ask on
+    mount without billing anyone three times.
+
+    Gated on `connected` for the reason the poll below is: every request would fail against a daemon
+    that is not answering, and the engine row already says so.
+
+    **Local only** (§D12 / open-box §D9). This page is only ever shown for a local workspace, so the
+    machine whose turn is being spent is the reader's own.
+  */
+  const capabilities = machine?.capabilities;
+  useEffect(() => {
+    if (!connected || capabilities === undefined) return;
+    probe();
+  }, [capabilities, connected, probe]);
   /*
     Ask again while it can still change the answer, and stop the moment it cannot.
 
@@ -389,6 +591,37 @@ export function LocalHomePage({
           </p>
         </div>
 
+        {/*
+          **Above the steps and above the hub, because it is true of both faces.**
+
+          A machine can be fully set up by this page's own reckoning — engine, agent, folder — and
+          still have a Codex whose every turn will fail; that is the whole reason the probe exists,
+          and putting the warning inside the checklist would hide it on exactly the machine that has
+          finished the checklist.
+
+          Withheld while the engine is down: the provider read cannot have landed, so every vendor is
+          `unknown`, and "no provider is configured" over a daemon that has not answered would be an
+          accusation built out of silence.
+        */}
+        {connected && (broken.length > 0 || noneConfigured) ? (
+          <AgentWarning
+            broken={broken}
+            noneConfigured={noneConfigured}
+            probing={probeInFlight}
+            {...(machineId === undefined
+              ? {}
+              : {
+                  onConfigure: () =>
+                    openMachineSettings({
+                      machineId,
+                      machineName: machine?.name ?? t("workspace.home.thisMachine"),
+                      section: "providers",
+                    }),
+                })}
+            onRetry={() => probe({ force: true })}
+          />
+        ) : null}
+
         {ready ? (
           <div className="flex flex-col gap-4">
             {/* The one primary action of a machine that is set up, and the reason the hub is not
@@ -406,8 +639,11 @@ export function LocalHomePage({
               {t("workspace.home.summary", {
                 // A joined list, not a repeated key: which agents are ready is one fact, and a
                 // translator reordering the sentence must be able to move it as one.
+                // `verified` **and** `configured`: the hub's line reports what is set up, which is
+                // what the steps gated on. A vendor whose probe failed is deliberately absent from
+                // it — and is named, with its error, in the banner above.
                 vendors: resolved
-                  .filter((entry) => entry.state === "ready")
+                  .filter((entry) => entry.state === "verified" || entry.state === "configured")
                   .map((entry) => VENDOR_LABELS[entry.vendor])
                   .join(", "),
                 count: projectCount,
