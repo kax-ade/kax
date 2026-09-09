@@ -176,6 +176,23 @@ client id is derived from its contribution id, so `zero-theme-zero` became
 `cadre-zero-theme-zero`. The `.dsh/` project data directories are the plugin's own and keyed by
 name, not id; they are untouched.
 
+**Shipped in plan 3, with two things worth stating.** The seven ids are
+`cadre.asset-studio`, `cadre.3d-previewer`, `cadre.ui-studio`, `cadre.godot-play`,
+`cadre.desktop-pet`, `cadre.zero-theme`, `cadre.gear-zero-sync`, each contribution keeping its local
+suffix, and the four compiled-in daemon routers moved with their manifests.
+
+- **The `plugins/<dir>/` directories keep their flat names.** Only the manifest's `id` is
+  namespaced. Nothing derives one from the other at runtime — the roster reads whatever
+  `manifest.json` declares — so renaming the directories would have been churn with no reader. A
+  test that built a path as `plugins/<id>/manifest.json` was the one thing that assumed otherwise,
+  and it read seven files that do not exist while claiming to parse seven manifests.
+- **A failed migration is logged, not fatal.** The daemon comes up on un-migrated state, where the
+  roster reports `cadre.*` ids and `plugins.json` still holds flat ones — so every plugin reads as
+  disabled until a later start succeeds. Refusing to start would be worse: the failure modes here are
+  a locked file and a permission, both transient, and a daemon that will not start cannot be reached
+  to be fixed. The whole rename runs inside one hold of the plugin write lock, so two daemons
+  starting together cannot both perform it.
+
 ## 2. Daemon
 
 ### 2.1 Roster: two roots, one loader
@@ -529,6 +546,47 @@ Settings › Connection gains **Registry URL** with the official default (`DEFAU
 `@cadre/protocol`; the dev stack's is `http://localhost:8792`), stored in the `~/.cadre/gui`
 config document like the other GUI settings. One registry at a time.
 
+**Amended in plan 3 — how the catalog actually behaves, in six places.**
+
+- **A catalog icon is fetched as bytes and drawn from a `blob:` URL**, not pointed at with an
+  `<img src>` at the registry. The shipped CSP is `img-src 'self' data: blob:` and the registry's
+  origin is not in it — widening it to a configurable remote host would reopen the hole `Markdown.tsx`
+  relies on that directive to close, and it would do so for every image on every page, not only for a
+  catalog row. So the client reads the bytes with an allowlisted content type (`image/png` or
+  `image/svg+xml`, checked before the body), mints an object URL, and revokes it when the row goes
+  away. A row with no icon falls back to the contribution kind, as §3.4 says. The catalog *icon
+  route* is still the source; the *URL* never reaches the DOM.
+- **The catalog list is filtered in the page, not re-fetched.** The search box narrows the one
+  snapshot already held; `?q=` is never sent. One request per keystroke to a remote service is the
+  shape the update check's own daily bound exists to avoid, and it would be a worse version of it —
+  the registry would see a request per character with nothing throttling it. The cost, stated plainly:
+  only the **first page** is ever fetched, so a registry large enough to paginate would put later
+  plugins beyond both the search box and the update count. `nextCursor` is carried on the wire and
+  is not yet followed.
+- **A catalog row says "On this machine", never "Installed".** The two words name the two
+  independent layers this Store already has: *Installed* is the app-wide `installedPlugins` bit, and a
+  package being present on a machine is the other one. Reusing "Installed" for the second would teach
+  a reader that one control undoes the other. The badge is exact about which version — it means *this
+  release* is on the machine — so a machine holding an older copy shows the *Update to X* button on
+  its Installed row rather than a badge on the catalog row.
+- **The button is *Get***, per the plan-2 naming amendment above, and a successful *Get* records
+  **both** layers: the daemon's install sets the machine bit and the page then sets the app-wide one
+  from the id the daemon named.
+- **The daily bound is across opens, not while one stays open.** There is no timer: a stored
+  timestamp bounds repeat opens within a run, and a fresh process always reads once on the first
+  open, which is the trade — a relaunch is how a person retries a registry that was unreachable.
+  A Store left open past a day does not re-read.
+- **The Registry URL field lives in Settings › This machine › Engine**, not Connection:
+  `ConnectionSettings` was split up before this landed. It refuses a non-http(s) value beside the box
+  without storing it, and it commits a short moment after the last keystroke rather than on each one —
+  a commit clears the catalog and the badge, so committing per character meant a catalog request to
+  every half-typed hostname on the way.
+
+One more divergence worth naming because it is a *weakening*: `engines.cadre` is compared against
+the machine's `daemonVersion` when there is one, and an update is offered when the version is
+**unknown**. A daemon too old to report its version is also too old to have a roster the catalog can
+match, and refusing every update on a missing field would hide them all.
+
 ## 4. Registry service
 
 ### 4.1 Shape
@@ -546,6 +604,37 @@ the object store. Caddy: `@registry path /registry/v1 /registry/v1/*` → `cadre
 `NO_PROXY` lists gain the name; compose gains the service (depends on postgres, cadre-api, minio,
 all `service_healthy`); `deploy/cadre-registry.Dockerfile` is the relay's with the binary name
 changed; `services-image.yml` gains a fourth build step and a health probe.
+
+**Amended in plan 3 — six places the build differs from the paragraph above, each on purpose:**
+
+- **The JWKS is reached from a base URL, not a JWKS URL.** The relay reads a whole
+  `CADRE_API_JWKS_URL`; this service reads `CADRE_API_BASE_URL` and derives
+  `/.well-known/jwks.json` from it (`internal/registry/config.go`, `JWKSPath`), so pointing it at a
+  second api-side endpoint later costs no new variable. There is no `CADRE_API_JWKS_FILE` mode and
+  no `CADRE_REGISTRY_EPOCH_URL`; the lifecycle floor is read from the `api` schema directly and,
+  unlike the relay's, is never nil.
+- **`S3_REGISTRY_BUCKET`, `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` are each required, with no
+  default.** The relay treats the group as optional and refuses only a *partly* configured one,
+  because a relay with no bucket still serves seven archive routes; a registry with no bucket has no
+  route left at all. The service does **not** read the relay's `S3_BUCKET` — `loadStorage` reads its
+  own three names — so the two buckets cannot be conflated by a missing variable. `S3_ENDPOINT`,
+  `S3_REGION` and `CADRE_REGISTRY_URL_TTL` (default 300 s, ceiling SigV4's seven days) are optional.
+- **`CADRE_REGISTRY_DB_SCHEMA` must also differ from `CADRE_API_DB_SCHEMA`**, which defaults to
+  `api`. A service that applied its DDL to the identity schema is the failure the "no default" rule
+  exists to prevent, and naming the same schema is the one way to reach it with both set.
+- **The object store is probed at boot and a failure is fatal**, inside one 30-second startup budget
+  covering the database, the migration, the first JWKS fetch and the probe together. The honest cost
+  is that a deployment with no object store cannot run this service at all; it restart-loops rather
+  than coming up degraded. `minio` is in the `NO_PROXY` lists for this reason and is not in the
+  older two — an injected `HTTP_PROXY` sends the boot probe to a proxy that cannot resolve a compose
+  network name, and the service restart-loops beside a healthy MinIO.
+- **`/health` reports two keys, `postgres` and `objectstore`, and always answers `200`** (it is
+  liveness; `status` is `ok` or `degraded`), behind a TTL and single-flight cache, with no error text
+  in the body. The object-store probe is one signed `ListObjects` under a reserved prefix rather than
+  a `HeadBucket` or a presign round trip: `ListObjects` needs no bucket-level permission a presigner
+  lacks, and unlike a presign it actually reaches the store.
+- **The goose table is `goose_db_version_registry`**, named on the startup line beside the schema and
+  the applied version.
 
 Archives live in the S3 bucket `S3_REGISTRY_BUCKET` (dev: `cadre-plugins`, provisioned by the
 same MinIO entrypoint that creates `cadre-archives`) under
@@ -569,6 +658,38 @@ registry.plugin_asset   (plugin_id, version, platform text, object_key text, sha
 `publisher.name` is the id prefix; one account may own several. Admin is `public."User"."isAdmin"`,
 read by the registry the way the relay reads `api` tables — the first Go route to consult that
 column.
+
+**Amended in plan 3 — the four tables as built carry three things this block does not list.** The
+column names above are all present and none was dropped; what follows are additions.
+
+- **`plugin_version.version_sort text collate "C" not null`.** Postgres cannot order semver, and
+  the text column alone orders `1.0.10` *below* `1.0.9` — so "the latest version" would be a lie
+  that a publisher's tenth patch release is the first to expose. The service writes a normalized,
+  zero-padded key beside the version and orders by that; the collation is pinned in the DDL because
+  a database created under a different `lc_collate` would otherwise sort the key differently from
+  every test. A `check` constraint holds the key's grammar, so a row can only exist with a key the
+  service really produced. The consequence, recorded because it is a real limit rather than an
+  implementation detail: a numeric component or numeric prerelease identifier wider than ten digits
+  cannot be ordered and is refused at publish with `422`.
+- **`plugin_version.icon_object_key` and `.icon_media_type`, added in `00002`.** §4.1 and §4.3 both
+  assume a version's icon exists — it is stored beside the archive and `GET /plugins/{id}/icon`
+  serves it — and the four-table list above had nowhere to record where it went. Nullable and
+  constrained as a pair, so "an icon with no type" is not a state a row can hold.
+- **A unique index on `lower(publisher.name)`.** `Cadre` must not sit beside `cadre`: a publisher
+  name is the trust-bearing half of every plugin id, and two names differing only in case are a
+  namespace collision a reader cannot see. The primary key alone does not give this.
+- Plus the indexes the routes need — `plugin(publisher_name)`, `plugin_version(plugin_id,
+  version_sort desc)`, `plugin_version(plugin_id, published_at desc)` and a `gin` index on
+  `to_tsvector('simple', display_name || ' ' || coalesce(description,''))` for `?q=` (chosen over
+  `pg_trgm`, which is not guaranteed present; the cost is that `?q=` matches whole lexemes and
+  prefixes, never mid-word) — and `check` constraints refusing an empty string wherever a column is
+  meaningful only when non-empty, a non-object manifest, a `sha256` that is not 64 lowercase hex
+  characters, and a non-positive `size_bytes`. `plugin.display_name` is `not null`; `description` is
+  nullable and may not be `''`, so a missing description has one spelling rather than two.
+
+The id-prefix rule is deliberately **not** a `check` constraint. It is enforced in the publish path,
+where the refusal can name the publisher; as DDL it would be a constraint violation nobody could
+read, and it would make the rule impossible to relax without a migration.
 
 ### 4.3 Routes
 
@@ -598,6 +719,82 @@ stored beside the archive. A refused publish stores nothing.
 Refusals are byte-identical across "no such plugin" and "not yours", the discipline
 `internal/server/org_test.go:26-45` explains.
 
+**Amended in plan 3.** The ten routes are the ten routes — `routes.go` registers exactly these
+methods and patterns and nothing else, and `/health` is mounted outside the prefix. The validation
+paragraph, though, is both incomplete and wrong in two places.
+
+**Two sentences above are wrong and are withdrawn:**
+
+- *"every entry, **style**, service entry and icon named must exist"* — there is no `style` field on
+  a manifest. It was designed away before plan 1 shipped (a contribution's frame carries its own
+  CSS), so the emitted schema has no such property and neither does the daemon's own load-time
+  check. Nothing validates a field that cannot be declared.
+- *"every … **icon** named must exist"* — an icon is **discovered, not declared** (plan 2:
+  `MachinePluginState.iconFile`). `icon.svg` then `icon.png` are probed at the package root and the
+  media type comes from the name; a manifest cannot name an icon file, so there is no name to check
+  for. What the registry does instead is store whichever it found, and serve it from
+  `GET /plugins/{id}/icon`.
+
+**And publish applies more than this section lists. The additions, in the order they run:**
+
+- **`?platform=` is held to the wire's platform vocabulary inside `Publish`**, not only at the
+  route: `any` or one of `{win32,darwin,linux}-{x64,arm64}`. The platform becomes part of an S3
+  object key, so a value the wire does not define is both a key this registry would never serve and
+  the shape a traversal attempt takes. Being inside `Publish` rather than beside it is what makes it
+  a property of publishing that a second caller cannot skip. `?platform=` on `PUT` defaults to `any`
+  the way the download row's does.
+- **The id must carry a publisher namespace.** `PluginId` still admits a bare name (plan 1) and the
+  registry does not: `plugin.publisher_name` is written from the prefix, so an unnamespaced id has
+  no publisher to hang off.
+- **The daemon's load-time rules, transcribed from `packages.rs`:** a package declares **at most one
+  service**, and a `node` service must name its `entry` **and** list its `methods`. Without these
+  the registry serves packages that pass its own schema and that no daemon can load — a publisher
+  discovers the refusal once per install instead of once at publish.
+- **A version's sort key must be computable** — see §4.2. `422`, not the `500` an uncatchable store
+  error would produce.
+- **The format is decided by the archive's magic bytes**, never by the declared `Content-Type`; the
+  header is only an allowlist gate (`415` outside `{gzip, x-gzip, zip, octet-stream}` or absent).
+- **The unpacker refuses more than `..`, absolute paths and symlinks** — it is the Go twin of
+  `crates/cadred/src/plugins/unpack.rs` and refuses what that refuses: a `C:`-style drive prefix on
+  every OS, any backslash anywhere in a name (a separator on Windows and an ordinary character on
+  Unix, so one archive would mean two trees), a name that is not valid UTF-8, hard links, device
+  nodes, FIFOs and sockets as well as symlinks, and a **`./` root entry** — the first member
+  `tar -czf x.tgz .` writes, refused because nothing ordinary is left of the name rather than read
+  as "the root, which is fine". That last one is a cross-language invariant with a test on each side
+  that names the other.
+- **Two caps this section does not mention.** `MaxUnpackedBytes` (512 MiB, equal to the daemon's, so
+  the registry cannot accept a package the daemon would refuse to unpack) bounds what the bytes may
+  expand to, enforced on the decompressed stream, on each declared entry size and on the bytes
+  actually produced. `MaxArchiveEntries` (4096) bounds how many members an archive may declare,
+  which neither byte cap reaches: a zip's central directory is read whole before anything is
+  decompressed and costs a header per record.
+- **A second platform's manifest must agree with the first's**, compared structurally rather than
+  byte-wise so a re-serialised build is not refused. Without it the registry would serve one
+  release's metadata with another's bytes. A second platform's icon is dropped rather than
+  overwriting the first's.
+- **`Cache-Control` on the anonymous reads** — `public, max-age=60` for search and plugin detail,
+  `public, max-age=300` for a version document (immutable once published), `no-store` on the
+  redirects and on every refusal.
+- **A second, tighter rate limit on the two writes** (ten per minute per client, inside the auth
+  gate) beside the service-wide one. The two `DELETE`s are deliberately not on it: yanking is the
+  thing a publisher does *under pressure*, and rate-limiting a withdrawal is the wrong trade.
+- Search additionally requires a version that **has an asset** to be visible, so a row whose object
+  never landed is not offered.
+- A malformed `{id}`, `{version}`, `?platform=`, `?limit=` or `?cursor=` is `400`, not the concealed
+  `404` — the concealment exists to hide *whether a plugin exists*, and a value that could not name
+  one either way reveals nothing.
+
+**Two known gaps, recorded rather than fixed** (both are in-code comments too):
+
+- Two publishes racing the same `(id, version, platform)` can both pass the existence check and both
+  `PUT` the same object key; the loser's row insert is refused by the primary key, and the loser
+  deliberately does not delete — so if it wrote last, the row carries the winner's digest and the
+  object carries the loser's bytes, and every download then fails verification. Closing it needs
+  `If-None-Match: *` or a lock the presigning seam does not offer.
+- `UpsertPlugin` commits before `InsertVersion`, so a failed version insert can leave a `plugin` row
+  with no versions and, for a previously unpublished plugin, a cleared `unpublished_at`. The search
+  route's asset requirement hides the first from the catalog; nothing undoes the second.
+
 ### 4.4 CLI
 
 `cadre plugin` gains four verbs in `crates/cadre-cli/src/verbs/plugin_verb.rs`:
@@ -615,6 +812,23 @@ Refusals are byte-identical across "no such plugin" and "not yours", the discipl
 - `list [--machine <id>]` — the roster: id, version, source, enabled.
 
 `argv.rs`'s allowlist in the Tauri shell is untouched; none of these verbs is launched by the app.
+
+**Amended in plan 3.** `publish` lives in `crates/cadre-cli/src/verbs/plugin_publish.rs` rather than
+in `plugin_verb.rs` beside the other three — it is the only one that talks to a relay and a registry
+rather than to the local daemon, and it is longer than the other three together. It takes one flag
+this section does not list, `--relay-url`, to pick the account on a machine signed in to more than
+one relay. It is stricter than "prints the version's download URL and sha256" in two ways: it
+refuses the publish outright if the registry reports a digest that disagrees with the local one, and
+it prints a locally composed download route rather than a `url` the registry returned that is not a
+clean root-relative `/registry/v1/…` path.
+
+**A known limit, not a defect to be surprised by later:** the verb buffers the whole archive and
+sends it as one request through `DaemonHttpTransport`, whose `REQUEST_TIMEOUT` is **30 seconds** for
+the entire exchange — connect, TLS handshake, upload and response. The archive cap it enforces
+locally is the registry's 256 MiB. So a publish anywhere near that cap needs about 70 Mbit/s
+sustained or it fails with a timeout well before the registry could answer. Nothing on this branch
+publishes an archive that large, and the fix is a per-call limit like `DownloadLimits` (which the
+download path already has) rather than a bigger constant.
 
 ## 5. Build
 
