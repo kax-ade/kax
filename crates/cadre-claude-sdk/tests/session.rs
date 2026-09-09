@@ -307,10 +307,85 @@ async fn a_permission_answered_by_tool_use_id_is_addressed_by_the_control_reques
             "response": {
                 "subtype": "success",
                 "request_id": ASK_REQUEST_ID,
-                "response": { "behavior": "allow", "toolUseID": ASK_TOOL_USE_ID }
+                "response": {
+                    "behavior": "allow",
+                    // Echoed from the ask. Required on the allow branch of the vendor's
+                    // `PermissionResult`; see `an_allow_carries_the_asks_original_input`.
+                    "updatedInput": {
+                        "file_path": "C:\\Users\\ADMIN\\AppData\\Local\\Temp\\claude-wire\\cadre-probe-late.txt",
+                        "content": "hi."
+                    },
+                    "toolUseID": ASK_TOOL_USE_ID
+                }
             }
         }),
         "the outbound frame must match the one a real binary accepted"
+    );
+    session.close().await.expect("close");
+}
+
+/// `PermissionResult::allow()` says nothing about the input, and the frame must still carry one.
+///
+/// The vendor's `PermissionResult` requires `updatedInput` on the allow branch. Omitting it — which
+/// is what `Allow { updated_input: None }` serialized to before this test existed — is rejected by
+/// builds that validate the control response strictly, and the resulting ZodError names every field
+/// of the union (`updatedInput` must be a record, `behavior` must be `"deny"`, `message` must be a
+/// string) rather than the one that is absent. That reads as a broken tool, so every gated call in
+/// the session fails and none of them explains why. Newer builds substitute the original input
+/// themselves, which is the same value asserted here: the point is not to depend on that.
+#[tokio::test]
+async fn an_allow_carries_the_asks_original_input() {
+    let (session, mut events, mut cli) = scripted();
+    cli.send(&recorded_ask()).await;
+
+    let Event::PermissionRequest(ask) = next_event(&mut events).await else {
+        panic!("expected a permission request");
+    };
+    let asked_input = ask.request.input.clone();
+
+    session
+        .respond_permission(PermissionKey::tool_use(ASK_TOOL_USE_ID), PermissionResult::allow())
+        .expect("answer accepted");
+
+    let frame = cli.next_frame_ignoring_initialize().await;
+    let response = &frame["response"]["response"];
+    assert_eq!(response["behavior"], json!("allow"));
+    assert_eq!(
+        response["updatedInput"], asked_input,
+        "an allow must carry the input the model proposed, not omit the field"
+    );
+    session.close().await.expect("close");
+}
+
+/// The substitution must not overwrite an input the caller supplied on purpose.
+///
+/// This is the `AskUserQuestion` path (`AgentSession::answer_question` answers with an `Allow`
+/// carrying the selected options), where a rewrite would silently discard the person's answer and
+/// hand the model the empty question it started from.
+#[tokio::test]
+async fn an_explicit_updated_input_survives() {
+    let (session, mut events, mut cli) = scripted();
+    cli.send(&recorded_ask()).await;
+
+    let Event::PermissionRequest(_) = next_event(&mut events).await else {
+        panic!("expected a permission request");
+    };
+
+    let replacement = json!({ "file_path": "somewhere/else.txt", "content": "replaced." });
+    session
+        .respond_permission(
+            PermissionKey::tool_use(ASK_TOOL_USE_ID),
+            PermissionResult::Allow {
+                updated_input: Some(replacement.clone()),
+                updated_permissions: None,
+            },
+        )
+        .expect("answer accepted");
+
+    let frame = cli.next_frame_ignoring_initialize().await;
+    assert_eq!(
+        frame["response"]["response"]["updatedInput"], replacement,
+        "a supplied updated_input is the caller's replacement and must reach the CLI unchanged"
     );
     session.close().await.expect("close");
 }

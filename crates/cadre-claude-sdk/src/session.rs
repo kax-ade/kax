@@ -275,8 +275,23 @@ pub struct InterruptReceipt {
 /// Bidirectional index over in-flight permission requests. See [`PermissionKey`].
 #[derive(Default)]
 struct PermissionIndex {
-    by_request: HashMap<String, String>,
+    by_request: HashMap<String, PendingAsk>,
     by_tool_use: HashMap<String, String>,
+}
+
+/// What the index holds for one live ask: the other id, plus the tool input the model proposed.
+///
+/// **The input rides along with the `request_id` entry rather than in a map of its own.** It is
+/// needed for exactly one thing — [`Session::respond_permission`] echoing it back as `updatedInput`
+/// on an allow — and the alternative was a second collection keyed by the same ids, which is the
+/// shape [`PermissionKey`]'s own docs reject for the mapping: two containers over one set of live
+/// asks can disagree about which asks are still live, and the disagreement surfaces as an answer
+/// built against an ask that is already closed.
+#[derive(Debug, Clone)]
+struct PendingAsk {
+    tool_use_id: String,
+    /// The `input` object from the `can_use_tool` frame, verbatim.
+    input: Value,
 }
 
 /// An ask evicted from [`PermissionIndex`] by a later one carrying the same `request_id` or the
@@ -306,25 +321,26 @@ impl PermissionIndex {
     /// tool call that hangs for the life of the session and a human prompt that can no longer be
     /// answered through either id. So eviction is reported, and the caller withdraws the prompt and
     /// answers the CLI closed.
-    fn insert(&mut self, request_id: &str, tool_use_id: &str) -> Vec<Superseded> {
+    fn insert(&mut self, request_id: &str, tool_use_id: &str, input: Value) -> Vec<Superseded> {
         let mut superseded = Vec::new();
         if let Some(previous) = self.by_tool_use.insert(tool_use_id.to_string(), request_id.to_string()) {
             if previous != request_id {
                 if let Some(orphan) = self.by_request.remove(&previous) {
                     superseded.push(Superseded {
                         request_id: previous,
-                        tool_use_id: orphan,
+                        tool_use_id: orphan.tool_use_id,
                         request_id_reused: false,
                     });
                 }
             }
         }
-        if let Some(previous) = self.by_request.insert(request_id.to_string(), tool_use_id.to_string()) {
-            if previous != tool_use_id {
-                self.by_tool_use.remove(&previous);
+        let entry = PendingAsk { tool_use_id: tool_use_id.to_string(), input };
+        if let Some(previous) = self.by_request.insert(request_id.to_string(), entry) {
+            if previous.tool_use_id != tool_use_id {
+                self.by_tool_use.remove(&previous.tool_use_id);
                 superseded.push(Superseded {
                     request_id: request_id.to_string(),
-                    tool_use_id: previous,
+                    tool_use_id: previous.tool_use_id,
                     request_id_reused: true,
                 });
             }
@@ -339,12 +355,28 @@ impl PermissionIndex {
     /// resolve that removed would leave a refused answer with nothing left to report — the entry is
     /// the only thing teardown can withdraw a prompt with.
     fn resolve(&self, key: &PermissionKey) -> Option<(String, String)> {
+        let (request_id, ask) = self.entry(key)?;
+        Some((request_id, ask.tool_use_id.clone()))
+    }
+
+    /// Resolve to the pair **and** the ask's original tool input, without removing it.
+    ///
+    /// [`Session::respond_permission`] needs the input to fill in `updatedInput` on an allow that
+    /// did not supply one. It comes from here rather than from the caller because the caller — the
+    /// daemon, answering minutes later and possibly from another machine — would otherwise have to
+    /// keep the input alive itself, in a map that can disagree with this one.
+    fn resolve_with_input(&self, key: &PermissionKey) -> Option<(String, String, Value)> {
+        let (request_id, ask) = self.entry(key)?;
+        Some((request_id, ask.tool_use_id.clone(), ask.input.clone()))
+    }
+
+    fn entry(&self, key: &PermissionKey) -> Option<(String, &PendingAsk)> {
         let request_id = match key {
             PermissionKey::Request(id) => id.clone(),
             PermissionKey::ToolUse(id) => self.by_tool_use.get(id)?.clone(),
         };
-        let tool_use_id = self.by_request.get(&request_id)?.clone();
-        Some((request_id, tool_use_id))
+        let ask = self.by_request.get(&request_id)?;
+        Some((request_id, ask))
     }
 
     /// Remove by either id, returning `(request_id, tool_use_id)`.
@@ -360,7 +392,8 @@ impl PermissionIndex {
     }
 
     fn drain(&mut self) -> Vec<(String, String)> {
-        let out: Vec<(String, String)> = self.by_request.drain().collect();
+        let out: Vec<(String, String)> =
+            self.by_request.drain().map(|(request_id, ask)| (request_id, ask.tool_use_id)).collect();
         self.by_tool_use.clear();
         out
     }
@@ -798,12 +831,29 @@ impl Session {
         // map operations, a `to_string`, and a push onto an unbounded queue — so there is no await
         // point inside the hold and no second lock to order against.
         let mut index = self.inner.permissions.lock().expect("permission index poisoned");
-        let (request_id, tool_use_id) = index.resolve(&key).ok_or_else(|| {
+        let (request_id, tool_use_id, input) = index.resolve_with_input(&key).ok_or_else(|| {
             ClaudeError::UnknownPermissionRequest(match &key {
                 PermissionKey::Request(id) => format!("request_id {id}"),
                 PermissionKey::ToolUse(id) => format!("tool_use_id {id}"),
             })
         })?;
+
+        // **An allow always carries `updatedInput`, even when the decision was "run it as asked".**
+        // The vendor's `PermissionResult` requires the field on the allow branch and its own client
+        // satisfies that by returning the input the callback was handed; builds that validate the
+        // control response strictly reject `{"behavior":"allow"}` outright, and the ZodError names
+        // all three fields of the union rather than the one that is missing, so the failure reads as
+        // a broken tool rather than a malformed answer. Newer builds fall back to the original input
+        // instead — the same value substituted here — so this is not a behaviour change on them,
+        // only the difference between relying on that fallback and not needing it.
+        let result = match result {
+            PermissionResult::Allow { updated_input: None, updated_permissions } => {
+                PermissionResult::Allow { updated_input: Some(input), updated_permissions }
+            }
+            // An explicit `updated_input` is the caller's replacement for what the model proposed
+            // (`AgentSession::answer_question` is the one that uses it) and must not be overwritten.
+            supplied => supplied,
+        };
 
         // `toolUseID` is echoed because the vendor SDK does (`sdk.mjs`: the result is spread with
         // `toolUseID: e.request.tool_use_id`). It is *not* what correlates the answer — a response
@@ -1523,7 +1573,10 @@ async fn reader_task<R: AsyncRead + Unpin>(
                     // the entry after the event is out.
                     let (superseded, delivered) = {
                         let mut index = inner.permissions.lock().expect("permission index poisoned");
-                        let superseded = index.insert(&request_id, &tool_use_id);
+                        // Cloned before `ask` is moved into the event below: the index keeps the
+                        // input so an allow can echo it back as `updatedInput` without the answerer
+                        // having to hold on to it. See `PendingAsk`.
+                        let superseded = index.insert(&request_id, &tool_use_id, ask.input.clone());
                         // Withdrawn *before* the replacement is published, so a UI keyed on the
                         // shared id closes the dead question before it is handed the live one.
                         for evicted in &superseded {
