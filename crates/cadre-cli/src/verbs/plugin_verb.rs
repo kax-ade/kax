@@ -583,6 +583,23 @@ mod tests {
         assert_eq!(tree(&unpacked), tree(&fixture_package()), "the same tree came back out");
         // And the daemon detects the format off the bytes rather than off the name we chose.
         assert_eq!(ArchiveKind::detect(&out, &bytes), Some(ArchiveKind::TarGz));
+
+        // **Named members, and no root entry.** `tar -czf x.tgz .` writes a `./` member, which the
+        // daemon's unpacker and the registry's Go twin both refuse -- a package's `manifest.json`
+        // is at the archive's root, not under a wrapping directory. The round trip above already
+        // fails if `pack` grew one, but only indirectly; this says what the property is, so a
+        // future writer that emits directory entries is caught here rather than at a registry.
+        let mut members: Vec<String> = tar::Archive::new(flate2::read::GzDecoder::new(&bytes[..]))
+            .entries()
+            .expect("entries")
+            .map(|entry| entry.expect("entry").path().expect("path").to_string_lossy().into_owned())
+            .collect();
+        members.sort();
+        assert_eq!(
+            members,
+            ["frame/hello-frame.editor.html", "icon.svg", "manifest.json"],
+            "every member is a named file, relative to the package root"
+        );
     }
 
     /// The default name, and the printed digest, are both facts about the file on disk.
