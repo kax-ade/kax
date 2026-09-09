@@ -442,7 +442,16 @@ export const session = {
     originVendor: "机器配置",
     tools_one: "{{count}} 个工具",
     tools_other: "{{count}} 个工具",
-    readOnly: "只读。服务器在会话启动处配置。",
+    readOnly: "服务器在会话启动处配置。",
+    refreshAria: "刷新 {{name}}",
+    refreshHint: "再次向代理询问其 MCP 服务器。会重新检查整个列表。",
+    reconnectAria: "重新连接 {{name}}",
+    reconnectHint: "重启代理以重新连接其 MCP 服务器。",
+    restartTitle: "重启代理？",
+    restartBody: "只有重新启动代理才能重新连接 {{name}}。对话会保留——记录、目标和队列都不会丢失。",
+    restartConfirm: "重启",
+    restartCancel: "取消",
+    refreshing: "检查中…",
   },
 
   permissions: {

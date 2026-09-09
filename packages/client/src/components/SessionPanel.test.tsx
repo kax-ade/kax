@@ -61,6 +61,8 @@ function noop(): Controller {
     clearQueued: vi.fn(),
     flushQueued: vi.fn(),
     interrupt: vi.fn(),
+    refreshMcp: vi.fn(),
+    restartAgent: vi.fn(),
     setModel: vi.fn(),
     setPermissionMode: vi.fn(),
     ptyAttach: vi.fn(() => () => {}),

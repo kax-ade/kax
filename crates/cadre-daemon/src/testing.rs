@@ -123,6 +123,11 @@ struct FakeState {
     /// gate and must reach no agent at all, so a test that switched them and found an entry here
     /// would have found the daemon handing tool permissions to the CLI.
     permission_modes: Vec<String>,
+    /// How many times this session was asked for its MCP roster again.
+    mcp_refreshes: usize,
+    /// Set after the session is running, which is the only shape this failure has in life: a
+    /// `mcpServerStatus/list` that times out on a session that started perfectly well.
+    refresh_mcp_error: Option<String>,
     interrupts: usize,
     interrupt_error: Option<String>,
     interrupt_already_idle: bool,
@@ -138,6 +143,9 @@ pub struct FakeSession {
     /// what issue #187's user could not see.
     send_error: Option<String>,
     can_set_model: bool,
+    /// Whether this session can be asked for its MCP roster again — `false` leaves the trait's own
+    /// refusal in place, which is the claude case.
+    can_refresh_mcp: bool,
     /// The agent's own slash commands, and how many times it has advertised them.
     ///
     /// Shared with the handle a test keeps, so a case can advertise *after* the session is running
@@ -222,6 +230,21 @@ impl FakeSession {
     #[must_use]
     pub fn interrupts(&self) -> usize {
         self.state.lock().unwrap().interrupts
+    }
+
+    /// How many times this session was asked for its MCP roster again.
+    ///
+    /// Zero is as much the assertion as any other number: a refusal that still reached the agent
+    /// would be a re-query CADRE performed and then reported as impossible.
+    #[must_use]
+    pub fn mcp_refreshes(&self) -> usize {
+        self.state.lock().unwrap().mcp_refreshes
+    }
+
+    /// Make the next re-query fail *after* being counted — a vendor that was asked and could not
+    /// answer, which is a different report from a vendor that cannot be asked.
+    pub fn fail_refresh_mcp(&self, message: &str) {
+        self.state.lock().unwrap().refresh_mcp_error = Some(message.to_string());
     }
 
     #[must_use]
@@ -334,6 +357,26 @@ impl AgentSession for FakeSession {
         self.can_set_model
     }
 
+    /// Overridden **only** when a test asked for a session that can be re-queried, so the default
+    /// case exercises the trait's own refusal rather than a copy of it living here.
+    ///
+    /// The count is taken before the configured failure, because "the agent was asked and the ask
+    /// failed" and "the agent was never asked" are the two outcomes a caller has to tell apart.
+    async fn refresh_mcp(&self) -> Result<(), AgentError> {
+        if !self.can_refresh_mcp {
+            return Err(AgentError::new(
+                "this agent reports its MCP servers once and cannot be asked again; restart it to \
+                 reconnect them",
+            ));
+        }
+        let mut state = self.state.lock().unwrap();
+        state.mcp_refreshes += 1;
+        match state.refresh_mcp_error.clone() {
+            Some(message) => Err(AgentError::new(message)),
+            None => Ok(()),
+        }
+    }
+
     fn vendor_commands_snapshot(&self) -> (Vec<cadre_protocol::generated::SlashCommand>, u64) {
         self.vendor_commands.snapshot()
     }
@@ -435,6 +478,9 @@ pub struct FakeAdapterOptions {
     /// Defaults to `false`, matching [`crate::adapter::AgentSession::can_set_model`]: a double that
     /// claimed a capability by default would let a T0 test pass against an adapter that has none.
     pub can_set_model: bool,
+    /// Whether the sessions this adapter starts can be asked for their MCP roster again — the codex
+    /// capability. Defaults to `false`, matching the trait, so a double never claims it by accident.
+    pub can_refresh_mcp: bool,
     /// Every `set_permission_mode` on a session this adapter starts fails with this message —
     /// a `claude` build that does not know the control request.
     pub permission_mode_error: Option<String>,
@@ -619,6 +665,7 @@ impl AgentAdapter for FakeAdapter {
             session_scoped_request_prefix: self.options.session_scoped_request_prefix.clone(),
             keep_open: self.options.keep_open,
             can_set_model: self.options.can_set_model,
+            can_refresh_mcp: self.options.can_refresh_mcp,
             // Its **own** memo, as every real session has. Seeded only when a test said so before
             // the session existed; otherwise empty, which is what a real agent has not yet answered.
             vendor_commands: {

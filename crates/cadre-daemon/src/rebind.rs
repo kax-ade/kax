@@ -102,6 +102,9 @@ enum Plan {
 /// `vendor` counts as "something else" even though an awakening refuses to change it: a target that
 /// asks for one must reach the arm that says so, rather than being quietly parked as if it had been
 /// accepted.
+/// `restart` counts as "something else" for the plainest possible reason: it names a process, and
+/// a resting conversation that parked it as a remembered fact would answer "restarted" to somebody
+/// who asked for a process to exist.
 fn model_only(to: &RebindTarget) -> bool {
     to.model.is_some()
         && to.vendor.is_none()
@@ -110,6 +113,7 @@ fn model_only(to: &RebindTarget) -> bool {
         && to.mcp_servers.is_none()
         && to.cols.is_none()
         && to.rows.is_none()
+        && to.restart != Some(true)
 }
 
 impl SessionManager {

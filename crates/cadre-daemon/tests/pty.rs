@@ -365,6 +365,7 @@ async fn replaces_the_terminal_on_a_rebind_rather_than_keeping_a_screen_that_is_
                     mode: None,
                     endpoint: None,
                     mcp_servers: None,
+                    restart: None,
                 },
                 accept_tier: RebindTier::T1,
                 interrupt: false,

@@ -940,6 +940,38 @@ export function vendorCanSetModel(vendor: Vendor | undefined): boolean {
 }
 
 /**
+ * Which vendors can be asked for their MCP roster *again*, on a session that is already running.
+ *
+ * Declared here for the same reason {@link VENDOR_SETS_MODEL} is: it mirrors a capability the
+ * adapter expresses by having the method (`AgentSession::refresh_mcp`), and a client deciding which
+ * affordance to draw needs the answer before the click rather than as a refusal after it.
+ *
+ * - `codex` has `mcpServerStatus/list`, which its driver already calls when a server finishes
+ *   starting. Asking again costs one request.
+ * - `claude` reports its roster once, on the `init` frame, and the SDK's control surface
+ *   (`crates/cadre-claude-sdk/src/wire.rs`) has no subtype that would ask for another. The only way
+ *   to learn anything new about a claude session's MCP servers is to start the process again.
+ *
+ * A re-query is **not** a reconnect on either vendor: it reports where the servers stand, and a
+ * server that failed at startup is still failed. What reconnects is {@link RebindTarget.restart}.
+ */
+const VENDOR_REQUERIES_MCP: Record<Vendor, boolean> = {
+  claude: false,
+  codex: true,
+  gemini: false,
+};
+
+/**
+ * Can this vendor's MCP roster be re-queried on a live session? See {@link VENDOR_REQUERIES_MCP}.
+ *
+ * `undefined` answers `false`, as {@link vendorCanSetModel} does: a session this build cannot name
+ * the vendor of is one whose capabilities it is guessing at.
+ */
+export function vendorCanRequeryMcp(vendor: Vendor | undefined): boolean {
+  return vendor === undefined ? false : VENDOR_REQUERIES_MCP[vendor];
+}
+
+/**
  * Why a mode could not be executed, for a caller that has to **branch** rather than read English.
  *
  * An {@link openEnum} rather than a `z.enum` on the wire: a reason added later must not make an
@@ -1578,6 +1610,19 @@ export const RebindTarget = z.object({
   /** Terminal size for the resulting binding (§7.3). Only meaningful when it ends up in `pty`. */
   cols: TerminalAxis.optional(),
   rows: TerminalAxis.optional(),
+  /**
+   * Restart the agent on the binding it already has. Priced **T1** by {@link rebindTier}.
+   *
+   * Every other field of this target describes a *difference*, and a rebind that describes no
+   * difference is priced `null` and does nothing — which leaves "start this process again" with no
+   * way to be said. That is the one thing a caller wants when an MCP server failed to connect: the
+   * config is re-read and the servers are launched again by the act of starting the CLI, and no
+   * vendor exposes a narrower way to reach it (see {@link VENDOR_REQUERIES_MCP}).
+   *
+   * `false` is not "do not restart" — it is indistinguishable from the field being absent, because
+   * the other fields decide the tier on their own. Only `true` adds anything.
+   */
+  restart: z.boolean().optional(),
 });
 export type RebindTarget = z.infer<typeof RebindTarget>;
 
@@ -1644,6 +1689,15 @@ export function rebindTier(
   // Charged only when the resulting binding is a PTY. An `sdk` binding has no terminal, and
   // restarting an agent because a client volunteered its pane size would be a restart for nothing.
   if ((to.mode ?? from.mode) === "pty" && sizeChanged(from, to)) bump("T1");
+  /*
+    The one target that is priced for what it *does* rather than for what it changes.
+
+    A restart on the same binding is a restart — the process dies and the conversation resumes on a
+    new one — so it costs exactly what every other T1 costs, and `acceptTier` makes the caller say
+    so first. Pricing it lower because "nothing changed" would be the silent toggle §4.2 forbids,
+    read backwards: the binding is identical afterwards, and the agent was still killed.
+  */
+  if (to.restart === true) bump("T1");
   return tier;
 }
 

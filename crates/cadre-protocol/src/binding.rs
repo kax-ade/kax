@@ -915,6 +915,14 @@ pub fn rebind_tier(
     if to.mode.unwrap_or(from.mode) == SessionMode::Pty && size_changed(from, to) {
         bump(RebindTier::T1);
     }
+    // The one target priced for what it *does* rather than for what it changes. A restart on the
+    // binding the session already has kills the process and resumes the conversation on a new one,
+    // so it costs what every other T1 costs and `accept_tier` makes the caller say so first.
+    // Pricing it lower because "nothing changed" would be §4.2's silent toggle read backwards: the
+    // binding is identical afterwards, and the agent was still killed.
+    if to.restart == Some(true) {
+        bump(RebindTier::T1);
+    }
     tier
 }
 
@@ -1071,6 +1079,7 @@ mod tests {
             mcp_servers: None,
             cols: None,
             rows: None,
+            restart: None,
         }
     }
 
@@ -1308,6 +1317,24 @@ mod tests {
             ..target()
         };
         assert_eq!(rebind_tier(&sdk(), &to, true, None), Some(RebindTier::T2));
+    }
+
+    /// The tier of a target that changes nothing and still kills a process.
+    ///
+    /// Every other rule prices a *difference*, which is why a restart cannot be reached by sending
+    /// a binding back to itself — that is the `None` this starts from.
+    #[test]
+    fn charges_t1_for_an_explicit_restart_and_only_for_an_explicit_one() {
+        assert_eq!(rebind_tier(&sdk(), &target(), true, None), None);
+        let restart = RebindTarget { restart: Some(true), ..target() };
+        assert_eq!(rebind_tier(&sdk(), &restart, true, None), Some(RebindTier::T1));
+        // `false` is indistinguishable from absent: the other fields decide the tier on their own.
+        let declined = RebindTarget { restart: Some(false), ..target() };
+        assert_eq!(rebind_tier(&sdk(), &declined, true, None), None);
+        // And it does not hide a costlier change riding along with it.
+        let with_vendor =
+            RebindTarget { restart: Some(true), vendor: Some(Vendor::Codex), ..target() };
+        assert_eq!(rebind_tier(&sdk(), &with_vendor, true, None), Some(RebindTier::T2));
     }
 
     /// Not in the TypeScript's suite, and here because the Rust reading had a choice the
