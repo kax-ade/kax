@@ -60,6 +60,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/AlayaCapybara/gear-cadre/services/api/internal/relay"
@@ -86,6 +87,20 @@ const (
 	// publish rather than by a smaller cap here: unpacking to a temporary directory would trade
 	// that for a disk the container does not have and a cleanup path that must survive a crash.
 	MaxUnpackedBytes int64 = 512 << 20
+
+	// MaxArchiveEntries bounds how many members an archive may declare, which neither byte cap
+	// reaches. A zip's central directory is read whole by `zip.NewReader` before any entry is
+	// decompressed, and it allocates a `zip.File` -- header, name, comment -- per record; a record
+	// is ~46 bytes plus the name, so a 256 MiB upload can declare millions of them and cost
+	// hundreds of megabytes of headers before `MaxUnpackedBytes` is consulted even once. A tar is
+	// streamed and so has no such cliff, but a tar of a million empty files fills the same map, and
+	// one number applied to both formats is easier to reason about than two postures. Raised by an
+	// independent review pass.
+	//
+	// 4096 is far above any real package: the largest bundled one declares under 200 files, and a
+	// service's hoisted `node_modules` -- the only thing here with a big file count -- is packed as
+	// a directory tree, not as one entry per transitive dependency.
+	MaxArchiveEntries = 4096
 )
 
 // ---------------------------------------------------------------------------------------------
@@ -194,7 +209,31 @@ func (s *S3ObjectStore) Put(ctx context.Context, key string, body []byte, conten
 		return nil
 	}
 	return fmt.Errorf("registry: writing %q: the object store answered %d: %s",
-		key, response.StatusCode, strings.TrimSpace(string(detail)))
+		key, response.StatusCode, withoutSigningParameters(strings.TrimSpace(string(detail))))
+}
+
+// signingParameter matches a SigV4 query parameter and everything up to the next delimiter.
+//
+// Case-insensitive because an error document is the peer's prose, not a canonical request.
+var signingParameter = regexp.MustCompile(`(?i)X-Amz-(?:Credential|Signature|Security-Token)=[^&\s"'<]*`)
+
+// withoutSigningParameters redacts a presigned URL's credential material out of an object store's
+// error document before it reaches a log line.
+//
+// The document is the *peer's* text, so what it contains is the peer's choice: the two lines above
+// go out of their way to keep the signed URL out of the transport-error path, and then this one
+// took whatever the store echoed back. An S3-compatible implementation that quotes the offending
+// request -- MinIO's `Resource`, or an `AuthorizationQueryParametersError` naming the parameter it
+// disliked -- puts `X-Amz-Credential` and `X-Amz-Signature` into an operator's log, where they last
+// as long as the log does. Raised by an independent review pass.
+//
+// The status and the rest of the document survive, because they are the diagnostic; only the
+// credential material goes.
+func withoutSigningParameters(detail string) string {
+	return signingParameter.ReplaceAllStringFunc(detail, func(match string) string {
+		name, _, _ := strings.Cut(match, "=")
+		return name + "=REDACTED"
+	})
 }
 
 func (s *S3ObjectStore) PresignGet(key string) (string, error) { return s.storage.PresignGet(key) }
@@ -289,6 +328,20 @@ func (p *Publications) Publish(ctx context.Context, in PublishRequest) (PublishR
 	}
 	if !pluginPlatform.MatchString(in.Platform) {
 		return PublishResult{}, refuse("%q is not a platform this registry publishes for", in.Platform)
+	}
+	// The sort key, computed here for its *refusal* rather than for its value -- InsertVersion
+	// computes it again, and this call is thrown away.
+	//
+	// `PluginVersion`'s grammar is open-ended where `version_sort` is not: `10000000000.0.0` and
+	// `1.0.0-12345678901` are well-formed semver under 64 characters, so the route admits them, and
+	// versionSort then refuses anything past componentDigits. Without this line that refusal
+	// arrived from InsertVersion as a plain error, which the route's default branch turns into
+	// `500 internal error` -- a publisher told nothing, an operator's log filled with a service
+	// error that was really a client's input, and the archive stored and swept back out again on
+	// the way. Raised by an independent review pass. It is 422 because the version is *valid* and
+	// merely wider than this registry can order, which is not the same as malformed.
+	if _, err := versionSort(in.Version); err != nil {
+		return PublishResult{}, refuse("%q cannot be ordered by this registry: %v", in.Version, err)
 	}
 	// §4.2: a plugin id is prefixed by its publisher's name. The `plugin.publisher_name` foreign
 	// key is written from this, so an id with no namespace has no publisher to hang off -- which is
@@ -477,7 +530,19 @@ func discardable(err error) bool { return !errors.Is(err, ErrVersionExists) }
 // is then genuinely orphaned, and the only place that fact can still be recorded is the log line
 // the caller writes. errors.Join keeps errors.Is working on the original, so a handler still sees
 // ErrVersionExists.
+// discardBudget bounds the detached cleanup below. Short, because it runs after the publish has
+// already failed and the caller is waiting on it.
+const discardBudget = 15 * time.Second
+
 func (p *Publications) discard(ctx context.Context, keys []string, cause error) error {
+	// **Detached from the request.** The commonest way to reach this function is a failure that
+	// happens *because* the client went away, and `request.Context()` is already cancelled by then
+	// -- so a DeleteObject on it returns instantly without issuing anything, and the bytes stay in
+	// the bucket at a key no row points at. That is the one way "a refused publish stores nothing"
+	// could be false, and it was: raised by an independent review pass. WithoutCancel keeps the
+	// context's values (deadlines the pool reads, tracing) and drops only the cancellation.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardBudget)
+	defer cancel()
 	for _, key := range keys {
 		if err := p.objects.DeleteObject(ctx, key); err != nil {
 			cause = errors.Join(cause, fmt.Errorf(
@@ -781,6 +846,7 @@ func unpackTarGz(raw []byte, cap int64) (map[string][]byte, error) {
 	reader := tar.NewReader(&cappedReader{from: decompressed, remaining: cap + 1})
 	files := map[string][]byte{}
 	var written int64
+	var seen int
 	for {
 		header, err := reader.Next()
 		if errors.Is(err, io.EOF) {
@@ -791,6 +857,12 @@ func unpackTarGz(raw []byte, cap int64) (map[string][]byte, error) {
 		}
 		if err != nil {
 			return nil, refuse("the archive could not be read: %v", err)
+		}
+		// Counted per header rather than per stored file, so a tar of a million directories is
+		// bounded too. See MaxArchiveEntries.
+		seen++
+		if seen > MaxArchiveEntries {
+			return nil, refuse("the archive declares more than %d entries", MaxArchiveEntries)
 		}
 		name := header.Name
 		switch header.Typeflag {
@@ -833,6 +905,10 @@ func unpackZip(raw []byte, cap int64) (map[string][]byte, error) {
 	archive, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
 		return nil, refuse("the archive could not be read: %v", err)
+	}
+	if len(archive.File) > MaxArchiveEntries {
+		return nil, refuse("the archive declares %d entries, and the limit is %d",
+			len(archive.File), MaxArchiveEntries)
 	}
 
 	files := map[string][]byte{}

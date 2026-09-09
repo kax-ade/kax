@@ -85,7 +85,16 @@ func (f *fakeObjectStore) PresignGet(key string) (string, error) {
 	return "https://objects.invalid/" + key, nil
 }
 
-func (f *fakeObjectStore) DeleteObject(_ context.Context, key string) error {
+// DeleteObject honours cancellation, which the real one does and this one used to ignore.
+//
+// That is the difference between modelling the seam and modelling the happy path: cleanup after a
+// failed publish is reached most often *because* the client went away, so a fake that deletes
+// regardless of the context cannot tell a working cleanup from one that returns instantly having
+// issued nothing. See Publications.discard.
+func (f *fakeObjectStore) DeleteObject(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deletes = append(f.deletes, key)
@@ -684,6 +693,120 @@ func TestPublishRefusesAPlatformOutsideTheVocabulary(t *testing.T) {
 			assertRefused(t, err, "platform")
 			fixture.assertNothingStored(t)
 		})
+	}
+}
+
+// A version wider than version_sort can order is refused as a *refusal*, not as a 500.
+//
+// `PluginVersion`'s grammar has no digit-width bound, so the route admits `10000000000.0.0` and
+// `1.0.0-12345678901`; versionSort then refuses them past componentDigits. Before the check in
+// Publish that arrived from InsertVersion as a plain error, which routes.go's default branch turns
+// into `500 internal error`. The assertion that matters is `errors.Is(err, ErrArchiveRefused)`
+// inside assertRefused: without the check in Publish this test fails there, on the very same
+// refusal text.
+func TestPublishRefusesAVersionItCannotOrder(t *testing.T) {
+	for _, version := range []string{"10000000000.0.0", "1.0.0-12345678901"} {
+		t.Run(version, func(t *testing.T) {
+			// Well formed, under 64 characters, and accepted by the route's own validator -- which
+			// is what makes a 500 the wrong answer.
+			if !validPluginVersion(version) {
+				t.Fatalf("the fixture version %q is not one the route admits, so it proves nothing", version)
+			}
+			fixture := openPublish(t, "publish_wide_version")
+			fields := manifestFields()
+			fields["version"] = version
+			archive := tarGz(t, packageFiles(t, manifestJSON(t, fields)))
+
+			_, err := fixture.publications.Publish(fixture.ctx, PublishRequest{
+				PluginID: testPluginID, Version: version, Platform: "any",
+				PublishedBy: testUser, Archive: bytes.NewReader(archive),
+			})
+
+			assertRefused(t, err, version, "order")
+			fixture.assertNothingStored(t)
+		})
+	}
+}
+
+// A publish that stored its bytes and then failed cleans up even when the request is already gone.
+//
+// This is the one way "a refused publish stores nothing" could be false. `discard` used to delete
+// on the request's own context, so a client that disconnected between the object PUT and the row
+// insert left the archive in the bucket at a key no row points at -- and the delete that should
+// have removed it returned `context.Canceled` without issuing anything.
+func TestDiscardRemovesObjectsEvenWhenTheRequestIsAlreadyCancelled(t *testing.T) {
+	fixture := openPublish(t, "publish_discard_cancelled")
+	const key = "plugins/cadre.hello/1.2.3/any.tgz"
+	if err := fixture.objects.Put(fixture.ctx, key, []byte("archive"), "application/gzip"); err != nil {
+		t.Fatalf("staging the object: %v", err)
+	}
+	gone, cancel := context.WithCancel(fixture.ctx)
+	cancel()
+
+	cause := fixture.publications.discard(gone, []string{key}, errors.New("the row insert failed"))
+
+	if keys := fixture.objects.keys(); len(keys) != 0 {
+		t.Errorf("the orphan was left in the bucket: %v", keys)
+	}
+	if got := fixture.objects.deletes; len(got) != 1 || got[0] != key {
+		t.Errorf("deletes = %v, want exactly [%q]", got, key)
+	}
+	// The cause is returned unchanged: cleanup succeeding must not hide why the publish failed.
+	if cause == nil || !strings.Contains(cause.Error(), "the row insert failed") {
+		t.Errorf("discard lost the cause: %v", cause)
+	}
+}
+
+// An archive may not declare more members than MaxArchiveEntries, in either format.
+//
+// Neither byte cap reaches this: the entries are empty, so nothing expands and nothing is
+// uploaded past the 256 MiB request bound. What it costs is per-entry bookkeeping -- for a zip,
+// `zip.NewReader` builds a `zip.File` for every central-directory record before a single entry is
+// decompressed.
+func TestPublishRefusesAnArchiveDeclaringTooManyEntries(t *testing.T) {
+	// A *complete* package plus filler, so the entry count is the only thing wrong with it: with
+	// the cap removed this archive is refused for nothing at all, and the test fails on the
+	// absence of a refusal rather than on some other one arriving first.
+	entries := packageFiles(t, manifestJSON(t, manifestFields()))
+	for i := 0; i <= MaxArchiveEntries; i++ {
+		entries = append(entries, archiveEntry{name: fmt.Sprintf("filler/%d", i)})
+	}
+	for _, format := range []struct {
+		name  string
+		build func(*testing.T, []archiveEntry) []byte
+	}{{"tar.gz", tarGz}, {"zip", zipOf}} {
+		t.Run(format.name, func(t *testing.T) {
+			fixture := openPublish(t, "publish_entry_count")
+
+			_, err := fixture.publish(format.build(t, entries), "any")
+
+			assertRefused(t, err, "entries")
+			fixture.assertNothingStored(t)
+		})
+	}
+}
+
+// An object store's error document is the peer's text, so a presigned URL it quotes back is
+// redacted before it reaches a log.
+func TestAnObjectStoreErrorDocumentLosesItsSigningParameters(t *testing.T) {
+	const document = `<Error><Code>AuthorizationQueryParametersError</Code><Resource>` +
+		`/cadre-plugins/plugins/cadre.hello/1.2.3/any.tgz?X-Amz-Credential=AKIAEXAMPLE%2F20260909` +
+		`%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Signature=deadbeefcafe&X-Amz-Expires=300` +
+		`</Resource></Error>`
+
+	got := withoutSigningParameters(document)
+
+	for _, secret := range []string{"AKIAEXAMPLE", "deadbeefcafe"} {
+		if strings.Contains(got, secret) {
+			t.Errorf("the redacted document still carries %q: %s", secret, got)
+		}
+	}
+	// The diagnostic survives: the code, the key and the non-credential parameters are what an
+	// operator reads this line for.
+	for _, keep := range []string{"AuthorizationQueryParametersError", "any.tgz", "X-Amz-Expires=300"} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("the redaction removed %q, which is diagnostic and not a secret: %s", keep, got)
+		}
 	}
 }
 

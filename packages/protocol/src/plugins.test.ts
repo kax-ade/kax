@@ -150,13 +150,20 @@ describe("plugin scope", () => {
     expect(PluginPermission.safeParse("downloads").success).toBe(true);
   });
 
-  it("every bundled manifest parses", async () => {
+  it("every bundled manifest parses under its namespaced id", async () => {
     const fs = await import("node:fs/promises");
-    for (const id of ["cadre.asset-studio", "cadre.desktop-pet", "cadre.zero-theme", "cadre.3d-previewer", "cadre.ui-studio", "cadre.godot-play", "cadre.gear-zero-sync"]) {
-      const raw = JSON.parse(await fs.readFile(new URL(`../../../plugins/${id}/manifest.json`, import.meta.url), "utf8"));
+    // The *directory* keeps its flat name; only the manifest's `id` is namespaced. Deriving one
+    // from the other is the point: reading `plugins/<id>/` instead was an ENOENT on every row, so
+    // the loop proved nothing, and asserting the id here is what pins the rename — a manifest that
+    // fell back to a flat id fails the equality rather than quietly parsing.
+    for (const dir of ["asset-studio", "desktop-pet", "zero-theme", "3d-previewer", "ui-studio", "godot-play", "gear-zero-sync"]) {
+      const raw = JSON.parse(await fs.readFile(new URL(`../../../plugins/${dir}/manifest.json`, import.meta.url), "utf8"));
       const parsed = PluginManifest.safeParse(raw);
-      expect(parsed.success, `${id}: ${parsed.success ? "" : JSON.stringify(parsed.error.issues)}`).toBe(true);
-      if (parsed.success) expect(validatePluginManifest(parsed.data), id).toEqual([]);
+      expect(parsed.success, `${dir}: ${parsed.success ? "" : JSON.stringify(parsed.error.issues)}`).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data.id, dir).toBe(`cadre.${dir}`);
+        expect(validatePluginManifest(parsed.data), dir).toEqual([]);
+      }
     }
   });
 });
