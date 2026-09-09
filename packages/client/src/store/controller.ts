@@ -2,6 +2,7 @@ import type { StoreApi } from "zustand/vanilla";
 import type {
   CheckoutCreateRequest,
   ClientCommandMsg,
+  CustomModelInput,
   PermissionMode,
   MachineInfo,
   MachineModel,
@@ -690,7 +691,14 @@ export interface Controller {
   writeMachineModels(
     machineId: string,
     vendor: Vendor,
-    ids: readonly string[],
+    /**
+     * The complete set of user-added models for `vendor`. An empty array removes them all.
+     *
+     * **Models rather than ids**, because a custom row now carries a name — see
+     * {@link CustomModelInput}. The command is sent with `ids` beside them, derived from this list,
+     * so a daemon older than the `models` field stores exactly what it always did.
+     */
+    models: readonly CustomModelInput[],
     expectedVersion?: string,
     /**
      * The model this machine should start `vendor` with when a spawn names none.
@@ -4660,10 +4668,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         modelRefreshTimeoutMs,
       );
     },
-    writeMachineModels(machineId, vendor, ids, expectedVersion, defaultModel) {
-      // `[...ids]`, because the command is validated as a mutable array and the caller's list is
-      // `readonly` by signature -- and because a caller must not be able to change what was sent
-      // after the frame is queued.
+    writeMachineModels(machineId, vendor, models, expectedVersion, defaultModel) {
+      // Copied rather than passed through, because the command is validated as a mutable array and
+      // the caller's list is `readonly` by signature -- and because a caller must not be able to
+      // change what was sent after the frame is queued.
       return askModels(
         machineId,
         `machine.models.write ${machineId}`,
@@ -4671,7 +4679,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           type: "machine.models.write",
           machineId,
           vendor,
-          ids: [...ids],
+          /*
+            **Both fields, always, and they are the same list.**
+
+            `ids` is what a daemon older than the `models` field reads, and it is still required by
+            the command — so sending only `models` would be a write that such a daemon parses as
+            "remove every custom model". Deriving it here rather than asking the caller for two
+            lists is what stops the two ever disagreeing; see `MachineModelsWriteCmd.models`.
+          */
+          ids: models.map((model) => model.id),
+          models: models.map((model) => ({
+            id: model.id,
+            // Spread for the reason `expectedVersion` is below: the field is `.optional()`, and a
+            // transport that serialises `undefined` as `null` would fail the daemon's parse rather
+            // than mean "no name".
+            ...(model.name === undefined ? {} : { name: model.name }),
+          })),
           // Spread rather than always-present: the field is `.optional()` on the command, and
           // sending `expectedVersion: undefined` through a transport that serialises `undefined` as
           // `null` would fail the daemon's parse rather than mean "no token".

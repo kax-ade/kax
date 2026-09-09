@@ -519,3 +519,29 @@ fn a_pinned_session_id_reaches_the_command_line_and_yields_to_a_resume() {
         "naming a conversation that already exists is refused by the CLI: {both:?}"
     );
 }
+
+/// **An empty working directory means "inherit", not `current_dir("")`.**
+///
+/// The defect this pins had a visible cost. `cadre_adapter::SpawnOptions::cwd` is a `String` whose
+/// `Default` is empty, and the claude model harvest built its options from
+/// `SpawnOptions::default()` — so `cwd` arrived here as `""`, became `current_dir("")`, and failed
+/// the spawn before a byte was written. Measured on Windows: *"The filename, directory name, or
+/// volume label syntax is incorrect. (os error 123)"*, which the Providers page rendered as
+/// `claude could not be started to read its model list`. Every claude model refresh was a no-op.
+///
+/// Asserted on the field rather than through a spawn, because that is where the defect is: a spawn
+/// test would need a real `claude` and would only report that *something* went wrong.
+#[test]
+fn an_empty_cwd_inherits_rather_than_failing_the_spawn() {
+    assert_eq!(
+        ClaudeOptions::new("/nonexistent/claude").cwd("").cwd,
+        None,
+        "an empty cwd became current_dir(\"\"), which is os error 123 on Windows"
+    );
+    // And a real one is still carried, or the fix would have taken every session's working
+    // directory with it — which is the mutation this half exists to catch.
+    assert_eq!(
+        ClaudeOptions::new("/nonexistent/claude").cwd("/work/repo").cwd,
+        Some(std::path::PathBuf::from("/work/repo")),
+    );
+}

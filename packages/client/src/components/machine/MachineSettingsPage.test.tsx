@@ -1071,7 +1071,7 @@ describe("MachineSettingsPage - providers", () => {
     // ...and the machine has still never advertised that string, so adding it is a real change.
     await waitFor(() =>
       // The trailing `undefined` is the machine default being *kept*: an id edit must not disturb it.
-      expect(controller.writeMachineModels).toHaveBeenCalledWith("m-1", "claude", ["claude-next-preview", "claude-sonnet-5"], "v-claude-1", undefined),
+      expect(controller.writeMachineModels).toHaveBeenCalledWith("m-1", "claude", [{ id: "claude-next-preview" }, { id: "claude-sonnet-5" }], "v-claude-1", undefined),
     );
     // The string the vendor really sent is still refused, because the daemon would drop it.
     await userEvent.type(screen.getByLabelText("add a Claude model id"), "sonnet");
@@ -1102,7 +1102,7 @@ describe("MachineSettingsPage - providers", () => {
     // The existing custom id travels with the new one: the command replaces, so sending only the new
     // one would delete the old.
     await waitFor(() =>
-      expect(controller.writeMachineModels).toHaveBeenCalledWith("m-1", "claude", ["claude-next-preview", "claude-next-2"], "v-claude-1", undefined),
+      expect(controller.writeMachineModels).toHaveBeenCalledWith("m-1", "claude", [{ id: "claude-next-preview" }, { id: "claude-next-2" }], "v-claude-1", undefined),
     );
     // Rendered from the daemon's answer rather than from what was sent — and the auth half survives
     // a models write rather than being blanked by it.
@@ -1136,7 +1136,7 @@ describe("MachineSettingsPage - providers", () => {
       expect(controller.writeMachineModels).toHaveBeenCalledWith(
         "m-1",
         "claude",
-        ["claude-next-preview"],
+        [{ id: "claude-next-preview" }],
         "v-claude-1",
         "claude-opus-5[1m]",
       ),
@@ -1156,7 +1156,7 @@ describe("MachineSettingsPage - providers", () => {
       expect(controller.writeMachineModels).toHaveBeenCalledWith(
         "m-1",
         "claude",
-        ["claude-next-preview"],
+        [{ id: "claude-next-preview" }],
         "v-claude-1",
         "",
       ),
@@ -1233,6 +1233,96 @@ describe("MachineSettingsPage - providers", () => {
     );
   });
 
+  /**
+   * **A name typed into the add form reaches the write, and the row wears it.**
+   *
+   * The defect this closes: a harvested model arrives with a `label` a picker shows and a
+   * hand-added id had none, so `claude-fable-5-1` rendered as a bare slug beside "Sonnet 5".
+   */
+  it("adds a custom model under the name it was given, and shows the name beside the id", async () => {
+    const named = model({
+      vendor: "claude",
+      id: "claude-fable-5-1",
+      label: "Fable 5.1",
+      source: "custom",
+    });
+    const controller = withProviders({
+      writeMachineModels: vi.fn(async () => ({
+        models: [...MODELS, named],
+        modelVersions: VERSIONS,
+        modelDefaults: DEFAULTS,
+      })),
+    });
+    renderProviders(seed(), controller);
+    await userEvent.type(await screen.findByLabelText("add a Claude model id"), "claude-fable-5-1");
+    await userEvent.type(screen.getByLabelText("what to call this Claude model"), "Fable 5.1");
+    await userEvent.click(screen.getByLabelText("add the Claude model id"));
+    await waitFor(() =>
+      expect(controller.writeMachineModels).toHaveBeenCalledWith(
+        "m-1",
+        "claude",
+        // The existing custom row keeps its shape, and the new one carries its name.
+        [{ id: "claude-next-preview" }, { id: "claude-fable-5-1", name: "Fable 5.1" }],
+        "v-claude-1",
+        undefined,
+      ),
+    );
+    // And the answer renders as a name with the id beside it, exactly like an offered row.
+    expect(await screen.findByText("Fable 5.1")).toBeTruthy();
+    expect(screen.getByText("claude-fable-5-1")).toBeTruthy();
+  });
+
+  /**
+   * **A name is optional**, and leaving it blank writes no name rather than an empty one.
+   *
+   * Requiring one would make this form refuse a paste, which is how most ids arrive.
+   */
+  it("adds a custom model with no name when none was typed", async () => {
+    const controller = withProviders();
+    renderProviders(seed(), controller);
+    await userEvent.type(await screen.findByLabelText("add a Claude model id"), "glm-5.3");
+    await userEvent.click(screen.getByLabelText("add the Claude model id"));
+    await waitFor(() =>
+      expect(controller.writeMachineModels).toHaveBeenCalledWith(
+        "m-1",
+        "claude",
+        [{ id: "claude-next-preview" }, { id: "glm-5.3" }],
+        "v-claude-1",
+        undefined,
+      ),
+    );
+  });
+
+  /**
+   * **Every other write carries the names too** — the case a list of bare ids would silently
+   * destroy, since `machine.models.write` replaces the whole list on every call.
+   */
+  it("keeps the other rows' names when one is removed", async () => {
+    const named = model({
+      vendor: "claude",
+      id: "claude-fable-5-1",
+      label: "Fable 5.1",
+      source: "custom",
+    });
+    const doomed = model({ vendor: "claude", id: "glm-5.3", source: "custom" });
+    const controller = withProviders({
+      readMachineProviders: vi.fn(async () =>
+        snapshot({ models: [...MODELS, named, doomed] }),
+      ),
+    });
+    renderProviders(seed(), controller);
+    await userEvent.click(await screen.findByLabelText("remove glm-5.3 from Claude"));
+    await waitFor(() =>
+      expect(controller.writeMachineModels).toHaveBeenCalledWith(
+        "m-1",
+        "claude",
+        [{ id: "claude-next-preview" }, { id: "claude-fable-5-1", name: "Fable 5.1" }],
+        "v-claude-1",
+        undefined,
+      ),
+    );
+  });
+
   it("says so rather than re-adding an id that is already listed, in any of the three groups", async () => {
     const controller = withProviders();
     renderProviders(seed(), controller);
@@ -1242,6 +1332,77 @@ describe("MachineSettingsPage - providers", () => {
     await userEvent.click(screen.getByLabelText("add the Claude model id"));
     expect(await screen.findByText("claude-sonnet-5 is already listed for Claude.")).toBeTruthy();
     expect(controller.writeMachineModels).not.toHaveBeenCalled();
+  });
+
+  /**
+   * **Which binary, and which build** — the block the page could not render at all before.
+   *
+   * `CADRE_CLAUDE_PATH` outranks the `PATH` search and `claude` updates itself in place, so neither
+   * half is something a reader can work out from anywhere else on this page.
+   */
+  it("names the executable this machine would launch, and its version", async () => {
+    const controller = withProviders({
+      readMachineProviders: vi.fn(async () =>
+        snapshot({
+          providers: PROVIDERS.map((provider) =>
+            provider.vendor === "claude"
+              ? {
+                  ...provider,
+                  executable: {
+                    path: "/home/u/.npm/bin/claude",
+                    version: "2.1.218",
+                    raw: "2.1.218 (Claude Code)",
+                  },
+                }
+              : provider,
+          ),
+        }),
+      ),
+    });
+    renderProviders(seed(), controller);
+    expect(await screen.findByText("/home/u/.npm/bin/claude")).toBeTruthy();
+    expect(screen.getByText("v2.1.218")).toBeTruthy();
+    // The `--version` line verbatim, because it names the product and a bug report wants what the
+    // user would have seen.
+    expect(screen.getByText("2.1.218 (Claude Code)")).toBeTruthy();
+  });
+
+  /**
+   * **A vendor that is not installed is said, not hidden** — with the resolver's own sentence,
+   * which names what was looked for and the two fixes. `VendorUnavailable`'s argument.
+   */
+  it("says when the vendor could not be found, with the daemon's own reason", async () => {
+    const controller = withProviders({
+      readMachineProviders: vi.fn(async () =>
+        snapshot({
+          providers: PROVIDERS.map((provider) =>
+            provider.vendor === "claude"
+              ? {
+                  ...provider,
+                  executable: { detail: "CADRE cannot find claude: set CADRE_CLAUDE_PATH" },
+                }
+              : provider,
+          ),
+        }),
+      ),
+    });
+    renderProviders(seed(), controller);
+    expect(await screen.findByText("CADRE could not find Claude on this machine.")).toBeTruthy();
+    expect(screen.getByText("CADRE cannot find claude: set CADRE_CLAUDE_PATH")).toBeTruthy();
+  });
+
+  /**
+   * **An older daemon renders nothing**, rather than a row claiming the machine has no `claude`.
+   *
+   * The field's absence means "this daemon does not report it", and guessing there would put a
+   * wrong statement about the machine on the page.
+   */
+  it("renders no command block at all against a daemon that does not report one", async () => {
+    const controller = withProviders();
+    renderProviders(seed(), controller);
+    // The page has loaded — the auth block below it is on screen.
+    expect(await screen.findByText("Authentication")).toBeTruthy();
+    expect(screen.queryByText("Command")).toBeNull();
   });
 
   it("reports a read that failed, and re-reads on retry", async () => {
@@ -1315,7 +1476,7 @@ describe("MachineSettingsPage - providers", () => {
       expect(controller.writeMachineModels).toHaveBeenLastCalledWith(
         "m-1",
         "claude",
-        ["claude-next-preview", "somebody-elses", "mine"],
+        [{ id: "claude-next-preview" }, { id: "somebody-elses" }, { id: "mine" }],
         "v-claude-2",
         undefined,
       ),

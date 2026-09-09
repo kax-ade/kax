@@ -258,6 +258,12 @@ impl dm::AgentAdapter for BridgedAdapter {
         self.inner.refresh_models().await
     }
 
+    /// Forwarded verbatim, for the reason [`Self::models`] is: one question, declared identically
+    /// by both traits, so the bridge cannot answer it differently from the adapter it wraps.
+    fn executable(&self) -> Option<Result<String, String>> {
+        self.inner.executable()
+    }
+
     /// Start a session, **with the machine's active provider profile under the binding's own env**.
     ///
     /// This is the whole of the credential injection #408 deferred, and it is three lines because

@@ -221,8 +221,23 @@ impl ClaudeOptions {
         self
     }
 
+    /// Set the child's working directory. **An empty path is `None`, not `""`.**
+    ///
+    /// The distinction is a shipped defect rather than a nicety. `cadre_adapter::SpawnOptions::cwd`
+    /// is a `String` and its `Default` is empty, so every caller that builds options from
+    /// `SpawnOptions::default()` — the model harvest is the one in the tree — arrived here with an
+    /// empty string, which became `current_dir("")` and failed the spawn outright. Measured on
+    /// Windows: *"The filename, directory name, or volume label syntax is incorrect. (os error
+    /// 123)"*, surfaced to the user as `claude could not be started to read its model list`, so
+    /// every claude model refresh has been a no-op.
+    ///
+    /// Inheriting is the right reading of "no directory named", and it is what
+    /// [`ClaudeOptions::cwd`] already documents `None` to mean. Fixed here rather than at the one
+    /// call site because the next caller to pass a defaulted `SpawnOptions` would meet the same
+    /// error, and an `os error 123` is a remarkably hard thing to trace back to an empty string.
     pub fn cwd(mut self, cwd: impl Into<PathBuf>) -> Self {
-        self.cwd = Some(cwd.into());
+        let cwd = cwd.into();
+        self.cwd = if cwd.as_os_str().is_empty() { None } else { Some(cwd) };
         self
     }
 
