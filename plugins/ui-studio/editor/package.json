@@ -36,7 +36,7 @@
     "test:integration": "vitest run tests/integration",
     "test:real-project": "vitest run tests/integration/real-project.test.ts",
     "test:ui": "vitest run tests/ui",
-    "test:browser": "node tests/browser/toolbar.mjs && node tests/browser/scene-viewport.mjs",
+    "test:browser": "node tests/browser/toolbar.mjs && node tests/browser/scene-viewport.mjs && node tests/browser/clipboard.mjs",
     "test:e2e": "pnpm build && node scripts/e2e-dsh.mjs",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",

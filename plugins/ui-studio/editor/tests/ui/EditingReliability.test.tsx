@@ -71,7 +71,7 @@ describe('editing and shared-layout recovery', () => {
       if (endpoint === 'design.export') return { directory: '/fixture/export', lint, agentPrompt: 'Implement the saved design' }
       if (endpoint === 'design.verify') return { status: verified ? 'pass' : 'fail', checkedAt: '', targetScene: 'ui/new-screen.tscn', structureCoverage: verified ? 1 : 0, layoutCoverage: verified ? 1 : 0, assetCoverage: verified ? 1 : 0, issues: verified ? [] : [{ id: 'missing-target', severity: 'error', code: 'MISSING_NODE', message: 'Target scene ui/new-screen.tscn does not exist.', elementIds: [] }], notes: [] }
     }))
-    fireEvent.click(screen.getByRole('button', { name: 'Export', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Export change package', exact: true }))
     fireEvent.click(await screen.findByRole('button', { name: 'Verify Agent result' }))
     const issues = await screen.findByRole('list', { name: 'Verification issues' })
     expect(issues.textContent).toContain('Target scene ui/new-screen.tscn does not exist.')
@@ -92,7 +92,7 @@ describe('editing and shared-layout recovery', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Text' }))
     if (boundary === 'page') fireEvent.click(screen.getByRole('button', { name: 'Change page' }))
     else if (boundary === 'project') fireEvent.change(screen.getByRole('combobox', { name: 'Godot project' }), { target: { value: '' } })
-    else fireEvent.click(screen.getByRole('button', { name: 'Export', exact: true }))
+    else fireEvent.click(screen.getByRole('button', { name: 'Export change package', exact: true }))
     const saves = () => call.mock.calls.filter(([endpoint]) => endpoint === 'design.save')
     await waitFor(() => expect(pending).toHaveLength(1))
     for (let index = 0; index < 2; index++) {
@@ -212,6 +212,7 @@ describe('editing and shared-layout recovery', () => {
     const child = { ...background, id: 'locked-child', name: 'Locked child', parentId: 'group', contextOnly: false }
     const grouped = { ...design, elements: [background, group, child] }
     const call = await openBlank(assetHost(endpoint => endpoint === 'design.createBlank' ? { design: grouped, layout: screenRecord, lint } : undefined))
+    fireEvent.click(screen.getByRole('tab', { name: 'Layers' }))
     fireEvent.click(screen.getByRole('button', { name: /Arena/ }))
     expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(true)
     expect(screen.getByLabelText('X').closest('fieldset')?.disabled).toBe(true)
@@ -277,7 +278,7 @@ describe('scene interaction recovery', () => {
     mountScene(call)
     setX(45)
     await waitFor(() => expect(saves(call)).toHaveLength(1))
-    fireEvent.click(screen.getByRole('button', { name: 'Export', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Export change package', exact: true }))
     await act(async () => pending.resolve({ layout: { ...sceneRecord, version: { revision: 2, etag: 'two' } } }))
     await waitFor(() => expect(call.mock.calls.some(([endpoint]) => endpoint === 'design.export')).toBe(true))
     expect((await screen.findByRole('status', { name: 'Export result' })).textContent).toContain('/fixture/scene-export')
@@ -319,7 +320,7 @@ describe('scene interaction recovery', () => {
     if (kind === 'disk') {
       failed = false
       fireEvent.click(screen.getByRole('button', { name: 'Retry save' }))
-      await screen.findByText('Shared · r2')
+      await screen.findByText('Autosaved · v2')
       fireEvent.click(screen.getByRole('button', { name: '← Layouts' }))
       await waitFor(() => expect(onBack).toHaveBeenCalledTimes(1))
       expect(savedPosition(call).x).toBe(30)
@@ -444,5 +445,95 @@ describe('scene interaction recovery', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Inspect' }))
     fireEvent.click(screen.getByRole('button', { name: 'Close inspector' }))
     expect(screen.getByLabelText('Scene inspector').className).not.toContain('is-open')
+  })
+})
+
+
+describe('Fable usability findings', () => {
+  it('keeps a placed image visible as a placeholder and lets failed previews retry', async () => {
+    const image = { id: 'asset-sprite', path: 'assets/sprite.png', label: 'sprite.png', kind: 'image', category: 'other', availability: 'editable', width: 32, height: 32, tags: [], references: [], usageCount: 0 }
+    const pending = deferred<unknown>()
+    let attempts = 0
+    let recovered = false
+    const call = await openBlank(assetHost(endpoint => {
+      if (endpoint === 'asset.list') return { assets: [image], collections: [{ id: 'all', label: 'All assets', count: 1 }], total: 1, offset: 0, limit: 60 }
+      if (endpoint === 'asset.thumbnail') { attempts++; return recovered ? { assetId: image.id, imageDataUrl: 'data:image/png;base64,c3ByaXRl' } : pending.promise }
+    }))
+    await waitFor(() => expect(call.mock.calls.some(([endpoint]) => endpoint === 'asset.thumbnail')).toBe(true))
+    fireEvent.doubleClick(document.querySelector('.gac-asset-card')!)
+    expect(document.querySelector('.gac-image-placeholder')?.textContent).toContain('Loading image')
+    await waitFor(() => expect(attempts).toBeGreaterThan(1))
+    await act(async () => pending.reject(new Error('preview failed')))
+    const retry = await screen.findByRole('button', { name: 'Retry 1 failed previews' })
+    expect(document.querySelector('.gac-image-placeholder')?.textContent).toContain('Preview unavailable')
+    recovered = true
+    fireEvent.click(retry)
+    await waitFor(() => expect(document.querySelector('.gac-design-element img')?.getAttribute('src')).toBe('data:image/png;base64,c3ByaXRl'))
+    expect(screen.queryByRole('button', { name: /failed previews/ })).toBeNull()
+  })
+
+  it('aligns one item to the right and bottom edges of the viewport', async () => {
+    await openBlank()
+    fireEvent.click(screen.getByRole('button', { name: 'Text', exact: true }))
+    const width = Number((screen.getByLabelText('WIDTH') as HTMLInputElement).value)
+    const height = Number((screen.getByLabelText('HEIGHT') as HTMLInputElement).value)
+    fireEvent.click(screen.getByRole('button', { name: 'Right', exact: true }))
+    expect((screen.getByLabelText('X') as HTMLInputElement).value).toBe(String(640 - width))
+    fireEvent.click(screen.getByRole('button', { name: 'Bottom', exact: true }))
+    expect((screen.getByLabelText('Y') as HTMLInputElement).value).toBe(String(360 - height))
+  })
+
+  it('keeps the layer list available while an element is selected', async () => {
+    await openBlank()
+    fireEvent.click(screen.getByRole('button', { name: 'Text', exact: true }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Layers' }))
+    const layers = screen.getByRole('tabpanel', { name: 'Layers' })
+    expect(layers.textContent).toContain('Arena')
+    expect(layers.querySelectorAll('button')).toHaveLength(2)
+    expect(screen.getByLabelText('Text')).toBeTruthy()
+  })
+
+  it('retains stale capture edits and offers a review package without sending it to the Agent', async () => {
+    const captured: RenderedScene = { ...scene, snapshot: { ...scene.snapshot, diagnostics: [{ severity: 'info', code: 'RUNTIME_CAPTURE', message: 'Captured', sourcePath: 'main.tscn' }] } }
+    const send = vi.fn()
+    const call = vi.fn(async (endpoint: string, payload?: Record<string, unknown>) => {
+      if (endpoint === 'design.export' && !payload?.reviewOnly) throw Object.assign(new Error('Game source changed'), { code: 'SOURCE_CHANGED' })
+      if (endpoint === 'design.export') return { directory: '/game/.ui-studio/review', files: { patch: 'patch.json' }, reviewOnly: true, agentPrompt: 'Review only' }
+      throw new Error(endpoint)
+    })
+    render(<SceneStudio projectId={projectId} layout={sceneRecord} rendered={captured} call={call} queueAgentMessage={send} onBack={() => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Export change package' }))
+    const review = await screen.findByRole('button', { name: 'Export saved changes for review' })
+    expect(screen.getByText(/Your edits remain in this layout/)).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Send to Agent' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(review)
+    expect((await screen.findByRole('status', { name: 'Export result' })).textContent).toContain('Review package ready')
+    expect(call).toHaveBeenLastCalledWith('design.export', expect.objectContaining({ patch, reviewOnly: true }))
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('explains a capture with no editable nodes and a reference-only export', () => {
+    const captured: RenderedScene = { ...scene, snapshot: { ...scene.snapshot, diagnostics: [{ severity: 'info', code: 'RUNTIME_CAPTURE', message: 'Captured from scripts', sourcePath: 'main.tscn' }], nodes: scene.snapshot.nodes.map(node => ({ ...node, constraints: { ...node.constraints, editable: false, reason: 'Custom drawing stays locked.' } })) } }
+    render(<SceneStudio projectId={projectId} layout={sceneRecord} rendered={captured} call={vi.fn()} queueAgentMessage={() => undefined} onBack={() => undefined} />)
+    expect(screen.getByText('No editable nodes in this snapshot')).toBeTruthy()
+    expect(screen.getByRole('status', { name: 'Runtime snapshot' }).textContent).toContain('0 editable nodes')
+    expect(screen.getByRole('status', { name: 'Runtime snapshot' }).textContent).toContain('Export contains reference files only')
+    fireEvent.click(screen.getByRole('button', { name: 'Select Label' }))
+    expect(screen.getByText('Custom drawing stays locked.')).toBeTruthy()
+  })
+
+  it('identifies transparent input regions without disabling their geometry', () => {
+    const node = { ...scene.snapshot.nodes[0], type: 'Button', properties: { ...scene.snapshot.nodes[0].properties, text: 'Start' }, constraints: { ...scene.snapshot.nodes[0].constraints, reason: 'Normal text and background are transparent.' } }
+    const captured: RenderedScene = { ...scene, snapshot: { ...scene.snapshot, nodes: [node], diagnostics: [
+      { severity: 'info', code: 'RUNTIME_CAPTURE', message: 'Captured', sourcePath: 'main.tscn' },
+      { severity: 'info', code: 'TRANSPARENT_BUTTON', message: node.constraints.reason, nodePath: node.path },
+    ] } }
+    render(<SceneStudio projectId={projectId} layout={sceneRecord} rendered={captured} call={vi.fn()} queueAgentMessage={() => undefined} onBack={() => undefined} />)
+    expect(screen.getByRole('status', { name: 'Runtime snapshot' }).textContent).toContain('1 transparent input region')
+    expect(screen.getByRole('complementary', { name: 'Scene tree' }).textContent).toContain('Transparent input region')
+    fireEvent.click(screen.getByRole('button', { name: 'Select Label' }))
+    expect(screen.getByText('Normal text and background are transparent.')).toBeTruthy()
+    expect((screen.getByLabelText('X') as HTMLInputElement).disabled).toBe(false)
+    expect((screen.getByLabelText('Text (transparent)') as HTMLTextAreaElement).disabled).toBe(false)
   })
 })

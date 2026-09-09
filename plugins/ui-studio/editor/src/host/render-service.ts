@@ -11,7 +11,7 @@ import { loadDraft, saveDraft } from './drafts.js'
 import { PluginError } from './errors.js'
 import { sceneFingerprint } from './fingerprint.js'
 import type { GodotBinary } from './godot-binary.js'
-import { createSafeMirror } from './mirror.js'
+import { createSafeMirror, mirrorCapturedScene } from './mirror.js'
 import type { DiscoveredProject } from './projects.js'
 import { workerContext } from './preview-context.js'
 import { GodotWorkerClient } from './worker-client.js'
@@ -224,12 +224,21 @@ export class RenderService {
    */
   private async freshMirror(project: DiscoveredProject, scenePath: string, fingerprint: SourceFingerprint[]): Promise<PreparedProject> {
     const queued = (this.freshening.get(project.id) ?? Promise.resolve()).catch(() => undefined).then(async () => {
-      const prepared = this.projects.get(project.id)
-      if (!prepared) return this.prepare(project)
+      let prepared = this.projects.get(project.id) ?? await this.prepare(project)
+      const addCapture = async () => {
+        if (!/^\.ui-studio\/captures\/[^/]+\/scene\.tscn$/.test(scenePath)
+          || prepared.sources.get(scenePath) === fingerprint.find(item => item.path === scenePath)?.sha256) return
+        const captured = await mirrorCapturedScene(project, prepared.mirrorRoot, scenePath)
+        prepared.sources.set(scenePath, captured.sha256)
+        prepared.closures.delete(scenePath)
+        prepared.diagnostics = [...prepared.diagnostics.filter(item => item.sourcePath !== scenePath), ...captured.diagnostics]
+      }
+      await addCapture()
       const mirroredScene = path.join(prepared.mirrorRoot, ...scenePath.split('/'))
       const stale = await access(mirroredScene).then(() => false, () => true)
         || await this.mirrorDiffersFromSource(scenePath, fingerprint, prepared)
-      return stale ? this.prepare(project) : prepared
+      if (stale) { prepared = await this.prepare(project); await addCapture() }
+      return prepared
     })
     this.freshening.set(project.id, queued)
     try {

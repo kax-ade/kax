@@ -2,7 +2,7 @@ import { chmod, copyFile, lstat, mkdir, readFile, readdir, readlink, symlink, wr
 import path from 'node:path'
 
 import type { SceneDiagnostic } from '../shared/types.js'
-import { assertRealPathInside, escapeRegExp, portablePath, replaceDirectoryAtomically, sha256 } from './fs.js'
+import { assertRealPathInside, escapeRegExp, portablePath, replaceDirectoryAtomically, safeRelativePath, sha256 } from './fs.js'
 import { SKIPPED_DIRECTORIES, type DiscoveredProject } from './projects.js'
 
 const NEVER_COPY_EXTENSIONS = new Set(['.gd', '.cs', '.gdextension', '.dll', '.dylib', '.so', '.pck', '.zip', '.res', '.scn'])
@@ -348,13 +348,6 @@ export async function createSafeMirror(project: DiscoveredProject, target: strin
     }
 
     await visit(project.root, temporary)
-    // Only captured passive resources are part of the scene graph. Layout
-    // history and exported packages elsewhere in .ui-studio remain excluded.
-    const captures = path.join(project.root, '.ui-studio', 'captures')
-    if ((await lstat(captures).catch(() => undefined))?.isDirectory()) {
-      await assertRealPathInside(project.root, captures)
-      await visit(captures, path.join(temporary, '.ui-studio', 'captures'))
-    }
 
     // Runtime ResourceLoader does not import source PNG/SVG/font assets. Copy
     // only cache entries explicitly named by mirrored `.import` sidecars into
@@ -400,4 +393,20 @@ export async function createSafeMirror(project: DiscoveredProject, target: strin
     })
   })
   return { root: target, diagnostics, sources }
+}
+
+/** Captures bundle their resources into scene.tscn. Load only the requested
+ * snapshot; background PNGs, exports and historical snapshots are not needed
+ * by the worker. Call inside RenderService's per-project preparation queue. */
+export async function mirrorCapturedScene(project: DiscoveredProject, mirrorRoot: string, scenePath: string): Promise<{ sha256: string; diagnostics: SceneDiagnostic[] }> {
+  safeRelativePath(scenePath, '.tscn')
+  if (!/^\.ui-studio\/captures\/[^/]+\/scene\.tscn$/.test(scenePath)) throw new Error('Not a captured scene')
+  const source = path.join(project.root, scenePath)
+  await assertRealPathInside(project.root, source)
+  const bytes = await readFile(source)
+  const sanitized = sanitizeGodotText(bytes.toString('utf8'), scenePath)
+  const directory = path.join(mirrorRoot, path.dirname(scenePath))
+  await mkdir(path.dirname(directory), { recursive: true })
+  await replaceDirectoryAtomically(directory, temporary => writeFile(path.join(temporary, 'scene.tscn'), sanitized.source, { encoding: 'utf8', mode: 0o444 }))
+  return { sha256: sha256(bytes), diagnostics: sanitized.diagnostics }
 }

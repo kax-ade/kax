@@ -24,6 +24,7 @@ export async function exportDesign(input: {
   renderService: RenderService
   signal?: AbortSignal
   context?: PreviewContextCatalogV1
+  reviewOnly?: boolean
 }): Promise<ExportResult> {
   try { validatePatch(input.patchValue) } catch (error) { throw new PluginError('PATCH_INVALID', 'The design patch is invalid.', [String(error)]) }
   const patch: GodotLayoutPatchV1 = input.patchValue
@@ -33,6 +34,7 @@ export async function exportDesign(input: {
     throw new PluginError('SOURCE_CHANGED', 'The project or scene changed after this design was opened. Reload before exporting.', currentFingerprint.map((item) => `${item.path}: ${item.sha256}`))
   }
   let capture: { sourceScene: string; sourceFingerprint: SourceFingerprint[] } | undefined
+  const changedSources: string[] = []
   if (/^\.ui-studio\/captures\/[^/]+\/scene\.tscn$/.test(input.scenePath)) {
     const manifestPath = path.join(input.project.root, path.dirname(input.scenePath), 'capture.json')
     await assertRealPathInside(input.project.root, manifestPath)
@@ -45,9 +47,10 @@ export async function exportDesign(input: {
         await assertRealPathInside(input.project.root, source)
         if (sha256(await readFile(source)) !== item.sha256) throw new Error('Source differs')
       } catch {
-        throw new PluginError('SOURCE_CHANGED', 'The original game changed after capture. Capture it again before exporting.', [item.path])
+        changedSources.push(item.path)
       }
     }
+    if (changedSources.length && !input.reviewOnly) throw new PluginError('SOURCE_CHANGED', 'The original game changed after capture. Export the saved changes for review, or start a new capture.', changedSources)
   }
 
   const before = await input.renderService.render(input.project, input.scenePath, patch.viewport, undefined, input.signal, input.context)
@@ -66,7 +69,7 @@ export async function exportDesign(input: {
       errors.map((item) => `${item.code}${item.nodePath ? ` (${item.nodePath})` : ''}: ${item.message}`),
     )
   }
-  if (capture) return writeExport(input.project, input.scenePath, patch, before, after, generateCaptureInstructions(patch, after.snapshot, capture.sourceScene, capture.sourceFingerprint), input.layoutId)
+  if (capture) return writeExport(input.project, input.scenePath, patch, before, after, generateCaptureInstructions(patch, after.snapshot, capture.sourceScene, capture.sourceFingerprint, input.reviewOnly === true), input.layoutId, { sourceFingerprint: capture.sourceFingerprint, changedSources, reviewOnly: input.reviewOnly === true })
   // The instructions describe where each block goes, which only the scene's
   // own text can settle.
   const sceneSource = await readFile(path.join(input.project.root, ...input.scenePath.split('/')), 'utf8')
@@ -88,11 +91,11 @@ export async function exportDesign(input: {
   return writeExport(input.project, input.scenePath, patch, before, after, `${instructions.markdown}${contextNote}`, input.layoutId)
 }
 
-async function writeExport(project: DiscoveredProject, scenePath: string, patch: GodotLayoutPatchV1, before: RenderedScene, after: RenderedScene, instructions: string, layoutId?: string): Promise<ExportResult> {
+async function writeExport(project: DiscoveredProject, scenePath: string, patch: GodotLayoutPatchV1, before: RenderedScene, after: RenderedScene, instructions: string, layoutId?: string, capture?: { sourceFingerprint: SourceFingerprint[]; changedSources: string[]; reviewOnly: boolean }): Promise<ExportResult> {
   const sceneWithoutExtension = scenePath.startsWith('.ui-studio/captures/')
     ? `runtime-exports/${path.posix.basename(path.posix.dirname(scenePath))}`
     : scenePath.slice(0, -'.tscn'.length)
-  const directory = path.join(project.root, '.ui-studio', ...`${sceneWithoutExtension}${layoutId ? `-${sha256(layoutId).slice(0, 16)}` : ''}`.split('/'))
+  const directory = path.join(project.root, '.ui-studio', ...`${sceneWithoutExtension}${layoutId ? `-${sha256(layoutId).slice(0, 16)}` : ''}${capture?.reviewOnly ? '-review' : ''}`.split('/'))
   try {
     await mkdir(directory, { recursive: true })
   } catch (error) {
@@ -106,6 +109,7 @@ async function writeExport(project: DiscoveredProject, scenePath: string, patch:
     instructions: path.join(directory, 'agent-instructions.md'),
     before: path.join(directory, 'before.png'),
     after: path.join(directory, 'after.png'),
+    ...(capture ? { sourceFingerprints: path.join(directory, 'source-fingerprints.json') } : {}),
   }
   try {
     await Promise.all([
@@ -114,11 +118,14 @@ async function writeExport(project: DiscoveredProject, scenePath: string, patch:
       atomicWriteFile(files.instructions, instructions),
       atomicWriteFile(files.before, pngFromDataUrl(before.imageDataUrl)),
       atomicWriteFile(files.after, pngFromDataUrl(after.imageDataUrl)),
+      ...(capture && files.sourceFingerprints ? [atomicWriteJson(files.sourceFingerprints, { fingerprints: capture.sourceFingerprint, changedSinceCapture: capture.changedSources })] : []),
     ])
   } catch (error) {
     if (error instanceof PluginError) throw error
     throw new PluginError('EXPORT_NOT_WRITABLE', 'The design package could not be written into the project. Check that the project directory is writable.', [String(error)])
   }
   const relativeDirectory = portablePath(path.relative(project.root, directory))
-  return { directory, files, agentPrompt: generateAgentPrompt(relativeDirectory) }
+  return { directory, files, ...(capture?.reviewOnly ? { reviewOnly: true } : {}), agentPrompt: capture?.reviewOnly
+    ? `Review the saved Godot layout in \`${relativeDirectory}/agent-instructions.md\`. Do not edit game files. Compare the original source fingerprints with the current game, map the saved operations to current UI creation sites, and report conflicts and a proposed reconciliation.`
+    : generateAgentPrompt(relativeDirectory) }
 }

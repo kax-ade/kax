@@ -88,3 +88,27 @@ describe('safe Godot mirror', () => {
     expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'IMPORTED_ASSET_CACHE_COPIED' }))
   })
 })
+
+it('leaves historical captures out of the initial mirror and adds only requested passive scenes', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'gdu-capture-source-'))
+  const targetBase = await mkdtemp(path.join(os.tmpdir(), 'gdu-capture-target-'))
+  temporary.push(root, targetBase)
+  await writeFile(path.join(root, 'project.godot'), '[application]\nconfig/name="Captures"\nconfig/features=PackedStringArray("4.3")\n')
+  for (const id of ['one', 'two']) {
+    await mkdir(path.join(root, '.ui-studio/captures', id), { recursive: true })
+    await writeFile(path.join(root, '.ui-studio/captures', id, 'scene.tscn'), '[gd_scene load_steps=2 format=3]\n[ext_resource type="Script" path="res://danger.gd" id="1"]\n[node name="Snapshot" type="Control"]\nscript=ExtResource("1")\n')
+  }
+  const project = (await discoverProjects(root))[0]
+  const target = path.join(targetBase, 'mirror')
+  const mirror = await createSafeMirror(project, target)
+  expect([...mirror.sources.keys()].some(key => key.startsWith('.ui-studio/'))).toBe(false)
+  await expect(lstat(path.join(target, '.ui-studio/captures'))).rejects.toMatchObject({ code: 'ENOENT' })
+  const { mirrorCapturedScene } = await import('../../src/host/mirror.js')
+  await mirrorCapturedScene(project, target, '.ui-studio/captures/one/scene.tscn')
+  await expect(lstat(path.join(target, '.ui-studio/captures/two'))).rejects.toMatchObject({ code: 'ENOENT' })
+  await mirrorCapturedScene(project, target, '.ui-studio/captures/two/scene.tscn')
+  for (const id of ['one', 'two']) {
+    expect(await readFile(path.join(target, '.ui-studio/captures', id, 'scene.tscn'), 'utf8')).not.toContain('Script')
+    expect(await readFile(path.join(root, '.ui-studio/captures', id, 'scene.tscn'), 'utf8')).toContain('Script')
+  }
+})

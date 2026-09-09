@@ -61,7 +61,7 @@ async function run(binary: string, args: string[], signal: AbortSignal, timeout:
 /** Explicit opt-in only. This executes trusted project code, NOT the script-free preview. */
 export async function captureRuntime(project: DiscoveredProject, binary: GodotBinary, input: {
   scenePath: unknown; allowScripts: unknown; delaySeconds: unknown; viewport: ViewportSpec
-}, signal: AbortSignal): Promise<{ scenePath: string; sourceScene: string; nativeNodes: number }> {
+}, signal: AbortSignal, progress: (phase: string) => void = () => undefined): Promise<{ scenePath: string; sourceScene: string; nativeNodes: number }> {
   if (input.allowScripts !== true) throw new PluginError('CAPTURE_TRUST_REQUIRED', 'Runtime capture runs this game’s scripts. Enable the trust checkbox to continue.')
   const sourceScene = await resolveScene(project, input.scenePath)
   const delaySeconds = input.delaySeconds === undefined ? 3 : Number(input.delaySeconds)
@@ -86,7 +86,9 @@ export async function captureRuntime(project: DiscoveredProject, binary: GodotBi
       signal.throwIfAborted()
       await mkdir(to, { recursive: true })
       for (const entry of await readdir(from, { withFileTypes: true })) {
-        if (entry.isSymbolicLink() || skipped.has(entry.name) || entry.name === 'override.cfg') continue
+        signal.throwIfAborted()
+        if (entry.isSymbolicLink() || ['.git', '.godot', '.ui-studio', 'node_modules', '.cache'].includes(entry.name)
+          || (from === project.root && (skipped.has(entry.name) || entry.name === 'override.cfg'))) continue
         const source = path.join(from, entry.name), target = path.join(to, entry.name)
         if (entry.isDirectory()) await copyDirectory(source, target)
         else if (entry.isFile() && !/\.(?:pck|zip|dmg|exe|dll|dylib|so|gdextension)$/i.test(entry.name)) {
@@ -95,12 +97,13 @@ export async function captureRuntime(project: DiscoveredProject, binary: GodotBi
         }
       }
     }
+    progress('Copying the game into a temporary project')
     await copyDirectory(project.root, copy)
     await mkdir(generated, { recursive: true })
     let settings = await readFile(path.join(copy, 'project.godot'), 'utf8')
     // Feature-tag settings override their base keys. Remove both those and
     // alternate override files before ANY autoload or project script can run.
-    settings = settings.split('\n').filter(line => !/^\s*config\/(?:use_custom_user_dir|custom_user_dir_name|project_settings_override)(?:\.[^=\s]+)?\s*=/.test(line)).join('\n')
+    settings = settings.split('\n').filter(line => !/^\s*(?:config\/(?:use_custom_user_dir|custom_user_dir_name|project_settings_override)|window\/size\/(?:mode|no_focus))(?:\.[^=\s]+)?\s*=/.test(line)).join('\n')
     for (const [section, key, value] of [
       ['application', 'config/use_custom_user_dir', 'true'],
       ['application', 'config/custom_user_dir_name', JSON.stringify(userDataName)],
@@ -111,6 +114,8 @@ export async function captureRuntime(project: DiscoveredProject, binary: GodotBi
       ['display', 'window/size/viewport_height', String(input.viewport.height)],
       ['display', 'window/size/window_width_override', String(input.viewport.width)],
       ['display', 'window/size/window_height_override', String(input.viewport.height)],
+      ['display', 'window/size/no_focus', 'true'],
+      ['display', 'window/size/mode', '1'],
       ['rendering', 'renderer/rendering_method', '"gl_compatibility"'],
     ]) settings = setProjectSetting(settings, section, key, value)
     await writeFile(path.join(copy, 'project.godot'), settings)
@@ -118,10 +123,12 @@ export async function captureRuntime(project: DiscoveredProject, binary: GodotBi
     const script = existsSync(built) ? built : fileURLToPath(new URL('../../godot/capture.gd', import.meta.url))
     await copyFile(script, path.join(copy, 'ui_studio_capture.gd'))
     await writeFile(path.join(copy, 'ui_studio_capture.json'), JSON.stringify({ directory: captureRelative, delaySeconds, sourceScene: sourceScene.path, userData }))
+    progress('Importing game assets')
     await run(binary.path, ['--headless', '--path', copy, '--editor', '--import', '--recovery-mode'], signal, 60_000, watcher)
-    const args = ['--path', copy, '--audio-driver', 'Dummy', '--rendering-method', 'gl_compatibility', '--resolution', `${input.viewport.width}x${input.viewport.height}`, '--position', '-10000,-10000', '--single-window']
+    const args = ['--path', copy, '--audio-driver', 'Dummy', '--rendering-method', 'gl_compatibility', '--single-window']
     const xvfb = await findXvfbRun()
-    await run(xvfb ?? binary.path, xvfb ? ['-a', binary.path, ...args] : args, signal, 25_000, watcher)
+    progress(`Running the game; capturing after ${delaySeconds} seconds`)
+    await run(xvfb ?? binary.path, xvfb ? ['-a', binary.path, ...args] : args, signal, Math.ceil(delaySeconds * 1000) + 25_000, watcher)
     const result = JSON.parse(await readFile(path.join(generated, 'capture.json'), 'utf8')) as { nativeNodes: number; userData: string }
     if (!Number.isInteger(result.nativeNodes) || result.nativeNodes < 0 || path.resolve(result.userData) !== path.resolve(userData)) throw new PluginError('CAPTURE_FAILED', 'The game did not produce a valid isolated layout capture.')
     // Refuse redirected output locations even though the selected game is trusted.

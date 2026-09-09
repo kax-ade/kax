@@ -53,6 +53,14 @@ func _ready():
     style.bg_color = Color("237786")
     button.add_theme_stylebox_override("normal", style)
     add_child(button)
+    var input_region = Button.new()
+    input_region.name = "TransparentInput"
+    input_region.text = "Input only"
+    input_region.position = Vector2(20, 200)
+    input_region.size = Vector2(100, 30)
+    input_region.add_theme_color_override("font_color", Color.TRANSPARENT)
+    input_region.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+    add_child(input_region)
     var sprite = Sprite2D.new()
     sprite.name = "NativeSprite"
     sprite.texture = load("res://icon.svg")
@@ -115,6 +123,10 @@ func _ready():
     expect(before.snapshot.nodes.find(node => node.name === 'CustomLabel')?.constraints.editable).toBe(false)
     expect(before.snapshot.nodes.find(node => node.name === 'CapturedLayout')?.constraints.editable).toBe(false)
     expect(before.snapshot.nodes.find(node => node.name === 'NativeButton')?.constraints.editable).toBe(true)
+    const inputRegion = before.snapshot.nodes.find(node => node.name === 'TransparentInput')!
+    expect(inputRegion.constraints.editable).toBe(true)
+    expect(inputRegion.constraints.reason).toContain('normal text and background are transparent')
+    expect(before.snapshot.diagnostics.filter(item => item.code === 'TRANSPARENT_BUTTON').map(item => item.nodePath)).toEqual([inputRegion.path])
     expect(before.snapshot.nodes.find(node => node.name === 'NativeSprite')?.constraints.editable).toBe(true)
     expect(await readFile(path.join(originalData, 'save.txt'), 'utf8')).toBe('existing save')
     const reference = before.snapshot.nodes.find(node => node.name === 'RuntimeDrawingReference')!
@@ -135,9 +147,84 @@ func _ready():
     expect(await readdir(root)).not.toContain('.godot')
     await writeFile(path.join(root, 'main.gd'), files['main.gd'] + '\n# changed after capture\n')
     await expect(exportDesign({ project, scenePath: capture.scenePath, patchValue: patch, renderService: service })).rejects.toMatchObject({ code: 'SOURCE_CHANGED' })
+    const review = await exportDesign({ project, scenePath: capture.scenePath, patchValue: patch, renderService: service, reviewOnly: true })
+    expect(review.reviewOnly).toBe(true)
+    expect(review.agentPrompt).toContain('Do not edit game files')
+    expect(await readFile(review.files.instructions, 'utf8')).toContain('Reconcile the saved design')
+    expect(JSON.parse(await readFile(review.files.sourceFingerprints!, 'utf8')).changedSinceCapture).toContain('main.gd')
+    expect(JSON.parse(await readFile(review.files.patch, 'utf8')).operations).toEqual(patch.operations)
+    await writeFile(path.join(root, capture.scenePath), frozenSource + '\n; changed snapshot\n')
+    await expect(exportDesign({ project, scenePath: capture.scenePath, patchValue: patch, renderService: service, reviewOnly: true })).rejects.toMatchObject({ code: 'SOURCE_CHANGED' })
+
   } finally {
     await service.dispose()
     await rm(root, { recursive: true, force: true })
     await rm(originalData, { recursive: true, force: true })
   }
+}, 120_000)
+
+
+it('preserves compressed textures and a smoothed camera from a minimized capture with nested build resources', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ui-capture-native-'))
+  const binary = await discoverGodot()
+  const service = new RenderService(binary, 30_000)
+  try {
+    await mkdir(path.join(root, 'scenes/build'), { recursive: true })
+    await writeFile(path.join(root, 'scenes/build/label.txt'), 'Nested resource')
+    await writeFile(path.join(root, 'project.godot'), '[application]\nconfig/name="Native capture"\nconfig/features=PackedStringArray("4.3")\nrun/main_scene="res://main.tscn"\n[display]\nwindow/size/viewport_width=320\nwindow/size/viewport_height=240\n')
+    await writeFile(path.join(root, 'main.tscn'), '[gd_scene load_steps=2 format=3]\n[ext_resource type="Script" path="res://main.gd" id="1"]\n[node name="Game" type="Node2D"]\nscript=ExtResource("1")\n')
+    await writeFile(path.join(root, 'main.gd'), `extends Node2D
+func _ready():
+    var camera = Camera2D.new()
+    camera.name = "Camera"
+    camera.position_smoothing_enabled = true
+    camera.position_smoothing_speed = 0.3
+    add_child(camera)
+    camera.position = Vector2(70, 35)
+    var image = Image.create(32, 32, false, Image.FORMAT_RGBA8)
+    image.fill(Color.BLUE)
+    image.compress(Image.COMPRESS_S3TC)
+    var sprite = Sprite2D.new()
+    sprite.name = "CompressedSprite"
+    sprite.texture = ImageTexture.create_from_image(image)
+    sprite.position = Vector2(70, 35)
+    add_child(sprite)
+    var label = Label.new()
+    label.name = "NestedLabel"
+    label.text = FileAccess.get_file_as_string("res://scenes/build/label.txt")
+    label.position = Vector2(20, 75)
+    add_child(label)
+    var state = Label.new()
+    state.name = "WindowState"
+    state.text = str(DisplayServer.window_get_mode()) + ":" + str(DisplayServer.window_get_flag(DisplayServer.WINDOW_FLAG_NO_FOCUS))
+    state.position = Vector2(20, 110)
+    add_child(state)
+func _process(_delta):
+    $WindowState.text = str(DisplayServer.window_get_mode()) + ":" + str(DisplayServer.window_get_flag(DisplayServer.WINDOW_FLAG_NO_FOCUS))
+`)
+    const project = (await discoverProjects(root))[0]
+    const capture = await captureRuntime(project, binary, { scenePath: 'main.tscn', allowScripts: true, delaySeconds: 1, viewport: project.viewport! }, new AbortController().signal)
+    const before = await service.render(project, capture.scenePath, project.viewport!, undefined)
+    expect(before.snapshot.nodes.find(node => node.name === 'NestedLabel')?.properties.text).toBe('Nested resource')
+    const windowState = before.snapshot.nodes.find(node => node.name === 'WindowState')?.properties.text
+    expect(windowState).toMatch(/:true$/)
+    // Xvfb without a window manager cannot minimize a window.
+    if (process.platform === 'darwin') expect(windowState).toBe('1:true')
+    const original = PNG.sync.read(await readFile(path.join(root, path.dirname(capture.scenePath), 'background.png')))
+    const restored = PNG.sync.read(Buffer.from(before.imageDataUrl.split(',')[1], 'base64'))
+    let different = 0
+    let blue = 0
+    for (let i = 0; i < original.data.length; i += 4) {
+      if (Math.abs(original.data[i] - restored.data[i]) + Math.abs(original.data[i + 1] - restored.data[i + 1]) + Math.abs(original.data[i + 2] - restored.data[i + 2]) > 12) different += 1
+      if (restored.data[i] < 20 && restored.data[i + 1] < 20 && restored.data[i + 2] > 230) blue += 1
+    }
+    expect(blue).toBeGreaterThan(500)
+    expect(different / (original.width * original.height)).toBeLessThan(0.005)
+    const label = before.snapshot.nodes.find(node => node.name === 'NestedLabel')!
+    expect(label.constraints.editable).toBe(true)
+    const patch = appendOperation(createPatch({ projectId: project.id, scenePath: capture.scenePath, viewport: project.viewport!, fingerprint: before.snapshot.fingerprint }), { id: 'move-label', kind: 'set_properties', nodePath: label.path, nodeType: label.type, before: {}, after: { position: { type: 'Vector2', x: 80, y: 75 } } })
+    const after = await service.render(project, capture.scenePath, project.viewport!, patch)
+    expect(after.imageDataUrl).not.toBe(before.imageDataUrl)
+    expect(after.snapshot.nodes.find(node => node.name === 'NestedLabel')?.bounds.x).toBeCloseTo(label.bounds.x + 60, 1)
+  } finally { await service.dispose(); await rm(root, { recursive: true, force: true }) }
 }, 120_000)

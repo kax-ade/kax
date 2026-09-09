@@ -157,6 +157,8 @@ func _render_scene(request: Dictionary) -> Dictionary:
 	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	root.add_child(viewport)
 	viewport.add_child(scene)
+	if scene.has_meta("ui_studio_canvas_transform"):
+		viewport.canvas_transform = scene.get_meta("ui_studio_canvas_transform")
 
 	var diagnostics: Array = []
 	_apply_static_visual_bindings(scene, diagnostics)
@@ -477,6 +479,11 @@ func _snapshot_node(node: Node, node_path: String, nodes: Array, diagnostics: Ar
 		reason = "Parent Container controls child geometry; edit order, size flags and custom minimum size."
 	elif not editable:
 		reason = "This node has no editable 2D/UI layout properties in the MVP."
+	var button := node as Button
+	if button != null and node.get_class() == "Button" and button.icon == null and button.get_theme_color("font_color").a == 0 and button.get_theme_stylebox("normal") is StyleBoxEmpty:
+		var appearance := "This button's normal text and background are transparent. Moving it changes its input region; artwork drawn by its parent stays in place."
+		reason = (reason + " " if not reason.is_empty() else "") + appearance
+		_diagnostic(diagnostics, "info", "TRANSPARENT_BUTTON", appearance, node_path)
 	if node.has_meta("ui_studio_capture_source"):
 		_diagnostic(diagnostics, "info", "RUNTIME_CAPTURE", "Captured " + str(node.get_meta("ui_studio_capture_source")) + ": unlocked native nodes are editable. Drawing, its ancestors and shared Container layouts are locked. This is a snapshot, not a live game.", node_path)
 		diagnostics[-1]["sourcePath"] = str(node.get_meta("ui_studio_capture_source"))

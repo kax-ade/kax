@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 
 const { chromium, expect } = await import(process.env.UI_STUDIO_PLAYWRIGHT_MODULE
-  ?? new URL('../../../aseprite/node_modules/@playwright/test/index.mjs', import.meta.url).href)
+  ?? new URL('../../../../../packages/client/node_modules/@playwright/test/index.mjs', import.meta.url).href)
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const output = await mkdtemp(path.join(tmpdir(), 'ui-studio-scene-viewport-'))
 const contents = `
@@ -151,13 +151,14 @@ try {
       await page.keyboard.press('Escape')
       await expect(treeToggle).toHaveAttribute('aria-expanded', 'false')
     }
-    for (const button of [fit, zoomIn, zoomOut, page.getByRole('button', { name: 'Export', exact: true }), page.getByRole('button', { name: 'Send to Agent', exact: true })]) {
+    for (const button of [fit, zoomIn, zoomOut, page.getByRole('button', { name: 'Export change package', exact: true }), page.getByRole('button', { name: 'Send to Agent', exact: true })]) {
       assert.equal(await button.evaluate(element => { const b = element.getBoundingClientRect(); return element.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)) }), true, `${width}px: ${await button.innerText()} can actually be clicked`)
     }
-    await page.getByRole('button', { name: 'Export', exact: true }).click()
+    await page.getByRole('button', { name: 'Export change package', exact: true }).click()
     const exported = page.getByRole('status', { name: 'Export result', exact: true })
-    await expect(exported).toContainText('Exported 5 files')
-    await expect(exported).toContainText('/project/.ui-studio/scenes/scene-hud')
+    await expect(exported).toContainText('Change package ready · 5 files')
+    await expect(exported).toContainText('.ui-studio/scenes/scene-hud')
+    await expect(exported.locator('code')).toHaveAttribute('title', '/project/.ui-studio/scenes/scene-hud')
     await expect.poll(async () => (await geometry()).fits).toBe(true)
     await page.getByRole('button', { name: 'Dismiss export result', exact: true }).click()
     await expect(exported).toHaveCount(0)

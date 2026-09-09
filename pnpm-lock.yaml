@@ -4572,7 +4572,7 @@ packages:
     resolution: {integrity: sha512-JFNbkD1Svwe0KvGi8GOeLcP4kAWQ609twvCdcHxq1oSL8svv39ZuSvajcD8B+5D0eL4+s1Is2D/O6KN3qcTeRA==}
 
   ui-studio@file:plugins/ui-studio/vendor/ui-studio-0.6.0-cadre.9.tgz:
-    resolution: {integrity: sha512-f0ZDZWLyZ78Nvh7MCJodvuk90jBvKm2VE3viRwM+wMxFtOUTAgYg/EtWePkRFsvFwmJIvoVRS9dfTJmh4n1JXw==, tarball: file:plugins/ui-studio/vendor/ui-studio-0.6.0-cadre.9.tgz}
+    resolution: {integrity: sha512-89GAk6HhcPIal+FUZrB9rY5fTqYRqd+Fmia0ZJMVUDUd8WP2NWFmmP24lomItzVzEKAHaoRUnkP5ro/xaOMnNQ==, tarball: file:plugins/ui-studio/vendor/ui-studio-0.6.0-cadre.9.tgz}
     version: 0.6.0-cadre.9
     engines: {node: '>=22'}
     peerDependencies:

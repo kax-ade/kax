@@ -7,11 +7,20 @@ func _ready() -> void:
 	call_deferred("_capture")
 
 func _frame_image() -> Image:
-	await RenderingServer.frame_post_draw
-	await RenderingServer.frame_post_draw
+	# Minimized windows do not receive regular draw events. Settle layout and
+	# explicitly render without showing or focusing the capture window.
+	await get_tree().process_frame
+	RenderingServer.force_draw(false)
+	RenderingServer.force_sync()
 	return get_viewport().get_texture().get_image()
 
 func _texture(image: Image) -> PortableCompressedTexture2D:
+	image = image.duplicate()
+	if image.is_compressed() and image.decompress() != OK:
+		push_error("Could not decompress a captured texture.")
+		get_tree().quit(1)
+		return null
+	image.convert(Image.FORMAT_RGBA8)
 	var texture := PortableCompressedTexture2D.new()
 	texture.keep_compressed_buffer = true
 	texture.create_from_image(image, PortableCompressedTexture2D.COMPRESSION_MODE_LOSSLESS)
@@ -22,6 +31,8 @@ func _needs_reference(item: CanvasItem) -> bool:
 
 func _capture() -> void:
 	var config: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://ui_studio_capture.json"))
+	# Some window managers ignore the initial minimized project setting.
+	get_tree().root.mode = Window.MODE_MINIMIZED
 	if OS.get_user_data_dir().simplify_path() != str(config.userData).simplify_path():
 		push_error("Runtime capture refused: user data is not isolated.")
 		get_tree().quit(1)
@@ -83,6 +94,8 @@ func _capture() -> void:
 	var wrapper := Control.new()
 	wrapper.name = "CapturedLayout"
 	wrapper.set_meta("ui_studio_capture_source", config.sourceScene)
+	# Save the actual smoothed camera view, not its still-moving target.
+	wrapper.set_meta("ui_studio_canvas_transform", get_viewport().canvas_transform)
 	wrapper.size = Vector2(get_viewport().get_visible_rect().size)
 	if not transparent:
 		var clear_layer := CanvasLayer.new()
@@ -181,6 +194,10 @@ func _own(node: Node, root: Node) -> void:
 	if node != root:
 		node.owner = root
 	node.set_script(null)
+	node.process_mode = Node.PROCESS_MODE_INHERIT
+	if node is Camera2D:
+		node.enabled = false
+		node.set_meta("ui_studio_reference", true)
 	if node is AnimatedSprite2D:
 		node.pause()
 		node.autoplay = ""

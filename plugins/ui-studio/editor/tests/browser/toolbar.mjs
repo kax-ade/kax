@@ -9,7 +9,7 @@ import { build } from 'esbuild'
 // Reuse the combined plugin workspace's browser runner; standalone checkouts
 // can point UI_STUDIO_PLAYWRIGHT_MODULE at an installed Playwright module.
 const { chromium, expect } = await import(process.env.UI_STUDIO_PLAYWRIGHT_MODULE
-  ?? new URL('../../../aseprite/node_modules/@playwright/test/index.mjs', import.meta.url).href)
+  ?? new URL('../../../../../packages/client/node_modules/@playwright/test/index.mjs', import.meta.url).href)
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const output = await mkdtemp(path.join(tmpdir(), 'ui-studio-toolbar-'))
 const contents = `
@@ -129,7 +129,7 @@ try {
       await expect(page.getByRole('button', { name: 'Inspect', exact: true })).toBeFocused()
     }
     if (width === 1280) {
-      await page.getByRole('button', { name: 'Export', exact: true }).click()
+      await page.getByRole('button', { name: 'Export change package', exact: true }).click()
       await page.getByRole('button', { name: 'Verify Agent result', exact: true }).click()
       const issues = page.getByRole('list', { name: 'Verification issues' })
       await expect(issues).toContainText('Target scene ui/new-screen.tscn does not exist.')

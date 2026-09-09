@@ -41,7 +41,7 @@ describe('Asset Canvas', () => {
   })
   afterEach(() => { cleanup(); Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 }); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-  it('requires trust and keeps a pending capture busy until the host finishes', async () => {
+  it('requires trust and stays busy until the host confirms cancellation cleanup', async () => {
     let captureSignal: AbortSignal | undefined
     let finishCapture!: (result: RpcResult<unknown>) => void
     const call = vi.fn(async (endpoint: string, payload?: Record<string, unknown>, signal?: AbortSignal): Promise<RpcResult<unknown>> => {
@@ -51,8 +51,12 @@ describe('Asset Canvas', () => {
       if (endpoint === 'layout.list') return { ok: true, value: { layouts: [] } }
       if (endpoint === 'design.suggest') return { ok: true, value: { suggestions: [] } }
       if (endpoint === 'asset.list') { expect(payload?.category).toBe('all'); return { ok: true, value: catalog } }
-      if (endpoint === 'layout.captureRuntime') {
+      if (endpoint === 'layout.startCapture') {
         expect(payload).toMatchObject({ scenePath: 'main.tscn', allowScripts: true, delaySeconds: 3 })
+        return { ok: true, value: { captureId: 'capture-one' } }
+      }
+      if (endpoint === 'layout.cancelCapture') return { ok: true, value: { state: 'cancelling', phase: 'Cleaning up' } }
+      if (endpoint === 'layout.captureStatus') {
         captureSignal = signal
         return new Promise(resolve => { finishCapture = resolve })
       }
@@ -66,16 +70,46 @@ describe('Asset Canvas', () => {
     await user.click(trust)
     expect(capture.disabled).toBe(false)
     await user.click(capture)
-    await screen.findByText(/Preparing the layout/)
-    expect(screen.queryByRole('button', { name: 'Cancel capture' })).toBeNull()
+    await user.click(await screen.findByRole('button', { name: 'Cancel capture' }))
+    expect(call.mock.calls.some(([endpoint]) => endpoint === 'layout.cancelCapture')).toBe(true)
+    expect((screen.getByRole('button', { name: 'Cancelling…' }) as HTMLButtonElement).disabled).toBe(true)
     expect(capture.disabled).toBe(true)
     await user.click(capture)
-    expect(call.mock.calls.filter(([endpoint]) => endpoint === 'layout.captureRuntime')).toHaveLength(1)
+    expect(call.mock.calls.filter(([endpoint]) => endpoint === 'layout.startCapture')).toHaveLength(1)
     expect(captureSignal?.aborted).toBe(false)
-    finishCapture({ ok: false, error: { code: 'internal', message: 'Godot could not capture this game.', details: { issues: [], pluginCode: 'CAPTURE_FAILED' } } })
-    await screen.findByText('Godot could not capture this game.')
+    finishCapture({ ok: true, value: { state: 'running', phase: 'Old status reply' } })
+    await waitFor(() => expect(call.mock.calls.filter(([endpoint]) => endpoint === 'layout.captureStatus')).toHaveLength(2))
+    expect((screen.getByRole('button', { name: 'Cancelling…' }) as HTMLButtonElement).disabled).toBe(true)
+    finishCapture({ ok: true, value: { state: 'cancelled' } })
+    const cancelled = await screen.findByText('Capture cancelled.')
+    expect(cancelled.closest('[role="status"]')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
     expect(trust.checked).toBe(false)
     expect(capture.disabled).toBe(true)
+  })
+
+  it.each(['view closes before start returns', 'status request fails'])('cancels the host job when %s', async scenario => {
+    let finishStart!: (reply: RpcResult<unknown>) => void
+    const call = vi.fn(async (endpoint: string): Promise<RpcResult<unknown>> => {
+      const values: Record<string, unknown> = {
+        status: { available: true },
+        'project.discover': { projects: [{ id: 'project', name: 'Game', relativePath: '.', viewport: design.viewport }] },
+        'scene.list': { scenes: [{ path: 'main.tscn', isMain: true, runtimeBuilt: true }] },
+        'layout.list': { layouts: [] }, 'design.suggest': { suggestions: [] }, 'asset.list': catalog,
+        'asset.thumbnail': { imageDataUrl: '' }, 'layout.cancelCapture': { state: 'cancelling' },
+      }
+      if (endpoint === 'layout.startCapture') return new Promise(resolve => { finishStart = resolve })
+      if (endpoint === 'layout.captureStatus') throw new Error('connection interrupted')
+      return { ok: true, value: values[endpoint] }
+    })
+    const view = render(<UiStudioView sessionId="session" call={call} queueAgentMessage={() => undefined} useInput={selector => selector({ draft: '', imageIds: [] })} />)
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'I trust this game and allow its scripts to run for capture' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Capture layout' }))
+    await waitFor(() => expect(finishStart).toBeTypeOf('function'))
+    if (scenario.startsWith('view')) view.unmount()
+    finishStart({ ok: true, value: { captureId: 'late-capture' } })
+    await waitFor(() => expect(call.mock.calls.some(([endpoint]) => endpoint === 'layout.cancelCapture')).toBe(true))
+    if (scenario.startsWith('status')) await screen.findByText('connection interrupted')
   })
 
   it('center-crops covered images in exported PNGs instead of stretching them', async () => {
@@ -218,7 +252,7 @@ describe('Asset Canvas', () => {
     expect(inspectorDrawer.className).toContain('is-open')
     fireEvent.click(screen.getByText('More'))
     expect(screen.getByRole('button', { name: 'Focus canvas' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Export design' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Export change package' })).toBeTruthy()
     expect(screen.getAllByRole('button', { name: 'Fit content' }).length).toBeGreaterThan(0)
   })
 
@@ -246,6 +280,7 @@ describe('Asset Canvas', () => {
     render(<UiStudioView sessionId="session" call={call} queueAgentMessage={() => undefined} useInput={(selector) => selector({ draft: '', imageIds: [] })} />)
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Open editable draft' }))
+    await user.click(screen.getByRole('tab', { name: 'Layers' }))
     const layer = await screen.findByText('Vitals')
     await user.click(layer.closest('button')!)
     expect(screen.getByText('Vitals group · drag to move all')).toBeTruthy()
@@ -316,9 +351,11 @@ describe('Asset Canvas', () => {
     render(<UiStudioView sessionId="session" call={call} queueAgentMessage={() => undefined} useInput={(selector) => selector({ draft: '', imageIds: [] })} />)
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Open editable draft' }))
+    await user.click(screen.getByRole('tab', { name: 'Layers' }))
     await user.click(screen.getByRole('button', { name: '◇ skill_shield_bash TextureRect' }))
+    await user.click(screen.getByRole('tab', { name: 'Library' }))
     expect(screen.getByText('Replace skill_shield_bash')).toBeTruthy()
-    await user.dblClick(screen.getByRole('button', { name: 'skill_iron_wall 128×128' }))
+    await user.dblClick(screen.getByRole('button', { name: /skill_iron_wall 128×128/ }))
     expect(await screen.findByText(/hierarchy and geometry preserved/)).toBeTruthy()
     await waitFor(() => expect(saved.some((candidate) => {
       const group = candidate.elements.find((element) => element.id === 'group-skill-5')
@@ -368,6 +405,7 @@ describe('Asset Canvas', () => {
     expect(persisted?.elements.find((element) => element.name === 'New heading')?.fontSize).toBe(1)
     await user.click(screen.getByRole('button', { name: 'Change page' }))
     await user.click(await screen.findByRole('button', { name: 'Open editable draft' }))
+    await user.click(screen.getByRole('tab', { name: 'Layers' }))
     await user.click(await screen.findByRole('button', { name: 'T New heading Label' }))
     expect((screen.getByLabelText('X') as HTMLInputElement).value).toBe('901')
   })

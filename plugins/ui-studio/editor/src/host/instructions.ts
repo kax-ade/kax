@@ -470,8 +470,8 @@ export function generateAgentPrompt(relativeDirectory: string): string {
 }
 
 /** Runtime node paths describe a frozen reference, not declarations in the game. */
-export function generateCaptureInstructions(patch: GodotLayoutPatchV1, snapshot: SceneSnapshotV1, sourceScene: string, fingerprint: SourceFingerprint[]): string {
-  return `# Apply a captured Godot layout to the game
+export function generateCaptureInstructions(patch: GodotLayoutPatchV1, snapshot: SceneSnapshotV1, sourceScene: string, fingerprint: SourceFingerprint[], reviewOnly = false): string {
+  return `# ${reviewOnly ? 'Reconcile the saved design with the current game' : 'Apply a captured Godot layout to the game'}
 
 Original game scene: \`${sourceScene}\`
 Design reference only: \`${patch.scenePath}\`
@@ -479,16 +479,18 @@ Design resolution: ${patch.viewport.width}×${patch.viewport.height}
 
 ## Required workflow
 
-1. Recompute the original source SHA-256 fingerprints below. Stop and report a conflict if a file differs or is missing.
+${reviewOnly ? 'This package is for review only. Do not edit game files. Compare the captured source fingerprints with the current game; preserve the saved intent and propose how to reconcile it. Steps below describe what the eventual implementation must account for, not authorization to apply it.' : ''}
+
+1. Recompute the SHA-256 fingerprints in \`source-fingerprints.json\`. ${reviewOnly ? 'Compare each changed or missing file and report its effect on the saved operations.' : 'Stop and report a conflict if a file differs or is missing.'}
 2. Read the original scene, its scripts, and the code that builds the UI. The captured scene is a frozen, script-free reference. Editing files under \`.ui-studio\` alone does not implement the design in the game.
 3. Map the changed native nodes in \`layout.patch.json\` to their creation sites in the game, using their names, types, text and hierarchy. The capture adds a \`CapturedLayout\` wrapper; its paths are not source declarations. If a mapping is ambiguous, report it instead of guessing.
-4. Apply the final properties from \`scene.snapshot.json\` at those creation sites, or extract the affected UI into a reusable native Godot scene and instantiate it from the original code. Preserve gameplay, signal connections, dynamic values and custom drawing. Do not import the frozen game tree or its locked screenshot layers into the playable scene.
-5. For native Controls created in GDScript, use their runtime position and size. For serialized Controls use the resulting anchors and offsets from the snapshot; Containers own their children's positions. Apply reorders, duplicates and deletions at the source creation sites as well.
-6. Run the original game scene, reproduce the captured state at the design resolution, and compare with \`after.png\`. \`before.png\` is the unedited captured baseline. Report changed source files, validation and every unmapped or approximate operation.
+4. ${reviewOnly ? 'Propose how to apply' : 'Apply'} the final properties from \`scene.snapshot.json\` at those creation sites, or extract the affected UI into a reusable native Godot scene and instantiate it from the original code. Preserve gameplay, signal connections, dynamic values and custom drawing. Do not import the frozen game tree or its locked screenshot layers into the playable scene.
+5. For native Controls created in GDScript, use their runtime position and size. For serialized Controls use the resulting anchors and offsets from the snapshot; Containers own their children's positions. ${reviewOnly ? 'Account for' : 'Apply'} reorders, duplicates and deletions at the source creation sites as well.
+6. ${reviewOnly ? 'Describe the validation needed to run' : 'Run'} the original game scene, reproduce the captured state at the design resolution, and compare with \`after.png\`. \`before.png\` is the unedited captured baseline. Report changed source files, validation and every unmapped or approximate operation.
 
 ## Original source fingerprints
 
-${fingerprint.map(item => `- \`${item.path}\`: \`${item.sha256}\``).join('\n')}
+The complete ${fingerprint.length}-file list is in \`source-fingerprints.json\` under \`fingerprints\`; \`changedSinceCapture\` records differences observed during export. Images, fonts and data files remain included because they can affect the runtime layout.
 
 ## Designer operations
 

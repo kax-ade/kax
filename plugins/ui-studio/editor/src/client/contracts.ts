@@ -3,6 +3,7 @@ import type { AssetCatalogV1, DesignLintReportV1, DesignPageSuggestionV1, Design
 export interface GodotStatus {
   pluginVersion: string
   available: boolean
+  canCapture?: boolean
   godot?: { path: string; version: string }
   error?: { code: string; message: string; issues?: string[] }
 }

@@ -1,3 +1,4 @@
+import { copyText } from './clipboard.js'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { defaultAnchors, expandDesignSelection, reconcileDesignGroups, touchDesign } from '../shared/screen-design.js'
@@ -13,6 +14,7 @@ import type {
   ProjectLayoutSummaryV1,
   ProjectSummary,
   RenderedScene,
+  RuntimeCaptureStatus,
   SceneSummary,
   ScreenDesignExportResult,
   VisualAssetV1,
@@ -191,9 +193,13 @@ export function AssetStudio(props: AssetStudioProps): React.ReactElement {
   const [sceneToImport, setSceneToImport] = useState('')
   const [allowCaptureScripts, setAllowCaptureScripts] = useState(false)
   const [captureDelay, setCaptureDelay] = useState(3)
+  const [captureProgress, setCaptureProgress] = useState('')
+  const [captureJobId, setCaptureJobId] = useState<string>()
+  const [captureCancelling, setCaptureCancelling] = useState(false)
   const [suggestions, setSuggestions] = useState<DesignPageSuggestionV1[]>([])
   const [catalog, setCatalog] = useState<AssetCatalogV1>()
   const [category, setCategory] = useState('all')
+  const [libraryTab, setLibraryTab] = useState<'library' | 'layers'>('library')
   const [query, setQuery] = useState('')
   const [history, setHistory] = useState<DesignHistoryV1>()
   const [initialDesign, setInitialDesign] = useState<GodotScreenDesignV1>()
@@ -393,10 +399,10 @@ export function AssetStudio(props: AssetStudioProps): React.ReactElement {
       if (element.fontAssetId) ids.add(element.fontAssetId)
       Object.values(element.stateAssets ?? {}).forEach((id) => { if (id) ids.add(id) })
     }
-    for (const suggestion of suggestions) suggestion.heroAssetIds.forEach((id) => ids.add(id))
+    if (!present) for (const suggestion of suggestions) suggestion.heroAssetIds.forEach((id) => ids.add(id))
     for (const asset of catalog?.assets ?? []) ids.add(asset.id)
     return [...ids]
-  }, [catalog?.assets, present?.elements, suggestions])
+  }, [catalog?.assets, present, suggestions])
   const requiredFontIds = useMemo(() => new Set((present?.elements ?? []).flatMap((element) => element.fontAssetId ?? [])), [present?.elements])
 
   useEffect(() => {
@@ -428,6 +434,15 @@ export function AssetStudio(props: AssetStudioProps): React.ReactElement {
       if (thumbnailController.current === controller) thumbnailController.current = undefined
     }
   }, [addingPrimitive, busy, call, failedThumbnails, projectId, requiredFontIds, requiredThumbnailIds, saveState, thumbnails])
+
+  const failThumbnail = (assetId: string) => {
+    setThumbnails(current => { const next = new Map(current); next.delete(assetId); return next })
+    setFailedThumbnails(current => new Set(current).add(assetId))
+  }
+  const copyExportPath = async (directory: string) => {
+    try { await copyText(directory); setToast('Export path copied') }
+    catch (problem) { setError(`Could not copy export path: ${message(problem)}`) }
+  }
 
   const cancelLowPriorityThumbnails = useCallback(() => {
     thumbnailController.current?.abort()
@@ -552,18 +567,46 @@ export function AssetStudio(props: AssetStudioProps): React.ReactElement {
     } catch (problem) { setError(message(problem)) } finally { setBusy(false) }
   }, [call, projectId, refreshLayouts, sceneToImport])
 
+  const cancelCapture = async () => {
+    if (!captureJobId) return
+    setCaptureCancelling(true)
+    try { await call('layout.cancelCapture', { projectId, captureId: captureJobId }) }
+    catch (problem) { setCaptureCancelling(false); setError(message(problem)) }
+  }
+
   const captureScene = async () => {
     if (!projectId || !sceneToImport || !allowCaptureScripts) return
     const controller = new AbortController()
     captureController.current = controller
-    setBusy(true); setError('')
+    setBusy(true); setError(''); setCaptureProgress('Starting capture'); setCaptureCancelling(false)
+    let cancelOnClose: (() => void) | undefined
+    let terminal = false
     try {
-      const result = await call<SceneLayoutResponse>('layout.captureRuntime', { projectId, scenePath: sceneToImport, allowScripts: true, delaySeconds: captureDelay }, controller.signal)
-      if (controller.signal.aborted) return
-      setSceneLayout(result)
-      void refreshLayouts().catch(() => undefined)
-    } catch (problem) { if (!controller.signal.aborted) setError(message(problem)) }
-    finally { captureController.current = undefined; setBusy(false); setAllowCaptureScripts(false) }
+      // Keep the short start reply even if the view closes: its id is needed
+      // to cancel the host job. Aborting this request would lose that handle.
+      const { captureId } = await call<{ captureId: string }>('layout.startCapture', { projectId, scenePath: sceneToImport, allowScripts: true, delaySeconds: captureDelay })
+      cancelOnClose = () => { void call('layout.cancelCapture', { projectId, captureId }).catch(() => undefined) }
+      if (controller.signal.aborted) { cancelOnClose(); return }
+      setCaptureJobId(captureId)
+      controller.signal.addEventListener('abort', cancelOnClose, { once: true })
+      while (!controller.signal.aborted) {
+        const status = await call<RuntimeCaptureStatus>('layout.captureStatus', { projectId, captureId }, controller.signal)
+        if (controller.signal.aborted) return
+        if (['completed', 'failed', 'cancelled'].includes(status.state)) terminal = true
+        if (status.state === 'completed') { setSceneLayout(status.result); void refreshLayouts().catch(() => undefined); return }
+        if (status.state === 'failed') throw new Error(status.message)
+        if (status.state === 'cancelled') { setToast('Capture cancelled.'); return }
+        setCaptureProgress(status.phase); setCaptureCancelling(current => current || status.state === 'cancelling')
+        await new Promise(resolve => window.setTimeout(resolve, 750))
+      }
+    } catch (problem) {
+      if (!terminal && !controller.signal.aborted) cancelOnClose?.()
+      if (!controller.signal.aborted) setError(message(problem))
+    } finally {
+      if (cancelOnClose) controller.signal.removeEventListener('abort', cancelOnClose)
+      captureController.current = undefined
+      if (!controller.signal.aborted) { setBusy(false); setAllowCaptureScripts(false); setCaptureJobId(undefined); setCaptureCancelling(false); setCaptureProgress('') }
+    }
   }
 
   const loadSharedScreen = useCallback(async (signal?: AbortSignal) => {
@@ -852,10 +895,10 @@ export function AssetStudio(props: AssetStudioProps): React.ReactElement {
   }
 
   const alignSelected = (axis: 'left' | 'center-x' | 'right' | 'top' | 'center-y' | 'bottom') => {
-    if (!present || selected.size < 2) return
+    if (!present) return
     const items = present.elements.filter((element) => selected.has(element.id) && !element.locked && element.kind !== 'group')
-    if (items.length < 2) return
-    const bounds = { left: Math.min(...items.map((item) => item.x)), right: Math.max(...items.map((item) => item.x + item.width)), top: Math.min(...items.map((item) => item.y)), bottom: Math.max(...items.map((item) => item.y + item.height)) }
+    if (!items.length) return
+    const bounds = items.length === 1 ? { left: 0, top: 0, right: present.viewport.width, bottom: present.viewport.height } : { left: Math.min(...items.map((item) => item.x)), right: Math.max(...items.map((item) => item.x + item.width)), top: Math.min(...items.map((item) => item.y)), bottom: Math.max(...items.map((item) => item.y + item.height)) }
     commit((design) => ({ ...design, elements: design.elements.map((element) => {
       if (!items.some((item) => item.id === element.id)) return element
       if (axis === 'left') return { ...element, x: bounds.left }
@@ -1035,6 +1078,7 @@ export function AssetStudio(props: AssetStudioProps): React.ReactElement {
 
   const responsiveClasses = layout === 'narrow' ? 'gac-compact gac-narrow' : `gac-${layout}`
   const selectedScene = scenes.find(scene => scene.path === sceneToImport)
+  const canAlign = present?.elements.some(element => selected.has(element.id) && !element.locked && element.kind !== 'group') ?? false
 
   return <div ref={root} tabIndex={-1} onPointerDownCapture={event => { if (!(event.target as Element).closest('button, input, textarea, select, [contenteditable]')) root.current?.focus({ preventScroll: true }) }} className={`gac-root ${responsiveClasses} ${focusCanvas ? 'gac-focus' : ''}`} data-testid="asset-studio" data-layout={layout}>
     <header className="gac-header">
@@ -1048,8 +1092,8 @@ export function AssetStudio(props: AssetStudioProps): React.ReactElement {
         <button className="gac-button" type="button" disabled={!history?.future.length} onClick={() => setHistory((current) => current ? redoDesignHistory(current) : current)}>Redo</button>
         <button className="gac-button" type="button" onClick={() => fitCanvas()}>Fit viewport</button>
         <button className="gac-button" type="button" onClick={() => setFocusCanvas((value) => !value)}>{focusCanvas ? 'Exit focus' : 'Focus canvas'}</button>
-        <button className="gac-button" type="button" disabled={busy || !lint?.canExport} onClick={() => void exportDesign(false)}>Export</button>
-        <button className="gac-button gac-primary" type="button" disabled={busy || !lint?.canExport} onClick={() => void exportDesign(true)}>Send to Agent</button>
+        <button className="gac-button" type="button" disabled={busy || !lint?.canExport} onClick={() => void exportDesign(false)}>Export change package</button>
+        <button className="gac-button gac-primary" type="button" disabled={busy || !lint?.canExport} title="Export a change package and ask the current Agent to apply it to the game" onClick={() => void exportDesign(true)}>Send to Agent</button>
       </> : <>
         <button className="gac-button" type="button" aria-expanded={drawer === 'assets'} onClick={() => setDrawer((current) => current === 'assets' ? undefined : 'assets')}>Assets</button>
         <button className="gac-button" type="button" aria-expanded={drawer === 'inspector'} onClick={() => setDrawer((current) => current === 'inspector' ? undefined : 'inspector')}>Inspect</button>
@@ -1063,30 +1107,33 @@ export function AssetStudio(props: AssetStudioProps): React.ReactElement {
             <button type="button" onClick={() => fitElements(present.elements.filter((element) => element.visible && !element.contextOnly && element.kind !== 'group'))}>Fit content</button>
             <button type="button" disabled={!selected.size} onClick={() => fitElements(present.elements.filter((element) => selected.has(element.id)))}>Fit selection</button>
             <button type="button" onClick={() => setFocusCanvas((value) => !value)}>{focusCanvas ? 'Exit focus' : 'Focus canvas'}</button>
-            <button type="button" disabled={busy || !lint?.canExport} onClick={() => void exportDesign(false)}>Export design</button>
+            <button type="button" disabled={busy || !lint?.canExport} onClick={() => void exportDesign(false)}>Export change package</button>
           </div>
         </details>
-        <button className="gac-button gac-primary" type="button" disabled={busy || !lint?.canExport} onClick={() => void exportDesign(true)}>{layout === 'narrow' ? 'Send' : 'Send to Agent'}</button>
+        <button className="gac-button gac-primary" type="button" disabled={busy || !lint?.canExport} title="Export a change package and ask the current Agent to apply it to the game" onClick={() => void exportDesign(true)}>{layout === 'narrow' ? 'Send' : 'Send to Agent'}</button>
       </>)}
     </header>
 
     {!projectId ? <div className="gac-empty"><div className="gac-empty-mark">◇</div><h2>Open a Godot workspace</h2><p>The selected workspace must contain a Godot 4 project within three directory levels.</p></div>
       : !present ? <main className="gac-welcome">
         <section className="gac-hero"><span className="gac-eyebrow">PROJECT VISUAL SYSTEM</span><h1>Build with your game’s assets and layouts.</h1><p>Open an existing layout, resume your work, or start a new screen with the project’s artwork.</p>
-          <div className="gac-scan-summary"><span><strong>{catalog?.collections.find((item) => item.id === 'all')?.count ?? catalog?.total ?? 0}</strong> visual assets</span><span><strong>{layouts.length}</strong> shared layouts</span><span><strong>0</strong> scripts run for indexing</span></div>
+          <div className="gac-scan-summary"><span><strong>{catalog?.collections.find((item) => item.id === 'all')?.count ?? catalog?.total ?? 0}</strong> visual assets</span><span><strong>{layouts.length}</strong> shared layouts</span></div><p className="gac-help">Asset indexing does not run game scripts.</p>
         </section>
         <section className="gac-layout-actions" aria-label="Create or import layout">
           <article><span>＋</span><div><h2>New blank layout</h2><p>Start with the project viewport and place primitives or real game assets manually.</p></div><button className="gac-button gac-primary" type="button" disabled={busy} onClick={() => void createBlank()}>Create layout</button></article>
           <article><span>↳</span><div><h2>Open existing layout</h2><p>Import scene nodes directly, or capture a game whose layout is built by scripts.</p></div>
-            <select aria-label="Scene to open" value={sceneToImport} disabled={busy} onChange={event => { setSceneToImport(event.target.value); setAllowCaptureScripts(false) }}><option value="">Choose scene…</option>{scenes.map(scene => <option key={scene.path} value={scene.path}>{scene.isMain ? '★ ' : ''}{scene.path}{scene.runtimeBuilt ? ' · runtime-built' : ''}</option>)}</select>
+            <select aria-label="Scene to open" value={sceneToImport} disabled={busy} onChange={event => { setSceneToImport(event.target.value); setAllowCaptureScripts(false) }}><option value="">Choose scene…</option>{scenes.map(scene => <option key={scene.path} value={scene.path}>{scene.isMain ? '★ ' : ''}{scene.path.replace(/^res:\/\//, '')}{scene.runtimeBuilt ? ' · runtime-built' : ''}</option>)}</select>
             {!selectedScene?.runtimeBuilt && <button className="gac-button" type="button" disabled={busy || !sceneToImport || !status?.available} onClick={() => void importScene()}>Import</button>}
           </article>
-          {selectedScene && <article className="gac-runtime-import"><span>▷</span><div><h2>{selectedScene.runtimeBuilt ? 'This layout is built at runtime' : 'Need the runtime layout?'}</h2><p>Capture a snapshot from a temporary game copy. Edit native nodes that are independent of locked drawing. Custom drawing, its ancestors and shared Container layouts stay locked.</p>
-            {selectedScene.suggestedScenes?.map(scene => <button key={scene} type="button" className="gac-button" disabled={busy} onClick={() => { setSceneToImport(scene); setAllowCaptureScripts(false) }}>Open {scene}</button>)}
+          {selectedScene && <article className="gac-runtime-import"><span>▷</span><div><h2>{selectedScene.runtimeBuilt ? 'This layout is built at runtime' : 'Need the runtime layout?'}</h2><p>Capture a snapshot from a temporary game copy. Independent native nodes can be edited; custom drawing remains a locked reference.</p>
+            <p><strong>Capture selected scene: {sceneToImport.replace(/^res:\/\//, '')}</strong></p>
+            {selectedScene.suggestedScenes?.length ? <p className="gac-help">Referenced scenes you can select instead:</p> : null}
+            {selectedScene.suggestedScenes?.map(scene => <button key={scene} type="button" className="gac-button" disabled={busy} onClick={() => { setSceneToImport(scene); setAllowCaptureScripts(false) }}>Select {scene.replace(/^res:\/\//, '')} instead</button>)}
             <label><input type="checkbox" checked={allowCaptureScripts} disabled={busy} onChange={event => setAllowCaptureScripts(event.target.checked)} />I trust this game and allow its scripts to run for capture</label>
             <label>Capture after (seconds)<input aria-label="Capture delay" type="number" min="1" max="15" value={captureDelay} disabled={busy} onChange={event => setCaptureDelay(Number(event.target.value))} /></label>
-          </div><button className="gac-button" type="button" disabled={busy || !allowCaptureScripts || !status?.available || captureDelay < 1 || captureDelay > 15} onClick={() => void captureScene()}>Capture layout</button></article>}
-          {busy && <p role="status">Preparing the layout…{captureController.current && ' Importing a temporary copy before taking the snapshot.'}</p>}
+            <div className="gac-capture-action"><button className="gac-button gac-primary" type="button" disabled={busy || status?.canCapture === false || !allowCaptureScripts || !status?.available || !Number.isFinite(captureDelay) || captureDelay < 1 || captureDelay > 15} onClick={() => void captureScene()}>Capture layout</button><span>{status?.canCapture === false ? 'Only the machine owner can run game scripts for capture.' : !status?.available ? 'Godot 4 is required for capture.' : !allowCaptureScripts ? 'Tick the trust box to enable capture.' : captureDelay < 1 || captureDelay > 15 ? 'Choose a delay from 1 to 15 seconds.' : `Ready to capture ${sceneToImport.replace(/^res:\/\//, '')}.`}</span></div>
+          </div></article>}
+          {busy && <div className="gac-capture-action" role="status"><span>{captureCancelling ? 'Stopping the game and cleaning temporary files' : captureProgress || 'Preparing the layout…'}</span>{captureJobId && <button className="gac-button" type="button" disabled={captureCancelling} onClick={() => void cancelCapture()}>{captureCancelling ? 'Cancelling…' : 'Cancel capture'}</button>}</div>}
         </section>
         {layouts.length > 0 && <section className="gac-layout-library" aria-label="Shared project layouts"><div className="gac-section-title"><div><span className="gac-eyebrow">SHARED WITH THE PROJECT</span><h2>Saved layouts</h2></div><small>Versioned JSON in .ui-studio/layouts</small></div><div>{layouts.map(item => <button type="button" key={item.id} disabled={busy} onClick={() => void openSavedLayout(item)}><span>{item.kind === 'scene-patch' ? 'S' : 'D'}</span><strong>{item.name}</strong><small>{item.scenePath ?? (item.kind === 'scene-patch' ? 'Existing scene' : 'New screen')} · {item.legacy ? 'local draft' : `r${item.revision}`}</small></button>)}</div></section>}
         <section className="gac-recommendations" aria-label="Recommended design pages">
@@ -1099,19 +1146,23 @@ export function AssetStudio(props: AssetStudioProps): React.ReactElement {
         : <><div className="gac-workspace">
           <button className={`gac-backdrop ${drawer ? 'is-visible' : ''}`} type="button" aria-label="Close drawer" onClick={() => setDrawer(undefined)} />
           <aside className={`gac-assets ${drawer === 'assets' ? 'is-open' : ''}`} aria-label="Project assets">
-            <div className="gac-panel-head"><div><span className="gac-eyebrow">ASSET LIBRARY</span><h2>Project visuals</h2></div><button className="gac-drawer-close" type="button" aria-label="Close panel" onClick={() => setDrawer(undefined)}>×</button></div>
+            <div className="gac-panel-head"><div><span className="gac-eyebrow">ASSET LIBRARY</span><h2>{libraryTab === 'library' ? 'Project visuals' : 'Layout layers'}</h2></div><button className="gac-drawer-close" type="button" aria-label="Close panel" onClick={() => setDrawer(undefined)}>×</button></div>
+            <div className="gac-library-tabs" role="tablist" aria-label="Asset sidebar"><button type="button" role="tab" aria-selected={libraryTab === 'library'} aria-controls="gac-library" onClick={() => setLibraryTab('library')}>Library</button><button type="button" role="tab" aria-selected={libraryTab === 'layers'} aria-controls="gac-layers" onClick={() => setLibraryTab('layers')}>Layers</button></div>
+            {libraryTab === 'layers' ? <div className="gac-layer-panel" role="tabpanel" id="gac-layers" aria-label="Layers"><div className="gac-layer-list">{[...present.elements].sort((a, b) => b.zIndex - a.zIndex).map((element) => <button type="button" key={element.id} className={`${selected.has(element.id) ? 'is-selected' : ''} ${element.visible ? '' : 'is-hidden'}`} onClick={(event) => chooseElement(element.id, event.shiftKey)}><span>{element.locked ? '▣' : element.kind === 'group' ? '▱' : element.kind === 'text' ? 'T' : '◇'}</span><strong>{element.name}</strong><small>{element.visible ? element.godotType : 'Hidden'}</small></button>)}</div></div> : <div className="gac-library-content" role="tabpanel" id="gac-library" aria-label="Library">
             <label className="gac-search"><span>⌕</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search art, scenes, states…" aria-label="Search visual assets" /></label>
             <div className="gac-collections" aria-label="Asset collections">{(catalog?.collections ?? []).filter((collection) => collection.count > 0).map((collection) => <button key={collection.id} type="button" className={category === collection.id ? 'is-active' : ''} onClick={() => setCategory(collection.id)}><span>{CATEGORY_LABELS[collection.id] ?? collection.label}</span><small>{collection.count}</small></button>)}</div>
             <div className="gac-assets-meta"><span>{CATEGORY_LABELS[category] ?? category}</span><strong>{catalog?.total ?? 0}</strong></div>
+            {failedThumbnails.size > 0 && <button className="gac-button gac-retry-previews" type="button" onClick={() => setFailedThumbnails(new Set())}>Retry {failedThumbnails.size} failed previews</button>}
             {selectedElement?.kind === 'image' && !selectedElement.locked && !selectedElement.contextOnly && <div className="gac-replace-hint"><strong>Replace {selectedElement.name}</strong><span>Double-click an image to preserve its group, anchors and exact geometry.</span></div>}
             <div className="gac-asset-grid">{displayAssets.map((asset) => {
               const stateCount = asset.family ? Object.keys(familyStates.get(asset.family) ?? {}).length : 0
               return <button className="gac-asset-card" type="button" key={asset.id} draggable={asset.availability !== 'preview-only'} onDragStart={(event) => event.dataTransfer.setData('application/x-godot-asset', asset.id)} onDoubleClick={() => present && (replaceSelectedAsset(asset) || addAsset(asset, present.viewport.width / 2, present.viewport.height / 2))} title={`${asset.path}\n${asset.width ?? '?'}×${asset.height ?? '?'} · used ${asset.usageCount} times${selectedElement?.kind === 'image' ? `\nDouble-click to replace ${selectedElement.name}` : ''}`}>
-                <span className="gac-thumb">{asset.kind === 'font' ? <span aria-hidden="true">Aa</span> : thumbnails.get(asset.id) ? <img src={thumbnails.get(asset.id)} alt="" /> : <span className="gac-shimmer" />}{asset.availability === 'preview-only' && <span className="gac-readonly">Preview</span>}</span>
+                <span className="gac-thumb">{asset.kind === 'font' ? <span aria-hidden="true">Aa</span> : failedThumbnails.has(asset.id) ? <span className="gac-thumb-state">Preview unavailable</span> : thumbnails.get(asset.id) ? <img src={thumbnails.get(asset.id)} alt="" onError={() => failThumbnail(asset.id)} /> : <><span className="gac-shimmer" /><span className="gac-thumb-state">Loading preview…</span></>}{asset.availability === 'preview-only' && <span className="gac-readonly">Preview</span>}</span>
                 <span className="gac-asset-copy"><strong>{asset.label.replace(/\.[^.]+$/, '')}</strong><small>{asset.width && asset.height ? `${asset.width}×${asset.height}` : asset.kind}{stateCount > 1 ? ` · ${stateCount} states` : ''}</small></span>
               </button>
             })}</div>
             {!displayAssets.length && <div className="gac-panel-empty">No visual assets match this collection and search.</div>}
+            </div>}
           </aside>
 
           <main ref={canvasShell} className={`gac-canvas-shell ${panDrag ? 'is-panning' : ''}`} onWheel={(event) => {
@@ -1132,10 +1183,12 @@ export function AssetStudio(props: AssetStudioProps): React.ReactElement {
             <div className="gac-canvas-topline" onPointerDown={(event) => event.stopPropagation()}><span><i /> Editing <strong>{present.name}</strong></span><span>Background locked · {present.viewport.width}×{present.viewport.height}</span><span className={`gac-save-state is-${saveState}`} aria-live="polite">{saveState === 'pending' ? 'Unsaved changes' : saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : 'Autosaved'}</span><button type="button" onClick={() => void changePage()}>Change page</button></div>
             {selected.size > 0 && <div className="gac-selection-tools" onPointerDown={(event) => event.stopPropagation()}>
               <span>{selected.size} selected</span>
-              <button type="button" disabled={selected.size < 2} onClick={() => alignSelected('left')} title="Align left">Left</button>
-              <button type="button" disabled={selected.size < 2} onClick={() => alignSelected('center-x')} title="Align horizontal centers">Center H</button>
-              <button type="button" disabled={selected.size < 2} onClick={() => alignSelected('top')} title="Align top">Top</button>
-              <button type="button" disabled={selected.size < 2} onClick={() => alignSelected('center-y')} title="Align vertical centers">Center V</button>
+              <button type="button" disabled={!canAlign} onClick={() => alignSelected('left')} title="Align left; a single item aligns to the viewport">Left</button>
+              <button type="button" disabled={!canAlign} onClick={() => alignSelected('center-x')} title="Align horizontal centers; a single item aligns to the viewport">Center H</button>
+              <button type="button" disabled={!canAlign} onClick={() => alignSelected('right')} title="Align right; a single item aligns to the viewport">Right</button>
+              <button type="button" disabled={!canAlign} onClick={() => alignSelected('top')} title="Align top; a single item aligns to the viewport">Top</button>
+              <button type="button" disabled={!canAlign} onClick={() => alignSelected('center-y')} title="Align vertical centers; a single item aligns to the viewport">Center V</button>
+              <button type="button" disabled={!canAlign} onClick={() => alignSelected('bottom')} title="Align bottom; a single item aligns to the viewport">Bottom</button>
               <button type="button" disabled={selected.size < 3} onClick={() => distributeSelected('x')} title="Distribute horizontally">Distribute H</button>
               <button type="button" disabled={selected.size < 3} onClick={() => distributeSelected('y')} title="Distribute vertically">Distribute V</button>
               <button type="button" disabled={selected.size < 2} onClick={groupSelected}>Group</button>
@@ -1151,7 +1204,7 @@ export function AssetStudio(props: AssetStudioProps): React.ReactElement {
                   const height = start && drag?.mode === 'resize' && drag.primary === element.id ? Math.max(8, start.height + interaction.y) : element.height
                   const assetId = element.kind === 'button' ? element.stateAssets?.normal ?? element.assetId : element.assetId
                   return <div key={element.id} className={`gac-design-element ${selected.has(element.id) ? 'is-selected' : ''} ${element.locked ? 'is-locked' : ''}`} style={{ left: x, top: y, width, height, opacity: element.opacity, zIndex: element.zIndex, transform: `rotate(${element.rotation}deg)` }} onPointerDown={(event) => { movedPointer.current = false; if (element.locked) event.stopPropagation(); else startInteraction(event, element.id, 'move') }} onClick={(event) => { event.stopPropagation(); if (!movedPointer.current) chooseElement(element.id, event.shiftKey) }}>
-                    {assetId && thumbnails.get(assetId) ? <img src={thumbnails.get(assetId)} alt="" className={`gac-element-image is-${element.stretchMode ?? 'scale'}`} /> : element.kind === 'rectangle' || element.kind === 'panel' || element.kind === 'button' ? <span className={`gac-primitive gac-primitive-${element.kind}`} style={{ background: element.backgroundColor }} /> : null}
+                    {assetId && thumbnails.get(assetId) ? <img src={thumbnails.get(assetId)} alt="" onError={() => failThumbnail(assetId)} className={`gac-element-image is-${element.stretchMode ?? 'scale'}`} /> : assetId ? <span className="gac-image-placeholder"><strong>{element.name}</strong>{failedThumbnails.has(assetId) ? 'Preview unavailable · retry in Library' : 'Loading image…'}</span> : element.kind === 'rectangle' || element.kind === 'panel' || element.kind === 'button' ? <span className={`gac-primitive gac-primitive-${element.kind}`} style={{ background: element.backgroundColor }} /> : null}
                     {element.text && <span className="gac-element-text" style={{ color: element.color, fontSize: element.fontSize, fontFamily: element.fontAssetId ? `"${fontFamily(element.fontAssetId)}", system-ui, sans-serif` : undefined }}>{element.text}</span>}
                     {selected.has(element.id) && !element.locked && <><span className="gac-selection-label">{element.name}</span><button className="gac-resize-handle" type="button" aria-label={`Resize ${element.name}`} onPointerDown={(event) => startInteraction(event, element.id, 'resize')} /></>}
                     {element.locked && <span className="gac-lock">Locked context</span>}
@@ -1179,16 +1232,15 @@ export function AssetStudio(props: AssetStudioProps): React.ReactElement {
             <div className="gac-panel-head"><div><span className="gac-eyebrow">INSPECTOR</span><h2>{selectedElement?.name ?? 'Design overview'}</h2></div><button className="gac-drawer-close" type="button" aria-label="Close panel" onClick={() => setDrawer(undefined)}>×</button></div>
             {selectedElement ? <>
               <div className="gac-inspector-kind"><span>{selectedElement.godotType}</span><code>{selectedElement.assetPath ?? selectedElement.kind}</code></div>
-              <fieldset className="gac-editable-fields" disabled={selectedElement.locked || selectedElement.contextOnly}><div className="gac-inspector-section"><h3>Layout</h3><div className="gac-property-grid">{(['x', 'y', 'width', 'height'] as const).map((key) => <label key={key}><span>{key.toUpperCase()}</span><input type="number" value={Math.round(selectedElement[key])} disabled={selectedElement.kind === 'group' && (key === 'width' || key === 'height')} title={selectedElement.kind === 'group' && (key === 'width' || key === 'height') ? 'Group size follows its children' : undefined} onChange={(event) => updateSelectedLayout(key, Number(event.target.value))} /></label>)}</div>{selectedElement.kind === 'group' && <p className="gac-help">Drag this outline or edit X/Y to move every child together. Group size follows its contents.</p>}<div className="gac-property-grid"><label><span>ROTATE</span><input type="number" value={selectedElement.rotation} disabled={selectedElement.kind === 'group'} onChange={(event) => commit((design) => ({ ...design, elements: design.elements.map((element) => element.id === selectedElement.id ? { ...element, rotation: Number(event.target.value) } : element) }))} /></label><label><span>Z INDEX</span><input type="number" value={selectedElement.zIndex} onChange={(event) => commit((design) => ({ ...design, elements: design.elements.map((element) => element.id === selectedElement.id ? { ...element, zIndex: Math.round(Number(event.target.value)) } : element) }))} /></label></div><label className="gac-field"><span>Opacity · {Math.round(selectedElement.opacity * 100)}%</span><input type="range" min="0" max="1" step="0.05" value={selectedElement.opacity} disabled={selectedElement.kind === 'group'} onChange={(event) => commit((design) => ({ ...design, elements: design.elements.map((element) => element.id === selectedElement.id ? { ...element, opacity: Number(event.target.value) } : element) }))} /></label><label className="gac-field"><span>Anchor preset</span><select value={selectedElement.anchors.preset} disabled={selectedElement.kind === 'group'} onChange={(event) => commit((design) => ({ ...design, elements: design.elements.map((element) => element.id === selectedElement.id ? { ...element, anchors: defaultAnchors(event.target.value as DesignElementV1['anchors']['preset']) } : element) }))}>{['top-left', 'top-center', 'top-right', 'center', 'bottom-left', 'bottom-center', 'bottom-right', 'full-rect'].map((value) => <option key={value}>{value}</option>)}</select></label>{(selectedElement.kind === 'image' || selectedElement.kind === 'panel' || selectedElement.kind === 'button') && <label className="gac-field"><span>Image fit / crop</span><select value={selectedElement.stretchMode ?? 'scale'} onChange={(event) => commit((design) => ({ ...design, elements: design.elements.map((element) => element.id === selectedElement.id ? { ...element, stretchMode: event.target.value as DesignElementV1['stretchMode'] } : element) }))}><option value="keep-aspect">Fit inside</option><option value="keep-aspect-covered">Crop to fill</option><option value="scale">Stretch</option><option value="tile">Tile</option></select></label>}</div>
+              <fieldset className="gac-editable-fields" disabled={selectedElement.locked || selectedElement.contextOnly}><div className="gac-inspector-section"><h3>Layout</h3><div className="gac-property-grid">{(['x', 'y', 'width', 'height'] as const).map((key) => <label key={key}><span>{key.toUpperCase()}</span><input type="number" value={Math.round(selectedElement[key])} disabled={selectedElement.kind === 'group' && (key === 'width' || key === 'height')} title={selectedElement.kind === 'group' && (key === 'width' || key === 'height') ? 'Group size follows its children' : undefined} onChange={(event) => updateSelectedLayout(key, Number(event.target.value))} /></label>)}</div>{selectedElement.kind === 'group' && <p className="gac-help">Drag this outline or edit X/Y to move every child together. Group size follows its contents.</p>}<div className="gac-property-grid"><label><span>ROTATE</span><input type="number" value={selectedElement.rotation} disabled={selectedElement.kind === 'group'} onChange={(event) => commit((design) => ({ ...design, elements: design.elements.map((element) => element.id === selectedElement.id ? { ...element, rotation: Number(event.target.value) } : element) }))} /></label><label><span>Z INDEX</span><input type="number" value={selectedElement.zIndex} onChange={(event) => commit((design) => ({ ...design, elements: design.elements.map((element) => element.id === selectedElement.id ? { ...element, zIndex: Math.round(Number(event.target.value)) } : element) }))} /></label></div><label className="gac-field"><span>Opacity · {Math.round(selectedElement.opacity * 100)}%</span><input type="range" min="0" max="1" step="0.05" value={selectedElement.opacity} disabled={selectedElement.kind === 'group'} onChange={(event) => commit((design) => ({ ...design, elements: design.elements.map((element) => element.id === selectedElement.id ? { ...element, opacity: Number(event.target.value) } : element) }))} /></label><label className="gac-field"><span>Anchor preset</span><select value={selectedElement.anchors.preset} disabled={selectedElement.kind === 'group'} onChange={(event) => commit((design) => ({ ...design, elements: design.elements.map((element) => element.id === selectedElement.id ? { ...element, anchors: defaultAnchors(event.target.value as DesignElementV1['anchors']['preset']) } : element) }))}>{['top-left', 'top-center', 'top-right', 'center', 'bottom-left', 'bottom-center', 'bottom-right', 'full-rect'].map((value) => <option key={value}>{value}</option>)}</select></label>{(selectedElement.assetId || selectedElement.stateAssets?.normal) && <label className="gac-field"><span>Image sizing</span><select value={selectedElement.stretchMode ?? 'scale'} onChange={(event) => commit((design) => ({ ...design, elements: design.elements.map((element) => element.id === selectedElement.id ? { ...element, stretchMode: event.target.value as DesignElementV1['stretchMode'] } : element) }))}><option value="keep-aspect">Fit inside</option><option value="keep-aspect-covered">Crop to fill</option><option value="scale">Stretch</option><option value="tile">Tile</option></select></label>}</div>
               {(selectedElement.text !== undefined || selectedElement.kind === 'text' || selectedElement.kind === 'button') && <div className="gac-inspector-section"><h3>Content</h3><label className="gac-field"><span>Text</span><input value={selectedElement.text ?? ''} onChange={(event) => commit((design) => ({ ...design, elements: design.elements.map((element) => element.id === selectedElement.id ? { ...element, text: event.target.value } : element) }))} /></label><div className="gac-property-grid"><label><span>Size</span><input type="number" min="1" value={selectedElement.fontSize ?? 18} onChange={(event) => { const value = Number(event.target.value); commit((design) => ({ ...design, elements: design.elements.map((element) => element.id === selectedElement.id ? { ...element, fontSize: Number.isFinite(value) ? Math.max(1, value) : 1 } : element) })) }} /></label><label><span>Color</span><input type="color" value={(selectedElement.color ?? '#f7ead0').slice(0, 7)} onChange={(event) => commit((design) => ({ ...design, elements: design.elements.map((element) => element.id === selectedElement.id ? { ...element, color: event.target.value } : element) }))} /></label></div></div>}
               </fieldset><div className="gac-inspector-section"><h3>Intent</h3><p className="gac-provenance">{selectedElement.provenance}</p><span className={`gac-quality gac-${selectedElement.confidence}`}>{selectedElement.confidence}</span></div>
               <div className="gac-inspector-actions"><button type="button" disabled={selectedElement.contextOnly} onClick={() => commit((design) => { const affected = expandDesignSelection(design.elements, selected); return { ...design, elements: design.elements.map((element) => affected.has(element.id) ? { ...element, visible: !selectedElement.visible } : element) } })}>{selectedElement.visible ? 'Hide' : 'Show'}</button><button type="button" disabled={selectedElement.contextOnly} onClick={() => commit((design) => { const affected = expandDesignSelection(design.elements, selected); return { ...design, elements: design.elements.map((element) => affected.has(element.id) ? { ...element, locked: !selectedElement.locked } : element) } })}>{selectedElement.locked ? 'Unlock' : 'Lock'}</button><button type="button" onClick={duplicateSelected}>Duplicate</button><button type="button" className="is-danger" disabled={selectedElement.locked} onClick={removeSelected}>Delete</button></div>
             </> : <>
               <div className="gac-inspector-section"><h3>Implementation target</h3><label className="gac-field"><span>Existing or new .tscn</span><input value={present.createScenePath ?? present.targetScene ?? ''} onChange={(event) => commit((design) => ({ ...design, targetScene: undefined, createScenePath: event.target.value }))} placeholder="Scenes/UI/GameplayHUDDesign.tscn" /></label><p className="gac-help">Runtime-built screens should be extracted into a serialized scene so the Agent cannot scatter layout constants through scripts.</p></div>
               <div className="gac-inspector-section"><h3>Static design check</h3><div className="gac-lint-summary"><strong className={lint?.canExport ? 'is-pass' : 'is-fail'}>{lint?.canExport ? 'Ready to hand off' : 'Needs attention'}</strong><span>{lint?.errorCount ?? 0} errors · {lint?.warningCount ?? 0} warnings</span></div><div className="gac-lint-list">{lint?.issues.slice(0, 5).map((issue) => <button type="button" key={issue.id} className={`is-${issue.severity}`} onClick={() => { const id = issue.elementIds[0]; if (id) chooseElement(id, false) }}><strong>{issue.code.replaceAll('_', ' ')}</strong><span>{issue.message}</span></button>)}</div></div>
-              <div className="gac-inspector-section"><h3>Layers</h3><div className="gac-layer-list">{[...present.elements].sort((a, b) => b.zIndex - a.zIndex).slice(0, 40).map((element) => <button type="button" key={element.id} className={`${selected.has(element.id) ? 'is-selected' : ''} ${element.visible ? '' : 'is-hidden'}`} onClick={(event) => chooseElement(element.id, event.shiftKey)}><span>{element.locked ? '▣' : element.kind === 'group' ? '▱' : element.kind === 'text' ? 'T' : '◇'}</span><strong>{element.name}</strong><small>{element.visible ? element.godotType : 'Hidden'}</small></button>)}</div></div>
             </>}
-            {exported && <div className="gac-inspector-section gac-exported"><h3>Latest handoff</h3><code>{exported.directory}</code><button type="button" disabled={busy} onClick={() => void verify()}>Verify Agent result</button>{verification && <><p className={`is-${verification.status}`}>{verification.status.toUpperCase()} · {Math.round(verification.structureCoverage * 100)}% structure · {Math.round(verification.layoutCoverage * 100)}% layout · {Math.round(verification.assetCoverage * 100)}% assets{verification.screenshotSimilarity !== undefined ? ` · ${(verification.screenshotSimilarity * 100).toFixed(1)}% screenshot` : ''}</p>{verification.issues.length > 0 && <ol className="gac-verification-issues" role="list" aria-label="Verification issues">{verification.issues.map(issue => <li key={issue.id} className={`is-${issue.severity}`}><strong>{issue.code.replaceAll('_', ' ')}</strong><span>{issue.message}</span></li>)}</ol>}{verification.notes.slice(0, 2).map((note) => <small key={note}>{note}</small>)}</>}</div>}
+            {exported && <div className="gac-inspector-section gac-exported"><h3>Exported change package</h3><p className="gac-help">Files are ready. Send to Agent asks it to apply the design to the game.</p><code title={exported.directory}>{exported.directory.replace(/^.*[\\/]\.ui-studio[\\/]/, '.ui-studio/')}</code><button type="button" onClick={() => void copyExportPath(exported.directory)}>Copy full path</button><button type="button" disabled={busy} onClick={() => void verify()}>Verify Agent result</button>{verification && <><p className={`is-${verification.status}`}>{verification.status.toUpperCase()} · {Math.round(verification.structureCoverage * 100)}% structure · {Math.round(verification.layoutCoverage * 100)}% layout · {Math.round(verification.assetCoverage * 100)}% assets{verification.screenshotSimilarity !== undefined ? ` · ${(verification.screenshotSimilarity * 100).toFixed(1)}% screenshot` : ''}</p>{verification.issues.length > 0 && <ol className="gac-verification-issues" role="list" aria-label="Verification issues">{verification.issues.map(issue => <li key={issue.id} className={`is-${issue.severity}`}><strong>{issue.code.replaceAll('_', ' ')}</strong><span>{issue.message}</span></li>)}</ol>}{verification.notes.slice(0, 2).map((note) => <small key={note}>{note}</small>)}</>}</div>}
           </aside>
         </div>{conflict && <div className="gac-conflict" role="alert"><strong>Another editor saved this layout.</strong><span>Your local changes were not overwritten.</span><button type="button" onClick={() => void loadSharedScreen().catch(problem => setError(message(problem)))}>Load shared version</button><button type="button" onClick={() => void saveScreenCopy().catch(problem => setError(message(problem)))}>Save local as copy</button></div>}</>}
 

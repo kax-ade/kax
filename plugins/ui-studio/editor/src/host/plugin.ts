@@ -1,7 +1,8 @@
 import path from 'node:path'
+import { rm } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 
-import type { GodotLayoutPatchV1, GodotScreenDesignV1, PreviewContextCatalogV1, RpcResult, ViewportSpec } from '../shared/types.js'
+import type { GodotLayoutPatchV1, GodotScreenDesignV1, PreviewContextCatalogV1, RpcResult, RuntimeCaptureStatus, ViewportSpec } from '../shared/types.js'
 import { PLUGIN_VERSION, RPC_CHANNEL } from '../shared/types.js'
 import { MAX_VIEWPORT, MIN_VIEWPORT } from '../shared/operations.js'
 import { createPatch } from '../shared/operations.js'
@@ -132,13 +133,14 @@ export function apply(ctx: HostContext, config: Config = {}): void | (() => Prom
   let renderService: RenderService | undefined
   let renderServicePromise: Promise<RenderService> | undefined
   let disposed = false
-  const captures = new Set<AbortController>()
+  type CaptureJob = { projectRoot: string; controller: AbortController; status: RuntimeCaptureStatus; task: Promise<void>; expiry?: ReturnType<typeof setTimeout> }
+  const captures = new Map<string, CaptureJob>()
 
   // DSH's CLI can terminate the Node process before the async Cordis disposer
   // is awaited. Signal handlers run before the CLI's own shutdown handler, and
   // the exit hook covers explicit process.exit / normal event-loop shutdown.
   // Both paths are idempotent and synchronously terminate detached workers.
-  const disposeWorkersImmediately = () => { disposed = true; for (const capture of captures) capture.abort(); renderService?.disposeImmediately() }
+  const disposeWorkersImmediately = () => { disposed = true; for (const capture of captures.values()) capture.controller.abort(); renderService?.disposeImmediately() }
   const removeExitCleanup = registerHostExitCleanup(disposeWorkersImmediately)
   const removeSignalCleanup = registerHostSignalCleanup(disposeWorkersImmediately)
 
@@ -218,37 +220,65 @@ export function apply(ctx: HostContext, config: Config = {}): void | (() => Prom
         const layout = await saveLayout(project, { id: current.document.id, name: current.document.name, payload: { kind: 'scene-patch', scenePath: patch.scenePath, patch: rebased }, expectedRevision: version?.revision, expectedEtag: version?.etag })
         return { ok: true, value: { layout, rendered: { ...rendered, draft: rebased, contextCatalog: previewContext } } }
       }
-      if (endpoint === 'layout.importScene' || endpoint === 'layout.captureRuntime') {
-        let captured: Awaited<ReturnType<typeof captureRuntime>> | undefined
-        if (endpoint === 'layout.captureRuntime') {
-          const controller = new AbortController()
-          captures.add(controller)
+      if (endpoint === 'layout.captureStatus' || endpoint === 'layout.cancelCapture') {
+        const job = typeof payload.captureId === 'string' ? captures.get(payload.captureId) : undefined
+        if (!job || job.projectRoot !== project.root) throw new PluginError('CAPTURE_NOT_FOUND', 'This capture job is no longer available. Check saved layouts or start a new capture.')
+        if (endpoint === 'layout.cancelCapture' && job.status.state === 'running') {
+          job.status = { state: 'cancelling', phase: 'Stopping the game and cleaning temporary files' }
+          job.controller.abort()
+        }
+        return { ok: true, value: job.status }
+      }
+      if (endpoint === 'layout.importScene' || endpoint === 'layout.startCapture') {
+        const importScene = async (captured?: Awaited<ReturnType<typeof captureRuntime>>, operationSignal = signal) => {
+          const scene = await resolveScene(project, captured?.scenePath ?? payload.scenePath)
+          const listed = (await listScenes(project)).find(candidate => candidate.path === scene.path)
+          if (listed?.runtimeBuilt) throw new PluginError('SCENE_RUNTIME_BUILT', 'This scene builds its UI in a script. Choose one of its suggested serialized scenes instead.', listed.suggestedScenes ?? [])
+          const id = sceneLayoutId(scene.path)
+          let layout = await openLayout(project, id)
+          const previewContext = await contextCatalog(project, scene.path, true)
+          const renderService = await getRenderService()
+          let rendered: Awaited<ReturnType<RenderService['render']>>
+          if (!layout || layout.legacy) {
+            const base = await renderService.render(project, scene.path, viewport(payload.viewport ?? project.viewport), undefined, operationSignal, previewContext)
+            const patch = layout?.document.payload.kind === 'scene-patch'
+              ? layout.document.payload.patch
+              : createPatch({ projectId: project.id, scenePath: scene.path, viewport: base.snapshot.viewport, fingerprint: base.snapshot.fingerprint })
+            operationSignal.throwIfAborted()
+            layout = await createLayout(project, { id, name: captured ? `${path.posix.basename(captured.sourceScene, '.tscn')} capture · ${new Date().toLocaleString()}` : listed?.name ?? path.posix.basename(scene.path, '.tscn'), payload: { kind: 'scene-patch', scenePath: scene.path, patch } })
+            rendered = patch.operations.length ? await renderService.render(project, scene.path, patch.viewport, patch, operationSignal, previewContext) : base
+          } else {
+            const patch = layout.document.payload.kind === 'scene-patch' ? layout.document.payload.patch : undefined
+            if (!patch) throw new PluginError('LAYOUT_KIND_MISMATCH', 'The selected layout is not a scene layout.')
+            rendered = await renderService.render(project, scene.path, patch.viewport, patch, operationSignal, previewContext)
+          }
+          return { layout, rendered: { ...rendered, draft: layout.document.payload.kind === 'scene-patch' ? layout.document.payload.patch : undefined, contextCatalog: previewContext } }
+        }
+        if (endpoint === 'layout.importScene') return { ok: true, value: await importScene() }
+        if (disposed) throw new PluginError('REQUEST_CANCELLED', 'UI Studio is closed.')
+        if (payload.allowScripts !== true) throw new PluginError('CAPTURE_TRUST_REQUIRED', 'Runtime capture runs this game’s scripts. Enable the trust checkbox to continue.')
+        if ([...captures.values()].some(job => job.projectRoot === project.root && (job.status.state === 'running' || job.status.state === 'cancelling'))) throw new PluginError('CAPTURE_BUSY', 'This project already has a capture in progress. Wait for it to finish or cancel it.')
+        const captureId = randomUUID()
+        const job: CaptureJob = { projectRoot: project.root, controller: new AbortController(), status: { state: 'running', phase: 'Preparing capture' }, task: Promise.resolve() }
+        captures.set(captureId, job)
+        job.task = (async () => {
+          let captured: Awaited<ReturnType<typeof captureRuntime>> | undefined
           try {
-            if (disposed) throw new PluginError('REQUEST_CANCELLED', 'UI Studio is closed.')
-            captured = await captureRuntime(project, await getBinary(), { scenePath: payload.scenePath, allowScripts: payload.allowScripts, delaySeconds: payload.delaySeconds, viewport: viewport(payload.viewport ?? project.viewport) }, AbortSignal.any([signal, controller.signal]))
-          } finally { captures.delete(controller) }
-        }
-        const scene = await resolveScene(project, captured?.scenePath ?? payload.scenePath)
-        const listed = (await listScenes(project)).find(candidate => candidate.path === scene.path)
-        if (listed?.runtimeBuilt) throw new PluginError('SCENE_RUNTIME_BUILT', 'This scene builds its UI in a script. Choose one of its suggested serialized scenes instead.', listed.suggestedScenes ?? [])
-        const id = sceneLayoutId(scene.path)
-        let layout = await openLayout(project, id)
-        const previewContext = await contextCatalog(project, scene.path, true)
-        const renderService = await getRenderService()
-        let rendered: Awaited<ReturnType<RenderService['render']>>
-        if (!layout || layout.legacy) {
-          const base = await renderService.render(project, scene.path, viewport(payload.viewport ?? project.viewport), undefined, signal, previewContext)
-          const patch = layout?.document.payload.kind === 'scene-patch'
-            ? layout.document.payload.patch
-            : createPatch({ projectId: project.id, scenePath: scene.path, viewport: base.snapshot.viewport, fingerprint: base.snapshot.fingerprint })
-          layout = await createLayout(project, { id, name: captured ? `${path.posix.basename(captured.sourceScene, '.tscn')} capture` : listed?.name ?? path.posix.basename(scene.path, '.tscn'), payload: { kind: 'scene-patch', scenePath: scene.path, patch } })
-          rendered = patch.operations.length ? await renderService.render(project, scene.path, patch.viewport, patch, signal, previewContext) : base
-        } else {
-          const patch = layout.document.payload.kind === 'scene-patch' ? layout.document.payload.patch : undefined
-          if (!patch) throw new PluginError('LAYOUT_KIND_MISMATCH', 'The selected layout is not a scene layout.')
-          rendered = await renderService.render(project, scene.path, patch.viewport, patch, signal, previewContext)
-        }
-        return { ok: true, value: { layout, rendered: { ...rendered, draft: layout.document.payload.kind === 'scene-patch' ? layout.document.payload.patch : undefined, contextCatalog: previewContext } } }
+            captured = await captureRuntime(project, await getBinary(), { scenePath: payload.scenePath, allowScripts: payload.allowScripts, delaySeconds: payload.delaySeconds, viewport: viewport(payload.viewport ?? project.viewport) }, job.controller.signal, phase => {
+              if (job.status.state === 'running') job.status = { state: 'running', phase }
+            })
+            job.controller.signal.throwIfAborted()
+            job.status = { state: 'running', phase: 'Preparing the editable preview' }
+            job.status = { state: 'completed', result: await importScene(captured, job.controller.signal) }
+          } catch (error) {
+            // A failed preview has no saved layout; don't keep an orphaned capture.
+            if (captured) await rm(path.join(project.root, path.dirname(captured.scenePath)), { recursive: true, force: true }).catch(() => undefined)
+            job.status = job.controller.signal.aborted ? { state: 'cancelled' } : { state: 'failed', message: asPluginError(error).message }
+          } finally {
+            if (!disposed) job.expiry = setTimeout(() => captures.delete(captureId), 5 * 60_000).unref()
+          }
+        })()
+        return { ok: true, value: { captureId } }
       }
       if (endpoint === 'asset.list') {
         return { ok: true, value: await listVisualAssets(project, {
@@ -333,7 +363,7 @@ export function apply(ctx: HostContext, config: Config = {}): void | (() => Prom
       }
       if (endpoint === 'design.export') {
         assertContextFingerprint(previewContext, payload.contextSha256)
-        const result = await exportDesign({ project, scenePath: scene.path, layoutId: exportLayoutId, patchValue: payload.patch, renderService: await getRenderService(), signal, context: previewContext })
+        const result = await exportDesign({ project, scenePath: scene.path, layoutId: exportLayoutId, patchValue: payload.patch, renderService: await getRenderService(), signal, context: previewContext, reviewOnly: payload.reviewOnly === true })
         return { ok: true, value: result }
       }
       throw new PluginError('ENDPOINT_NOT_FOUND', `Unknown UI Studio endpoint: ${endpoint}`)
@@ -344,7 +374,10 @@ export function apply(ctx: HostContext, config: Config = {}): void | (() => Prom
 
   return async () => {
     disposed = true
-    for (const capture of captures) capture.abort()
+    for (const capture of captures.values()) capture.controller.abort()
+    await Promise.allSettled([...captures.values()].map(job => job.task))
+    for (const job of captures.values()) if (job.expiry) clearTimeout(job.expiry)
+    captures.clear()
     removeExitCleanup()
     removeSignalCleanup()
     if (typeof disposeRpc === 'function') await disposeRpc()

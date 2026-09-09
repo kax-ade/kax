@@ -251,12 +251,14 @@ export interface RenderedScene {
 
 export interface ExportResult {
   directory: string
+  reviewOnly?: boolean
   files: {
     patch: string
     snapshot: string
     instructions: string
     before: string
     after: string
+    sourceFingerprints?: string
   }
   agentPrompt: string
 }
@@ -465,3 +467,11 @@ export interface RpcFailure {
 }
 
 export type RpcResult<T> = RpcSuccess<T> | RpcFailure
+
+
+/** A capture is polled so copying/importing a game does not occupy one host request. */
+export type RuntimeCaptureStatus =
+  | { state: 'running' | 'cancelling'; phase: string }
+  | { state: 'completed'; result: { layout: ProjectLayoutRecordV1; rendered: RenderedScene } }
+  | { state: 'cancelled' }
+  | { state: 'failed'; message: string }

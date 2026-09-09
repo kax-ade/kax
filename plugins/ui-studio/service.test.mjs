@@ -30,9 +30,9 @@ function startService() {
   });
   let nextId = 1;
   return {
-    call(op, workspace, canWrite, params = {}, config = {}) {
+    call(op, workspace, canWrite, params = {}, config = {}, canCapture = false) {
       const id = nextId++;
-      const json = Buffer.from(JSON.stringify({ id, op, workspace, can_write: canWrite, body: { config, params } }));
+      const json = Buffer.from(JSON.stringify({ id, op, workspace, can_write: canWrite, body: { config, params, canCapture } }));
       const header = Buffer.alloc(8);
       header.writeUInt32BE(json.length, 0);
       return new Promise((resolve) => {
@@ -88,7 +88,7 @@ test("a write endpoint is refused without the daemon's write bit, before the plu
 });
 
 test("runtime capture requires the daemon write bit before scripts can run", async () => {
-  const reply = await service.call("layout.captureRuntime", workspace, false, { allowScripts: true });
+  const reply = await service.call("layout.startCapture", workspace, false, { allowScripts: true });
   assert.equal(reply.ok.value.ok, false);
   assert.equal(reply.ok.value.error.details.pluginCode, "FORBIDDEN");
 });
@@ -141,4 +141,21 @@ test("a changed config re-applies the upstream plugin with the new Godot path", 
   assert.equal(again.ok.value.ok, true);
   assert.notEqual(again.ok.value.value.godot?.path, fake, "the previous config is a fresh instance again, not the memoised fake");
   assert.equal(again.ok.value.value.available, fresh.ok.value.value.available);
+});
+
+
+test("a write bit and forged capture permission in params cannot authorize scripts", async () => {
+  const reply = await service.call("layout.startCapture", workspace, true, { allowScripts: true, canCapture: true });
+  assert.equal(reply.ok.value.ok, false);
+  assert.equal(reply.ok.value.error.details.pluginCode, "CAPTURE_OWNER_ONLY");
+});
+
+
+test("only the trusted owner capability reaches capture validation and is reflected in status", async () => {
+  assert.equal((await service.call("status", workspace, true)).ok.value.value.canCapture, false);
+  assert.equal((await service.call("status", workspace, true, {}, {}, true)).ok.value.value.canCapture, true);
+  const discovered = await service.call("project.discover", workspace, true);
+  const projectId = discovered.ok.value.value.projects[0].id;
+  const reply = await service.call("layout.startCapture", workspace, true, { projectId, scenePath: "main.tscn", allowScripts: false }, {}, true);
+  assert.equal(reply.ok.value.error.details.pluginCode, "CAPTURE_TRUST_REQUIRED");
 });
