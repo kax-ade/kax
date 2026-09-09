@@ -129,6 +129,18 @@ impl AgentAdapter for CodexAppServerAdapter {
         Some(codex_availability().check())
     }
 
+    /// The `codex` this adapter would start.
+    ///
+    /// **A scripted adapter reports what it was told to**, and only that: `with_versions` names an
+    /// executable for a session that spawns nothing, and a test double reaching into the host's
+    /// `PATH` would make a suite's answer depend on the machine running it.
+    fn executable(&self) -> Option<Result<String, String>> {
+        Some(match &self.version_of {
+            Some(path) => Ok(path.clone()),
+            None => codex_availability().resolved(),
+        })
+    }
+
     /// Whatever the last codex session on this machine learned from `model/list`. Never a probe —
     /// see [`crate::models`].
     fn models(&self) -> Vec<cadre_protocol::generated::MachineModel> {
@@ -1054,12 +1066,19 @@ fn spawn_app_server(opts: &SpawnOptions) -> Result<(Arc<dyn Transport>, String),
     }
     command
         .arg("app-server")
-        .current_dir(&opts.cwd)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         // Inherited, as the TypeScript does: the app-server writes its own diagnostics there and a
         // captured stderr nobody reads is a pipe that fills and blocks the child.
         .stderr(std::process::Stdio::inherit());
+    // **Only when there is one**, which is the same rule `ClaudeOptions::cwd` now applies and for
+    // the same measured reason: `SpawnOptions::default().cwd` is `""`, and `current_dir("")` fails
+    // the spawn outright (`os error 123` on Windows) rather than inheriting. No caller passes a
+    // defaulted `SpawnOptions` here today; the claude side had exactly one and it cost every model
+    // refresh on this platform, so the guard goes on both.
+    if !opts.cwd.is_empty() {
+        command.current_dir(&opts.cwd);
+    }
     if let Some(env) = env {
         // Omitted unless there is something to carry, so the child keeps inheriting this process's
         // environment as it always has rather than receiving a snapshot of it.
