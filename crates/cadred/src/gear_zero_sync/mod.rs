@@ -228,13 +228,19 @@ impl Router {
             .or_default()
             .clone()
     }
-    fn server(&self) -> Result<String> {
+    fn server(&self, params: &Value) -> Result<String> {
         let config = crate::paths::read_plugin_config(&self.0.state_dir, PLUGIN_ID);
-        let server = config
-            .get("server")
-            .and_then(Value::as_str)
-            .unwrap_or("https://zero-staging.alayalab.ai")
-            .trim_end_matches('/');
+        // Each panel pins its destination; the setting remains the default for older clients.
+        let server = match params.get("environment") {
+            Some(value) => value
+                .as_str()
+                .ok_or_else(|| fail("SERVER_INVALID", "环境地址无效。"))?,
+            None => config
+                .get("server")
+                .and_then(Value::as_str)
+                .unwrap_or("https://zero-staging.alayalab.ai"),
+        }
+        .trim_end_matches('/');
         if !matches!(
             server,
             "https://zero-staging.alayalab.ai"
@@ -365,20 +371,22 @@ impl Router {
             .get(dir)
             .is_some_and(|(_, t)| !t.is_finished())
     }
-    fn changing_account(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+    fn changing_account(&self, server: &str) -> Result<tokio::sync::MutexGuard<'_, ()>> {
         let guard = self
             .0
             .auth_lock
             .try_lock()
             .map_err(|_| fail("TASK_ACTIVE", "同步任务正在启动，请稍后重试。"))?;
-        if self
+        let active_dirs: Vec<_> = self
             .0
             .tasks
             .lock()
             .unwrap()
-            .values()
-            .any(|(_, h)| !h.is_finished())
-        {
+            .iter()
+            .filter(|(_, (_, h))| !h.is_finished())
+            .map(|(dir, _)| dir.clone())
+            .collect();
+        if active_dirs.iter().any(|dir| load::<State>(&dir.join("state.json")).map_or(true, |state| state.server == server)) {
             return Err(fail("TASK_ACTIVE", "请先停止同步任务，再切换账号。"));
         }
         Ok(guard)
@@ -434,7 +442,7 @@ impl Router {
             return Err(fail("OWNER_REQUIRED", "只有本机 owner 可以同步项目。"));
         }
         let params = call.params.clone().unwrap_or_else(|| json!({}));
-        let server = self.server()?;
+        let server = self.server(&params)?;
         match call.method.as_str() {
             "presentation.localize" => {
                 return self
@@ -494,7 +502,7 @@ impl Router {
                     .await?;
                 self.check_generation(generation)?;
                 if result["status"] == "approved" {
-                    let _auth = self.changing_account()?;
+                    let _auth = self.changing_account(&server)?;
                     self.put_secret(&server, "token", Some(text(&result, "token")?.into()))?;
                     self.put_secret(&server, "device", None)?;
                     return self.api(&server, "GET", "/me", None, true).await;
@@ -502,7 +510,7 @@ impl Router {
                 return Ok(json!({"status":"pending"}));
             }
             "auth.logout" => {
-                let _auth = self.changing_account()?;
+                let _auth = self.changing_account(&server)?;
                 self.api(&server, "DELETE", "/me", None, true).await?;
                 self.put_secret(&server, "token", None)?;
                 return Ok(json!({"connected":false}));
@@ -540,7 +548,7 @@ impl Router {
             }
             state.recovery_required = state.operation.is_some()
                 && operation_dir(&dir, &state)?.join("apply.json").exists();
-            return Ok(json!({"state":state,"active":self.active(&dir)}));
+            return Ok(json!({"state":state,"active":self.active(&dir),"environmentSelection":true}));
         }
         if call.method == "task.cancel" {
             let state = self.cancel_sync_task(&root, &dir, &server).await?;
@@ -549,6 +557,10 @@ impl Router {
         if self.active(&dir) {
             return Err(fail("TASK_ACTIVE", "当前项目已有同步任务。"));
         }
+        let root_lock = self.lock(&root);
+        let _root_guard = if matches!(call.method.as_str(), "task.start" | "recover") {
+            Some(root_lock.try_lock().map_err(|_| fail("TASK_ACTIVE", "此目录正在其他环境同步，请等待完成。"))?)
+        } else { None };
         let lock = self.lock(&dir);
         let _guard = lock.lock().await;
         self.check_generation(generation)?;
@@ -867,9 +879,14 @@ impl Router {
             .ok_or_else(|| fail("TASK_MISSING", "没有可继续的任务。"))?;
         let router = self.clone();
         let workdir = dir.clone();
+        state.log.push("等待本地目录可用后开始同步；另一环境的任务完成后会自动继续。".into());
+        save(&dir.join("state.json"), &state)?;
         let reply = json!({"started":true,"taskId":task_id,"state":state,"active":true});
         // The per-project mutex also serializes cancellation and config edits.
         let task = tokio::spawn(async move {
+            // Different environments share the same local files, but keep independent cloud state.
+            let root_lock = router.lock(&root);
+            let _root_guard = root_lock.lock().await;
             let lock = router.lock(&workdir);
             let _guard = lock.lock().await;
             let result = router.workflow(&root, &workdir, &mut state, resumed).await;

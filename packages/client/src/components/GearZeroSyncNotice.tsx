@@ -12,9 +12,9 @@ export function GearZeroSyncNotice() {
   useEffect(() => setError(""), [notice?.key]);
   if (!notice) return null;
   return <div role="status" className="flex flex-wrap items-center gap-3 border-b border-border bg-card px-4 py-2 text-sm">
-    <span className="min-w-0 flex-1 break-words">Gear Zero Sync · {notice.title}：{notice.message}</span>
+    <span className="min-w-0 flex-1 break-words">Gear Zero Sync · {notice.environment === "https://zero-staging.alayalab.ai" ? "Staging" : notice.environment === "https://zero.alayalab.ai" ? "Prod" : "本地测试"} · {notice.title}：{notice.message}</span>
     <button className="rounded px-2 py-1 text-primary focus-visible:outline" onClick={() => {
-      focusSyncProject(notice.identity, notice.project);
+      focusSyncProject(notice.identity, notice.project, notice.environment);
       void openPlugin({ store }, { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.editor", title: "Gear Zero Sync" },
         notice.identity, { contextId: notice.identity.contextId }).then(result => {
           if (result === "opened") { dismissSyncNotice(notice.key); setError(""); }

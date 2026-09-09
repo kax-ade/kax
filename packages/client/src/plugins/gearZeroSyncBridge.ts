@@ -16,7 +16,9 @@ export function registerGearZeroSyncBridge(options: { isLocal(identity: PluginMa
     handler: async (params, identity) => {
       if (!options.isLocal(identity)) throw new Error("Gear Zero Sync 需要本机桌面工作区。");
       if (!params || typeof params !== "object" || Array.isArray(params) || JSON.stringify(params).length > 1_100_000) throw new Error("同步参数无效。");
-      const generation = tasks.generation(identity);
+      params = { ...params, ...(!(params as Record<string, unknown>).environment && tasks.environment(identity) ? { environment: tasks.environment(identity) } : {}) };
+      const generation = tasks.generation(identity, (params as { environment?: string }).environment);
+      if (["status", "task.poll"].includes(method)) tasks.claimFocus(identity, params as Record<string, unknown>);
       const result = await requirePluginHostRuntime().call(identity, method, params as Record<string, unknown>);
       const observed = tasks.observe(identity, method, params as Record<string, unknown>, result, generation);
       // Full manifests and sync state can exceed the bridge's 64 KiB JSON ceiling.

@@ -62,3 +62,40 @@ for (const width of [1280, 720]) {
     await iframe.screenshot({ path: `screenshots/gear-zero-sync-unbound-${width}.png` });
   });
 }
+
+for (const width of [1280, 720]) {
+  test(`Gear Zero Sync switches staging/prod bindings independently at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1000 });
+    await page.goto("/scenarios.html?scenario=buddy-gear-zero-sync");
+    const iframe = page.locator('iframe[title="Gear Zero Sync"]');
+    const view = iframe.contentFrame();
+    const environment = view.getByLabel("同步环境", { exact: true });
+    await expect(environment).toBeEnabled();
+    await environment.selectOption("https://zero.alayalab.ai");
+    await expect(view.locator("#account")).toHaveText("已连接：Prod Tester");
+    await expect(view.locator("#binding-detail")).toContainText("prod_game");
+    await expect(view.getByRole("button", { name: "发布到 Prod Arcade", exact: true })).toBeEnabled();
+    expect(await view.locator("main").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await iframe.screenshot({ path: `screenshots/gear-zero-sync-prod-${width}.png` });
+    await environment.selectOption("https://zero-staging.alayalab.ai");
+    await expect(view.locator("#account")).toHaveText("已连接：Staging Tester");
+    await expect(view.locator("#binding-detail")).toContainText("fixture_game");
+    await expect(view.getByRole("button", { name: "发布到 Staging Arcade", exact: true })).toBeEnabled();
+  });
+}
+
+test("a completed Prod task reopens its environment after the panel was closed", async ({ page }) => {
+  await gotoScenario(page, "buddy-gear-zero-sync");
+  const iframe = page.locator('iframe[title="Gear Zero Sync"]');
+  const view = iframe.contentFrame();
+  await view.getByLabel("同步环境", { exact: true }).selectOption("https://zero.alayalab.ai");
+  await expect(view.locator("#account")).toHaveText("已连接：Prod Tester");
+  await page.evaluate(() => window.__gearZeroSyncFixture!({ phase: "finalizing", operation: "prod-notice", action: "upload", serverJob: "prod-job", serverStatus: "committing" }, true, "https://zero.alayalab.ai"));
+  await expect(view.locator("#phase")).toContainText("云端");
+  await page.getByRole("tab", { name: /Gear Zero Sync, Editor Group/ }).getByRole("button", { name: /^Close/ }).click();
+  await expect(iframe).toHaveCount(0);
+  await page.evaluate(() => window.__gearZeroSyncFixture!({ phase: "ready", serverJob: undefined, serverStatus: "ready", localApplyStatus: "applied" }, false, "https://zero.alayalab.ai"));
+  await page.getByRole("button", { name: "查看同步", exact: true }).click({ timeout: 10000 });
+  await expect(view.locator("#environment-select")).toHaveValue("https://zero.alayalab.ai");
+  await expect(view.locator("#binding-detail")).toContainText("prod_game");
+});

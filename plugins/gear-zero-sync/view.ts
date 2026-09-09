@@ -2,7 +2,12 @@ import type { CloudGame, Reply, State } from "./contract.js";
 
 type Bridge = { connect(): Promise<void>; call(method: string, params?: unknown): Promise<unknown>; dispose(): void };
 const phases: Record<string, string> = { idle: "准备同步", snapshot: "准备源码", downloading: "下载云端修改", merging: "合并源码", conflicts: "等待解决冲突", building: "构建试玩", capturing: "截取实机画面", binding: "创建私有游戏", uploading: "上传文件", finalizing: "登记版本", applying: "写回本地", ready: "同步完成", interrupted: "需要处理", cancelled: "已取消" };
+const environments = [["https://zero-staging.alayalab.ai", "Staging"], ["https://zero.alayalab.ai", "Prod"], ["http://127.0.0.1:8082", "本地测试"]];
 export class SyncView {
+  private environment?: string;
+  private environmentRequest = 0;
+  private environmentReady = true;
+  private pendingActions = 0;
   private timer?: ReturnType<typeof setTimeout>;
   private authTimer?: ReturnType<typeof setTimeout>;
   private clockTimer?: ReturnType<typeof setInterval>;
@@ -30,14 +35,26 @@ export class SyncView {
   private el<T extends HTMLElement>(id: string): T { return this.root.querySelector(`#${id}`)!; }
   private notice(message: string) { this.el("notice").textContent = message; }
   private async call(method: string, params: Record<string, unknown> = {}): Promise<Reply> {
+    if (!this.environmentReady && !["status", "task.poll"].includes(method)) throw new Error("请先切回可用环境，或更新 Gear Cadre 后重试。");
     const project = params.project ?? this.project;
+    const environmentRequest = this.environmentRequest;
     const statusRequest = method === "status" ? ++this.statusRequest : 0;
-    const response = await this.bridge.call(method, { project, ...params });
+    const response = await this.bridge.call(method, { project, ...params, ...(this.environment ? { environment: this.environment } : {}) });
+    if (this.disposed || environmentRequest !== this.environmentRequest) throw new Error("环境已切换，已忽略旧响应。");
     const binary = response as { encoding?: string; bytes?: ArrayBuffer };
     const envelope = (binary?.encoding === "json" && binary.bytes instanceof ArrayBuffer
       ? JSON.parse(new TextDecoder().decode(binary.bytes)) : response) as { ok: boolean; value?: Reply; error?: { message: string } };
     if (!envelope.ok) throw new Error(envelope.error?.message ?? "插件请求失败");
     const result = envelope.value ?? {};
+    if (!this.environment && (result.server || result.state?.server)) {
+      this.environment = result.server ?? result.state!.server;
+      this.account({ ...result, server: this.environment });
+    }
+    if (this.environment && (result.server && result.server !== this.environment || result.state && result.state.server !== this.environment)) throw new Error("账号或环境已变化：服务返回了其他环境的数据，请更新 Gear Cadre 后重试。");
+    if (!this.environmentReady && method === "task.poll") {
+      if (result.environmentSelection !== true || !result.state) throw new Error("当前 Gear Cadre 尚不支持面板环境切换，请更新后重试。");
+      this.environmentReady = true;
+    }
     if (statusRequest > this.appliedStatusRequest && !this.disposed) {
       this.appliedStatusRequest = statusRequest;
       const accountKey = JSON.stringify([result.server, result.connected ? result.accountId : null]);
@@ -48,13 +65,16 @@ export class SyncView {
     return result;
   }
   private async action(run: () => Promise<unknown>) {
-    try { this.notice(""); await run(); } catch (error) { this.notice(error instanceof Error ? error.message : String(error)); }
+    const request = this.environmentRequest;
+    ++this.pendingActions; this.environmentControls();
+    try { this.notice(""); await run(); } catch (error) { if (!this.disposed && request === this.environmentRequest) this.notice(error instanceof Error ? error.message : String(error)); }
+    finally { --this.pendingActions; if (!this.disposed) this.environmentControls(); }
   }
   async start() {
     this.root.innerHTML = `<main>
       <header><div class="mark">↥</div><div><p class="eyebrow">GEAR ZERO</p><h1>带着游戏，继续创作</h1><p class="muted">本地与云端源码同步 · 私有试玩 · 独立公开发布</p></div></header>
-      <section class="account"><div><strong id="environment">正在连接插件…</strong><p id="account" class="muted">尚未连接账号</p></div><button id="connect">连接 Gear Zero</button><button id="logout" class="quiet">退出</button></section>
-      <p id="device-code" role="status"></p>
+      <section class="account"><div><label>同步环境<select id="environment-select" aria-label="同步环境" disabled>${environments.map(([url, label]) => `<option value="${url}">${label}</option>`).join("")}</select></label><p id="environment" class="muted">正在连接插件…</p><p id="account" class="muted">尚未连接账号</p><p class="muted">两套环境分别连接账号、保留游戏关联；切换仅影响当前面板。</p></div><button id="connect">连接 Gear Zero</button><button id="logout" class="quiet">退出</button></section>
+      <p id="device-code" role="status"></p><button id="environment-retry" hidden>重试连接</button>
       <section class="binding" aria-label="当前项目的云端关联"><p class="eyebrow">当前项目的云端关联</p><div class="binding-heading"><strong id="binding-status" role="status">正在读取关联状态…</strong><button id="room" disabled>打开云端游戏</button></div><p id="binding-name" hidden></p><p id="binding-detail" class="muted"></p></section>
       <section><div class="toolbar"><button id="cloud-open" aria-expanded="false" aria-controls="cloud-picker">从 Gear Zero 下载</button></div>
       <div id="cloud-picker" class="directory-picker" hidden>
@@ -90,6 +110,8 @@ export class SyncView {
       <footer>macOS 本机 · Godot / Vite / HTML</footer></main>`;
     const on = (id: string, run: () => Promise<unknown>) => this.el<HTMLButtonElement>(id).onclick = () => { void this.action(run); };
     this.el("cloud-picker").after(this.el("directory-picker"));
+    this.el<HTMLSelectElement>("environment-select").onchange = () => { void this.switchEnvironment(); };
+    this.el("environment-retry").onclick = () => { void this.switchEnvironment(); };
     on("connect", async () => { this.invalidateLocalization(); this.clearGames("连接后刷新游戏列表。"); const result = await this.call("auth.start"); this.el("device-code").textContent = `在浏览器输入设备码：${result.userCode}`; this.pollAuth(); });
     on("logout", async () => { this.invalidateLocalization(); this.clearGames("请先连接 Gear Zero。"); await this.call("auth.logout"); this.el("account").textContent = "尚未连接账号"; });
     on("localize", () => this.localize());
@@ -137,15 +159,59 @@ export class SyncView {
         this.project = status.selectedProject;
         this.el<HTMLInputElement>("project").value = this.project;
       }
-      this.el("environment").textContent = String(status.server);
-      this.el("account").textContent = status.connected ? `已连接：${status.name ?? "Gear Zero"}` : "尚未连接账号";
-      this.el("publish").textContent = String(status.server).includes("staging") ? "发布到 Staging Arcade" : "发布到当前环境 Arcade";
+      this.environment = status.server;
+      this.account(status);
       const task = await this.call("task.poll");
       if (!task.active) this.files(await this.call("project.inspect"));
     });
     if (this.disposed) return;
     this.clockTimer = setInterval(() => this.renderProgress(), 1000);
     this.poll();
+  }
+  private environmentControls() {
+    const busy = this.selecting || this.pendingActions > 0;
+    this.el<HTMLSelectElement>("environment-select").disabled = busy;
+    this.el<HTMLButtonElement>("environment-retry").hidden = this.environmentReady;
+    this.el<HTMLButtonElement>("environment-retry").disabled = busy;
+  }
+  private account(status: Reply) {
+    this.el("environment").textContent = String(status.server);
+    this.el<HTMLSelectElement>("environment-select").value = status.server ?? "";
+    this.el("account").textContent = status.connected ? `已连接：${status.name ?? "Gear Zero"}` : "尚未连接账号";
+    this.el("publish").textContent = `发布到 ${environments.find(([url]) => url === status.server)?.[1] ?? "当前环境"} Arcade`;
+  }
+  private async switchEnvironment(environment = this.el<HTMLSelectElement>("environment-select").value, project = this.project, restoreFocus = true) {
+    const select = this.el<HTMLSelectElement>("environment-select");
+    if (select.disabled || this.environmentReady && environment === this.environment && project === this.project) { select.value = this.environment ?? ""; return; }
+    this.environment = environment; this.environmentReady = false; ++this.environmentRequest;
+    this.project = project; this.el<HTMLInputElement>("project").value = project;
+    clearTimeout(this.timer); clearTimeout(this.authTimer);
+    this.invalidateLocalization(); this.clearGames("环境已切换，请刷新游戏列表。");
+    if (!this.el("directory-picker").hidden) this.closeBrowser();
+    this.selecting = true; this.changesPending = false; this.pollError = "";
+    this.account({ server: this.environment });
+    this.el("device-code").textContent = "";
+    this.el("diagnostic-info").hidden = true;
+    this.el("diagnostic-info").textContent = "";
+    this.el("files").replaceChildren(); this.el("changes").textContent = "";
+    this.el("file-summary").textContent = "检查项目后查看上传清单";
+    this.render({ projectId: "", title: "", server: this.environment, configured: false,
+      build: { kind: "static", outputDir: "." }, phase: "idle", log: [], conflicts: [] }, false, true);
+    await this.action(async () => {
+      this.account(await this.call("status"));
+      const task = await this.call("task.poll");
+      if (!task.state) throw new Error("无法读取环境状态，请重试。");
+      this.render(task.state, task.active ?? false, true);
+      if (!task.active) {
+        this.changesPending = true;
+        const inspected = await this.call("project.inspect");
+        if (inspected.state) this.render(inspected.state, inspected.active ?? false, true);
+        this.files(inspected);
+        this.changesPending = false;
+      }
+    });
+    this.selecting = false;
+    if (!this.disposed) { if (this.state) this.render(this.state, this.active); if (restoreFocus) select.focus(); if (this.environmentReady) this.poll(); }
   }
   private invalidateLocalization(message = "") {
     ++this.localizationRequest;
@@ -366,13 +432,14 @@ export class SyncView {
     for (const file of result.files) { const li = this.root.ownerDocument.createElement("li"); li.textContent = `${file.path}  ·  ${(file.size / 1024).toFixed(1)} KiB`; list.append(li); }
   }
   private render(state: State, active: boolean, refreshConfig = false) {
-    const changed = refreshConfig || this.state?.projectId !== state.projectId || (state.action === "download" && state.phase === "ready" && this.state?.phase !== "ready");
+    const changed = refreshConfig || this.state?.server !== state.server || this.state?.projectId !== state.projectId || (state.action === "download" && state.phase === "ready" && this.state?.phase !== "ready");
     if (this.localizing && (changed || state.server !== this.state?.server || active)) {
       ++this.localizationRequest; this.localizing = false;
       this.el("localize-status").textContent = "项目或环境状态已变化，已丢弃生成请求。";
     }
     if (this.cloudIdentity && state.server !== this.cloudIdentity.server) this.clearGames("环境已变化，请刷新游戏列表。");
     this.state = state; this.active = active;
+    this.environmentControls();
     const binding = this.selecting ? undefined : state.binding;
     const pendingDownload = state.action === "download" && !state.head;
     this.el("binding-status").textContent = this.selecting ? "正在读取关联状态…" : binding ? pendingDownload ? "下载未完成 · 尚未完成关联" : "已关联 Gear Zero 游戏" : "未关联 Gear Zero 游戏";
@@ -402,6 +469,7 @@ export class SyncView {
     this.renderProgress();
     for (const id of ["configure", "upload", "pull", "resume", "publish", "unbind", "cloud-download"]) this.el<HTMLButtonElement>(id).disabled ||= this.localizing;
     this.localizationControls();
+    if (!this.environmentReady) for (const id of ["connect", "logout", "configure", "upload", "pull", "resume", "cancel", "recover", "unbind", "publish", "room", "play", "open-result", "cloud-open", "cloud-refresh", "cloud-download", "inspect", "browse", "localize"]) this.el<HTMLButtonElement>(id).disabled = true;
     const container = this.el("conflicts");
     if (container.dataset.paths === JSON.stringify(state.conflicts)) return;
     container.dataset.paths = JSON.stringify(state.conflicts); container.replaceChildren();
@@ -477,31 +545,35 @@ export class SyncView {
     if (this.disposed) return;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
-      const project = this.project, wasActive = this.active, previousHead = this.state?.head;
+      const project = this.project, wasActive = this.active, previousHead = this.state?.head, environmentRequest = this.environmentRequest;
       void this.call("task.poll").then(async result => {
-        if (this.disposed || this.selecting || project !== this.project) return;
+        if (this.disposed || this.selecting || project !== this.project || environmentRequest !== this.environmentRequest) return;
         this.pollError = "";
+        if (typeof result.focusEnvironment === "string" && result.focusEnvironment !== this.environment) {
+          await this.switchEnvironment(result.focusEnvironment, typeof result.focusProject === "string" ? result.focusProject : this.project, false); return;
+        }
         if (typeof result.focusProject === "string" && result.focusProject !== this.project && !result.active) {
           await this.inspect(result.focusProject); return;
         }
         await this.checkCloudIdentity();
-        if (this.disposed || this.selecting || project !== this.project) return;
+        if (this.disposed || this.selecting || project !== this.project || environmentRequest !== this.environmentRequest) return;
         this.changesPending ||= wasActive || previousHead !== result.state?.head;
         if (!result.active && this.changesPending) {
           const inspected = await this.call("project.inspect");
-          if (this.disposed || this.selecting || project !== this.project) return;
+          if (this.disposed || this.selecting || project !== this.project || environmentRequest !== this.environmentRequest) return;
           this.files(inspected);
           this.changesPending = false;
         }
-      }).catch(error => { if (!this.disposed && project === this.project) { this.pollError = String(error); this.renderProgress(); } }).finally(() => { if (!this.selecting) this.poll(); });
+      }).catch(error => { if (!this.disposed && project === this.project && environmentRequest === this.environmentRequest) { this.pollError = String(error); this.renderProgress(); } }).finally(() => { if (!this.selecting && environmentRequest === this.environmentRequest) this.poll(); });
     }, 1500);
   }
   private pollAuth() {
     if (this.disposed) return;
+    const request = this.environmentRequest;
     this.authTimer = setTimeout(() => { void this.call("auth.poll").then(data => {
       if (data.status === "pending") this.pollAuth();
       else { this.clearGames("账号已连接，请刷新游戏列表。"); this.el("account").textContent = `已连接：${data.name}`; this.el("device-code").textContent = "账号已连接，可以上传。"; }
-    }).catch(error => this.notice(String(error))); }, 3000);
+    }).catch(error => { if (!this.disposed && request === this.environmentRequest) this.notice(String(error)); }); }, 3000);
   }
   dispose() { this.disposed = true; ++this.directoryRequest; ++this.cloudRequest; clearTimeout(this.timer); clearTimeout(this.authTimer); clearInterval(this.clockTimer); this.bridge.dispose(); }
 }

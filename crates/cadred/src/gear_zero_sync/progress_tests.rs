@@ -140,7 +140,7 @@ async fn terminal_uploads_allow_config_changes_and_journal_recovery_has_an_hones
     std::fs::create_dir_all(&workspace).unwrap();
     let (router, mut state, cloud) = fixture(&root, vec![]);
     router.set_enabled(true);
-    state.server = router.server().unwrap();
+    state.server = router.server(&json!({})).unwrap();
     router
         .put_secret(&state.server, "token", Some("fixture-token".into()))
         .unwrap();
@@ -435,4 +435,161 @@ async fn completion_acceptance_is_saved_before_the_next_query() {
     assert_eq!(saved.server_status.as_deref(), Some("queued"));
     assert_eq!(saved.server_job.as_deref(), Some("same_job"));
     follow.abort();
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn panels_route_to_independent_environments_without_changing_the_default() {
+    use crate::plugins::ServicePlugin;
+    struct Local;
+    impl ReplyContext for Local {
+        fn connection_id(&self) -> &str {
+            "fixture-local"
+        }
+        fn reply(&self, _: cadre_protocol::generated::DaemonEvent) {}
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (router, _, cloud) = fixture(&root, vec![]);
+    router.set_enabled(true);
+    let staging = "https://zero-staging.alayalab.ai";
+    let prod = "https://zero.alayalab.ai";
+    let call = |method: &str, params: Value| PluginCall {
+        r#type: PluginCall::TYPE.into(),
+        plugin_id: PLUGIN_ID.into(),
+        contribution_id: "gear-zero-sync.editor".into(),
+        instance_id: None,
+        request_id: None,
+        method: method.into(),
+        context: cadre_protocol::generated::PluginContextRef {
+            machine_id: "local".into(),
+            session_id: None,
+            workspace_path: Some(root.to_string_lossy().into_owned()),
+        },
+        params: Some(params),
+    };
+    for (server, name) in [(staging, "stage"), (prod, "prod")] {
+        router
+            .put_secret(server, "token", Some(name.into()))
+            .unwrap();
+        cloud
+            .replies
+            .lock()
+            .unwrap()
+            .push_back((200, json!({"id":name,"name":name})));
+        let status = router
+            .answer(
+                &call("status", json!({"environment":server})),
+                &Local,
+                router.generation(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status["server"], server);
+        assert_eq!(status["accountId"], name);
+        assert!(cloud
+            .calls
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .0
+            .ends_with(&format!("{server}/api/desktop/me")));
+        let mut state = router
+            .state(&root, &router.dir(&root, server), server)
+            .unwrap();
+        state.binding = Some(json!({"gameId":name}));
+        state.head = Some(name.into());
+        save(&router.dir(&root, server).join("state.json"), &state).unwrap();
+    }
+    for (server, name) in [(prod, "prod"), (staging, "stage"), (prod, "prod")] {
+        let task = router
+            .answer(
+                &call("task.poll", json!({"environment":server})),
+                &Local,
+                router.generation(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(task["state"]["binding"]["gameId"], name);
+        assert_eq!(task["state"]["head"], name);
+    }
+    cloud.replies.lock().unwrap().push_back((200, json!({})));
+    router
+        .answer(
+            &call("auth.logout", json!({"environment":prod})),
+            &Local,
+            router.generation(),
+        )
+        .await
+        .unwrap();
+    assert!(router.secret(prod, "token").is_none());
+    assert_eq!(router.secret(staging, "token").as_deref(), Some("stage"));
+    assert_eq!(router.server(&json!({})).unwrap(), staging);
+    assert_eq!(
+        router
+            .server(&json!({"environment":format!("{prod}/")}))
+            .unwrap(),
+        prod
+    );
+    for invalid in [
+        json!(null),
+        json!(5),
+        json!(""),
+        json!("https://zero.alayalab.ai.evil.test"),
+        json!("http://zero.alayalab.ai"),
+    ] {
+        let error = router
+            .answer(
+                &call("status", json!({"environment":invalid})),
+                &Local,
+                router.generation(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "SERVER_INVALID");
+    }
+    // Download's server is still an expected identity, not a routing override.
+    assert_eq!(router.server(&json!({"server":prod})).unwrap(), staging);
+    assert_eq!(cloud.calls.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn workflows_in_different_environments_wait_for_the_same_local_root() {
+    use crate::plugins::ServicePlugin;
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("project");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::write(workspace.join("index.html"), "game").unwrap();
+    let (router, _, _) = fixture(temp.path(), vec![]);
+    router.set_enabled(true);
+    let root_lock = router.lock(&workspace);
+    let guard = root_lock.lock().await;
+    let mut directories = vec![];
+    for server in ["https://zero-staging.alayalab.ai", "https://zero.alayalab.ai"] {
+        let mut state = State::new(&workspace, server.into());
+        state.operation = Some("aa".into());
+        state.action = "pull".into();
+        state.binding = Some(json!({"gameId":"game"}));
+        let dir = router.dir(&workspace, server);
+        save(&dir.join("state.json"), &state).unwrap();
+        router.spawn_workflow(workspace.clone(), dir.clone(), state, false, router.generation()).unwrap();
+        directories.push(dir);
+    }
+    for _ in 0..3 { tokio::task::yield_now().await; }
+    assert!(router.changing_account("https://zero-staging.alayalab.ai").is_err());
+    assert!(router.changing_account("https://zero.alayalab.ai").is_err());
+    assert!(router.changing_account("http://127.0.0.1:8082").is_ok());
+    for dir in &directories {
+        assert!(router.active(dir));
+        assert_eq!(load::<State>(&dir.join("state.json")).unwrap().phase, "idle");
+        assert!(load::<State>(&dir.join("state.json")).unwrap().log.last().unwrap().contains("等待本地目录"));
+    }
+    drop(guard);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while directories.iter().any(|dir| router.active(dir)) { tokio::time::sleep(Duration::from_millis(5)).await; }
+    }).await.unwrap();
+    for dir in &directories {
+        assert_eq!(load::<State>(&dir.join("state.json")).unwrap().phase, "interrupted"); // No credentials in this fixture.
+    }
 }

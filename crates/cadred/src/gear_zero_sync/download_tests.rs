@@ -228,14 +228,14 @@ async fn account_changes_cannot_cross_download_startup() {
     });
     cloud.detail_started.notified().await;
     assert!(
-        router.changing_account().is_err(),
+        router.changing_account(SERVER).is_err(),
         "logout and approval must refuse during authorization"
     );
     cloud.detail_release.notify_one();
     start.await.unwrap().unwrap();
     let root = temp.path().join("downloaded").canonicalize().unwrap();
     assert_eq!(finished(&router, &root).await.phase, "ready");
-    assert!(router.changing_account().is_ok());
+    assert!(router.changing_account(SERVER).is_ok());
 }
 
 #[tokio::test]

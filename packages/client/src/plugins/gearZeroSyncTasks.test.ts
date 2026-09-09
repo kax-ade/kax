@@ -16,13 +16,13 @@ it("continues after iframe disposal, notifies once and reopens the exact child p
   monitor.observe(identity, "task.start", { project: "games/pond" }, envelope(state, true));
   // No more frame calls: only the host-owned timer remains.
   await vi.advanceTimersByTimeAsync(3000);
-  expect(call).toHaveBeenCalledWith(identity, "task.poll", { project: "games/pond" });
+  expect(call).toHaveBeenCalledWith(identity, "task.poll", { project: "games/pond", environment: state.server });
   expect(getSyncNotices()).toHaveLength(1);
   expect(getSyncNotices()[0]?.message).toBe("私有试玩已就绪");
   await vi.advanceTimersByTimeAsync(15000);
   expect(call).toHaveBeenCalledTimes(1);
   const notice = getSyncNotices()[0]!;
-  focusSyncProject(identity, notice.project);
+  focusSyncProject(identity, notice.project, notice.environment);
   const reply = monitor.observe(identity, "task.poll", { project: "." }, envelope({ ...state, operation: undefined }, false)) as { value: { focusProject: string } };
   expect(reply.value.focusProject).toBe("games/pond");
   const consumed = monitor.observe(identity, "task.poll", { project: "." }, envelope({ ...state, operation: undefined }, false)) as { value: { focusProject?: string } };
@@ -69,7 +69,7 @@ it("deduplicates the same project opened from parent and direct workspaces", asy
   await vi.advanceTimersByTimeAsync(3000);
   expect(call).toHaveBeenCalledTimes(1);
   expect(getSyncNotices()).toHaveLength(1);
-  expect(call).toHaveBeenCalledWith(direct, "task.poll", { project: "." });
+  expect(call).toHaveBeenCalledWith(direct, "task.poll", { project: ".", environment: state.server });
   expect(getSyncNotices()[0]?.project).toBe(".");
 });
 
@@ -80,7 +80,7 @@ it("a direct account switch removes previous account tasks and notices", async (
   monitor.observe(identity, "task.start", { project: "." }, envelope(state, true));
   monitor.observe(identity, "task.start", { project: "old" }, envelope({ ...state, operation: "old", phase: "interrupted" }, false));
   expect(getSyncNotices()).toHaveLength(1);
-  monitor.observe(identity, "auth.poll", {}, { ok: true, value: { id: "new-owner", name: "New owner" } });
+  monitor.observe(identity, "auth.poll", { environment: state.server }, { ok: true, value: { id: "new-owner", name: "New owner" } });
   monitor.observe(identity, "task.poll", { project: "." }, envelope({ ...state, phase: "interrupted" }, false));
   await vi.advanceTimersByTimeAsync(30000);
   expect(call).not.toHaveBeenCalled();
@@ -92,16 +92,16 @@ it("a status sent before authentication cannot undo a newer account", async () =
   const next = { ...state, accountId: "new-owner", operation: "new-op" };
   const call = vi.fn(async () => envelope(next, true));
   monitor = new GearZeroSyncTasks(call, () => true);
-  const generation = monitor.generation(identity);
-  monitor.observe(identity, "auth.poll", {}, { ok: true, value: { id: "new-owner" } });
+  const generation = monitor.generation(identity, state.server);
+  monitor.observe(identity, "auth.poll", { environment: state.server }, { ok: true, value: { id: "new-owner" } });
   monitor.observe(identity, "task.start", { project: "." }, envelope(next, true));
-  focusSyncProject(identity, "selected-child");
-  const status = monitor.observe(identity, "status", {}, { ok: true, value: { connected: true, accountId: "owner" } }, generation) as { value: { selectedProject?: string } };
+  focusSyncProject(identity, "selected-child", state.server);
+  const status = monitor.observe(identity, "status", { environment: state.server }, { ok: true, value: { connected: true, accountId: "owner" } }, generation) as { value: { selectedProject?: string } };
   expect(status.value.selectedProject).toBe("selected-child");
   monitor.observe(identity, "task.poll", { project: "old" }, envelope(state, true));
   await vi.advanceTimersByTimeAsync(3000);
   expect(call).toHaveBeenCalledTimes(1);
-  expect(call).toHaveBeenCalledWith(identity, "task.poll", { project: "." });
+  expect(call).toHaveBeenCalledWith(identity, "task.poll", { project: ".", environment: state.server });
   expect(getSyncNotices()).toEqual([]);
 });
 
@@ -172,14 +172,14 @@ it("an account change observed by status fences older in-flight status replies",
   const next = { ...state, accountId: "new-owner", operation: "new-op" };
   const call = vi.fn(async () => envelope(next, true));
   monitor = new GearZeroSyncTasks(call, () => true);
-  const generation = monitor.generation(identity);
-  monitor.observe(identity, "status", {}, { ok: true, value: { connected: true, accountId: "new-owner" } }, generation);
+  const generation = monitor.generation(identity, state.server);
+  monitor.observe(identity, "status", { environment: state.server }, { ok: true, value: { connected: true, accountId: "new-owner" } }, generation);
   monitor.observe(identity, "task.start", { project: "." }, envelope(next, true));
-  monitor.observe(identity, "status", {}, { ok: true, value: { connected: true, accountId: "owner" } }, generation);
+  monitor.observe(identity, "status", { environment: state.server }, { ok: true, value: { connected: true, accountId: "owner" } }, generation);
   monitor.observe(identity, "task.poll", { project: "old" }, envelope({ ...state, phase: "interrupted" }, false));
   await vi.advanceTimersByTimeAsync(3000);
   expect(call).toHaveBeenCalledTimes(1);
-  expect(call).toHaveBeenCalledWith(identity, "task.poll", { project: "." });
+  expect(call).toHaveBeenCalledWith(identity, "task.poll", { project: ".", environment: state.server });
   expect(getSyncNotices()).toEqual([]);
 });
 
@@ -190,9 +190,9 @@ it("repeated same-account status keeps legacy tasks without an account field", a
   const call = vi.fn(async () => envelope(legacy, true));
   monitor = new GearZeroSyncTasks(call, () => true);
   const status = { ok: true, value: { connected: true, accountId: "owner" } };
-  monitor.observe(identity, "status", {}, status);
+  monitor.observe(identity, "status", { environment: state.server }, status);
   monitor.observe(identity, "task.start", {}, envelope(legacy, true));
-  monitor.observe(identity, "status", {}, status);
+  monitor.observe(identity, "status", { environment: state.server }, status);
   await vi.advanceTimersByTimeAsync(3000);
   expect(call).toHaveBeenCalledTimes(1);
 });
@@ -206,4 +206,39 @@ it("reports a stopped completion request as needing resume instead of polling fo
   expect(getSyncNotices()[0]?.message).toBe("同步需要处理");
   await vi.advanceTimersByTimeAsync(30000);
   expect(call).toHaveBeenCalledTimes(1);
+});
+
+it("keeps simultaneous environment accounts, background polls and notice destinations independent", async () => {
+  vi.useFakeTimers();
+  const prod = "https://zero.alayalab.ai", staging = "https://zero-staging.alayalab.ai";
+  const prodState = { ...state, server: prod, accountId: "prod-owner", operation: "prod-op" };
+  const stageState = { ...state, server: staging, accountId: "stage-owner", operation: "stage-op" };
+  const call = vi.fn(async (_identity, _method, params: unknown) => envelope({ ...((params as { environment: string }).environment === prod ? prodState : stageState), phase: "ready", serverStatus: "ready" }, false));
+  monitor = new GearZeroSyncTasks(call, () => true);
+  for (const s of [prodState, stageState]) {
+    monitor.observe(identity, "status", { environment: s.server }, { ok: true, value: { server: s.server, connected: true, accountId: s.accountId } });
+    monitor.observe(identity, "task.start", { project: "pond", environment: s.server }, envelope(s, true));
+  }
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(call).toHaveBeenCalledWith(identity, "task.poll", { project: "pond", environment: prod });
+  expect(call).toHaveBeenCalledWith(identity, "task.poll", { project: "pond", environment: staging });
+  expect(getSyncNotices().map(n => n.environment).sort()).toEqual([prod, staging].sort());
+  monitor.observe(identity, "auth.logout", { environment: staging }, { ok: true, value: { connected: false } });
+  expect(getSyncNotices()).toHaveLength(1);
+  const notice = getSyncNotices()[0]!;
+  focusSyncProject(identity, notice.project, notice.environment);
+  expect(monitor.environment(identity)).toBe(prod);
+  const stagePoll = monitor.observe(identity, "task.poll", { environment: staging }, envelope({ ...stageState, accountId: undefined, operation: undefined }, false)) as { value: { focusEnvironment: string; focusProject: string } };
+  expect(stagePoll.value.focusEnvironment).toBe(prod);
+  expect(stagePoll.value.focusProject).toBe("pond");
+  expect(monitor.environment(identity)).toBe(prod);
+  monitor.observe(identity, "task.poll", { environment: prod }, envelope({ ...prodState, operation: undefined }, false));
+  expect(monitor.environment(identity)).toBeUndefined();
+  focusSyncProject(identity, "pond", prod);
+  monitor.claimFocus(identity, { project: "pond", environment: staging });
+  expect(monitor.environment(identity)).toBe(prod);
+  monitor.claimFocus(identity, { project: "pond", environment: prod });
+  monitor.observe(identity, "status", { project: "pond", environment: prod }, { ok: false });
+  const retry = monitor.observe(identity, "task.poll", { project: "pond", environment: staging }, envelope({ ...stageState, accountId: undefined, operation: undefined }, false)) as { value: { focusEnvironment?: string } };
+  expect(retry.value.focusEnvironment).toBeUndefined();
 });

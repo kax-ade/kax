@@ -32,7 +32,7 @@ impl Router {
             )
             .await?;
         self.check_generation(generation)?;
-        if self.server()? != server || self.secret(server, "token") != token {
+        if self.server(params)? != server || self.secret(server, "token") != token {
             return Err(fail(
                 "ACCOUNT_CHANGED",
                 "账号或环境已变化，请重新检查项目后重试。",
@@ -240,7 +240,7 @@ mod tests {
         router.set_enabled(true);
         router
             .put_secret(
-                &router.server().unwrap(),
+                &router.server(&json!({})).unwrap(),
                 "token",
                 Some("device-token".into()),
             )
@@ -254,7 +254,7 @@ mod tests {
     async fn preview_forwards_device_auth_without_saving_a_project() {
         let dir = tempfile::tempdir().unwrap();
         let (router, http) = preview_fixture(dir.path(), 200, names());
-        let server = router.server().unwrap();
+        let server = router.server(&json!({})).unwrap();
         let result = router
             .localize_presentation(
                 &server,
@@ -283,6 +283,21 @@ mod tests {
         assert!(METHODS.contains(&"presentation.localize"));
     }
     #[tokio::test]
+    async fn preview_uses_the_pinned_environment_and_its_own_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let (router, http) = preview_fixture(dir.path(), 200, names());
+        let prod = "https://zero.alayalab.ai";
+        router.put_secret(prod, "token", Some("prod-token".into())).unwrap();
+        let result = router.localize_presentation(
+            prod, &json!({"environment":prod,"title":"鱼塘小馆"}), router.generation(),
+        ).await.unwrap();
+        assert_eq!(result["localizedTitles"]["en"], "Pond Kitchen");
+        let calls = http.calls.lock().unwrap();
+        assert_eq!(calls[0].url, format!("{prod}/api/desktop/presentation/localize"));
+        assert!(calls[0].headers.contains(&("authorization".into(), "Bearer prod-token".into())));
+        assert_eq!(router.server(&json!({})).unwrap(), "https://zero-staging.alayalab.ai");
+    }
+    #[tokio::test]
     async fn preview_rejects_invalid_input_partial_output_and_old_servers() {
         let dir = tempfile::tempdir().unwrap();
         let (router, http) = preview_fixture(dir.path(), 200, names());
@@ -293,7 +308,7 @@ mod tests {
             json!({"title":"鱼塘","description":"字".repeat(2001)}),
         ] {
             assert!(router
-                .localize_presentation(&router.server().unwrap(), &params, router.generation())
+                .localize_presentation(&router.server(&json!({})).unwrap(), &params, router.generation())
                 .await
                 .is_err());
         }
@@ -304,7 +319,7 @@ mod tests {
             let (router, _) = preview_fixture(dir.path(), 200, value);
             assert!(router
                 .localize_presentation(
-                    &router.server().unwrap(),
+                    &router.server(&json!({})).unwrap(),
                     &json!({"title":"鱼塘"}),
                     router.generation()
                 )
@@ -314,7 +329,7 @@ mod tests {
         let (router, _) = preview_fixture(dir.path(), 404, Value::Null);
         let error = router
             .localize_presentation(
-                &router.server().unwrap(),
+                &router.server(&json!({})).unwrap(),
                 &json!({"title":"鱼塘"}),
                 router.generation(),
             )
@@ -322,11 +337,11 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "SERVER_UPDATE_REQUIRED");
         router
-            .put_secret(&router.server().unwrap(), "token", None)
+            .put_secret(&router.server(&json!({})).unwrap(), "token", None)
             .unwrap();
         let error = router
             .localize_presentation(
-                &router.server().unwrap(),
+                &router.server(&json!({})).unwrap(),
                 &json!({"title":"鱼塘"}),
                 router.generation(),
             )

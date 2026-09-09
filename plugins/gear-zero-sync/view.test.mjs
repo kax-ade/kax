@@ -102,7 +102,7 @@ test("generates from the official Chinese title and saves editable translations 
   assert.equal(zh.value, "鱼塘小馆");
   assert.equal(zh.readOnly, true);
   document.querySelector("#localize").click(); await tick();
-  assert.deepEqual(calls.find(c => c.method === "presentation.localize").params, { project: ".", title: "鱼塘小馆", description: "钓鱼、做菜。" });
+  assert.deepEqual(calls.find(c => c.method === "presentation.localize").params, { project: ".", environment: "https://zero-staging.alayalab.ai", title: "鱼塘小馆", description: "钓鱼、做菜。" });
   for (const [language, title] of Object.entries(translated)) assert.equal(document.querySelector(`[data-language="${language}"]`).value, title);
   assert.equal(calls.some(c => ["project.configure", "task.start", "publish"].includes(c.method)), false);
   document.querySelector('[data-language="en"]').value = "My Kitchen";
@@ -151,7 +151,7 @@ test("failed or incomplete generation preserves every original translation", asy
 });
 
 test("logged-out generation asks to connect without contacting the naming endpoint", async t => {
-  const { document, calls } = await setup(t, chinese, 0, method => method === "status" ? { ok: true, value: { connected: false, server: "staging" } } : undefined);
+  const { document, calls } = await setup(t, chinese, 0, method => method === "status" ? { ok: true, value: { connected: false, server: "https://zero-staging.alayalab.ai" } } : undefined);
   document.querySelector("#localize").click(); await tick();
   assert.match(document.querySelector("#localize-status").textContent, /连接 Gear Zero/);
   assert.equal(calls.some(c => c.method === "presentation.localize"), false);
@@ -299,7 +299,7 @@ test("text conflict choices preserve user text and prevent upload until resolved
   assert.equal(document.querySelector(".conflict img"), null);
   document.querySelector(".conflict textarea").value = "resolved text";
   buttons.find(button => button.textContent === "保存编辑").click(); await tick();
-  assert.deepEqual(calls.at(-1).params, { project: ".", path: "src/game.js", choice: "manual", content: "resolved text" });
+  assert.deepEqual(calls.at(-1).params, { project: ".", environment: "https://zero-staging.alayalab.ai", path: "src/game.js", choice: "manual", content: "resolved text" });
   assert.equal(document.querySelectorAll(".conflict").length, 0);
   assert.equal(document.querySelector("#resume").disabled, false);
 });
@@ -440,4 +440,80 @@ test("the elapsed clock does not rewrite unchanged screen reader announcements",
   assert.equal(phase.firstChild, phaseText);
   assert.equal(alert.firstChild, alertText);
   assert.equal(document.querySelector("#connection-error").firstChild, connectionText);
+});
+
+const staging = "https://zero-staging.alayalab.ai", prod = "https://zero.alayalab.ai";
+function selectEnvironment(document, server) {
+  const select = document.querySelector("#environment-select");
+  select.value = server; select.dispatchEvent(new document.defaultView.Event("change"));
+}
+
+test("environment switch restores separate bindings and pins every operation to the selected destination", async t => {
+  const states = Object.fromEntries([staging, prod].map(server => [server, { projectId: "same-project", title: server === prod ? "Prod game" : "Staging game", configured: true,
+    server, build: { kind: "static", outputDir: "." }, phase: "ready", conflicts: [], log: [server], head: "head",
+    binding: { gameId: server === prod ? "prod-game" : "staging-game", roomPath: "/coop/game", versionId: "version", pageUrl: "/play/game" } }]));
+  const { document, calls } = await setup(t, {}, 0, (method, params) => {
+    const server = params.environment ?? staging;
+    if (method === "status") return { ok: true, value: { server, connected: server === staging, accountId: server === staging ? "staging-owner" : null, name: "Staging Owner" } };
+    return { ok: true, value: { state: structuredClone(states[server]), environmentSelection: true, active: false, files: [{ path: `${states[server].title}.html`, size: 10 }] } };
+  });
+  assert.equal(document.querySelector("#environment-select").value, staging);
+  selectEnvironment(document, prod); await tick();
+  assert.match(document.querySelector("#binding-detail").textContent, /prod-game/);
+  assert.equal(document.querySelector("#account").textContent, "尚未连接账号");
+  assert.equal(document.querySelector("#title").value, "Prod game");
+  assert.equal(document.querySelector("#publish").textContent, "发布到 Prod Arcade");
+  assert.match(document.querySelector("#files").textContent, /Prod game/);
+  for (const id of ["connect", "logout", "configure", "publish", "room", "play", "unbind"]) {
+    document.querySelector(`#${id}`).click(); await tick();
+    assert.equal(calls.at(-1).params.environment, prod, id);
+  }
+  selectEnvironment(document, staging); await tick();
+  assert.match(document.querySelector("#binding-detail").textContent, /staging-game/);
+  assert.equal(document.querySelector("#title").value, "Staging game");
+  assert.equal(document.querySelector("#account").textContent, "已连接：Staging Owner");
+  assert.equal(document.querySelector("#publish").textContent, "发布到 Staging Arcade");
+  document.querySelector("#upload").click(); await tick();
+  assert.equal(calls.at(-1).params.environment, staging);
+  assert.equal(document.querySelector("#environment-select").disabled, false);
+});
+
+test("environment switch discards an old poll and fails closed when an older daemon ignores the destination", async t => {
+  let finish, polls = 0;
+  const { document } = await setup(t, {}, 0, (method) => {
+    if (method === "task.poll" && ++polls === 2) return new Promise(resolve => { finish = resolve; });
+  });
+  await new Promise(resolve => setTimeout(resolve, 1600));
+  assert.equal(typeof finish, "function");
+  selectEnvironment(document, prod); await tick();
+  assert.match(document.querySelector("#notice").textContent, /其他环境/);
+  assert.equal(document.querySelector("#publish").disabled, true);
+  assert.equal(document.querySelector("#upload").disabled, true);
+  assert.equal(document.querySelector("#binding-name").hidden, true);
+  for (const id of ["connect", "logout", "configure", "unbind", "inspect", "cloud-open"]) assert.equal(document.querySelector(`#${id}`).disabled, true, id);
+  finish({ ok: true, value: { state: { server: staging, title: "STALE" }, active: true } }); await tick();
+  assert.notEqual(document.querySelector("#title").value, "STALE");
+  assert.equal(document.querySelector("#environment-select").disabled, false);
+  assert.equal(document.querySelector("#connection-error").textContent, "");
+});
+
+test("a running task can stay in staging while prod connection retries safely", async t => {
+  let prodPolls = 0;
+  const { document, state, view } = await setup(t, { phase: "uploading", operation: "stage-op" }, 0, (method, params) => {
+    if (params.environment !== prod) return undefined;
+    if (method === "status") return { ok: true, value: { server: prod, connected: false } };
+    if (method === "task.poll" && ++prodPolls === 1) throw new Error("暂时无法读取状态");
+    return { ok: true, value: { state: { ...state, server: prod, phase: "idle", operation: undefined }, environmentSelection: true, active: false, files: [] } };
+  });
+  view.render(state, true);
+  assert.equal(document.querySelector("#environment-select").disabled, false);
+  selectEnvironment(document, prod); await tick();
+  assert.match(document.querySelector("#notice").textContent, /暂时/);
+  assert.equal(document.querySelector("#upload").disabled, true);
+  assert.equal(document.querySelector("#environment-retry").hidden, false);
+  document.querySelector("#environment-retry").click(); await tick();
+  assert.equal(document.querySelector("#environment-retry").hidden, true);
+  assert.equal(document.querySelector("#environment-select").value, prod);
+  assert.equal(document.querySelector("#connect").disabled, false);
+  assert.equal(document.querySelector("#notice").textContent, "");
 });
