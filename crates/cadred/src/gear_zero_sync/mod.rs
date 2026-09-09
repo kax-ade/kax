@@ -7,6 +7,9 @@ mod progress;
 #[cfg(test)]
 mod progress_tests;
 mod project;
+mod push;
+#[cfg(test)]
+mod push_tests;
 #[cfg(test)]
 mod tests;
 mod workflow;
@@ -93,6 +96,8 @@ pub struct State {
     pub action: String,
     pub server_job: Option<String>,
     pub cloud_head: Option<String>,
+    #[serde(default)]
+    pub observed_head: Option<String>,
     pub conflicts: Vec<String>,
     #[serde(default)]
     pub base_snapshot: Option<String>,
@@ -120,6 +125,10 @@ pub struct State {
     pub local_apply_status: Option<String>,
     #[serde(default)]
     pub recovery_required: bool,
+    #[serde(default)]
+    pub last_push: Option<Value>,
+    #[serde(default)]
+    pub legacy_operation: Option<String>,
 }
 impl State {
     fn new(root: &Path, server: String) -> Self {
@@ -167,6 +176,7 @@ impl State {
             action: "upload".into(),
             server_job: None,
             cloud_head: None,
+            observed_head: None,
             conflicts: vec![],
             base_snapshot: None,
             source_paths: Default::default(),
@@ -181,6 +191,8 @@ impl State {
             next_query_at: None,
             local_apply_status: None,
             recovery_required: false,
+            last_push: None,
+            legacy_operation: None,
         }
     }
 }
@@ -311,9 +323,23 @@ impl Router {
                 )
             })?;
         if !response.ok() {
+            if path == "/me" && matches!(response.status, 401 | 403) {
+                return Err(fail("LOGIN_REQUIRED", "登录已失效，请重新连接 Gear Zero。"));
+            }
             let value: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
             if response.status == 429 || response.status >= 500 {
-                return Err(fail("NETWORK", value["error"]["message"].as_str().unwrap_or("云端暂时无法响应，请稍后重试。")));
+                return Err(fail(
+                    "NETWORK",
+                    value["error"]["message"]
+                        .as_str()
+                        .unwrap_or("云端暂时无法响应，请稍后重试。"),
+                ));
+            }
+            if method == "GET"
+                && path.contains("/source?commitId=")
+                && matches!(response.status, 404 | 410)
+            {
+                return Err(fail("SOURCE_UNAVAILABLE", "旧任务的源码快照已不可用。"));
             }
             if path == "/presentation/localize" && response.status == 404 {
                 return Err(fail(
@@ -326,6 +352,9 @@ impl Router {
                     "SERVER_UPDATE_REQUIRED",
                     "当前 Gear Zero 环境尚未支持游戏列表，请更新服务端后重试。",
                 ));
+            }
+            if value["error"]["code"] == "source_changed" {
+                return Err(fail("source_changed", "云端有新修改，请先同步。"));
             }
             return Err(fail(
                 value["error"]["code"].as_str().unwrap_or("GEAR_ZERO_ERROR"),
@@ -391,7 +420,29 @@ impl Router {
     fn state(&self, root: &Path, dir: &Path, server: &str) -> Result<State> {
         let path = dir.join("state.json");
         if path.exists() {
-            load(&path)
+            let mut state: State = load(&path)?;
+            if state.last_push.is_none()
+                && state.action == "upload"
+                && (state.phase == "ready" || state.server_status.as_deref() == Some("ready"))
+            {
+                if let Some(binding) = &state.binding {
+                    if binding["head"].is_string() {
+                        state.last_push = Some(json!({"head":binding["head"],"completedAt":0}));
+                    }
+                }
+            }
+            if state.action == "upload"
+                && (state.phase == "ready" || state.server_status.as_deref() == Some("ready"))
+                && state.last_push.is_some()
+                && (state.binding.as_ref().and_then(|b| b["head"].as_str())
+                    != state.head.as_deref()
+                    || !dir
+                        .join(state.base_snapshot.as_deref().unwrap_or("base"))
+                        .is_dir())
+            {
+                state.legacy_operation = state.operation.clone();
+            }
+            Ok(state)
         } else {
             let state = State::new(root, server.into());
             save(&path, &state)?;
@@ -443,12 +494,20 @@ impl Router {
             }
             "status" => {
                 let account = if self.secret(&server, "token").is_some() {
-                    self.api(&server, "GET", "/me", None, true).await?
+                    match self.api(&server, "GET", "/me", None, true).await {
+                        Ok(account) => account,
+                        Err(error) if error.code == "LOGIN_REQUIRED" => Value::Null,
+                        Err(error) => {
+                            return Ok(
+                                json!({"server":server,"checkError":error.message,"selectedProject":self.selected_project(Path::new(&workspace.root), &server)}),
+                            )
+                        }
+                    }
                 } else {
                     Value::Null
                 };
                 return Ok(
-                    json!({"server":server,"connected":!account.is_null(),"name":account["name"],"accountId":account["id"]}),
+                    json!({"server":server,"connected":!account.is_null(),"name":account["name"],"accountId":account["id"],"sourcePush":account["capabilities"]["sourcePush"],"selectedProject":self.selected_project(Path::new(&workspace.root), &server)}),
                 );
             }
             "games.list" => {
@@ -535,6 +594,20 @@ impl Router {
                     state = self.state(&root, &dir, &server)?;
                     if !self.active(&dir) && state.server_job.is_some() {
                         self.poll_import(&dir, &mut state).await?;
+                        if state.action == "push" && state.server_status.as_deref() == Some("ready")
+                        {
+                            // Restart recovery only stores the already frozen
+                            // baseline; source pushes never write user files.
+                            if let Some(receipt) = push::confirmed_receipt(&state).cloned() {
+                                if let Err(error) = operation_dir(&dir, &state).and_then(|op| {
+                                    push::finish_push(&dir, &op, &mut state, &receipt)
+                                }) {
+                                    state.error = Some(error.message);
+                                    state.phase = "interrupted".into();
+                                    save(&dir.join("state.json"), &state)?;
+                                }
+                            }
+                        }
                     }
                 };
             }
@@ -557,6 +630,19 @@ impl Router {
         }
         let mut state = self.state(&root, &dir, &server)?;
         if call.method == "project.inspect" {
+            if state.binding.is_some() {
+                let account = self.api(&server, "GET", "/me", None, true).await?;
+                if state
+                    .account_id
+                    .as_deref()
+                    .is_some_and(|id| Some(id) != account["id"].as_str())
+                {
+                    return Err(fail(
+                        "ACCOUNT_CHANGED",
+                        "此项目绑定另一账号，请切回账号或解除绑定。",
+                    ));
+                }
+            }
             if state.presentation.is_none()
                 && state.server_job.is_none()
                 && matches!(state.phase.as_str(), "idle" | "ready" | "cancelled")
@@ -596,8 +682,16 @@ impl Router {
                     save(&dir.join("state.json"), &state)?;
                 }
             }
+            state.observed_head = cloud["head"].as_str().map(str::to_owned);
+            save(&dir.join("state.json"), &state)?;
+            save(
+                &self
+                    .dir(Path::new(&workspace.root), &server)
+                    .join("selected-project.json"),
+                &relative,
+            )?;
             return Ok(
-                json!({"state":state,"files":files,"localChanges":changed,"cloudChanged":cloud["head"].as_str()!=state.head.as_deref()}),
+                json!({"state":state,"files":files,"localChanges":changed,"cloudChanged":cloud["head"].as_str()!=state.head.as_deref(),"cloudBusy":cloud["busy"]}),
             );
         }
         if matches!(call.method.as_str(), "project.configure" | "project.unbind")
@@ -610,11 +704,18 @@ impl Router {
             if state.action == "download" && state.head.is_none() {
                 return Err(fail("DOWNLOAD_PENDING", "请先完成下载，再确认构建配置。"));
             }
-            if state.server_job.is_some() && !matches!(state.server_status.as_deref(), Some("failed" | "cancelled" | "ready")) {
+            if state.server_job.is_some()
+                && !matches!(
+                    state.server_status.as_deref(),
+                    Some("failed" | "cancelled" | "ready")
+                )
+            {
                 return Err(fail("TASK_PENDING", "请先完成或取消上次上传。"));
             }
-            state.build = serde_json::from_value(params["build"].clone())
-                .map_err(|_| fail("BUILD_CONFIG", "构建配置无效。"))?;
+            if !params["build"].is_null() {
+                state.build = serde_json::from_value(params["build"].clone())
+                    .map_err(|_| fail("BUILD_CONFIG", "构建配置无效。"))?;
+            }
             project::check_build(&state.build)?;
             state.title = text(&params, "title")?.chars().take(40).collect();
             if !params["presentation"].is_null() {
@@ -634,7 +735,12 @@ impl Router {
             );
         }
         if call.method == "project.unbind" {
-            if state.server_job.is_some() && !matches!(state.server_status.as_deref(), Some("failed" | "cancelled" | "ready")) {
+            if state.server_job.is_some()
+                && !matches!(
+                    state.server_status.as_deref(),
+                    Some("failed" | "cancelled" | "ready")
+                )
+            {
                 return Err(fail("TASK_PENDING", "请先完成或取消上次上传。"));
             }
             state = State::new(&root, server);
@@ -645,8 +751,9 @@ impl Router {
             let op = operation_dir(&dir, &state)?;
             project::recover(&root, &op.join("local"), &op)?;
             state.recovery_required = false;
-            state.local_apply_status = (state.action == "upload" && state.server_status.as_deref() == Some("ready"))
-                .then(|| "pending".into());
+            state.local_apply_status = (state.action == "upload"
+                && state.server_status.as_deref() == Some("ready"))
+            .then(|| "pending".into());
             state.error = None;
             save(&dir.join("state.json"), &state)?;
             return Ok(json!({"recovered":true,"state":state}));
@@ -670,12 +777,15 @@ impl Router {
                     })
                 };
                 return Ok(
-                    json!({"local":value("local"),"cloud":value("cloud"),"merged":value("merged")}),
+                    json!({"local":value("local"),"cloud":value("cloud"),"merged":value("merged"),"resolved":value("resolved"),"hasResolution":op.join("resolved").is_dir()}),
                 );
             }
             let target = op.join("merged").join(path);
             let choice = text(&params, "choice")?;
-            if matches!(choice, "local" | "cloud") {
+            if matches!(choice, "local" | "cloud" | "resolved") {
+                if choice == "resolved" && !op.join("resolved").is_dir() {
+                    return Err(fail("CONFLICT_CHOICE", "没有上次合并结果。"));
+                }
                 project::choose_tree(
                     &op.join("merged"),
                     &op.join(choice),
@@ -793,8 +903,16 @@ impl Router {
             if state.action == "download" && state.head.is_none() && action != "resume" {
                 return Err(fail("DOWNLOAD_PENDING", "请继续或取消当前下载。"));
             }
-            if !matches!(action, "upload" | "pull" | "resume") {
+            if !matches!(action, "upload" | "push" | "pull" | "resume") {
                 return Err(fail("ACTION", "请选择上传或拉取。"));
+            }
+            if (action == "push" || (action == "resume" && state.action == "push"))
+                && account["capabilities"]["sourcePush"] != true
+            {
+                return Err(fail(
+                    "SERVER_UPDATE_REQUIRED",
+                    "当前 Gear Zero 环境尚未支持纯源码推送，请升级服务端后重试。",
+                ));
             }
             if action == "resume"
                 && (matches!(state.phase.as_str(), "ready" | "idle")

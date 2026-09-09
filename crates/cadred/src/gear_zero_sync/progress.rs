@@ -111,6 +111,11 @@ impl Router {
 
     fn record_import(&self, dir: &Path, state: &mut State, result: Value) -> Result<Value> {
         let status = text(&result, "status")?;
+        // Validate and persist this job's receipt before publishing a terminal
+        // state. A malformed response must remain queryable after a restart.
+        if status == "ready" && state.action == "push" {
+            super::push::record_push(dir, state, &result)?;
+        }
         state.last_checked_at = Some(now_ms());
         state.query_failures = 0;
         state.next_query_at = Some(now_ms() + 3000);
@@ -118,9 +123,22 @@ impl Router {
         state.server_status = Some(status.into());
         state.progress = serde_json::from_value(result["progress"].clone()).ok();
         if status == "ready" {
+            if state.action == "push" {
+                state.error = None;
+                save(&dir.join("state.json"), state)?;
+                return Ok(result);
+            }
             // A successful cloud version is independent of the local common base.
             let version = text(&result, "versionId")?;
             let head = text(&result, "head")?;
+            if state
+                .last_push
+                .as_ref()
+                .is_none_or(|p| p["jobId"] != json!(state.server_job))
+            {
+                state.last_push =
+                    Some(json!({"head":head,"jobId":state.server_job,"completedAt":now_ms()/1000}));
+            }
             if let Some(binding) = state.binding.as_mut() {
                 binding["versionId"] = json!(version);
                 binding["head"] = json!(head);
@@ -130,6 +148,9 @@ impl Router {
                 state.error = None;
             }
         } else if matches!(status, "failed" | "cancelled") {
+            if state.action == "push" {
+                state.server_job = None;
+            }
             state.phase = "interrupted".into();
             state.error = Some(
                 result["error"]
@@ -143,6 +164,13 @@ impl Router {
     }
 
     pub(super) async fn poll_import(&self, dir: &Path, state: &mut State) -> Result<()> {
+        if state.action == "push"
+            && state.server_status.as_deref() == Some("ready")
+            && super::push::confirmed_receipt(state).is_none()
+        {
+            state.server_status = Some("confirming".into());
+            state.next_query_at = None;
+        }
         if matches!(
             state.server_status.as_deref(),
             Some("ready" | "failed" | "cancelled")
@@ -175,16 +203,43 @@ impl Router {
                 Ok(result) if result["status"] == "uploading" => {
                     // Also reconciles a lost /complete reply. Never upload the
                     // bytes again just because the acknowledgement was lost.
-                    let job = state.server_job.as_deref().unwrap();
-                    self.api(
-                        &state.server,
-                        "POST",
-                        &format!("/imports/{job}/complete"),
-                        Some(json!({})),
-                        true,
-                    )
-                    .await
-                    .and_then(|result| self.record_import(dir, state, result))
+                    let job = state.server_job.clone().unwrap();
+                    state.server_status = Some("confirming".into());
+                    save(&dir.join("state.json"), state)?;
+                    let completion = self
+                        .api(
+                            &state.server,
+                            "POST",
+                            &format!("/imports/{job}/complete"),
+                            Some(json!({})),
+                            true,
+                        )
+                        .await;
+                    if completion
+                        .as_ref()
+                        .is_err_and(|e| e.code == "source_changed")
+                        && state.action == "push"
+                    {
+                        // A definitive CAS rejection must release only our own
+                        // unaccepted job so the user can pull. An uncertain reply
+                        // keeps the original job for reconciliation.
+                        if self
+                            .api(
+                                &state.server,
+                                "DELETE",
+                                &format!("/imports/{job}"),
+                                None,
+                                true,
+                            )
+                            .await
+                            .is_ok()
+                        {
+                            state.server_job = None;
+                            state.server_status = Some("failed".into());
+                            save(&dir.join("state.json"), state)?;
+                        }
+                    }
+                    completion.and_then(|result| self.record_import(dir, state, result))
                 }
                 other => other,
             };

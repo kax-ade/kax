@@ -9,6 +9,21 @@ const envelope = (s: State, active: boolean) => ({ ok: true, value: { state: s, 
 let monitor: GearZeroSyncTasks;
 afterEach(() => { monitor?.dispose(); vi.useRealTimers(); });
 
+it("reports source completion without claiming a playable version", async () => {
+  vi.useFakeTimers();
+  const source = {...state,action:"push"};
+  monitor = new GearZeroSyncTasks(async()=>envelope({...source,phase:"ready",serverStatus:"ready",serverJob:undefined,lastPush:{head:"source-head",completedAt:1}},false),()=>true);
+  monitor.observe(identity,"task.start",{project:"pond"},envelope(source,true));
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(getSyncNotices()[0]?.message).toBe("源码已推送到云端");
+});
+
+it("preserves the daemon's remembered project after a host restart", () => {
+  monitor = new GearZeroSyncTasks(async()=>undefined,()=>true);
+  const result=monitor.observe(identity,"status",{}, {ok:true,value:{selectedProject:"games/pond",server:state.server,accountId:"owner",connected:true}}) as {value:{selectedProject:string}};
+  expect(result.value.selectedProject).toBe("games/pond");
+});
+
 it("continues after iframe disposal, notifies once and reopens the exact child project", async () => {
   vi.useFakeTimers();
   const call = vi.fn(async () => envelope({ ...state, phase: "ready", serverStatus: "ready", serverJob: undefined, localApplyStatus: "applied" }, false));

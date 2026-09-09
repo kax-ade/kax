@@ -83,6 +83,127 @@ async fn terminal_imports_do_not_keep_querying_the_cloud() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn restarted_source_poll_confirms_receipt_and_finishes_only_the_frozen_baseline() {
+    use crate::plugins::ServicePlugin;
+    struct Local;
+    impl ReplyContext for Local {
+        fn connection_id(&self) -> &str {
+            "fixture-local"
+        }
+        fn reply(&self, _: cadre_protocol::generated::DaemonEvent) {}
+    }
+    for (damaged, malformed, historical_receipt) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, true, true),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let project_root = root.join("project");
+        std::fs::create_dir_all(&project_root).unwrap();
+        let head = "a".repeat(40);
+        let mut replies = vec![(200, json!({"status":"ready","head":head,"versionId":null}))];
+        if malformed {
+            replies.insert(
+                0,
+                (200, json!({"status":"ready","head":null,"versionId":null})),
+            );
+        }
+        let (router, mut state, cloud) = fixture(&root, replies);
+        router.set_enabled(true);
+        state.server = router.server().unwrap();
+        router
+            .put_secret(&state.server, "token", Some("fixture-token".into()))
+            .unwrap();
+        state.action = "push".into();
+        state.phase = "interrupted".into();
+        state.server_status = Some("confirming".into());
+        state.error = Some("reply was lost".into());
+        state.head = None;
+        if historical_receipt {
+            state.last_push = Some(
+                json!({"head":"b".repeat(40),"jobId":"previous_job","operationId":"bb","completedAt":1}),
+            );
+            // Also recover an earlier persisted terminal status whose receipt
+            // belongs to a different job.
+            state.server_status = Some("ready".into());
+        }
+        let dir = router.dir(&project_root, &state.server);
+        let op = operation_dir(&dir, &state).unwrap();
+        std::fs::create_dir_all(op.join("merged")).unwrap();
+        std::fs::write(op.join("merged/game.txt"), b"frozen source").unwrap();
+        let files =
+            project::scan(&op.join("merged"), &state.build, false, &state.source_paths).unwrap();
+        save(&op.join("manifest.json"), &json!({"files":files})).unwrap();
+        std::fs::write(project_root.join("game.txt"), b"new local edit").unwrap();
+        if damaged {
+            std::fs::write(op.join("merged/game.txt"), b"damaged").unwrap();
+        }
+        save(&dir.join("state.json"), &state).unwrap();
+        let call = PluginCall {
+            r#type: PluginCall::TYPE.into(),
+            plugin_id: PLUGIN_ID.into(),
+            contribution_id: "gear-zero-sync.editor".into(),
+            instance_id: None,
+            request_id: None,
+            method: "task.poll".into(),
+            context: cadre_protocol::generated::PluginContextRef {
+                machine_id: "local".into(),
+                session_id: None,
+                workspace_path: Some(project_root.to_string_lossy().into_owned()),
+            },
+            params: Some(json!({"project":"."})),
+        };
+        if malformed {
+            let reply = router
+                .answer(&call, &Local, router.generation())
+                .await
+                .unwrap();
+            assert_eq!(reply["state"]["serverJob"], "same_job");
+            assert_eq!(reply["state"]["serverStatus"], "confirming");
+            assert!(reply["state"]["head"].is_null());
+            assert!(reply["state"]["baseSnapshot"].is_null());
+            assert_eq!(reply["state"]["lastPush"], json!(state.last_push));
+            let mut saved: State = load(&dir.join("state.json")).unwrap();
+            saved.next_query_at = None;
+            save(&dir.join("state.json"), &saved).unwrap();
+        }
+        let reply = router
+            .answer(&call, &Local, router.generation())
+            .await
+            .unwrap();
+        assert_eq!(reply["state"]["lastPush"]["head"], head);
+        assert!(reply["state"]["serverJob"].is_null());
+        assert_eq!(
+            std::fs::read(project_root.join("game.txt")).unwrap(),
+            b"new local edit"
+        );
+        if damaged {
+            assert_eq!(reply["state"]["phase"], "interrupted");
+            assert!(reply["state"]["head"].is_null());
+        } else {
+            assert_eq!(reply["state"]["phase"], "ready");
+            assert_eq!(reply["state"]["head"], head);
+            assert!(reply["state"]["error"].is_null());
+            assert_eq!(
+                std::fs::read(
+                    dir.join(reply["state"]["baseSnapshot"].as_str().unwrap())
+                        .join("game.txt")
+                )
+                .unwrap(),
+                b"frozen source"
+            );
+        }
+        assert_eq!(
+            cloud.calls.lock().unwrap().len(),
+            if malformed { 2 } else { 1 }
+        );
+    }
+}
+
 #[tokio::test]
 async fn failed_queries_preserve_task_phase_and_clock_rollback_cannot_delay_them() {
     let dir = tempfile::tempdir().unwrap();

@@ -9,7 +9,8 @@ export type State = {
   titleHint?: string;
   presentation?: { title: string; language: string; description: string; localizedTitles: Record<string, string> } | null;
   projectId: string; build: Build; title: string; configured: boolean; server: string; phase: string;
-  operation?: string | null; head?: string; binding?: { gameId: string; title?: string; roomPath: string; versionId?: string; pageUrl?: string; head?: string };
+  operation?: string | null; head?: string; observedHead?: string; binding?: { gameId: string; title?: string; roomPath: string; head?: string; versionId?: string; pageUrl?: string };
+  lastPush?: { head: string; jobId?: string; operationId?: string; completedAt: number };
   action?: string; error?: string; log: string[]; conflicts: string[]; serverJob?: string;
   accountId?: string; progress?: CloudProgress | null; uploadProgress?: FileProgress | null;
   uploadUpdatedAt?: number | null;

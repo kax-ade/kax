@@ -35,7 +35,7 @@ export class GearZeroSyncTasks {
     const value = response.value, scope = syncScope(identity);
     const accountScope = JSON.stringify([identity.contextId, identity.machineId]);
     if (method === "status" && requestGeneration !== undefined && requestGeneration !== this.generation(identity))
-      return { ...response, value: { ...value, selectedProject: selectedProjects.get(scope) } };
+      return { ...response, value: { ...value, selectedProject: focusedProjects.get(scope) ?? value.selectedProject ?? selectedProjects.get(scope) } };
     const project = typeof params.project === "string" ? params.project : ".";
     const accountId = method === "auth.poll" ? value.id : value.accountId;
     const accountChanged = ["status", "auth.poll"].includes(method) && (typeof accountId === "string" || value.connected === false);
@@ -49,11 +49,11 @@ export class GearZeroSyncTasks {
       notices = notices.filter(n => !sameAccount(n.identity) || !obsolete(n.accountId)); changed();
       if (method === "auth.logout") return envelope;
     }
-    if (method === "status") return { ...response, value: { ...value, selectedProject: selectedProjects.get(scope) } };
+    if (method === "status") return { ...response, value: { ...value, selectedProject: focusedProjects.get(scope) ?? value.selectedProject ?? selectedProjects.get(scope) } };
     const state = value.state;
     if (state?.accountId && this.accounts.has(accountScope) && this.accounts.get(accountScope) !== state.accountId) return envelope;
     if (state && ["project.inspect", "task.start"].includes(method)) selectedProjects.set(scope, project);
-    if (state?.operation && (state.action ?? "upload") === "upload") {
+    if (state?.operation && ["upload", "push"].includes(state.action ?? "upload")) {
       const stoppedLocally = !value.active && (["binding", "snapshot", "downloading", "merging", "building", "capturing", "uploading", "applying"].includes(state.phase) || (!state.serverJob && !["idle", "ready"].includes(state.phase)) || (state.phase === "finalizing" && state.serverStatus === "uploading"));
       const key = JSON.stringify([identity.contextId, identity.machineId, state.projectId, state.server, state.accountId, state.operation]);
       if (method === "task.start") for (const outcome of this.delivered) if (outcome.startsWith(`${key}:`)) this.delivered.delete(outcome);
@@ -68,7 +68,7 @@ export class GearZeroSyncTasks {
         if (!value.active && (stoppedLocally || state.serverStatus === "ready" || ["ready", "interrupted", "cancelled", "conflicts"].includes(state.phase))) {
           const cloudReady = state.serverStatus === "ready" || state.phase === "ready";
           const needsLocal = state.localApplyStatus && state.localApplyStatus !== "applied";
-          const message = cloudReady ? needsLocal ? "私有版本已就绪，本地同步需要处理" : "私有试玩已就绪"
+          const message = cloudReady ? state.action === "push" ? "源码已推送到云端" : needsLocal ? "私有版本已就绪，本地同步需要处理" : "私有试玩已就绪"
             : state.phase === "cancelled" ? "同步已取消" : "同步需要处理";
           const outcome = `${key}:${message}`;
           if (method !== "task.cancel" && !this.delivered.has(outcome)) {

@@ -422,7 +422,7 @@ mod packaging_smoke {
         );
     }
 }
-fn replace_base(
+pub(super) fn replace_base(
     dir: &Path,
     source: &Path,
     build: &Build,
@@ -503,6 +503,37 @@ pub(super) fn writeback_upload(
     }
 }
 
+fn rebase_local_edits(root: &Path, dir: &Path, op: &Path, state: &mut State) -> Result<()> {
+    // Publish a new prepared operation only after all inputs are durable. The
+    // previous merged tree contains the user's conflict resolutions; merge the
+    // newer local edits into that tree instead of discarding those choices.
+    let operation = uuid::Uuid::new_v4().simple().to_string();
+    let next = dir.join(&operation);
+    for (source, name) in [
+        (root.to_path_buf(), "local"),
+        (op.join("cloud"), "cloud"),
+        (op.join("merged"), "resolved"),
+    ] {
+        project::copy_snapshot(
+            &source,
+            &next.join(name),
+            &project::scan(&source, &state.build, false, &state.source_paths)?,
+        )?;
+    }
+    let conflicts = project::merge(
+        &op.join("local"),
+        &next.join("local"),
+        &op.join("merged"),
+        &next.join("merged"),
+        &state.build,
+        &state.source_paths,
+    )?;
+    save(&next.join("prepared.json"), &true)?;
+    state.operation = Some(operation);
+    state.conflicts = conflicts;
+    save(&dir.join("state.json"), state)
+}
+
 impl Router {
     pub(super) async fn workflow(
         &self,
@@ -523,7 +554,28 @@ impl Router {
         let cloud = op.join("cloud");
         let merged = op.join("merged");
         let server = state.server.clone();
-        if !resume || !op.join("prepared.json").exists() {
+        let source_push = state.action == "push";
+        if source_push && !self.prepare_push(root, dir, &op, state).await? {
+            return Ok(());
+        }
+        if state.action == "pull" && (!resume || !op.join("prepared.json").exists()) {
+            if let Some(binding) = &state.binding {
+                let game = text(binding, "gameId")?;
+                let cloud = self
+                    .api(&server, "GET", &format!("/games/{game}"), None, true)
+                    .await?;
+                state.cloud_head = cloud["head"].as_str().map(str::to_owned);
+                let base = dir.join(state.base_snapshot.as_deref().unwrap_or("base"));
+                if state.legacy_operation.is_none()
+                    && state.cloud_head == state.head
+                    && (state.head.is_none() || base.is_dir())
+                {
+                    phase(dir, state, "ready", "云端已是最新，可以推送本地修改。")?;
+                    return Ok(());
+                }
+            }
+        }
+        if !source_push && (!resume || !op.join("prepared.json").exists()) {
             // An interrupted download is not a complete merge input. Restart
             // preparation using only disposable operation-owned directories.
             for path in [&local, &cloud, &merged] {
@@ -572,13 +624,15 @@ impl Router {
                 );
                 self.download_source(&server, &game, &snapshot, &cloud)
                     .await?;
-                let base = dir.join(state.base_snapshot.as_deref().unwrap_or("base"));
-                if !base.exists() && state.head.is_some() {
-                    return Err(fail(
-                        "BASE_MISSING",
-                        "共同版本缺失，不能安全自动合并；请使用新目录重新绑定。",
-                    ));
-                }
+                let recovered = self.legacy_ancestor(dir, state).await?;
+                let base = recovered
+                    .clone()
+                    .unwrap_or_else(|| dir.join(state.base_snapshot.as_deref().unwrap_or("base")));
+                let uncertain_base = recovered.is_none()
+                    && (state.legacy_operation.is_some()
+                        || (!base.is_dir() && (state.head.is_some() || state.last_push.is_some())));
+                // Missing legacy baselines use an empty ancestor: differing
+                // local/cloud files become explicit conflicts, never local truth.
                 std::fs::create_dir_all(&base).map_err(io)?;
                 phase(dir, state, "merging", "三方合并本地与云端源码")?;
                 state.conflicts = project::merge(
@@ -589,12 +643,30 @@ impl Router {
                     &state.build,
                     &state.source_paths,
                 )?;
+                if uncertain_base {
+                    let local_files =
+                        project::scan(&local, &state.build, false, &state.source_paths)?;
+                    let cloud_files =
+                        project::scan(&cloud, &state.build, false, &state.source_paths)?;
+                    state.conflicts.extend(
+                        local_files
+                            .iter()
+                            .filter(|f| !cloud_files.contains(f))
+                            .chain(cloud_files.iter().filter(|f| !local_files.contains(f)))
+                            .map(|f| f.path.clone()),
+                    );
+                    state.conflicts.sort();
+                    state.conflicts.dedup();
+                    state
+                        .log
+                        .push("旧任务缺少可信快照，保留当前文件并逐项确认差异。".into());
+                }
                 // Persist unresolved paths before publishing the marker that
                 // lets a restarted daemon skip preparation.
                 save(&dir.join("state.json"), state)?;
                 save(&op.join("prepared.json"), &true)?;
                 if !state.conflicts.is_empty() {
-                    phase(dir, state, "conflicts", "存在冲突；逐文件解决后点击继续")?;
+                    phase(dir, state, "conflicts", "存在冲突；解决后将自动完成同步")?;
                     return Ok(());
                 }
             } else {
@@ -614,15 +686,16 @@ impl Router {
             return Err(fail("CONFLICTS", "请先解决所有冲突。"));
         }
         if matches!(state.action.as_str(), "pull" | "download") {
-            let build = if merged.join(project::CONFIG).exists() {
-                let build = load(&merged.join(project::CONFIG))?;
-                project::check_build(&build)?;
-                build
-            } else if state.action == "download" {
-                State::new(&merged, server.clone()).build
-            } else {
-                state.build.clone()
-            };
+            let build = load::<Build>(&merged.join(project::CONFIG))
+                .ok()
+                .filter(|b| project::check_build(b).is_ok())
+                .unwrap_or_else(|| {
+                    if state.action == "download" {
+                        State::new(&merged, server.clone()).build
+                    } else {
+                        state.build.clone()
+                    }
+                });
             if state.action == "pull" {
                 state.build = build.clone();
             }
@@ -635,9 +708,12 @@ impl Router {
                 &state.build,
                 &state.source_paths,
             ) {
-                if state.action == "download" && !op.join("apply.json").exists() {
-                    // Re-snapshot new local edits on retry, retaining the pinned cloud snapshot.
-                    std::fs::remove_file(op.join("prepared.json")).map_err(io)?;
+                if error.code == "LOCAL_CHANGED" && !op.join("apply.json").exists() {
+                    rebase_local_edits(root, dir, &op, state)?;
+                    return Err(fail(
+                        "LOCAL_CHANGED",
+                        "同步期间本地有新修改，已保留合并结果；请处理新增冲突或重试同步。",
+                    ));
                 }
                 return Err(error);
             }
@@ -648,13 +724,14 @@ impl Router {
                 &state.source_paths,
             )?);
             state.head = state.cloud_head.clone();
+            state.legacy_operation = None;
             state.build = build;
             phase(
                 dir,
                 state,
                 "ready",
                 if state.action == "download" {
-                    "游戏源码已下载并关联；首次上传前请确认构建配置。"
+                    "游戏源码已下载并关联，可以继续开发。"
                 } else {
                     "云端修改已合并到本地"
                 },
@@ -724,8 +801,7 @@ impl Router {
         let current = if files_done {
             json!({"status":"finalizing"})
         } else {
-            self.api(&server, "GET", &format!("/imports/{job}"), None, true)
-                .await?
+            self.check_import(dir, state).await?
         };
         if current["status"] == "uploading" {
             let files = manifest["files"]
@@ -736,7 +812,16 @@ impl Router {
                 total_bytes: files.iter().map(|f| f["size"].as_u64().unwrap_or(0)).sum(),
                 ..Default::default()
             });
-            phase(dir, state, "uploading", "上传源码与试玩产物")?;
+            phase(
+                dir,
+                state,
+                "uploading",
+                if source_push {
+                    "正在推送源码"
+                } else {
+                    "上传源码与试玩产物"
+                },
+            )?;
             for (index, file) in manifest["files"]
                 .as_array()
                 .ok_or_else(|| fail("MANIFEST", "上传清单损坏。"))?
@@ -842,8 +927,23 @@ impl Router {
                 )?;
             }
         }
-        phase(dir, state, "finalizing", "云端校验并登记私有版本")?;
+        phase(
+            dir,
+            state,
+            "finalizing",
+            if source_push {
+                "云端校验并确认源码提交"
+            } else {
+                "云端校验并登记私有版本"
+            },
+        )?;
         let result = self.finish_import(dir, state).await?;
+        if source_push {
+            return super::push::finish_push(dir, &op, state, &result);
+        }
+        state.last_push = Some(
+            json!({"head":result["head"],"jobId":state.server_job,"completedAt":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()}),
+        );
         if let Some(binding) = state.binding.as_mut() {
             binding["versionId"] = result["versionId"].clone();
             binding["head"] = result["head"].clone();

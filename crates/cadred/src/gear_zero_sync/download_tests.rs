@@ -40,7 +40,10 @@ impl HttpTransport for Cloud {
                 }
                 json!({"gameId":"game_native","title":"云端游戏","role":"owner","busy":false,"hasSource":true,"roomPath":"/coop/castle_native","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
             }
-            "/games/game_native/source" => self.snapshot.clone(),
+            "/games/game_native/source"
+            | "/games/game_native/source?commitId=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" => {
+                self.snapshot.clone()
+            }
             _ => {
                 if self.fail_once.swap(false, Ordering::SeqCst) {
                     return Ok(HttpResponse {
@@ -119,6 +122,84 @@ async fn finished(router: &Router, root: &Path) -> State {
 }
 fn params() -> Value {
     json!({"action":"download","project":"downloaded","gameId":"game_native","server":SERVER,"accountId":"owner"})
+}
+
+#[tokio::test]
+async fn legacy_confirmed_upload_uses_verified_snapshot_or_requires_explicit_conflicts() {
+    for retained in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let (router, cloud) = fixture(
+            temp.path(),
+            &[
+                ("main.txt", b"one\nbase\ncloud\n"),
+                ("cloud-only.txt", b"cloud"),
+            ],
+            false,
+            false,
+        );
+        let root = temp.path().join("existing");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("main.txt"), b"local\nbase\nthree\n").unwrap();
+        let dir = router.dir(&root, SERVER);
+        let mut state = State::new(&root, SERVER.into());
+        state.action = "upload".into();
+        state.phase = "ready".into();
+        state.operation = Some("abc123".into());
+        state.binding = Some(
+            json!({"gameId":"game_native","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","versionId":"legacy-playable"}),
+        );
+        if retained {
+            let op = operation_dir(&dir, &state).unwrap();
+            std::fs::create_dir_all(op.join("local")).unwrap();
+            std::fs::create_dir_all(op.join("merged")).unwrap();
+            std::fs::write(op.join("local/main.txt"), b"one\nbase\nthree\n").unwrap();
+            std::fs::write(op.join("merged/main.txt"), b"one\nbase\ncloud\n").unwrap();
+            std::fs::write(op.join("merged/cloud-only.txt"), b"cloud").unwrap();
+            let files = project::scan(&op.join("merged"), &state.build, false, &state.source_paths)
+                .unwrap();
+            let files: Vec<Value> = files
+                .iter()
+                .map(|f| json!({"kind":"source","path":f.path,"sha256":f.sha256}))
+                .collect();
+            save(&op.join("manifest.json"), &json!({"files":files})).unwrap();
+            save(&op.join("prepared.json"), &true).unwrap();
+        }
+        save(&dir.join("state.json"), &state).unwrap();
+        let mut migrated = router.state(&root, &dir, SERVER).unwrap();
+        assert!(migrated.last_push.is_some());
+        assert_eq!(migrated.legacy_operation.as_deref(), Some("abc123"));
+        migrated.operation = Some("def456".into());
+        migrated.action = "pull".into();
+        router
+            .workflow(&root, &dir, &mut migrated, false)
+            .await
+            .unwrap();
+        if retained {
+            assert_eq!(migrated.phase, "ready");
+            assert_eq!(
+                std::fs::read(root.join("main.txt")).unwrap(),
+                b"local\nbase\ncloud\n"
+            );
+            assert_eq!(
+                std::fs::read(root.join("cloud-only.txt")).unwrap(),
+                b"cloud"
+            );
+            assert!(cloud
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.contains("?commitId=")));
+        } else {
+            assert_eq!(migrated.phase, "conflicts");
+            assert_eq!(migrated.conflicts, vec!["cloud-only.txt", "main.txt"]);
+            assert_eq!(
+                std::fs::read(root.join("main.txt")).unwrap(),
+                b"local\nbase\nthree\n"
+            );
+            assert!(!root.join("cloud-only.txt").exists());
+        }
+    }
 }
 
 #[tokio::test]

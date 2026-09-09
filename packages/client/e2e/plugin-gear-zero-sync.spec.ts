@@ -2,7 +2,7 @@ import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
 for (const width of [1280, 720]) {
-  test(`sync iframe shows private upload and separate staging publication at ${width}px`, async ({ page }) => {
+  test(`sync iframe shows two source actions and explicit settings at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 });
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
@@ -13,9 +13,9 @@ for (const width of [1280, 720]) {
     await expect(view.getByText("已关联 Gear Zero 游戏", { exact: true })).toBeVisible();
     await expect(view.locator("#binding-name")).toHaveText("鱼塘小馆 · 云端游戏");
     await expect(view.locator("#binding-detail")).toContainText("fixture_game");
-    await expect(view.getByRole("button", { name: "一键打包上传", exact: true })).toBeEnabled();
-    await expect(view.getByRole("button", { name: "发布到 Staging Arcade", exact: true })).toBeEnabled();
-    await expect(view.getByText("本地 0 个文件有变化 · 云端与共同版本一致")).toBeVisible();
+    await expect(view.getByRole("button", { name: "② 推送到云端", exact: true })).toBeEnabled();
+    await expect(view.locator("#publish, #resume, #kind, #output")).toHaveCount(0);
+    await expect(view.locator("#changes")).toHaveText("云端已是最新，可以推送本地修改。");
     await expect(view.locator("#configuration")).not.toHaveAttribute("open", "");
     expect(await view.locator("main").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     await iframe.screenshot({ path: `screenshots/gear-zero-sync-${width}.png` });
@@ -34,11 +34,11 @@ for (const width of [1280, 720]) {
     await view.locator('[data-language="en"]').fill("My Pond Kitchen");
     await view.locator("#localized").evaluate(el => el.parentElement!.scrollIntoView({ block: "start" }));
     await iframe.screenshot({ path: `screenshots/gear-zero-sync-localized-${width}.png` });
-    await view.getByRole("button", { name: "确认清单和配置", exact: true }).click();
-    await expect(view.locator("#notice")).toContainText("配置已保存");
+    await view.getByRole("button", { name: "保存项目设置", exact: true }).click();
+    await expect(view.locator("#notice")).toContainText("项目设置已保存");
     await expect(view.locator("#binding-name")).toHaveText("鱼塘小馆 · 云端游戏");
     expect(await view.locator("main").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-    await view.getByRole("button", { name: "浏览目录…", exact: true }).click();
+    await view.getByRole("button", { name: "选择项目…", exact: true }).click();
     await view.locator("#directory-list").getByRole("button", { name: "games", exact: false }).click();
     await view.locator("#directory-list").getByRole("button", { name: "鱼塘 小馆", exact: false }).click();
     await expect(view.locator("#directory-path")).toHaveText("games/鱼塘 小馆");
@@ -48,7 +48,7 @@ for (const width of [1280, 720]) {
     await view.getByRole("button", { name: "选择此目录", exact: true }).click();
     await expect(view.locator("#project")).toHaveValue("games/鱼塘 小馆");
     await expect(view.locator("#directory-picker")).toBeHidden();
-    await view.getByRole("button", { name: "浏览目录…", exact: true }).click();
+    await view.getByRole("button", { name: "选择项目…", exact: true }).click();
     await view.getByRole("button", { name: "工作区根目录", exact: true }).click();
     await expect(view.locator("#directory-up")).toBeDisabled();
     await view.getByRole("button", { name: "取消", exact: true }).click();
@@ -57,7 +57,7 @@ for (const width of [1280, 720]) {
     await view.getByRole("button", { name: "解除本地绑定", exact: true }).click();
     await expect(view.getByText("未关联 Gear Zero 游戏", { exact: true })).toBeVisible();
     await expect(view.locator("#binding-name")).toBeHidden();
-    await expect(view.getByRole("button", { name: "打开云端游戏", exact: true })).toBeDisabled();
+    await expect(view.getByRole("button", { name: "打开云端项目", exact: true })).toBeDisabled();
     await view.locator(".binding").scrollIntoViewIfNeeded();
     await iframe.screenshot({ path: `screenshots/gear-zero-sync-unbound-${width}.png` });
   });

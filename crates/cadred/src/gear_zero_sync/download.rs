@@ -148,6 +148,10 @@ impl Router {
             output_dir: ".".into(),
         };
         save(&dir.join("state.json"), &state)?;
+        save(
+            &self.dir(workspace, server).join("selected-project.json"),
+            &text(params, "project")?,
+        )?;
         self.spawn_workflow(root, dir, state, false, generation)
     }
 
