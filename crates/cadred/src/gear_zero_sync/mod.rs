@@ -3,6 +3,9 @@ mod download;
 #[cfg(test)]
 mod download_tests;
 mod presentation;
+mod progress;
+#[cfg(test)]
+mod progress_tests;
 mod project;
 #[cfg(test)]
 mod tests;
@@ -95,6 +98,28 @@ pub struct State {
     pub base_snapshot: Option<String>,
     #[serde(default)]
     pub source_paths: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    pub progress: Option<progress::CloudProgress>,
+    #[serde(default)]
+    pub upload_progress: Option<progress::FileProgress>,
+    #[serde(default)]
+    pub upload_updated_at: Option<u64>,
+    #[serde(default)]
+    pub server_status: Option<String>,
+    #[serde(default)]
+    pub last_checked_at: Option<u64>,
+    #[serde(default)]
+    pub phase_started_at: Option<u64>,
+    #[serde(default)]
+    pub connection_error: Option<String>,
+    #[serde(default)]
+    pub query_failures: usize,
+    #[serde(default)]
+    pub next_query_at: Option<u64>,
+    #[serde(default)]
+    pub local_apply_status: Option<String>,
+    #[serde(default)]
+    pub recovery_required: bool,
 }
 impl State {
     fn new(root: &Path, server: String) -> Self {
@@ -145,6 +170,17 @@ impl State {
             conflicts: vec![],
             base_snapshot: None,
             source_paths: Default::default(),
+            progress: None,
+            upload_progress: None,
+            upload_updated_at: None,
+            server_status: None,
+            last_checked_at: None,
+            phase_started_at: None,
+            connection_error: None,
+            query_failures: 0,
+            next_query_at: None,
+            local_apply_status: None,
+            recovery_required: false,
         }
     }
 }
@@ -156,7 +192,7 @@ struct Inner {
     state_dir: PathBuf,
     enabled: AtomicBool,
     generation: AtomicU64,
-    tasks: Mutex<HashMap<PathBuf, tokio::task::AbortHandle>>,
+    tasks: Mutex<HashMap<PathBuf, (String, tokio::task::AbortHandle)>>,
     auth_lock: tokio::sync::Mutex<()>,
     locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
     http: Arc<dyn HttpTransport>,
@@ -275,6 +311,10 @@ impl Router {
                 )
             })?;
         if !response.ok() {
+            let value: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
+            if response.status == 429 || response.status >= 500 {
+                return Err(fail("NETWORK", value["error"]["message"].as_str().unwrap_or("云端暂时无法响应，请稍后重试。")));
+            }
             if path == "/presentation/localize" && response.status == 404 {
                 return Err(fail(
                     "SERVER_UPDATE_REQUIRED",
@@ -287,7 +327,6 @@ impl Router {
                     "当前 Gear Zero 环境尚未支持游戏列表，请更新服务端后重试。",
                 ));
             }
-            let value: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
             return Err(fail(
                 value["error"]["code"].as_str().unwrap_or("GEAR_ZERO_ERROR"),
                 value["error"]["message"]
@@ -324,7 +363,7 @@ impl Router {
             .lock()
             .unwrap()
             .get(dir)
-            .is_some_and(|t| !t.is_finished())
+            .is_some_and(|(_, t)| !t.is_finished())
     }
     fn changing_account(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
         let guard = self
@@ -338,7 +377,7 @@ impl Router {
             .lock()
             .unwrap()
             .values()
-            .any(|h| !h.is_finished())
+            .any(|(_, h)| !h.is_finished())
         {
             return Err(fail("TASK_ACTIVE", "请先停止同步任务，再切换账号。"));
         }
@@ -489,29 +528,22 @@ impl Router {
         }
         let dir = self.dir(&root, &server);
         if call.method == "task.poll" {
-            let state = self.state(&root, &dir, &server)?;
+            let mut state = self.state(&root, &dir, &server)?;
+            if !self.active(&dir) && state.server_job.is_some() {
+                let lock = self.lock(&dir);
+                if let Ok(_guard) = lock.try_lock() {
+                    state = self.state(&root, &dir, &server)?;
+                    if !self.active(&dir) && state.server_job.is_some() {
+                        self.poll_import(&dir, &mut state).await?;
+                    }
+                };
+            }
+            state.recovery_required = state.operation.is_some()
+                && operation_dir(&dir, &state)?.join("apply.json").exists();
             return Ok(json!({"state":state,"active":self.active(&dir)}));
         }
         if call.method == "task.cancel" {
-            if let Some(task) = self.0.tasks.lock().unwrap().remove(&dir) {
-                task.abort();
-            }
-            let lock = self.lock(&dir);
-            let _guard = lock.lock().await;
-            let mut state = self.state(&root, &dir, &server)?;
-            if let Some(job) = &state.server_job {
-                let result = self
-                    .api(&server, "DELETE", &format!("/imports/{job}"), None, true)
-                    .await;
-                if result.is_err() {
-                    state.phase = "interrupted".into();
-                    save(&dir.join("state.json"), &state)?;
-                    return Err(fail("FINALIZING", "云端可能正在提交，请点重试查询结果。"));
-                }
-            }
-            state.phase = "cancelled".into();
-            state.server_job = None;
-            save(&dir.join("state.json"), &state)?;
+            let state = self.cancel_sync_task(&root, &dir, &server).await?;
             return Ok(json!({"state":state}));
         }
         if self.active(&dir) {
@@ -578,7 +610,7 @@ impl Router {
             if state.action == "download" && state.head.is_none() {
                 return Err(fail("DOWNLOAD_PENDING", "请先完成下载，再确认构建配置。"));
             }
-            if state.server_job.is_some() {
+            if state.server_job.is_some() && !matches!(state.server_status.as_deref(), Some("failed" | "cancelled" | "ready")) {
                 return Err(fail("TASK_PENDING", "请先完成或取消上次上传。"));
             }
             state.build = serde_json::from_value(params["build"].clone())
@@ -602,7 +634,7 @@ impl Router {
             );
         }
         if call.method == "project.unbind" {
-            if state.server_job.is_some() {
+            if state.server_job.is_some() && !matches!(state.server_status.as_deref(), Some("failed" | "cancelled" | "ready")) {
                 return Err(fail("TASK_PENDING", "请先完成或取消上次上传。"));
             }
             state = State::new(&root, server);
@@ -612,7 +644,12 @@ impl Router {
         if call.method == "recover" {
             let op = operation_dir(&dir, &state)?;
             project::recover(&root, &op.join("local"), &op)?;
-            return Ok(json!({"recovered":true}));
+            state.recovery_required = false;
+            state.local_apply_status = (state.action == "upload" && state.server_status.as_deref() == Some("ready"))
+                .then(|| "pending".into());
+            state.error = None;
+            save(&dir.join("state.json"), &state)?;
+            return Ok(json!({"recovered":true,"state":state}));
         }
         if matches!(call.method.as_str(), "conflict.read" | "conflict.resolve") {
             let path = text(&params, "path")?;
@@ -771,6 +808,20 @@ impl Router {
             if state.phase == "conflicts" && (action != "resume" || !state.conflicts.is_empty()) {
                 return Err(fail("CONFLICTS", "先解决所有冲突，再继续。"));
             }
+            if action == "upload"
+                && matches!(state.server_status.as_deref(), Some("failed" | "cancelled"))
+            {
+                if let Some(job) = &state.server_job {
+                    self.api(&server, "DELETE", &format!("/imports/{job}"), None, true)
+                        .await?;
+                }
+                state.server_job = None;
+            }
+            // A ready import is immutable and cannot be cancelled. An explicit
+            // new sync keeps the old common base for its next three-way merge.
+            if state.server_status.as_deref() == Some("ready") && action != "resume" {
+                state.server_job = None;
+            }
             if state.server_job.is_some() && action != "resume" {
                 return Err(fail(
                     "TASK_PENDING",
@@ -783,8 +834,18 @@ impl Router {
                 state.server_job = None;
                 state.cloud_head = None;
                 state.conflicts.clear();
+                state.progress = None;
+                state.upload_progress = None;
+                state.upload_updated_at = None;
+                state.server_status = None;
+                state.last_checked_at = None;
+                state.query_failures = 0;
+                state.next_query_at = None;
+                state.phase_started_at = Some(progress::now_ms());
+                state.local_apply_status = None;
             }
             state.error = None;
+            state.connection_error = None;
             state.log.push("开始同步".into());
             save(&dir.join("state.json"), &state)?;
             return self.spawn_workflow(root, dir, state, action == "resume", generation);
@@ -825,7 +886,7 @@ impl Router {
             task.abort();
             return Err(fail("PLUGIN_DISABLED", "插件已停用。"));
         }
-        tasks.insert(dir, task.abort_handle());
+        tasks.insert(dir, (task_id, task.abort_handle()));
         Ok(reply)
     }
 }
@@ -854,7 +915,7 @@ impl crate::plugins::ServicePlugin for Router {
         if self.0.enabled.swap(enabled, Ordering::SeqCst) != enabled {
             self.0.generation.fetch_add(1, Ordering::SeqCst);
             if !enabled {
-                for t in self.0.tasks.lock().unwrap().values() {
+                for (_, t) in self.0.tasks.lock().unwrap().values() {
                     t.abort();
                 }
             }

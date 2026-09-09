@@ -5,6 +5,83 @@ import { SyncView } from "./view.ts";
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 20));
 
+test("finalizing distinguishes completed upload, real cloud progress and last successful check", async t => {
+  const now = Date.now();
+  const { document } = await setup(t, { phase: "finalizing", serverJob: "job", phaseStartedAt: now - 83000,
+    lastCheckedAt: now - 3000, serverStatus: "committing",
+    uploadProgress: { completedFiles: 692, totalFiles: 692, completedBytes: 2000, totalBytes: 2000 },
+    progress: { stage: "validating", completedFiles: 428, totalFiles: 692, completedBytes: 1000, totalBytes: 2000,
+      startedAt: new Date(now - 83000).toISOString(), stageStartedAt: new Date(now - 80000).toISOString(), updatedAt: new Date(now - 3000).toISOString() } });
+  assert.match(document.querySelector("#upload-summary").textContent, /692\/692/);
+  assert.match(document.querySelector("#progress-detail").textContent, /428\/692/);
+  assert.equal(document.querySelector("#sync-progress").value, 428);
+  assert.doesNotMatch(document.querySelector("#version").textContent, /尚未上传/);
+  assert.match(document.querySelector("#progress-timing").textContent, /查询成功/);
+  assert.equal(document.querySelector("#cancel").hidden, true);
+  assert.equal(document.querySelector("#recover").hidden, true);
+  assert.equal(document.querySelector("#task-log").open, false);
+});
+
+test("old server shows honest indeterminate progress and a slow task is not called failed", async t => {
+  const { document } = await setup(t, { phase: "finalizing", serverJob: "job", phaseStartedAt: Date.now() - 310000 });
+  assert.equal(document.querySelector("#sync-progress").hasAttribute("value"), false);
+  assert.match(document.querySelector("#progress-hint").textContent, /处理时间较长/);
+  assert.equal(document.querySelector("#diagnostics").hidden, false);
+  assert.doesNotMatch(document.querySelector("#phase").textContent, /失败/);
+});
+
+test("source saving displays its own verified file totals", async t => {
+  const now = new Date().toISOString();
+  const { document } = await setup(t, { phase: "finalizing", serverJob: "job", serverStatus: "committing",
+    progress: { stage: "saving_source", completedFiles: 428, totalFiles: 697, completedBytes: 1000, totalBytes: 2000,
+      startedAt: now, stageStartedAt: now, updatedAt: now } });
+  assert.match(document.querySelector("#progress-detail").textContent, /428\/697/);
+  assert.equal(document.querySelector("#sync-progress").value, 428);
+  assert.equal(document.querySelector("#sync-progress").max, 697);
+});
+
+test("completed upload stays uploaded after a server validation failure", async t => {
+  const { document } = await setup(t, { phase: "interrupted", serverStatus: "failed", serverJob: "job",
+    uploadProgress: { completedFiles: 692, totalFiles: 692, completedBytes: 2000, totalBytes: 2000 } });
+  assert.equal(document.querySelector("#version").textContent, "文件已上传");
+  assert.equal(document.querySelector("#upload").textContent, "重新上传");
+  assert.equal(document.querySelector("#upload").disabled, false);
+});
+
+test("a long upload with recent file progress is not described as stalled", async t => {
+  const { document } = await setup(t, { phase: "uploading", phaseStartedAt: Date.now() - 310000,
+    uploadUpdatedAt: Date.now() - 2000,
+    uploadProgress: { completedFiles: 428, totalFiles: 692, completedBytes: 1000, totalBytes: 2000 } });
+  assert.doesNotMatch(document.querySelector("#progress-hint").textContent, /尚未收到新的进度/);
+});
+
+test("cancel remains available until the server accepts completion", async t => {
+  const { document } = await setup(t, { phase: "finalizing", serverStatus: "uploading", serverJob: "job", head: "old-base" });
+  assert.equal(document.querySelector("#cancel").hidden, false);
+  assert.equal(document.querySelector("#cancel").disabled, false);
+  assert.match(document.querySelector("#version").textContent, /上次同步版本/);
+});
+
+test("local work interrupted by a restart asks to continue instead of promising background completion", async t => {
+  for (const phase of ["uploading", "applying", "binding", "finalizing"]) {
+    const { document } = await setup(t, { phase });
+    assert.match(document.querySelector("#phase").textContent, /等待继续/);
+    assert.match(document.querySelector("#progress-hint").textContent, /继续/);
+    assert.doesNotMatch(document.querySelector("#progress-hint").textContent, /完成后会/);
+    assert.equal(document.querySelector("#sync-progress").hidden, true);
+  }
+});
+
+test("cloud ready with unfinished local writeback is not reported as complete", async t => {
+  const { document } = await setup(t, { phase: "interrupted", serverStatus: "ready", localApplyStatus: "pending",
+    binding: { gameId: "game", roomPath: "/coop/game", versionId: "new-version", head: "new-cloud-head" },
+    head: "old-base", recoveryRequired: true });
+  assert.match(document.querySelector("#phase").textContent, /私有版本已就绪.*本地同步待完成/);
+  assert.match(document.querySelector("#version").textContent, /new-cloud/);
+  assert.equal(document.querySelector("#recover").hidden, false);
+  assert.equal(document.querySelector("#open-result").hidden, false);
+});
+
 const chinese = { presentation: { title: "鱼塘小馆", language: "zh", description: "钓鱼、做菜。", localizedTitles: { en: "Old name", zh: "旧中文" } } };
 const translated = { zh: "鱼塘小馆", en: "Pond Kitchen", "zh-Hant": "魚塘小館", ja: "池の食堂", ko: "연못 식당", es: "Cocina del estanque" };
 
@@ -168,7 +245,7 @@ async function setup(t, overrides = {}, inspectFailures = 0, respond = () => und
   const view = new SyncView(dom.window.document.body, bridge);
   t.after(() => { view.dispose(); dom.window.close(); });
   await view.start();
-  return { document: dom.window.document, calls, state };
+  return { document: dom.window.document, calls, state, view };
 }
 
 test("binding card distinguishes cloud identity from local title and clears after unbinding", async t => {
@@ -348,4 +425,19 @@ test("inspection fills newly detected presentation after selecting a legacy proj
   document.querySelector("#inspect").click(); await tick();
   assert.equal(document.querySelector("#title").value, "Detected");
   assert.equal(document.querySelector("#description").value, "New description");
+});
+
+
+test("the elapsed clock does not rewrite unchanged screen reader announcements", async t => {
+  const { document, view, state } = await setup(t, { phase: "ready", serverStatus: "ready", localApplyStatus: "local_changes" });
+  view.pollError = "offline";
+  view.renderProgress();
+  const connectionText = document.querySelector("#connection-error").firstChild;
+  const phase = document.querySelector("#phase"), alert = document.querySelector("#task-error");
+  const phaseText = phase.firstChild, alertText = alert.firstChild;
+  view.renderProgress();
+  view.render(state, false);
+  assert.equal(phase.firstChild, phaseText);
+  assert.equal(alert.firstChild, alertText);
+  assert.equal(document.querySelector("#connection-error").firstChild, connectionText);
 });

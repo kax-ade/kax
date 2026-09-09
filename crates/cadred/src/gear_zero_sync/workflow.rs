@@ -3,6 +3,9 @@ use project::{io, Build};
 use std::time::Duration;
 
 fn phase(dir: &Path, state: &mut State, name: &str, message: &str) -> Result<()> {
+    if state.phase != name || state.phase_started_at.is_none() {
+        state.phase_started_at = Some(progress::now_ms());
+    }
     state.phase = name.into();
     state.log.push(message.into());
     if state.log.len() > 100 {
@@ -451,10 +454,26 @@ pub(super) fn writeback_upload(
         &state.build,
         &state.source_paths,
     );
-    state.server_job = None;
     if let Err(error) = applied {
         // These cloud changes have not reached the user's tree. Retain the old
         // common base so the next merge cannot mistake them for local reverts.
+        state.recovery_required = op.join("apply.json").exists();
+        if state.recovery_required || error.code != "LOCAL_CHANGED" {
+            state.local_apply_status = Some(
+                if state.recovery_required {
+                    "recovery_required"
+                } else {
+                    "pending"
+                }
+                .into(),
+            );
+            return Err(fail(
+                "LOCAL_APPLY",
+                &format!("私有版本已就绪，本地同步待完成：{}", error.message),
+            ));
+        }
+        state.server_job = None;
+        state.local_apply_status = Some("local_changes".into());
         phase(
             dir,
             state,
@@ -472,6 +491,9 @@ pub(super) fn writeback_upload(
             &state.source_paths,
         )?);
         state.head = Some(head.into());
+        state.server_job = None;
+        state.local_apply_status = Some("applied".into());
+        state.recovery_required = false;
         phase(
             dir,
             state,
@@ -695,10 +717,25 @@ impl Router {
             save(&dir.join("state.json"), state)?;
         }
         let job = state.server_job.as_ref().unwrap().clone();
-        let current = self
-            .api(&server, "GET", &format!("/imports/{job}"), None, true)
-            .await?;
+        let files_done = state
+            .upload_progress
+            .as_ref()
+            .is_some_and(|p| p.total_files > 0 && p.completed_files == p.total_files);
+        let current = if files_done {
+            json!({"status":"finalizing"})
+        } else {
+            self.api(&server, "GET", &format!("/imports/{job}"), None, true)
+                .await?
+        };
         if current["status"] == "uploading" {
+            let files = manifest["files"]
+                .as_array()
+                .ok_or_else(|| fail("MANIFEST", "上传清单损坏。"))?;
+            state.upload_progress = Some(progress::FileProgress {
+                total_files: files.len() as u64,
+                total_bytes: files.iter().map(|f| f["size"].as_u64().unwrap_or(0)).sum(),
+                ..Default::default()
+            });
             phase(dir, state, "uploading", "上传源码与试玩产物")?;
             for (index, file) in manifest["files"]
                 .as_array()
@@ -755,6 +792,11 @@ impl Router {
                             "对象存储拒绝上传，请重试获取新地址。",
                         ));
                     }
+                    if let Some(progress) = state.upload_progress.as_mut() {
+                        progress.completed_files += 1;
+                        state.upload_updated_at = Some(progress::now_ms());
+                        progress.completed_bytes += file["size"].as_u64().unwrap_or(0);
+                    }
                     phase(
                         dir,
                         state,
@@ -783,6 +825,11 @@ impl Router {
                     )
                     .await?;
                 }
+                if let Some(progress) = state.upload_progress.as_mut() {
+                    progress.completed_files += 1;
+                    state.upload_updated_at = Some(progress::now_ms());
+                    progress.completed_bytes += file["size"].as_u64().unwrap_or(0);
+                }
                 phase(
                     dir,
                     state,
@@ -794,33 +841,9 @@ impl Router {
                     ),
                 )?;
             }
-            self.api(
-                &server,
-                "POST",
-                &format!("/imports/{job}/complete"),
-                Some(json!({})),
-                true,
-            )
-            .await?;
         }
         phase(dir, state, "finalizing", "云端校验并登记私有版本")?;
-        let result = loop {
-            let result = self
-                .api(&server, "GET", &format!("/imports/{job}"), None, true)
-                .await?;
-            match result["status"].as_str() {
-                Some("ready") => break result,
-                Some("failed" | "cancelled") => {
-                    return Err(fail(
-                        "IMPORT_FAILED",
-                        result["error"]
-                            .as_str()
-                            .unwrap_or("上传失败，请取消后重新上传。"),
-                    ));
-                }
-                _ => tokio::time::sleep(Duration::from_secs(3)).await,
-            }
-        };
+        let result = self.finish_import(dir, state).await?;
         if let Some(binding) = state.binding.as_mut() {
             binding["versionId"] = result["versionId"].clone();
             binding["head"] = result["head"].clone();
