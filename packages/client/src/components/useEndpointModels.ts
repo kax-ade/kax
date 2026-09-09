@@ -75,7 +75,7 @@ export function rememberEndpointModels(machineId: string, snapshot: MachineProvi
 }
 
 /**
- * Machines this window has already asked for a probe, so the ask happens **once**.
+ * What this window has already asked a probe for, per machine.
  *
  * # Why a latch is needed on top of the daemon's own cache
  *
@@ -84,19 +84,47 @@ export function rememberEndpointModels(machineId: string, snapshot: MachineProvi
  * it still waits behind any turn already running, so a hook that re-asked on every render would
  * queue requests behind a cold `claude` for as long as a menu was open.
  *
- * It also closes the one loop this design could have: a vendor the machine cannot launch is never
- * probed and therefore stays `unprobed` for ever, so "ask while anything is unprobed" without a
- * latch would ask again on every answer.
+ * It also closes the loop this design would otherwise have: a vendor the machine **cannot launch**
+ * is never probed and therefore stays `unprobed` for ever, so "ask while anything is unprobed"
+ * without a latch would ask again on every answer, for ever.
  *
- * Module-level and keyed by machine, like {@link answers}, so a split editor's two panes and a
- * menu's six rows are one ask.
+ * # Why the value is a signature and not a boolean
+ *
+ * Because a boolean latch never re-arms, and an independent review was right that this was the
+ * serious defect in the first version: `probed` was a `Set<string>` of machine ids that nothing
+ * cleared, and the comment claiming "the next mount re-arms it" was simply false — the set is
+ * module-level and outlives every mount. So the moment a credential changed and its verdict went
+ * back to `unprobed`, this hook would never ask again, and {@link vendorSelectable} would leave that
+ * vendor **permanently unselectable** — the exact lock-out the whole gate is arranged to avoid,
+ * reached by the one path nobody was watching.
+ *
+ * The value is the set of vendors currently reporting `unprobed`, and the entry is **removed
+ * whenever nothing is outstanding**. Those two rules together are what terminate and what re-arm:
+ * an unchanged set with nothing settled since is the terminating case (a vendor that cannot be
+ * launched, so no verdict is ever coming), while a settled snapshot in between says the next
+ * `unprobed` is a new fact rather than the same one. A signature alone gives only the first, which
+ * the test walking the whole path is what caught.
  */
-const probed = new Set<string>();
+const probed = new Map<string, string>();
 
 /** Test seam: forget every read, so a case can count the requests its own render makes. */
 export function resetEndpointModelsCache(): void {
   answers.clear();
   probed.clear();
+}
+
+/**
+ * Which vendors are waiting for a verdict, as a stable string.
+ *
+ * Sorted, so the same set never produces two signatures and re-asks on a re-ordered frame. Empty
+ * when nothing is outstanding, which the caller reads as "nothing to ask for".
+ */
+function unprobedSignature(snapshot: MachineProvidersSnapshot): string {
+  return snapshot.providers
+    .filter((provider) => provider.probe?.state === "unprobed")
+    .map((provider) => provider.vendor)
+    .sort()
+    .join(",");
 }
 
 /**
@@ -172,22 +200,45 @@ export function useProbedProviders(
 
   useEffect(() => {
     if (!enabled || machineId === "" || snapshot === undefined) return;
-    if (probed.has(machineId)) return;
     /*
       Nothing to ask for when the daemon reports no verdicts at all: an absent `probe` on every row
       is a daemon that predates the command, and sending it one would be a request it drops and a
       client timeout for an answer that was never coming. That machine's vendors stay selectable —
       the lock-out guard — so there is nothing a probe could improve.
     */
-    if (!snapshot.providers.some((provider) => provider.probe?.state === "unprobed")) return;
-    probed.add(machineId);
+    const signature = unprobedSignature(snapshot);
+    /*
+      **Nothing outstanding clears the latch**, and that is the half a signature alone does not give
+      you — measured, because the first version of this test passed against a latch that could never
+      re-arm and only started failing once the case walked the *whole* path.
+
+      Comparing signatures catches "the same vendors are still waiting" (the terminating case: a
+      vendor the machine cannot launch stays `unprobed` for ever and must not be asked about twice).
+      It does **not** catch a set that goes away and comes back — `claude` unprobed, verified, then
+      unprobed again after a credential rotates — because both asks carry the identical signature.
+      A settled snapshot in between is exactly what distinguishes those two histories, so that is
+      what resets it.
+    */
+    if (signature === "") {
+      probed.delete(machineId);
+      return;
+    }
+    // Asked for this exact set, with nothing having settled since. See `probed`.
+    if (probed.get(machineId) === signature) return;
+    probed.set(machineId, signature);
     void controller
       .probeMachineProviders(machineId)
       .then((fresh) => rememberEndpointModels(machineId, fresh))
       .catch(() => {
-        // Left latched. A probe that could not be sent is a machine that is not answering, and
-        // retrying on every render would be a request loop against an unreachable daemon. The next
-        // mount re-arms it, which is the same bargain `answers` makes for a failed read.
+        /*
+          **Un-latched on failure**, so a machine that was briefly unreachable is asked again rather
+          than left unverified for the life of the window — the same bargain `answers` makes for a
+          failed read, and for the same reason: a rejection is not an answer.
+
+          Deleting rather than restoring the previous signature: whatever was there described a
+          question that was never put, so the next snapshot should be free to ask it.
+        */
+        probed.delete(machineId);
       });
   }, [controller, enabled, machineId, snapshot]);
 

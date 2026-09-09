@@ -892,17 +892,32 @@ export const ProviderProbe = z.object({
   /** When the verdict was reached. Absent while `unprobed`. */
   checkedAt: z.string().optional(),
   /**
-   * Digest of the inputs that decided the verdict — binary identity, route, credential reference,
-   * base URL, token-env presence. Opaque to a client: it exists so the daemon can tell a still-valid
-   * verdict from one whose world moved, and so a reader can see *that* it moved.
-   */
-  key: z.string().optional(),
-  /**
    * Why it failed, **in the vendor's own words**. Composing a CADRE sentence here would throw away
    * the one thing that tells a person what to fix.
+   *
+   * Bounded by the daemon, because it is the one field here whose content comes from a process CADRE
+   * does not control.
    */
   error: z.string().optional(),
 });
+
+/**
+ * **There is deliberately no `key` field.**
+ *
+ * The daemon caches each verdict against a digest of what decided it, and an early draft put that
+ * digest here so a reader could see *that* the world had moved. It is off the wire because of what
+ * the digest has to cover: a **rotated credential must invalidate its own verdict**, and the only
+ * input that moves when a profile's key is replaced while its id, name and endpoint stay put is the
+ * token itself. `providerVersions` cannot help — `paths::provider_config_version` excludes token
+ * values on purpose, because *that* token is handed to every viewer of a shared machine and a digest
+ * over a secret sent to a non-owner is an offline oracle against which a guess can be checked.
+ *
+ * So the probe's digest covers the token and never leaves the daemon. On the machine itself it adds
+ * no exposure at all: it lives beside `providers.json`, which holds the same token in plaintext, so
+ * anyone who can read the digest can already read the secret. Raised by an independent review, which
+ * was right that presence-only could not invalidate a rotation — and the answer was to move the
+ * digest rather than to weaken it.
+ */
 export type ProviderProbe = z.infer<typeof ProviderProbe>;
 
 /** One vendor's whole provider configuration on one machine: how it authenticates, and with what. */

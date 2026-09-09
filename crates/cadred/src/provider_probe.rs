@@ -170,6 +170,23 @@ fn cache_path(state_dir: &Path) -> std::path::PathBuf {
     state_dir.join(CACHE_FILE)
 }
 
+/// Serialises the whole read-modify-write of the cache file.
+///
+/// # Why a lock and not just careful writing
+///
+/// Because a verdict is filed with a read, an insert and a write, and **two vendors can be probed
+/// concurrently**: two windows can each send a `machine.providers.probe`, and the local socket and a
+/// relay binding can each answer one. Both read the same map, each inserts its own vendor, and the
+/// second write drops the first vendor's verdict — so a reader who had just tested Claude would see
+/// it go back to `unprobed` because somebody tested Codex. [`in_flight`] does not cover this: it
+/// deduplicates *the same vendor*, which is a different race. Raised by an independent review.
+///
+/// Process-wide for the same reason `in_flight` is: one machine, one file.
+fn cache_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
 fn read_cache(state_dir: &Path) -> BTreeMap<String, StoredVerdict> {
     let Ok(raw) = std::fs::read_to_string(cache_path(state_dir)) else {
         return BTreeMap::new();
@@ -180,12 +197,33 @@ fn read_cache(state_dir: &Path) -> BTreeMap<String, StoredVerdict> {
     serde_json::from_str(&raw).unwrap_or_default()
 }
 
-fn write_cache(state_dir: &Path, cache: &BTreeMap<String, StoredVerdict>) {
-    let Ok(text) = serde_json::to_string_pretty(cache) else { return };
-    // Best-effort, and deliberately so: failing to cache a verdict costs one repeated turn, while
-    // propagating the error would fail a probe that had already succeeded.
+/// File one vendor's verdict **without disturbing anybody else's**.
+///
+/// The read, the insert and the write happen under [`cache_lock`] as one step, which is what makes
+/// concurrent probes of two vendors safe. `state_dir` is a parameter rather than the lock's key
+/// because a process has one state directory in practice and a lock per path would be a map to keep
+/// in step with nothing.
+fn store_verdict(state_dir: &Path, vendor: Vendor, verdict: StoredVerdict) {
+    let _guard = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = read_cache(state_dir);
+    cache.insert(vendor_wire_name(vendor).to_string(), verdict);
+    let Ok(text) = serde_json::to_string_pretty(&cache) else { return };
     let _ = std::fs::create_dir_all(state_dir);
-    let _ = std::fs::write(cache_path(state_dir), text);
+    /*
+      **Written beside and renamed over**, rather than written in place.
+
+      A direct write is not atomic, so a reader arriving mid-write sees truncated JSON — and
+      `read_cache` reads that as *no verdicts at all*, which silently re-bills every vendor. A rename
+      over an existing file is atomic on both platforms CADRE runs on, so a reader sees the old map
+      or the new one and never half of either.
+
+      Best-effort throughout, deliberately: failing to cache a verdict costs one repeated turn, while
+      propagating the error would fail a probe that had already succeeded.
+    */
+    let temp = cache_path(state_dir).with_extension("json.tmp");
+    if std::fs::write(&temp, text).is_ok() {
+        let _ = std::fs::rename(&temp, cache_path(state_dir));
+    }
 }
 
 /// **Everything that could change the answer, as one opaque string.**
@@ -203,15 +241,51 @@ fn write_cache(state_dir: &Path, cache: &BTreeMap<String, StoredVerdict>) {
 ///   moves, and the next ask re-probes rather than reporting the failure the login just cured;
 /// - the **environment** `session_env` would inject — so a changed `base_url` invalidates.
 ///
-/// **Token values are not in it; token *presence* is.** A key derived from a secret is a secret at
-/// rest, in a file with no reason to hold one, for no benefit: rotating a token also changes the
-/// reference or the file that carries it. Names are matched rather than an allowlist consulted,
-/// because a new credential variable must default to *hidden* rather than to *hashed*.
+/// - the **credential itself**, which is what makes a *rotation* invalidate. An independent review
+///   was right that recording a token as `<present>` cannot: replacing a profile's key while keeping
+///   its id, name and endpoint leaves every other input identical, so the verdict reached against
+///   the revoked credential survives its replacement — the one staleness this feature cannot
+///   afford. `paths::provider_config_version` cannot help, because it excludes token values *on
+///   purpose* (it is handed to every viewer of a shared machine). So the digest covers the secret
+///   and **never leaves this machine** — see `ProviderProbe`'s note on why there is no `key` field
+///   on the wire. Beside `providers.json`, which holds the same token in plaintext, it adds nothing;
+/// - the stored configuration's **version token** as well, so a change to a profile's name, id or
+///   model list invalidates too without this function having to enumerate them;
+/// - the **machine's default model for this vendor**, because the probe deliberately passes
+///   `model: None` and lets `BridgedAdapter::start` substitute it — so the turn runs on that model,
+///   and a machine whose default is changed from an id its endpoint refuses to one it serves must
+///   not keep the failure;
+/// - the **ambient values of the vendor's own auth variables** in the *daemon's* environment, for
+///   the `cli` route. Those are not in `session_env` (CADRE injects nothing there), but a session
+///   inherits them, so a daemon restarted under a different `ANTHROPIC_BASE_URL` would otherwise
+///   reuse a verdict reached against a different endpoint. Recorded under the same
+///   presence-not-value rule.
+///
+/// The result is **daemon-local**. That is the condition under which covering the credential is
+/// acceptable, and it is why `ProviderProbe` carries no `key`: a digest over a secret that crossed a
+/// relay to a non-owner would be an oracle, while one sitting next to the plaintext it describes is
+/// not a new fact about anything.
 fn cache_key(store: &ProvidersStore, vendor: Vendor, executables: &Executables) -> String {
     use sha2::Digest as _;
     let mut parts: Vec<String> = Vec::new();
     parts.push(format!("vendor={}", vendor_wire_name(vendor)));
     parts.push(format!("route={}", route_wire(store.resolved_route(vendor))));
+    parts.push(format!(
+        "config={}",
+        crate::paths::provider_config_version(
+            crate::paths::read_providers_config(store.state_dir()).get(vendor_wire_name(vendor))
+        )
+    ));
+    parts.push(format!(
+        "default-model={}",
+        crate::models::ModelsStore::new(store.state_dir()).default_model(vendor).unwrap_or_default()
+    ));
+    for name in ambient_auth_names(vendor) {
+        match std::env::var(name) {
+            Ok(value) => parts.push(format!("ambient:{name}={value}")),
+            Err(_) => parts.push(format!("ambient:{name}=<unset>")),
+        }
+    }
 
     if let Some((_, report)) = executables.iter().find(|(named, _)| *named == vendor) {
         parts.push(format!("path={}", report.path.clone().unwrap_or_default()));
@@ -230,12 +304,10 @@ fn cache_key(store: &ProvidersStore, vendor: Vendor, executables: &Executables) 
         }
     }
 
+    // **Values, credentials included.** See the note above: this digest stays on the machine, and
+    // covering the token is the only way a rotation invalidates the verdict it revoked.
     for (name, value) in store.session_env(vendor) {
-        if looks_like_a_secret(&name) {
-            parts.push(format!("env:{name}=<present>"));
-        } else {
-            parts.push(format!("env:{name}={value}"));
-        }
+        parts.push(format!("env:{name}={value}"));
     }
 
     for provider in store.providers() {
@@ -253,16 +325,17 @@ fn cache_key(store: &ProvidersStore, vendor: Vendor, executables: &Executables) 
     digest.iter().take(8).map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Is this environment variable name one whose *value* must stay out of the key?
+/// The variables a vendor reads from its **own** environment when CADRE injects nothing.
 ///
-/// Matched on the name rather than looked up in a table of known credentials, so a variable a later
-/// vendor introduces is hidden by default. The cost of a false positive is nil — a hidden value
-/// still invalidates through the reference or the file it came from — and the cost of a false
-/// negative is a secret in a cache file.
-fn looks_like_a_secret(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    upper.contains("TOKEN") || upper.contains("KEY") || upper.contains("SECRET")
-        || upper.contains("PASSWORD")
+/// Only the ones that change where a turn goes or whether it authenticates. Not `PATH` and not
+/// `HOME`: the binary's identity is already in the key by path and mtime, and a `HOME` that moved
+/// under a running daemon is a state with much larger problems than a stale verdict.
+fn ambient_auth_names(vendor: Vendor) -> &'static [&'static str] {
+    match vendor {
+        Vendor::Claude => &["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"],
+        Vendor::Codex => &["OPENAI_BASE_URL", "OPENAI_API_KEY"],
+        _ => &[],
+    }
 }
 
 fn route_wire(route: ProviderAuthMode) -> String {
@@ -295,14 +368,28 @@ pub fn verdicts(store: &ProvidersStore, executables: &Executables) -> Vec<(Vendo
         .map(|vendor| {
             let route = store.resolved_route(*vendor);
             if held.contains(vendor) {
+                /*
+                  **`probing` carries the verdict it is re-testing**, where there is one.
+
+                  The state alone would make a forced re-test of a broken vendor look momentarily
+                  like a vendor nobody had ever tested: the error would vanish from the warning and
+                  the row would fall back to "configured" for the length of the turn. So the last
+                  settled entry's fields ride along and only `state` says a turn is in flight —
+                  which is what `AgentStatus.probing` documents on the client side, and an
+                  independent review was right that without this the two disagreed.
+
+                  Unfiltered by key deliberately: this is what the *previous* verdict said, and the
+                  turn now running is the thing that will replace it.
+                */
+                let previous = cache.get(vendor_wire_name(*vendor));
                 return (
                     *vendor,
                     ProviderProbe {
                         state: ProviderProbeState::Probing,
-                        route,
-                        checked_at: None,
-                        key: None,
-                        error: None,
+                        route: previous
+                            .map_or(route, |entry| ProviderAuthMode::from(entry.route.clone())),
+                        checked_at: previous.map(|entry| entry.checked_at.clone()),
+                        error: previous.and_then(|entry| entry.error.clone()),
                     },
                 );
             }
@@ -321,14 +408,12 @@ pub fn verdicts(store: &ProvidersStore, executables: &Executables) -> Vec<(Vendo
                     // property two call sites happen to share.
                     route: ProviderAuthMode::from(entry.route.clone()),
                     checked_at: Some(entry.checked_at.clone()),
-                    key: Some(entry.key.clone()),
                     error: entry.error.clone(),
                 },
                 None => ProviderProbe {
                     state: ProviderProbeState::Unprobed,
                     route,
                     checked_at: None,
-                    key: None,
                     error: None,
                 },
             };
@@ -433,23 +518,22 @@ async fn probe_one(
             return;
         }
     }
-    // Claimed *before* the turn and released by the guard's `Drop`, so every exit clears it — and
-    // a second asker meeting the claim reads the first's verdict rather than starting a rival CLI.
+    /*
+      Claimed *before* the turn and released by the guard's `Drop`, so every exit clears it.
+
+      A second asker meeting the claim **returns without waiting**, and its reply therefore carries
+      `probing` rather than a verdict — which is what the caller renders as *Testing…*. It does not
+      start a rival CLI, which is the point of the claim; what it does not do is block a relay
+      connection for up to `PROBE_TIMEOUT` behind somebody else's turn. The client re-asks when it
+      sees `probing`, which is what closes the loop (an independent review caught that an earlier
+      comment here claimed the second asker read the first's verdict — it does not).
+    */
     let Some(_guard) = InFlightGuard::claim(vendor) else { return };
     let route = store.resolved_route(vendor);
-    let outcome = match tokio::time::timeout(PROBE_TIMEOUT, spend_a_turn(registry, vendor)).await {
-        Ok(result) => result,
-        // The vendor's own words are what every other failure carries, and a timeout has none — so
-        // this is the one message CADRE writes itself, and it says what was waited for.
-        Err(_) => Err(format!(
-            "{} did not answer within {}s",
-            vendor_wire_name(vendor),
-            PROBE_TIMEOUT.as_secs()
-        )),
-    };
-    let mut cache = read_cache(store.state_dir());
-    cache.insert(
-        vendor_wire_name(vendor).to_string(),
+    let outcome = spend_a_turn(registry, vendor).await;
+    store_verdict(
+        store.state_dir(),
+        vendor,
         StoredVerdict {
             passed: outcome.is_ok(),
             route: route_wire(route),
@@ -458,10 +542,27 @@ async fn probe_one(
             // probe ran describes a world this verdict did not test, and storing that key would
             // claim it did.
             key,
-            error: outcome.err(),
+            // Bounded, because this is the one field whose content comes from a process CADRE does
+            // not control and lands in a file. The same ceiling `providers::bounded` applies to
+            // every other vendor-sourced string that reaches disk here.
+            error: outcome.err().map(|message| bounded_error(&message)),
         },
     );
-    write_cache(store.state_dir(), &cache);
+}
+
+/// The most of a vendor's error text that is kept.
+///
+/// Enough for an HTTP status and a sentence, and short of a CLI that decides to print its whole
+/// help. The cache is read on every `machine.providers.read`, so an unbounded field would put a
+/// vendor's stdout on the wire once per page render.
+const MAX_ERROR_CHARS: usize = 512;
+
+fn bounded_error(message: &str) -> String {
+    let trimmed = message.trim();
+    if trimmed.chars().count() <= MAX_ERROR_CHARS {
+        return trimmed.to_string();
+    }
+    trimmed.chars().take(MAX_ERROR_CHARS).collect::<String>() + "…"
 }
 
 /// One turn, and the only thing that decides `pass`.
@@ -479,6 +580,20 @@ async fn spend_a_turn(registry: &dm::AdapterRegistry, vendor: Vendor) -> Result<
         .prefix("cadre-probe-")
         .tempdir()
         .map_err(|e| format!("could not make a scratch directory to probe in: {e}"))?;
+    /*
+      **The deadline is inside this function, not around it**, and that is the fix for a leak an
+      independent review found rather than a stylistic choice.
+
+      Wrapping the whole of `spend_a_turn` in `tokio::time::timeout` *drops* the future when the
+      deadline passes — so the `session.stop()` at the bottom never runs, and a hung vendor CLI is
+      left running with nobody holding a handle to it. Every probe against a wedged `claude` would
+      leak one. The same hole was open on the `?` after `send`.
+
+      So the session is started first, and everything that can fail after that point runs with the
+      handle in scope and funnels through one `stop`. Only the *start* is left outside, because
+      there is nothing to stop until it returns — and `AgentAdapter::start` failing is a fast local
+      error rather than a wait.
+    */
     let started = adapter
         .start(dm::SpawnOptions {
             cwd: scratch.path().display().to_string(),
@@ -499,7 +614,36 @@ async fn spend_a_turn(registry: &dm::AdapterRegistry, vendor: Vendor) -> Result<
         })
         .await
         .map_err(|e| e.to_string())?;
-    let dm::StartedAgent { session, mut events } = started;
+    let dm::StartedAgent { session, events } = started;
+    // Everything from here to `stop` runs under one deadline and one handle. `await`ing this inner
+    // future can never skip the stop below, because the timeout is applied to *it* rather than to
+    // the whole function.
+    let verdict = tokio::time::timeout(PROBE_TIMEOUT, one_turn(&*session, events, vendor))
+        .await
+        .unwrap_or_else(|_| {
+            // The vendor's own words are what every other failure carries, and a timeout has none —
+            // so this is the one message CADRE writes itself, and it says what was waited for.
+            Err(format!(
+                "{} did not answer within {}s",
+                vendor_wire_name(vendor),
+                PROBE_TIMEOUT.as_secs()
+            ))
+        });
+    // Asked to stop whatever the verdict, and **on every path including the timeout**: a probe that
+    // left a vendor process running would be a background CLI nobody can see, holding a turn lock on
+    // nothing. `scratch` is dropped after this, so the temp directory outlives the child.
+    let _ = session.stop().await;
+    drop(scratch);
+    verdict
+}
+
+/// Send `hi` and read until something settles it. Split out so the deadline can wrap *this* rather
+/// than the session's whole lifetime — see [`spend_a_turn`].
+async fn one_turn(
+    session: &dyn dm::AgentSession,
+    mut events: dm::EventStream,
+    vendor: Vendor,
+) -> Result<(), String> {
     session.send(PROBE_PROMPT).await.map_err(|e| e.to_string())?;
 
     let mut verdict: Result<(), String> = Err(format!(
@@ -544,9 +688,6 @@ async fn spend_a_turn(registry: &dm::AdapterRegistry, vendor: Vendor) -> Result<
             _ => {}
         }
     }
-    // Asked to stop whatever the verdict: a probe that left a vendor process running would be a
-    // background CLI nobody can see, holding a turn lock on nothing.
-    let _ = session.stop().await;
     verdict
 }
 
@@ -609,9 +750,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let key = cache_key(&store, Vendor::Claude, &Vec::new());
-        let mut cache = BTreeMap::new();
-        cache.insert(
-            vendor_wire_name(Vendor::Claude).to_string(),
+        store_verdict(
+            store.state_dir(),
+            Vendor::Claude,
             StoredVerdict {
                 passed: true,
                 route: "cli".to_string(),
@@ -620,7 +761,6 @@ mod tests {
                 error: None,
             },
         );
-        write_cache(store.state_dir(), &cache);
 
         let claude = |store: &ProvidersStore| {
             verdicts(store, &Vec::new())
@@ -689,12 +829,138 @@ mod tests {
         );
     }
 
+    /// **Filing one vendor's verdict must not drop another's.**
+    ///
+    /// Two windows can each send a probe, and the local socket and a relay binding can each answer
+    /// one, so two vendors are filed concurrently against one file. An unlocked read-insert-write
+    /// loses whichever landed first — a reader who had just tested Claude would watch it go back to
+    /// `unprobed` because somebody tested Codex. Raised by an independent review; `in_flight` does
+    /// not cover it, because that deduplicates one vendor rather than serialising the file.
     #[test]
-    fn a_token_value_never_reaches_the_cache_key() {
-        assert!(looks_like_a_secret("ANTHROPIC_AUTH_TOKEN"));
-        assert!(looks_like_a_secret("OPENAI_API_KEY"));
-        assert!(looks_like_a_secret("some_secret_thing"));
-        assert!(!looks_like_a_secret("ANTHROPIC_BASE_URL"));
+    fn filing_one_vendors_verdict_keeps_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let verdict = |route: &str| StoredVerdict {
+            passed: true,
+            route: route.to_string(),
+            checked_at: "2026-09-09T00:00:00.000Z".to_string(),
+            key: "k".to_string(),
+            error: None,
+        };
+        store_verdict(store.state_dir(), Vendor::Claude, verdict("cli"));
+        store_verdict(store.state_dir(), Vendor::Codex, verdict("profile"));
+
+        let cache = read_cache(store.state_dir());
+        assert_eq!(cache.len(), 2, "both verdicts survive: {cache:?}");
+        assert_eq!(cache[vendor_wire_name(Vendor::Claude)].route, "cli");
+        assert_eq!(cache[vendor_wire_name(Vendor::Codex)].route, "profile");
+    }
+
+    /// **A rotated credential invalidates its own verdict**, which recording a token as `<present>`
+    /// alone does not achieve.
+    ///
+    /// Replace a profile's key while keeping its id, name and endpoint and every other input this
+    /// key covers is unchanged — so the verdict reached against the *revoked* credential would
+    /// survive its replacement, which is the one staleness this feature cannot afford. The stored
+    /// configuration's version token is what closes it: a one-way digest of every stored field,
+    /// including the secret, already on the wire as `providerVersions`. Raised by an independent
+    /// review.
+    #[test]
+    fn rotating_a_token_moves_the_key_although_nothing_visible_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let profile = |token: &str| cadre_protocol::generated::ProviderProfileInput {
+            id: "p1".to_string(),
+            name: "one".to_string(),
+            base_url: Some("https://gw.example/v1".to_string()),
+            token: Some(token.to_string()),
+            models: Vec::new(),
+        };
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[profile("sk-old")], None)
+            .expect("first token");
+        let before = cache_key(&store, Vendor::Claude, &Vec::new());
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[profile("sk-new")], None)
+            .expect("rotated token");
+        assert_ne!(before, cache_key(&store, Vendor::Claude, &Vec::new()));
+    }
+
+    /// The probe runs on the machine's default model, so changing that model has to invalidate.
+    ///
+    /// `spend_a_turn` passes `model: None` on purpose and lets `BridgedAdapter::start` substitute
+    /// the machine default — which means the turn ran on it. A machine whose default moves from an
+    /// id its endpoint refuses to one it serves must not keep the failure. Raised by an independent
+    /// review.
+    #[test]
+    fn changing_the_machines_default_model_moves_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let models = crate::models::ModelsStore::new(store.state_dir());
+        let before = cache_key(&store, Vendor::Claude, &Vec::new());
+        models
+            .set(
+                Vendor::Claude,
+                &[],
+                &crate::paths::DefaultModelWrite::Set("claude-opus-5".to_string()),
+                None,
+            )
+            .expect("storing a machine default");
+        assert_ne!(before, cache_key(&store, Vendor::Claude, &Vec::new()));
+    }
+
+    /// **No credential in plaintext, anywhere the verdict is written or sent.**
+    ///
+    /// The key *covers* the token — that is what makes a rotation invalidate — so what has to be
+    /// fenced is that it covers it as a **digest** and nothing carries the value itself: not the
+    /// cache file, and not the frame. This replaces a test that only asserted a name-matching helper
+    /// agreed with itself, which proved nothing about either file.
+    #[test]
+    fn no_credential_reaches_the_cache_file_or_the_wire() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        const TOKEN: &str = "sk-do-not-write-me-down";
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[cadre_protocol::generated::ProviderProfileInput {
+                    id: "p1".to_string(),
+                    name: "one".to_string(),
+                    base_url: Some("https://gw.example/v1".to_string()),
+                    token: Some(TOKEN.to_string()),
+                    models: Vec::new(),
+                }],
+                None,
+            )
+            .expect("storing a profile");
+
+        let key = cache_key(&store, Vendor::Claude, &Vec::new());
+        assert!(!key.contains(TOKEN), "the key is a digest, not the value: {key}");
+        store_verdict(
+            store.state_dir(),
+            Vendor::Claude,
+            StoredVerdict {
+                passed: false,
+                route: route_wire(store.resolved_route(Vendor::Claude)),
+                checked_at: "2026-09-09T00:00:00.000Z".to_string(),
+                key,
+                error: Some("401".to_string()),
+            },
+        );
+        let written = std::fs::read_to_string(cache_path(store.state_dir())).expect("the cache");
+        assert!(!written.contains(TOKEN), "the cache file must hold no credential: {written}");
+
+        // And the frame: `ProviderProbe` has no `key` field at all, so serialising a verdict cannot
+        // carry the digest off the machine either.
+        let (_, probe) = verdicts(&store, &Vec::new())
+            .into_iter()
+            .find(|(vendor, _)| *vendor == Vendor::Claude)
+            .expect("claude is reported");
+        let frame = serde_json::to_string(&probe).expect("a probe serialises");
+        assert!(!frame.contains(TOKEN), "{frame}");
+        assert!(!frame.contains("key"), "no digest crosses the wire: {frame}");
     }
 
     /// A digest is only useful if it moves. Two stores whose only difference is the endpoint a

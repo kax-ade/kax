@@ -80,12 +80,26 @@ ProviderProbe = {
   /** Which of cli | settings-file | profile actually answered. */
   route: ProviderAuthMode,
   checkedAt?: string,
-  /** Digest of the inputs that decided it. Opaque to the client; see §5.2. */
-  key?: string,
-  /** The vendor's own words. Never composed by CADRE. */
+  /** The vendor's own words, bounded. Never composed by CADRE. */
   error?: string,
 }
 ```
+
+**There is no `key` field, and its absence is a security decision rather than a simplification.**
+The daemon caches each verdict against a digest of what decided it, and an early draft put that
+digest on the wire. It cannot go there, because of what the digest has to cover: a **rotated
+credential must invalidate its own verdict**, and when a profile's key is replaced while its id,
+name and endpoint stay put, the token is the *only* input that moved. `providerVersions` cannot
+stand in — `paths::provider_config_version` excludes token values deliberately, because that token
+is handed to every viewer of a shared machine and a digest over a secret sent to a non-owner is an
+offline oracle against which a guess can be checked. So the probe's digest covers the credential and
+stays on the daemon, where it sits beside the `providers.json` that holds the same token in
+plaintext and is therefore no new fact about anything.
+
+**`probing` carries the verdict it is re-testing.** The state alone would make a forced re-test of a
+broken vendor look momentarily like one nobody had ever tested — the error would leave the warning
+and the row would fall back to *configured* for the length of the turn. So a `probing` frame repeats
+the last settled entry's `route`, `checkedAt` and `error`, and only `state` says a turn is running.
 
 **`unprobed` is a wire member rather than an absent object, and that is the entire
 backward-compatibility mechanism.** A daemon that supports probing always reports one of the four
@@ -116,12 +130,19 @@ Fenced on four sides, because a probe is not a session:
 2. **A scratch cwd** — a temp directory, never one of the machine's registered folders. A vendor that
    scans its cwd on startup then sees nothing of the user's.
 3. **A hard timeout** (`PROBE_TIMEOUT`, 30s). A hung CLI is a `fail` with a timeout message, not a
-   command that never answers.
+   command that never answers. The deadline wraps the *turn* rather than the session's whole
+   lifetime, and that is a correctness requirement rather than a style: `tokio::time::timeout` around
+   the whole thing **drops** the future, so the `stop()` after it never runs and every probe against
+   a wedged `claude` leaks one running CLI with nobody holding a handle to it. The session is started
+   first, and every later failure — the timeout and a failed `send` alike — funnels through one
+   `stop`.
 4. **No session identity.** It emits no `session.*` event, takes no session id, appears in no chat
    list, and writes no archive. The only thing it produces is a verdict.
 
 Pass is *a non-error assistant reply arrived*. Fail carries the vendor's own error text verbatim —
-composing our own sentence here would throw away the one thing that tells a person what to fix.
+composing our own sentence here would throw away the one thing that tells a person what to fix —
+**bounded**, because it is the one field whose content comes from a process CADRE does not control
+and it is re-read on every `machine.providers.read`.
 
 ### 5.2 The cache
 
@@ -129,22 +150,50 @@ Keyed on a digest of everything that could change the answer:
 
 - the resolved binary's path plus size and mtime — the identity trick `version.rs:329` already uses,
   so a vendor self-update invalidates its verdict;
-- the route (`cli` | `settings-file` | `profile`) and, for a profile, its name;
+- the route (`cli` | `settings-file` | `profile`), and the stored configuration's version token, so
+  a profile renamed or re-selected invalidates without this list enumerating every field;
 - the credential reference the daemon reads for that vendor (`~/.claude.json`'s account, Codex's
   selected provider) — so `claude auth login` invalidates a stale failure;
-- `base_url`;
-- whether a token env var is present, **never its value**. The cache is a file; a key derived from a
-  secret is a secret at rest for no benefit.
+- the **environment `session_env` would inject, values included**, which is what makes a token
+  rotation invalidate the verdict it revoked. See §4 on why that digest cannot leave the daemon;
+- the **machine's default model** for the vendor, because the probe passes `model: None` on purpose
+  and lets `BridgedAdapter::start` substitute it — so the turn ran on that model;
+- the **ambient values of the vendor's own auth variables** in the daemon's environment, for the
+  `cli` route: CADRE injects nothing there but a session inherits them, so a daemon restarted under
+  a different `ANTHROPIC_BASE_URL` must not reuse a verdict from the old one.
 
 Stored under `~/.cadre` beside `providers.json` (D13). A read whose recomputed key matches answers
 instantly; any mismatch drops the entry and the next asked probe spends a turn. `probing` is never
 persisted — a daemon that died mid-probe must not come back holding a verdict it never reached.
+
+**The read-insert-write is serialised and the file is replaced atomically.** Two vendors can be
+filed concurrently — two windows each sending a probe, or the local socket and a relay binding each
+answering one — and an unlocked read-modify-write loses whichever landed first, so a reader who had
+just tested Claude would watch it revert because somebody tested Codex. The in-flight set does not
+cover that: it deduplicates *one vendor*. And a direct write is not atomic, so a reader arriving
+mid-write would parse truncated JSON, which reads as *no verdicts at all* and silently re-bills every
+vendor.
 
 ### 5.3 Who asks
 
 The client asks with `force: false` from three places: the local home page on mount, the draft
 provider menu on first render for a machine, and the Providers page on mount. All three asking costs
 at most one probe per vendor, because the first fills the cache. `force: true` comes only from Test.
+
+**The picker's own ask has to re-arm, and that is the sharpest edge in the whole design.** It is what
+turns `unprobed` from a lock-out into a state that clears in seconds, so a latch that never cleared
+would recreate — by the one path nobody watches — exactly the failure §6.2's table exists to prevent.
+Two rules together, because either alone is wrong:
+
+- **the same outstanding set is not asked about twice**, which terminates: a vendor the machine
+  cannot launch is never probed and stays `unprobed` for ever, so "ask while anything is unprobed"
+  alone loops on every answer;
+- **a snapshot with nothing outstanding clears the latch**, which re-arms: a vendor that goes
+  verified and then `unprobed` again — a credential rotated, a CLI upgraded — produces the *identical*
+  outstanding set as the first ask, so comparing sets alone would never ask again and the picker
+  would refuse that vendor for the life of the window.
+
+A rejected request also clears it: a rejection is not an answer.
 
 Cost on a fresh install, worst case: three tiny turns, once. Then nothing until a binary or a
 credential changes.
@@ -221,7 +270,38 @@ Every item must fail before the change:
    item is disabled and its Configure link opens Providers.
 9. Screenshots of the warning panel and of the Providers Test states (untested, pass, fail).
 
-## 8. What this deliberately does not do
+## 8. What the independent review changed
+
+Reviewed by Codex (`gpt-5.6-sol`, diff piped in — its sandbox cannot reach the filesystem on this
+machine). Twelve findings; ten confirmed and applied, one accepted in part, one rejected.
+
+| # | Finding | Verdict |
+|---|---|---|
+| 1 | Concurrent probes overwrite each other's cached verdicts | **Confirmed** — the read-insert-write is under a process lock now (§5.2) |
+| 2 | A second asker for an in-flight vendor gets `probing`, not the first's verdict | **Confirmed as a comment defect** — the behaviour is right (it must not block a relay connection for 30s), the comment claiming otherwise was wrong and is corrected |
+| 3 | The picker's latch never re-arms | **Confirmed, and the worst of the twelve** — it recreated the lock-out the gate exists to prevent. Two rules now, §5.3 |
+| 4 | The timeout drops the future, so `stop()` never runs and a wedged CLI leaks | **Confirmed** — the deadline moved inside, §5.1 fence 3 |
+| 5 | The key omits the machine default model, which the turn actually runs on | **Confirmed** — added, §5.2 |
+| 6 | A rotated token does not invalidate its own verdict | **Confirmed** — the key covers the credential and `ProviderProbe.key` left the wire so it can, §4 |
+| 7 | Ambient vendor env is missing from the key | **Confirmed** — the vendor's own auth variables are in it, §5.2 |
+| 8 | Raw vendor error text is a secret-to-cache path | **Accepted in part** — bounded rather than redacted. The same text is already on the wire and rendered, so redacting only the cache would be inconsistent; redaction belongs at the source if anywhere, and mangling the error would throw away the one thing that says what to fix |
+| 9 | `reference.entries` reach the key without secret filtering | **Rejected** — `ProviderReference`'s schema contract is *"never a secret: an account name, a provider name and a base URL"*, and the daemon is what fills it. This is the review's characteristic false positive: true of the diff in isolation, already false of the tree |
+| 10 | `session_env` now reads the config twice | **Confirmed** — my regression. One parse, one decision, via `route_of` |
+| 11 | `probing` cannot show the verdict it is re-testing, though the doc says so | **Confirmed** — the frame repeats the last settled entry, §4 |
+| 12 | The cache write is not atomic | **Confirmed** — temp file plus rename, §5.2 |
+
+Two things worth recording about the *verification* of those fixes, because both were caught by
+falsifying tests rather than by reading:
+
+- the first version of the latch test **passed against the very defect it was written for**, twice
+  over: once because the case never walked the whole history (verified → unprobed), and once because
+  its fixture returned one shared snapshot object, so React never re-ran the effect. Each of the four
+  latch rules is now broken in turn and a *named* case goes red for it.
+- the fix for finding 6 was itself wrong at first: `provider_config_version` looked like the right
+  input and excludes token values on purpose, so the rotation test stayed green-then-red until the
+  digest moved off the wire.
+
+## 9. What this deliberately does not do
 
 - **No automatic route selection.** The predecessor spec noted that a probe makes choosing among
   `cli`, `settings-file` and `profile` *possible*. It stays manual here: picking a route on the

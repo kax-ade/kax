@@ -6089,8 +6089,6 @@ pub struct ProviderProbe {
     pub checked_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub key: Option<String>,
     pub route: ProviderAuthMode,
     pub state: ProviderProbeState,
 }

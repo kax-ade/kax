@@ -470,18 +470,7 @@ impl ProvidersStore {
     #[must_use]
     pub fn resolved_route(&self, vendor: Vendor) -> ProviderAuthMode {
         let stored = crate::paths::read_providers_config(&self.state_dir);
-        let Some(entry) = stored.get(vendor_wire_name(vendor)) else { return ProviderAuthMode::Cli };
-        // `mode` decides, not the presence of a profile. A machine that had once configured a
-        // profile and then switched back must not keep authenticating through it.
-        let mode = entry
-            .mode
-            .as_deref()
-            .map_or(ProviderAuthMode::Cli, |raw| ProviderAuthMode::from(raw.to_string()));
-        match mode {
-            ProviderAuthMode::SettingsFile => ProviderAuthMode::SettingsFile,
-            ProviderAuthMode::Profile => ProviderAuthMode::Profile,
-            _ => ProviderAuthMode::Cli,
-        }
+        route_of(stored.get(vendor_wire_name(vendor)))
     }
 
     #[must_use]
@@ -489,9 +478,16 @@ impl ProvidersStore {
         let mut env = std::collections::BTreeMap::new();
         let stored = crate::paths::read_providers_config(&self.state_dir);
         let Some(entry) = stored.get(vendor_wire_name(vendor)) else { return env };
-        // The route, from the one function that decides it — see [`Self::resolved_route`] for why
-        // the probe's label and this map are not allowed to come from two readings.
-        let mode = self.resolved_route(vendor);
+        /*
+          **The route from the entry already in hand**, not from a second read of the file.
+
+          `resolved_route` reads the file itself, for callers that have not. Calling *that* from here
+          would put two readings behind one answer, and a write landing between them would pick the
+          mode out of the new file and the profile out of the old — which is precisely the
+          split-reading defect `describe` is arranged to avoid one function along, and an independent
+          review was right that this had reintroduced it. One parse, one decision.
+        */
+        let mode = route_of(Some(entry));
         match mode {
             // The vendor resolves its own credentials and CADRE contributes nothing. Also the arm an
             // unknown mode from a newer build lands in: refusing to inject is the safe reading of a
@@ -908,6 +904,30 @@ impl ProvidersStore {
 
 /// The profile one entry's `activeProfileId` names, if it exists. Shared by session environment
 /// injection and provider-spending operations so they cannot disagree about which is active.
+/// Which route one stored entry names — the single decision behind both
+/// [`ProvidersStore::resolved_route`] and [`ProvidersStore::session_env`].
+///
+/// A free function over an already-parsed entry, so the two callers share the *rule* without either
+/// of them re-reading the file for the other. `mode` decides, not the presence of a profile: a
+/// machine that had once configured a profile and then switched back must not keep authenticating
+/// through it.
+///
+/// An unknown mode from a newer build resolves to `cli`, which is what `session_env` does with it —
+/// contributing nothing is the safe reading of a word this build does not understand, and reporting
+/// it as `cli` says what happened rather than echoing a word the reader's daemon cannot act on.
+fn route_of(entry: Option<&StoredProvider>) -> ProviderAuthMode {
+    let Some(entry) = entry else { return ProviderAuthMode::Cli };
+    let mode = entry
+        .mode
+        .as_deref()
+        .map_or(ProviderAuthMode::Cli, |raw| ProviderAuthMode::from(raw.to_string()));
+    match mode {
+        ProviderAuthMode::SettingsFile => ProviderAuthMode::SettingsFile,
+        ProviderAuthMode::Profile => ProviderAuthMode::Profile,
+        _ => ProviderAuthMode::Cli,
+    }
+}
+
 fn active_profile(entry: &StoredProvider) -> Option<&StoredProfile> {
     let active = entry.active_profile_id.as_deref()?;
     entry.profiles.iter().find(|profile| profile.id == active)

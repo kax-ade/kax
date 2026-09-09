@@ -6441,9 +6441,6 @@
         "checkedAt": {
           "type": "string"
         },
-        "key": {
-          "type": "string"
-        },
         "error": {
           "type": "string"
         }
