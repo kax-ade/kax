@@ -25,6 +25,7 @@ import type {
 } from "@cadre/protocol";
 import { DEFAULT_REGISTRY_URL } from "@cadre/protocol";
 import { parseRegistryUrl } from "../plugins/registryUrl.js";
+import type { PluginCatalogSnapshot } from "../plugins/catalogCheck.js";
 import {
   deriveServerId,
   emptyContext,
@@ -229,6 +230,27 @@ export interface SessionState {
    * a base the client cannot address makes the catalog silently empty.
    */
   registryUrl: string;
+  /**
+   * The last thing the registry said, and which base said it. **In memory**, so a relaunch starts
+   * with nothing known and reads the catalog once; see {@link shouldCheckCatalog} for why that is
+   * the rule rather than a timer.
+   */
+  pluginCatalog?: PluginCatalogSnapshot;
+  /**
+   * When the catalog was last read *successfully*, RFC 3339. Persisted, because the once-a-day
+   * bound has to survive the page being closed and the app being restarted — a timer would restart
+   * with the component and bound nothing.
+   *
+   * A failure deliberately does **not** stamp this: the in-memory snapshot is what stops a refusal
+   * being re-asked within the run, and a relaunch is the retry.
+   */
+  pluginCatalogCheckedAt?: string;
+  /**
+   * How many installed packages have a newer, runnable version — what the workspace nav's Plugins
+   * entry badges. In memory and written by the Store, which is the only surface that knows which
+   * machine's roster the catalog was compared against.
+   */
+  pluginUpdateCount: number;
   userId: string;
   name: string;
   servers: JoinedServer[];
@@ -697,6 +719,14 @@ export interface SessionState {
    * every later read has to re-refuse. The value stored is the trimmed one.
    */
   setRegistryUrl(url: string): void;
+  /**
+   * Record what the registry answered. A successful read also stamps
+   * {@link SessionState.pluginCatalogCheckedAt} — one call, so the two can never disagree about
+   * whether a check happened.
+   */
+  setPluginCatalog(snapshot: PluginCatalogSnapshot, at?: Date): void;
+  /** See {@link SessionState.pluginUpdateCount}. */
+  setPluginUpdateCount(count: number): void;
   setUserId(userId: string): void;
   /** Add or refresh names in {@link SessionState.knownUsers}. Later names win. */
   rememberUsers(users: readonly { userId: string; name: string }[]): void;
@@ -924,6 +954,8 @@ interface PersistedSettings {
   daemonUrl: string;
   /** See {@link SessionState.registryUrl}. */
   registryUrl: string;
+  /** See {@link SessionState.pluginCatalogCheckedAt}. The catalog itself is not persisted. */
+  pluginCatalogCheckedAt?: string;
   userId: string;
   name: string;
   lastContextId?: string;
@@ -1055,6 +1087,11 @@ function loadKeybindings(value: unknown, fallback: KeyBindings): KeyBindings {
   const pick = (key: keyof KeyBindings): string =>
     typeof stored[key] === "string" && stored[key].length > 0 ? (stored[key] as string) : fallback[key];
   return { navBack: pick("navBack"), navForward: pick("navForward"), openSearch: pick("openSearch") };
+}
+
+/** A stored RFC 3339 timestamp, or nothing when it is not one. */
+function timestampOrUndefined(value: unknown): string | undefined {
+  return typeof value === "string" && !Number.isNaN(Date.parse(value)) ? value : undefined;
 }
 
 /** A stored registry base if the field would have accepted it, else the default. */
@@ -1378,6 +1415,11 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
         the default alone, and the trimmed form is what is kept.
       */
       registryUrl: registryUrlOr(persistedFields.registryUrl, fallback.registryUrl),
+      // Assigned after the spread rather than left to it, so an unparseable stored value is
+      // *replaced* rather than carried through. A timestamp that cannot be read must read as "never
+      // checked", which is what `shouldCheckCatalog` does with `undefined`; a far-future one is
+      // handled there too, because dropping it here would be a second opinion about the same fact.
+      pluginCatalogCheckedAt: timestampOrUndefined(persistedFields.pluginCatalogCheckedAt),
       // After the spread, for the same reason `lastContextId` is: `persistedFields` carries the raw
       // stored value, and this one has been validated entry by entry and possibly migrated.
       selectionMemory,
@@ -1735,6 +1777,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
   return {
     daemonUrl: s.daemonUrl,
     registryUrl: s.registryUrl,
+    pluginCatalogCheckedAt: s.pluginCatalogCheckedAt,
     userId: s.userId,
     name: s.name,
     lastContextId: s.lastContextId,
@@ -2044,6 +2087,8 @@ export function createSessionStore(options: {
   return createStore<SessionState>((set, get) => ({
     daemonUrl: initial.daemonUrl,
     registryUrl: initial.registryUrl,
+    pluginCatalogCheckedAt: initial.pluginCatalogCheckedAt,
+    pluginUpdateCount: 0,
     userId: initial.userId,
     name: initial.name,
     lastContextId: initial.lastContextId,
@@ -2270,8 +2315,31 @@ export function createSessionStore(options: {
     setRegistryUrl: (url) => {
       const parsed = parseRegistryUrl(url);
       if (!parsed.ok) return;
-      set({ registryUrl: parsed.url });
+      if (get().registryUrl === parsed.url) return;
+      /*
+        The catalog and the badge go with it, rather than being left to be noticed as stale. They
+        describe *another* registry's packages: a *Get* pressed against a row that outlived the
+        setting would install from a base the user has moved away from, and an update badge would
+        count versions the configured registry does not publish. `shouldCheckCatalog` would have
+        refetched anyway on the URL change, but only when the Store is next opened -- and the nav
+        badge is drawn without opening it.
+      */
+      set({ registryUrl: parsed.url, pluginCatalog: undefined, pluginUpdateCount: 0 });
       saveSettings(currentSettings(get));
+    },
+    setPluginCatalog: (snapshot, at = new Date()) => {
+      if (!snapshot.ok) {
+        // No timestamp: the in-memory snapshot is what stops a refusal being re-asked this run, and
+        // a relaunch should retry rather than wait out a day it never got an answer in.
+        set({ pluginCatalog: snapshot });
+        return;
+      }
+      set({ pluginCatalog: snapshot, pluginCatalogCheckedAt: at.toISOString() });
+      saveSettings(currentSettings(get));
+    },
+    setPluginUpdateCount: (count) => {
+      if (get().pluginUpdateCount === count) return;
+      set({ pluginUpdateCount: count });
     },
     setUserId: (userId) => { set({ userId }); saveSettings(currentSettings(get)); },
     clearMentions: () => {
@@ -2533,6 +2601,15 @@ export function createSessionStore(options: {
         activeProjectKey,
         activeSessionId: undefined,
         activeDraftMachineId: undefined,
+        /*
+          The plugin-update badge is about *a machine's roster*, and a scope change is a change of
+          which machines exist. Left standing it would count another workspace's outdated packages
+          on a rail beside this one's chats -- and the Store, which is the only thing that recomputes
+          it, may not be open. Zero is the honest value until it is. The catalog itself is not
+          cleared: it is the registry's answer, which does not depend on scope. Raised by an
+          independent review.
+        */
+        pluginUpdateCount: 0,
         /*
           Rewritten on the way *in*, which is what makes the cap's eviction least-recently-**used**
           rather than least-recently-changed. Without this, a scope you visit every day but whose

@@ -101,6 +101,18 @@ export interface RegistryClient {
   /** `GET /plugins/{id}/icon`, absolute. `undefined` when the base is unusable. */
   catalogIconUrl(pluginId: string): string | undefined;
   /**
+   * The bytes behind that route, typed, so a caller can mint a `blob:` URL for them.
+   *
+   * **Bytes rather than the URL**, and this is not a preference: the shipped CSP is
+   * `img-src 'self' data: blob:` (`src-tauri/tauri.conf.json`), so a registry origin in an `<img
+   * src>` is blocked — and widening `img-src` to admit it would re-open the remote-image hole
+   * `Markdown.tsx` depends on that directive to close, for every agent-authored document in the
+   * product. `connect-src` already admits `https:`, so fetching and minting a `blob:` is the path
+   * that needs no policy change, and it is the same shape `pluginIcon.tsx` already uses for a
+   * package file streamed off a machine.
+   */
+  readCatalogIcon(pluginId: string, signal?: AbortSignal): Promise<RegistryResult<Blob>>;
+  /**
    * Join a root-relative URL a response carried onto the base. `undefined` for anything that is not
    * root-relative, which is the second fence around the one field a remote service gets to choose.
    */
@@ -184,6 +196,38 @@ async function readCapped(response: Response, limit: number): Promise<string | u
     return text.length > limit ? undefined : text;
   }
 
+  const bytes = await readStreamCapped(body, limit);
+  return bytes === undefined ? undefined : new TextDecoder().decode(bytes);
+}
+
+/**
+ * The same rule for a body that is not text: bytes, capped as they arrive.
+ *
+ * Separate from {@link readCapped} only because an icon must not be decoded as UTF-8. It shares the
+ * `Content-Length` pre-check and the same `text()`-shaped fallback caveat: with no body stream the
+ * bytes are already buffered by the time their length is known, so there the cap reports the problem
+ * rather than preventing it, and the deadline is what bounds it.
+ */
+async function readCappedBytes(response: Response, limit: number): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  const declared = Number(response.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > limit) return undefined;
+
+  const body = response.body;
+  if (!body || typeof body.getReader !== "function") {
+    const buffer = new Uint8Array(await response.arrayBuffer());
+    return buffer.byteLength > limit ? undefined : buffer;
+  }
+  return readStreamCapped(body, limit);
+}
+
+/**
+ * Drain a body stream, refusing to buffer more than `limit` bytes and cancelling when it exceeds.
+ *
+ * `Uint8Array<ArrayBuffer>` rather than the default `Uint8Array`: the array is allocated here, so its
+ * buffer is an `ArrayBuffer` and never a `SharedArrayBuffer` — which the wider default type admits
+ * and `BlobPart` refuses.
+ */
+async function readStreamCapped(body: ReadableStream<Uint8Array>, limit: number): Promise<Uint8Array<ArrayBuffer> | undefined> {
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -203,7 +247,7 @@ async function readCapped(response: Response, limit: number): Promise<string | u
     joined.set(chunk, at);
     at += chunk.byteLength;
   }
-  return new TextDecoder().decode(joined);
+  return joined;
 }
 
 export function createRegistryClient(
@@ -413,6 +457,86 @@ export function createRegistryClient(
 
     catalogIconUrl(pluginId) {
       return routeUrl(`/plugins/${encodeURIComponent(pluginId)}/icon`);
+    },
+
+    async readCatalogIcon(pluginId, callerSignal) {
+      const url = routeUrl(`/plugins/${encodeURIComponent(pluginId)}/icon`);
+      if (url === undefined) {
+        return { ok: false, error: { kind: "offline", message: `\`${baseUrl}\` is not an http(s) registry URL` } };
+      }
+      if (typeof fetchImpl !== "function") {
+        return { ok: false, error: { kind: "offline", message: "this build has no fetch" } };
+      }
+      const controller = new AbortController();
+      let cause: "caller" | "deadline" | undefined;
+      const onCallerAbort = () => {
+        if (cause === undefined) cause = "caller";
+        controller.abort();
+      };
+      if (callerSignal?.aborted) onCallerAbort();
+      else callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+      const timer = setTimeout(() => {
+        if (cause !== undefined) return;
+        cause = "deadline";
+        controller.abort();
+      }, timeoutMs);
+      try {
+        /*
+          The **one** read here that leaves the configured host on purpose. This route answers a
+          `302` to a presigned object-store URL, so the landed host is the bucket's and comparing it
+          against the base would refuse every real deployment. What replaces that check is what the
+          bytes are allowed to become: nothing is parsed, nothing is executed, and the only two
+          content types admitted below are the two `PluginAssetPath` already admits — so the worst a
+          redirect can do is put a picture of its choosing on a row that names a plugin.
+        */
+        const response = await fetchImpl(url, {
+          signal: controller.signal,
+          headers: { accept: "image/png, image/svg+xml" },
+          credentials: "omit",
+          redirect: "follow",
+        });
+        if (!response.ok) {
+          return {
+            ok: false,
+            error: { kind: "refused", status: response.status, message: `the registry answered ${response.status}` },
+          };
+        }
+        /*
+          The type is checked **before** the body is read, from an allowlist, rather than after.
+
+          Two things ride on that. A `blob:` URL carries its type into the `<img>`, and
+          `image/svg+xml` and `image/png` are exactly the two a package may ship
+          (`PluginAssetPath`), so anything else is bytes a picture element has no business
+          rendering. And doing it first means a service answering `text/html` costs no download at
+          all. The type is never *guessed* from the bytes: deciding for a remote service what its
+          content is would be the client inventing a claim nobody made.
+        */
+        const type = (response.headers.get("content-type") ?? "").split(";", 1)[0]?.trim().toLowerCase() ?? "";
+        if (type !== "image/png" && type !== "image/svg+xml") {
+          return {
+            ok: false,
+            error: { kind: "malformed", status: response.status, message: `the registry answered ${type || "no"} content type for an icon` },
+          };
+        }
+        /*
+          Read through a capped reader rather than through `response.blob()`.
+
+          `blob()` buffers the whole body and *then* its size can be looked at, so a chunked
+          response — or one with an untruthful `Content-Length` — allocates however much it likes
+          before anything refuses it. The cap has to be applied while the bytes are arriving to be a
+          cap at all. Raised by an independent review.
+        */
+        const bytes = await readCappedBytes(response, maxBytes);
+        if (bytes === undefined) {
+          return { ok: false, error: { kind: "malformed", status: response.status, message: "that icon is too large" } };
+        }
+        return { ok: true, value: new Blob([bytes], { type }) };
+      } catch (error) {
+        return { ok: false, error: { kind: "offline", message: abortMessage(cause, error, timeoutMs) } };
+      } finally {
+        clearTimeout(timer);
+        callerSignal?.removeEventListener("abort", onCallerAbort);
+      }
     },
 
     resolveUrl(path) {

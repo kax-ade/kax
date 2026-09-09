@@ -3,7 +3,7 @@ import { useChatListModel } from "../use-chat-list.js";
 import { pluginProjectTargets } from "../PluginSidebar.js";
 import { contributionOffered, contributionScope, isPluginInstalled } from "../../workbench/pluginScope.js";
 import { contributionAvailability, openPlugin, type PluginUnavailableReason } from "../openPlugin.js";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Loader2,
@@ -13,7 +13,12 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import type { MachinePluginStateMsg, PluginInstallRequestMsg, PluginSettingFieldMsg } from "@cadre/protocol";
+import type {
+  MachinePluginStateMsg,
+  PluginCatalogEntryMsg,
+  PluginInstallRequestMsg,
+  PluginSettingFieldMsg,
+} from "@cadre/protocol";
 import { useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { selectLocalMachineId } from "../../store/context.js";
 import { useLocale, useT, type MessageKey } from "../../i18n/index.js";
@@ -44,10 +49,16 @@ import {
   DialogTitle,
 } from "../ui/dialog.js";
 import { closeWorkspacePage, getWorkspaceRoute, openMachineSettings } from "./route.js";
-import { PluginInstallDialog } from "./PluginInstallDialog.js";
+import { PluginInstallDialog, type PluginInstallDetails } from "./PluginInstallDialog.js";
+import { PluginCatalogList, type CatalogState } from "./PluginCatalogList.js";
 import { canInstallFromFile, parseInstallUrl, type InstallUrlRefusal } from "./pluginInstallSources.js";
 import { pickPluginArchive } from "../../tauri/pluginArchive.js";
 import { hasTauriBridge } from "../../store/credentials.js";
+import { createRegistryClient, type RegistryClient } from "../../plugins/registryClient.js";
+import { shouldCheckCatalog } from "../../plugins/catalogCheck.js";
+import { updatesFor, type PluginUpdate } from "../../plugins/pluginUpdates.js";
+import { BUILD_VERSION } from "../../platform/buildVersion.js";
+import { useLocalDaemonControls } from "../../daemon/context.js";
 
 type PluginState = MachinePluginStateMsg;
 type Contribution = PluginState["manifest"]["contributions"][number];
@@ -390,8 +401,17 @@ type DeleteTarget =
  */
 export function PluginStorePage({
   preferredMachineId,
+  registryClientForTests,
 }: {
   preferredMachineId?: string;
+  /**
+   * A registry to talk to instead of the one the setting names.
+   *
+   * The **only** seam this page has for the network, and it exists because the alternative is worse:
+   * a scenario or a unit test that stubbed the ambient `fetch` would be stubbing the whole page's
+   * network, including the daemon transport, to reach one client. Nothing in the app passes it.
+   */
+  registryClientForTests?: RegistryClient;
 }) {
   const t = useT();
   const controller = useController();
@@ -457,6 +477,12 @@ export function PluginStorePage({
   */
   /** The source a confirmation is open for; `undefined` means no dialog. */
   const [pendingSource, setPendingSource] = useState<PluginInstallRequestMsg>();
+  /**
+   * What the registry said about that source, for a `registry` one. Set together with
+   * `pendingSource` and cleared with it, because a name from one plugin's version document over
+   * another plugin's source line would be the one thing this dialog must never do.
+   */
+  const [pendingDetails, setPendingDetails] = useState<PluginInstallDetails>();
   /** The inline URL prompt: `undefined` when closed, the draft (possibly empty) when open. */
   const [urlDraft, setUrlDraft] = useState<string>();
   /** A URL this page refused. Reported beside the box, because it never reached the daemon. */
@@ -485,6 +511,7 @@ export function PluginStorePage({
     */
     setAdding(false);
     setPendingSource(undefined);
+    setPendingDetails(undefined);
     setPendingDelete(undefined);
     setUrlDraft(undefined);
     setUrlProblem(undefined);
@@ -507,6 +534,84 @@ export function PluginStorePage({
       generation.current += 1;
     };
   }, [read]);
+
+  /*
+    The registry half of this page, and every rule about *when* it may speak.
+
+    The client is memoised on the URL rather than on the store's identity, because a new client per
+    render would restart every icon read below it. `registryClientForTests` is the seam the scenarios
+    and the unit tests use; nothing in the app passes it, so the shipped page always builds its own
+    from the setting.
+  */
+  const registryUrl = useSessionState((s) => s.registryUrl);
+  const catalogSnapshot = useSessionState((s) => s.pluginCatalog);
+  const catalogCheckedAt = useSessionState((s) => s.pluginCatalogCheckedAt);
+  const setPluginCatalog = useSessionState((s) => s.setPluginCatalog);
+  const setPluginUpdateCount = useSessionState((s) => s.setPluginUpdateCount);
+  const registry: RegistryClient | undefined = useMemo(
+    () => (registryClientForTests ?? (registryUrl === "" ? undefined : createRegistryClient(registryUrl))),
+    [registryClientForTests, registryUrl],
+  );
+  /**
+   * The version `engines.cadre` is matched against — **or `undefined`, which is often the honest
+   * answer.**
+   *
+   * Nothing on the wire carries a daemon's version: `MachineInfo` has no such field, so for a
+   * machine across a relay this client genuinely does not know, and `enginesAdmit` treats absence as
+   * "no objection" rather than as an exclusion. That direction is chosen: the alternative hides a
+   * release the remote daemon could have run, with a row saying it needs a newer CADRE than the one
+   * it is about to be installed on.
+   *
+   * For **this** box there are two answers and the better one is asked for first. The local daemon
+   * probe reports the running process's own `cadreVersion` (`daemon.info`), which is the real
+   * subject of the question; `BUILD_VERSION` is the fallback, and a reasonable one because the app
+   * bundles the `cadre` binary as a sidecar built from the same tree. The probe is inert outside a
+   * `LocalDaemonProvider` — the web build, every scenario, every unit test — which is exactly when
+   * the fallback applies. First raised as a blocker by an independent review.
+   */
+  const localDaemon = useLocalDaemonControls();
+  const daemonVersion = isThisBox ? localDaemon.status?.info?.cadreVersion ?? BUILD_VERSION : undefined;
+
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  /**
+   * Which base this mount has already started a read for.
+   *
+   * The second half of the anti-storm rule, and the half `shouldCheckCatalog` cannot supply: the
+   * predicate is a function of *landed* state, so between starting a request and its answer arriving
+   * it still says yes. `StrictMode` — which this app really does mount under (`main.tsx`) —
+   * double-invokes every effect, so without this the first open of the Store is two requests.
+   * Raised by an independent review.
+   *
+   * A ref rather than state, because changing it must not re-render, and it is deliberately **not**
+   * cleared on cleanup: clearing it is what would let StrictMode's second invocation through.
+   */
+  const catalogAsked = useRef<string>();
+
+  /**
+   * The catalog read, and the **only** place one is started.
+   *
+   * Two guards, and neither replaces the other. `shouldCheckCatalog` bounds the rate across mounts
+   * and relaunches from state that is stored (see that function for the four cases); `catalogAsked`
+   * bounds it *within* a mount, where nothing has landed yet.
+   *
+   * The read is **not** aborted on unmount, unlike the roster read above. Its answer is app-level
+   * state — the snapshot every later open reuses and the badge the nav draws with the Store closed —
+   * so a read that has already left is one whose result is wanted whether or not this page is still
+   * on screen. Its ten-second deadline lives inside the client, so nothing here can hang.
+   */
+  useEffect(() => {
+    if (registry === undefined) return;
+    if (catalogAsked.current === registryUrl) return;
+    if (!shouldCheckCatalog(catalogSnapshot, catalogCheckedAt, registryUrl, Date.now())) return;
+    catalogAsked.current = registryUrl;
+    setCatalogLoading(true);
+    void registry.searchCatalog({}).then((result) => {
+      setCatalogLoading(false);
+      setPluginCatalog(result.ok
+        ? { registryUrl, ok: true, entries: result.value.entries }
+        : { registryUrl, ok: false, error: result.error });
+    });
+  }, [registry, catalogSnapshot, catalogCheckedAt, registryUrl, setPluginCatalog]);
 
   /*
     A roster that arrived by any route clears a failed read.
@@ -630,6 +735,7 @@ export function PluginStorePage({
     // confirmation on a machine change; this covers the change `read` cannot see.
     if (!machineId || store.getState().active.contextId !== contextId) return;
     setPendingSource(undefined);
+    setPendingDetails(undefined);
     const mine = generation.current;
     setAdding(true);
     setError(undefined);
@@ -644,6 +750,72 @@ export function PluginStorePage({
       if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       if (generation.current === mine) setAdding(false);
+    }
+  }
+
+  /**
+   * *Get* a catalog row, or *Update* an installed one. One function, because they are one command:
+   * the same `registry` source, the same confirmation, the same install.
+   *
+   * The **version document is read first**, and that is not only so the dialog has a name and a
+   * digest to show. It is the one check available before anything is fetched that the release being
+   * offered really exists at that version — a catalog page can be a minute stale, and a row whose
+   * version was yanked in between should say so here rather than as a daemon error after the
+   * confirmation.
+   *
+   * Nothing installs from this: it opens the confirmation, and `addPackage` is what sends.
+   */
+  async function getFromRegistry(entry: PluginCatalogEntryMsg, version: string) {
+    if (registry === undefined || !machineId || store.getState().active.contextId !== contextId) return;
+    // The base this read is about, captured so the check after the await compares like with like.
+    const base = registryUrl;
+    const mine = generation.current;
+    setBusyIds((current) => new Set(current).add(entry.id));
+    setError(undefined);
+    try {
+      const result = await registry.readCatalogVersion(entry.id, version);
+      if (generation.current !== mine) return;
+      /*
+        The Registry URL is a setting, and this read is not instant.
+
+        `generation` covers unmount and a machine change; it says nothing about the *registry* being
+        replaced while a version document was in flight. Without this check the old registry's answer
+        would open a confirmation naming a base the user has since moved away from, and pressing Add
+        would install from it. Raised by an independent review.
+      */
+      if (store.getState().registryUrl !== base) return;
+      if (!result.ok) {
+        setError(result.error.message);
+        return;
+      }
+      /*
+        The registry's own answer about the id it was asked for. A document naming another plugin (or
+        another version) is one this page must not turn into a confirmation: the dialog would name
+        one package and the daemon would fetch what it was asked for, which is exactly the pairing a
+        confirmation exists to make impossible. The daemon checks this again on its side (plan 3
+        task 10) -- twice, because neither end being wrong is the property, not either one.
+      */
+      if (result.value.id !== entry.id || result.value.version !== version) {
+        setError(t("workspace.pluginStore.catalogMismatch", { plugin: entry.displayName }));
+        return;
+      }
+      // Only for a release that ships one archive; see `PluginInstallDetails`.
+      const only = result.value.assets.length === 1 ? result.value.assets[0] : undefined;
+      setPendingDetails({
+        name: entry.displayName,
+        publisher: entry.publisher,
+        version,
+        ...(only === undefined ? {} : { sha256: only.sha256 }),
+      });
+      setPendingSource({ kind: "registry", registry: base, pluginId: entry.id, version });
+    } finally {
+      if (generation.current === mine) {
+        setBusyIds((current) => {
+          const next = new Set(current);
+          next.delete(entry.id);
+          return next;
+        });
+      }
     }
   }
 
@@ -815,6 +987,51 @@ export function PluginStorePage({
   );
   const activeKind: KindFilter = kindFilter !== "all" && kinds.includes(kindFilter) ? kindFilter : "all";
   const needle = query.trim().toLocaleLowerCase();
+
+  /*
+    The catalog, as this render sees it. A snapshot read from **another** registry counts as nothing
+    known: the setting changed and the effect above is about to replace it, and offering *Get*
+    against the previous registry's rows in the meantime would install from a base the user has
+    moved away from.
+  */
+  const currentCatalog = catalogSnapshot?.registryUrl === registryUrl ? catalogSnapshot : undefined;
+  const catalogEntries = currentCatalog?.ok === true ? currentCatalog.entries : [];
+  /*
+    Filtered **here**, not by asking the registry again with `?q=`.
+
+    The search box is a keystroke stream; a request per keystroke is the loop the once-a-day rule
+    exists to prevent, and it would put the catalog into a loading state on every character while a
+    reader watched. One page is what a catalog of this size is, and the box already filters the
+    machine's own list the same way.
+  */
+  const visibleCatalog = needle.length === 0
+    ? catalogEntries
+    : catalogEntries.filter((entry) => [entry.displayName, entry.id, entry.publisher, entry.description ?? ""]
+      .join("\n").toLocaleLowerCase().includes(needle));
+  const catalogState: CatalogState = registry === undefined
+    ? { kind: "idle" }
+    : catalogLoading
+      ? { kind: "loading" }
+      : currentCatalog === undefined
+        ? { kind: "idle" }
+        : currentCatalog.ok
+          ? { kind: "ready", entries: visibleCatalog }
+          : { kind: "failed", error: currentCatalog.error };
+
+  /*
+    Which installed packages the registry has something newer for -- and the count the workspace
+    nav badges, which is why it is written to the store rather than kept here: the nav is drawn
+    whether or not this page is mounted.
+
+    **Nothing here installs.** `updatesFor` answers a question; a person pressing Update is what
+    sends anything.
+  */
+  const updates = updatesFor(catalogPlugins, catalogEntries, daemonVersion);
+  const updateFor = new Map<string, PluginUpdate>(updates.map((update) => [update.pluginId, update]));
+  useEffect(() => {
+    setPluginUpdateCount(updates.length);
+  }, [updates.length, setPluginUpdateCount]);
+
   const visiblePlugins = catalogPlugins.filter((plugin) => {
     if (activeKind !== "all" && !plugin.manifest.contributions.some((c) => c.kind === activeKind)) return false;
     if (needle.length === 0) return true;
@@ -872,6 +1089,7 @@ export function PluginStorePage({
     */
     const installingHere = installingIds.has(plugin.manifest.id);
     const appBusy = busyIds.has(plugin.manifest.id);
+    const update = updateFor.get(plugin.manifest.id);
     const busy = appBusy || installingHere;
     const installed = isInstalled(plugin);
     const pendingKey = installed
@@ -948,6 +1166,23 @@ export function PluginStorePage({
           <Button size="sm" aria-label={t("workspace.pluginStore.openAria", { plugin: plugin.manifest.name })}
             onClick={() => void openEditor(plugin, editor)}>
             {t("workspace.pluginStore.open")}
+          </Button>
+        ) : null}
+        {/*
+          The registry has a newer version this daemon can run. The same `registry` install path a
+          catalog row's *Get* takes, confirmation and all -- an update replaces software that is
+          running, so it is not a quieter operation than an install and must not have a quieter
+          dialog. Gated on the same writes as the package buttons below it.
+        */}
+        {update ? (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!writable || offline || busy}
+            aria-label={t("workspace.pluginStore.catalogUpdateAria", { plugin: plugin.manifest.name, version: update.to })}
+            onClick={() => void getFromRegistry(update.entry, update.to)}
+          >
+            {t("workspace.pluginStore.catalogUpdate", { version: update.to })}
           </Button>
         ) : null}
         {machineSwitch}
@@ -1294,6 +1529,24 @@ export function PluginStorePage({
             </ul>
           )}
         </section>
+
+        {/*
+          The registry's catalog, last, because it is the only list on this page that is not a fact
+          about the machine: everything above is what the daemon has, this is what a service the
+          user configured says it could have. It is also the only one that can be *missing*, and
+          putting it here means a registry that is down costs a quiet line at the bottom rather than
+          anything the reader came for.
+        */}
+        <PluginCatalogList
+          state={catalogState}
+          client={registry}
+          daemonVersion={daemonVersion}
+          installed={catalogPlugins}
+          busyIds={busyIds}
+          disabled={!writable || offline || adding}
+          query={query}
+          onGet={(entry) => void getFromRegistry(entry, entry.latest.version)}
+        />
       </div>
 
       {/* Every add goes through this, file and URL alike: one place says what installing a package
@@ -1302,8 +1555,9 @@ export function PluginStorePage({
         <PluginInstallDialog
           source={pendingSource}
           machineName={machineName}
+          {...(pendingDetails === undefined ? {} : { details: pendingDetails })}
           onConfirm={(source) => void addPackage(source)}
-          onCancel={() => setPendingSource(undefined)}
+          onCancel={() => { setPendingSource(undefined); setPendingDetails(undefined); }}
         />
       ) : null}
 
