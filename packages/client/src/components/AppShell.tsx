@@ -226,7 +226,7 @@ export function AppShell() {
   const workspaceRoute = useWorkspaceRoute();
   const activeDraftMachineId = useSessionState((s) => s.activeDraftMachineId);
   const activeContextId = useSessionState((s) => s.active.contextId);
-  const [projectPluginEditors, setProjectPluginEditors] = useState<{ contextId: string; open: boolean }>();
+  const [pluginEditors, setPluginEditors] = useState<{ contextId: string; open: boolean }>();
   useEffect(() => {
     if (!workbenchStarted) return;
     let cancelled = false;
@@ -234,9 +234,8 @@ export function AppShell() {
     void import("@codingame/monaco-vscode-api").then(async ({ getService, IEditorService }) => {
       const editors = await getService(IEditorService);
       if (cancelled) return;
-      const refresh = () => setProjectPluginEditors({ contextId: activeContextId, open: editors.editors.some((editor) =>
-        editor.typeId === PLUGIN_EDITOR_TYPE_ID && "workspacePath" in editor && editor.workspacePath !== undefined
-        && "contextId" in editor && editor.contextId === activeContextId) });
+      const refresh = () => setPluginEditors({ contextId: activeContextId, open: editors.editors.some((editor) =>
+        editor.typeId === PLUGIN_EDITOR_TYPE_ID && "contextId" in editor && editor.contextId === activeContextId) });
       subscription = editors.onDidEditorsChange(refresh);
       refresh();
     }).catch((error: unknown) => { if (!cancelled) reportWorkbenchProblem("Could not inspect plugin tabs", error); });
@@ -244,8 +243,8 @@ export function AppShell() {
   }, [activeContextId, workbenchStarted]);
   useEffect(() => {
     // Inspect this connection before deciding it is empty; a previous connection's snapshot is stale.
-    if (workbenchStarted && projectPluginEditors?.contextId !== activeContextId) return;
-    if (activeContextKind !== "local" || activeId !== undefined || activeDraftMachineId !== undefined || projectPluginEditors?.open) {
+    if (workbenchStarted && pluginEditors?.contextId !== activeContextId) return;
+    if (activeContextKind !== "local" || activeId !== undefined || activeDraftMachineId !== undefined || pluginEditors?.open) {
       // A draft that has just been opened has to take the page away, not merely fail to open it:
       // the reader pressed `+` while home was on screen, which is the ordinary route in.
       if (workspaceRoute?.page === "home") closeWorkspacePage();
@@ -253,7 +252,7 @@ export function AppShell() {
     }
     if (workspaceRoute !== undefined && workspaceRoute.page !== "home") return;
     openLocalHome();
-  }, [activeContextId, activeContextKind, activeDraftMachineId, activeId, projectPluginEditors, workbenchStarted, workspaceRoute]);
+  }, [activeContextId, activeContextKind, activeDraftMachineId, activeId, pluginEditors, workbenchStarted, workspaceRoute]);
 
   /*
     And it goes away when the workspace stops being local -- joining a relay, or switching to one.

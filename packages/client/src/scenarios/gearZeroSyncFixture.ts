@@ -16,8 +16,12 @@ export function installGearZeroSyncFixture() {
     binding: { gameId: "fixture_game", title: "鱼塘小馆 · 云端游戏", roomPath: "/coop/fixture", versionId: "fixture_version" },
     log: ["已复制 24 个源码文件", "npm ci · npm run build", "已上传源码和试玩 · 私有版本 3", "可以打开私有房间继续开发。"] };
   let active = false;
+  const help = { id: "help_fixture", gameId: "fixture_room", castleId: "fixture", title: "鱼塘小馆", roomName: "厨房小游戏", engine: "godot", description: "小鱼放进锅后会卡住，希望帮忙修好烹饪流程。", status: "open", helperId: null as string | null, helperName: null as string | null, summary: "", busy: false, createdAt: "2026-09-09T06:00:00Z" };
+  let downloaded = false;
   window.__gearZeroSyncFixture = (patch, running) => { Object.assign(state, patch); active = running; };
   const runtime: PluginHostRuntime = {
+    helpProjectRoots: () => ["/games"],
+    openHelpProject: async () => { downloaded = true; },
     canWrite: (...args) => previous?.canWrite(...args) ?? true,
     async call(identity, method, params) {
       if (identity.pluginId !== "gear-zero-sync") {
@@ -30,7 +34,15 @@ export function installGearZeroSyncFixture() {
         return { ok: true, value: { path, directories: directories[path] ?? [] } };
       }
       if (method === "project.inspect" || method === "task.poll") state.projectId = String((params as { project: string }).project);
-      if (method === "status") return { ok: true, value: { connected: true, name: "Staging Tester", accountId: "fixture-owner", server: state.server } };
+      if (method === "status") return { ok: true, value: { connected: true, name: "Staging Tester", accountId: "fixture-owner", server: state.server, canAssistRooms: true, capabilities: { roomAssistance: true } } };
+      if (method === "help.list") return { ok: true, value: { items: [structuredClone(help)] } };
+      if (method === "help.detail") return { ok: true, value: structuredClone(help) };
+      if (method === "help.claim") { help.status = "claimed"; help.helperId = "fixture-owner"; help.helperName = "Staging Tester"; return { ok: true, value: structuredClone(help) }; }
+      if (method === "help.release" || method === "help.complete") { help.status = method === "help.complete" ? "completed" : "revoked"; help.summary = String((params as { summary: string }).summary); return { ok: true, value: structuredClone(help) }; }
+      if (method === "help.messages") return { ok: true, value: { items: (params as { after?: number }).after ? [] : [{ id: "msg_help", content: "请保留现在的角色造型，谢谢！", author: { displayName: "房主" }, role: "user", attachments: [] }], cursor: 1 } };
+      if (method === "help.message") return { ok: true, value: {} };
+      if (method === "help.download") downloaded = true;
+      if (method === "help.download" || method === "help.project") return downloaded ? { ok: true, value: { state, active, path: "/games/zero-help" } } : { ok: false, error: { code: "HELP_NOT_DOWNLOADED", message: "请先下载源码。" } };
       if (method === "presentation.localize") return { ok: true, value: { localizedTitles: {
         zh: String((params as { title: string }).title), en: "Pond Kitchen", "zh-Hant": "魚塘小館", ja: "池の食堂", ko: "연못 식당", es: "Cocina del estanque",
       } } };

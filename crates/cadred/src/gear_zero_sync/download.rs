@@ -86,6 +86,9 @@ impl Router {
         let root = new_target(workspace, text(params, "project")?)?;
         let game = text(params, "gameId")?;
         identifier(game)?;
+        if let Some(id) = params["helpRequestId"].as_str() {
+            identifier(id)?;
+        }
         let dir = self.dir(&root, server);
         let lock = self.lock(&dir);
         let _guard = lock.lock().await;
@@ -102,7 +105,13 @@ impl Router {
             return Err(fail("ACCOUNT_CHANGED", "账号已变化，请刷新游戏列表。"));
         }
         let binding = self
-            .api(server, "GET", &format!("/games/{game}"), None, true)
+            .api(
+                server,
+                "GET",
+                &assistance::route(params, &format!("/games/{game}")),
+                None,
+                true,
+            )
             .await?;
         if binding["gameId"] != game {
             return Err(fail(
@@ -111,7 +120,11 @@ impl Router {
             ));
         }
         let title = text(&binding, "title")?.to_owned();
-        if !matches!(binding["role"].as_str(), Some("owner" | "editor")) {
+        if !matches!(binding["role"].as_str(), Some("owner" | "editor"))
+            && !(binding["role"] == "helper"
+                && binding["helpRequestId"] == params["helpRequestId"]
+                && params["helpRequestId"].is_string())
+        {
             return Err(fail("EDITOR_REQUIRED", "需要该游戏的编辑权限。"));
         }
         if binding["busy"] == true {
@@ -157,6 +170,7 @@ impl Router {
         game: &str,
         snapshot: &Value,
         cloud: &Path,
+        binding: &Value,
     ) -> Result<()> {
         identifier(game)?;
         let files = validate_snapshot(snapshot)?;
@@ -169,7 +183,10 @@ impl Router {
                     .bytes(
                         server,
                         "GET",
-                        &format!("/games/{game}/files/{id}?offset={offset}"),
+                        &assistance::route(
+                            binding,
+                            &format!("/games/{game}/files/{id}?offset={offset}"),
+                        ),
                         None,
                         false,
                         true,

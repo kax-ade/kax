@@ -503,7 +503,7 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
     const hasProject = contributionOffered(plugin, editor.id, "project", store.getState().installedPlugins)
       && projectTargets.some((target) => target.machineId === machineId
         && contributionAvailability(store.getState(), action, { machineId, workspacePath: target.workspacePath }) === undefined);
-    const known = !hasProject && activeSession?.machineId === machineId
+    const known = editor.scope.max !== "machine" && !hasProject && activeSession?.machineId === machineId
       ? { machineId, workspacePath: activeSession.cwd || undefined, sessionId: activeSession.sessionId }
       : { machineId };
     try {
@@ -608,7 +608,8 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
     && plugin.manifest.contributions.some((contribution) => contribution.kind === "service" && (contribution.runtime ?? "node") === "node");
 
   const actionButtons = (plugin: PluginState) => {
-    const editor = editorOf(plugin);
+    const editors = plugin.manifest.contributions.filter((c): c is Extract<Contribution, { kind: "editor" }> => c.kind === "editor");
+    const editor = editors[0];
     const busy = busyIds.has(plugin.manifest.id);
     const installed = isInstalled(plugin);
     const pending = pendingActions.get(plugin.manifest.id);
@@ -625,23 +626,25 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
     // the active project's checkouts on this machine (project level) -- the resolver asks which.
     const state = store.getState();
     const sessionMatches = activeSession !== undefined && activeSession.machineId === machineId;
-    const withChat = machineId !== undefined && sessionMatches && editor !== undefined && contributionOffered(plugin, editor.id, "session", store.getState().installedPlugins)
-      && contributionAvailability(state, { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title },
-        { machineId, workspacePath: activeSession.cwd || undefined, sessionId: activeSession.sessionId }) === undefined;
-    const forProject = machineId !== undefined && editor !== undefined && contributionOffered(plugin, editor.id, "project", store.getState().installedPlugins)
-      && projectTargets.some((target) => target.machineId === machineId && contributionAvailability(state,
-        { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title }, { machineId, workspacePath: target.workspacePath }) === undefined);
-    const canOpen = !offline && !busy && editor !== undefined && (withChat || forProject);
+    const openButtons = editors.map((entry) => {
+      const action = { pluginId: plugin.manifest.id, contributionId: entry.id, title: entry.title };
+      const offered = (level: "machine" | "project" | "session") => contributionOffered(plugin, entry.id, level, state.installedPlugins);
+      const withChat = machineId !== undefined && sessionMatches && offered("session")
+        && contributionAvailability(state, action, { machineId, workspacePath: activeSession.cwd || undefined, sessionId: activeSession.sessionId }) === undefined;
+      const forProject = machineId !== undefined && offered("project")
+        && projectTargets.some((target) => target.machineId === machineId && contributionAvailability(state, action, { machineId, workspacePath: target.workspacePath }) === undefined);
+      const forMachine = machineId !== undefined && offered("machine")
+        && contributionAvailability(state, action, { machineId }) === undefined;
+      if (offline || busy || !(withChat || forProject || forMachine)) return null;
+      return <Button key={entry.id} size="sm" variant="default" className="h-7 rounded-full px-3 text-xs"
+        aria-label={t("workspace.pluginStore.openAria", { plugin: editors.length > 1 ? entry.title : plugin.manifest.name })}
+        onClick={() => void openEditor(plugin, entry)}>
+        {editors.length > 1 ? entry.title : t("workspace.pluginStore.open")}
+      </Button>;
+    });
     return (
       <>
-        {canOpen ? (
-          <Button size="sm" variant="default"
-            className="h-7 rounded-full px-3 text-xs"
-            aria-label={t("workspace.pluginStore.openAria", { plugin: plugin.manifest.name })}
-            onClick={() => void openEditor(plugin, editor)}>
-            {t("workspace.pluginStore.open")}
-          </Button>
-        ) : null}
+        {openButtons}
         <Button
           size="sm"
           variant={installed ? "outline" : "default"}

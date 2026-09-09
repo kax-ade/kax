@@ -49,3 +49,26 @@ it("forwards project scope and refuses an app frame without a machine", async ()
   expect(call).not.toHaveBeenCalled();
   project.dispose(); app.dispose();
 });
+
+it("opens only a ready or previously imported daemon-mapped assistance project from its machine frame", async () => {
+  const openHelpProject = vi.fn(async () => {});
+  let ready = false;
+  let head: string | undefined;
+  const call = vi.fn(async () => ({ ok: true, value: { path: "/games/fix", state: { phase: ready ? "ready" : "downloading", head }, active: !ready } }));
+  setPluginHostRuntime({ canWrite: () => true, call, openHelpProject, helpProjectRoots: () => ["/games"], upload: async () => null,
+    download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
+  dispose = registerGearZeroSyncBridge({ isLocal: () => true });
+  const identity = { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.help", instanceId: "lobby", machineId: "local", contextId: "local" };
+  const session = new PluginBridgeSession(identity, () => true);
+  const request = (nonce: string) => ({ type: "cadre-plugin-bridge.call" as const, ...identity, nonce, ts: Date.now(), method: "help.open", params: { requestId: "help_1" } });
+  expect((await session.handle(request("pending")))?.type).toBe("cadre-plugin-bridge.error");
+  expect(openHelpProject).not.toHaveBeenCalled();
+  ready = true;
+  expect((await session.handle(request("ready")))?.type).toBe("cadre-plugin-bridge.result");
+  expect(call).toHaveBeenLastCalledWith(identity, "help.project", { requestId: "help_1" });
+  expect(openHelpProject).toHaveBeenCalledWith(identity, "/games/fix");
+  ready = false; head = "imported-head";
+  expect((await session.handle(request("interrupted")))?.type).toBe("cadre-plugin-bridge.result");
+  expect(openHelpProject).toHaveBeenCalledTimes(2);
+  session.dispose();
+});

@@ -18,6 +18,7 @@ struct Cloud {
     pause_detail: AtomicBool,
     detail_started: tokio::sync::Notify,
     detail_release: tokio::sync::Notify,
+    assistance: AtomicBool,
 }
 #[async_trait::async_trait]
 impl HttpTransport for Cloud {
@@ -27,10 +28,22 @@ impl HttpTransport for Cloud {
             "download must never create or upload a game"
         );
         self.calls.lock().unwrap().push(request.url.clone());
-        let path = request
+        let scoped_path = request
             .url
             .strip_prefix(&format!("{SERVER}/api/desktop"))
             .unwrap();
+        let help = self.assistance.load(Ordering::SeqCst);
+        if help && scoped_path != "/me" {
+            assert!(
+                scoped_path.contains("helpRequestId=help_1"),
+                "unscoped helper download: {scoped_path}"
+            );
+        }
+        let path = if help {
+            scoped_path.split('?').next().unwrap()
+        } else {
+            scoped_path
+        };
         let value = match path {
             "/me" => json!({"id":"owner"}),
             "/games/game_native" => {
@@ -38,7 +51,12 @@ impl HttpTransport for Cloud {
                     self.detail_started.notify_one();
                     self.detail_release.notified().await;
                 }
-                json!({"gameId":"game_native","title":"云端游戏","role":"owner","busy":false,"hasSource":true,"roomPath":"/coop/castle_native","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
+                let mut value = json!({"gameId":"game_native","title":"云端游戏","role":"owner","busy":false,"hasSource":true,"roomPath":"/coop/castle_native","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"});
+                if help {
+                    value["role"] = json!("helper");
+                    value["helpRequestId"] = json!("help_1");
+                }
+                value
             }
             "/games/game_native/source" => self.snapshot.clone(),
             _ => {
@@ -90,6 +108,7 @@ fn fixture(
         pause_detail: AtomicBool::new(false),
         detail_started: tokio::sync::Notify::new(),
         detail_release: tokio::sync::Notify::new(),
+        assistance: AtomicBool::new(false),
     });
     let auth = StudioAuthorizer::new(
         Arc::new(NoSessions),
@@ -119,6 +138,46 @@ async fn finished(router: &Router, root: &Path) -> State {
 }
 fn params() -> Value {
     json!({"action":"download","project":"downloaded","gameId":"game_native","server":SERVER,"accountId":"owner"})
+}
+
+#[tokio::test]
+async fn helper_download_scopes_every_request_and_keeps_grant_in_restart_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, cloud) = fixture(
+        temp.path(),
+        &[("index.html", b"cloud source")],
+        false,
+        false,
+    );
+    cloud.assistance.store(true, Ordering::SeqCst);
+    let mut input = params();
+    input["helpRequestId"] = json!("help_1");
+    router
+        .start_download(temp.path(), SERVER, &input, router.generation())
+        .await
+        .unwrap();
+    let root = temp.path().join("downloaded").canonicalize().unwrap();
+    let state = finished(&router, &root).await;
+    assert_eq!(state.phase, "ready", "{:?}", state.error);
+    assert_eq!(state.binding.as_ref().unwrap()["helpRequestId"], "help_1");
+    assert!(
+        state.help_import_id.is_none(),
+        "a download is not a delivered version"
+    );
+    assert_eq!(
+        std::fs::read(root.join("index.html")).unwrap(),
+        b"cloud source"
+    );
+    assert!(
+        root.join(".git").is_dir(),
+        "isolate a project downloaded below an existing Git repository"
+    );
+    assert!(cloud
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|url| url.ends_with("/source?helpRequestId=help_1")));
 }
 
 #[tokio::test]

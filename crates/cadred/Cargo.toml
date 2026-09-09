@@ -48,6 +48,7 @@ description = "CADRE's daemon: the composition root that wires the adapters, the
 fake-adapter = []
 
 [dependencies]
+base64 = { workspace = true }
 # The frame this daemon writes to the supervised Asset Studio child (`plugins/asset-studio/service.mjs`).
 cadre-plugin-ipc = { path = "../cadre-plugin-ipc" }
 cadre-adapter = { path = "../cadre-adapter" }
@@ -144,10 +145,6 @@ bytes = "1"
 # a TLS test that never negotiates is the exact false-green this repository has been bitten by, and
 # "https is no longer refused" is a claim only a completed handshake can support. Same 0.13 pin as
 # `cadre-transport`'s TLS test, which is already what `webrtc 0.17` compiles.
-# `shell.output.dataB64` in `src/shell.rs`'s tests: the payload has to be checked byte for byte
-# across the seam, and asserting on the base64 string instead would pass for a payload that was
-# re-encoded rather than moved.
-base64 = { workspace = true }
 rcgen = "0.13"
 # The Asset Studio's workspace fixtures. Every case that resolves a workspace needs a directory
 # that really exists, because the authorizer resolves symlinks and a path that cannot be

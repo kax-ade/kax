@@ -12,6 +12,25 @@ fn config() -> Build {
 }
 
 #[test]
+fn assistance_delivery_receipt_survives_successful_writeback() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let op = temp.path().join("op");
+    for dir in [&root, &op.join("local"), &op.join("merged")] {
+        put(dir, "index.html", b"fixed");
+    }
+    let mut state = State::new(&root, "http://127.0.0.1:8082".into());
+    state.build = config();
+    state.binding = Some(json!({"gameId":"game","helpRequestId":"help_1"}));
+    state.server_job = Some("import_1".into());
+    workflow::writeback_upload(&root, temp.path(), &op, &mut state, "new-head").unwrap();
+    assert_eq!(state.help_import_id.as_deref(), Some("import_1"));
+    assert!(state.server_job.is_none());
+    let restored: State = load(&temp.path().join("state.json")).unwrap();
+    assert_eq!(restored.help_import_id, state.help_import_id);
+}
+
+#[test]
 fn directory_browser_lists_only_selectable_children_and_fences_navigation() {
     let dir = tempfile::tempdir().unwrap();
     for path in [

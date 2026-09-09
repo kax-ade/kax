@@ -3677,6 +3677,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
 const PLUGIN_OPEN_TARGETS = {
   "godot-play": { action: "godot-play:godot-play.editor", title: "Godot Play" },
   "gear-zero-sync": { action: "gear-zero-sync:gear-zero-sync.editor", title: "Gear Zero Sync" },
+  "gear-zero-help": { action: "gear-zero-sync:gear-zero-sync.help", title: "Zero 房间协助" },
   "asset-studio": { action: "asset-studio:asset-studio.editor", title: "2D Asset Studio" },
   "3d-previewer": { action: "3d-previewer:3d-previewer.editor", title: "3D Asset Studio" },
   "ui-studio": { action: "ui-studio:ui-studio.editor", title: "UI Studio" },
@@ -11445,6 +11446,12 @@ export const SCENARIOS: Scenario[] = [
     description: "Local project plugins open from the sidebar, independently of conversations.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true,
       godotPlayEnabled: true, noSession: true, extraPluginProject: true }); },
+  },
+  {
+    id: "buddy-gear-zero-help",
+    title: "Zero room assistance lobby",
+    description: "Real machine-scoped plugin with explicit cloud and import doubles.",
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroSyncEnabled: true, noSession: true, openPlugin: "gear-zero-help" }); },
   },
   {
     id: "buddy-gear-zero-sync",

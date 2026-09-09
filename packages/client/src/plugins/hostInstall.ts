@@ -191,6 +191,8 @@ export function installWidgetPrefs(store: { getState(): Pick<PluginWriteState, "
 
 /** What {@link installPluginHost} needs from the boot path, and nothing more. */
 export interface PluginHostDeps {
+  helpProjectRoots?: PluginHostRuntime["helpProjectRoots"];
+  openHelpProject?: PluginHostRuntime["openHelpProject"];
   engine: Engine;
   /**
    * Read through on every `canWrite` and never captured, which is why this is the store itself
@@ -231,7 +233,7 @@ export interface InstalledPluginHost {
  * and `assetStudioBridge.ts` decided *what* it means, so a second opinion here would be a third
  * place for the three to drift apart.
  */
-export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile }: PluginHostDeps): InstalledPluginHost {
+export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile, helpProjectRoots, openHelpProject }: PluginHostDeps): InstalledPluginHost {
   const client = new PluginClient(engine);
   const transfers = new AssetStudioTransfers(
     engine,
@@ -276,6 +278,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     return sessionId;
   }
   const runtime: PluginHostRuntime = {
+    helpProjectRoots, openHelpProject,
     currentContextId: () => store.getState().active.contextId,
     // Read through to `store.getState()` on **every** call, never captured: that is the whole
     // reason `canWrite` is a function on the seam. A role change arrives as a `presence` event, and
@@ -344,7 +347,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     isLocal(identity) {
       const state = store.getState();
       return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
-        && pluginWorkspace(state, identity) !== undefined;
+        && (identity.contributionId === "gear-zero-sync.help" || pluginWorkspace(state, identity) !== undefined);
     },
   });
   const unregister = () => {

@@ -1,4 +1,5 @@
 //! Local-owner Gear Zero publishing. Secrets and file bytes stay in the daemon.
+mod assistance;
 mod download;
 #[cfg(test)]
 mod download_tests;
@@ -29,6 +30,18 @@ pub type Error = crate::asset_studio::StudioError;
 pub type Result<T> = std::result::Result<T, Error>;
 pub const PLUGIN_ID: &str = "gear-zero-sync";
 pub const METHODS: &[&str] = &[
+    "help.list",
+    "help.detail",
+    "help.claim",
+    "help.release",
+    "help.complete",
+    "help.messages",
+    "help.message",
+    "help.attachment",
+    "help.download",
+    "help.project",
+    "help.resume",
+    "help.recover",
     "status",
     "games.list",
     "presentation.localize",
@@ -120,6 +133,8 @@ pub struct State {
     pub local_apply_status: Option<String>,
     #[serde(default)]
     pub recovery_required: bool,
+    #[serde(default)]
+    pub help_import_id: Option<String>,
 }
 impl State {
     fn new(root: &Path, server: String) -> Self {
@@ -166,6 +181,7 @@ impl State {
             operation: None,
             action: "upload".into(),
             server_job: None,
+            help_import_id: None,
             cloud_head: None,
             conflicts: vec![],
             base_snapshot: None,
@@ -313,7 +329,12 @@ impl Router {
         if !response.ok() {
             let value: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
             if response.status == 429 || response.status >= 500 {
-                return Err(fail("NETWORK", value["error"]["message"].as_str().unwrap_or("云端暂时无法响应，请稍后重试。")));
+                return Err(fail(
+                    "NETWORK",
+                    value["error"]["message"]
+                        .as_str()
+                        .unwrap_or("云端暂时无法响应，请稍后重试。"),
+                ));
             }
             if path == "/presentation/localize" && response.status == 404 {
                 return Err(fail(
@@ -418,23 +439,22 @@ impl Router {
         if call.plugin_id != PLUGIN_ID
             || !matches!(
                 call.contribution_id.as_str(),
-                "gear-zero-sync.editor" | "gear-zero-sync.service"
+                "gear-zero-sync.editor" | "gear-zero-sync.service" | "gear-zero-sync.help"
             )
             || !METHODS.contains(&call.method.as_str())
         {
             return Err(fail("UNKNOWN_METHOD", "未知插件操作。"));
         }
-        let workspace = self
-            .0
-            .authorizer
-            .resolve_context(&call.context, &requester_of(ctx), FsAccess::Write)
-            .await?;
-        self.check_generation(generation)?;
-        if workspace.role != Role::Owner {
+        if self.0.authorizer.role_of(&requester_of(ctx)) != Some(Role::Owner) {
             return Err(fail("OWNER_REQUIRED", "只有本机 owner 可以同步项目。"));
         }
         let params = call.params.clone().unwrap_or_else(|| json!({}));
         let server = self.server()?;
+        if call.method.starts_with("help.") {
+            return self
+                .help_call(call, ctx, generation, &server, &params)
+                .await;
+        }
         match call.method.as_str() {
             "presentation.localize" => {
                 return self
@@ -448,7 +468,8 @@ impl Router {
                     Value::Null
                 };
                 return Ok(
-                    json!({"server":server,"connected":!account.is_null(),"name":account["name"],"accountId":account["id"]}),
+                    json!({"server":server,"connected":!account.is_null(),"name":account["name"],"accountId":account["id"],
+                           "canAssistRooms":account["canAssistRooms"],"capabilities":account["capabilities"]}),
                 );
             }
             "games.list" => {
@@ -509,6 +530,12 @@ impl Router {
             }
             _ => {}
         }
+        let workspace = self
+            .0
+            .authorizer
+            .resolve_context(&call.context, &requester_of(ctx), FsAccess::Write)
+            .await?;
+        self.check_generation(generation)?;
         if call.method == "project.directories" {
             let path = text(&params, "path")?;
             let mut directories = project::directories(Path::new(&workspace.root), path)?;
@@ -582,7 +609,7 @@ impl Router {
                 self.api(
                     &server,
                     "GET",
-                    &format!("/games/{}", text(binding, "gameId")?),
+                    &assistance::route(binding, &format!("/games/{}", text(binding, "gameId")?)),
                     None,
                     true,
                 )
@@ -610,7 +637,12 @@ impl Router {
             if state.action == "download" && state.head.is_none() {
                 return Err(fail("DOWNLOAD_PENDING", "请先完成下载，再确认构建配置。"));
             }
-            if state.server_job.is_some() && !matches!(state.server_status.as_deref(), Some("failed" | "cancelled" | "ready")) {
+            if state.server_job.is_some()
+                && !matches!(
+                    state.server_status.as_deref(),
+                    Some("failed" | "cancelled" | "ready")
+                )
+            {
                 return Err(fail("TASK_PENDING", "请先完成或取消上次上传。"));
             }
             state.build = serde_json::from_value(params["build"].clone())
@@ -634,7 +666,12 @@ impl Router {
             );
         }
         if call.method == "project.unbind" {
-            if state.server_job.is_some() && !matches!(state.server_status.as_deref(), Some("failed" | "cancelled" | "ready")) {
+            if state.server_job.is_some()
+                && !matches!(
+                    state.server_status.as_deref(),
+                    Some("failed" | "cancelled" | "ready")
+                )
+            {
                 return Err(fail("TASK_PENDING", "请先完成或取消上次上传。"));
             }
             state = State::new(&root, server);
@@ -645,8 +682,9 @@ impl Router {
             let op = operation_dir(&dir, &state)?;
             project::recover(&root, &op.join("local"), &op)?;
             state.recovery_required = false;
-            state.local_apply_status = (state.action == "upload" && state.server_status.as_deref() == Some("ready"))
-                .then(|| "pending".into());
+            state.local_apply_status = (state.action == "upload"
+                && state.server_status.as_deref() == Some("ready"))
+            .then(|| "pending".into());
             state.error = None;
             save(&dir.join("state.json"), &state)?;
             return Ok(json!({"recovered":true,"state":state}));
@@ -740,6 +778,12 @@ impl Router {
                 .binding
                 .as_ref()
                 .ok_or_else(|| fail("UPLOAD_FIRST", "请先上传游戏。"))?;
+            if binding["helpRequestId"].is_string() {
+                return Err(fail(
+                    "HELP_PRIVATE_ONLY",
+                    "协助仅回传私有试玩，由房主决定公开发布。",
+                ));
+            }
             let result = self
                 .api(
                     &server,
