@@ -1970,6 +1970,37 @@
       ],
       "additionalProperties": true
     },
+    "DeviceCertBody": {
+      "type": "object",
+      "properties": {
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "devicePublicKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "upk": {
+          "type": "string",
+          "minLength": 1
+        },
+        "issuedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "userId",
+        "deviceId",
+        "devicePublicKey",
+        "upk",
+        "issuedAt"
+      ],
+      "additionalProperties": true
+    },
     "DeviceInfo": {
       "type": "object",
       "properties": {
@@ -2021,6 +2052,13 @@
           "minLength": 1
         },
         "publicKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cert": {
+          "$ref": "#/$defs/DeviceCertBody"
+        },
+        "sig": {
           "type": "string",
           "minLength": 1
         }
@@ -3936,6 +3974,10 @@
         },
         "displayName": {
           "type": "string"
+        },
+        "upk": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [

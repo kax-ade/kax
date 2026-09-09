@@ -70,6 +70,13 @@ export const signin = {
     proofVerifying: "正在验证你不是机器人",
   },
 
+  awaitApproval: {
+    title: "在你已在用的机器上添加这台机器",
+    body: "在已登录这个账户的机器上打开「设置 > 账户」，批准这台机器。",
+    codeLabel: "请核对这串数字与那边显示的一致",
+    waiting: "正在等待批准。可以保持这个界面打开，批准后会自动继续。",
+  },
+
   recoveryStep: {
     saveTitle: "保存这个恢复码",
     saveBody: "请保存这个恢复码。如果你丢失了所有设备，它是恢复会话的唯一途径。",
@@ -83,6 +90,8 @@ export const signin = {
     recoverBody: "此账户已有恢复密钥。请使用你的恢复码在此设备上解锁恢复功能。",
     recoverStartCta: "使用恢复码恢复",
     skipCta: "不设置恢复直接继续",
+    skipCost:
+      "跳过之后你仍然是登录状态，但一旦有另一台机器完成设置，这台机器就无法打开会话中的数据。你可以稍后在「设置 > 账户」里再来处理。",
     codeLabel: "恢复码",
     codeAria: "恢复码",
     incorrectCode: "恢复码不正确",

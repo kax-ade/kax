@@ -303,6 +303,33 @@ func (s *Session) RevokeDevice(ctx context.Context, deviceID string, at time.Tim
 	return nil
 }
 
+// SetDeviceCert stores the account root's signature over a device key.
+//
+// Callers must have taken OwnDevice first -- that is the authorization, and this performs none, in
+// the same division RevokeDevice documents. Ownership is what makes this safe to expose: the
+// signature is over a *device* key, and only the account that owns that device has any business
+// asserting whose it is.
+//
+// # Nothing here validates the certificate, and that is not an oversight
+//
+// The signing key is the user's root, whose secret half this service never receives, so it could
+// not verify one if it wanted to -- and a partial check (is it JSON, does it name this device)
+// would be worse than none: it would read as validation to every caller while proving nothing
+// about the signature, which is the only part that matters. The bytes are stored verbatim for the
+// reason migration 00014 gives: a verifier has to hash exactly what the issuer hashed.
+//
+// Unconditional on any existing value. Re-certifying is ordinary -- a root reset, or a second
+// device re-issuing one that was lost -- and refusing a replacement would leave a device stuck
+// with a certificate naming a root the account no longer uses.
+func (s *Session) SetDeviceCert(ctx context.Context, deviceID, cert, sig string) error {
+	if _, err := s.tx.ExecContext(ctx,
+		`UPDATE public."Device" SET "cert" = $2, "certSig" = $3 WHERE "id" = $1`,
+		deviceID, cert, sig); err != nil {
+		return fmt.Errorf("accounts: storing a device certificate: %w", err)
+	}
+	return nil
+}
+
 // RefreshToken is the projection the refresh flow needs.
 type RefreshToken struct {
 	UserID    string

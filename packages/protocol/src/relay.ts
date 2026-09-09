@@ -505,9 +505,62 @@ export type RoomRequest = z.infer<typeof RoomRequest>;
  * join filters `id <> ''`, so it cannot happen; a consumer that wants to be sure should collapse by
  * id rather than assume, as `cadre-forwarder`'s `devices_of` does.
  */
+/**
+ * What a device certificate asserts, and the exact bytes that get signed.
+ *
+ * # Why every field is in here
+ *
+ * A signature is only as narrow as the statement it covers, and each member closes a substitution
+ * that would otherwise be free to anyone holding one valid certificate:
+ *
+ * - `userId` — without it, a certificate issued for one account verifies for another under the
+ *   same root, which matters the moment one human holds two accounts.
+ * - `deviceId` and `devicePublicKey` — both, because they are the two halves a relay could
+ *   mismatch. Signing the key alone lets a relay re-file it under a different device row; signing
+ *   the id alone lets it swap the key underneath.
+ * - `upk` — the root the issuer *believed* it was signing under. A daemon pins one; a certificate
+ *   naming a different root is a certificate from a different account generation, and this is what
+ *   makes that visible rather than a signature that simply fails to verify for unclear reasons.
+ * - `issuedAt` — not an expiry (these do not expire; revocation is the device row's `revokedAt`),
+ *   but it makes two certificates for one device orderable, which is what an audit needs.
+ *
+ * # Canonical JSON, and why the ordering is written down
+ *
+ * The signed bytes are `JSON.stringify` over the members **in the order declared here**, which is
+ * the order `Object.keys` yields for an object literal built in this order. Two implementations
+ * that serialise the same values differently produce different bytes and every verification fails,
+ * so the order is part of the format rather than an implementation detail. Anything that
+ * re-orders these fields is a breaking change to the wire.
+ */
+export const DeviceCertBody = z.object({
+  userId: UserId,
+  deviceId: z.string().min(1),
+  devicePublicKey: z.string().min(1),
+  upk: z.string().min(1),
+  issuedAt: Timestamp,
+});
+export type DeviceCertBody = z.infer<typeof DeviceCertBody>;
+
 export const DeviceKey = z.object({
   deviceId: z.string().min(1).optional(),
   publicKey: z.string().min(1),
+  /**
+   * The account root's signature over this device key, and the thing that makes the key mean
+   * anything.
+   *
+   * Without it, "whose devices are these" is a question only the relay answers, so a relay that
+   * added a row to its own device table would be sealed a key grant by every daemon that trusted
+   * the list. The signature is made by the user's root (whose public half is
+   * `User.recoveryPublicKey`), which the relay does not hold and therefore cannot forge.
+   *
+   * `sig` is over the canonical JSON of {@link DeviceCertBody}, base64. Optional, and absent means
+   * **uncertified rather than invalid**: every device enrolled before certificates existed has no
+   * signature, and a daemon that refused those outright would stop sealing to the whole existing
+   * fleet on upgrade. What a daemon does with an uncertified device is its own policy -- see
+   * `cadre-forwarder`'s pinning -- and the migration path is that it warns before it refuses.
+   */
+  cert: DeviceCertBody.optional(),
+  sig: z.string().min(1).optional(),
 });
 export type DeviceKey = z.infer<typeof DeviceKey>;
 
@@ -525,6 +578,20 @@ export const MachineOwnerResponse = z.object({
   publicKey: z.string().min(1), // owner ed25519 (b64), the oldest live device
   devices: z.array(DeviceKey).optional(),
   displayName: z.string(),
+  /**
+   * The owner's root public key (`User.recoveryPublicKey`), which is what a device certificate is
+   * verified against.
+   *
+   * Sent so a daemon can *pin* it at enrolment and compare on every later read. Note what pinning
+   * defends against and what it does not: the relay hands this out, so a hostile relay can lie the
+   * first time. What it cannot do is lie **differently later** -- a daemon that recorded the value
+   * at enrolment will not accept a substituted root afterwards, which is what turns "trust the
+   * relay forever" into "trust it once, on a machine the operator was standing at".
+   *
+   * Optional because a relay predating it sends nothing, and an account that never provisioned
+   * recovery has no root at all.
+   */
+  upk: z.string().min(1).optional(),
 });
 export type MachineOwnerResponse = z.infer<typeof MachineOwnerResponse>;
 

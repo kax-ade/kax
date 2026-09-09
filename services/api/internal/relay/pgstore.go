@@ -253,16 +253,30 @@ func (s *PostgresStore) FindUserIdentity(ctx context.Context, userID string) (Us
 // device-code approval), and filtered anyway, because the old code did not depend on that and this
 // should not either. Raised by an independent review.
 //
+// `json_strip_nulls` is what keeps an *uncertified* device distinguishable from one carrying a
+// certificate that is literally `null`. Without it `json_build_object` emits `"cert": null`, which
+// decodes into a `json.RawMessage` holding the four bytes `null` -- non-empty, so `omitempty` keeps
+// it, and the wire then carries `"cert": null` against a schema that types the field optional. The
+// stripped form omits the key, which is what "this device has no certificate" is supposed to look
+// like. Every other key in the object is NOT NULL and filtered non-empty, so nothing else can be
+// removed by it.
+//
+// `d."cert"::json` rather than the raw text: the column stores the canonical JSON body verbatim, and
+// without the cast it would be embedded as a *string* containing JSON. A verifier would then have to
+// know to unquote it before hashing, which is exactly the kind of asymmetry that makes every
+// signature in the fleet fail for a reason nobody can see.
 // An empty `id` is filtered for a second reason: `""` is the *legacy* `granteeDeviceId`, so a
 // device advertised under it would put its grant on the row every pre-#180 grant already occupies.
-const directoryUserColumns = `u."id", u."displayName", COALESCE((
-	SELECT json_agg(json_build_object('deviceId', d."id", 'publicKey', d."publicKey")
-	                ORDER BY d."createdAt" ASC, d."id" ASC)
+const directoryUserColumns = `u."id", u."displayName", COALESCE(u."recoveryPublicKey", ''), COALESCE((
+	SELECT json_strip_nulls(json_agg(json_build_object(
+	                  'deviceId', d."id", 'publicKey', d."publicKey",
+	                  'cert', d."cert"::json, 'sig', d."certSig")
+	                ORDER BY d."createdAt" ASC, d."id" ASC))
 	  FROM public."Device" d
 	 WHERE d."userId" = u."id" AND d."revokedAt" IS NULL
 	   AND d."id" <> '' AND d."publicKey" <> ''), '[]')`
 
-// scanDeviceKeys decodes what directoryUserColumns' third column carries.
+// scanDeviceKeys decodes what directoryUserColumns' last column carries.
 //
 // A decode failure is an error rather than an empty set, and that is the whole reason this is a
 // function. `[]` reads to every caller as "this person has no key", which is a *revocation*: the
@@ -304,7 +318,7 @@ func (s *PostgresStore) FindUser(ctx context.Context, userID string) (User, erro
 	err := s.reader.queryRow(ctx,
 		`SELECT `+directoryUserColumns+` FROM public."User" u WHERE u."id" = $1`,
 		userID,
-	).Scan(&user.ID, &user.DisplayName, &devices)
+	).Scan(&user.ID, &user.DisplayName, &user.RootPublicKey, &devices)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, fmt.Errorf("%w: user %q", ErrNotFound, userID)
 	}

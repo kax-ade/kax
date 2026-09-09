@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { dismissSyncNotice, focusSyncProject, getSyncNotices, subscribeSyncNotices } from "../plugins/gearZeroSyncTasks.js";
 import { useSessionState, useStoreApi } from "../react/context.js";
 import { openPlugin } from "./openPlugin.js";
@@ -9,6 +9,7 @@ export function GearZeroSyncNotice() {
   const store = useStoreApi();
   const [error, setError] = useState("");
   const notice = all.find(n => n.identity.contextId === contextId);
+  useEffect(() => setError(""), [notice?.key]);
   if (!notice) return null;
   return <div role="status" className="flex flex-wrap items-center gap-3 border-b border-border bg-card px-4 py-2 text-sm">
     <span className="min-w-0 flex-1 break-words">Gear Zero Sync · {notice.title}：{notice.message}</span>

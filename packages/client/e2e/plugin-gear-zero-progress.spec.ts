@@ -24,6 +24,14 @@ for (const width of [1280, 720]) {
     await view.locator("#progress-card").scrollIntoViewIfNeeded();
     expect(await view.locator("main").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     await iframe.screenshot({ path: `screenshots/gear-zero-progress-${width}.png` });
+    await page.evaluate(() => {
+      const now = new Date().toISOString();
+      window.__gearZeroSyncFixture!({ progress: { stage: "saving_source", completedFiles: 384, totalFiles: 689, completedBytes: 1000, totalBytes: 2000,
+        startedAt: now, stageStartedAt: now, updatedAt: now } }, true);
+    });
+    await expect(view.locator("#progress-detail")).toContainText("384/689");
+    await expect(view.locator("#sync-progress")).toHaveAttribute("max", "689");
+    await iframe.screenshot({ path: `screenshots/gear-zero-source-progress-${width}.png` });
     await page.evaluate(() => window.__gearZeroSyncFixture!({ progress: null, phaseStartedAt: Date.now() - 310000 }, true));
     await expect(view.locator("#progress-hint")).toContainText("处理时间较长");
     await view.getByRole("button", { name: "查看诊断信息" }).focus();
