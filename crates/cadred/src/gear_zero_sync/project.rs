@@ -74,7 +74,9 @@ pub fn safe(path: &str) -> Result<()> {
     {
         return Err(fail(
             "INVALID_PATH",
-            "路径必须位于项目内，且不能包含缓存或凭据目录。",
+            &format!(
+                "路径不受支持：{path}。必须位于项目内，且不能包含缓存、凭据目录或特殊控制字符。"
+            ),
         ));
     }
     if secret(path) {
@@ -151,13 +153,63 @@ pub fn directories(workspace: &Path, relative: &str) -> Result<Vec<String>> {
     Ok(names)
 }
 
+fn generated(path: &str, build: &Build) -> bool {
+    path.split('/').any(|part| {
+        matches!(
+            part.to_lowercase().as_str(),
+            ".git"
+                | ".godot"
+                | ".cadre"
+                | ".gear-zero"
+                | "node_modules"
+                | "target"
+                | ".cache"
+                | ".ds_store"
+                | ".ssh"
+                | ".aws"
+                | ".gnupg"
+        )
+    }) || build.kind != "static"
+        && build.output_dir != "."
+        && (path == build.output_dir || path.starts_with(&format!("{}/", build.output_dir)))
+}
+
+pub fn selected_source(path: &str, build: &Build, tracked: &BTreeSet<String>) -> bool {
+    !generated(path, build)
+        || tracked.contains(path)
+        || tracked
+            .range(format!("{path}/")..)
+            .next()
+            .is_some_and(|p| p.starts_with(&format!("{path}/")))
+}
+
 pub fn scan(
     root: &Path,
     build: &Build,
     playable: bool,
     source_paths: &BTreeSet<String>,
 ) -> Result<Vec<File>> {
+    let rules = if playable {
+        super::ignore::Rules::default()
+    } else {
+        super::ignore::Rules::read_for(root, build, source_paths)?
+    };
+    scan_scoped(root, build, playable, source_paths, &rules)
+}
+
+pub fn scan_scoped(
+    root: &Path,
+    build: &Build,
+    playable: bool,
+    source_paths: &BTreeSet<String>,
+    rules: &super::ignore::Rules,
+) -> Result<Vec<File>> {
     check_build(build)?;
+    let mut ignored = if playable {
+        None
+    } else {
+        Some(super::ignore::Matcher::new(rules)?)
+    };
     let mut out = Vec::new();
     let mut queue = vec![root.to_owned()];
     let mut seen = BTreeSet::new();
@@ -173,31 +225,26 @@ pub fn scan(
                 .ok_or_else(|| fail("PATH_ENCODING", "文件名必须是 UTF-8。"))?
                 .replace('\\', "/");
             let name = entry.file_name().to_string_lossy().to_lowercase();
-            let excluded = rel.split('/').any(|part| {
-                matches!(
-                    part.to_lowercase().as_str(),
-                    ".git"
-                        | ".godot"
-                        | ".cadre"
-                        | ".gear-zero"
-                        | "node_modules"
-                        | "target"
-                        | ".cache"
-                        | ".ds_store"
-                        | ".ssh"
-                        | ".aws"
-                        | ".gnupg"
-                )
-            }) || secret(&rel) && name != ".gitmodules"
-                || build.kind != "static"
-                    && build.output_dir != "."
-                    && (rel == build.output_dir
-                        || rel.starts_with(&format!("{}/", build.output_dir)));
+            let kind = entry.file_type().map_err(io)?;
+            // Explicit project rules take precedence over historic cloud paths.
+            // Prune before stat/read/count, including large excluded directories.
+            if let Some(matcher) = &mut ignored {
+                if matcher.excludes(&rel, kind.is_dir())? {
+                    continue;
+                }
+            }
+            let excluded = !selected_source(&rel, build, source_paths)
+                || secret(&rel) && name != ".gitmodules";
             // Keep cloud-tracked source even under ordinary cache/output names,
             // but never adopt untracked generated siblings in those directories.
             if !playable
                 && excluded
                 && !source_paths.contains(&rel)
+                && !rules.files.contains_key(&rel)
+                && !rules
+                    .files
+                    .keys()
+                    .any(|p| p.starts_with(&format!("{rel}/")))
                 && !source_paths
                     .range(format!("{rel}/")..)
                     .next()
@@ -206,7 +253,6 @@ pub fn scan(
                 continue;
             }
             safe(&rel)?;
-            let kind = entry.file_type().map_err(io)?;
             if kind.is_symlink() {
                 return Err(fail("SYMLINK", &format!("不能同步符号链接：{rel}")));
             }
@@ -222,11 +268,27 @@ pub fn scan(
             }
             let size = entry.metadata().map_err(io)?.len();
             total += size;
-            if size > MAX_FILE
-                || total > MAX_TOTAL
-                || out.len() >= if playable { 2000 } else { 20000 }
-            {
-                return Err(fail("PROJECT_TOO_LARGE", "项目超过上传文件或大小上限。"));
+            if size > MAX_FILE {
+                return Err(fail(
+                    "PROJECT_FILE_TOO_LARGE",
+                    &format!(
+                        "单文件超限：{rel} 为 {:.2} MiB，上限 256 MiB。",
+                        size as f64 / 1048576.0
+                    ),
+                ));
+            }
+            if total > MAX_TOTAL {
+                return Err(fail("PROJECT_TOTAL_TOO_LARGE", &format!("总大小超限：扫描至 {rel} 时累计 {:.2} MiB，上限 512 MiB。请在 .gitignore 中排除验收产物。", total as f64 / 1048576.0)));
+            }
+            let limit = if playable { 2000 } else { 20000 };
+            if out.len() >= limit {
+                return Err(fail(
+                    "PROJECT_FILES_TOO_MANY",
+                    &format!(
+                        "文件数量超限：扫描至 {rel} 时至少 {} 个，上限 {limit} 个。",
+                        out.len() + 1
+                    ),
+                ));
             }
             if !seen.insert(rel.to_lowercase()) {
                 return Err(fail("CASE_COLLISION", "文件名仅大小写不同，无法安全同步。"));
@@ -322,6 +384,7 @@ fn replace_tree(root: &Path, source: &Path, files: &[File]) -> Result<()> {
 }
 
 /// All three trees are explicit snapshots; this repository is never the user's.
+#[cfg(test)]
 pub fn merge(
     base: &Path,
     local: &Path,
@@ -330,14 +393,40 @@ pub fn merge(
     build: &Build,
     source_paths: &BTreeSet<String>,
 ) -> Result<Vec<String>> {
+    merge_scoped(
+        base,
+        local,
+        cloud,
+        result,
+        build,
+        source_paths,
+        &super::ignore::Rules::read(local)?,
+    )
+}
+
+pub fn merge_scoped(
+    base: &Path,
+    local: &Path,
+    cloud: &Path,
+    result: &Path,
+    build: &Build,
+    source_paths: &BTreeSet<String>,
+    rules: &super::ignore::Rules,
+) -> Result<Vec<String>> {
+    let files = |root: &Path| -> Result<Vec<File>> {
+        Ok(scan_scoped(root, build, false, source_paths, rules)?
+            .into_iter()
+            .filter(|f| !super::ignore::is_rule_file(&f.path))
+            .collect())
+    };
     std::fs::create_dir_all(result).map_err(io)?;
     run(result, &["init", "--quiet"])?;
-    replace_tree(result, base, &scan(base, build, false, source_paths)?)?;
+    replace_tree(result, base, &files(base)?)?;
     run(result, &["branch", "cloud"])?;
     run(result, &["branch", "-M", "local"])?;
-    replace_tree(result, local, &scan(local, build, false, source_paths)?)?;
+    replace_tree(result, local, &files(local)?)?;
     run(result, &["checkout", "--quiet", "cloud"])?;
-    replace_tree(result, cloud, &scan(cloud, build, false, source_paths)?)?;
+    replace_tree(result, cloud, &files(cloud)?)?;
     run(result, &["checkout", "--quiet", "local"])?;
     let out = git(
         result,
@@ -355,9 +444,9 @@ pub fn merge(
     }
     let mut paths = BTreeSet::new();
     let mut moved: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let candidates = scan(local, build, false, source_paths)?
+    let candidates = files(local)?
         .into_iter()
-        .chain(scan(cloud, build, false, source_paths)?)
+        .chain(files(cloud)?)
         .collect::<Vec<_>>();
     for path in conflicts {
         if local.join(&path).exists() || cloud.join(&path).exists() {
@@ -384,6 +473,7 @@ pub fn merge(
         moved.entry(original.path.clone()).or_default().push(path);
     }
     super::save(&result.join(".gear-zero/conflicts.json"), &moved)?;
+    rules.write(result)?;
     Ok(paths.into_iter().collect())
 }
 
@@ -415,6 +505,7 @@ pub fn remove_merged_path(merged: &Path, path: &str) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(test)]
 pub fn choose_tree(
     merged: &Path,
     source: &Path,
@@ -422,13 +513,33 @@ pub fn choose_tree(
     build: &Build,
     source_paths: &BTreeSet<String>,
 ) -> Result<()> {
+    choose_tree_scoped(
+        merged,
+        source,
+        path,
+        build,
+        source_paths,
+        &super::ignore::Rules::read(merged)?,
+    )
+}
+pub fn choose_tree_scoped(
+    merged: &Path,
+    source: &Path,
+    path: &str,
+    build: &Build,
+    source_paths: &BTreeSet<String>,
+    rules: &super::ignore::Rules,
+) -> Result<()> {
     let prefix = format!("{path}/");
-    let files: Vec<_> = scan(source, build, false, source_paths)?
+    let files: Vec<_> = scan_scoped(source, build, false, source_paths, rules)?
         .into_iter()
-        .filter(|f| f.path == path || f.path.starts_with(&prefix))
+        .filter(|f| {
+            !super::ignore::is_rule_file(&f.path) && (f.path == path || f.path.starts_with(&prefix))
+        })
         .collect();
     remove_merged_path(merged, path)?;
     copy_snapshot(source, merged, &files)?;
+    rules.write(merged)?;
     clear_conflict_artifacts(merged, path)
 }
 
@@ -487,6 +598,7 @@ fn file_state(path: &Path, relative: &str) -> Result<Option<File>> {
 
 /// Keep backups and a journal until every conditional write completes. Recovery
 /// refuses to overwrite a file edited since the interrupted write.
+#[cfg(test)]
 pub fn apply(
     root: &Path,
     before_root: &Path,
@@ -495,9 +607,32 @@ pub fn apply(
     build: &Build,
     source_paths: &BTreeSet<String>,
 ) -> Result<()> {
-    let before = scan(before_root, build, false, source_paths)?;
-    let after = scan(after_root, build, false, source_paths)?;
-    if scan(root, build, false, source_paths)? != before {
+    apply_scoped(
+        root,
+        before_root,
+        after_root,
+        dir,
+        build,
+        source_paths,
+        &super::ignore::Rules::read(after_root)?,
+    )
+}
+pub fn apply_scoped(
+    root: &Path,
+    before_root: &Path,
+    after_root: &Path,
+    dir: &Path,
+    build: &Build,
+    source_paths: &BTreeSet<String>,
+    rules: &super::ignore::Rules,
+) -> Result<()> {
+    let before = scan_scoped(before_root, build, false, source_paths, rules)?;
+    let after = scan_scoped(after_root, build, false, source_paths, rules)?;
+    let current = scan_scoped(root, build, false, source_paths, rules)?;
+    if current == after {
+        return Ok(());
+    }
+    if current != before {
         return Err(fail("LOCAL_CHANGED", "本地文件已变化，请重新拉取并合并。"));
     }
     let mut journal = Journal {

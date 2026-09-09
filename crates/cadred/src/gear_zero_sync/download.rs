@@ -139,6 +139,7 @@ impl Router {
         state.presentation = None;
         state.binding = Some(binding);
         state.account_id = Some(account_id.into());
+        state.ignore_supported = account["capabilities"]["sourceIgnoreVersion"] == 1;
         state.operation = Some(uuid::Uuid::new_v4().simple().to_string());
         state.action = "download".into();
         state.phase = "downloading".into();
