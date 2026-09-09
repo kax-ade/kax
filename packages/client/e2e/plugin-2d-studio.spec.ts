@@ -1,6 +1,7 @@
 import { test, expect } from './_fixtures.js';
 import { gotoScenario } from './_ready.js';
 import { canvasPixels, drawPixel, decodePng } from './_pixels.js';
+import { openAssetStudio } from './_plugin-menu.js';
 import type { Page } from '@playwright/test';
 async function studio(page: Page) {
   await gotoScenario(page, 'buddy-plugin-pane-open');
@@ -50,8 +51,7 @@ test('AI candidates require explicit acceptance and an accepted result is a new 
   await view.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.__cadre2dFixture!.writes)).toBe(1);
   await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
-  await page.getByRole('button', { name: 'Plugins', exact: true }).click();
-  await page.getByRole('menuitem', { name: '2D Asset Studio', exact: true }).click();
+  await openAssetStudio(page);
   await expect(view.getByRole('button', { name: 'Select layer AI candidate', exact: true })).toBeVisible();
   await view.getByRole('button', { name: 'AI & History', exact: true }).click();
   await expect(view.locator('.studio2d-history')).toHaveCount(1);
@@ -95,8 +95,7 @@ test('late AI candidates never apply to a newer edit and accepted drafts survive
   await expect(view.getByRole('alert')).toContainText('earlier document state');
   expect(await canvasPixels(canvas)).toEqual(edited);
   await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
-  await page.getByRole('button', { name: 'Plugins', exact: true }).click();
-  await page.getByRole('menuitem', { name: '2D Asset Studio', exact: true }).click();
+  await openAssetStudio(page);
   await expect.poll(() => canvasPixels(canvas)).toEqual(edited);
 });
 test('a high-entropy 4K image crosses the segmented bridge and saves at its original dimensions', async ({ page }) => {
