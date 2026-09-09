@@ -2,6 +2,7 @@ import type { StoreApi } from "zustand/vanilla";
 import type {
   CheckoutCreateRequest,
   ClientCommandMsg,
+  CustomModelInput,
   PermissionMode,
   MachineInfo,
   MachineModel,
@@ -461,6 +462,35 @@ export interface Controller {
    */
   interrupt(sessionId: string): void;
   /**
+   * Ask the vendor for a session's MCP roster again — the refresh control in the MCP column.
+   *
+   * A **re-query, not a reconnect**: it reports where the servers stand, and a server that failed
+   * to start is still failed afterwards. Only `codex` can be asked at all
+   * ({@link vendorCanRequeryMcp}), which the panel checks before drawing the control rather than
+   * discovering from a refusal — the daemon's answer arrives as a transcript error, not as a
+   * resolved promise, so a button that learns from the refusal is a button that looks broken.
+   *
+   * Nothing here is optimistic, for the reason {@link interrupt} gives: the roster moves when the
+   * daemon publishes an `mcp_status`, never on the click.
+   */
+  refreshMcp(sessionId: string): void;
+  /**
+   * Restart the agent process on the binding it already has, resuming the conversation — what the
+   * MCP column offers where a re-query is impossible, because starting the CLI again is the only
+   * thing that reconnects a failed MCP server.
+   *
+   * `restart: true` with `acceptTier: "T1"`, and both halves are load-bearing. The flag exists
+   * because a rebind that changes nothing is priced `null` and does nothing, so a restart cannot be
+   * expressed by sending a binding back to itself. The tier is the client asserting that the user
+   * was told the agent restarts — the daemon computes the real tier and refuses anything above what
+   * the caller consented to, so this must not be sent without a confirmation in front of it.
+   *
+   * Deliberately not `interrupt: true`: a rebind requires idle, and stopping a turn somebody is
+   * waiting on is a second destructive act that needs its own consent. The daemon refuses with a
+   * reason the transcript shows.
+   */
+  restartAgent(sessionId: string): void;
+  /**
    * Change the model a live conversation uses, in place — the composer's model picker.
    *
    * `session.setModel` and not `session.rebind`, and that is the whole reason this is one line: the
@@ -661,7 +691,14 @@ export interface Controller {
   writeMachineModels(
     machineId: string,
     vendor: Vendor,
-    ids: readonly string[],
+    /**
+     * The complete set of user-added models for `vendor`. An empty array removes them all.
+     *
+     * **Models rather than ids**, because a custom row now carries a name — see
+     * {@link CustomModelInput}. The command is sent with `ids` beside them, derived from this list,
+     * so a daemon older than the `models` field stores exactly what it always did.
+     */
+    models: readonly CustomModelInput[],
     expectedVersion?: string,
     /**
      * The model this machine should start `vendor` with when a spawn names none.
@@ -4395,6 +4432,32 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.stop") }) },
       );
     },
+    refreshMcp(sessionId) {
+      const { userId } = store.getState();
+      send(
+        { type: "session.mcp.refresh", sessionId, userId },
+        // A refresh that never left has to say so. The roster is unchanged either way, so silence
+        // is indistinguishable from a vendor that answered with the same list — which is exactly
+        // the ambiguity the control exists to remove.
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.mcpRefresh") }) },
+      );
+    },
+    restartAgent(sessionId) {
+      send(
+        {
+          type: "session.rebind",
+          sessionId,
+          // Nothing but the restart: every other field of a target describes a difference, and this
+          // asks for the binding it already has, started again.
+          to: { restart: true },
+          acceptTier: "T1",
+          // See the interface: a rebind requires idle, and interrupting a turn is a second
+          // destructive act with its own consent. The daemon's refusal reaches the transcript.
+          interrupt: false,
+        },
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.restart") }) },
+      );
+    },
     setPermissionMode(sessionId, mode) {
       const { userId } = store.getState();
       send(
@@ -4605,10 +4668,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         modelRefreshTimeoutMs,
       );
     },
-    writeMachineModels(machineId, vendor, ids, expectedVersion, defaultModel) {
-      // `[...ids]`, because the command is validated as a mutable array and the caller's list is
-      // `readonly` by signature -- and because a caller must not be able to change what was sent
-      // after the frame is queued.
+    writeMachineModels(machineId, vendor, models, expectedVersion, defaultModel) {
+      // Copied rather than passed through, because the command is validated as a mutable array and
+      // the caller's list is `readonly` by signature -- and because a caller must not be able to
+      // change what was sent after the frame is queued.
       return askModels(
         machineId,
         `machine.models.write ${machineId}`,
@@ -4616,7 +4679,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           type: "machine.models.write",
           machineId,
           vendor,
-          ids: [...ids],
+          /*
+            **Both fields, always, and they are the same list.**
+
+            `ids` is what a daemon older than the `models` field reads, and it is still required by
+            the command — so sending only `models` would be a write that such a daemon parses as
+            "remove every custom model". Deriving it here rather than asking the caller for two
+            lists is what stops the two ever disagreeing; see `MachineModelsWriteCmd.models`.
+          */
+          ids: models.map((model) => model.id),
+          models: models.map((model) => ({
+            id: model.id,
+            // Spread for the reason `expectedVersion` is below: the field is `.optional()`, and a
+            // transport that serialises `undefined` as `null` would fail the daemon's parse rather
+            // than mean "no name".
+            ...(model.name === undefined ? {} : { name: model.name }),
+          })),
           // Spread rather than always-present: the field is `.optional()` on the command, and
           // sending `expectedVersion: undefined` through a transport that serialises `undefined` as
           // `null` would fail the daemon's parse rather than mean "no token".

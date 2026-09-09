@@ -5,6 +5,256 @@ import { SyncView } from "./view.ts";
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 20));
 
+test("scope review keeps migration explicit and confirms the displayed revision", async t => {
+  const scope = { revision: "scope-one", rules: { files: { ".gitignore": "artifacts/\n" } }, local: { files: { ".gitignore": "artifacts/\n" } }, cloud: { files: {} }, conflict: false, ruleConflicts: [], confirmed: false, excludedPaths: ["artifacts/<img src=x>.webm"], addedPaths: ["assets/reentered.png"] };
+  const { document, calls } = await setup(t, { phase: "scope", scope });
+  assert.equal(document.querySelector("#scope-review").hidden, false);
+  assert.equal(document.querySelector("#upload").disabled, true);
+  assert.equal(document.querySelector("#cancel").disabled, false);
+  assert.equal(document.querySelector("#resume").disabled, true);
+  assert.match(document.querySelector("#scope-summary").textContent, /1 个文件退出同步/);
+  assert.equal(document.querySelectorAll("#scope-paths img").length, 0);
+  assert.equal(calls.some(c => c.method === "scope.confirm"), false);
+  document.querySelector("#scope-confirm").click(); await tick();
+  const { project, revision } = calls.find(c => c.method === "scope.confirm").params;
+  assert.deepEqual({ project, revision }, { project: ".", revision: "scope-one" });
+  assert.equal(calls.some(c => c.method === "task.start" && c.params.action === "resume"), true);
+});
+
+test("rule conflict selection does not confirm scope or resume the operation", async t => {
+  const scope = { revision: "conflict-one", rules: { files: { ".gitignore": "artifacts/" } }, local: { files: { ".gitignore": "artifacts/" } }, cloud: { files: { ".gitignore": "captures/" } }, conflict: true, ruleConflicts: [".gitignore"], confirmed: false, excludedPaths: [], addedPaths: [] };
+  const { document, calls } = await setup(t, { phase: "scope", scope });
+  assert.equal(document.querySelector("#scope-confirm").hidden, true);
+  assert.match(document.querySelector("#scope-diff").textContent, /captures/);
+  document.querySelector("#scope-cloud").click(); await tick();
+  assert.equal(calls.find(c => c.method === "scope.confirm").params.choice, "cloud");
+  assert.equal(calls.some(c => c.method === "task.start"), false);
+});
+
+test("accepted manual rules remain editable before final scope confirmation", async t => {
+  const scope = { revision: "edited", rules: { files: { ".gitignore": "accepted.tmp\n" } }, local: { files: { ".gitignore": "old.tmp\n" } }, cloud: { files: {} }, conflict: false, ruleConflicts: [], confirmed: false, excludedPaths: [], addedPaths: [] };
+  const { document, calls, view } = await setup(t, { phase: "scope", scope });
+  assert.equal(document.querySelector("#scope-conflict").hidden, false);
+  assert.equal(document.querySelector("#scope-editor").value, "accepted.tmp\n");
+  document.querySelector("#scope-editor").value = "corrected.tmp\n";
+  document.querySelector("#scope-manual").click(); await tick();
+  const call = calls.find(c => c.method === "scope.confirm");
+  assert.equal(call.params.path, ".gitignore");
+  assert.equal(call.params.content, "corrected.tmp\n");
+  assert.equal(calls.some(c => c.method === "task.start"), false);
+});
+
+test("source check failure remains visible in the file summary", async t => {
+  const { document } = await setup(t, {}, 0, method => method === "project.inspect" ? { ok: false, error: { message: "总大小超限：513 MiB，上限 512 MiB。" } } : undefined);
+  assert.match(document.querySelector("#file-summary").textContent, /513 MiB/);
+  assert.equal(document.querySelector("#files").children.length, 0);
+});
+
+test("finalizing distinguishes completed upload, real cloud progress and last successful check", async t => {
+  const now = Date.now();
+  const { document } = await setup(t, { phase: "finalizing", serverJob: "job", phaseStartedAt: now - 83000,
+    lastCheckedAt: now - 3000, serverStatus: "committing",
+    uploadProgress: { completedFiles: 692, totalFiles: 692, completedBytes: 2000, totalBytes: 2000 },
+    progress: { stage: "validating", completedFiles: 428, totalFiles: 692, completedBytes: 1000, totalBytes: 2000,
+      startedAt: new Date(now - 83000).toISOString(), stageStartedAt: new Date(now - 80000).toISOString(), updatedAt: new Date(now - 3000).toISOString() } });
+  assert.match(document.querySelector("#upload-summary").textContent, /692\/692/);
+  assert.match(document.querySelector("#progress-detail").textContent, /428\/692/);
+  assert.equal(document.querySelector("#sync-progress").value, 428);
+  assert.doesNotMatch(document.querySelector("#version").textContent, /尚未上传/);
+  assert.match(document.querySelector("#progress-timing").textContent, /查询成功/);
+  assert.equal(document.querySelector("#cancel").hidden, true);
+  assert.equal(document.querySelector("#recover").hidden, true);
+  assert.equal(document.querySelector("#task-log").open, false);
+});
+
+test("old server shows honest indeterminate progress and a slow task is not called failed", async t => {
+  const { document } = await setup(t, { phase: "finalizing", serverJob: "job", phaseStartedAt: Date.now() - 310000 });
+  assert.equal(document.querySelector("#sync-progress").hasAttribute("value"), false);
+  assert.match(document.querySelector("#progress-hint").textContent, /处理时间较长/);
+  assert.equal(document.querySelector("#diagnostics").hidden, false);
+  assert.doesNotMatch(document.querySelector("#phase").textContent, /失败/);
+});
+
+test("source saving displays its own verified file totals", async t => {
+  const now = new Date().toISOString();
+  const { document } = await setup(t, { phase: "finalizing", serverJob: "job", serverStatus: "committing",
+    progress: { stage: "saving_source", completedFiles: 428, totalFiles: 697, completedBytes: 1000, totalBytes: 2000,
+      startedAt: now, stageStartedAt: now, updatedAt: now } });
+  assert.match(document.querySelector("#progress-detail").textContent, /428\/697/);
+  assert.equal(document.querySelector("#sync-progress").value, 428);
+  assert.equal(document.querySelector("#sync-progress").max, 697);
+});
+
+test("completed upload stays uploaded after a server validation failure", async t => {
+  const { document } = await setup(t, { phase: "interrupted", serverStatus: "failed", serverJob: "job",
+    uploadProgress: { completedFiles: 692, totalFiles: 692, completedBytes: 2000, totalBytes: 2000 } });
+  assert.equal(document.querySelector("#version").textContent, "文件已上传");
+  assert.equal(document.querySelector("#upload").textContent, "重新上传");
+  assert.equal(document.querySelector("#upload").disabled, false);
+});
+
+test("a long upload with recent file progress is not described as stalled", async t => {
+  const { document } = await setup(t, { phase: "uploading", phaseStartedAt: Date.now() - 310000,
+    uploadUpdatedAt: Date.now() - 2000,
+    uploadProgress: { completedFiles: 428, totalFiles: 692, completedBytes: 1000, totalBytes: 2000 } });
+  assert.doesNotMatch(document.querySelector("#progress-hint").textContent, /尚未收到新的进度/);
+});
+
+test("cancel remains available until the server accepts completion", async t => {
+  const { document } = await setup(t, { phase: "finalizing", serverStatus: "uploading", serverJob: "job", head: "old-base" });
+  assert.equal(document.querySelector("#cancel").hidden, false);
+  assert.equal(document.querySelector("#cancel").disabled, false);
+  assert.match(document.querySelector("#version").textContent, /上次同步版本/);
+});
+
+test("local work interrupted by a restart asks to continue instead of promising background completion", async t => {
+  for (const phase of ["uploading", "applying", "binding", "finalizing"]) {
+    const { document } = await setup(t, { phase });
+    assert.match(document.querySelector("#phase").textContent, /等待继续/);
+    assert.match(document.querySelector("#progress-hint").textContent, /继续/);
+    assert.doesNotMatch(document.querySelector("#progress-hint").textContent, /完成后会/);
+    assert.equal(document.querySelector("#sync-progress").hidden, true);
+  }
+});
+
+test("cloud ready with unfinished local writeback is not reported as complete", async t => {
+  const { document } = await setup(t, { phase: "interrupted", serverStatus: "ready", localApplyStatus: "pending",
+    binding: { gameId: "game", roomPath: "/coop/game", versionId: "new-version", head: "new-cloud-head" },
+    head: "old-base", recoveryRequired: true });
+  assert.match(document.querySelector("#phase").textContent, /私有版本已就绪.*本地同步待完成/);
+  assert.match(document.querySelector("#version").textContent, /new-cloud/);
+  assert.equal(document.querySelector("#recover").hidden, false);
+  assert.equal(document.querySelector("#open-result").hidden, false);
+});
+
+const chinese = { presentation: { title: "鱼塘小馆", language: "zh", description: "钓鱼、做菜。", localizedTitles: { en: "Old name", zh: "旧中文" } } };
+const translated = { zh: "鱼塘小馆", en: "Pond Kitchen", "zh-Hant": "魚塘小館", ja: "池の食堂", ko: "연못 식당", es: "Cocina del estanque" };
+
+test("renders the entire source manifest from a binary JSON reply", async t => {
+  const files = Array.from({ length: 1000 }, (_, i) => ({ path: `artifacts/猫咪/${"a".repeat(80)}/${i}.png`, size: 1024 }));
+  const { document } = await setup(t, chinese, 0, method => method === "project.inspect"
+    ? { encoding: "json", bytes: new TextEncoder().encode(JSON.stringify({ ok: true, value: { files } })).buffer }
+    : undefined);
+  assert.match(document.querySelector("#file-summary").textContent, /1000 个源码文件/);
+  assert.equal(document.querySelectorAll("#files li").length, 1000);
+  assert.match(document.querySelector("#files li:last-child").textContent, /999\.png/);
+  assert.equal(document.querySelector("#notice").textContent, "");
+});
+
+test("generates from the official Chinese title and saves editable translations only on configure", async t => {
+  const { document, calls } = await setup(t, chinese, 0, method => method === "presentation.localize" ? { ok: true, value: { localizedTitles: translated } } : undefined);
+  const zh = document.querySelector('[data-language="zh"]');
+  assert.equal(zh.value, "鱼塘小馆");
+  assert.equal(zh.readOnly, true);
+  document.querySelector("#localize").click(); await tick();
+  assert.deepEqual(calls.find(c => c.method === "presentation.localize").params, { project: ".", title: "鱼塘小馆", description: "钓鱼、做菜。" });
+  for (const [language, title] of Object.entries(translated)) assert.equal(document.querySelector(`[data-language="${language}"]`).value, title);
+  assert.equal(calls.some(c => ["project.configure", "task.start", "publish"].includes(c.method)), false);
+  document.querySelector('[data-language="en"]').value = "My Kitchen";
+  document.querySelector("#configure").click(); await tick();
+  assert.equal(calls.find(c => c.method === "project.configure").params.presentation.localizedTitles.en, "My Kitchen");
+});
+
+test("generation locks editing and uploads and ignores repeat clicks", async t => {
+  let finish;
+  const { document, calls } = await setup(t, chinese, 0, method => method === "presentation.localize" ? new Promise(resolve => { finish = resolve; }) : undefined);
+  document.querySelector("#localize").click(); await tick();
+  for (const id of ["localize", "title", "language", "description", "configure", "upload"]) assert.equal(document.querySelector(`#${id}`).disabled, true, id);
+  assert.match(document.querySelector("#localize").textContent, /正在生成/);
+  document.querySelector("#localize").click(); await tick();
+  assert.equal(calls.filter(c => c.method === "presentation.localize").length, 1);
+  finish({ ok: true, value: { localizedTitles: translated } }); await tick();
+  assert.equal(document.querySelector("#title").disabled, false);
+  assert.equal(document.querySelector("#localize").disabled, false);
+});
+
+test("generation requires a nonempty Chinese official name and does not request while syncing", async t => {
+  const { document, calls } = await setup(t, chinese);
+  const title = document.querySelector("#title"), language = document.querySelector("#language");
+  title.value = " "; title.dispatchEvent(new document.defaultView.Event("input"));
+  assert.equal(document.querySelector("#localize").disabled, true);
+  title.value = "新游戏"; title.dispatchEvent(new document.defaultView.Event("input"));
+  assert.equal(document.querySelector('[data-language="zh"]').value, "新游戏");
+  language.value = "en"; language.dispatchEvent(new document.defaultView.Event("change"));
+  assert.equal(document.querySelector("#localize").disabled, true);
+  assert.equal(document.querySelector('[data-language="zh"]').readOnly, false);
+  language.value = "zh"; language.dispatchEvent(new document.defaultView.Event("change"));
+  document.querySelector("#upload").click(); await tick();
+  assert.equal(document.querySelector("#localize").disabled, true);
+  assert.equal(calls.some(c => c.method === "presentation.localize"), false);
+});
+
+test("failed or incomplete generation preserves every original translation", async t => {
+  for (const reply of [{ ok: false, error: { message: "生成超时，请重试。" } }, { ok: true, value: { localizedTitles: { en: "Partial" } } }, { ok: true, value: { localizedTitles: { ...translated, ja: "名".repeat(41) } } }]) {
+    const { document } = await setup(t, chinese, 0, method => method === "presentation.localize" ? reply : undefined);
+    const before = [...document.querySelectorAll("[data-language]")].map(el => el.value);
+    document.querySelector("#localize").click(); await tick();
+    assert.deepEqual([...document.querySelectorAll("[data-language]")].map(el => el.value), before);
+    assert.match(document.querySelector("#localize-status").textContent, /重试/);
+    assert.equal(document.querySelector("#localize").disabled, false);
+  }
+});
+
+test("logged-out generation asks to connect without contacting the naming endpoint", async t => {
+  const { document, calls } = await setup(t, chinese, 0, method => method === "status" ? { ok: true, value: { connected: false, server: "staging" } } : undefined);
+  document.querySelector("#localize").click(); await tick();
+  assert.match(document.querySelector("#localize-status").textContent, /连接 Gear Zero/);
+  assert.equal(calls.some(c => c.method === "presentation.localize"), false);
+});
+
+test("a response from an old project, account, or environment cannot replace names", async t => {
+  for (const change of ["project", "account", "server", "logout"]) {
+    let finish, accountId = "owner", server = "https://zero-staging.alayalab.ai";
+    const { document, state } = await setup(t, chinese, 0, method => {
+      if (method === "presentation.localize") return new Promise(resolve => { finish = resolve; });
+      if (method === "status") return { ok: true, value: { connected: true, accountId, server } };
+    });
+    document.querySelector("#localize").click(); await tick();
+    if (change === "account") accountId = "another";
+    if (change === "server") server = "https://zero.alayalab.ai";
+    if (change === "logout") document.querySelector("#logout").click();
+    if (change === "project") {
+      state.projectId = "another-project";
+      document.querySelector("#project").value = "games/another";
+      document.querySelector("#inspect").click();
+    }
+    await tick();
+    finish({ ok: true, value: { localizedTitles: translated } }); await tick();
+    assert.equal(document.querySelector('[data-language="en"]').value, "Old name", change);
+  }
+});
+
+test("an older final identity response cannot undo an account change observed by polling", async t => {
+  for (const oldReplyFirst of [true, false]) {
+    let generations = 0;
+    let accountId = "owner", holdStatus = false, release;
+    const server = "https://zero-staging.alayalab.ai";
+    const { document } = await setup(t, chinese, 0, method => {
+      if (method === "games.list") return { ok: true, value: { items: [], accountId, server } };
+      if (method === "presentation.localize") {
+        holdStatus = ++generations === 1;
+        return { ok: true, value: { localizedTitles: { ...translated, en: generations === 1 ? "First preview" : "New account preview" } } };
+      }
+      if (method === "status") {
+        const reply = { ok: true, value: { connected: true, accountId, server } };
+        if (holdStatus) { holdStatus = false; return new Promise(resolve => { release = () => resolve(reply); }); }
+        return reply;
+      }
+    });
+    document.querySelector("#cloud-open").click(); await tick();
+    document.querySelector("#localize").click(); await tick();
+    accountId = "another-owner";
+    await new Promise(resolve => setTimeout(resolve, 1650));
+    assert.match(document.querySelector("#localize-status").textContent, /账号或环境已变化/);
+    assert.equal(document.querySelector('[data-language="en"]').value, "Old name");
+    if (oldReplyFirst) { release(); await tick(); }
+    document.querySelector("#localize").click(); await tick();
+    if (!oldReplyFirst) { release(); await tick(); }
+    assert.equal(generations, 2);
+    assert.equal(document.querySelector('[data-language="en"]').value, "New account preview");
+  }
+});
+
 test("official names and description are editable and sent with presentation", async t => {
   const { document, calls } = await setup(t, { configured: false, title: "pond-kitchen", presentation: {
     title: "鱼塘小馆", language: "zh", description: "蘑菇屋边钓鱼、做菜。", localizedTitles: { en: "Pond & Plate", zh: "鱼塘小馆" },
@@ -40,7 +290,7 @@ async function setup(t, overrides = {}, inspectFailures = 0, respond = () => und
   const view = new SyncView(dom.window.document.body, bridge);
   t.after(() => { view.dispose(); dom.window.close(); });
   await view.start();
-  return { document: dom.window.document, calls, state };
+  return { document: dom.window.document, calls, state, view };
 }
 
 test("binding card distinguishes cloud identity from local title and clears after unbinding", async t => {
@@ -220,4 +470,19 @@ test("inspection fills newly detected presentation after selecting a legacy proj
   document.querySelector("#inspect").click(); await tick();
   assert.equal(document.querySelector("#title").value, "Detected");
   assert.equal(document.querySelector("#description").value, "New description");
+});
+
+
+test("the elapsed clock does not rewrite unchanged screen reader announcements", async t => {
+  const { document, view, state } = await setup(t, { phase: "ready", serverStatus: "ready", localApplyStatus: "local_changes" });
+  view.pollError = "offline";
+  view.renderProgress();
+  const connectionText = document.querySelector("#connection-error").firstChild;
+  const phase = document.querySelector("#phase"), alert = document.querySelector("#task-error");
+  const phaseText = phase.firstChild, alertText = alert.firstChild;
+  view.renderProgress();
+  view.render(state, false);
+  assert.equal(phase.firstChild, phaseText);
+  assert.equal(alert.firstChild, alertText);
+  assert.equal(document.querySelector("#connection-error").firstChild, connectionText);
 });

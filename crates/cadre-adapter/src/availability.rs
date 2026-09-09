@@ -89,22 +89,38 @@ impl AvailabilityProbe {
     /// Ask.
     #[must_use]
     pub fn check(&self) -> AdapterAvailability {
+        match self.resolved() {
+            Ok(_) => AdapterAvailability::Available,
+            Err(reason) => AdapterAvailability::Unavailable { reason },
+        }
+    }
+
+    /// **Which program**, not merely whether there is one — the same question [`Self::check`] asks,
+    /// answered with the path instead of a boolean.
+    ///
+    /// [`Self::check`] delegates here, so there is one memo, one re-check and one `PATH` walk
+    /// however the answer is wanted. It exists because "available" turned out to be the less useful
+    /// half: the Providers page reports *which* `claude` this machine would launch and which build
+    /// of it, and neither `CADRE_CLAUDE_PATH` outranking the search nor a version manager's shim is
+    /// visible from a boolean.
+    ///
+    /// Everything this type's header says about the memo applies unchanged — a positive answer is
+    /// remembered and **re-checked** with one `stat`, a negative one is never remembered.
+    pub fn resolved(&self) -> Result<String, String> {
         // A poisoned lock here would mean a previous `resolve` panicked; the memo is an
         // optimisation, so recovering it and continuing is strictly better than propagating.
         let mut memo = self.resolved.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(path) = memo.as_deref() {
             if (self.still_there)(path) {
-                return AdapterAvailability::Available;
+                return Ok(path.to_string());
             }
             *memo = None;
         }
-        match (self.resolve)() {
-            Ok(path) => {
-                *memo = Some(path);
-                AdapterAvailability::Available
-            }
-            Err(reason) => AdapterAvailability::Unavailable { reason },
+        let resolved = (self.resolve)();
+        if let Ok(path) = &resolved {
+            *memo = Some(path.clone());
         }
+        resolved
     }
 }
 

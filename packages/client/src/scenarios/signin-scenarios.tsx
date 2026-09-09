@@ -16,6 +16,7 @@ import { RelayAuthRequired } from "../components/RelayAuthRequired.js";
 import { CredentialsStep } from "../components/signin/CredentialsStep.js";
 import { RelayStep } from "../components/signin/RelayStep.js";
 import { ShowRecoveryCode, RecoverWithCode } from "../components/signin/RecoveryStep.js";
+import { AwaitApproval } from "../components/signin/AwaitApproval.js";
 import type { AltchaDeps } from "../altcha/useAltcha.js";
 import type { AltchaChallenge } from "../altcha/solve.js";
 import type { JoinedServer } from "../store/context.js";
@@ -88,6 +89,26 @@ const SERVER: JoinedServer = {
   secretKey: "sec",
   displayName: "Ada Lovelace",
   deviceId: "d1",
+};
+
+/**
+ * The joiner, with a real device key so its short code is a real fingerprint.
+ *
+ * `userId` and `publicKey` are **deliberately the same values as the `settings-account-approvals`
+ * scenario uses** for the same device, so the two screenshots show the *same* six digits. That is
+ * the whole point of the pair: they are the two ends of one comparison, and a reader who saw
+ * different numbers in them would reasonably conclude the mechanism was broken.
+ *
+ * The code is bound to the account as well as the key, so the ids have to agree for the digits to.
+ * That binding is why the fixture cannot just reuse `SERVER`, whose `userId` is a different account.
+ */
+const AWAITING: JoinedServer = {
+  ...SERVER,
+  serverId: "http://relay.test#gui-scenario",
+  relayUrl: "http://relay.test",
+  userId: "gui-scenario",
+  deviceId: "d-2",
+  publicKey: "5dc35fmmk4uBIQAfDTw2u4FkTvQrd20HV5oGbEslO4c=",
 };
 
 export const signInScenarioNodes: Record<string, ReactNode> = {
@@ -276,6 +297,24 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
     />
   ),
 
+  /*
+   * The joiner, waiting. Its code is a fingerprint of `AWAITING.publicKey`, so the key is a fixed
+   * real one -- a generated keypair would change the six digits on every capture and review as a
+   * diff, and a placeholder like "pub" would make the digits an artefact of the fixture rather than
+   * of a key.
+   *
+   * `pollMs` is a minute, so the shot is not taken mid-request: at the real four seconds the capture
+   * would sometimes land on the error line from a look that had nowhere to go.
+   */
+  "signin-await-approval": (
+    <AwaitApproval
+      server={AWAITING}
+      onApproved={() => {}}
+      claimImpl={async () => null}
+      pollMs={60_000}
+    />
+  ),
+
   "signin-recovery-code": <ShowRecoveryCode recoveryCode="ABCD-EFGH-JKLM-NPQR" onAcknowledged={() => {}} />,
   "signin-recover-device": (
     <RecoverWithCode
@@ -406,6 +445,7 @@ export const signInScenarioTitles: Record<string, string> = {
   "signin-register-verified": "Register - proof of work done",
   "signin-register-no-proof": "Register - relay asks for no proof",
   "signin-register-stale-proof": "Register - proof expired",
+  "signin-await-approval": "Waiting to be approved",
   "signin-recovery-code": "Recovery code (shown once)",
   "signin-recover-device": "Recover this device",
   "relay-auth-required": "Relay sign-in required (the editor gate)",
@@ -436,6 +476,7 @@ export const signInScenarioDescriptions: Record<string, string> = {
   "signin-register-verified": "Solved, and the button is live.",
   "signin-register-no-proof": "ALTCHA_HMAC_KEY unset on this relay: no proof, and nothing on screen about one.",
   "signin-register-stale-proof": "The challenge expired while the form was being filled in; retry is offered.",
+  "signin-await-approval": "This machine's code, to compare against the machine approving it.",
   "signin-recovery-code": "The one-time code, before anything continues.",
   "signin-recover-device": "An existing account on a new machine: the code, or continue without recovery.",
   "relay-auth-required": "A persisted server whose credentials stopped working - the state that needs a way back.",

@@ -162,6 +162,16 @@ pub struct DaemonHost {
     /// absent means the command is *refused* rather than answered from the memo — a refresh that
     /// silently returned the stale list would be indistinguishable from one that worked.
     refresh_models: Option<crate::models::RefreshModels>,
+    /// Names the program each vendor would be launched with, for the Providers page. Optional like
+    /// `models`, and absent simply omits the field — which on the wire is "this daemon does not
+    /// report it", the state an older build leaves and the one every test that does not care about
+    /// the host's `PATH` wants.
+    ///
+    /// **A closure and not a value**, matching `advertised_models`: the paths and the dated versions
+    /// behind it both move while a daemon runs (a CLI installed, a `claude` that upgraded itself),
+    /// so a value captured at construction would be a snapshot of boot. Synchronous, because
+    /// `crate::providers::read_executables` starts no process — see there for why that matters.
+    provider_executables: Option<crate::models::ProviderExecutables>,
     /// Answers `session.search` when set. Optional like `projects` and for the same reason, and the
     /// same instance the relay chain holds -- see [`crate::search`], whose header records why one
     /// service serves both surfaces.
@@ -247,6 +257,7 @@ impl DaemonHost {
             advertised_models: Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
             plugins: None,
             refresh_models: None,
+            provider_executables: None,
         }
     }
 
@@ -331,6 +342,19 @@ impl DaemonHost {
     #[must_use]
     pub fn with_model_refresh(mut self, refresh: crate::models::RefreshModels) -> Self {
         self.refresh_models = Some(refresh);
+        self
+    }
+
+    /// Report which program each vendor would be launched with on the Providers page.
+    ///
+    /// Without it the field is simply absent, which is what an older daemon sends and what every
+    /// test that does not care about the host's `PATH` wants — never a wrong answer.
+    #[must_use]
+    pub fn with_provider_executables(
+        mut self,
+        executables: crate::models::ProviderExecutables,
+    ) -> Self {
+        self.provider_executables = Some(executables);
         self
     }
 
@@ -752,9 +776,19 @@ impl SessionHost for DaemonHost {
                 if let Some(store) = &self.models {
                     let advertised = Arc::clone(&self.advertised_models);
                     let providers = crate::providers::ProvidersStore::new(store.state_dir());
+                    // Empty where nothing was wired, which omits the field rather than guessing —
+                    // see `with_provider_executables`. Read **here**, not inside `answer`, so this
+                    // arm stays synchronous: `read_executables` starts no process, which is the
+                    // property that lets the read/write pair keep its arrival order.
+                    let executables = self
+                        .provider_executables
+                        .as_ref()
+                        .map(|read| read())
+                        .unwrap_or_default();
                     if let Some(event) = crate::providers::answer(
                         &providers,
                         &move || advertised(),
+                        &executables,
                         true,
                         &*self.now,
                         &command,

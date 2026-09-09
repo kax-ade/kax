@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { generateSigningKeyPair } from "@cadre/crypto";
-import { enrolDevice, type EnrolmentDeps } from "./enrolment.js";
+import { approveDevice, enrolDevice, type EnrolmentDeps } from "./enrolment.js";
+import type { JoinedServer } from "../store/context.js";
 
 /**
  * These tests exist for one reason, and it is worth stating plainly.
@@ -55,6 +56,9 @@ function deps(overrides: Partial<EnrolmentDeps> = {}): EnrolmentDeps {
     unlockWithPassword: vi.fn(async () => null),
     adoptPasswordWrap: vi.fn(async () => undefined),
     certifySelf: vi.fn(async () => undefined),
+    certifyDevice: vi.fn(async () => undefined),
+    // No approval waiting, which is every device that nobody has approved.
+    claimApproval: vi.fn(async () => null),
     ...overrides,
   } as EnrolmentDeps;
 }
@@ -124,7 +128,21 @@ describe("enrolDevice", () => {
     expect(result.server.recoveryPublicKey).toBe(UPK);
   });
 
-  it("fills in wraps for devices that are missing one", async () => {
+  /*
+   * **This inverts a test, and the inversion is the point of slice 4.**
+   *
+   * `fulfilMissingWraps` used to seal the account root to every device the relay listed as missing
+   * a wrap, on every sign-in by a root holder, with no consent anywhere. Two tests here asserted it
+   * did exactly that -- "fills in wraps for devices that are missing one" and "never seals a wrap
+   * for a revoked device" -- and they were faithful descriptions of an auto-escrow: a relay that
+   * inserted a device row of its own would be handed the root the next time the real user signed
+   * in.
+   *
+   * It was harmless only by accident, because the *consuming* half was dead code. Wiring that half
+   * without removing this would have turned an inert bug into a live one, so the removal and the
+   * wiring are one change -- and the property to assert is the opposite of what was asserted here.
+   */
+  it("seals the account root to no other device at sign-in", async () => {
     const d = deps({
       getRecoveryStatus: vi.fn(async () => ({
         provisioned: true,
@@ -136,24 +154,8 @@ describe("enrolDevice", () => {
 
     await enrolDevice({ ...BASE, existing: { usk: USK, recoverySecretKey: USK } }, d);
 
-    expect(d.sealUskForDevice).toHaveBeenCalledWith(USK, USK, "d2", "d2-pub", UPK);
-    expect(d.postRecoveryWrap).toHaveBeenCalled();
-  });
-
-  it("never seals a wrap for a revoked device", async () => {
-    const d = deps({
-      getRecoveryStatus: vi.fn(async () => ({
-        provisioned: true,
-        recoveryPublicKey: UPK,
-        devicesMissingWrap: ["d2"],
-      })),
-      fetchDevices: vi.fn(async () => [{ deviceId: "d2", publicKey: "d2-pub", revokedAt: "2026-01-01" }]),
-    });
-
-    await expect(
-      enrolDevice({ ...BASE, existing: { usk: USK, recoverySecretKey: USK } }, d),
-    ).rejects.toThrow(/d2/);
     expect(d.sealUskForDevice).not.toHaveBeenCalled();
+    expect(d.postRecoveryWrap).not.toHaveBeenCalled();
   });
 
   it("carries the refresh token onto the server", async () => {
@@ -447,5 +449,107 @@ describe("enrolDevice", () => {
     );
 
     expect(result.kind).toBe("complete");
+  });
+
+  /*
+   * The joiner's half, and the reported defect in its second form: a device that had been approved
+   * still demanded a recovery code, because the wrap-consuming half of enrolment was dead code --
+   * `getRecoveryWrap` and `openUskFromDeviceWrap` had no production caller at all.
+   */
+  it("completes from an approval already waiting for this device", async () => {
+    const d = deps({
+      getRecoveryStatus: vi.fn(async () => ({
+        provisioned: true,
+        recoveryPublicKey: UPK,
+        devicesMissingWrap: [] as string[],
+        rootWrapKinds: ["code" as const],
+      })),
+      claimApproval: vi.fn(async (server) => ({ ...server, usk: USK, recoverySecretKey: USK })),
+    });
+
+    const result = await enrolDevice(BASE, d);
+
+    expect(result.kind).toBe("complete");
+    expect(result.server.usk).toBe(USK);
+  });
+
+  // No approval waiting is the ordinary state of a machine nobody has approved, and it must land on
+  // the prompt rather than fail: the code and an approval are two ways through, not a fallback.
+  it("asks for the recovery code when no approval is waiting", async () => {
+    const d = deps({
+      getRecoveryStatus: vi.fn(async () => ({
+        provisioned: true,
+        recoveryPublicKey: UPK,
+        devicesMissingWrap: [] as string[],
+        rootWrapKinds: ["code" as const],
+      })),
+    });
+
+    const result = await enrolDevice(BASE, d);
+
+    expect(result.kind).toBe("needs-recovery-code");
+    expect(d.claimApproval).toHaveBeenCalled();
+  });
+});
+
+describe("approveDevice", () => {
+  const account = generateSigningKeyPair();
+  const server = {
+    serverId: "s-1",
+    relayUrl: "https://relay.test",
+    userId: "u-1",
+    publicKey: "dev-pub",
+    secretKey: "dev-sec",
+    displayName: "Ada",
+    deviceId: "d-1",
+    usk: account.secretKey,
+    recoverySecretKey: account.secretKey,
+    recoveryPublicKey: account.publicKey,
+  } as JoinedServer;
+
+  // The wrap is what lets the new machine decrypt; the certificate is what lets a daemon tell an
+  // approved device from one the relay merely listed. Both, or the device is in a half-state.
+  it("seals the root to the one named device and certifies it", async () => {
+    const d = deps();
+
+    await approveDevice(server, { deviceId: "d-2", publicKey: "d2-pub" }, d);
+
+    expect(d.sealUskForDevice).toHaveBeenCalledWith(
+      account.secretKey,
+      account.secretKey,
+      "d-2",
+      "d2-pub",
+      account.publicKey,
+    );
+    expect(d.postRecoveryWrap).toHaveBeenCalled();
+    expect(d.certifyDevice).toHaveBeenCalled();
+  });
+
+  // A device that holds no root has nothing to seal, and an approval that silently did nothing
+  // would leave the joiner waiting forever on a screen that said it had been let in.
+  it("refuses when this device does not hold the account key", async () => {
+    const d = deps();
+    const empty = { ...server, usk: undefined, recoverySecretKey: undefined } as JoinedServer;
+
+    await expect(approveDevice(empty, { deviceId: "d-2", publicKey: "d2-pub" }, d)).rejects.toThrow(
+      /does not hold the account key/,
+    );
+    expect(d.postRecoveryWrap).not.toHaveBeenCalled();
+  });
+
+  /*
+   * A stale root still produces a wrap the recipient can open, so the approval would look
+   * successful while handing the new machine a key that opens none of the account's archives --
+   * the same failure `dropAStaleInheritedRoot` exists to prevent, on the other side of the wire.
+   */
+  it("refuses when the key held here is not this account's", async () => {
+    const d = deps();
+    const other = generateSigningKeyPair();
+    const wrong = { ...server, usk: other.secretKey, recoverySecretKey: other.secretKey } as JoinedServer;
+
+    await expect(approveDevice(wrong, { deviceId: "d-2", publicKey: "d2-pub" }, d)).rejects.toThrow(
+      /not this account's/,
+    );
+    expect(d.postRecoveryWrap).not.toHaveBeenCalled();
   });
 });

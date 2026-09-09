@@ -132,6 +132,44 @@ export async function putDeviceCert(
   if (!res.ok) throw await relayFailure("storing a device certificate", res);
 }
 
+/**
+ * One row of `GET /auth/devices`.
+ *
+ * Exported because two callers now need it -- `enrolment.ts`, which had it file-local, and the
+ * approval list, which is a *display* of the same rows. `cert` and `sig` come back with them, so a
+ * screen can say whether a device is certified without a second request per device.
+ */
+export interface DeviceInfoResponse {
+  deviceId: string;
+  publicKey: string;
+  name?: string | null;
+  kind?: string | null;
+  revokedAt?: string | null;
+  createdAt?: string | null;
+  cert?: string | null;
+  sig?: string | null;
+}
+
+/**
+ * Every device the relay lists for this account, revoked ones included.
+ *
+ * Revoked rows are **not** filtered here. The approval list has to be able to say "this device was
+ * revoked" rather than silently omitting a row the user can see on another screen, and a caller that
+ * wants only live devices can say so. Filtering in the fetch is how the two screens end up
+ * disagreeing about what exists.
+ */
+export async function listDevices(
+  relayUrl: string,
+  token: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<DeviceInfoResponse[]> {
+  const res = await fetchImpl(`${relayUrl}/auth/devices`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw await relayFailure("listing devices", res);
+  return (await res.json()) as DeviceInfoResponse[];
+}
+
 export async function getRecoveryWrap(
   relayUrl: string,
   identity: RelayIdentity,

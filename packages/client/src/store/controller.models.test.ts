@@ -71,7 +71,7 @@ describe("controller machine.models", () => {
     const contextId = store.getState().active.contextId;
     const publishedBefore = store.getState().contexts.get(contextId)!.machines;
 
-    const p = controller.writeMachineModels("m-1", "claude", ["claude-next"]);
+    const p = controller.writeMachineModels("m-1", "claude", [{ id: "claude-next" }]);
     engine.emit({ type: "machine.models.result", requestId: sent().requestId, models: [OPUS, CUSTOM] });
     await p;
 
@@ -105,7 +105,7 @@ describe("controller machine.models", () => {
     } as never);
     store.getState().setMachines([machineRow("m-elsewhere")], "other" as never);
 
-    const p = controller.writeMachineModels("m-elsewhere", "claude", ["claude-next"]);
+    const p = controller.writeMachineModels("m-elsewhere", "claude", [{ id: "claude-next" }]);
     engine.emit({ type: "machine.models.result", requestId: sent().requestId, models: [CUSTOM] });
     await p;
 
@@ -124,7 +124,7 @@ describe("controller machine.models", () => {
     const requestIdOf = (index: number) => (engine.send.mock.calls[index] as unknown as any[])[0].requestId;
 
     const read = controller.readMachineModels("m-1");
-    const write = controller.writeMachineModels("m-1", "claude", ["claude-next"]);
+    const write = controller.writeMachineModels("m-1", "claude", [{ id: "claude-next" }]);
 
     // The write answers first, then the older read.
     engine.emit({ type: "machine.models.result", requestId: requestIdOf(1), models: [OPUS, CUSTOM] });
@@ -164,7 +164,7 @@ describe("controller machine.models", () => {
 
   it("writes one vendor's ids as a whole list and resolves with the daemon's answer", async () => {
     const { controller, engine, sent } = harness();
-    const p = controller.writeMachineModels("m-1", "gemini", ["gemini-3-pro"]);
+    const p = controller.writeMachineModels("m-1", "gemini", [{ id: "gemini-3-pro" }]);
     const cmd = sent();
     expect(cmd.type).toBe("machine.models.write");
     expect(cmd.machineId).toBe("m-1");
@@ -193,7 +193,7 @@ describe("controller machine.models", () => {
     const snapshot = await read;
     expect(versionFor(snapshot.modelVersions, "claude")).toBe("v-1");
 
-    void controller.writeMachineModels("m-1", "claude", ["claude-next"], "v-1");
+    void controller.writeMachineModels("m-1", "claude", [{ id: "claude-next" }], "v-1");
     expect(sent().expectedVersion).toBe("v-1");
   });
 
@@ -210,7 +210,7 @@ describe("controller machine.models", () => {
     const snapshot = await read;
     expect(versionFor(snapshot.modelVersions, "claude")).toBeUndefined();
 
-    void controller.writeMachineModels("m-1", "claude", ["claude-next"], undefined);
+    void controller.writeMachineModels("m-1", "claude", [{ id: "claude-next" }], undefined);
     expect("expectedVersion" in sent()).toBe(false);
     expect(JSON.stringify(sent())).not.toContain("expectedVersion");
   });
@@ -219,7 +219,7 @@ describe("controller machine.models", () => {
      would be able to make exactly one conditional change per read. */
   it("hands back the token for the state a write produced", async () => {
     const { controller, engine, sent } = harness();
-    const p = controller.writeMachineModels("m-1", "claude", ["claude-next"], "v-1");
+    const p = controller.writeMachineModels("m-1", "claude", [{ id: "claude-next" }], "v-1");
     engine.emit({
       type: "machine.models.result",
       requestId: sent().requestId,
@@ -266,7 +266,7 @@ describe("controller machine.models", () => {
 
   it("rejects with the daemon's sentence when a write is refused", async () => {
     const { controller, engine, sent } = harness();
-    const p = controller.writeMachineModels("m-1", "claude", ["x"]);
+    const p = controller.writeMachineModels("m-1", "claude", [{ id: "x" }]);
     const requestId = sent().requestId;
     // `crates/cadred/src/models.rs` answers a refused write with an error on the `vcs` sentinel
     // carrying the command's id, not with a result. Settling only on the result would spend the whole
@@ -288,7 +288,7 @@ describe("controller machine.models", () => {
       const { controller, engine } = harness({ fsTimeoutMs: 50 });
       const add = controller.addDaemonProject("m-1", "/p");
       const addId = (engine.send.mock.calls.at(-1) as unknown as any[])[0].requestId;
-      const write = controller.writeMachineModels("m-1", "claude", ["x"]);
+      const write = controller.writeMachineModels("m-1", "claude", [{ id: "x" }]);
       const writeId = (engine.send.mock.calls.at(-1) as unknown as any[])[0].requestId;
       // Both refusals arrive on the same `vcs` sentinel. Reading the models one as a version-control
       // failure would run `failAdds`, which with a non-matching id gives up on every pending add.

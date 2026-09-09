@@ -101,4 +101,23 @@ export const settings = {
     pressKeys: "请按下按键...",
     resetDefaults: "恢复默认",
   },
+
+  deviceApprovals: {
+    heading: "等待添加的机器",
+    compare:
+      "请核对下面这串数字与你要添加的那台机器上显示的一致。如果不一致，请不要批准 —— 那把密钥属于别的东西。",
+    none: "暂无。新机器登录这个账户之后会出现在这里。",
+    noneLeft: "没有其他机器在等待。已批准的机器会在下次登录时取得密钥。",
+    loading: "正在检查有没有等待添加的机器...",
+    unreachable: "无法列出这个账户的机器：{{detail}}",
+    signedOut: "请先在这个服务器上登录，才能看到等待批准的机器。",
+    unnamed: "未命名的机器",
+    approveCta: "批准",
+    approvingCta: "正在批准...",
+    // Translated, despite `AutoClickByLabel` matching English: an aria-label is what a screen
+    // reader announces, so leaving it would hand a Chinese user an English label on the one control
+    // in this flow that commits their account root. The fixtures run under the default locale,
+    // which is the English string above.
+    approveAria: "批准这台机器",
+  },
 };

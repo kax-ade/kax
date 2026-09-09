@@ -993,6 +993,8 @@ pub enum ClientCommand {
     SessionRebind(SessionRebind),
     /// `type`: `session.interrupt`
     SessionInterrupt(SessionInterrupt),
+    /// `type`: `session.mcp.refresh`
+    SessionMcpRefresh(SessionMcpRefresh),
     /// `type`: `session.input`
     SessionInput(SessionInput),
     /// `type`: `session.queue.remove`
@@ -1182,6 +1184,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("session.interrupt") => serde_json::from_value(value)
                 .map(Self::SessionInterrupt)
+                .map_err(D::Error::custom),
+            Some("session.mcp.refresh") => serde_json::from_value(value)
+                .map(Self::SessionMcpRefresh)
                 .map_err(D::Error::custom),
             Some("session.input") => serde_json::from_value(value)
                 .map(Self::SessionInput)
@@ -1442,6 +1447,16 @@ impl CommandsListResult {
 
 /// `#/$defs/ConversationId`
 pub type ConversationId = String;
+
+/// `#/$defs/CustomModelInput`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CustomModelInput {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub name: Option<String>,
+}
 
 /// `#/$defs/DaemonBindingInfo`
 ///
@@ -3580,6 +3595,8 @@ pub struct MachineModelsWriteCmd {
     pub ids: Vec<String>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub models: Option<Vec<CustomModelInput>>,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
     pub r#type: String,
@@ -3919,6 +3936,8 @@ impl MachinePluginsSetEnabledCmd {
 pub struct MachineProvider {
     #[serde(rename = "activeProfileId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub active_profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub executable: Option<ProviderExecutable>,
     pub mode: ProviderAuthMode,
     #[serde(default = "default_machine_provider_profiles")]
     pub profiles: Vec<ProviderProfile>,
@@ -6018,6 +6037,21 @@ impl<'de> serde::Deserialize<'de> for ProviderAuthMode {
 }
 
 
+/// `#/$defs/ProviderExecutable`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderExecutable {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub raw: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub version: Option<String>,
+}
+
 /// `#/$defs/ProviderProfile`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -6377,6 +6411,8 @@ pub struct RebindTarget {
     pub model: Option<String>,
     #[serde(rename = "permissionMode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub permission_mode: Option<PermissionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub restart: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub rows: Option<SharedCols>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -7679,6 +7715,23 @@ pub struct SessionLoopSetStatus {
 impl SessionLoopSetStatus {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "session.loop.setStatus";
+}
+
+/// `#/$defs/SessionMcpRefresh`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionMcpRefresh {
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+impl SessionMcpRefresh {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.mcp.refresh";
 }
 
 /// `#/$defs/SessionMode`

@@ -714,20 +714,53 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         // machine that answered `machine.name.read` differently on two channels would be the defect
         // one field over.
         .with_machine_name(Arc::clone(&machine_name))
+        // Which binary each vendor would be launched with, and which build of it — the Providers
+        // page's own question, from the same registry the relay chain asks.
+        .with_provider_executables(provider_executables(&registry))
         // The Node the Asset Studio child runs on, read and chosen from Settings over this socket.
         .with_node_runtime(Arc::clone(&node_runtime))
-        // And the way to *refill* what that advertisement reads. One adapter per vendor —
-        // `harvesters` explains why asking both of claude's would start two processes to fill one
-        // memo — awaited in sequence rather than joined, because two vendors harvesting at once
-        // means two vendor processes on a machine the reader is also using.
+        // And the way to *refill* what that advertisement reads. **Two sources per vendor**, which
+        // `crate::models::harvest_with_endpoint` states in full: the provider endpoint (the only
+        // party that will actually refuse an id — 39 of them against this machine's proxy, where
+        // the CLI names six) and the vendor CLI (the only source of the `default` sentinel, the
+        // aliases, the `[1m]` variants and the labels). Unioned, with one outcome filed for both.
+        //
+        // One adapter per vendor — `harvesters` explains why asking both of claude's would start
+        // two processes to fill one memo — and vendors are awaited in sequence rather than joined,
+        // because two of them harvesting at once means two vendor processes on a machine the reader
+        // is also using.
         .with_model_refresh({
             let registry = Arc::clone(&registry);
+            let providers = Arc::clone(&providers);
             Arc::new(move |vendor| {
                 let registry = Arc::clone(&registry);
+                let providers = Arc::clone(&providers);
                 Box::pin(async move {
-                    for adapter in registry.harvesters(vendor) {
-                        adapter.refresh_models().await;
-                    }
+                    let asked = registry.harvesters(vendor);
+                    // **The version probe is refreshed here too**, and this is the deterministic
+                    // half of `read_executables`' lazy arrangement: the memo is keyed on the
+                    // binary's size and mtime, so a `claude` that upgraded itself in place turns
+                    // the next page read into a miss — and the button a reader presses after
+                    // upgrading is exactly this one. Not awaited before the harvest, because
+                    // `--version` is ~100ms and the harvest is up to 30s.
+                    let warm = crate::providers::warm_executables(
+                        &asked,
+                        cadre_adapter::version::version_probe(),
+                    );
+                    let harvest = async {
+                        for adapter in &asked {
+                            let adapter = Arc::clone(adapter);
+                            crate::models::harvest_with_endpoint(
+                                &providers,
+                                crate::discovery::shared_transport(),
+                                &cadre_adapter::models::model_catalog(),
+                                adapter.vendor(),
+                                async move { Some(adapter.refresh_models().await) },
+                            )
+                            .await;
+                        }
+                    };
+                    futures::future::join(warm, harvest).await;
                 })
             })
         })
@@ -782,6 +815,33 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             "[cadre] killed terminal {} (pid {}, {}) left running by an earlier daemon",
             orphan.terminal_id, orphan.pid, orphan.image
         );
+    }
+
+    /*
+      **Date the vendor binaries, detached, so the Providers page can name a build.**
+
+      `crate::providers::read_executables` answers that page synchronously and therefore reads the
+      version probe's memo rather than running `--version` itself; this is what puts something in
+      it. Detached and never awaited, so nothing about starting a daemon waits on it — measured at
+      83ms for codex and 123ms for claude, run concurrently, once.
+
+      **This is a boot probe, which `cadre_adapter::version`'s header argues against, and the
+      argument does not reach this call.** Its two reasons are paying for a vendor the user may
+      never spawn, and caching an answer from before an upgrade. The first is ~200ms in a task
+      nobody waits for; the second is answered by the memo's own keying on *(path, size+mtime)*,
+      which drops the entry when the binary changes — and the model refresh re-warms it deliberately
+      for exactly that case. What the header refuses is a boot probe a *session start* depends on,
+      and nothing here does.
+    */
+    {
+        let registry = Arc::clone(&registry);
+        tokio::spawn(async move {
+            crate::providers::warm_executables(
+                &registry.harvesters(None),
+                cadre_adapter::version::version_probe(),
+            )
+            .await;
+        });
     }
 
     let server = Arc::new(TransportServer::new(
@@ -939,7 +999,7 @@ pub(crate) fn forwarder_options(
     http: Arc<dyn cadre_archive::HttpTransport>,
     session_keys: Arc<cadre_archive::SessionKeyStore>,
 ) -> cadre_forwarder::RelayForwarderOptions {
-    cadre_forwarder::RelayForwarderOptions::new(
+    let mut options = cadre_forwarder::RelayForwarderOptions::new(
         binding.relay_url.clone(),
         binding.binding_id.clone(),
         cadre_forwarder::MachineIdentity {
@@ -950,7 +1010,14 @@ pub(crate) fn forwarder_options(
         host,
         http,
         session_keys,
-    )
+    );
+    // Empty means *nothing pinned* — a binding written before the field, or an account with no
+    // root — and the forwarder must read that as "cannot contradict the relay" rather than as a pin
+    // no certificate could ever satisfy. Mapping it to `None` here keeps that distinction in one
+    // place instead of at every reader.
+    options.pinned_owner_root = Some(binding.owner_recovery_public_key.clone())
+        .filter(|root| !root.is_empty());
+    options
 }
 
 /// A machine share also takes that principal's terminals — **and the output they retained**.
@@ -1080,6 +1147,23 @@ pub(crate) fn advertisement_with_custom(
     advertisement
 }
 
+/// The Providers page's "which binary, which build" question, as the closure both hosts hold.
+///
+/// A sibling of [`advertisement_with_custom`] and shared for the same reason: a machine that named
+/// one `claude` to the person at its keyboard and another to a relay client would be the same defect
+/// one field along. See `crate::providers::read_executables` for why this is synchronous.
+pub(crate) fn provider_executables(
+    registry: &Arc<cadre_daemon::AdapterRegistry>,
+) -> crate::models::ProviderExecutables {
+    let registry = Arc::clone(registry);
+    Arc::new(move || {
+        crate::providers::read_executables(
+            &registry.harvesters(None),
+            cadre_adapter::version::version_probe(),
+        )
+    })
+}
+
 // One argument per subsystem the relay chain wraps, deliberately: a params struct here would
 // only move the same list somewhere a caller can forget to fill in, and `UplinkDeps` — which is
 // that struct — is already the one place that assembles them.
@@ -1163,7 +1247,9 @@ pub(crate) fn binding_host(
     // On the same decorator, under the same role rule, and it is also what makes this chain answer
     // `ForwarderHost::default_machine_name` -- so the hello this binding sends carries the
     // configured name rather than nothing.
-    .with_machine_name(machine_name))
+    .with_machine_name(machine_name)
+    // The same question the local socket answers, from the same registry.
+    .with_provider_executables(provider_executables(&registry)))
 }
 
 /// `resolveSpawnTarget`, as the manager's injected resolver.
@@ -1237,6 +1323,7 @@ mod tests {
             workspace_id: "w1".into(),
             binding_id: "b1".into(),
             account_id: String::new(),
+            owner_recovery_public_key: String::new(),
         }
     }
 
@@ -1609,7 +1696,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let store = crate::models::ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["claude-haiku-4-5".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
+        store.set(Vendor::Claude, &["claude-haiku-4-5".into()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
 
         let advertised = advertisement_with_custom(&registry, &store);
         let by_id = |id: &str| {

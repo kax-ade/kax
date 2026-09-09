@@ -104,6 +104,8 @@ export const spawn = {
     keystrokes: "您的按键未发送",
     terminalSwitch: "您切换到终端的操作未发送",
     stop: "您的停止请求未发送",
+    mcpRefresh: "您的 MCP 刷新未发送",
+    restart: "您的重启未发送",
     modelSwitch: "您的模型切换未发送",
     permissionMode: "您的授权设置未发送",
     decision: "您的“{{decision}}”决定未发送",
