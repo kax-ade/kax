@@ -2953,12 +2953,23 @@ function workbenchScenario(
     // a Codex child under its thread id, finished (`close_agent` named it). Both name the primary
     // session as their parent, which is the one fact that makes them subagents rather than two more
     // rows in the sidebar. `dead` for both, as a mirror is when nothing of ours executes it.
+    //
+    // **`tracked: false`, and `claudeSession`'s default was wrong for a child.** Discovery is the
+    // only way a subagent enters the roster (design §2.1), and a discovered session is registered
+    // with `tracked: Some(false)` - `cadre-daemon/src/state.rs`, which reserves `true` for what the
+    // daemon spawned. The default said `true` here, and that is not a cosmetic slip in a fixture:
+    // `SessionPanel` reads `tracked !== true` as one half of `ownsUnattributed`, so the child's
+    // brief - which a vendor transcript records with no author at all - was drawn as *somebody
+    // else's* message, full-width and captioned with the machine owner's name, beside a parent whose
+    // own prompts say "You". Every screenshot of a subagent pane showed that, and it was the
+    // fixture's invention rather than the product's behaviour.
     seedSession(
       store,
       claudeSession("agent-a1d1f8561a527f516", EDITOR_CWD, {
         machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 3,
         parentSessionId: "session-editor", parentToolCallId: "toolu_sub_a",
         name: "Refactor the parser tests", state: "dead", startedAt: minutesAgo(6),
+        tracked: false,
       }),
     );
     seedTranscript(store, "agent-a1d1f8561a527f516", [
@@ -2970,7 +2981,7 @@ function workbenchScenario(
       claudeSession("019ed048-1212-75e2-b6b0-7417d7c26b7f", EDITOR_CWD, {
         machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 4,
         parentSessionId: "session-editor", vendor: "codex", name: "Write the migration",
-        status: "ended", state: "dead", startedAt: minutesAgo(4),
+        status: "ended", state: "dead", startedAt: minutesAgo(4), tracked: false,
       }),
     );
     seedTranscript(store, "019ed048-1212-75e2-b6b0-7417d7c26b7f", [
