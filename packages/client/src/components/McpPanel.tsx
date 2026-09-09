@@ -44,7 +44,7 @@ const NO_EVENTS: SessionEventMsg[] = [];
 export function McpPanel() {
   const t = useT();
   const sessionId = useSessionState((s) => s.activeSessionId);
-  const vendor = useSessionState((s) => (sessionId ? s.sessions.get(sessionId)?.vendor : undefined));
+  const session = useSessionState((s) => (sessionId ? s.sessions.get(sessionId) : undefined));
   const live = useSessionState((s) => (sessionId ? s.transcripts.get(sessionId) : undefined)) ?? NO_EVENTS;
   const older = useSessionState((s) => (sessionId ? s.history.get(sessionId)?.events : undefined)) ?? NO_EVENTS;
   const events = useMemo(() => joinHistory(older, live), [older, live]);
@@ -77,11 +77,24 @@ export function McpPanel() {
         </p>
         <ul role="list" className="flex flex-col gap-1 px-2">
           {sortForDisplay(status.servers).map((server) => (
+            /*
+              Keyed by session *and* name. A roster is folded out of the transcript, so a dead
+              session keeps showing the one it last reported; switching between two sessions that
+              both run a server called `perforce` — which is the normal case, since a machine's
+              config is shared — would otherwise let React reconcile the two cards as one and carry
+              the first session's in-flight state, and its open confirmation, onto the second.
+            */
             <ServerCard
-              key={server.name}
+              key={`${sessionId}:${server.name}`}
               server={server}
               sessionId={sessionId}
-              canRequery={vendorCanRequeryMcp(vendor)}
+              canRequery={vendorCanRequeryMcp(session?.vendor)}
+              // Only a live session can be asked anything. A dead one still has a roster to show —
+              // it is in the transcript — but every command against it is refused by the daemon,
+              // and a session with no summary is one this build cannot name the vendor of, so it
+              // cannot say which of the two acts the control would perform either.
+              actionable={session?.state === "alive"}
+              rosterSeq={status.seq}
             />
           ))}
         </ul>
@@ -113,11 +126,17 @@ function ServerCard({
   server,
   sessionId,
   canRequery,
+  actionable,
+  rosterSeq,
 }: {
   server: McpServerRow;
   sessionId: string;
   /** Whether this session's vendor can be asked for its roster again — see {@link McpPanel}. */
   canRequery: boolean;
+  /** Whether this session can be asked anything at all: live, and known well enough to name. */
+  actionable: boolean;
+  /** The seq of the `mcp_status` these rows came from — see {@link McpStatus.seq}. */
+  rosterSeq: number;
 }) {
   const t = useT();
   const controller = useController();
@@ -126,16 +145,35 @@ function ServerCard({
   const [confirming, setConfirming] = useState(false);
 
   /*
-    The spinner is cleared by the roster arriving, not by a timer and not by the click.
+    The waiting state is cleared by a *new roster*, not by a timer, not by the click, and not by
+    the rows changing identity.
 
-    `server` is a fold over the transcript, so a new identity here means a fresh `mcp_status`
-    reached the panel — which is the only evidence the vendor answered. The effect exists because
-    that evidence arrives through the store rather than through the command: `send` reports whether
-    a frame left the client, never what the agent said.
+    The evidence has to come through the store, because `send` reports whether a frame left the
+    client and never what the agent said. But `server` is the wrong signal for it: these rows are
+    re-folded whenever the transcript array changes identity, which on a live session is every
+    token of output — so keying on them would clear "checking…" a few milliseconds after the click
+    on any busy session, whatever the vendor had answered. The seq only moves when an `mcp_status`
+    really arrived.
   */
   useEffect(() => {
     setAsking(false);
-  }, [server]);
+  }, [rosterSeq]);
+
+  /*
+    The other way out of "checking…", because a roster is not guaranteed to arrive at all.
+
+    A refusal — an observer, a session that died between the render and the click, a codex whose
+    `mcpServerStatus/list` timed out — reaches the transcript as an `error`, never as a new roster,
+    so the wait above would last for the rest of the session and leave the control disabled with
+    it. **This is a bound, not a verdict**: it restores the row to the status the vendor last
+    reported, which is exactly what is still known to be true. The bound sits above the adapter's
+    own `MCP_LIST_TIMEOUT` (15s), so a slow-but-working vendor is never given up on early.
+  */
+  useEffect(() => {
+    if (!asking) return undefined;
+    const timer = setTimeout(() => setAsking(false), 20_000);
+    return () => clearTimeout(timer);
+  }, [asking]);
 
   const refresh = () => {
     if (canRequery) {
@@ -172,7 +210,7 @@ function ServerCard({
             name: server.name,
           })}
           title={t(canRequery ? "session.mcp.refreshHint" : "session.mcp.reconnectHint")}
-          disabled={asking}
+          disabled={asking || !actionable}
           onClick={refresh}
         >
           <RefreshGlyph />
@@ -184,6 +222,13 @@ function ServerCard({
           onCancel={() => setConfirming(false)}
           onConfirm={() => {
             setConfirming(false);
+            /*
+              The restart waits too, and it is the more important of the two to guard: a second
+              `acceptTier: "T1"` is a second process kill, where a second re-query is only a second
+              question. The new agent reports its roster on its own `init` frame, which moves the
+              seq and releases this — and the bound above covers a restart that never lands.
+            */
+            setAsking(true);
             controller.restartAgent(sessionId);
           }}
         />

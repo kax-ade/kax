@@ -1811,6 +1811,15 @@ impl SessionManager {
         let Some(agent) = agent else { return };
         if let Err(err) = agent.refresh_mcp().await {
             self.inner.with_state(|state| {
+                // A rebind can replace the agent while the vendor is being asked, and the failure
+                // of an agent that no longer executes this conversation is not news about the one
+                // that does — it would read as "your live session cannot be refreshed" about a
+                // session that can. The identity comparison is [`Self::interrupt_agent`]'s, for a
+                // weaker reason: that one must not *apply* an operation to a replacement, this one
+                // must not *report* one about it.
+                if !state.sessions.get(&session_id).is_some_and(|s| Arc::ptr_eq(&s.agent, &agent)) {
+                    return;
+                }
                 state.reply_error(
                     ctx,
                     &session_id,

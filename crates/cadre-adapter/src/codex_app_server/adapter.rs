@@ -605,6 +605,21 @@ enum Harvest {
 /// Shared by the startup handler and by an explicit refresh, deliberately: two paths to the same
 /// answer would be two chances to disagree about what a roster is, and the second one would be the
 /// one nobody notices is wrong.
+///
+/// # Two harvests in flight are not ordered, and that is tolerated rather than overlooked
+///
+/// The lock is taken to apply an answer and dropped before the next request, so two harvests whose
+/// answers cross publish in the order the answers arrive rather than the order they were asked.
+/// This is not new — the startup handler already spawns one of these per server reaching
+/// `connected`, so a session with five servers has always had five in flight — and a refresh only
+/// adds one more participant.
+///
+/// It is left alone because of what can actually be stale: [`mcp::McpRoster::apply_list`] reads
+/// **tool counts** and adds servers that advertise tools; every status in the roster comes from the
+/// notifications, which are ordered by the transport. So the worst outcome is a tool count from the
+/// older of two answers taken seconds apart, on a roster that the next notification or refresh
+/// corrects. Serialising these would mean holding a lock across a vendor round trip, or a
+/// generation counter on a value nobody makes a decision from — a real cost against a stale integer.
 async fn harvest_roster(
     client: &JsonRpcClient,
     roster: &Arc<Mutex<mcp::McpRoster>>,
