@@ -77,6 +77,15 @@ export function createLocalPluginController(store: StoreApi<SessionState>, base:
       store.getState().setMachines([{ ...previous, machineId: id, name: previous?.name ?? "This machine", online: true, capabilities: info.capabilities, lastSeenAt: info.startedAt }], "local");
     },
     dispose() { disposed = true; unsubscribeBroadcast(); for (const abort of [...cancel]) abort(); void engine.disconnect(); },
+    /**
+     * Which machine this connection turned out to be, or `undefined` before {@link load} lands.
+     *
+     * {@link routePluginControllerByMachine} asks this rather than the store's
+     * `selectLocalMachineId`, and the difference is a real window rather than a style choice: it is
+     * the same value `requireLocal` enforces against, so a command can never be handed to this
+     * connection while the store already names a local machine and the handshake has not answered.
+     */
+    machineId: () => machineId,
     controller: {
       ...base,
       async readMachinePlugins(id) { await requireLocal(id); return roster({ type: "machine.plugins.read", machineId: id }); },
@@ -98,4 +107,38 @@ export function createLocalPluginController(store: StoreApi<SessionState>, base:
       },
     } satisfies Controller,
   };
+}
+
+/**
+ * One controller over two connections, chosen per machine.
+ *
+ * The Plugin Store may be about any machine the reader can see, but only *this box* is reachable
+ * through the independent connection above -- `requireLocal` refuses every other id by design, and
+ * that refusal is what keeps a local broadcast from overwriting a relay's roster for a machine
+ * that happens to share an id. So the page holds both and dispatches on the machine each command
+ * names: this connection for this computer, the workspace's own controller for anything the active
+ * context lists.
+ *
+ * **Without this the Store's two jobs are mutually exclusive**, which is the whole of #682. #643
+ * gave the page a local connection so plugins here could be managed from a shared workspace, and
+ * did it by handing that connection to the entire page -- which pinned every command to this box
+ * and left a session on a remote machine with no way to open an editor at all.
+ */
+export function routePluginControllerByMachine(
+  base: Controller,
+  local: Controller,
+  localMachineId: () => string | undefined,
+): Controller {
+  // The five below are every machine-addressed plugin command the Store issues. A sixth added to
+  // `Controller` and called from that page would fall through the spread to `base` and quietly stop
+  // working for this box -- there is no type that enforces the list, so extend it here as well.
+  const on = (machineId: string) => (machineId === localMachineId() ? local : base);
+  return {
+    ...base,
+    readMachinePlugins: (machineId) => on(machineId).readMachinePlugins(machineId),
+    setMachinePluginEnabled: (machineId, pluginId, enabled) => on(machineId).setMachinePluginEnabled(machineId, pluginId, enabled),
+    readMachineNode: (machineId) => on(machineId).readMachineNode(machineId),
+    readPluginConfig: (machineId, pluginId) => on(machineId).readPluginConfig(machineId, pluginId),
+    writePluginConfig: (machineId, pluginId, values, secrets) => on(machineId).writePluginConfig(machineId, pluginId, values, secrets),
+  } satisfies Controller;
 }

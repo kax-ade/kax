@@ -9571,7 +9571,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "plugin-store-timeout",
     title: "Plugin Store — machine timeout recovery",
-    description: "A failed remote read keeps the machine picker and retry available.",
+    description: "A failed remote read keeps the catalog and a retry available. One machine, so no picker.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedMachineSettings(store);
@@ -9714,8 +9714,14 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "plugin-store-remote-unavailable",
-    title: "Plugin Store — remote context",
-    description: "The local-only boundary shown while the active context is a relay.",
+    title: "Plugin Store — a relay context listing no machine of its own",
+    description:
+      "A relay workspace with no machine in its roster, so what the page can be about is decided entirely "
+      + "by this box's own connection -- and this scenario opens a real one, which makes the shot depend on "
+      + "whether a daemon is listening. With one, this machine is offered and managed from inside the shared "
+      + "workspace (#643); without one, the app-level plugins are the floor, because they need no daemon at "
+      + "all. The 'switch to Local' boundary this used to photograph is gone either way: a machine is now the "
+      + "page's subject rather than a reason to send the reader elsewhere (#682).",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       activateServer(store);
@@ -11543,7 +11549,7 @@ export const SCENARIOS: Scenario[] = [
     title: "Buddy - Asset Studio's editor tab beside a file",
     description:
       "Asset Studio enabled on the session's machine, with a file already open in the right group. "
-      + "Opening Asset Studio from the session header's plugins menu opens a second tab in the *same* group "
+      + "Opening Asset Studio from the Plugin Store opens a second tab in the *same* group "
       + "(I2) rather than a third column, coexisting with the file the way the previewer does.",
     render() {
       return workbenchScenario({
@@ -11559,8 +11565,9 @@ export const SCENARIOS: Scenario[] = [
     title: "Buddy - Asset Studio for a session on a remote machine",
     description:
       "The same as buddy-plugin-pane, over a relay: the session's machine is a remote one the relay lists, "
-      + "Asset Studio is enabled *there*, and opening it from the session header lands in the right group "
-      + "exactly as it does for a local session -- every call addressed to that machine.",
+      + "there is no local machine at all, Asset Studio is enabled *there*, and opening it from the Plugin "
+      + "Store lands in the right group exactly as it does for a local session -- every call addressed to "
+      + "that machine. The Store is about the machine the session runs on, which is what #682 restored.",
     render() {
       return workbenchScenario({
         themeMode: "light",

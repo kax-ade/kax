@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
 import type { JoinedServer } from "../../store/context.js";
+import { selectLocalMachineId } from "../../store/context.js";
 import type { Controller, MachinePluginsSnapshot } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
 import { pickOption } from "../../test-support/select.js";
@@ -13,7 +14,12 @@ import { WorkspacePageHost } from "./WorkspacePageHost.js";
 import godotPlayManifest from "../../../../../plugins/godot-play/manifest.json" with { type: "json" };
 
 const localBridge = vi.hoisted(() => ({ create: vi.fn() }));
-vi.mock("./localPluginController.js", () => ({ createLocalPluginController: localBridge.create }));
+// Only the connection is faked. `routePluginControllerByMachine` is the real one: it is the thing
+// that decides which controller a command reaches, so a stub of it would test the stub.
+vi.mock("./localPluginController.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./localPluginController.js")>()),
+  createLocalPluginController: localBridge.create,
+}));
 
 const pluginEditor = vi.hoisted(() => {
   const open = vi.fn(async () => {});
@@ -239,7 +245,15 @@ it("does not claim the Rust Godot Play service requires Node.js", async () => {
 
 beforeEach(() => {
   localStorage.clear();
-  localBridge.create.mockImplementation((_store, base) => ({ load: async () => {}, dispose: vi.fn(), controller: base }));
+  // `machineId` is what the router dispatches on, and it is this box by definition -- read from the
+  // local context so a fixture with no local machine (`seed({ remote: true })`) routes to the base
+  // controller, exactly as the real bridge does before its handshake answers.
+  localBridge.create.mockImplementation((store: ReturnType<typeof seed>, base: Controller) => ({
+    load: async () => {},
+    dispose: vi.fn(),
+    machineId: () => selectLocalMachineId(store.getState()),
+    controller: base,
+  }));
   resetWorkspacePage();
   pluginEditor.open.mockReset();
   pluginEditor.open.mockResolvedValue(undefined);
@@ -765,14 +779,27 @@ describe("PluginStorePage", () => {
     expect(screen.getByText("Open a chat on Studio to use this plugin.")).toBeDefined();
   });
 
-  it("manages local plugins without leaving the shared workspace", async () => {
+  /**
+   * #643's capability, kept: this box's plugins are managed from a shared workspace, without
+   * leaving it. What #682 adds is that the relay's machine is now *also* reachable, so the two are
+   * offered side by side and the page says which one it is about.
+   *
+   * **The `setMachineAccess` call is the point of the test, not scenery.** The relay never lists
+   * the reader's own machine, so once `GET /machines/access` has landed
+   * `machineAccessState(undefined, relayScoped, "loaded")` is `"unknown"` and `isWritable` is
+   * false. A `writable` rule that asked the relay about this box would lock every control here --
+   * and would pass a version of this test that left the status at its default `"unasked"`, which
+   * reads as `"checking"` and fails open.
+   */
+  it("manages local plugins without leaving the shared workspace, and says which machine it is about", async () => {
     const store = seed({ plugins: [PLUGIN] });
     store.getState().addServer(SERVER);
     store.getState().ensureContextForServer(SERVER);
     store.getState().setActiveScope({ contextId: SERVER.serverId });
     store.getState().setMachines([{ machineId: "remote", name: "Remote", online: true, capabilities: [], lastSeenAt: "2026-09-07T00:00:00Z", plugins: [PLUGIN] }]);
+    store.getState().setMachineAccess([{ machineId: "remote", permission: "write", manage: true }], SERVER.serverId);
     const activeController = controller({ switchContext: vi.fn(async () => { store.getState().setActiveScope({ contextId: "local" }); }) });
-    localBridge.create.mockReturnValue({ load: async () => {}, dispose: vi.fn(), controller: activeController });
+    localBridge.create.mockReturnValue({ load: async () => {}, dispose: vi.fn(), machineId: () => "m-1", controller: activeController });
     mount(store, activeController);
     await userEvent.setup().click(await screen.findByRole("button", { name: "Install Asset Studio" }));
     expect(activeController.switchContext).not.toHaveBeenCalled();
@@ -780,21 +807,68 @@ describe("PluginStorePage", () => {
     expect(activeController.readMachinePlugins).toHaveBeenCalledWith("m-1");
     expect(activeController.readMachinePlugins).not.toHaveBeenCalledWith("remote");
     expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "asset-studio", true);
-    expect(screen.queryByRole("combobox", { name: "machine whose plugins to show" })).toBeNull();
+
+    // Two machines in reach, so the page offers the choice it used to hide -- and defaults to this
+    // box, because no route and no chat named one.
+    const picker = screen.getByRole("combobox", { name: "machine whose plugins to show" });
+    expect(picker.textContent).toBe("Studio");
   });
 
-  it("does not fall back to remote machines when Local is unavailable", async () => {
+  /**
+   * **The reverse of what #643 settled, deliberately.** This case used to assert that a relay
+   * context with no local box fell back to the app-only catalog and offered nothing else --
+   * `readMachinePlugins` never called, no Asset Studio row. That fallback *is* #682: it is what
+   * left a viewer driving somebody else's machine with no way to open its editors. The page now
+   * addresses the machine the workspace actually lists.
+   *
+   * The local connection still fails here, and that still means something -- that *this box* is out
+   * of reach. What it must not do is describe the remote machine, which is up.
+   */
+  it("addresses the workspace's machine when this box has no local daemon", async () => {
     const store = seed({ plugins: [PLUGIN], remote: true });
     const activeController = controller();
-    localBridge.create.mockReturnValue({ load: async () => { throw new Error("Local unavailable"); }, dispose: vi.fn(), controller: activeController });
+    localBridge.create.mockReturnValue({ load: async () => { throw new Error("Local unavailable"); }, dispose: vi.fn(), machineId: () => undefined, controller: activeController });
     mount(store, activeController);
-    await screen.findByRole("alert");
+
+    // Read over the workspace's own controller: the local connection cannot reach this machine and
+    // is not asked to -- `requireLocal` would refuse it.
+    expect(await screen.findByRole("button", { name: "Install Asset Studio" })).toBeDefined();
+    expect(activeController.readMachinePlugins).toHaveBeenCalledWith("m-1");
     expect(activeController.switchContext).not.toHaveBeenCalled();
-    expect(activeController.readMachinePlugins).not.toHaveBeenCalled();
     expect(store.getState().active.contextId).toBe(SERVER.serverId);
-    expect(screen.queryByRole("button", { name: "Install Asset Studio" })).toBeNull();
+    // A connection this page never needed is not this machine's problem to report.
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("Offline")).toBeNull();
+
+    // `manage` on the relay's row is what the daemon's owner-only write gate maps to.
+    await userEvent.setup().click(screen.getByRole("button", { name: "Install Asset Studio" }));
+    expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "asset-studio", true);
+  });
+
+  /**
+   * The falsification of the gate above. `write` is not enough: a workspace member writes to the
+   * machine's sessions and may not reconfigure the machine, and the daemon refuses anyone but its
+   * owner -- so `manage` is the verdict this control follows.
+   */
+  it("offers no install on a relayed machine this viewer may not manage", async () => {
+    const store = seed({ plugins: [PLUGIN], remote: true, remotePermission: "write", remoteManage: false });
+    const activeController = controller();
+    localBridge.create.mockReturnValue({ load: async () => {}, dispose: vi.fn(), machineId: () => undefined, controller: activeController });
+    mount(store, activeController);
+    const install = await screen.findByRole("button", { name: "Install Asset Studio" });
+    expect((install as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.setup().click(install);
+    expect(activeController.setMachinePluginEnabled).not.toHaveBeenCalled();
+  });
+
+  /** The app layer is nobody's machine, so it keeps working with no local daemon behind the page. */
+  it("keeps app-level plugins installable with no local daemon", async () => {
+    const store = seed({ plugins: [PLUGIN, FUTURE_PLUGIN], remote: true });
+    const activeController = controller();
+    localBridge.create.mockReturnValue({ load: async () => { throw new Error("Local unavailable"); }, dispose: vi.fn(), machineId: () => undefined, controller: activeController });
+    mount(store, activeController);
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Install Desktop Pet" }));
+    await user.click(await screen.findByRole("button", { name: "Install Desktop Pet" }));
     await user.click(screen.getByRole("button", { name: "Disable Desktop Pet" }));
     expect(store.getState().installedPlugins).toContain("desktop-pet");
     expect(store.getState().disabledAppPlugins).toContain("desktop-pet");
@@ -832,13 +906,126 @@ it("disables without uninstalling, enables again, and can uninstall while disabl
 });
 
 
-it("ignores a remote route target and removes the selector", async () => {
+/**
+ * A route naming a machine the roster does not carry is not an instruction to show nothing: every
+ * candidate goes through the same `known()` filter, so an unknown one falls through to the next
+ * preference. One machine still needs no picker -- the lead sentence already names it.
+ */
+it("falls back to a machine it knows when the route names one it does not", async () => {
   const store = seed({ plugins: [PLUGIN] });
   const activeController = controller();
   render(<AppProvider value={{ store, controller: activeController }}><PluginStorePage preferredMachineId="remote" /></AppProvider>);
   expect(await screen.findByRole("button", { name: "Install Asset Studio" })).toBeDefined();
   expect(activeController.readMachinePlugins).toHaveBeenCalledWith("m-1");
   expect(screen.queryByRole("combobox", { name: "machine whose plugins to show" })).toBeNull();
+});
+
+/** Two machines the active context lists, so the page has a choice to make and a control to make it. */
+function seedTwoMachines() {
+  const store = seed({ plugins: [PLUGIN] });
+  store.getState().setMachines([
+    { machineId: "m-1", name: "Studio", online: true, capabilities: [], lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [PLUGIN] },
+    { machineId: "m-2", name: "Render Box", online: true, capabilities: [], lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [PLUGIN] },
+  ]);
+  return store;
+}
+
+/** A machine's settings page opens the Store *for that machine* -- the prop was being dropped. */
+it("is about the machine the route named", async () => {
+  const store = seedTwoMachines();
+  const activeController = controller();
+  render(<AppProvider value={{ store, controller: activeController }}><PluginStorePage preferredMachineId="m-2" /></AppProvider>);
+  expect(await screen.findByRole("button", { name: "Install Asset Studio" })).toBeDefined();
+  expect(activeController.readMachinePlugins).toHaveBeenCalledWith("m-2");
+  expect(activeController.readMachinePlugins).not.toHaveBeenCalledWith("m-1");
+  expect(screen.getByRole("combobox", { name: "machine whose plugins to show" }).textContent).toContain("Render Box");
+});
+
+it("reads and writes the machine the reader picks", async () => {
+  const store = seedTwoMachines();
+  const activeController = mount(store);
+  const picker = await screen.findByRole("combobox", { name: "machine whose plugins to show" });
+  expect(activeController.readMachinePlugins).toHaveBeenCalledWith("m-1");
+
+  const user = userEvent.setup();
+  await pickOption(user, picker, "Render Box");
+  expect(activeController.readMachinePlugins).toHaveBeenCalledWith("m-2");
+
+  // The write follows the picked machine too, not the one the page opened on.
+  await user.click(screen.getByRole("button", { name: "Install Asset Studio" }));
+  expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-2", "asset-studio", true);
+});
+
+/**
+ * The reader's own box, seen from a shared workspace, with the relay reporting it down.
+ *
+ * The relay is not the path this page takes to that machine -- management goes over the local
+ * socket -- so a stale or absent presence record there must not paint an Offline badge over a
+ * daemon that is answering, nor disable its controls. Opening is the one thing that genuinely does
+ * go over the relay, and it stays refused.
+ *
+ * Not hypothetical: a machine bound to a relay can sit in its roster as `offline` with no
+ * advertised capabilities while its daemon is up and reachable on `daemonUrl`.
+ */
+it("manages this box from a shared workspace even when the relay says it is down", async () => {
+  const store = createSessionStore();
+  store.getState().addServer(SERVER);
+  store.getState().ensureContextForServer(SERVER);
+  store.getState().setActiveScope({ contextId: SERVER.serverId });
+  store.getState().setMachines([
+    { machineId: "m-1", name: "Ribtanate", online: false, capabilities: [], lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [PLUGIN] },
+  ], SERVER.serverId);
+  // The bridge is talking to that same box right now, whatever the relay believes.
+  store.getState().setMachines([
+    { machineId: "m-1", name: "This machine", online: true, capabilities: [], lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [PLUGIN] },
+  ], "local");
+  const activeController = controller();
+  localBridge.create.mockReturnValue({ load: async () => {}, dispose: vi.fn(), machineId: () => "m-1", controller: activeController });
+  mount(store, activeController);
+
+  const install = await screen.findByRole("button", { name: "Install Asset Studio" });
+  expect((install as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.queryByText("Offline")).toBeNull();
+  // The relay's verdict still governs the one action that travels over it.
+  expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
+});
+
+/**
+ * The union of the two rosters, which is what lets one page manage this box *and* open on the
+ * workspace's machines. `seedTwoMachines` cannot show it: there both halves are the same map.
+ *
+ * The duplicate id is the case worth pinning -- the reader's own box, shared into a relay they are
+ * also in, so both contexts carry a row for it. The active context's row has to win, because that
+ * is the context an open resolves through, and its machines have to come first so the last-resort
+ * pick and the picker's order do not depend on which map happened to be spread first.
+ */
+it("offers both rosters, active machines first, and lets the active row win a shared id", async () => {
+  const store = createSessionStore();
+  store.getState().addServer(SERVER);
+  store.getState().ensureContextForServer(SERVER);
+  store.getState().setActiveScope({ contextId: SERVER.serverId });
+  store.getState().setMachines([
+    { machineId: "m-2", name: "Render Box", online: true, capabilities: [], lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [PLUGIN] },
+    { machineId: "m-1", name: "Studio (via relay)", online: true, capabilities: [], lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [PLUGIN] },
+  ], SERVER.serverId);
+  // The bridge's own rows: the same box under the local context's label, plus one the relay does
+  // not list at all -- which is the half that would vanish without the union.
+  store.getState().setMachines([
+    { machineId: "m-1", name: "This machine", online: true, capabilities: [], lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [PLUGIN] },
+    { machineId: "m-3", name: "Old Laptop", online: true, capabilities: [], lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [PLUGIN] },
+  ], "local");
+  const activeController = controller();
+  localBridge.create.mockReturnValue({ load: async () => {}, dispose: vi.fn(), machineId: () => undefined, controller: activeController });
+  mount(store, activeController);
+
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("combobox", { name: "machine whose plugins to show" }));
+  expect(screen.getAllByRole("option").map((option) => option.textContent))
+    .toEqual(["Render Box", "Studio (via relay)", "Old Laptop"]);
+
+  // The shared id carries the relay's row, not the local one's stand-in label.
+  await user.click(screen.getByRole("option", { name: "Studio (via relay)" }));
+  expect(activeController.readMachinePlugins).toHaveBeenCalledWith("m-1");
 });
 
 
