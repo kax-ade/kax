@@ -742,7 +742,9 @@ function orgMatchForGroup(index: OrgIndex, group: ProjectGroup, machineId: strin
   if (group.projectId !== null) {
     const byId = index.byDaemonProject.get(`${machineId}:${group.projectId}`);
     if (byId !== undefined) return byId;
-    return path ? orgMatchForPath(index, path) : undefined;
+    if (path) return orgMatchForPath(index, path);
+    const cwd = group.sessions[0]?.cwd;
+    return cwd ? orgMatchForPath(index, cwd, true) : undefined;
   }
   if (group.key === NO_DIRECTORY_KEY) return undefined;
   return orgMatchForPath(index, group.key.slice(NO_DIRECTORY_KEY.length), true);
