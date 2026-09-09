@@ -347,7 +347,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     isLocal(identity) {
       const state = store.getState();
       return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
-        && (identity.contributionId === "gear-zero-sync.help" || pluginWorkspace(state, identity) !== undefined);
+        && pluginWorkspace(state, identity) !== undefined;
     },
   });
   const unregister = () => {
@@ -361,7 +361,8 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     isLocal(identity) {
       const state = store.getState();
       return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
-        && pluginWorkspace(state, identity) !== undefined;
+        && (identity.contextId === undefined || identity.contextId === state.active.contextId)
+        && (identity.contributionId === "gear-zero-sync.help" || pluginWorkspace(state, identity) !== undefined);
     },
   });
   let disposed = false;

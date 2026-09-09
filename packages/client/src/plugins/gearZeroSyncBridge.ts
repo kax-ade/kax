@@ -40,7 +40,10 @@ export function registerGearZeroSyncBridge(options: { isLocal(identity: PluginMa
           if (!runtime.openHelpProject) throw new Error("当前客户端不支持导入项目，请升级。");
           await runtime.openHelpProject(identity, response.value.path);
         }
-        return pluginBridgeBinaryResult(new TextEncoder().encode(JSON.stringify(response)), { encoding: "json" });
+        // Normalize cross-realm TextEncoder output for the binary bridge (including jsdom).
+        const encoded = new TextEncoder().encode(JSON.stringify(response));
+        const bytes = encoded instanceof Uint8Array ? encoded : new Uint8Array(encoded);
+        return pluginBridgeBinaryResult(bytes, { encoding: "json" });
       },
     }));
   }
