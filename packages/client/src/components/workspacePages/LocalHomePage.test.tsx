@@ -127,9 +127,18 @@ function mount(options: {
   providers?: MachineProvider[];
 } = {}) {
   const readMachineProviders = vi.fn(async () => snapshot(options.providers ?? []));
-  // The page asks for a verdict on mount, so every case needs one — and answering with the same
-  // snapshot keeps the ask invisible to the cases that are about something else.
-  const probeMachineProviders = vi.fn(async () => snapshot(options.providers ?? []));
+  /*
+    The page asks for a verdict on mount, so every case needs one — and answering with the same
+    snapshot keeps the ask invisible to the cases that are about something else.
+
+    Typed with the real parameters rather than as a bare thunk, because two cases assert on the
+    *second* argument: `force` is the whole difference between Retry and a page render, and a stub
+    declaring no parameters makes `mock.calls[0][1]` a type error rather than an assertion.
+  */
+  const probeMachineProviders = vi.fn(
+    async (_machineId: string, _options?: { vendors?: readonly Vendor[]; force?: boolean }) =>
+      snapshot(options.providers ?? []),
+  );
   const controller = { readMachineProviders, probeMachineProviders } as unknown as Controller;
   render(
     <PlatformProvider value={desktopPlatform()}>
@@ -482,13 +491,25 @@ describe("LocalHomePage", () => {
     await waitFor(() => expect(screen.getByTestId("agent-warning")).toBeDefined());
   });
 
-  it("warns when nothing is configured at all, and says so in different words", async () => {
+  /**
+   * The banner says the thing, and the checklist keeps the button.
+   *
+   * Caught in this banner's first screenshot: over a machine with nothing signed in, `Configure` sat
+   * four lines above the agent step's own `Copy` — two primary buttons for one problem, which is the
+   * fork in the road the whole page is arranged to remove.
+   */
+  it("warns when nothing is configured at all, and leaves the action to the step", async () => {
     mount({
       store: localStore({ capabilities: ["claude"] }),
       providers: [signedOut("claude")],
     });
     await waitFor(() => expect(screen.getByTestId("agent-warning")).toBeDefined());
     expect(screen.getByText("No agent is set up on this machine")).toBeDefined();
+    // The step below is offering the sign-in command, so the banner offers nothing.
+    expect(offered()).toBe("agent");
+    expect(screen.getByText("claude auth login")).toBeDefined();
+    expect(screen.queryByText("Configure")).toBeNull();
+    expect(screen.queryByText("Test again")).toBeNull();
   });
 
   it("says nothing about agents while the engine is down", async () => {

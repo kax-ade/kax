@@ -244,14 +244,26 @@ function useProviderProbe(
  */
 function AgentWarning({
   broken,
-  noneConfigured,
   probing,
+  actions,
   onConfigure,
   onRetry,
 }: {
   broken: readonly AgentStatus[];
-  noneConfigured: boolean;
   probing: boolean;
+  /**
+   * Whether this banner carries its own controls.
+   *
+   * **False while the checklist is already offering the agent step**, and the first screenshot of
+   * this banner is the argument: over a machine with nothing signed in, the banner's `Configure`
+   * sat directly above the step's own `Copy` — two primary buttons, four lines apart, for one
+   * problem. That is the fork in the road §D5 exists to remove, and it is the same defect the
+   * original page had with "Copy" beside "Install Codex".
+   *
+   * So where the checklist has an answer, the banner is a *statement* and the step keeps the
+   * action; on the hub, where there is no step left to carry one, the banner carries both.
+   */
+  actions: boolean;
   onConfigure?: () => void;
   onRetry: () => void;
 }) {
@@ -293,21 +305,23 @@ function AgentWarning({
           <X className="h-3.5 w-3.5" aria-hidden />
         </button>
       </div>
-      <div className="flex flex-wrap items-center gap-2 pl-6">
-        {onConfigure === undefined ? null : (
-          <Button size="sm" onClick={onConfigure}>
-            {t("workspace.home.warnConfigure")}
+      {!actions ? null : (
+        <div className="flex flex-wrap items-center gap-2 pl-6">
+          {onConfigure === undefined ? null : (
+            <Button size="sm" onClick={onConfigure}>
+              {t("workspace.home.warnConfigure")}
+            </Button>
+          )}
+          {/*
+            `force`, because Retry over an unforced probe would be answered from the very cache entry
+            the reader is disputing — a button that reports the same failure without having
+            re-tested, which is worse than no button.
+          */}
+          <Button size="sm" variant="ghost" disabled={probing} onClick={onRetry}>
+            {t(probing ? "workspace.home.warnTesting" : "workspace.home.warnRetry")}
           </Button>
-        )}
-        {/*
-          `force`, because Retry over an unforced probe would be answered from the very cache entry
-          the reader is disputing — a button that reports the same failure without having re-tested,
-          which is worse than no button.
-        */}
-        <Button size="sm" variant="ghost" disabled={probing} onClick={onRetry}>
-          {t(probing ? "workspace.home.warnTesting" : "workspace.home.warnRetry")}
-        </Button>
-      </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -606,8 +620,10 @@ export function LocalHomePage({
         {connected && (broken.length > 0 || noneConfigured) ? (
           <AgentWarning
             broken={broken}
-            noneConfigured={noneConfigured}
             probing={probeInFlight}
+            // The checklist's agent step, when it is the offered one, already carries the right
+            // control — an install page or the sign-in command, chosen per vendor. See `actions`.
+            actions={agent.state !== "ready"}
             {...(machineId === undefined
               ? {}
               : {
@@ -639,11 +655,24 @@ export function LocalHomePage({
               {t("workspace.home.summary", {
                 // A joined list, not a repeated key: which agents are ready is one fact, and a
                 // translator reordering the sentence must be able to move it as one.
-                // `verified` **and** `configured`: the hub's line reports what is set up, which is
-                // what the steps gated on. A vendor whose probe failed is deliberately absent from
-                // it — and is named, with its error, in the banner above.
+                /*
+                  **The same three states `agentDone` counts**, and the screenshot is why that
+                  matters rather than being a detail. Excluding `broken` left the hub of a machine
+                  whose only agent had failed its test reading "ready · 2 folders" — a sentence with
+                  no subject, because the step it summarises had passed on a vendor this list then
+                  refused to name.
+
+                  So it reports what is *set up*, which is what the steps gated on, and the banner
+                  directly above it reports what does not work. Two sentences, two facts; one line
+                  trying to carry both is what produced the empty one.
+                */
                 vendors: resolved
-                  .filter((entry) => entry.state === "verified" || entry.state === "configured")
+                  .filter(
+                    (entry) =>
+                      entry.state === "verified"
+                      || entry.state === "configured"
+                      || entry.state === "broken",
+                  )
                   .map((entry) => VENDOR_LABELS[entry.vendor])
                   .join(", "),
                 count: projectCount,
