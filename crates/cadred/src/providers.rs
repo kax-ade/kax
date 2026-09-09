@@ -71,7 +71,12 @@ use crate::host::VCS_SESSION_ID;
 use crate::paths::{StoredProfile, StoredProvider};
 
 /// Every vendor the page shows, in the order it shows them.
-const VENDORS: [Vendor; 3] = [Vendor::Claude, Vendor::Codex, Vendor::Gemini];
+///
+/// Public because [`crate::provider_probe`] reports on exactly this set. A probe list that could
+/// drift from the page's list would leave some vendor with no `probe` field at all — which on the
+/// wire means *this daemon predates probing* and is read as the lock-out guard, so a drift here
+/// would silently disable the gate rather than produce a visible gap.
+pub const VENDORS: [Vendor; 3] = [Vendor::Claude, Vendor::Codex, Vendor::Gemini];
 
 /// The most profiles one vendor may contribute, for the reason
 /// [`crate::models::MAX_CUSTOM_PER_VENDOR`] exists: this list is copied onto a result frame, and a
@@ -156,6 +161,10 @@ impl ProvidersStore {
                     // comes from a path resolver and a version memo, and keeping the two apart is
                     // what lets every test of this function stay independent of the host's `PATH`.
                     executable: None,
+                    // Filled by `result` for the same reason, and with the same consequence if it
+                    // is ever forgotten: an absent `probe` is the wire's "this daemon predates
+                    // probing", which a client reads as *leave the picker enabled*.
+                    probe: None,
                     mode: entry
                         .and_then(|e| e.mode.clone())
                         .map_or(ProviderAuthMode::Cli, ProviderAuthMode::from),
@@ -446,14 +455,43 @@ impl ProvidersStore {
     ///
     /// What none of that covers is `cadre-shell`, which needs no credential and gets none — see the
     /// fence in [`tests::every_variable_a_profile_injects_is_one_the_shell_allowlist_refuses`].
+    /// **Which route a session started right now would authenticate through.**
+    ///
+    /// Split out of [`Self::session_env`] rather than re-derived beside it, and that is the whole
+    /// point: the provider *probe* has to report the route it verified, and a probe that read the
+    /// stored mode a second time could label a verdict `cli` while the session it proved was running
+    /// on a `profile`. One reading, two callers — so the label and the environment cannot disagree.
+    /// Fenced by `the_probe_route_is_the_route_session_env_used`.
+    ///
+    /// An unknown mode from a newer build resolves to `cli`, which is what `session_env` does with
+    /// it: contributing nothing is the safe reading of a word this build does not understand, and
+    /// reporting it as `cli` says exactly what happened rather than echoing a word the reader's
+    /// daemon cannot act on.
+    #[must_use]
+    pub fn resolved_route(&self, vendor: Vendor) -> ProviderAuthMode {
+        let stored = crate::paths::read_providers_config(&self.state_dir);
+        let Some(entry) = stored.get(vendor_wire_name(vendor)) else { return ProviderAuthMode::Cli };
+        // `mode` decides, not the presence of a profile. A machine that had once configured a
+        // profile and then switched back must not keep authenticating through it.
+        let mode = entry
+            .mode
+            .as_deref()
+            .map_or(ProviderAuthMode::Cli, |raw| ProviderAuthMode::from(raw.to_string()));
+        match mode {
+            ProviderAuthMode::SettingsFile => ProviderAuthMode::SettingsFile,
+            ProviderAuthMode::Profile => ProviderAuthMode::Profile,
+            _ => ProviderAuthMode::Cli,
+        }
+    }
+
     #[must_use]
     pub fn session_env(&self, vendor: Vendor) -> std::collections::BTreeMap<String, String> {
         let mut env = std::collections::BTreeMap::new();
         let stored = crate::paths::read_providers_config(&self.state_dir);
         let Some(entry) = stored.get(vendor_wire_name(vendor)) else { return env };
-        // `mode` decides, not the presence of a profile. A machine that had once configured a
-        // profile and then switched back must not keep authenticating through it.
-        let mode = entry.mode.as_deref().map_or(ProviderAuthMode::Cli, |raw| ProviderAuthMode::from(raw.to_string()));
+        // The route, from the one function that decides it — see [`Self::resolved_route`] for why
+        // the probe's label and this map are not allowed to come from two readings.
+        let mode = self.resolved_route(vendor);
         match mode {
             // The vendor resolves its own credentials and CADRE contributes nothing. Also the arm an
             // unknown mode from a newer build lands in: refusing to inject is the safe reading of a
@@ -1343,7 +1381,20 @@ pub async fn answer_discovery(
 /// `crate::models::consistent_reading` states in full: the list and the version token beside it are
 /// two reads of `config.json`, and a write landing between them hands a client the old list with the
 /// new token — a licence to overwrite the edit that token exists to protect.
-fn result(
+/// A refusal on the out-of-band sentinel stream, for a caller outside this module.
+///
+/// `crate::provider_probe` answers an async command that has to refuse a non-owner exactly the way
+/// this module's own commands do; exposing the one `error` builder is what keeps the two from
+/// drifting into two spellings of the same refusal.
+pub(crate) fn probe_refusal(
+    message: &str,
+    request_id: Option<String>,
+    now: &dyn Fn() -> String,
+) -> DaemonEvent {
+    error(message, request_id, now)
+}
+
+pub(crate) fn result(
     store: &ProvidersStore,
     advertised: &dyn Fn() -> cadre_daemon::registry::AdapterAdvertisement,
     executables: &Executables,
@@ -1372,10 +1423,27 @@ fn result(
       somebody saved an auth mode — and it costs nothing to keep: the version probe memoises on
       *(path, size+mtime)* and the page's own read has just filled it.
     */
+    /*
+      **The probe verdict, attached here for the reason the executable is** — and reported for every
+      vendor rather than only for one that has been asked about.
+
+      `crate::provider_probe::verdicts` starts nothing: it reads the cache file, consults the
+      in-flight set and computes each vendor's key, so this arm stays as synchronous as the rest of
+      the page. Spending the turn is `machine.providers.probe`'s job and nothing else's.
+
+      Every vendor gets a field, including `unprobed`, because the *absence* of one is reserved for
+      "this daemon predates probing" — which a client reads as "no verdict is ever coming" and uses
+      to leave a picker entry enabled. Omitting the field for a vendor nobody had asked about would
+      therefore turn the lock-out guard on by accident and disable the gate.
+    */
+    let probes = crate::provider_probe::verdicts(store, executables);
     for provider in &mut providers {
         if let Some((_, report)) = executables.iter().find(|(vendor, _)| *vendor == provider.vendor)
         {
             provider.executable = Some(report.clone());
+        }
+        if let Some((_, probe)) = probes.iter().find(|(vendor, _)| *vendor == provider.vendor) {
+            provider.probe = Some(probe.clone());
         }
     }
     DaemonEvent::MachineProvidersResult(MachineProvidersResult {
@@ -1438,6 +1506,62 @@ mod tests {
             models: Vec::new(),
             harvest: Vec::new(),
         }
+    }
+
+    /// **The probe's label and the session's environment come from one reading of the mode.**
+    ///
+    /// This is the fence on the one property that makes a verdict worth having: a probe reporting
+    /// `route: "cli"` while the turn it spent authenticated through a profile would be a green tick
+    /// beside a claim nobody tested. `resolved_route` exists so both callers ask the same function;
+    /// this asserts they agree in each of the three modes *and* that the environment matches what
+    /// that route implies, so a future edit that reintroduces a second reading is caught here rather
+    /// than by a user whose picker was enabled for the wrong reason.
+    #[test]
+    fn the_probe_route_is_the_route_session_env_used() {
+        let dir = temp_dir("probe-route");
+        let store = ProvidersStore::with_home(dir.join("state"), dir.join("home"));
+
+        // Nothing configured: the vendor resolves its own credentials and CADRE contributes none.
+        assert_eq!(store.resolved_route(Vendor::Claude), ProviderAuthMode::Cli);
+        assert!(store.session_env(Vendor::Claude).is_empty());
+
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "one", Some("sk-probe"))],
+                None,
+            )
+            .expect("storing a profile");
+        assert_eq!(store.resolved_route(Vendor::Claude), ProviderAuthMode::Profile);
+        assert!(
+            store.session_env(Vendor::Claude).contains_key("ANTHROPIC_BASE_URL"),
+            "a `profile` route has to be the one that injected the profile's endpoint"
+        );
+
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::SettingsFile, Some("p1"), &[input("p1", "one", None)], None)
+            .expect("switching to the vendor's own file");
+        assert_eq!(store.resolved_route(Vendor::Claude), ProviderAuthMode::SettingsFile);
+        assert!(
+            !store.session_env(Vendor::Claude).contains_key("ANTHROPIC_AUTH_TOKEN"),
+            "the stored profile's token must not survive a switch away from `profile`"
+        );
+
+        // A mode a newer build wrote: `session_env` contributes nothing, so the route reported has
+        // to be the one that describes *that* — `cli` — rather than a word this daemon cannot act on.
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::from("device-code".to_string()),
+                None,
+                &[],
+                None,
+            )
+            .expect("storing an unknown mode");
+        assert_eq!(store.resolved_route(Vendor::Claude), ProviderAuthMode::Cli);
+        assert!(store.session_env(Vendor::Claude).is_empty());
     }
 
     fn input(id: &str, name: &str, token: Option<&str>) -> ProviderProfileInput {

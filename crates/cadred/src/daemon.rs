@@ -717,6 +717,47 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         // Which binary each vendor would be launched with, and which build of it — the Providers
         // page's own question, from the same registry the relay chain asks.
         .with_provider_executables(provider_executables(&registry))
+        // And whether each of those binaries can actually complete a turn, which is the one question
+        // the executable report above cannot answer: it names the program, and a named program with
+        // a revoked token is exactly the state that reads as ready everywhere and fails at the first
+        // prompt. See `crate::provider_probe`.
+        //
+        // The **same registry** the executable report and `daemon.info` read, so the vendor this
+        // probes is the vendor a spawn would start; and the same providers store, so the route it
+        // verifies is the route a spawn would take.
+        .with_provider_probe({
+            let registry = Arc::clone(&registry);
+            let providers = Arc::clone(&providers);
+            let models = Arc::clone(&models);
+            let executables = provider_executables(&registry);
+            let advertised = {
+                let registry = Arc::clone(&registry);
+                let models = Arc::clone(&models);
+                Arc::new(move || advertisement_with_custom(&registry, &models))
+            };
+            Arc::new(move |command, may_write| {
+                let registry = Arc::clone(&registry);
+                let providers = Arc::clone(&providers);
+                let executables = Arc::clone(&executables);
+                let advertised = Arc::clone(&advertised);
+                Box::pin(async move {
+                    crate::provider_probe::answer_probe(
+                        &registry,
+                        &providers,
+                        &move || advertised(),
+                        // Read here rather than captured, matching `provider_executables`' own
+                        // note: a `claude` that upgraded itself since boot changes the key this
+                        // verdict is filed under, so a snapshot taken at construction would file it
+                        // against the wrong build.
+                        &executables(),
+                        may_write,
+                        &|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                        &command,
+                    )
+                    .await
+                }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
+            })
+        })
         // The Node the Asset Studio child runs on, read and chosen from Settings over this socket.
         .with_node_runtime(Arc::clone(&node_runtime))
         // And the way to *refill* what that advertisement reads. **Two sources per vendor**, which
