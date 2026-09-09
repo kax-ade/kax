@@ -135,6 +135,12 @@ type Version struct {
 	PublishedBy  string
 	PublishedAt  time.Time
 	YankedAt     *time.Time
+	// IconObjectKey and IconMediaType are the object store key and Content-Type of the icon file
+	// found at this release's package root, or "" when the package shipped none. Discovered by the
+	// publish path from the archive, never declared by the manifest -- see migration 00002. The
+	// two are set or empty together, which the column CHECK enforces.
+	IconObjectKey string
+	IconMediaType string
 }
 
 // Yanked reports whether the version is hidden from new installs.
@@ -166,7 +172,12 @@ type NewVersion struct {
 	Manifest     json.RawMessage
 	EnginesCadre string
 	PublishedBy  string
-	Asset        NewAsset
+	// IconObjectKey and IconMediaType are "" for a package with no icon file; both are stored as
+	// NULL then. Carried on the version rather than on the asset because an icon belongs to the
+	// release, not to one platform's archive (migration 00002).
+	IconObjectKey string
+	IconMediaType string
+	Asset         NewAsset
 }
 
 // NewAsset is one archive for one platform.
@@ -409,10 +420,12 @@ func (s *Store) InsertVersion(ctx context.Context, in NewVersion) (Version, erro
 
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO plugin_version
-		   (plugin_id, version, version_sort, manifest, engines_cadre, published_by)
-		 VALUES ($1, $2, $3, $4::jsonb, $5, $6)
+		   (plugin_id, version, version_sort, manifest, engines_cadre, published_by,
+		    icon_object_key, icon_media_type)
+		 VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8)
 		 ON CONFLICT (plugin_id, version) DO NOTHING`,
 		in.PluginID, in.Version, sortKey, string(in.Manifest), in.EnginesCadre, in.PublishedBy,
+		nullableText(in.IconObjectKey), nullableText(in.IconMediaType),
 	); err != nil {
 		return Version{}, fmt.Errorf("registry: publishing %s@%s: %w", in.PluginID, in.Version, err)
 	}
@@ -452,22 +465,27 @@ func (s *Store) InsertVersion(ctx context.Context, in NewVersion) (Version, erro
 // versionSelect is the column list every version read shares, so a column added to Version is
 // added in one place and scanVersion is the only thing that has to agree with it.
 const versionSelect = `SELECT plugin_id, version, version_sort, manifest, engines_cadre,
-	published_by, published_at, yanked_at FROM plugin_version`
+	published_by, published_at, yanked_at, icon_object_key, icon_media_type FROM plugin_version`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanVersion(row rowScanner) (Version, error) {
 	var (
-		version  Version
-		manifest []byte
-		yankedAt sql.NullTime
+		version   Version
+		manifest  []byte
+		yankedAt  sql.NullTime
+		iconKey   sql.NullString
+		iconMedia sql.NullString
 	)
 	if err := row.Scan(&version.PluginID, &version.Version, &version.VersionSort, &manifest,
-		&version.EnginesCadre, &version.PublishedBy, &version.PublishedAt, &yankedAt); err != nil {
+		&version.EnginesCadre, &version.PublishedBy, &version.PublishedAt, &yankedAt,
+		&iconKey, &iconMedia); err != nil {
 		return Version{}, err
 	}
 	version.Manifest = json.RawMessage(manifest)
 	version.YankedAt = timePointer(yankedAt)
+	version.IconObjectKey = iconKey.String
+	version.IconMediaType = iconMedia.String
 	return version, nil
 }
 
@@ -528,7 +546,7 @@ func (s *Store) LatestVersions(ctx context.Context, pluginIDs []string) (map[str
 	// []string for a text[] parameter directly.
 	rows, err := s.writer.QueryContext(ctx,
 		`SELECT DISTINCT ON (plugin_id) plugin_id, version, version_sort, manifest, engines_cadre,
-		        published_by, published_at, yanked_at
+		        published_by, published_at, yanked_at, icon_object_key, icon_media_type
 		   FROM plugin_version
 		  WHERE plugin_id = ANY($1) AND yanked_at IS NULL
 		    AND EXISTS (SELECT 1 FROM plugin_asset a
