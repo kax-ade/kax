@@ -1,11 +1,10 @@
 // Package registry is the plugin registry service: the store, the routes and the publish path
 // behind `cmd/cadre-registry` (plugin-packages design §4).
 //
-// At this slice it is the configuration and nothing else. The binary parses this, migrates its
-// schema, proves it can reach its database and its bucket, answers `/health`, and serves no route
-// at all -- everything in §4.3 arrives in later tasks. That order is deliberate: a boot sequence
-// that has never been run is the part of a new service most likely to be wrong, and it is the part
-// no route test would exercise.
+// The binary parses the configuration below, migrates its schema, proves it can reach its database
+// and its bucket, answers `/health`, and serves §4.3's ten routes under RoutePrefix. The pieces are
+// one file per concern: config here, store.go for every query, publish.go for the archive path,
+// catalog.go for the wire shapes, auth.go for who may act, routes.go for the mux.
 //
 // # Why this lives in the same module as cadre-api and cadre-relay
 //

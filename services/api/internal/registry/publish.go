@@ -256,6 +256,14 @@ func NewPublications(store *Store, objects objectStore) *Publications {
 	}
 }
 
+// PresignGet mints the URL §4.3's download and icon routes redirect to.
+//
+// On Publications rather than exposing the object store itself, so the routes hold **one** seam
+// rather than two -- and so that the capability a route gets is exactly "sign a read of a key I
+// found in the database". A route holding the objectStore interface would also hold Put and
+// DeleteObject, which nothing in §4.3's read path has any business being able to call.
+func (p *Publications) PresignGet(key string) (string, error) { return p.objects.PresignGet(key) }
+
 // pluginPlatform is `PluginPlatform`'s grammar (packages/protocol/src/plugins.ts), applied to the
 // `?platform=` query value because it becomes the file name of an object key. The route validates
 // it too; this is the check that cannot be forgotten by a route added later.

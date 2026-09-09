@@ -1,12 +1,9 @@
 // Command cadre-registry is the plugin registry of the plugin-packages design §4: the service that
 // stores and serves plugin packages so a person can install a plugin they did not build.
 //
-// **At this slice it serves nothing.** It parses its configuration, opens Postgres, migrates the
-// schema it owns from its own embedded set, builds the token verifier and the object store seam,
-// answers `/health`, and 404s everything else. §4.3's ten routes, the store's queries and the
-// publish path arrive in later tasks. The order is deliberate: a boot sequence is the part of a new
-// service most likely to be wrong and the part no route test exercises, so it ships and is run
-// first.
+// It parses its configuration, opens Postgres, migrates the schema it owns from its own embedded
+// set, builds the token verifier and the object store seam, answers `/health`, serves §4.3's ten
+// routes under `/registry/v1`, and 404s everything else.
 //
 // A third binary in the same Go module as cadre-api and cadre-relay, not a module of its own. Go's
 // internal rule keys on the import path, so a separate module could not import internal/auth,
@@ -95,11 +92,6 @@ func run(logger *log.Logger) error {
 	if err != nil {
 		return err
 	}
-	// Nothing serves it yet: §4.3's routes arrive in a later task and this is what they will hold.
-	// It is built *here* rather than there so that a wrong issuer, an audience pair the verifier
-	// refuses, or a `cadre-api` whose key set cannot be fetched fails the boot -- rather than
-	// producing a service that reports itself healthy and 401s every publish.
-	_ = verifier
 
 	// The object store, validated at construction and then **proved at boot**. Construction alone
 	// opens no socket: it checks that the region, the credentials, the bucket and the TTL are
@@ -123,11 +115,27 @@ func run(logger *log.Logger) error {
 		ObjectStore: registry.ObjectStoreProbe(storage),
 	})
 
-	// Only `/health`. Every other path 404s through http.ServeMux's own not-found handler, which is
-	// what an unmounted route on the relay does too -- a service that answered something else to
-	// `/registry/v1/plugins` today would be indistinguishable from one whose routes had broken.
+	// `/health` and §4.3's ten routes. Every other path 404s through http.ServeMux's own not-found
+	// handler, which is what an unmounted route on the relay does too.
+	//
+	// The routes are mounted under their own full prefix rather than through http.StripPrefix, so
+	// there is one spelling of every path in the tree; registry.Routes builds its patterns from
+	// registry.RoutePrefix for the same reason.
+	store := registry.NewStore(database)
 	mux := http.NewServeMux()
 	mux.Handle(registry.HealthPath, reporter)
+	mux.Handle(registry.RoutePrefix+"/", registry.Routes(registry.RoutesConfig{
+		Store:        store,
+		Publications: registry.NewPublications(store, registry.NewS3ObjectStore(storage)),
+		Verifier:     verifier,
+		// The write bucket's proxy posture must be the *same* as the global limiter's below: two
+		// limiters disagreeing about whether to read X-Forwarded-For would put one caller in two
+		// buckets. Its policy is registry.DefaultWriteMax/Window -- deliberately not
+		// CADRE_REGISTRY_RATE_LIMIT_MAX, which is the process-wide ceiling for every route including
+		// the cheap anonymous reads.
+		Trust:  cfg.TrustProxy,
+		Logger: logger,
+	}))
 
 	limiter := ratelimit.New(ratelimit.Config{
 		Global: cfg.RateLimit,
@@ -155,9 +163,9 @@ func run(logger *log.Logger) error {
 	// and omits the S3 secret entirely, and it is tested for exactly that. The migration version is
 	// beside it because this line is the deploy's record of which DDL ran against which database --
 	// the one fact that is otherwise only in goose's own stdout.
-	logger.Printf("listening on %s health=%s routes=none-yet migrations=%d/%s keys=%s %s",
-		listener.Addr(), registry.HealthPath, appliedVersion, registry.GooseTableName,
-		describeKeys, cfg)
+	logger.Printf("listening on %s health=%s routes=%s/* migrations=%d/%s keys=%s %s",
+		listener.Addr(), registry.HealthPath, registry.RoutePrefix, appliedVersion,
+		registry.GooseTableName, describeKeys, cfg)
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.Serve(listener) }()

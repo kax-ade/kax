@@ -70,6 +70,14 @@ var (
 	// byte-identical "not yours" refusal (§4.3) both need to be able to tell it apart from a
 	// database failure, which is the only reason it is a sentinel.
 	ErrNotFound = errors.New("no such row")
+
+	// ErrBadCursor is Search's refusal of a `?cursor=` this registry did not issue.
+	//
+	// A sentinel for one reason: §4.3's search route has to answer `400` to it and `500` to a
+	// database failure, and without something to branch on a truncated cursor would be reported as
+	// this service being broken. decodeCursor's own doc argues why a bad cursor is refused at all
+	// rather than silently restarting at page one.
+	ErrBadCursor = errors.New("that cursor is not one this registry issued")
 )
 
 // Store is every query the registry runs.
@@ -834,15 +842,15 @@ func decodeCursor(cursor string) (string, error) {
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(cursor)
 	if err != nil {
-		return "", fmt.Errorf("registry: that cursor is not one this registry issued")
+		return "", fmt.Errorf("registry: %w", ErrBadCursor)
 	}
 	payload := string(raw)
 	if !strings.HasPrefix(payload, cursorPrefix) {
-		return "", fmt.Errorf("registry: that cursor is not one this registry issued")
+		return "", fmt.Errorf("registry: %w", ErrBadCursor)
 	}
 	id := strings.TrimPrefix(payload, cursorPrefix)
 	if id == "" {
-		return "", fmt.Errorf("registry: that cursor is not one this registry issued")
+		return "", fmt.Errorf("registry: %w", ErrBadCursor)
 	}
 	return id, nil
 }

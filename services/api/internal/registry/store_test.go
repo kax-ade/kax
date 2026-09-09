@@ -868,9 +868,18 @@ func TestStoreSearchRefusesACursorItDidNotIssue(t *testing.T) {
 	f.seedVersion(t, "cadre.demo", "1.0.0", "any")
 
 	for _, bad := range []string{"cadre.demo", "!!!not base64!!!", "AAAA"} {
-		if _, err := f.store.Search(f.ctx, SearchQuery{Cursor: bad}); err == nil {
+		_, err := f.store.Search(f.ctx, SearchQuery{Cursor: bad})
+		if err == nil {
 			t.Errorf("Search accepted the cursor %q; a client that truncated its cursor would "+
 				"silently re-read page one forever", bad)
+			continue
+		}
+		// The sentinel, not just an error: §4.3's search route answers `400` to a bad cursor and
+		// `500` to a database failure, and with nothing to branch on a truncated cursor would be
+		// reported as this service being broken.
+		if !errors.Is(err, ErrBadCursor) {
+			t.Errorf("Search(%q) refused with %v, which is not ErrBadCursor -- the route cannot "+
+				"tell it from a database failure", bad, err)
 		}
 	}
 }
