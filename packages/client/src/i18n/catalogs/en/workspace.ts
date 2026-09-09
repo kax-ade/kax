@@ -111,6 +111,15 @@ export const workspace = {
      */
     agentSignedOut: "{{vendor}} is installed, but CADRE found no sign-in for it.",
     agentReady: "{{vendor}} is configured.",
+    /**
+     * The **only** string on this page allowed to say a vendor works, and the difference from
+     * `agentReady` is the whole provider-probe spec: that one reports what a file says, this one
+     * reports that a real turn against the resolved route completed.
+     */
+    agentWorking: "{{vendor}} is working.",
+    /** Never composed: `reason` is the vendor's own error text from the failed turn. */
+    agentBroken: "{{vendor}} is configured but a test message failed — {{reason}}",
+    agentTesting: "Testing {{vendor}}…",
     install: "Install {{vendor}}",
     installAria: "open the {{vendor}} install instructions",
     copyCommandAria: "copy the {{vendor}} sign-in command",
@@ -130,6 +139,19 @@ export const workspace = {
     /** One line of what is set up. `vendors` is a joined list, so it stays a single substitution. */
     summary_one: "{{vendors}} ready · {{count}} folder",
     summary_other: "{{vendors}} ready · {{count}} folders",
+
+    /**
+     * The warning banner. Closable, and it returns on the next mount — see `AgentWarning`, where
+     * the dismissal is deliberately component state rather than a stored preference.
+     */
+    warnBrokenTitle: "An agent on this machine is not working",
+    warnBrokenVendor: "{{vendor}}: {{reason}}",
+    warnNoneTitle: "No agent is set up on this machine",
+    warnNoneLead: "CADRE drives an agent you have installed and signed in yourself. Until one is, a chat has nothing to run.",
+    warnConfigure: "Configure",
+    warnRetry: "Test again",
+    warnTesting: "Testing…",
+    warnDismissAria: "hide this warning",
 
     linksHeading: "Settings",
     linksAria: "settings for this machine",

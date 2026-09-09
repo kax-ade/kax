@@ -172,6 +172,13 @@ pub struct DaemonHost {
     /// so a value captured at construction would be a snapshot of boot. Synchronous, because
     /// `crate::providers::read_executables` starts no process — see there for why that matters.
     provider_executables: Option<crate::models::ProviderExecutables>,
+    /// Spends a turn per vendor for `machine.providers.probe`. Optional like `refresh_models`, and
+    /// absent means the command is **unanswered** rather than answered from the cache — a probe that
+    /// replied without having probed would report a verdict nothing reached, and the client's
+    /// timeout is the honest signal that this daemon cannot do it.
+    ///
+    /// A closure for the reason `provider_executables` is one: the registry lives in `daemon.rs`.
+    provider_probe: Option<crate::provider_probe::ProbeProviders>,
     /// Answers `session.search` when set. Optional like `projects` and for the same reason, and the
     /// same instance the relay chain holds -- see [`crate::search`], whose header records why one
     /// service serves both surfaces.
@@ -258,6 +265,7 @@ impl DaemonHost {
             plugins: None,
             refresh_models: None,
             provider_executables: None,
+            provider_probe: None,
         }
     }
 
@@ -355,6 +363,14 @@ impl DaemonHost {
         executables: crate::models::ProviderExecutables,
     ) -> Self {
         self.provider_executables = Some(executables);
+        self
+    }
+
+    /// Answer `machine.providers.probe` by actually spending a turn — see
+    /// [`crate::provider_probe::ProbeProviders`] for why this arrives as a closure.
+    #[must_use]
+    pub fn with_provider_probe(mut self, probe: crate::provider_probe::ProbeProviders) -> Self {
+        self.provider_probe = Some(probe);
         self
     }
 
@@ -816,8 +832,42 @@ impl SessionHost for DaemonHost {
                     return;
                 }
             }
-            // **Spawned rather than answered inline**, and the only `machine.*` command that is.
-            // It makes a request to a third-party host, so holding the transport's read loop for
+            /*
+              **Spawned, for the reason discovery below is, and then some**: this one starts a
+              vendor CLI and waits up to `PROBE_TIMEOUT` for it to answer. Holding the read loop for
+              that would stall every other command on this connection behind a cold `claude`.
+
+              Ordering is not a property it needs — nothing here is compare-and-swapped, and two
+              probes of one vendor deduplicate against the in-flight set rather than racing.
+
+              **Both a correlated reply and an uncorrelated broadcast**, like a plugin write: the
+              verdict decides whether a provider is selectable in every open window's new-chat
+              picker, so a window that did not press Test would otherwise go on offering a vendor
+              this machine has just proved cannot answer — until something else made it re-read.
+            */
+            ClientCommand::MachineProvidersProbeCmd(_) => {
+                if let Some(probe) = &self.provider_probe {
+                    let probe = Arc::clone(probe);
+                    let ctx = Arc::clone(ctx);
+                    let manager = self.manager.clone();
+                    tokio::spawn(async move {
+                        // `true`: the local socket is the person at the keyboard, exactly as the
+                        // Providers read/write pair above treats it.
+                        let Some(event) = probe(command, true).await else { return };
+                        ctx.reply(&event);
+                        if let DaemonEvent::MachineProvidersResult(result) = &event {
+                            let mut copy = result.clone();
+                            copy.request_id = None;
+                            manager.broadcast(DaemonEvent::MachineProvidersResult(copy));
+                        }
+                    });
+                    return;
+                }
+                // Nothing wired: fall through rather than reply. A success over a probe that never
+                // ran would be a verdict nothing reached.
+            }
+            // **Spawned rather than answered inline**, and the only *other* `machine.*` command that
+            // is. It makes a request to a third-party host, so holding the transport's read loop for
             // it would stall every other command on this connection behind somebody else's
             // gateway — which is the same rule that kept discovery off the page's read in the
             // first place. Ordering is not a property this command needs: it changes nothing.

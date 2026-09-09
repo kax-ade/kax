@@ -203,6 +203,7 @@ mod mirror_measure;
 pub mod models;
 pub mod node_runtime;
 pub mod paths;
+pub mod provider_probe;
 pub mod plugins;
 pub mod projects;
 pub mod providers;

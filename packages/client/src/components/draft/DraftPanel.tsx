@@ -605,6 +605,20 @@ export function DraftPanel({ machineId }: { machineId: string }) {
                     section: "general",
                   })
                 }
+                /*
+                  `Configure providers…` goes to the same place by the same route, and for the same
+                  reason `Add folder…` does: Providers is the one page that lists how each vendor
+                  authenticates, and it is now also the page that can *test* one. A reader whose
+                  Codex was refused in this menu arrives at the row that refused it, beside the Test
+                  button that will say whether the fix worked.
+                */
+                onConfigureProviders={() =>
+                  openMachineSettings({
+                    machineId,
+                    machineName: machine?.name ?? host?.name ?? machineId,
+                    section: "providers",
+                  })
+                }
               />
             ) : null}
             <span className="flex-1" />

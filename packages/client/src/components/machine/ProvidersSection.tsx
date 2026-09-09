@@ -469,6 +469,21 @@ export function ProvidersSection({
     if (snapshot !== undefined) rememberEndpointModels(machineId, snapshot);
   }, [machineId, snapshot]);
 
+  /**
+   * Adopt a snapshot a child settled — today, the answer to a **Test** press.
+   *
+   * Deliberately **not** behind the `generation` guard the read and write paths use. Those guard
+   * against an *older* answer landing after a newer request; a probe's reply is by construction the
+   * newest reading of the file, because the daemon files its verdicts and then reads. Guarding it
+   * would mean a Test pressed while a routine re-read was in flight silently discarded the verdict
+   * the reader had just paid for.
+   *
+   * The push to the pickers happens by way of the effect above rather than here: one place settles a
+   * snapshot for this page and one place hands it on, so a future third caller cannot forget the
+   * second half.
+   */
+  const settle = useCallback((next: MachineProvidersSnapshot) => setLoaded({ snapshot: next }), []);
+
   const writeModels = useCallback(
     async (forVendor: Vendor, models: readonly CustomModelInput[], defaultModel?: string) => {
       // Belt as well as braces, the same guard `LocalFoldersSection.add` carries: every control that
@@ -653,6 +668,10 @@ export function ProvidersSection({
             busy={busy}
             readOnly={!writable}
             onNotice={setNotice}
+            // The page's own snapshot, replaced wholesale — the verdicts land on it beside every
+            // other vendor's, so the panel that did not probe reads the same frame as the one that
+            // did. `settle` is what a write's answer goes through too.
+            onProbed={settle}
             onWrite={writeProviders}
           />
           <ModelsGroup
@@ -781,6 +800,7 @@ function AuthGroup({
   busy,
   readOnly,
   onNotice,
+  onProbed,
   onWrite,
 }: {
   vendor: Vendor;
@@ -792,6 +812,14 @@ function AuthGroup({
   busy: boolean;
   readOnly: boolean;
   onNotice: (message: string | undefined) => void;
+  /**
+   * A probe settled and this is what the machine now says.
+   *
+   * Handed up rather than held here because the verdict lands on the *page's* snapshot: every other
+   * vendor's panel reads from it, and a copy kept in this component would leave the page showing one
+   * vendor's fresh answer beside a stale reading of the rest.
+   */
+  onProbed: (snapshot: MachineProvidersSnapshot) => void;
   onWrite: (
     vendor: Vendor,
     config: { mode: ProviderAuthMode; activeProfileId?: string; profiles: readonly ProviderProfile[] },
@@ -821,6 +849,41 @@ function AuthGroup({
    * exactly the "background with the page usable" this feature is allowed to be.
    */
   const [asking, setAsking] = useState<string | undefined>();
+  /**
+   * Is a turn being spent on **this vendor** right now?
+   *
+   * Per vendor rather than the page-wide `busy`, for the reason {@link asking} is per profile: the
+   * wait is seconds against a vendor CLI, and greying the whole page out for it would be
+   * indistinguishable from the page having broken.
+   */
+  const [probing, setProbing] = useState(false);
+  const test = useCallback(async () => {
+    setProbing(true);
+    onNotice(undefined);
+    try {
+      // `force`, always. A Test that answered from the daemon's cache would report the verdict the
+      // reader is disputing without having re-tested — which is the one thing this button must not
+      // do. `vendors` names this one, so pressing Test on Codex does not bill the reader for Claude.
+      const snapshot = await controller.probeMachineProviders(machineId, {
+        vendors: [vendor],
+        force: true,
+      });
+      // The page adopts it, and the page's own effect is what hands it to every mounted picker — so
+      // the new-chat menu's gate moves with this button rather than waiting for its own next read.
+      onProbed(snapshot);
+    } catch (error) {
+      onNotice(
+        t("machine.providers.auth.testFailed", {
+          vendor: label,
+          detail: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    } finally {
+      // Unconditionally: a latch left set by a failure would leave the button dead for the rest of
+      // the page's life, which is the state a reader most wants to retry from.
+      setProbing(false);
+    }
+  }, [controller, label, machineId, onNotice, onProbed, t, vendor]);
   /**
    * What the last endpoint said, on the row that was asked.
    *
@@ -1012,6 +1075,24 @@ function AuthGroup({
           {t("machine.providers.auth.activeHeading", { vendor: label })}
         </p>
         <ActiveAuthCard vendor={vendor} provider={provider} mode={mode} />
+        {/*
+          **And whether any of it works** — the one question this card could not answer.
+
+          Placed here rather than in a section of its own because it is the same subject: the card
+          above says what the active mode *supplies*, and every sentence in it is about configuration.
+          A verdict is the only thing on this page derived from a real turn, so it belongs against the
+          configuration it tested and nowhere else.
+
+          `readOnly` hides the button rather than disabling it: pressing Test spends the machine
+          owner's credential, which is the same capability rule the daemon applies (`may_write`), so a
+          viewer on a shared machine is not shown a control the machine would refuse.
+        */}
+        <ProbeRow
+          vendor={vendor}
+          provider={provider}
+          busy={probing}
+          {...(readOnly ? {} : { onTest: () => void test() })}
+        />
       </div>
 
       <div
@@ -1475,6 +1556,62 @@ function ActiveAuthCard({
   }
 
   return <ProviderReferenceCard vendor={vendor} provider={provider} />;
+}
+
+/**
+ * **The verdict, and the button that produces one** — the only thing on this page derived from a
+ * real turn rather than from a file.
+ *
+ * # The four states, and why none of them is silence
+ *
+ * - **absent** — this daemon predates probing. Said plainly, because a Test button over a daemon
+ *   that will drop the command is a button that reports a timeout for a missing feature.
+ * - **`unprobed`** — nobody has asked. Offered, not accused.
+ * - **`pass` / `fail`** — the route that answered, when it was checked, and for a failure the
+ *   vendor's **own** error text. Never a sentence composed here: it is the only thing on the page
+ *   that tells a person what to fix.
+ * - **in flight** — the button says so and is disabled, so a second press cannot start a rival turn.
+ *
+ * The route is reported beside the verdict because a `pass` is a claim about *one* of `cli`,
+ * `settings-file` and `profile`. Switching the mode invalidates it — the daemon's cache key covers
+ * the route — and showing which one was tested is what makes that legible instead of surprising.
+ */
+function ProbeRow({
+  vendor,
+  provider,
+  busy,
+  onTest,
+}: {
+  vendor: Vendor;
+  provider: MachineProvider | undefined;
+  busy: boolean;
+  /** Absent for a reader who may not spend this machine's credential. */
+  onTest?: () => void;
+}) {
+  const t = useT();
+  const label = VENDOR_LABELS[vendor];
+  const probe = provider?.probe;
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 pt-1" data-testid={`provider-probe-${vendor}`}>
+      <span className="text-xs text-muted-foreground">
+        {busy || probe?.state === "probing"
+          ? t("machine.providers.auth.testRunning", { vendor: label })
+          : probe === undefined
+            ? t("machine.providers.auth.testUnsupported")
+            : probe.state === "pass"
+              ? t("machine.providers.auth.testPass", { route: probe.route, at: probe.checkedAt ?? "" })
+              : probe.state === "fail"
+                ? t("machine.providers.auth.testFail", { route: probe.route, reason: probe.error ?? "" })
+                : t("machine.providers.auth.testUntested")}
+      </span>
+      {onTest === undefined || probe === undefined ? null : (
+        <Button size="sm" variant="ghost" disabled={busy} onClick={onTest}>
+          {t("machine.providers.auth.test")}
+        </Button>
+      )}
+    </div>
+  );
 }
 
 /** The chosen mode injects nothing, so the vendor signs in as itself — said, and then shown. */
