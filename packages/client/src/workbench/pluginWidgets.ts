@@ -89,13 +89,26 @@ export function widgetFits(viewport: PluginWidgetViewport): boolean {
  * naming a built-in by the flat id it shipped with read under the namespaced one it took
  * (`plugins/builtinPluginIds.ts`). Without that last part, upgrading un-hides a widget the person
  * hid and returns a moved one to its default corner.
+ *
+ * A document can hold **both** spellings of one widget -- a downgrade and back writes that -- and
+ * they collapse onto one key. The namespaced entry wins, whichever order the document lists them
+ * in: the same "the new name wins" rule the daemon's own migration follows, rather than an answer
+ * that depends on property order.
  */
 export function readPluginWidgetPrefs(value: unknown): Record<string, PluginWidgetPrefs> {
   const out: Record<string, PluginWidgetPrefs> = {};
   if (typeof value !== "object" || value === null || Array.isArray(value)) return out;
-  for (const [k, v] of Object.entries(value as Record<string, Partial<PluginWidgetPrefs> | null>)) {
+  const document = value as Record<string, Partial<PluginWidgetPrefs> | null>;
+  for (const [k, v] of Object.entries(document)) {
     if (typeof v !== "object" || v === null) continue;
-    out[migratedPluginWidgetKey(k)] = { hidden: v.hidden === true, dx: clamp(v.dx), dy: clamp(v.dy) };
+    const key = migratedPluginWidgetKey(k);
+    // The flat entry is dropped only when the namespaced one is really there *and* usable; a
+    // malformed namespaced entry is no entry, and losing both would be worse than keeping the old.
+    if (key !== k) {
+      const already = document[key];
+      if (typeof already === "object" && already !== null) continue;
+    }
+    out[key] = { hidden: v.hidden === true, dx: clamp(v.dx), dy: clamp(v.dy) };
   }
   return out;
 }

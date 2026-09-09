@@ -2191,15 +2191,27 @@ pub fn plugin_ids_migrated_marker(state_dir: &Path) -> PathBuf {
 /// The marker is written even when there was nothing to move: "this machine has been through the
 /// rename" is the fact being recorded, not "something changed".
 ///
+/// **The whole rename is one critical section.** Every other writer of this state -- the enable
+/// toggle, a settings write, a secrets write -- takes [`lock_plugin_writes`] first, so holding it
+/// across the enable-set rewrite, the moves and the marker is what makes those three a unit. Split
+/// across three locks instead (which is how this first shipped), two windows open between them: a
+/// settings write landing on the *new* name after the target was checked and before the move would
+/// be silently replaced by the flat file (`fs::rename` replaces its target on Windows as well as on
+/// Unix), and an id written back into `plugins.json` by another process would survive the marker
+/// that claims the rename is done. The marker is re-read once the lock is held for the same reason:
+/// two daemons starting together must not both migrate.
+///
 /// # Errors
 ///
-/// The first `io::Error` from the enable-set rewrite, a rename, or writing the marker. Nothing is
-/// recorded in that case, so the next constructor tries again -- each move is guarded, so a retry
-/// resumes rather than repeats.
+/// The first `io::Error` from taking the lock, the enable-set rewrite, a rename, or writing the
+/// marker. Nothing is recorded in that case, so the next constructor tries again -- each move is
+/// guarded, so a retry resumes rather than repeats.
 pub fn migrate_plugin_ids(state_dir: &Path) -> std::io::Result<()> {
     let marker = plugin_ids_migrated_marker(state_dir);
     if marker.exists() { return Ok(()); }
-    update_enabled_plugins(state_dir, |stored| {
+    let _guard = lock_plugin_writes(state_dir)?;
+    if marker.exists() { return Ok(()); }
+    update_enabled_plugins_locked(state_dir, |stored| {
         let mut changed = false;
         for (old, new) in BUILTIN_PLUGIN_ID_RENAMES {
             if stored.enabled.remove(*old) {
@@ -2214,7 +2226,6 @@ pub fn migrate_plugin_ids(state_dir: &Path) -> std::io::Result<()> {
         rename_plugin_state(&plugin_secrets_path(state_dir, old), &plugin_secrets_path(state_dir, new))?;
         rename_plugin_state(&state_dir.join(old), &state_dir.join(new))?;
     }
-    std::fs::create_dir_all(state_dir)?;
     std::fs::write(
         &marker,
         "The built-in plugins were renamed onto their `cadre.` namespace on this machine.\n\
@@ -2228,14 +2239,35 @@ pub fn migrate_plugin_ids(state_dir: &Path) -> std::io::Result<()> {
 /// `symlink_metadata` rather than `exists`, so a dangling link at either name counts as present --
 /// a broken link at the target is still something the person put there, and following one at the
 /// source would move whatever it points at instead of the link.
+///
+/// **Only `NotFound` means "not there".** Any other error -- a permission the daemon has lost, a
+/// path that stopped being readable -- is returned, so [`migrate_plugin_ids`] fails without writing
+/// its marker and the next start tries again. Reading every error as absence would let one
+/// unreadable settings file be recorded as migrated and never looked at again.
 fn rename_plugin_state(from: &Path, to: &Path) -> std::io::Result<()> {
-    if std::fs::symlink_metadata(from).is_err() { return Ok(()); }
-    if std::fs::symlink_metadata(to).is_ok() { return Ok(()); }
+    match std::fs::symlink_metadata(from) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    }
+    match std::fs::symlink_metadata(to) {
+        Ok(_) => return Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
     std::fs::rename(from, to)
 }
 
 fn update_enabled_plugins(state_dir: &Path, change: impl FnOnce(&mut StoredPlugins) -> bool) -> std::io::Result<PathBuf> {
     let _guard = lock_plugin_writes(state_dir)?;
+    update_enabled_plugins_locked(state_dir, change)
+}
+
+/// [`update_enabled_plugins`] for a caller **already inside** [`lock_plugin_writes`].
+///
+/// The lock is not reentrant -- it takes a process-wide mutex before the file lock -- so a caller
+/// holding it must come here. Nothing else may: the read-modify-write below is only safe under it.
+fn update_enabled_plugins_locked(state_dir: &Path, change: impl FnOnce(&mut StoredPlugins) -> bool) -> std::io::Result<PathBuf> {
     let path = plugins_path(state_dir);
     let mut stored = match std::fs::read_to_string(&path) {
         Ok(raw) => serde_json::from_str::<StoredPlugins>(&raw).map_err(|err| {

@@ -93,6 +93,20 @@ describe("pluginWidgets", () => {
       .toEqual({ "not a tuple": { hidden: true, dx: 0, dy: 0 } });
   });
 
+  /*
+    A downgrade and back leaves both spellings of one widget in the document. They collapse onto the
+    same key, so one of them is discarded -- and *which* must be the rule the daemon's own migration
+    follows (the new name wins), not whichever the object happened to list second.
+  */
+  it("lets the namespaced key win over the flat one, whichever order the document lists them in", () => {
+    const flat = JSON.stringify(["desktop-pet", "desktop-pet.widget"]);
+    const namespaced = JSON.stringify(["cadre.desktop-pet", "cadre.desktop-pet.widget"]);
+    const newer = { hidden: false, dx: 7, dy: 8 };
+    const older = { hidden: true, dx: 1, dy: 2 };
+    expect(readPluginWidgetPrefs({ [flat]: older, [namespaced]: newer })).toEqual({ [namespaced]: newer });
+    expect(readPluginWidgetPrefs({ [namespaced]: newer, [flat]: older })).toEqual({ [namespaced]: newer });
+  });
+
   it("keeps preferences for the page when no storage is installed", () => {
     setPluginWidgetHidden("p", "c", true);
     expect(pluginWidgetPrefs("p", "c").hidden).toBe(true);
