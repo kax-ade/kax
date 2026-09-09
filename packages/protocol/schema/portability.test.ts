@@ -103,6 +103,72 @@ describe("portability guards", () => {
   });
 
   /**
+   * Every emitted `pattern` compiles in an engine without lookaround or backreferences.
+   *
+   * JavaScript's regex engine backtracks and therefore has constructs RE2 and Rust's `regex` crate
+   * deliberately do not. Both of the artifact's non-TypeScript consumers are one of those:
+   * `services/api/internal/registry` compiles the whole schema with `santhosh-tekuri/jsonschema`
+   * over Go's RE2, and `crates/cadre-protocol` reads it through Rust. **One uncompilable pattern
+   * fails the entire artifact**, not just its own `$def` — so a lookahead added to a string schema
+   * nobody has heard of takes manifest validation down with it.
+   *
+   * That is not hypothetical. `PluginRegistryPath` was first written `^\/(?![/\\])[!-~]*$`, which
+   * passed every *vitest* file in this package — the flags guard above reads flags, and
+   * `compile.test.ts` runs `ajv`, which is JavaScript — and made every publish in the registry
+   * answer `422` with "not valid against metaschema".
+   *
+   * **This is a fast duplicate of a check that already exists, not the only one.**
+   * `go/conformance_test.go` compiles the artifact with the same library the registry uses and does
+   * go red on a lookahead (verified by reintroducing one: 485 `$defs` failed to compile and 0 of 85
+   * vectors ran). It runs after vitest in `pnpm --filter @cadre/protocol test` and needs a Go
+   * toolchain; this runs in 50ms with neither, and names the construct instead of reporting that the
+   * whole artifact stopped compiling. Keeping both is the point — the authority stays with the real
+   * compiler, and the diagnosis arrives from here.
+   *
+   * Read from the built artifact rather than from source text, so a pattern nested inside an
+   * object's shape — where a line-oriented grep sees nothing — is covered too. It is still lexical:
+   * a construct outside the list below passes here and fails there, which is the division of labour
+   * above rather than a hole in it.
+   */
+  it("every emitted pattern compiles without lookaround or backreferences", async () => {
+    const HOSTILE = [
+      { needle: "(?=", why: "lookahead: RE2 and Rust's regex crate have none" },
+      { needle: "(?!", why: "negative lookahead: RE2 and Rust's regex crate have none" },
+      { needle: "(?<=", why: "lookbehind: RE2 and Rust's regex crate have none" },
+      { needle: "(?<!", why: "negative lookbehind: RE2 and Rust's regex crate have none" },
+      { needle: "(?>", why: "atomic group: not in RE2" },
+      { needle: "\\k<", why: "named backreference: not in RE2" },
+    ] as const;
+
+    const artifact = await buildArtifact("permissive");
+    const hits: string[] = [];
+    const walk = (node: unknown, where: string) => {
+      if (Array.isArray(node)) {
+        node.forEach((child, index) => walk(child, `${where}/${index}`));
+        return;
+      }
+      if (node === null || typeof node !== "object") return;
+      for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+        if (key === "pattern" && typeof value === "string") {
+          for (const { needle, why } of HOSTILE) {
+            if (value.includes(needle)) hits.push(`${where}: ${value} uses ${needle} — ${why}`);
+          }
+          // A numeric backreference, which `\1` spells and `\\1` (an escaped literal backslash
+          // followed by a digit) does not. Counting the backslashes is what tells them apart.
+          for (const match of value.matchAll(/(\\+)([1-9])/g)) {
+            if (match[1]!.length % 2 === 1) {
+              hits.push(`${where}: ${value} uses \\${match[2]} — backreference: not in RE2`);
+            }
+          }
+        }
+        walk(value, `${where}/${key}`);
+      }
+    };
+    walk(artifact, "#");
+    expect(hits).toEqual([]);
+  });
+
+  /**
    * The `.catch()` sites and the Rust generator's `OPEN_ENUMS` name the same schemas — #108.
    *
    * This is the fence the artifact cannot be. `.catch()` leaves no trace in either committed
