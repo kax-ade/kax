@@ -36,7 +36,7 @@ impl HttpTransport for Cloud {
             .strip_prefix(&format!("{SERVER}/api/desktop"))
             .unwrap();
         let help = self.assistance.load(Ordering::SeqCst);
-        if help && scoped_path != "/me" {
+        if help && scoped_path != "/me" && !scoped_path.starts_with("/help-requests/") {
             assert!(
                 scoped_path.contains("helpRequestId=help_1"),
                 "unscoped helper download: {scoped_path}"
@@ -51,8 +51,9 @@ impl HttpTransport for Cloud {
         };
         let value = match path.as_str() {
             "/me" => {
-                json!({"id":"owner","capabilities":{"sourceIgnoreVersion":if self.supports_ignore.load(Ordering::SeqCst) {1} else {0}}})
+                json!({"id":"owner","capabilities":{"roomAssistance":help,"sourceIgnoreVersion":if self.supports_ignore.load(Ordering::SeqCst) {1} else {0}}})
             }
+            "/help-requests/help_1" => json!({"status":"claimed","helperId":"owner","gameId":"game_native"}),
             "/games/game_native" => {
                 if self.pause_detail.load(Ordering::SeqCst) {
                     self.detail_started.notify_one();
@@ -1000,4 +1001,60 @@ async fn helper_download_scopes_every_request_and_keeps_grant_in_restart_state()
             .iter()
             .any(|url| url.ends_with("/source?helpRequestId=help_1")));
     }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn helper_download_under_a_linked_workspace_can_poll_before_project_registration() {
+    struct Local;
+    impl ReplyContext for Local {
+        fn connection_id(&self) -> &str { "fixture-local" }
+        fn reply(&self, _: cadre_protocol::generated::DaemonEvent) {}
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let real = temp.path().join("real");
+    let alias = temp.path().join("alias");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let (mut router, cloud) = fixture(temp.path(), &[("index.html", b"cloud source")], false, false);
+    cloud.assistance.store(true, Ordering::SeqCst);
+    crate::paths::write_plugin_config(&router.0.state_dir, PLUGIN_ID,
+        &BTreeMap::from([("server".into(), SERVER.into())])).unwrap();
+    let granted = alias.to_string_lossy().into_owned();
+    let allowed = Arc::new(AtomicBool::new(true));
+    let grant_enabled = allowed.clone();
+    Arc::get_mut(&mut router.0).unwrap().authorizer = StudioAuthorizer::new(
+        Arc::new(NoSessions),
+        Arc::new(cadre_fs::FsAuthorizer::new(
+            cadre_fs::FsRootSources::new().projects(move || if grant_enabled.load(Ordering::SeqCst) {
+                vec![cadre_fs::RootSource::new("parent", granted.clone())]
+            } else { vec![] }).build(),
+            Arc::new(|_| Some(Role::Owner)),
+        )),
+    );
+    let mut call = PluginCall {
+        r#type: PluginCall::TYPE.into(), plugin_id: PLUGIN_ID.into(),
+        contribution_id: "gear-zero-sync.help".into(), instance_id: None, request_id: None,
+        method: "help.download".into(),
+        context: cadre_protocol::generated::PluginContextRef { machine_id: "local".into(), session_id: None, workspace_path: None },
+        params: Some(json!({"server":SERVER,"accountId":"owner","requestId":"help_1","parent":alias,"name":"downloaded"})),
+    };
+    let started = router.answer(&call, &Local, router.generation()).await.unwrap();
+    let root = real.join("downloaded").canonicalize().unwrap();
+    assert_eq!(finished(&router, &root).await.phase, "ready");
+    call.method = "help.project".into();
+    let polled = router.answer(&call, &Local, router.generation()).await.unwrap();
+    assert_eq!(polled["state"]["phase"], "ready");
+    assert_eq!(polled["path"], started["path"]);
+    assert_eq!(polled["path"], root.to_string_lossy().as_ref());
+    let saved: String = load(&router.help_path(SERVER, "owner", "help_1")).unwrap();
+    assert_eq!(saved, alias.join("downloaded").to_string_lossy().as_ref());
+    call.method = "help.complete".into();
+    let refused = router.answer(&call, &Local, router.generation()).await.unwrap_err();
+    assert_eq!(refused.code, "HELP_DELIVERY_REQUIRED", "completion must read the same canonical sync state");
+    // The saved path remains subject to current filesystem grants.
+    allowed.store(false, Ordering::SeqCst);
+    call.method = "help.project".into();
+    let refused = router.answer(&call, &Local, router.generation()).await.unwrap_err();
+    assert_eq!(refused.denial.as_deref(), Some("no-workspace"));
 }

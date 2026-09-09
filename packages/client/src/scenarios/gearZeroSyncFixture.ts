@@ -34,6 +34,7 @@ export function installGearZeroSyncFixture() {
         return { ok: true, value: { path, directories: directories[path] ?? [] } };
       }
       if (method === "project.inspect" || method === "task.poll") state.projectId = String((params as { project: string }).project);
+      if (method === "task.cancel") { active = false; state.phase = "cancelled"; }
       if (method === "status") return { ok: true, value: { connected: true, name: "Staging Tester", accountId: "fixture-owner", server: state.server, canAssistRooms: true, capabilities: { roomAssistance: true } } };
       if (method === "help.list") return { ok: true, value: { items: [structuredClone(help)] } };
       if (method === "help.detail") return { ok: true, value: structuredClone(help) };
@@ -43,6 +44,7 @@ export function installGearZeroSyncFixture() {
       if (method === "help.message") return { ok: true, value: {} };
       if (method === "help.download") downloaded = true;
       if (method === "help.download" || method === "help.project") return downloaded ? { ok: true, value: { state, active, path: "/games/zero-help" } } : { ok: false, error: { code: "HELP_NOT_DOWNLOADED", message: "请先下载源码。" } };
+
       if (method === "presentation.localize") return { ok: true, value: { localizedTitles: {
         zh: String((params as { title: string }).title), en: "Pond Kitchen", "zh-Hant": "魚塘小館", ja: "池の食堂", ko: "연못 식당", es: "Cocina del estanque",
       } } };

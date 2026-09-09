@@ -364,7 +364,8 @@ describe("PluginStorePage", () => {
     expect(write).toHaveBeenCalledTimes(1);
 
     act(() => finish());
-    expect(await screen.findByText("Installed")).toBeDefined();
+    expect(await screen.findByRole("button", { name: "Uninstall Asset Studio" })).toBeDefined();
+    expect(screen.queryByText("Installed")).toBeNull();
     expect(screen.getByRole("status").textContent).toBe("Asset Studio installed");
     expect(screen.getByRole("button", { name: "Open Asset Studio" })).toBeDefined();
   });
@@ -456,7 +457,7 @@ describe("PluginStorePage", () => {
     const activeController = mount(seed({ plugins: [enabled(true)], online: false, session: true }));
 
     expect(await screen.findByRole("button", { name: "View details for Asset Studio" })).toBeDefined();
-    expect(screen.getByText("Installed")).toBeDefined();
+    expect(screen.queryByText("Installed")).toBeNull();
     expect(screen.getAllByText("Offline").length).toBeGreaterThan(0);
     expect((screen.getByRole("button", { name: "Uninstall Asset Studio" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();

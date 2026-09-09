@@ -816,17 +816,9 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
                         {plugin.manifest.description ? (
                           <span className="mt-1 line-clamp-2 text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{plugin.manifest.description}</span>
                         ) : null}
-                        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-                          {isInstalled(plugin) ? (
-                            <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-                              <Check className="h-3 w-3" aria-hidden />
-                              <span>{t(isEnabled(plugin) ? "workspace.pluginStore.installed" : "workspace.pluginStore.disabled")}</span>
-                            </span>
-                          ) : null}
-                          {availability ? (
-                            <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] text-muted-foreground">{availability}</span>
-                          ) : null}
-                        </span>
+                        {availability ? (
+                          <span className="mt-1 inline-flex rounded-full bg-accent px-1.5 py-0.5 text-[10px] text-muted-foreground">{availability}</span>
+                        ) : null}
                       </span>
                     </button>
                     <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-2 pl-[4.25rem]">

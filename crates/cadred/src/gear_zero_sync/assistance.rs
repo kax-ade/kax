@@ -157,9 +157,12 @@ impl Router {
                     return Err(fail("INVALID_PATH", "请输入新目录名称。"));
                 }
                 let target = download::new_target(Path::new(&workspace.root), project)?;
+                // Keep the granted spelling (e.g. /tmp on macOS) for subsequent authorization.
+                // The sync engine independently resolves and checks the real project path.
+                let granted = Path::new(&workspace.root).join(project);
                 let reply = self.start_download(Path::new(&workspace.root),server,
                     &json!({"server":server,"accountId":account,"gameId":request["gameId"],"helpRequestId":id,"project":project}),generation).await?;
-                save(&mapping, &target.to_string_lossy())?;
+                save(&mapping, &granted.to_string_lossy())?;
                 Ok(json!({"path":target,"state":reply["state"],"active":reply["active"]}))
             }
             "help.project" | "help.resume" | "help.recover" | "help.complete" => {
@@ -180,7 +183,9 @@ impl Router {
                 forwarded.params = Some(json!({"project":".","action":"resume"}));
                 if call.method != "help.complete" {
                     let mut reply = Box::pin(self.answer(&forwarded, ctx, generation)).await?;
-                    reply["path"] = json!(root);
+                    // Project registration uses the canonical repo root; authorize through the
+                    // saved grant above before returning that spelling to the client.
+                    reply["path"] = json!(project::contained(Path::new(&root), ".")?);
                     return Ok(reply);
                 }
                 let workspace = self
@@ -188,7 +193,8 @@ impl Router {
                     .authorizer
                     .resolve_context(&forwarded.context, &requester_of(ctx), FsAccess::Write)
                     .await?;
-                let dir = self.dir(Path::new(&workspace.root), server);
+                let root = project::contained(Path::new(&workspace.root), ".")?;
+                let dir = self.dir(&root, server);
                 let lock = self.lock(&dir);
                 let _guard = lock.lock().await;
                 let _auth = self.0.auth_lock.lock().await;
@@ -196,7 +202,7 @@ impl Router {
                 if fresh["id"] != account {
                     return Err(fail("ACCOUNT_CHANGED", "账号已变化，请刷新。"));
                 }
-                let state = self.state(Path::new(&root), &dir, server)?;
+                let state = self.state(&root, &dir, server)?;
                 if state.account_id.as_deref() != Some(account)
                     || state.binding.as_ref().map(|b| &b["helpRequestId"]) != Some(&json!(id))
                 {
@@ -211,7 +217,7 @@ impl Router {
                 }
                 let base = dir.join(state.base_snapshot.as_deref().unwrap_or("base"));
                 let current =
-                    project::scan(Path::new(&root), &state.build, false, &state.source_paths)?;
+                    project::scan(&root, &state.build, false, &state.source_paths)?;
                 let uploaded = project::scan(&base, &state.build, false, &state.source_paths)?;
                 if current != uploaded {
                     return Err(fail(

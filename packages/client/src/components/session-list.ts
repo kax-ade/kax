@@ -1,3 +1,4 @@
+import { sessionPinKey } from "../store/sessionPins.js";
 import type {
   MachineInfo,
   OrgCheckoutInfo,
@@ -409,11 +410,12 @@ export function applyMachineSessionView(
   liveEventAt: Map<string, string> | undefined,
   now: number,
   keepSessionId?: string,
+  pinnedSessions: Readonly<Record<string, true>> = {},
 ): SessionSummary[] {
   const span = machineSessionWindowSpan(view.window);
   const since = span === undefined ? undefined : now - span;
   const visible = sessions.filter((session) => {
-    if (session.sessionId === keepSessionId) return true;
+    if (session.sessionId === keepSessionId || pinnedSessions[sessionPinKey(session.machineId, session.sessionId)]) return true;
     /*
       **Held back until the daemon has decided what to call it.**
 
@@ -437,6 +439,9 @@ export function applyMachineSessionView(
   });
 
   return visible.sort((a, b) => {
+    const pinRank = Number(!!pinnedSessions[sessionPinKey(b.machineId, b.sessionId)])
+      - Number(!!pinnedSessions[sessionPinKey(a.machineId, a.sessionId)]);
+    if (pinRank !== 0) return pinRank;
     /*
       The done-last partition first, unchanged from the grouping sort this re-sorts from. It is not
       one of the two orders on offer: "finished" is a different claim from "old", and a session
@@ -742,7 +747,9 @@ function orgMatchForGroup(index: OrgIndex, group: ProjectGroup, machineId: strin
   if (group.projectId !== null) {
     const byId = index.byDaemonProject.get(`${machineId}:${group.projectId}`);
     if (byId !== undefined) return byId;
-    return path ? orgMatchForPath(index, path) : undefined;
+    if (path) return orgMatchForPath(index, path);
+    const cwd = group.sessions[0]?.cwd;
+    return cwd ? orgMatchForPath(index, cwd, true) : undefined;
   }
   if (group.key === NO_DIRECTORY_KEY) return undefined;
   return orgMatchForPath(index, group.key.slice(NO_DIRECTORY_KEY.length), true);

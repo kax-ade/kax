@@ -143,6 +143,16 @@ function byProject(sessions: SessionSummary[], projects: ProjectInfo[]): Project
   const byDirectory = new Map<string, ProjectGroup>();
 
   for (const session of sessions) {
+    // Session snapshots can arrive before project.list. Keep their declared ownership so
+    // shared-workspace checkouts can still match them while the roster is loading.
+    if (session.projectId !== undefined && !named.has(session.projectId)) {
+      named.set(session.projectId, {
+        key: session.projectId,
+        projectId: session.projectId,
+        name: folderName(session.cwd) || NO_PROJECT,
+        sessions: [],
+      });
+    }
     const declared = session.projectId === undefined ? undefined : named.get(session.projectId);
     const existing = declared ?? named.get(projectIdForCwd(session.cwd, projects) ?? "");
     if (existing) {

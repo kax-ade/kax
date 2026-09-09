@@ -12,6 +12,9 @@ mod progress;
 mod progress_tests;
 mod project;
 mod scope;
+mod source;
+#[cfg(test)]
+mod source_tests;
 #[cfg(test)]
 mod tests;
 mod workflow;
@@ -130,6 +133,8 @@ pub struct State {
     #[serde(default)]
     pub phase_started_at: Option<u64>,
     #[serde(default)]
+    pub source_request: Option<source::SourceRequest>,
+    #[serde(default)]
     pub connection_error: Option<String>,
     #[serde(default)]
     pub query_failures: usize,
@@ -202,6 +207,7 @@ impl State {
             server_status: None,
             last_checked_at: None,
             phase_started_at: None,
+            source_request: None,
             connection_error: None,
             query_failures: 0,
             next_query_at: None,
@@ -322,22 +328,27 @@ impl Router {
                 ),
             ));
         }
-        let response = self
-            .0
-            .http
-            .send(HttpRequest {
-                method,
-                url: format!("{server}/api/desktop{path}"),
-                headers,
-                body,
-            })
-            .await
-            .map_err(|_| {
-                fail(
-                    "NETWORK",
-                    "无法连接 Gear Zero；可以重试，已上传的版本不会重复创建。",
-                )
-            })?;
+        let request = HttpRequest {
+            method,
+            url: format!("{server}/api/desktop{path}"),
+            headers,
+            body,
+        };
+        let source = source::is_snapshot_request(method, path);
+        let response = if source {
+            self.0.http.send_with_timeout(request, source::TIMEOUT).await
+        } else {
+            self.0.http.send(request).await
+        }
+        .map_err(|error| {
+            if source && matches!(error, cadre_archive::ArchiveError::Timeout) {
+                return fail("SOURCE_TIMEOUT", &format!("读取云端源码超过 {} 秒，可继续重试。", source::TIMEOUT.as_secs()));
+            }
+            fail(
+                "NETWORK",
+                "无法连接 Gear Zero；可以重试，已上传的版本不会重复创建。",
+            )
+        })?;
         if !response.ok() {
             let value: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
             if response.status == 429 || response.status >= 500 {
@@ -604,6 +615,9 @@ impl Router {
             ));
         }
         if call.method == "scope.confirm" {
+            if !params["choice"].is_null() {
+                return self.spawn_task(root, dir, state, generation, SyncTask::ScopeReview(params));
+            }
             return self.confirm_scope(&root, &dir, &mut state, &params).await;
         }
         if call.method == "project.excludedStats" {
@@ -937,6 +951,7 @@ impl Router {
                 state.phase_started_at = Some(progress::now_ms());
                 state.local_apply_status = None;
                 state.scope = None;
+                state.source_request = None;
             }
             state.error = None;
             state.connection_error = None;
@@ -951,10 +966,28 @@ impl Router {
         &self,
         root: PathBuf,
         dir: PathBuf,
-        mut state: State,
+        state: State,
         resumed: bool,
         generation: u64,
     ) -> Result<Value> {
+        self.spawn_task(root, dir, state, generation, SyncTask::Workflow { resumed })
+    }
+
+    fn spawn_task(
+        &self,
+        root: PathBuf,
+        dir: PathBuf,
+        mut state: State,
+        generation: u64,
+        work: SyncTask,
+    ) -> Result<Value> {
+        if let SyncTask::ScopeReview(params) = &work {
+            scope::pending_scope(&state, params)?;
+        }
+        // A resumed worker must not display an abandoned request's start time.
+        state.source_request = None;
+        state.error = None;
+        save(&dir.join("state.json"), &state)?;
         let task_id = state
             .operation
             .clone()
@@ -966,10 +999,21 @@ impl Router {
         let task = tokio::spawn(async move {
             let lock = router.lock(&workdir);
             let _guard = lock.lock().await;
-            let result = router.workflow(&root, &workdir, &mut state, resumed).await;
+            let scope_review = matches!(work, SyncTask::ScopeReview(_));
+            let result = match work {
+                SyncTask::Workflow { resumed } => {
+                    router.workflow(&root, &workdir, &mut state, resumed).await
+                }
+                SyncTask::ScopeReview(params) => router
+                    .confirm_scope(&root, &workdir, &mut state, &params)
+                    .await
+                    .map(|_| ()),
+            };
             if let Err(error) = result {
                 state.error = Some(error.message);
-                state.phase = "interrupted".into();
+                if !scope_review {
+                    state.phase = "interrupted".into();
+                }
             }
             let _ = save(&workdir.join("state.json"), &state);
         });
@@ -1030,4 +1074,11 @@ impl crate::plugins::ServicePlugin for Router {
     fn refuse(&self, ctx: &dyn ReplyContext, call: &PluginCall, message: &str) {
         crate::asset_studio::router::reply_unroutable(ctx, call, message);
     }
+}
+
+// Rule choices can reveal additional cloud .gitignore files. They use the same
+// cancellable task lifetime as synchronization; the final confirm stays local.
+enum SyncTask {
+    Workflow { resumed: bool },
+    ScopeReview(Value),
 }

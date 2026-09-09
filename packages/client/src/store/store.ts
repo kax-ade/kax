@@ -1,3 +1,4 @@
+import { loadSessionPins, sessionPinKey } from "./sessionPins.js";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { MachineDialFailure, TransportInfo } from "@cadre/transport/client";
 import type {
@@ -289,6 +290,7 @@ export interface SessionState {
    * document does not grow an entry per machine the user has ever expanded.
    */
   machineSessionViews: Record<string, MachineSessionView>;
+  pinnedSessions: Record<string, true>;
   /**
    * The last name each machine was seen under, by machine id.
    *
@@ -848,6 +850,7 @@ export interface SessionState {
    */
   setRoundExpanded(slot: string, choice: boolean | undefined): void;
   /** Set one machine's session-list order and horizon. See {@link SessionState.machineSessionViews}. */
+  setSessionPinned(machineId: string, sessionId: string, pinned: boolean): void;
   setMachineSessionView(machineId: string, view: MachineSessionView): void;
   /**
    * Forget every machine's session-list choice.
@@ -932,6 +935,7 @@ interface PersistedSettings {
   roundMemory: RoundMemory;
   machineNames: Record<string, string>;
   machineSessionViews: Record<string, MachineSessionView>;
+  pinnedSessions: Record<string, true>;
   lastFolders: Record<string, string>;
   drafts: DraftMap;
   /** Past search queries, newest first. See {@link SessionState.recentSearches}. */
@@ -1015,6 +1019,7 @@ function defaultSettings(): PersistedSettings {
     roundMemory: {},
     machineNames: {},
     machineSessionViews: {},
+    pinnedSessions: {},
     lastFolders: {},
     drafts: emptyDrafts(),
     recentSearches: [],
@@ -1378,6 +1383,7 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       roundMemory: loadRoundMemory(parsed.roundMemory),
       machineNames: loadMachineNames(parsed.machineNames),
       machineSessionViews: loadMachineSessionViews(parsed.machineSessionViews),
+      pinnedSessions: loadSessionPins(parsed.pinnedSessions),
       lastFolders: loadLastFolders(parsed.lastFolders),
       // Same rule again, and for these two the *reason* is a member this build added: see
       // `loadKeybindings` on why a spread leaves an older document one chord short.
@@ -1755,6 +1761,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     roundMemory: s.roundMemory,
     machineNames: s.machineNames,
     machineSessionViews: s.machineSessionViews,
+    pinnedSessions: s.pinnedSessions,
     lastFolders: s.lastFolders,
     /*
       `persistableDrafts` rather than `durableDrafts`, which is the only asymmetry between this and
@@ -2090,6 +2097,7 @@ export function createSessionStore(options: {
     roundMemory: initial.roundMemory,
     machineNames: initial.machineNames,
     machineSessionViews: initial.machineSessionViews,
+    pinnedSessions: initial.pinnedSessions,
     lastFolders: initial.lastFolders,
     drafts: initial.drafts,
     // Projected, not stored. The store is always constructed on the local context - `boot.ts`
@@ -2926,6 +2934,14 @@ export function createSessionStore(options: {
      * document rewritten whole on every write should not accumulate an entry per machine somebody
      * once opened a menu on.
      */
+    setSessionPinned: (machineId, sessionId, pinned) => {
+      const key = sessionPinKey(machineId, sessionId);
+      const next = { ...get().pinnedSessions };
+      if (pinned) next[key] = true;
+      else delete next[key];
+      set({ pinnedSessions: next });
+      saveSettings(currentSettings(get));
+    },
     setMachineSessionView: (machineId, view) => {
       const current = get().machineSessionViews;
       const held = current[machineId] ?? DEFAULT_MACHINE_SESSION_VIEW;

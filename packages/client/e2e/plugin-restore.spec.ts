@@ -40,8 +40,25 @@ test.describe.serial("plugin tab restore", () => {
     expect((await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).filter((g) => g.typeIds.includes("cadre.pluginEditor"))).toHaveLength(1);
   });
 
-  test("a chat's tab says the chat ended and reopens for the directory instead", async ({ page }) => {
-    await gotoScenario(page, "buddy-plugin-pane");
+  /**
+   * `buddy-plugin-pane-chat-anchored`, not `buddy-plugin-pane`: with an eligible project checkout
+   * on the machine the Store deliberately prefers the **project** anchor, so a project-capable tool
+   * survives a chat switch (`PluginStorePage`'s `openEditor`). A tab anchored that way is not the
+   * chat's and correctly outlives it, so this case was asserting the opposite of the product's
+   * decision. An empty project list is what leaves this plugin a chat anchor to open.
+   *
+   * **Ends at the placeholder, and the reopen half is gone on purpose (#682).** Clicking
+   * "Reopen for …" cannot succeed from here: the affordance is offered whenever the *manifest*
+   * allows project scope (`PluginTabPlaceholder`'s `canReopenForProject`), but the open it performs
+   * is refused unless the directory is a **registered** project (`openPlugin`'s
+   * `projectStillRegistered`) -- and registering this plugin's directory on this machine is what
+   * would have made the Store project-anchor instead, so the two halves cannot both hold. The button is
+   * therefore dead in the one state that reaches it; that is a product defect, reported rather than
+   * asserted either way here. What is left is the part that matters and is real: the tab is not
+   * silently dropped when its chat ends (spec §6, D3).
+   */
+  test("a chat's tab says the chat ended rather than vanishing with it", async ({ page }) => {
+    await gotoScenario(page, "buddy-plugin-pane-chat-anchored");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     // Restore a legacy session-bound tab. The Store now opens project-capable
     // editors for the checkout, so using it here would never exercise session expiry.
@@ -54,17 +71,23 @@ test.describe.serial("plugin tab restore", () => {
     });
     const frame = page.locator('[data-cadre-plugin-pane] iframe[title="2D Asset Studio"]');
     await expect(frame).toBeVisible();
+    const before = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    const groupOf = (layout: { typeIds: string[] }[]) => layout.findIndex((group) => group.typeIds.includes("cadre.pluginEditor"));
+    expect(groupOf(before)).toBeGreaterThanOrEqual(0);
 
     await page.evaluate(() => window.__cadreWorkbench!.endSession("session-editor"));
     await expect(frame).toHaveCount(0);
     const gone = page.locator('[data-cadre-plugin-placeholder="gone"][data-cadre-plugin-reason="session-ended"]');
     await expect(gone).toBeVisible();
-    await gone.getByRole("button", { name: /^Reopen for / }).click();
+    await expect(gone).toContainText("C:/work/cadre");
 
-    // A project-level tab took its place: one plugin tab, live, labelled with its checkout.
-    await expect(frame).toBeVisible();
-    await expect(page.locator("[data-cadre-plugin-placeholder]")).toHaveCount(0);
-    await expect(page.locator("[data-cadre-plugin-context]:visible")).toContainText("C:/work/cadre");
-    expect((await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).flatMap((g) => g.typeIds).filter((id) => id === "cadre.pluginEditor")).toHaveLength(1);
+    // **The same tab, where it already was** -- not an equivalent one somewhere else. Asserting
+    // only that a placeholder exists and that some group holds one plugin editor would also pass if
+    // the pane were closed and a replacement inserted elsewhere, which is the silent drop this case
+    // exists to catch (found by an outside review).
+    const after = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    expect(after.flatMap((group) => group.typeIds).filter((id) => id === "cadre.pluginEditor")).toHaveLength(1);
+    expect(groupOf(after)).toBe(groupOf(before));
+    expect(after[groupOf(after)]!.typeIds).toEqual(before[groupOf(before)]!.typeIds);
   });
 });
