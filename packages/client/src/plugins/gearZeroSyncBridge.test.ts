@@ -3,7 +3,8 @@ import { PluginBridgeSession, resetPluginBridgeMethods, type PluginBridgeIdentit
 import { registerGearZeroSyncBridge } from "./gearZeroSyncBridge.js";
 import { resetPluginHostRuntime, setPluginHostRuntime } from "./hostRuntime.js";
 
-afterEach(() => { resetPluginBridgeMethods(); resetPluginHostRuntime(); });
+let dispose = () => {};
+afterEach(() => { dispose(); resetPluginBridgeMethods(); resetPluginHostRuntime(); });
 
 it("carries a complete large source manifest through the bounded binary channel", async () => {
   const files = Array.from({ length: 1000 }, (_, i) => ({ path: `artifacts/猫咪/${"a".repeat(80)}/${i}.png`, size: 1024, sha256: "a".repeat(64) }));
@@ -11,7 +12,7 @@ it("carries a complete large source manifest through the bounded binary channel"
   expect(new TextEncoder().encode(JSON.stringify(envelope)).byteLength).toBeGreaterThan(64 * 1024);
   setPluginHostRuntime({ canWrite: () => true, call: async () => envelope, upload: async () => null,
     download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
-  registerGearZeroSyncBridge({ isLocal: () => true });
+  dispose = registerGearZeroSyncBridge({ isLocal: () => true });
   const identity: PluginBridgeIdentity = { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.editor",
     instanceId: "large-project", machineId: "local-machine", workspacePath: "/games/test", contextId: "local" };
   const session = new PluginBridgeSession(identity, () => true);
@@ -30,7 +31,7 @@ it("forwards project scope and refuses an app frame without a machine", async ()
   const call = vi.fn(async () => ({ ok: true }));
   setPluginHostRuntime({ canWrite: () => true, call, upload: async () => null,
     download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
-  registerGearZeroSyncBridge({ isLocal: () => true });
+  dispose = registerGearZeroSyncBridge({ isLocal: () => true });
   const identity: PluginBridgeIdentity = { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.editor",
     instanceId: "sync-tab", machineId: "local-machine", workspacePath: "/games/test", contextId: "local" };
   const request = (scope: PluginBridgeIdentity) => ({ type: "cadre-plugin-bridge.call" as const,
