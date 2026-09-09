@@ -1057,6 +1057,126 @@ mod tests {
         assert_eq!(custom[0].vendor, Vendor::Claude);
     }
 
+    /// **A stored name becomes the row's label**, which is what makes a hand-added model read like
+    /// a harvested one instead of a bare slug beside "Sonnet 5".
+    #[test]
+    fn a_named_custom_model_is_labelled_by_its_name_and_still_spawned_by_its_id() {
+        let dir = temp_dir("named-custom");
+        let store = ModelsStore::new(&dir);
+        store
+            .set(
+                Vendor::Claude,
+                &[
+                    crate::paths::CustomModel {
+                        id: "claude-fable-5-1".into(),
+                        name: Some("Fable 5.1".into()),
+                    },
+                    // Unnamed beside it: the id is still the label, exactly as before.
+                    "glm-5.3".into(),
+                ],
+                &crate::paths::DefaultModelWrite::Keep,
+                None,
+            )
+            .expect("write");
+        let custom = store.custom();
+        assert_eq!(custom.len(), 2);
+        assert_eq!(custom[0].id, "claude-fable-5-1", "the id is what a spawn sends");
+        assert_eq!(custom[0].label, "Fable 5.1");
+        assert_eq!(custom[1].id, "glm-5.3");
+        assert_eq!(custom[1].label, "glm-5.3", "an unnamed entry is its own label");
+    }
+
+    /// **An unnamed entry is still written as a bare string.**
+    ///
+    /// Not cosmetic: it is what every `config.json` on disk already contains and what an older
+    /// CADRE can read, so a user who never types a name never sees their file change shape the
+    /// first time anything saves.
+    #[test]
+    fn an_unnamed_entry_keeps_the_string_form_on_disk_and_a_named_one_does_not() {
+        let dir = temp_dir("custom-on-disk");
+        let store = ModelsStore::new(&dir);
+        store
+            .set(
+                Vendor::Claude,
+                &[
+                    "glm-5.3".into(),
+                    crate::paths::CustomModel {
+                        id: "claude-fable-5-1".into(),
+                        name: Some("Fable 5.1".into()),
+                    },
+                ],
+                &crate::paths::DefaultModelWrite::Keep,
+                None,
+            )
+            .expect("write");
+        let raw = std::fs::read_to_string(dir.join("config.json")).expect("config.json");
+        let document: serde_json::Value = serde_json::from_str(&raw).expect("json");
+        let entries = document["models"]["custom"]["claude"].as_array().expect("an array");
+        assert_eq!(entries[0], serde_json::json!("glm-5.3"));
+        assert_eq!(
+            entries[1],
+            serde_json::json!({ "id": "claude-fable-5-1", "name": "Fable 5.1" })
+        );
+    }
+
+    /// **The version token covers the name**, or two people renaming one model in the same window
+    /// is a lost update the compare-and-swap cannot see — exactly the case #370 exists for, one
+    /// field along.
+    #[test]
+    fn renaming_a_model_moves_the_version_token() {
+        let unnamed: Vec<crate::paths::CustomModel> = vec!["claude-fable-5-1".into()];
+        let named = vec![crate::paths::CustomModel {
+            id: "claude-fable-5-1".into(),
+            name: Some("Fable 5.1".into()),
+        }];
+        let renamed = vec![crate::paths::CustomModel {
+            id: "claude-fable-5-1".into(),
+            name: Some("Fable".into()),
+        }];
+        assert_ne!(
+            crate::paths::custom_models_version(&unnamed, None),
+            crate::paths::custom_models_version(&named, None),
+        );
+        assert_ne!(
+            crate::paths::custom_models_version(&named, None),
+            crate::paths::custom_models_version(&renamed, None),
+        );
+    }
+
+    /// **A client that sends only `ids` is stored exactly as it always was**, and one that sends
+    /// `models` has that list win. Both directions of `MachineModelsWriteCmd.models`' compatibility.
+    #[test]
+    fn a_write_prefers_the_named_list_and_falls_back_to_the_bare_ids() {
+        let with_names = cadre_protocol::generated::MachineModelsWriteCmd {
+            r#type: cadre_protocol::generated::MachineModelsWriteCmd::TYPE.to_string(),
+            machine_id: "m-1".to_string(),
+            vendor: Vendor::Claude,
+            ids: vec!["claude-fable-5-1".to_string()],
+            models: Some(vec![cadre_protocol::generated::MachineModelsWriteCmdModelsItem {
+                id: "claude-fable-5-1".to_string(),
+                name: Some("Fable 5.1".to_string()),
+            }]),
+            default_model: None,
+            expected_version: None,
+            request_id: None,
+        };
+        assert_eq!(
+            custom_models_from_command(&with_names),
+            vec![crate::paths::CustomModel {
+                id: "claude-fable-5-1".into(),
+                name: Some("Fable 5.1".into()),
+            }]
+        );
+
+        // What an older client sends. No name is invented for it.
+        let ids_only =
+            cadre_protocol::generated::MachineModelsWriteCmd { models: None, ..with_names };
+        assert_eq!(
+            custom_models_from_command(&ids_only),
+            vec![crate::paths::CustomModel { id: "claude-fable-5-1".into(), name: None }]
+        );
+    }
+
     #[test]
     fn a_write_replaces_rather_than_appends_and_an_empty_list_clears() {
         // A whole-list replace is what makes a retried command over a relay safe: an add/remove pair
