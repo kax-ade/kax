@@ -30,6 +30,7 @@ export function installGearZeroSyncFixture() {
         return { ok: true, value: { path, directories: directories[path] ?? [] } };
       }
       if (method === "project.inspect" || method === "task.poll") state.projectId = String((params as { project: string }).project);
+      if (method === "task.cancel") { active = false; state.phase = "cancelled"; }
       if (method === "status") return { ok: true, value: { connected: true, name: "Staging Tester", accountId: "fixture-owner", server: state.server } };
       if (method === "presentation.localize") return { ok: true, value: { localizedTitles: {
         zh: String((params as { title: string }).title), en: "Pond Kitchen", "zh-Hant": "魚塘小館", ja: "池の食堂", ko: "연못 식당", es: "Cocina del estanque",
