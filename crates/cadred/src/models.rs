@@ -67,16 +67,17 @@ impl ModelsStore {
     /// hand-editable, so `{"claud": [...]}` is a typo a user can see in a picker that does not list
     /// their model, and mapping it to something would hide the typo behind a spawn failure.
     ///
-    /// `label` is the id, because there is no vendor label to use and a blank row in a picker is
-    /// worse than a technical one.
+    /// `label` is **the stored name where there is one, and the id otherwise** — the same fallback
+    /// `claude_models_from_initialize` makes, so no picker renders a blank row and a named custom
+    /// entry reads exactly like a harvested one.
     #[must_use]
     pub fn custom(&self) -> Vec<MachineModel> {
         let config = crate::paths::read_models_config(&self.state_dir);
         let mut out = Vec::new();
-        for (vendor_name, ids) in &config.custom {
+        for (vendor_name, models) in &config.custom {
             let Some(vendor) = vendor_from_wire(vendor_name) else { continue };
-            for id in ids.iter().take(MAX_CUSTOM_PER_VENDOR) {
-                let id = id.trim();
+            for model in models.iter().take(MAX_CUSTOM_PER_VENDOR) {
+                let id = model.id.trim();
                 // Bounded and control-character-free, by the same rule and for the same reason the
                 // vendor harvest applies: this file is hand-edited, so an id somebody pasted a
                 // whole document into would otherwise be copied onto every `daemon.info` answer and
@@ -85,10 +86,18 @@ impl ModelsStore {
                 if id.is_empty() || !cadre_adapter::models::is_wire_safe(id) {
                     continue;
                 }
+                // The same rule one field along, with the softer consequence the harvest also
+                // applies: an unusable *name* costs the name and the id becomes the label, because
+                // a row is still selectable without a pretty one.
+                let name = model
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty() && cadre_adapter::models::is_wire_safe(name));
                 out.push(MachineModel {
                     vendor,
                     id: id.to_string(),
-                    label: id.to_string(),
+                    label: name.unwrap_or(id).to_string(),
                     description: None,
                     source: ModelSource::Custom,
                 });
@@ -97,7 +106,7 @@ impl ModelsStore {
         out
     }
 
-    /// Replace one vendor's custom ids on disk, optionally only if the stored list has not moved.
+    /// Replace one vendor's custom models on disk, optionally only if the stored list has not moved.
     ///
     /// `expected` is the token a client was given beside the list it computed this replace from —
     /// see [`Self::versions`] and `MachineModelVersion`. `None` writes unconditionally, which is what
@@ -111,14 +120,14 @@ impl ModelsStore {
     pub fn set(
         &self,
         vendor: Vendor,
-        ids: &[String],
+        models: &[crate::paths::CustomModel],
         default: &crate::paths::DefaultModelWrite,
         expected: Option<&str>,
     ) -> std::io::Result<PathBuf> {
         crate::paths::set_custom_models(
             &self.state_dir,
             vendor_wire_name(vendor),
-            ids,
+            models,
             default,
             expected,
         )
@@ -306,15 +315,20 @@ const MAX_ENDPOINT_MODELS: usize = cadre_adapter::models::MAX_MODELS_PER_VENDOR;
 const MAX_DETAIL_BYTES: usize = cadre_adapter::models::MAX_MODEL_STRING_BYTES;
 
 /// Trim to [`MAX_DETAIL_BYTES`] on a character boundary, marking that something was cut.
+///
+/// The budget covers the ellipsis, which is three bytes in UTF-8 and not one: cutting to
+/// `MAX_DETAIL_BYTES - 1` and appending it produced a 514-byte string that `is_wire_safe` then
+/// dropped in full — the exact failure this function exists to prevent, two bytes over.
 fn bounded_detail(text: String) -> String {
     if text.len() <= MAX_DETAIL_BYTES {
         return text;
     }
-    let mut end = MAX_DETAIL_BYTES - 1;
+    const ELLIPSIS: &str = "…";
+    let mut end = MAX_DETAIL_BYTES - ELLIPSIS.len();
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}…", &text[..end])
+    format!("{}{ELLIPSIS}", &text[..end])
 }
 
 /// What an endpoint's answer becomes in the machine's model list.
@@ -483,6 +497,37 @@ fn vendor_from_wire(name: &str) -> Option<Vendor> {
 /// **A refused or failed write is answered, never dropped.** A refusal the caller cannot see is
 /// indistinguishable from a daemon that does not know the command, and the client would sit on its
 /// deadline — the exact silence that made `project.add` over a relay report itself as a timeout.
+/// **What one `machine.models.write` is asking to store** — `models` when it carries one, `ids`
+/// otherwise.
+///
+/// The two fields are the same list and a client sends both; see `MachineModelsWriteCmd.models` for
+/// why there are two rather than a widened `ids`, and for what each combination means. This is the
+/// one place that decides between them, so the write and the version check cannot read one command
+/// differently.
+///
+/// **`models` wins where it is present**, and its `ids` counterpart is ignored rather than merged:
+/// disagreeing lists are a client bug, and picking the richer one is the reading that loses nothing.
+fn custom_models_from_command(
+    cmd: &cadre_protocol::generated::MachineModelsWriteCmd,
+) -> Vec<crate::paths::CustomModel> {
+    match &cmd.models {
+        Some(models) => models
+            .iter()
+            .map(|model| crate::paths::CustomModel {
+                id: model.id.clone(),
+                name: model.name.clone(),
+            })
+            .collect(),
+        // What an older client sends, and what this command has always meant: ids with no names.
+        // No name is invented for them — the label falls back to the id, as it did before the field.
+        None => cmd
+            .ids
+            .iter()
+            .map(|id| crate::paths::CustomModel { id: id.clone(), name: None })
+            .collect(),
+    }
+}
+
 #[must_use]
 pub fn answer(
     store: &ModelsStore,
@@ -505,7 +550,7 @@ pub fn answer(
             }
             match store.set(
                 cmd.vendor,
-                &cmd.ids,
+                &custom_models_from_command(cmd),
                 // Absent keeps, `""` clears, anything else sets — the shape the command documents,
                 // read in one place so the write and the version check cannot disagree about it.
                 &crate::paths::DefaultModelWrite::from_command(cmd.default_model.as_deref()),
@@ -1003,7 +1048,7 @@ mod tests {
         let dir = temp_dir("round-trip");
         let store = ModelsStore::new(&dir);
         assert!(store.custom().is_empty(), "nothing configured yet");
-        store.set(Vendor::Claude, &["claude-opus-5[1m]".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
+        store.set(Vendor::Claude, &["claude-opus-5[1m]".into()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
         let custom = store.custom();
         assert_eq!(custom.len(), 1);
         assert_eq!(custom[0].id, "claude-opus-5[1m]");
@@ -1018,8 +1063,8 @@ mod tests {
         // would append a second copy of the same id.
         let dir = temp_dir("replace");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["a".to_string(), "b".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
-        store.set(Vendor::Claude, &["b".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("replace");
+        store.set(Vendor::Claude, &["a".into(), "b".into()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
+        store.set(Vendor::Claude, &["b".into()], &crate::paths::DefaultModelWrite::Keep, None).expect("replace");
         let ids: Vec<String> = store.custom().into_iter().map(|m| m.id).collect();
         assert_eq!(ids, vec!["b".to_string()]);
         store.set(Vendor::Claude, &[], &crate::paths::DefaultModelWrite::Keep, None).expect("clear");
@@ -1033,9 +1078,9 @@ mod tests {
     fn one_vendors_write_leaves_the_others_alone() {
         let dir = temp_dir("per-vendor");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["opus".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write claude");
-        store.set(Vendor::Codex, &["sol".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write codex");
-        store.set(Vendor::Claude, &["sonnet".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("replace claude");
+        store.set(Vendor::Claude, &["opus".into()], &crate::paths::DefaultModelWrite::Keep, None).expect("write claude");
+        store.set(Vendor::Codex, &["sol".into()], &crate::paths::DefaultModelWrite::Keep, None).expect("write codex");
+        store.set(Vendor::Claude, &["sonnet".into()], &crate::paths::DefaultModelWrite::Keep, None).expect("replace claude");
         let mut pairs: Vec<(Vendor, String)> =
             store.custom().into_iter().map(|m| (m.vendor, m.id)).collect();
         pairs.sort_by(|a, b| a.1.cmp(&b.1));
@@ -1049,7 +1094,7 @@ mod tests {
         let dir = temp_dir("invalid");
         std::fs::write(crate::paths::config_path(&dir), "{ not json").expect("write");
         let store = ModelsStore::new(&dir);
-        let err = store.set(Vendor::Claude, &["opus".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect_err("must refuse");
+        let err = store.set(Vendor::Claude, &["opus".into()], &crate::paths::DefaultModelWrite::Keep, None).expect_err("must refuse");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(
             std::fs::read_to_string(crate::paths::config_path(&dir)).expect("read"),
@@ -1065,7 +1110,7 @@ mod tests {
             r#"{"mirror":{"enabled":false},"somethingElse":{"keep":true}}"#,
         )
         .expect("write");
-        ModelsStore::new(&dir).set(Vendor::Codex, &["sol".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("patch");
+        ModelsStore::new(&dir).set(Vendor::Codex, &["sol".into()], &crate::paths::DefaultModelWrite::Keep, None).expect("patch");
         assert_eq!(crate::paths::read_mirror_config(&dir).enabled, Some(false));
         let raw = std::fs::read_to_string(crate::paths::config_path(&dir)).expect("read");
         let value: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
@@ -1118,7 +1163,7 @@ mod tests {
         // pre-empt.
         let dir = temp_dir("uninstalled");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Gemini, &["gemini-3-pro".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
+        store.set(Vendor::Gemini, &["gemini-3-pro".into()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
         let mut ad = advertisement(vec![Vendor::Claude], Vec::new());
         store.merge_into(&mut ad);
         assert!(ad.models.is_empty(), "{:?}", ad.models);
@@ -1134,7 +1179,7 @@ mod tests {
         // worse row for the same model.
         let dir = temp_dir("duplicate");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["opus".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
+        store.set(Vendor::Claude, &["opus".into()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
         let mut ad =
             advertisement(vec![Vendor::Claude], vec![vendor_model(Vendor::Claude, "opus")]);
         store.merge_into(&mut ad);
@@ -1149,7 +1194,7 @@ mod tests {
         // way, and collapsing them would drop one machine's real option.
         let dir = temp_dir("cross-vendor");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Codex, &["shared".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
+        store.set(Vendor::Codex, &["shared".into()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
         let mut ad = advertisement(
             vec![Vendor::Claude, Vendor::Codex],
             vec![vendor_model(Vendor::Claude, "shared")],
@@ -1187,7 +1232,7 @@ mod tests {
             r#type: cadre_protocol::generated::MachineModelsWriteCmd::TYPE.to_string(),
             machine_id: "m-1".to_string(),
             vendor: Vendor::Claude,
-            ids: ids.iter().map(|s| (*s).to_string()).collect(),
+            ids: ids.iter().map(|s| (*s).to_string()).collect(),
             models: None,
             default_model: None,
             expected_version: expected.map(str::to_string),
@@ -1208,11 +1253,11 @@ mod tests {
         // One read, two clients: they hold the same token because they saw the same list.
         let seen_by_both = store.version(Vendor::Claude);
         store
-            .set(Vendor::Claude, &["a-opus".to_string()], &crate::paths::DefaultModelWrite::Keep, Some(&seen_by_both))
+            .set(Vendor::Claude, &["a-opus".into()], &crate::paths::DefaultModelWrite::Keep, Some(&seen_by_both))
             .expect("the first editor's write lands");
 
         let err = store
-            .set(Vendor::Claude, &["b-sonnet".to_string()], &crate::paths::DefaultModelWrite::Keep, Some(&seen_by_both))
+            .set(Vendor::Claude, &["b-sonnet".into()], &crate::paths::DefaultModelWrite::Keep, Some(&seen_by_both))
             .expect_err("the second editor must be refused");
         assert!(crate::paths::is_stale_model_list(&err), "{err:?}");
 
@@ -1235,10 +1280,10 @@ mod tests {
 
         // **Absent keeps.** Every models write by a client older than the field sends exactly this,
         // so if it cleared, adding one custom id would silently discard somebody's default.
-        store.set(Vendor::Claude, &["mine".to_string()], &Keep, None).expect("keep");
+        store.set(Vendor::Claude, &["mine".into()], &Keep, None).expect("keep");
         assert_eq!(store.default_model(Vendor::Claude), Some("claude-sonnet-5".to_string()));
 
-        store.set(Vendor::Claude, &["mine".to_string()], &Clear, None).expect("clear");
+        store.set(Vendor::Claude, &["mine".into()], &Clear, None).expect("clear");
         assert_eq!(store.default_model(Vendor::Claude), None);
         // Absence rather than a written empty, the rule the id list follows.
         let raw = std::fs::read_to_string(crate::paths::config_path(&dir)).expect("read");
@@ -1274,7 +1319,7 @@ mod tests {
         let store = ModelsStore::new(&dir);
         store.set(Vendor::Claude, &[], &Set("claude-sonnet-5".into()), None).expect("claude");
         store.set(Vendor::Codex, &[], &Set("gpt-5.6-sol".into()), None).expect("codex");
-        store.set(Vendor::Claude, &["extra".to_string()], &Keep, None).expect("claude again");
+        store.set(Vendor::Claude, &["extra".into()], &Keep, None).expect("claude again");
         assert_eq!(store.default_model(Vendor::Codex), Some("gpt-5.6-sol".to_string()));
         assert_eq!(
             store.defaults(),
@@ -1321,7 +1366,7 @@ mod tests {
     #[test]
     fn a_default_and_an_id_of_the_same_name_are_different_states() {
         assert_ne!(
-            crate::paths::custom_models_version(&["a".to_string()], None),
+            crate::paths::custom_models_version(&["a".into()], None),
             crate::paths::custom_models_version(&[], Some("a")),
         );
     }
@@ -1484,7 +1529,7 @@ mod tests {
             r#type: cadre_protocol::generated::MachineModelsWriteCmd::TYPE.to_string(),
             machine_id: "m-1".to_string(),
             vendor: Vendor::Claude,
-            ids: Vec::new(),
+            ids: Vec::new(),
             models: None,
             default_model: default_model.map(str::to_string),
             expected_version: None,
@@ -1502,9 +1547,9 @@ mod tests {
         let dir = temp_dir("retry");
         let store = ModelsStore::new(&dir);
         let before = store.version(Vendor::Claude);
-        store.set(Vendor::Claude, &["opus".to_string()], &crate::paths::DefaultModelWrite::Keep, Some(&before)).expect("the first delivery");
+        store.set(Vendor::Claude, &["opus".into()], &crate::paths::DefaultModelWrite::Keep, Some(&before)).expect("the first delivery");
         store
-            .set(Vendor::Claude, &["opus".to_string()], &crate::paths::DefaultModelWrite::Keep, Some(&before))
+            .set(Vendor::Claude, &["opus".into()], &crate::paths::DefaultModelWrite::Keep, Some(&before))
             .expect("a retried frame must not be refused");
         let ids: Vec<String> = store.custom().into_iter().map(|model| model.id).collect();
         assert_eq!(ids, vec!["opus".to_string()], "the retry appended a second copy");
@@ -1528,7 +1573,7 @@ mod tests {
         .expect("a hand edit");
 
         let err = store
-            .set(Vendor::Claude, &["from-the-gui".to_string()], &crate::paths::DefaultModelWrite::Keep, Some(&read))
+            .set(Vendor::Claude, &["from-the-gui".into()], &crate::paths::DefaultModelWrite::Keep, Some(&read))
             .expect_err("must refuse");
         assert!(crate::paths::is_stale_model_list(&err), "{err:?}");
         let ids: Vec<String> = store.custom().into_iter().map(|model| model.id).collect();
@@ -1543,8 +1588,8 @@ mod tests {
     fn a_write_with_no_token_still_replaces_whatever_is_there() {
         let dir = temp_dir("unconditional");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["first".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
-        store.set(Vendor::Claude, &["second".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("an older client's write");
+        store.set(Vendor::Claude, &["first".into()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
+        store.set(Vendor::Claude, &["second".into()], &crate::paths::DefaultModelWrite::Keep, None).expect("an older client's write");
         let ids: Vec<String> = store.custom().into_iter().map(|model| model.id).collect();
         assert_eq!(ids, vec!["second".to_string()]);
     }
@@ -1561,14 +1606,14 @@ mod tests {
         // what must not happen is one vendor's write moving another vendor's token.
         assert_eq!(store.version(Vendor::Codex), empty);
 
-        store.set(Vendor::Claude, &["opus".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
+        store.set(Vendor::Claude, &["opus".into()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
         let after = store.version(Vendor::Claude);
         assert_ne!(after, empty, "the token did not move with the list");
         assert_eq!(store.version(Vendor::Codex), empty, "one vendor's write moved another's token");
 
         // Re-stating the same list changes nothing, including the token -- which is what lets a
         // client keep editing after a no-op write.
-        store.set(Vendor::Claude, &["  opus  ".to_string()], &crate::paths::DefaultModelWrite::Keep, Some(&after)).expect("a re-statement");
+        store.set(Vendor::Claude, &["  opus  ".into()], &crate::paths::DefaultModelWrite::Keep, Some(&after)).expect("a re-statement");
         assert_eq!(store.version(Vendor::Claude), after, "normalisation moved the token");
     }
 
@@ -1588,10 +1633,10 @@ mod tests {
         .expect("write");
         let store = ModelsStore::new(&dir);
         store
-            .set(Vendor::Claude, &["opus".to_string(), "sonnet".to_string()], &crate::paths::DefaultModelWrite::Keep, Some(&store.version(Vendor::Claude)))
+            .set(Vendor::Claude, &["opus".into(), "sonnet".into()], &crate::paths::DefaultModelWrite::Keep, Some(&store.version(Vendor::Claude)))
             .expect("a write against a file the typed reader cannot parse");
         let ids = crate::paths::read_custom_models(&dir, "claude");
-        assert_eq!(ids, vec!["opus".to_string(), "sonnet".to_string()]);
+        assert_eq!(ids, vec!["opus".into(), "sonnet".into()]);
     }
 
     #[test]
@@ -1711,7 +1756,7 @@ mod tests {
     fn a_result_never_pairs_one_reading_of_the_list_with_another_readings_token() {
         let dir = temp_dir("result-consistency");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["mine".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("the list being read");
+        store.set(Vendor::Claude, &["mine".into()], &crate::paths::DefaultModelWrite::Keep, None).expect("the list being read");
         // The interference happens on the **first** build only. A second one is what the re-read
         // costs, and a closure that wrote every time would be a writer nothing could outrun — which
         // is a different test, and one whose only possible outcome is the degraded pairing.
@@ -1729,7 +1774,7 @@ mod tests {
                 // pass whenever the write failed. (Both raised by an independent review.)
                 let writing = dir.clone();
                 std::thread::spawn(move || {
-                    ModelsStore::new(&writing).set(Vendor::Claude, &["somebody-elses".to_string()], &crate::paths::DefaultModelWrite::Keep, None)
+                    ModelsStore::new(&writing).set(Vendor::Claude, &["somebody-elses".into()], &crate::paths::DefaultModelWrite::Keep, None)
                 })
                 .join()
                 .expect("the writer thread")
@@ -1764,7 +1809,10 @@ mod tests {
         // a fixed value, because what is forbidden is the *pair* disagreeing.
         assert_eq!(
             token,
-            crate::paths::custom_models_version(&listed, store.default_model(Vendor::Claude).as_deref()),
+            crate::paths::custom_models_version(
+                &listed.iter().map(|id| crate::paths::CustomModel::from(id.clone())).collect::<Vec<_>>(),
+                store.default_model(Vendor::Claude).as_deref(),
+            ),
             "the token described a list this frame did not carry: {listed:?}"
         );
         // And the second reading is the one that shipped, so the answer is the current truth rather
@@ -1820,7 +1868,7 @@ mod tests {
         // names keeps their own row rather than silently losing it to a shipped default.
         let dir = temp_dir("floor-vs-custom");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["claude-haiku-4-5".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
+        store.set(Vendor::Claude, &["claude-haiku-4-5".into()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
         let mut ad = advertisement(vec![Vendor::Claude], Vec::new());
         store.merge_into(&mut ad);
         merge_builtin_floor(&mut ad);
@@ -1958,5 +2006,273 @@ mod tests {
                 r#type: cadre_protocol::generated::DaemonInfoCmd::TYPE.to_string(),
             });
         assert!(answer(&store, &advertised, true, &now, &command).is_none());
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // The endpoint half of a refresh — `harvest_with_endpoint`.
+    // ---------------------------------------------------------------------------------------
+
+    /// An `HttpTransport` that answers one scripted body and counts what it was asked.
+    struct FakeEndpoint {
+        body: String,
+        status: u16,
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl FakeEndpoint {
+        fn serving(body: &str) -> Self {
+            Self { body: body.to_string(), status: 200, asked: std::sync::Mutex::new(Vec::new()) }
+        }
+
+        fn refusing(status: u16) -> Self {
+            Self { body: "{}".to_string(), status, asked: std::sync::Mutex::new(Vec::new()) }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl cadre_archive::HttpTransport for FakeEndpoint {
+        async fn send(
+            &self,
+            request: cadre_archive::HttpRequest,
+        ) -> Result<cadre_archive::HttpResponse, cadre_archive::ArchiveError> {
+            self.asked.lock().expect("lock").push(request.url.clone());
+            Ok(cadre_archive::HttpResponse {
+                status: self.status,
+                body: self.body.as_bytes().to_vec(),
+            })
+        }
+    }
+
+    /// The shape this machine's proxy really returns, trimmed. `claude-fable-5-1` is the id this
+    /// whole route was built to make reachable — the CLI's handshake has never named it.
+    const ENDPOINT_BODY: &str = r#"{"object":"list","data":[
+        {"id":"claude-fable-5","display_name":"Fable 5"},
+        {"id":"claude-fable-5-1"},
+        {"id":"claude-opus-5"},
+        {"id":"glm-5.3"}
+    ]}"#;
+
+    /// A store whose `providers.json` points claude at `url` with a token, and whose `$HOME` is
+    /// **empty**.
+    ///
+    /// The empty home is not decoration. `harvest_endpoint`'s second rung reads
+    /// `~/.claude/settings.json`, so a store built with the real one would fall through to the
+    /// developer's own proxy — which is exactly what the first version of these tests did, and it
+    /// reported this machine's `ANTHROPIC_BASE_URL` as the endpoint under test.
+    fn store_with_profile(name: &str, url: &str) -> (crate::providers::ProvidersStore, PathBuf) {
+        let dir = temp_dir(name);
+        let home = temp_dir(&format!("{name}-home"));
+        std::fs::write(
+            crate::paths::providers_path(&dir),
+            serde_json::json!({
+                "providers": {
+                    "claude": {
+                        "mode": "profile",
+                        "activeProfileId": "p1",
+                        "profiles": [
+                            { "id": "p1", "name": "Proxy", "baseUrl": url, "token": "sk-x" }
+                        ],
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .expect("providers.json");
+        (crate::providers::ProvidersStore::with_home(&dir, &home), dir)
+    }
+
+    /// **The id the whole feature exists for reaches the catalog.**
+    ///
+    /// `claude-fable-5-1` is served by the endpoint and named by no CLI handshake and no builtin
+    /// table, so before this route it could not appear in a machine's list at all.
+    #[tokio::test]
+    async fn the_endpoints_ids_reach_the_catalog_with_the_default_sentinel_beside_them() {
+        let (providers, _dir) = store_with_profile("endpoint-ok", "http://gw.example");
+        let transport = FakeEndpoint::serving(ENDPOINT_BODY);
+        let catalog = cadre_adapter::models::ModelCatalog::with_stamp(|_| None);
+
+        harvest_with_endpoint(&providers, &transport, &catalog, Vendor::Claude, async { None })
+            .await;
+
+        let ids: Vec<String> =
+            catalog.for_vendor(Vendor::Claude).into_iter().map(|model| model.id).collect();
+        assert!(ids.contains(&"claude-fable-5-1".to_string()), "{ids:?}");
+        assert!(ids.contains(&"glm-5.3".to_string()), "every family, unfiltered: {ids:?}");
+        // **The sentinel survives.** A successful harvest makes `merge_builtin_floor` skip the
+        // floor, and the floor is where `default` comes from — so without this row an endpoint
+        // harvest would take away the ability to spawn without pinning a model.
+        assert!(ids.contains(&"default".to_string()), "the default sentinel was lost: {ids:?}");
+        // The endpoint's own display name is carried where it gave one.
+        let named = catalog
+            .for_vendor(Vendor::Claude)
+            .into_iter()
+            .find(|model| model.id == "claude-fable-5")
+            .expect("claude-fable-5");
+        assert_eq!(named.label, "Fable 5");
+        // And the id is the label where it gave none, so no picker renders a blank row.
+        let unnamed = catalog
+            .for_vendor(Vendor::Claude)
+            .into_iter()
+            .find(|model| model.id == "claude-fable-5-1")
+            .expect("claude-fable-5-1");
+        assert_eq!(unnamed.label, "claude-fable-5-1");
+    }
+
+    /// **The CLI's list is kept beside the endpoint's, not replaced by it.**
+    ///
+    /// The endpoint serves no `sonnet`, no `opus[1m]` and no vendor labels, so substituting would
+    /// cost the aliases and the whole long-context modifier the composer reads a switch off.
+    #[tokio::test]
+    async fn the_two_sources_are_unioned_rather_than_one_replacing_the_other() {
+        let (providers, _dir) = store_with_profile("endpoint-union", "http://gw.example");
+        let transport = FakeEndpoint::serving(ENDPOINT_BODY);
+        let catalog = cadre_adapter::models::ModelCatalog::with_stamp(|_| None);
+        // What a CLI harvest filed on an earlier run: an alias and a `[1m]` variant, neither of
+        // which any endpoint serves.
+        catalog.record(
+            Vendor::Claude,
+            "/usr/bin/claude",
+            None,
+            vec![
+                MachineModel {
+                    vendor: Vendor::Claude,
+                    id: "sonnet".into(),
+                    label: "Sonnet 5".into(),
+                    description: None,
+                    source: ModelSource::Vendor,
+                },
+                MachineModel {
+                    vendor: Vendor::Claude,
+                    id: "claude-opus-5[1m]".into(),
+                    label: "Opus 5 (1M context)".into(),
+                    description: None,
+                    source: ModelSource::Vendor,
+                },
+            ],
+        );
+
+        harvest_with_endpoint(&providers, &transport, &catalog, Vendor::Claude, async {
+            Some(ModelHarvestOutcome::Ok)
+        })
+        .await;
+
+        let ids: Vec<String> =
+            catalog.for_vendor(Vendor::Claude).into_iter().map(|model| model.id).collect();
+        assert!(ids.contains(&"claude-fable-5-1".to_string()), "the endpoint's ids: {ids:?}");
+        assert!(ids.contains(&"sonnet".to_string()), "the CLI's alias was dropped: {ids:?}");
+        assert!(
+            ids.contains(&"claude-opus-5[1m]".to_string()),
+            "the CLI's long-context variant was dropped: {ids:?}"
+        );
+    }
+
+    /// **A good endpoint list is not reported as a failure because the CLI beside it is missing.**
+    ///
+    /// The defect the single reconciled outcome exists to prevent: each half filing its own would
+    /// make the last writer the whole story, and `merge_builtin_floor` would then paste the floor
+    /// back over 39 ids the endpoint had just confirmed.
+    #[tokio::test]
+    async fn an_endpoint_that_answered_is_ok_even_when_the_cli_could_not_be_started() {
+        let (providers, _dir) = store_with_profile("endpoint-cli-missing", "http://gw.example");
+        let transport = FakeEndpoint::serving(ENDPOINT_BODY);
+        let catalog = cadre_adapter::models::ModelCatalog::with_stamp(|_| None);
+
+        harvest_with_endpoint(&providers, &transport, &catalog, Vendor::Claude, async {
+            // What `ClaudeAdapter::refresh_models` files on a machine with no `claude`.
+            catalog_record_vendor_error(&catalog);
+            Some(ModelHarvestOutcome::VendorError)
+        })
+        .await;
+
+        let harvest = catalog.harvest_of(Vendor::Claude).expect("an outcome");
+        assert_eq!(harvest.outcome, ModelHarvestOutcome::Ok, "{harvest:?}");
+        let detail = harvest.detail.expect("a detail");
+        assert!(detail.contains("gw.example"), "the endpoint is named: {detail}");
+        // And the missing half is still said, rather than hidden behind the good news.
+        assert!(detail.contains("CADRE cannot find claude"), "{detail}");
+    }
+
+    fn catalog_record_vendor_error(catalog: &cadre_adapter::models::ModelCatalog) {
+        catalog.record_outcome(
+            Vendor::Claude,
+            ModelHarvestOutcome::VendorError,
+            Some("CADRE cannot find claude on this machine: no such file".into()),
+        );
+    }
+
+    /// A refused endpoint leaves the CLI's `Ok` standing and names the refusal beside it.
+    #[tokio::test]
+    async fn a_refused_endpoint_does_not_spoil_a_cli_harvest_that_worked() {
+        let (providers, _dir) = store_with_profile("endpoint-401", "http://gw.example");
+        let transport = FakeEndpoint::refusing(401);
+        let catalog = cadre_adapter::models::ModelCatalog::with_stamp(|_| None);
+
+        harvest_with_endpoint(&providers, &transport, &catalog, Vendor::Claude, async {
+            catalog.record(
+                Vendor::Claude,
+                "/usr/bin/claude",
+                None,
+                vec![MachineModel {
+                    vendor: Vendor::Claude,
+                    id: "sonnet".into(),
+                    label: "Sonnet 5".into(),
+                    description: None,
+                    source: ModelSource::Vendor,
+                }],
+            );
+            Some(ModelHarvestOutcome::Ok)
+        })
+        .await;
+
+        let harvest = catalog.harvest_of(Vendor::Claude).expect("an outcome");
+        assert_eq!(harvest.outcome, ModelHarvestOutcome::Ok);
+        let detail = harvest.detail.expect("a detail");
+        // The actionable half — "your gateway rejected this token" — would otherwise be invisible.
+        assert!(detail.contains("The endpoint was not read"), "{detail}");
+        assert!(detail.contains("gw.example"), "{detail}");
+        // **And never the credential**, which is `crate::discovery`'s rule carried through.
+        assert!(!detail.contains("sk-x"), "the detail leaked the profile's token: {detail}");
+    }
+
+    /// **A machine with no endpoint configured behaves exactly as it did before this route.**
+    ///
+    /// The commonest configuration there is — a vendor CLI signed in with its own login — and the
+    /// one that must not gain a network request or a rewritten outcome.
+    #[tokio::test]
+    async fn a_machine_with_no_endpoint_is_left_entirely_to_the_cli() {
+        let dir = temp_dir("endpoint-none");
+        // Empty home too, or the second rung would find the developer's own proxy.
+        let providers =
+            crate::providers::ProvidersStore::with_home(&dir, temp_dir("endpoint-none-home"));
+        let transport = FakeEndpoint::serving(ENDPOINT_BODY);
+        let catalog = cadre_adapter::models::ModelCatalog::with_stamp(|_| None);
+
+        harvest_with_endpoint(&providers, &transport, &catalog, Vendor::Claude, async {
+            catalog_record_vendor_error(&catalog);
+            Some(ModelHarvestOutcome::VendorError)
+        })
+        .await;
+
+        assert!(transport.asked.lock().expect("lock").is_empty(), "nothing should have been asked");
+        let harvest = catalog.harvest_of(Vendor::Claude).expect("an outcome");
+        assert_eq!(harvest.outcome, ModelHarvestOutcome::VendorError, "the CLI's verdict stands");
+        assert_eq!(
+            harvest.detail.as_deref(),
+            Some("CADRE cannot find claude on this machine: no such file"),
+            "the CLI's own sentence, unrewritten"
+        );
+    }
+
+    /// A composed detail longer than the wire allows is **truncated, not dropped**.
+    ///
+    /// `record_outcome` discards an over-long detail entirely, and a `DiscoveryFailure` sentence
+    /// plus a CLI failure can pass 512 bytes — so without the trim a reader would get the outcome
+    /// with no explanation at all, which is the state the field exists to end.
+    #[test]
+    fn a_detail_too_long_for_the_wire_is_trimmed_rather_than_lost() {
+        let long = "x".repeat(cadre_adapter::models::MAX_MODEL_STRING_BYTES * 2);
+        let trimmed = bounded_detail(long);
+        assert!(cadre_adapter::models::is_wire_safe(&trimmed), "{} bytes", trimmed.len());
+        assert!(trimmed.ends_with('…'), "the cut is visible: {trimmed}");
     }
 }

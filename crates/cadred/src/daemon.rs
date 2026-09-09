@@ -1696,7 +1696,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let store = crate::models::ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["claude-haiku-4-5".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
+        store.set(Vendor::Claude, &["claude-haiku-4-5".into()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
 
         let advertised = advertisement_with_custom(&registry, &store);
         let by_id = |id: &str| {
