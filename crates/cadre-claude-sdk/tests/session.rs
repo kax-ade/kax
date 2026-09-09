@@ -357,6 +357,38 @@ async fn an_allow_carries_the_asks_original_input() {
     session.close().await.expect("close");
 }
 
+/// A non-object input is left out rather than echoed into a field the vendor types as a record.
+///
+/// No recorded `can_use_tool` frame is shaped this way, and `input` is a required field, so this
+/// guards a case the CLI is not known to produce. It is here because the failure mode is
+/// asymmetric: omitting an optional field leaves a lenient build to fill in the original input
+/// itself, whereas sending `updatedInput: "…"` fails validation on every build. Echoing blindly
+/// would make this path *worse* than the omission it replaced.
+#[tokio::test]
+async fn a_non_object_input_is_not_echoed() {
+    let (session, mut events, mut cli) = scripted();
+    let mut ask = recorded_ask();
+    ask["request"]["input"] = json!("not-an-object");
+    cli.send(&ask).await;
+
+    let Event::PermissionRequest(_) = next_event(&mut events).await else {
+        panic!("expected a permission request");
+    };
+
+    session
+        .respond_permission(PermissionKey::tool_use(ASK_TOOL_USE_ID), PermissionResult::allow())
+        .expect("answer accepted");
+
+    let frame = cli.next_frame_ignoring_initialize().await;
+    let response = &frame["response"]["response"];
+    assert_eq!(response["behavior"], json!("allow"));
+    assert!(
+        response.get("updatedInput").is_none(),
+        "a non-object input must be omitted, not sent as updatedInput: {response}"
+    );
+    session.close().await.expect("close");
+}
+
 /// The substitution must not overwrite an input the caller supplied on purpose.
 ///
 /// This is the `AskUserQuestion` path (`AgentSession::answer_question` answers with an `Allow`

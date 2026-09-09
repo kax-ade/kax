@@ -287,11 +287,24 @@ struct PermissionIndex {
 /// shape [`PermissionKey`]'s own docs reject for the mapping: two containers over one set of live
 /// asks can disagree about which asks are still live, and the disagreement surfaces as an answer
 /// built against an ask that is already closed.
+/// **Accepted residue: this is a second copy of the input.** The `PermissionRequest` event handed
+/// to the consumer owns the first, so a pending ask costs roughly twice its input while it waits.
+/// It is bounded by the number of *unanswered* asks — every entry is released by an answer, an
+/// eviction, or teardown's drain — and the CLI blocks on each ask, so the live set is small in
+/// practice. The alternative trades that copy for a correctness problem, which is the wrong way
+/// round.
 #[derive(Debug, Clone)]
 struct PendingAsk {
     tool_use_id: String,
     /// The `input` object from the `can_use_tool` frame, verbatim.
     input: Value,
+}
+
+/// A live ask located by either id, with the input attached only when the caller asked for it.
+struct Resolved {
+    request_id: String,
+    tool_use_id: String,
+    input: Option<Value>,
 }
 
 /// An ask evicted from [`PermissionIndex`] by a later one carrying the same `request_id` or the
@@ -348,26 +361,31 @@ impl PermissionIndex {
         superseded
     }
 
-    /// Resolve either id to the pair **without** removing it.
+    /// Resolve either id to the pair **without** removing it, cloning the ask's original tool
+    /// input only if `want_input`.
     ///
     /// Split out of `take` for one caller: [`Session::respond_permission`] needs both ids to build
     /// the frame, but must not consume the entry until that frame has actually been queued. A
     /// resolve that removed would leave a refused answer with nothing left to report — the entry is
     /// the only thing teardown can withdraw a prompt with.
-    fn resolve(&self, key: &PermissionKey) -> Option<(String, String)> {
-        let (request_id, ask) = self.entry(key)?;
-        Some((request_id, ask.tool_use_id.clone()))
-    }
-
-    /// Resolve to the pair **and** the ask's original tool input, without removing it.
     ///
-    /// [`Session::respond_permission`] needs the input to fill in `updatedInput` on an allow that
-    /// did not supply one. It comes from here rather than from the caller because the caller — the
-    /// daemon, answering minutes later and possibly from another machine — would otherwise have to
-    /// keep the input alive itself, in a map that can disagree with this one.
-    fn resolve_with_input(&self, key: &PermissionKey) -> Option<(String, String, Value)> {
+    /// The input is what [`Session::respond_permission`] fills `updatedInput` in with on an allow
+    /// that did not supply one. It comes from here rather than from the caller because the caller —
+    /// the daemon, answering minutes later and possibly from another machine — would otherwise have
+    /// to keep the input alive itself, in a map that can disagree with this one.
+    ///
+    /// The flag is not premature tuning: the clone is a deep copy of model-authored JSON that can
+    /// be a whole file's contents, it happens under the `permissions` lock, and on a deny or a
+    /// caller-supplied replacement the copy is discarded unused. Cloning unconditionally put that
+    /// allocation on the one path — a denial — that never touched the input before (found by an
+    /// outside review).
+    fn resolve(&self, key: &PermissionKey, want_input: bool) -> Option<Resolved> {
         let (request_id, ask) = self.entry(key)?;
-        Some((request_id, ask.tool_use_id.clone(), ask.input.clone()))
+        Some(Resolved {
+            request_id,
+            tool_use_id: ask.tool_use_id.clone(),
+            input: want_input.then(|| ask.input.clone()),
+        })
     }
 
     fn entry(&self, key: &PermissionKey) -> Option<(String, &PendingAsk)> {
@@ -381,7 +399,7 @@ impl PermissionIndex {
 
     /// Remove by either id, returning `(request_id, tool_use_id)`.
     fn take(&mut self, key: &PermissionKey) -> Option<(String, String)> {
-        let (request_id, tool_use_id) = self.resolve(key)?;
+        let Resolved { request_id, tool_use_id, .. } = self.resolve(key, false)?;
         self.by_request.remove(&request_id);
         // Only when it still points back at us. Without the check, removing one entry could evict
         // a *different* live ask's inverse — see `insert`.
@@ -831,12 +849,16 @@ impl Session {
         // map operations, a `to_string`, and a push onto an unbounded queue — so there is no await
         // point inside the hold and no second lock to order against.
         let mut index = self.inner.permissions.lock().expect("permission index poisoned");
-        let (request_id, tool_use_id, input) = index.resolve_with_input(&key).ok_or_else(|| {
-            ClaudeError::UnknownPermissionRequest(match &key {
-                PermissionKey::Request(id) => format!("request_id {id}"),
-                PermissionKey::ToolUse(id) => format!("tool_use_id {id}"),
-            })
-        })?;
+        // The input is only read on the one branch below that needs it, so it is only cloned there.
+        let wants_original_input =
+            matches!(result, PermissionResult::Allow { updated_input: None, .. });
+        let Resolved { request_id, tool_use_id, input } =
+            index.resolve(&key, wants_original_input).ok_or_else(|| {
+                ClaudeError::UnknownPermissionRequest(match &key {
+                    PermissionKey::Request(id) => format!("request_id {id}"),
+                    PermissionKey::ToolUse(id) => format!("tool_use_id {id}"),
+                })
+            })?;
 
         // **An allow always carries `updatedInput`, even when the decision was "run it as asked".**
         // The vendor's `PermissionResult` requires the field on the allow branch and its own client
@@ -846,9 +868,19 @@ impl Session {
         // a broken tool rather than a malformed answer. Newer builds fall back to the original input
         // instead — the same value substituted here — so this is not a behaviour change on them,
         // only the difference between relying on that fallback and not needing it.
+        //
+        // **Only an object is substituted.** The vendor field is a record, so echoing a
+        // `can_use_tool` whose `input` was a scalar, an array or null would turn an answer a lenient
+        // build accepts — omitting an optional field, which it fills in from the original input
+        // itself — into one that fails validation everywhere. No recorded frame is shaped that way;
+        // the guard is here so that if one ever is, this path is no worse than before it existed
+        // (found by an outside review).
         let result = match result {
             PermissionResult::Allow { updated_input: None, updated_permissions } => {
-                PermissionResult::Allow { updated_input: Some(input), updated_permissions }
+                PermissionResult::Allow {
+                    updated_input: input.filter(Value::is_object),
+                    updated_permissions,
+                }
             }
             // An explicit `updated_input` is the caller's replacement for what the model proposed
             // (`AgentSession::answer_question` is the one that uses it) and must not be overwritten.
