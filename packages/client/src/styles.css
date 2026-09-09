@@ -204,10 +204,16 @@
 
 /* Our React panes live inside VS Code's editor part; the part positions them.
 
-   `.cadre-subagent-pane` is the same box but deliberately **not** the same class: every buddy-mode
-   rule below keys on `.cadre-session-pane` to find *the chat's* group - hide its tabs, tint it - and a
-   subagent is a reference in the other group (`workbench/subagentPane.tsx`), whose tab is the close
-   button and whose colour is the file column's. Sharing the class hid that tab. */
+   `.cadre-subagent-pane` is the same box but deliberately **not** the same class: the buddy-mode
+   rules below key on `.cadre-session-pane` to find *the chat's* group and hide its tabs, and a
+   subagent is a reference in the other group (`workbench/subagentPane.tsx`), whose tab is its close
+   button. Sharing the class hid that tab.
+
+   **The colour is not part of that split**, though an earlier version of this comment said it was
+   ("whose colour is the file column's"). The tint means "this is a conversation" rather than "this
+   is the left column" - see the two rules further down - so a subagent takes it as well; what it
+   must not take is the *group* tinting, because that group is the file column's. Both rules are
+   written out separately down there rather than sharing a selector list. */
 .cadre-session-pane,
 .cadre-subagent-pane {
   display: flex;
@@ -620,6 +626,43 @@
   > .content
   .editor-group-container:has(.cadre-session-pane)
   .cadre-session-pane
+  > * {
+  background: var(--card);
+}
+
+/* ---------------------------------------------------------------------------
+   A subagent's pane is a conversation too, so it takes the conversation colour.
+
+   The rule above says what the two greys mean: `--card` is "this is a chat",
+   `--background` is "this is a file". A subagent's pane is a chat - the same
+   `SessionPanel`, a transcript with a header over it (`workbench/subagentPane.tsx`)
+   - and it was painted white, so a child read as a file that happened to contain
+   a conversation. It reads as its parent's sibling now, which is what it is.
+
+   **Its own rule rather than another selector on the one above**, because only
+   two thirds of that rule may follow it here. That one also tints the *group's*
+   title strip and the tabs in it, which it can do because buddy mode's I1 gives
+   the chat a group of its own; a subagent is a reference in the **file** group
+   (I2 puts every non-session editor there), whose strip belongs to the files and
+   whose tabs must keep their active/inactive contrast. So the group is not
+   selected on at all here: the pane and its React child are, and the strip above
+   them stays the file column's.
+
+   Reaching the direct child for the reason recorded above - `SessionPanel` paints
+   `bg-background` on its own root, which would cover a colour set on the host
+   alone - and stopping there, so the read-only note keeps its `bg-accent` and
+   composites off this grey exactly as the composer does in the chat.
+   --------------------------------------------------------------------------- */
+.monaco-workbench
+  [data-layout-mode="buddy"]
+  .part.editor
+  > .content
+  .cadre-subagent-pane,
+.monaco-workbench
+  [data-layout-mode="buddy"]
+  .part.editor
+  > .content
+  .cadre-subagent-pane
   > * {
   background: var(--card);
 }
