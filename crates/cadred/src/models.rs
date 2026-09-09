@@ -1119,6 +1119,41 @@ mod tests {
         );
     }
 
+    /// **A name identical to its own id is stored as no name**, so the round trip is exact.
+    ///
+    /// The read shape has one `label` field, so `{id: "glm-5.3", name: "glm-5.3"}` comes back
+    /// indistinguishable from `"glm-5.3"` — and the client rebuilds its write list from that label,
+    /// treating "label equals id" as unnamed. Keeping the redundant name would make the round trip
+    /// lossy in exactly one direction: the next removal or default change would silently drop it,
+    /// with nothing on screen changing. Nothing is lost by dropping it here, because a name
+    /// identical to the id renders identically to no name. (Raised by an independent review.)
+    #[test]
+    fn a_name_that_is_just_the_id_is_not_stored_as_a_name() {
+        let dir = temp_dir("redundant-name");
+        let store = ModelsStore::new(&dir);
+        store
+            .set(
+                Vendor::Claude,
+                &[crate::paths::CustomModel {
+                    id: "glm-5.3".into(),
+                    name: Some("glm-5.3".into()),
+                }],
+                &crate::paths::DefaultModelWrite::Keep,
+                None,
+            )
+            .expect("write");
+        assert_eq!(
+            crate::paths::read_custom_models(&dir, "claude"),
+            vec![crate::paths::CustomModel { id: "glm-5.3".into(), name: None }],
+        );
+        // And on disk it is the string form, so nothing has been made to look named.
+        let raw = std::fs::read_to_string(dir.join("config.json")).expect("config.json");
+        let document: serde_json::Value = serde_json::from_str(&raw).expect("json");
+        assert_eq!(document["models"]["custom"]["claude"][0], serde_json::json!("glm-5.3"));
+        // The label a client renders is the id either way, which is why this costs nothing.
+        assert_eq!(store.custom()[0].label, "glm-5.3");
+    }
+
     /// **The version token covers the name**, or two people renaming one model in the same window
     /// is a lost update the compare-and-swap cannot see — exactly the case #370 exists for, one
     /// field along.
@@ -2381,6 +2416,41 @@ mod tests {
             Some("CADRE cannot find claude on this machine: no such file"),
             "the CLI's own sentence, unrewritten"
         );
+    }
+
+    /// **An endpoint that answered always files rows**, which is what makes it safe for
+    /// `harvest_with_endpoint` to read `record_list`'s return as "the endpoint spoke".
+    ///
+    /// The two are not the same statement, and an independent review was right that the coupling
+    /// was implicit: `record_list` refuses an *empty* list, so a successful `discover` whose entries
+    /// were all filtered away would be reported as a failed harvest — and `merge_builtin_floor`
+    /// would then paste the floor back over it.
+    ///
+    /// It cannot happen, and this is the reason: [`endpoint_models`] prepends the `default`
+    /// sentinel, and `BUILTIN_MODELS` gives that row to **every** vendor (its own doc comment is
+    /// emphatic about why). So the list is non-empty before a single endpoint id is considered. That
+    /// is an invariant of a table in another package, which is exactly the kind of thing that stops
+    /// being true without anyone here noticing — hence a test rather than a comment.
+    #[test]
+    fn an_endpoint_answer_is_never_transformed_into_an_empty_list() {
+        let served = crate::discovery::Discovered {
+            endpoint: "https://gw.example/v1/models".to_string(),
+            // The worst case: the endpoint served **only** the sentinel, which `endpoint_models`
+            // skips in the loop. Every vendor must still come back with one row.
+            models: vec![crate::discovery::DiscoveredModel {
+                id: crate::paths::DEFAULT_MODEL_SENTINEL.to_string(),
+                label: None,
+            }],
+            reported: 1,
+        };
+        for vendor in [Vendor::Claude, Vendor::Codex, Vendor::Gemini] {
+            let models = endpoint_models(vendor, &served);
+            assert!(!models.is_empty(), "{vendor:?} would report a good endpoint as a failure");
+            assert_eq!(models[0].id, crate::paths::DEFAULT_MODEL_SENTINEL, "{vendor:?}");
+            // Exactly one: the sentinel is prepended *and* skipped in the loop, so an endpoint
+            // that serves it under its own name must not produce two rows for one id.
+            assert_eq!(models.len(), 1, "{vendor:?} duplicated the sentinel: {models:?}");
+        }
     }
 
     /// A composed detail longer than the wire allows is **truncated, not dropped**.

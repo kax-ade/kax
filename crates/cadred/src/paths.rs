@@ -1088,6 +1088,15 @@ fn custom_models_in(
 ///
 /// A name that trims to nothing is *no name*, not an empty one: it would otherwise be rendered as a
 /// blank row label, which is the one thing every fallback in this codebase exists to avoid.
+///
+/// **A name equal to its own id is also *no name***, and that one is not cosmetic. The read shape
+/// has a single `label` field, so an entry stored as `{id: "foo", name: "foo"}` comes back
+/// indistinguishable from `"foo"` — and the client rebuilds its write list from that label, treating
+/// "label equals id" as unnamed. Storing the redundant name would therefore make the round trip
+/// lossy in one direction only: the next removal or default change would drop it, silently, with
+/// nothing on screen changing. Dropping it *here* makes the round trip exact instead, and costs
+/// nothing, because a name identical to the id is a name that renders identically to no name.
+/// (Raised by an independent review.)
 fn normalise_custom_models(models: impl Iterator<Item = CustomModel>) -> Vec<CustomModel> {
     let mut unique: Vec<CustomModel> = Vec::new();
     for model in models {
@@ -1099,7 +1108,7 @@ fn normalise_custom_models(models: impl Iterator<Item = CustomModel>) -> Vec<Cus
             .name
             .as_deref()
             .map(str::trim)
-            .filter(|name| !name.is_empty())
+            .filter(|name| !name.is_empty() && *name != id)
             .map(str::to_string);
         unique.push(CustomModel { id: id.to_string(), name });
     }
