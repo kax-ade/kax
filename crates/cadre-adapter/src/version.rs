@@ -377,6 +377,34 @@ impl VersionProbe {
     /// an answer we can never invalidate would pin those machines to whatever version was
     /// installed when the first session started, which is the stale-assumption failure with extra
     /// steps. They pay one process per session instead; it was measured at 83 ms.
+    /// **What is already known about `executable`, without starting anything** — or `None`.
+    ///
+    /// [`Self::of`]'s memo lookup on its own, and it exists because one caller cannot afford the
+    /// process. `cadred::providers` answers `machine.providers.read` synchronously (every other part
+    /// of that page is a sub-kilobyte file read), and the version belongs on it; awaiting a
+    /// `--version` there would put a page load behind a process and would have to be spawned, which
+    /// reorders a command pair whose writes are compare-and-swapped in arrival order.
+    ///
+    /// So that caller reads this and, on a miss, kicks a detached [`Self::of`] whose answer the
+    /// *next* read finds — which is the "lazily, on the first ask, memoised" shape this module's
+    /// header argues for, one caller further out.
+    ///
+    /// **A changed [`Stamp`] is a miss**, exactly as in [`Self::of`]: `claude` updates itself in
+    /// place, so an entry filed under the pre-upgrade binary must not be reported as current. That
+    /// is also what makes the arrangement self-healing — an upgrade turns the next read into a miss,
+    /// which re-probes.
+    ///
+    /// An **unstampable** path is always a miss, because [`Self::of`] never files one. Those
+    /// machines pay a process per ask rather than being pinned to a first answer; the reasoning is
+    /// on `of` and this simply inherits it.
+    #[must_use]
+    pub fn memoised(&self, executable: &str) -> Option<VendorVersion> {
+        let stamp = (self.stamp)(executable)?;
+        let memo = self.memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (seen, answer) = memo.get(executable)?;
+        (*seen == Some(stamp)).then(|| answer.clone())
+    }
+
     pub async fn of(&self, executable: &str) -> VendorVersion {
         let stamp = (self.stamp)(executable);
         if let Some(stamp) = stamp {

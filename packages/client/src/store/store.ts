@@ -25,9 +25,11 @@ import type {
   WorktreeStatus,
 } from "@cadre/protocol";
 import {
+  collapseDuplicateIdentities,
   deriveServerId,
   emptyContext,
   projectActive,
+  sameAccount,
   type ActiveScope,
   type ConnectionState,
   type ContextId,
@@ -1296,6 +1298,25 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       upgraded = true;
     }
 
+    /*
+     * The fifth upgrade: one account reached at two addresses becomes one row (§1.2 of the
+     * multi-machine identity design).
+     *
+     * Here rather than in `addServer` because `addServer` can only stop a *new* duplicate: a machine
+     * that already has the pair would keep it forever, since signing in on either address updates
+     * one row and leaves the other beside it. Both are needed, and this one runs once -- `collapsed`
+     * feeds `upgraded`, so the write-back below retires it.
+     *
+     * After `lastContextId`, because a restored context id can name a row this is about to drop and
+     * has to move with it; the two earlier upgrades that touch it are about *translating* a legacy
+     * value, which is a different question and settled first.
+     */
+    const collapsedIdentities = collapseDuplicateIdentities(servers, pinnedWorkspaces, lastContextId);
+    if (collapsedIdentities.collapsed) {
+      lastContextId = collapsedIdentities.lastContextId;
+      upgraded = true;
+    }
+
     const {
       pinnedWorkspaces: _parsedPinnedWorkspaces,
       servers: _parsedServers,
@@ -1309,8 +1330,11 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
     const settings = {
       ...fallback,
       ...persistedFields,
-      servers,
-      pinnedWorkspaces,
+      // The collapsed pair, which is the input unchanged when there was nothing to collapse -- see
+      // the fifth upgrade above. Taken from one object so the two cannot be updated independently:
+      // servers without their remapped pins is exactly the orphaning the remap exists to prevent.
+      servers: collapsedIdentities.servers,
+      pinnedWorkspaces: collapsedIdentities.pinnedWorkspaces,
       // After the spread: `persistedFields` still carries the *stored* one, which may be a relay
       // url this version cannot resolve.
       lastContextId,
@@ -1983,6 +2007,36 @@ export function createSessionStore(options: {
 } = {}): StoreApi<SessionState> {
   const initial = options.settings ?? loadSettings();
   if (options.servers) initial.servers = options.servers;
+  /*
+   * The identity collapse, **again**, and this is the call that matters on a packaged desktop.
+   *
+   * `loadSettings` already ran it, and on the browser path that is enough. On the desktop it is not:
+   * `resolveCredentials` reads `~/.cadre` and `options.servers` overrides the settings copy
+   * wholesale, so the list the app actually runs on never went through that upgrade -- and the
+   * machine store keys accounts on `(relayUrl, userId)` too, so it holds the duplicate pair and
+   * would re-materialise it on every launch. Collapsing only in `loadSettings` would have fixed the
+   * one path where the bug is least likely to be seen.
+   *
+   * Running it twice costs nothing: it is idempotent, and the second pass returns the same arrays
+   * untouched whenever the first left nothing to do. Both are kept rather than one moved here,
+   * because `loadSettings`' copy is also the *migration source* -- `main.tsx` hands
+   * `resolvedSettings.settings.servers` to `resolveCredentials`, which upserts anything the machine
+   * has no record of, so an uncollapsed blob would seed the duplicate into `~/.cadre` on first run.
+   *
+   * Nothing is deleted from the machine store. The dropped row's record stays in `~/.cadre`, unread:
+   * the alternative is `signOut`, which is the only primitive that would stop it being loaded again,
+   * and spending a destructive write to tidy a row that is already inert is the wrong trade.
+   */
+  const collapsed = collapseDuplicateIdentities(
+    initial.servers,
+    initial.pinnedWorkspaces,
+    initial.lastContextId,
+  );
+  if (collapsed.collapsed) {
+    initial.servers = collapsed.servers;
+    initial.pinnedWorkspaces = collapsed.pinnedWorkspaces;
+    initial.lastContextId = collapsed.lastContextId;
+  }
   const credentials = options.credentials;
   /**
    * Fire-and-forget, and deliberately so. The store's actions are synchronous - they are called from
@@ -2274,8 +2328,57 @@ export function createSessionStore(options: {
          */
         const same = s.servers.find((existing) => (
           existing.relayUrl === server.relayUrl && existing.userId === server.userId
-        )) ?? s.servers.find((existing) => existing.serverId === server.serverId);
-        const merged = same ? { ...server, serverId: same.serverId } : server;
+        ))
+          /*
+           * Then the **same account at a different address**, which is the second defect of the
+           * multi-machine identity design (§1.2). `deriveServerId` keys on `relayUrl + userId`, so
+           * one relay account reached at two URLs -- a vite dev port and the gateway in front of the
+           * same services, in the case this was found on -- became two local rows, two contexts and
+           * two transcript pools, the second of them holding no root.
+           *
+           * Third rather than first, so an *exact* pair always wins: two genuinely different
+           * accounts cannot reach this clause (`sameAccount` needs a matching recovery key), but an
+           * exact match is the stronger statement and should not be overridden by a weaker one.
+           */
+          ?? s.servers.find((existing) => sameAccount(existing, server))
+          ?? s.servers.find((existing) => existing.serverId === server.serverId);
+        /*
+         * The incoming row wins, **except** that it may not blank a root the stored row has.
+         *
+         * The cross-URL clause above opened this: a sign-in at a second address can legitimately
+         * reach the recovery-code prompt and be dismissed, arriving here with no `usk` at all, and
+         * `{...server}` would then replace a working root with nothing. Not a token to re-fetch or a
+         * name to re-read -- the account root, whose only copy on this machine was that field.
+         *
+         * Guarded on the recovery keys **agreeing**, which is what makes it safe rather than merely
+         * conservative. When they differ, the incoming answer is about a different generation of the
+         * account root and the stored one is stale: `dropAStaleInheritedRoot` discarded it upstream
+         * for exactly that reason, and preserving it here would put it straight back.
+         */
+        const keepsRoot = same !== undefined
+          && !(server.usk || server.recoverySecretKey)
+          && Boolean(same.usk || same.recoverySecretKey)
+          && same.recoveryPublicKey !== undefined
+          && same.recoveryPublicKey === server.recoveryPublicKey;
+        /*
+         * The refresh token too, on the weaker rule that an *absent* incoming one never overwrites a
+         * stored one. Raised in review beside the root. Unlike the root it is replaceable — a
+         * sign-in mints one — but the route that just ran may not have supplied one at all, and
+         * blanking it then costs a re-authentication prompt at some later moment for nothing gained.
+         * Unguarded by the recovery keys, because a token is scoped to the relay rather than to a
+         * generation of the account root.
+         */
+        const keepsRefresh = same !== undefined
+          && server.refreshToken === undefined
+          && same.refreshToken !== undefined;
+        const merged = same
+          ? {
+              ...server,
+              serverId: same.serverId,
+              ...(keepsRoot ? { usk: same.usk, recoverySecretKey: same.recoverySecretKey } : {}),
+              ...(keepsRefresh ? { refreshToken: same.refreshToken } : {}),
+            }
+          : server;
         return {
           servers: [
             ...s.servers.filter((existing) => existing !== same),
@@ -2284,10 +2387,17 @@ export function createSessionStore(options: {
         };
       });
       saveSettings(currentSettings(get));
-      // The merged row, not the incoming one: it carries the stored `serverId` that pins point at.
+      /*
+       * The merged row, not the incoming one: it carries the stored `serverId` that pins point at.
+       *
+       * The lookup mirrors the match above, cross-URL clause included. Without that, a sign-in that
+       * merged across addresses would find nothing here -- the stored row still carries the *other*
+       * URL -- and the credential write-through would be skipped in silence, leaving the keychain
+       * holding the pre-merge material.
+       */
       const stored = get().servers.find((existing) => (
         existing.relayUrl === server.relayUrl && existing.userId === server.userId
-      ));
+      )) ?? get().servers.find((existing) => sameAccount(existing, server));
       if (stored) writeThrough("an account", () => credentials!.upsert(stored));
     },
     setRelayOnly: (serverId, relayOnly) => {

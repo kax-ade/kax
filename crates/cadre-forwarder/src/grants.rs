@@ -462,6 +462,10 @@ mod tests {
                     .map(|(id, key)| DeviceKey {
                         device_id: Some((*id).to_owned()),
                         public_key: (*key).to_owned(),
+                        // Uncertified, which is what every device looked like before certificates
+                        // and what these tests are about -- the grantee set, not the verification.
+                        cert: None,
+                        sig: None,
                     })
                     .collect(),
             ),
@@ -497,6 +501,7 @@ mod tests {
         let mut grantees = Grantees::new();
         grantees.set_owner(&MachineOwnerResponse {
             devices: None,
+            upk: None,
             display_name: "Owner".to_owned(),
             public_key: "owner-key".to_owned(),
             user_id: "u-owner".to_owned(),
@@ -521,6 +526,7 @@ mod tests {
         let mut grantees = Grantees::new();
         grantees.set_owner(&MachineOwnerResponse {
             devices: None,
+            upk: None,
             display_name: "Owner".to_owned(),
             public_key: "owner-key".to_owned(),
             user_id: "u-owner".to_owned(),
@@ -619,8 +625,8 @@ mod tests {
 
         let mut unnamed = share("u-b", "k1");
         unnamed.devices = Some(vec![
-            DeviceKey { device_id: None, public_key: "k1".to_owned() },
-            DeviceKey { device_id: None, public_key: "k2".to_owned() },
+            DeviceKey { device_id: None, public_key: "k1".to_owned(), cert: None, sig: None },
+            DeviceKey { device_id: None, public_key: "k2".to_owned(), cert: None, sig: None },
         ]);
         assert!(grantees.admit(&unnamed));
         assert_eq!(
@@ -663,12 +669,13 @@ mod tests {
         let mut grantees = Grantees::new();
         grantees.set_owner(&MachineOwnerResponse {
             devices: Some(vec![
-                DeviceKey { device_id: Some("d-1".to_owned()), public_key: "k1".to_owned() },
-                DeviceKey { device_id: Some("d-2".to_owned()), public_key: "k2".to_owned() },
+                DeviceKey { device_id: Some("d-1".to_owned()), public_key: "k1".to_owned(), cert: None, sig: None },
+                DeviceKey { device_id: Some("d-2".to_owned()), public_key: "k2".to_owned(), cert: None, sig: None },
             ]),
             display_name: "Owner".to_owned(),
             public_key: "k1".to_owned(),
             user_id: "u-owner".to_owned(),
+            upk: None,
         });
         // ...and survives a refresh that does not mention them, with both devices intact.
         grantees.replace_shares(&[], &BTreeSet::new());

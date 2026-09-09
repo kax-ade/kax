@@ -53,6 +53,7 @@ const DAEMON_WRITE_METHODS = [
   "layout.save",
   "layout.rebaseScene",
   "layout.importScene",
+  "layout.startCapture", "layout.cancelCapture",
   "design.create",
   "design.createBlank",
   "design.save",

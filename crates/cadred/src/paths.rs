@@ -168,9 +168,9 @@ pub struct MirrorConfig {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelsConfig {
-    /// Vendor wire name -> the ids a human added. Absent and empty are the same thing.
+    /// Vendor wire name -> the models a human added. Absent and empty are the same thing.
     #[serde(default)]
-    pub custom: std::collections::BTreeMap<String, Vec<String>>,
+    pub custom: std::collections::BTreeMap<String, Vec<CustomModel>>,
     /// Vendor wire name -> the id this machine starts that vendor with when a spawn names none.
     ///
     /// **The per-vendor default this section's `custom` nesting was shaped to leave room for**, and
@@ -182,6 +182,71 @@ pub struct ModelsConfig {
     /// [`set_custom_models`].
     #[serde(default)]
     pub default: std::collections::BTreeMap<String, String>,
+}
+
+/// **One model a human added, and what they call it.**
+///
+/// The `name` is what makes a hand-added row look like every harvested one. A vendor's list arrives
+/// with a label a picker shows (`cadre_protocol::generated::MachineModel::label`) and a custom id
+/// had none, so the daemon filled `label` with the id and `claude-fable-5-1` rendered as a bare slug
+/// beside "Sonnet 5". Absent is still fine and is the common case — an id is a perfectly good thing
+/// to call a model, and the label falls back to it.
+///
+/// # Two spellings on disk, and neither is a migration
+///
+/// ```json
+/// { "claude": [ "glm-5.3", { "id": "claude-fable-5-1", "name": "Fable 5.1" } ] }
+/// ```
+///
+/// A bare string is an entry with no name. That is every `config.json` written before this field
+/// existed, and it is what [`set_custom_models`] still writes when there is no name to store — so a
+/// user who never types one never sees their file change shape. See [`custom_models_in`], which is
+/// the reader both sides of the version check use.
+///
+/// `Serialize` is deliberately **not** derived. The writer emits the string form where it can (see
+/// [`set_custom_models`]), and a derived serializer would quietly turn every unnamed entry into an
+/// object the next time anything wrote the file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CustomModel {
+    /// Exactly what a spawn sends as its `model`.
+    pub id: String,
+    /// What a picker shows. `None` means the id is the label.
+    pub name: Option<String>,
+}
+
+impl<S: Into<String>> From<S> for CustomModel {
+    /// An id with no name — the unnamed entry, which is both the common case and every entry that
+    /// existed before names did. Spelled as a conversion because that is what the great majority of
+    /// call sites want and a `CustomModel { id: …, name: None }` at each of them is noise.
+    fn from(id: S) -> Self {
+        Self { id: id.into(), name: None }
+    }
+}
+
+impl<'de> Deserialize<'de> for CustomModel {
+    /// Accepts either spelling, and **skips neither silently**: an entry that is neither a string
+    /// nor an object with an `id` is an error here, which `read_models_config`'s typed parse turns
+    /// into "this document does not parse". That is the same failure a `{"codex": [7]}` already
+    /// produces, and the reason [`read_custom_models`] walks the `Value` instead for anything that
+    /// has to tolerate a hand-edited file one vendor at a time.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Named {
+            id: String,
+            #[serde(default)]
+            name: Option<String>,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Either {
+            Id(String),
+            Named(Named),
+        }
+        Ok(match Either::deserialize(deserializer)? {
+            Either::Id(id) => Self { id, name: None },
+            Either::Named(named) => Self { id: named.id, name: named.name },
+        })
+    }
 }
 
 /// `~/.cadre/config.json`'s optional `machine` section — what this box calls itself.
@@ -897,7 +962,7 @@ pub fn set_mirror_enabled(state_dir: &Path, enabled: Option<bool>) -> std::io::R
 /// [`set_custom_models`] normalises what it stores, so a value written here reads back unchanged
 /// and its token does not move on a round trip that changed nothing.
 #[must_use]
-pub fn read_custom_models(state_dir: &Path, vendor: &str) -> Vec<String> {
+pub fn read_custom_models(state_dir: &Path, vendor: &str) -> Vec<CustomModel> {
     let Ok(raw) = std::fs::read_to_string(config_path(state_dir)) else { return Vec::new() };
     let Ok(document) = serde_json::from_str::<serde_json::Value>(&raw) else { return Vec::new() };
     let Some(custom) =
@@ -905,7 +970,7 @@ pub fn read_custom_models(state_dir: &Path, vendor: &str) -> Vec<String> {
     else {
         return Vec::new();
     };
-    custom_ids_in(custom, vendor)
+    custom_models_in(custom, vendor)
 }
 
 /// **CADRE's sentinel for "let the agent decide", which is never a stored default.**
@@ -981,27 +1046,71 @@ fn default_model_in(
     (!id.is_empty() && id != DEFAULT_MODEL_SENTINEL).then(|| id.to_string())
 }
 
-/// The normalised ids under one vendor key of a `models.custom` object.
+/// The normalised entries under one vendor key of a `models.custom` object.
 ///
 /// The one implementation both sides of the version check use — [`read_custom_models`] on the read
 /// and [`set_custom_models`] inside the write.
-fn custom_ids_in(custom: &serde_json::Map<String, serde_json::Value>, vendor: &str) -> Vec<String> {
+///
+/// **Two shapes are accepted per entry**, which is what lets a name be added without invalidating
+/// every `config.json` already on disk:
+///
+/// ```json
+/// { "models": { "custom": { "claude": [ "glm-5.3", { "id": "claude-fable-5-1", "name": "Fable" } ] } } }
+/// ```
+///
+/// A bare string is an id with no name, which is exactly what every file written before this
+/// contains and what [`set_custom_models`] still writes when there is no name to store. An object
+/// with no readable `id` is skipped rather than guessed at, by the same rule the rest of this module
+/// applies to a hand-edited file: a typo a user can see in a picker that does not list their model
+/// beats a silent substitution.
+fn custom_models_in(
+    custom: &serde_json::Map<String, serde_json::Value>,
+    vendor: &str,
+) -> Vec<CustomModel> {
     let Some(entries) = custom.get(vendor).and_then(serde_json::Value::as_array) else {
         return Vec::new();
     };
-    normalise_custom_ids(entries.iter().filter_map(serde_json::Value::as_str))
+    normalise_custom_models(entries.iter().filter_map(|entry| match entry {
+        serde_json::Value::String(id) => Some(CustomModel { id: id.clone(), name: None }),
+        serde_json::Value::Object(map) => Some(CustomModel {
+            id: map.get("id").and_then(serde_json::Value::as_str)?.to_string(),
+            name: map.get("name").and_then(serde_json::Value::as_str).map(str::to_string),
+        }),
+        _ => None,
+    }))
 }
 
-/// Trim, drop the empties, de-duplicate, keep the order.
+/// Trim, drop the empties, de-duplicate **by id**, keep the order.
 ///
-/// Not sorted: this is a picker's order and the person who typed it chose it.
-fn normalise_custom_ids<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
-    let mut unique: Vec<String> = Vec::new();
-    for id in ids {
-        let trimmed = id.trim();
-        if !trimmed.is_empty() && !unique.iter().any(|seen| seen == trimmed) {
-            unique.push(trimmed.to_string());
+/// Not sorted: this is a picker's order and the person who typed it chose it. De-duplicated by id
+/// alone because an id is what a spawn sends — the same model under two names is one entry, and
+/// keeping the first is the rule everywhere else in this module.
+///
+/// A name that trims to nothing is *no name*, not an empty one: it would otherwise be rendered as a
+/// blank row label, which is the one thing every fallback in this codebase exists to avoid.
+///
+/// **A name equal to its own id is also *no name***, and that one is not cosmetic. The read shape
+/// has a single `label` field, so an entry stored as `{id: "foo", name: "foo"}` comes back
+/// indistinguishable from `"foo"` — and the client rebuilds its write list from that label, treating
+/// "label equals id" as unnamed. Storing the redundant name would therefore make the round trip
+/// lossy in one direction only: the next removal or default change would drop it, silently, with
+/// nothing on screen changing. Dropping it *here* makes the round trip exact instead, and costs
+/// nothing, because a name identical to the id is a name that renders identically to no name.
+/// (Raised by an independent review.)
+fn normalise_custom_models(models: impl Iterator<Item = CustomModel>) -> Vec<CustomModel> {
+    let mut unique: Vec<CustomModel> = Vec::new();
+    for model in models {
+        let id = model.id.trim();
+        if id.is_empty() || unique.iter().any(|seen| seen.id == id) {
+            continue;
         }
+        let name = model
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && *name != id)
+            .map(str::to_string);
+        unique.push(CustomModel { id: id.to_string(), name });
     }
     unique
 }
@@ -1027,18 +1136,31 @@ fn normalise_custom_ids<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
 /// the daemon that computed it. Truncated to 16 hex characters, as
 /// [`cadre_daemon_support`]-adjacent [`account_id_for`] truncates its own: this is a
 /// compared-for-equality token, not a security boundary.
+/// **The name is covered too**, and it has to be: two people renaming one model in the same window
+/// is a lost update exactly as two people adding different ids is, and a digest over ids alone would
+/// call the second write unchanged and let it through. Discriminated rather than merely concatenated,
+/// for the reason the default below is — so an entry named `""` (which normalises to *no name*)
+/// cannot hash as one named something.
 #[must_use]
-pub fn custom_models_version(ids: &[String], default: Option<&str>) -> String {
+pub fn custom_models_version(models: &[CustomModel], default: Option<&str>) -> String {
     use sha2::{Digest as _, Sha256};
     let mut hasher = Sha256::new();
-    for id in ids {
-        hasher.update((id.len() as u64).to_le_bytes());
-        hasher.update(id.as_bytes());
+    for model in models {
+        hasher.update((model.id.len() as u64).to_le_bytes());
+        hasher.update(model.id.as_bytes());
+        match &model.name {
+            Some(name) => {
+                hasher.update([b's']);
+                hasher.update((name.len() as u64).to_le_bytes());
+                hasher.update(name.as_bytes());
+            }
+            None => hasher.update([b'u']),
+        }
     }
     // **Length-prefixed and discriminated, after the count of ids**, so no default can be confused
     // with one more id: `(["a"], None)` and `([], Some("a"))` are different states of the section
     // and a token that gave them the same value would let one write silently pass for the other.
-    hasher.update((ids.len() as u64).to_le_bytes());
+    hasher.update((models.len() as u64).to_le_bytes());
     match default {
         Some(id) => {
             hasher.update([b'd']);
@@ -1148,11 +1270,11 @@ pub fn is_stale_model_list(err: &std::io::Error) -> bool {
 pub fn set_custom_models(
     state_dir: &Path,
     vendor: &str,
-    ids: &[String],
+    models: &[CustomModel],
     default: &DefaultModelWrite,
     expected: Option<&str>,
 ) -> std::io::Result<PathBuf> {
-    let unique = normalise_custom_ids(ids.iter().map(String::as_str));
+    let unique = normalise_custom_models(models.iter().cloned());
     let path = config_path(state_dir);
     let vendor = vendor.to_string();
     let expected = expected.map(str::to_string);
@@ -1177,7 +1299,7 @@ pub fn set_custom_models(
             .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
         let custom = custom.as_object_mut().ok_or_else(|| invalid("custom"))?;
         if let Some(expected) = expected {
-            let current = custom_ids_in(custom, &vendor);
+            let current = custom_models_in(custom, &vendor);
             // The second half of the condition is what keeps a retried frame idempotent: a write
             // that would change nothing is not a conflict with anybody, least of all with its own
             // first delivery. It is measured over **both** halves of the section, so a retried
@@ -1192,7 +1314,17 @@ pub fn set_custom_models(
             custom.remove(&vendor);
         } else {
             custom.insert(vendor.clone(), serde_json::Value::Array(
-                unique.iter().map(|id| serde_json::Value::String(id.clone())).collect(),
+                unique
+                    .iter()
+                    .map(|model| match &model.name {
+                        // **The string form where there is no name**, which is what every file
+                        // written before names existed contains and what an older CADRE would read.
+                        // Emitting `{"id": "..."}` for an unnamed entry would rewrite a user's whole
+                        // list into a shape they did not ask for the first time anything saved.
+                        None => serde_json::Value::String(model.id.clone()),
+                        Some(name) => serde_json::json!({ "id": model.id, "name": name }),
+                    })
+                    .collect(),
             ));
         }
         if custom.is_empty() {
@@ -1357,6 +1489,27 @@ pub struct Binding {
     /// this one.
     #[serde(default)]
     pub account_id: String,
+    /// The owner's root public key (`User.recoveryPublicKey`) as it stood when this machine was
+    /// enrolled — the key a device certificate is verified against.
+    ///
+    /// # What pinning buys, and what it does not
+    ///
+    /// The relay serves this, so a hostile relay can lie the *first* time and there is no way for a
+    /// daemon to know. What it cannot do is lie **differently later**: once this file records a
+    /// value, a substituted root is visible as a mismatch rather than accepted as the truth. That
+    /// turns "trust the relay forever" into "trust it once, at a moment an operator chose, on a
+    /// machine they were standing at" — which is the whole of what a pin is for, and overstating it
+    /// would be worse than not having one.
+    ///
+    /// Empty means **nothing to pin**, not "pin the empty key": a relay that predates the field
+    /// sends none, and an account that never provisioned recovery has no root at all. A daemon
+    /// treating empty as a pin would refuse every certificate on earth.
+    ///
+    /// `#[serde(default)]` and last, for the reason `account_id` gives: an existing
+    /// `bindings/<id>.json` must keep parsing, and a binding written by the previous version has to
+    /// stay a prefix of one written by this one.
+    #[serde(default)]
+    pub owner_recovery_public_key: String,
 }
 
 /// `user.json` — this machine's *human* identity, used only to authenticate archive uploads.
@@ -2619,6 +2772,7 @@ mod tests {
             secret_key: "sk".into(),
             workspace_id: workspace.into(),
             account_id: account.into(),
+            owner_recovery_public_key: String::new(),
         };
         let mine = binding("http://relay.test", "w-1", "acct-1");
 
@@ -2659,6 +2813,7 @@ mod tests {
             secret_key: "sk".into(),
             workspace_id: "w-1".into(),
             account_id: "acct-1".into(),
+            owner_recovery_public_key: String::new(),
         };
         append_binding(&dir, &binding("zzz", "m-z")).expect("zzz");
         append_binding(&dir, &binding("aaa", "m-a")).expect("aaa");
@@ -2684,6 +2839,7 @@ mod tests {
             secret_key: format!("sk-{machine}"),
             workspace_id: format!("w-{machine}"),
             account_id: format!("acc-{machine}"),
+            owner_recovery_public_key: String::new(),
         };
         let b1 = binding("bbb", "http://relay-b.test", "m-b");
         let b2 = binding("aaa", "http://relay-a.test", "m-a");
@@ -2699,13 +2855,18 @@ mod tests {
                 assert_eq!(mode & 0o777, 0o600, "{id}");
             }
         }
-        // The keys are in `pair.ts`'s insertion order, with `accountId` appended.
+        // The keys are in `pair.ts`'s insertion order, with `accountId` and then
+        // `ownerRecoveryPublicKey` appended.
         //
         // The original point of pinning this was byte-parity with the TypeScript CLI writing the
         // same state dir. That CLI is gone (`packages/cli` was deleted by the Rust port), so the
-        // order is now pinned for a narrower reason: the first six keys must keep their positions,
+        // order is now pinned for a narrower reason: the earlier keys must keep their positions,
         // so a binding written by the previous version stays a prefix of one written by this one
         // and a diff of two state dirs reads as an addition rather than a rewrite.
+        //
+        // `ownerRecoveryPublicKey` going *last* is what keeps that true, and this assertion is
+        // what caught it being right -- an appended key extends the list, while one inserted
+        // anywhere else would have changed a position and shown up here as a reordering.
         let raw = std::fs::read_to_string(binding_path(&dir, "aaa")).expect("read");
         let keys: Vec<&str> = raw
             .lines()
@@ -2714,7 +2875,16 @@ mod tests {
             .collect();
         assert_eq!(
             keys,
-            vec!["bindingId", "relayUrl", "machineId", "publicKey", "secretKey", "workspaceId", "accountId"]
+            vec![
+                "bindingId",
+                "relayUrl",
+                "machineId",
+                "publicKey",
+                "secretKey",
+                "workspaceId",
+                "accountId",
+                "ownerRecoveryPublicKey",
+            ]
         );
     }
 

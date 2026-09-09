@@ -37,6 +37,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "Gear Zero Sync rejects non-macOS callers before running snapshot Git commands",
     ),
     (
+        "cadred/src/gear_zero_sync/ignore.rs",
+        "Gear Zero Sync rejects non-macOS callers before matching project rules with Git",
+    ),
+    (
         "cadred/src/gear_zero_sync/workflow.rs",
         "Gear Zero Sync rejects non-macOS callers before starting local builds",
     ),

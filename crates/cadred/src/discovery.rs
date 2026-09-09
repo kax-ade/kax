@@ -110,15 +110,38 @@ const MAX_DISCOVERED: usize = crate::providers::MAX_MODELS_PER_PROFILE;
 /// **dropped** rather than truncated. This is a third party's JSON; nothing has versioned it.
 const MAX_ID_BYTES: usize = 256;
 
+/// One model an endpoint named.
+///
+/// **The label is new and the id is not**, which is the whole shape of this struct: a profile's
+/// `models` field stores ids alone and always has, while the machine's model advertisement carries
+/// a `label` that a picker shows (`cadre_protocol::generated::MachineModel`). Discovery feeds both
+/// now, so it has to read both — and where an endpoint offers no name the id is the label, exactly
+/// as `cadre_adapter::models::claude_models_from_initialize` falls back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscoveredModel {
+    pub id: String,
+    /// The endpoint's own display name, when it offers one. See [`ids_from`] for the three
+    /// spellings that are read and why there is no fourth.
+    pub label: Option<String>,
+}
+
 /// What an endpoint said, once.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Discovered {
     /// The URL that was asked, **redacted**. Shown to the person who pressed the button.
     pub endpoint: String,
-    /// The ids the endpoint named, in its order, deduplicated, filtered and capped.
-    pub ids: Vec<String>,
+    /// The models the endpoint named, in its order, deduplicated, filtered and capped.
+    pub models: Vec<DiscoveredModel>,
     /// How many ids it named **before** the cap and the filter, so a truncated answer says so.
     pub reported: usize,
+}
+
+impl Discovered {
+    /// The ids alone, for the caller that stores a profile's `models` list.
+    #[must_use]
+    pub fn ids(&self) -> Vec<String> {
+        self.models.iter().map(|model| model.id.clone()).collect()
+    }
 }
 
 /// Why a discovery produced nothing — **one variant per thing a person could do about it**.
@@ -298,14 +321,14 @@ pub async fn discover(
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&response.body) else {
         return Err((DiscoveryFailure::NotJson, redacted));
     };
-    let (ids, reported) = match ids_from(&value) {
+    let (models, reported) = match ids_from(&value) {
         Some(pair) => pair,
         None => return Err((DiscoveryFailure::Unrecognised, redacted)),
     };
-    if ids.is_empty() {
+    if models.is_empty() {
         return Err((DiscoveryFailure::Empty, redacted));
     }
-    Ok(Discovered { endpoint: redacted, ids, reported })
+    Ok(Discovered { endpoint: redacted, models, reported })
 }
 
 /// The ids in a `/v1/models` body, and how many were named, or `None` for a shape not recognised.
@@ -327,9 +350,20 @@ pub async fn discover(
 ///
 /// **Duplicates are folded.** An aggregator that lists a model once per upstream would otherwise
 /// spend the profile's cap on one id.
-fn ids_from(value: &serde_json::Value) -> Option<(Vec<String>, usize)> {
+///
+/// # The label, and the three spellings read for it
+///
+/// `display_name` is Anthropic's (`GET /v1/models` on `api.anthropic.com`), `displayName` is what
+/// codex's own `model/list` uses and what several gateways copy, and `name` is the OpenAI-shaped
+/// convention. All three are read, first one wins, because a menu row with a name beside its id is
+/// the difference between this list and a wall of slugs — and there is no cost to trying: an entry
+/// with none of them keeps the id as its label.
+///
+/// **Not `object`, not `owned_by`, not `type`.** Those name the *kind* of thing rather than the
+/// model, and rendering `"model"` as a display name in a picker would be worse than the id.
+fn ids_from(value: &serde_json::Value) -> Option<(Vec<DiscoveredModel>, usize)> {
     let entries = value.get("data")?.as_array()?;
-    let mut ids: Vec<String> = Vec::new();
+    let mut ids: Vec<DiscoveredModel> = Vec::new();
     /*
       **The duplicate check reads this, not `ids`, and the difference is a bug an independent
       review found.**
@@ -354,7 +388,21 @@ fn ids_from(value: &serde_json::Value) -> Option<(Vec<String>, usize)> {
             continue;
         }
         if ids.len() < MAX_DISCOVERED {
-            ids.push(id.to_string());
+            // The same bound and the same drop-rather-than-truncate rule the id gets, minus the
+            // consequence: an unusable *label* costs the label and the id becomes it, because a row
+            // is still selectable without a pretty name. `cadre_adapter::models` makes exactly this
+            // split between an id and the strings that decorate it.
+            let label = ["display_name", "displayName", "name"]
+                .into_iter()
+                .filter_map(|key| entry.get(key).and_then(serde_json::Value::as_str))
+                .map(str::trim)
+                .find(|name| {
+                    !name.is_empty()
+                        && name.len() <= MAX_ID_BYTES
+                        && !name.chars().any(char::is_control)
+                })
+                .map(str::to_string);
+            ids.push(DiscoveredModel { id: id.to_string(), label });
         }
     }
     Some((ids, seen.len()))
@@ -471,13 +519,71 @@ mod tests {
     async fn the_ids_come_back_in_the_endpoints_own_order_with_the_url_that_was_asked() {
         let fake = Fake::answering(200, REAL_BODY);
         let found = discover(&fake, "http://192.168.1.1:18789", Some("tok")).await.expect("discovered");
-        assert_eq!(found.ids, ["claude-fable-5", "claude-opus-5", "gpt-5.6-sol", "gpt-image-2"]);
+        assert_eq!(found.ids(), ["claude-fable-5", "claude-opus-5", "gpt-5.6-sol", "gpt-image-2"]);
         assert_eq!(found.reported, 4);
         assert_eq!(found.endpoint, "http://192.168.1.1:18789/v1/models");
         // **Every family, unfiltered by vendor.** The endpoint is an aggregator fronting both
         // Anthropic- and OpenAI-family models behind one API, so dropping `gpt-*` from a claude
         // profile's answer would hide what the endpoint actually said.
-        assert!(found.ids.iter().any(|id| id.starts_with("gpt-")), "{:?}", found.ids);
+        assert!(found.ids().iter().any(|id| id.starts_with("gpt-")), "{:?}", found.ids());
+    }
+
+    /// **A display name is read where the endpoint offers one, under any of its three spellings.**
+    ///
+    /// The reason this matters is the machine's model advertisement rather than the profile: those
+    /// rows carry a `label` a picker shows, and an endpoint-harvested list without labels is a wall
+    /// of slugs beside the vendor CLI's "Sonnet 5". `display_name` is Anthropic's own,
+    /// `displayName` is codex's, `name` is the OpenAI-shaped convention.
+    #[tokio::test]
+    async fn a_display_name_is_read_under_any_of_the_three_spellings_and_the_id_is_the_fallback() {
+        let body = r#"{"data":[
+            {"id":"claude-opus-5","display_name":"Claude Opus 5"},
+            {"id":"gpt-5.6-sol","displayName":"Sol"},
+            {"id":"glm-5.3","name":"GLM 5.3"},
+            {"id":"claude-fable-5-1"},
+            {"id":"bare","display_name":"   "},
+            {"id":"kindonly","object":"model","owned_by":"someone"}
+        ]}"#;
+        let fake = Fake::answering(200, body);
+        let found = discover(&fake, "https://gw.example/v1", None).await.expect("discovered");
+        let labels: Vec<Option<&str>> =
+            found.models.iter().map(|m| m.label.as_deref()).collect();
+        assert_eq!(
+            labels,
+            [
+                Some("Claude Opus 5"),
+                Some("Sol"),
+                Some("GLM 5.3"),
+                // No name offered, so the row is named by its id downstream rather than here.
+                None,
+                // Whitespace is not a name.
+                None,
+                // **`object` and `owned_by` are deliberately not read.** They name the *kind* of
+                // thing, and a picker row called "model" is worse than one called by its id.
+                None,
+            ]
+        );
+    }
+
+    /// An unusable *label* costs the label alone, where an unusable **id** costs the entry.
+    ///
+    /// The asymmetry is the point and it is `cadre_adapter::models`': a row is still selectable
+    /// without a pretty name, so dropping the model over its decoration would take away a working
+    /// choice. A control character in a label reaches a DOM, which is why it is dropped rather than
+    /// carried.
+    #[tokio::test]
+    async fn a_label_no_picker_could_use_costs_the_label_and_not_the_model() {
+        let body = format!(
+            r#"{{"data":[
+                {{"id":"claude-opus-5","display_name":"{}"}},
+                {{"id":"claude-fable-5-1","display_name":"with\nnewline"}}
+            ]}}"#,
+            "x".repeat(MAX_ID_BYTES + 1)
+        );
+        let fake = Fake::answering(200, &body);
+        let found = discover(&fake, "https://gw.example/v1", None).await.expect("discovered");
+        assert_eq!(found.ids(), ["claude-opus-5", "claude-fable-5-1"], "a model was dropped");
+        assert!(found.models.iter().all(|m| m.label.is_none()), "{:?}", found.models);
     }
 
     #[tokio::test]
@@ -617,7 +723,7 @@ mod tests {
         // `redact_endpoint` strips userinfo, so the endpoint a client is shown carries neither the
         // profile's token nor a credential that happened to be in the URL.
         assert_eq!(found.endpoint, "https://gw.example/v1/models");
-        assert!(!found.ids.iter().any(|id| id.contains(TOKEN)));
+        assert!(!found.ids().iter().any(|id| id.contains(TOKEN)));
     }
 
     #[tokio::test]
@@ -639,7 +745,7 @@ mod tests {
         let found = discover(&fake, "https://gw.example/v1", Some("tok")).await.expect("discovered");
         // Trimmed, deduplicated, and the control-carrying and over-long ids dropped rather than
         // truncated -- an id is a key, so half of one is a different model.
-        assert_eq!(found.ids, ["claude-fable-5", "claude-opus-5"]);
+        assert_eq!(found.ids(), ["claude-fable-5", "claude-opus-5"]);
         assert_eq!(found.reported, 2, "a repeat is not a second model");
     }
 
@@ -649,7 +755,7 @@ mod tests {
             (0..MAX_DISCOVERED + 7).map(|i| format!(r#"{{"id":"m-{i}"}}"#)).collect();
         let fake = Fake::answering(200, &format!(r#"{{"data":[{}]}}"#, ids.join(",")));
         let found = discover(&fake, "https://gw.example/v1", Some("tok")).await.expect("discovered");
-        assert_eq!(found.ids.len(), MAX_DISCOVERED, "capped to what a profile can store");
+        assert_eq!(found.models.len(), MAX_DISCOVERED, "capped to what a profile can store");
         assert_eq!(found.reported, MAX_DISCOVERED + 7, "and the real count is still reported");
     }
 
@@ -668,7 +774,7 @@ mod tests {
         entries.push(format!(r#"{{"id":"m-{}"}}"#, MAX_DISCOVERED + 6));
         let fake = Fake::answering(200, &format!(r#"{{"data":[{}]}}"#, entries.join(",")));
         let found = discover(&fake, "https://gw.example/v1", Some("tok")).await.expect("discovered");
-        assert_eq!(found.ids.len(), MAX_DISCOVERED);
+        assert_eq!(found.models.len(), MAX_DISCOVERED);
         assert_eq!(found.reported, MAX_DISCOVERED + 7, "the two repeats were counted again");
     }
 }

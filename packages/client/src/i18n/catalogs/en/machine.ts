@@ -393,6 +393,23 @@ export const machine = {
     /** Offline: nothing to ask, and nothing to write to. Said before a read is even attempted. */
     offline: "{{machine}} is offline, so its providers cannot be read or changed.",
 
+    /**
+     * **Which program, and which build of it** — the block at the top of each vendor's page.
+     *
+     * It answers two questions nothing else here can. *Which* `claude`: `CADRE_CLAUDE_PATH` outranks
+     * the `PATH` search and a version manager may put a shim in front, so a machine with several
+     * installations gives no clue from anywhere else on the page. And *which build*: `claude`
+     * updates itself in place, which makes this the question a reader asks immediately after the
+     * upgrade that changed their model list.
+     */
+    executable: {
+      heading: "Command",
+      /** No path resolved. The daemon's `detail` beside this names what was looked for. */
+      notFound: "CADRE could not find {{vendor}} on this machine.",
+      /** Beside the path. Terse because the path is the long half of the row. */
+      version: "v{{version}}",
+    },
+
     auth: {
       heading: "Authentication",
 
@@ -689,6 +706,13 @@ export const machine = {
       /** Says where an added id lives, because the file is hand-editable and the daemon is the writer. */
       customLead: "Ids you add are kept in this machine's config and written by its daemon, so a restart keeps them.",
       addPlaceholder: "Model id",
+      /**
+       * **Optional, and the placeholder says so** — an id is a perfectly good thing to call a
+       * model, and a required name would make this form refuse a paste. What it buys is a custom
+       * row that reads like a harvested one instead of a bare slug beside "Sonnet 5".
+       */
+      addNamePlaceholder: "Name (optional)",
+      addNameAria: "what to call this {{vendor}} model",
       add: "Add",
       /** On the field. */
       addAria: "add a {{vendor}} model id",

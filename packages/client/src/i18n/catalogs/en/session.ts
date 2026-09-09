@@ -908,7 +908,29 @@ export const session = {
     originVendor: "machine config",
     tools_one: "{{count}} tool",
     tools_other: "{{count}} tools",
-    readOnly: "Read-only. Servers are configured where the session was started.",
+    readOnly: "Servers are configured where the session was started.",
+    /**
+     * The per-row control, which is two different acts wearing one place on the card.
+     *
+     * `refresh` re-asks the vendor and changes nothing about a server that is down; `reconnect`
+     * restarts the agent, which is the only thing that brings one back. Which one a row offers is
+     * decided by the vendor (`vendorCanRequeryMcp`), so the two are never both on screen for the
+     * same session — and they are separate strings because promising a reconnect and performing a
+     * re-query is the exact confusion this control has to avoid.
+     */
+    refreshAria: "Refresh {{name}}",
+    /** Says out loud that the vendor call is roster-wide, so the row spinner is not a lie. */
+    refreshHint: "Ask the agent for its MCP servers again. Re-checks the whole list.",
+    reconnectAria: "Reconnect {{name}}",
+    reconnectHint: "Restart the agent to reconnect its MCP servers.",
+    /** The confirmation in front of a restart. §4.2: a restart is never silent. */
+    restartTitle: "Restart the agent?",
+    restartBody:
+      "{{name}} can only be reconnected by starting the agent again. The conversation is kept — the transcript, the goal and the queue all survive.",
+    restartConfirm: "Restart",
+    restartCancel: "Cancel",
+    /** Shown on the row while a refresh is in flight and no new roster has arrived yet. */
+    refreshing: "checking…",
   },
 
   /**
