@@ -622,9 +622,9 @@ pub fn scope_refusal(manifest: &PluginManifest, call: &PluginCall) -> Option<Str
 /// The wire's install source as [`install::InstallSource`].
 ///
 /// A total mapping rather than a fallible one: every arm the schema has is a source this daemon
-/// understands, and `registry` is refused by [`PluginsShared::install`] itself (by name, saying why)
-/// rather than dropped here -- so a caller that asks for one is told about the missing catalog instead
-/// of about a command the daemon does not know.
+/// understands. All three resolve in [`PluginsShared::install`], which is also where each one's
+/// refusals are worded -- a `registry` source's base URL, id and version are held to their shapes
+/// there, beside the archive's, rather than half-checked here.
 fn requested_source(source: &PluginInstallRequest) -> install::InstallSource {
     match source {
         PluginInstallRequest::PluginInstallSourceRegistry(from) => install::InstallSource::Registry {
