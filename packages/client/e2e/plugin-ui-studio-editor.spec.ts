@@ -46,9 +46,13 @@ test.describe("UI Studio editor tab", () => {
     await expect(view).toBeVisible();
     // `project.discover` answered one project, so the upstream selected it: its project picker holds
     // that one option (an `<option>` is never "visible" to Playwright, so the count is the assertion),
-    // and the scene picker it then filled from `scene.list` defaults to the first serialized scene.
+    // and the scene picker defaults to the game's main scene, including a runtime-built scene.
     await expect(view.locator(`option[value="${UI_STUDIO_FIXTURE_PROJECT_ID}"]`)).toHaveText(UI_STUDIO_FIXTURE_PROJECT_NAME);
-    await expect(view.getByRole("combobox").filter({ hasText: "res://ui/hud.tscn" })).toHaveValue("res://ui/hud.tscn");
+    const scenes = view.getByRole("combobox", { name: "Scene to open" });
+    await expect(scenes).toHaveValue("res://main.tscn");
+    await expect(view.getByRole("button", { name: "Capture layout", exact: true })).toBeDisabled();
+    await scenes.selectOption("res://ui/hud.tscn");
+    await expect(view.getByRole("button", { name: "Import", exact: true })).toBeEnabled();
     // The recommendations the fixture answered `design.suggest` with.
     await expect(view.getByRole("heading", { name: "Gameplay HUD" })).toBeVisible();
     await expect(view.getByRole("heading", { name: "Chest Reward Popup" })).toBeVisible();

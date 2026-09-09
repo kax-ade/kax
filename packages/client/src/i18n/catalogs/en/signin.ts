@@ -93,6 +93,18 @@ export const signin = {
     proofVerifying: "Verifying you're not a bot",
   },
 
+  /**
+   * The joiner's screen while it waits to be let in. `codeLabel` says *compare*, not *enter*: the
+   * digits are a fingerprint of this machine's own key, read off this screen and checked by eye on
+   * the other one, and a sentence that invites the user to type them somewhere would describe a
+   * mechanism that does not exist.
+   */
+  awaitApproval: {
+    title: "Add this machine from one you already use",
+    body: "Open Settings > Account on a machine that's already signed in to this account, and approve this one.",
+    codeLabel: "Check this code matches the one shown there",
+    waiting: "Waiting for approval. You can leave this open; it'll continue on its own.",
+  },
   recoveryStep: {
     saveTitle: "Save this recovery code",
     saveBody:
@@ -108,6 +120,17 @@ export const signin = {
       "This account already has a recovery key. Use your recovery code to unlock recovery on this device.",
     recoverStartCta: "Recover with code",
     skipCta: "Continue without recovery",
+    /*
+     * What skipping now costs, said before it is chosen.
+     *
+     * It used to cost only recovery -- the machine still drove sessions, because key grants are
+     * sealed per device and do not involve the account root. Daemons now refuse to seal to a device
+     * with no certificate once any device on the account has one, and only a device holding the root
+     * can be certified, so skipping is the choice to stay outside that. Leaving it unsaid would be a
+     * silent degradation: sessions would simply stop arriving, on a machine whose sign-in succeeded.
+     */
+    skipCost:
+      "Skipping keeps you signed in, but this machine won't be able to open your sessions' data once another machine is set up properly. You can come back to this from Settings > Account.",
     codeLabel: "Recovery code",
     codeAria: "recovery code",
     incorrectCode: "incorrect recovery code",

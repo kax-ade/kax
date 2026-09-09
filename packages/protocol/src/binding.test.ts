@@ -6,7 +6,7 @@ import {
   ModeRefusalReason, PERMISSION_MODES, PermissionMode, RESERVED_ARG_KEYS, RESERVED_CLI_FLAGS,
   builtinModels, permissionModeGrantsAll, permissionModeRefusal, permissionModeSupported,
   SpawnArgs, TERMINAL_CAPABLE_VENDORS, advertisesMode, endpointEnv, maxTier, mcpNames, modeRefusal,
-  vendorCanSetModel,
+  vendorCanRequeryMcp, vendorCanSetModel,
   rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, reservedSpawnArg,
   reservedSpawnArgRefusal, subagentRefusal, takeoverRefusal, tierExceeds, vendorCanRunMode,
   type BindingSpec,
@@ -125,6 +125,20 @@ describe("rebindTier", () => {
   it("takes the most expensive tier when several fields change at once", () => {
     expect(rebindTier(sdk, { model: "opus", mode: "pty" }, true)).toBe("T1");
     expect(rebindTier(sdk, { model: "opus", vendor: "codex" }, true)).toBe("T2");
+  });
+
+  /*
+    The tier of a target that changes nothing and still kills a process. Every other rule here
+    prices a *difference*; this one prices the act, which is why a restart cannot be reached by
+    sending the binding back to itself — that is the `null` on the first line.
+  */
+  it("charges T1 for an explicit restart, and only for an explicit one", () => {
+    expect(rebindTier(sdk, { mode: sdk.mode, model: sdk.model }, true)).toBeNull();
+    expect(rebindTier(sdk, { restart: true }, true)).toBe("T1");
+    // `false` is indistinguishable from absent: the other fields decide the tier on their own.
+    expect(rebindTier(sdk, { restart: false }, true)).toBeNull();
+    // And it does not hide a costlier change that rides along with it.
+    expect(rebindTier(sdk, { restart: true, vendor: "codex" }, true)).toBe("T2");
   });
 });
 
@@ -510,6 +524,17 @@ describe("which vendors can run in a terminal", () => {
     // A summary with no vendor is a session this build cannot reason about, and an in-place switch
     // for it would be a guess about a process it cannot name.
     expect(vendorCanSetModel(undefined)).toBe(false);
+  });
+
+  it("re-queries an MCP roster for codex only, because claude reports one once and never again", () => {
+    // Codex's driver already calls `mcpServerStatus/list` when a server finishes starting, so
+    // asking again costs a request. Claude's control surface (`cadre-claude-sdk/src/wire.rs`) has
+    // no subtype that would ask, and its roster arrives on the `init` frame — so the only way to
+    // learn anything new there is to start the process again, which is `restart` and costs T1.
+    expect(vendorCanRequeryMcp("codex")).toBe(true);
+    expect(vendorCanRequeryMcp("claude")).toBe(false);
+    expect(vendorCanRequeryMcp("gemini")).toBe(false);
+    expect(vendorCanRequeryMcp(undefined)).toBe(false);
   });
 
   it("runs gemini in acp mode and nothing else, because that is the only driver it has", () => {

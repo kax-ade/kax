@@ -4,7 +4,7 @@ import {
   FsDeleteCmd, FsListDirCmd, FsMkdirCmd, FsReadFileCmd, FsRenameCmd, FsRootsCmd, FsStatCmd,
   FsWriteFileCmd,
 } from "./fs.js";
-import { PermissionMode, ProviderAuthMode, ProviderProfileInput, RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
+import { CustomModelInput, PermissionMode, ProviderAuthMode, ProviderProfileInput, RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
 import { MentionRef } from "./mentions.js";
 import { PtyAttach, PtyDetach, PtyInput, PtyResize } from "./pty.js";
 import { SessionSearchCmd } from "./search.js";
@@ -177,6 +177,32 @@ export const SessionInterrupt = z.object({
   userId: UserId,
 });
 export type SessionInterruptMsg = z.infer<typeof SessionInterrupt>;
+
+/**
+ * Ask the vendor for this session's MCP roster again.
+ *
+ * A **re-query, not a reconnect**, and the distinction is the whole reason this message is small.
+ * It reports where the servers stand right now; a server that failed to start is still failed
+ * afterwards, only freshly so. What relaunches a failed server is a restart, which is
+ * {@link RebindTarget.restart} and is priced accordingly — this one costs a request.
+ *
+ * **Session-wide, with no server name on it.** Both vendors that report a roster report all of it
+ * at once (codex's `mcpServerStatus/list`; claude's `init` frame), so a name here would be a
+ * parameter the daemon could only ignore — and a field that is ignored is a promise the wire does
+ * not keep. A UI that puts the control on one row is welcome to; it is asking about the list.
+ *
+ * `userId` for the reason {@link SessionInterrupt} carries one: acting on someone else's session is
+ * a write, so it is role-checked, and over the relay the stamped identity wins.
+ *
+ * Refused, never silently ignored, on a vendor that cannot be asked twice — see
+ * `vendorCanRequeryMcp`, which lets a client know that before the click rather than after it.
+ */
+export const SessionMcpRefresh = z.object({
+  type: z.literal("session.mcp.refresh"),
+  sessionId: SessionId,
+  userId: UserId,
+});
+export type SessionMcpRefreshMsg = z.infer<typeof SessionMcpRefresh>;
 
 export const SessionInput = z.object({
   type: z.literal("session.input"),
@@ -672,8 +698,42 @@ export const MachineModelsWriteCmd = z.object({
   /** Which machine to configure. See {@link MachineModelsReadCmd}. */
   machineId: MachineId,
   vendor: Vendor,
-  /** The complete set of user-added ids for `vendor`. An empty array removes them all. */
+  /**
+   * The complete set of user-added ids for `vendor`. An empty array removes them all.
+   *
+   * **Still required, and still the same list {@link MachineModelsWriteCmd.models} carries.** A
+   * client sends both; see that field for why.
+   */
   ids: z.array(z.string().min(1)),
+  /**
+   * The same list, **with a name per entry** — and the field that lets a custom row look like every
+   * other one.
+   *
+   * A harvested model arrives with a `label` a picker shows ({@link MachineModel.label}), and a
+   * hand-added id had none: the daemon filled `label` with the id, so `claude-fable-5-1` rendered as
+   * a bare slug beside "Sonnet 5". This is the name, stored beside the id in `config.json` and read
+   * back as that same `label`, so one code path renders both.
+   *
+   * # Why a second field rather than widening `ids`
+   *
+   * Because `ids` is on a wire the Go relay and the Rust daemon decode field by field from an emitted
+   * JSON Schema. Turning its items into a `string | object` union would make every consumer of the
+   * artifact parse a `oneOf` — for a field whose old form still has to work — and {@link ModelSource}
+   * has already refused exactly that shape of change once (#406). Two fields degrade in both
+   * directions instead, which is the property that matters:
+   *
+   * - a **newer client** against an **older daemon** sends both; the daemon ignores this one and
+   *   stores the ids, which is precisely what it did before the field existed;
+   * - an **older client** against a **newer daemon** sends `ids` alone, and the daemon stores them
+   *   unnamed. No name is invented for them.
+   *
+   * When it is present it is **authoritative**, and a daemon that reads it ignores `ids` — sending
+   * disagreeing lists is a client bug, and picking the richer one is the reading that loses nothing.
+   *
+   * A `name` is optional per entry, because an id is a perfectly good thing to call a model and
+   * forcing a name would make the add form refuse a paste.
+   */
+  models: z.array(CustomModelInput).optional(),
   /**
    * The `modelVersions` entry for `vendor` that came with the list this replace was computed from.
    *
@@ -908,6 +968,10 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // Additive: a daemon that predates it drops what it cannot parse, and a client that gets no
   // `state_update` back learns the turn was not stopped here.
   SessionInterrupt,
+  // Additive: a daemon that predates it drops what it cannot parse, and a client that gets no
+  // fresh `mcp_status` back learns this machine cannot re-query — which is the safe way round,
+  // because the roster it could not refresh is the one it was already showing.
+  SessionMcpRefresh,
   SessionInput,
   // Additive: a daemon that predates them drops what it cannot parse, and a client whose
   // `queueWhenBusy` was likewise ignored never has a queue to remove anything from.

@@ -147,6 +147,13 @@ export const machine: Catalog["machine"] = {
     retry: "重试",
     offline: "{{machine}} 处于离线状态，无法读取或修改它的供应方配置。",
 
+    executable: {
+      heading: "命令",
+      notFound: "CADRE 在这台机器上找不到 {{vendor}}。",
+      version: "v{{version}}",
+    },
+
+
     auth: {
       heading: "认证方式",
 
@@ -286,6 +293,8 @@ export const machine: Catalog["machine"] = {
       customEmpty: "还没有为 {{vendor}} 添加自己的 id。",
       customLead: "你添加的 id 保存在这台机器的配置里、由它的 daemon 写入，重启后依然保留。",
       addPlaceholder: "模型 id",
+      addNamePlaceholder: "名称（可选）",
+      addNameAria: "为这个 {{vendor}} 模型取的名字",
       add: "添加",
       addAria: "添加一个 {{vendor}} 模型 id",
       addSubmitAria: "提交这个 {{vendor}} 模型 id",

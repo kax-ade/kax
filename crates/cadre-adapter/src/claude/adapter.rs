@@ -163,6 +163,17 @@ impl AgentAdapter for ClaudeAdapter {
         Some(claude_availability(SpawnVia::StdProcess).check())
     }
 
+    /// The `claude` this adapter would start. **A caller's own override outranks the search**, for
+    /// the reason `start` gives: a machine where resolution would fail can still run a session
+    /// against a path somebody supplied, and reporting the searched-for path there would name a file
+    /// no session of this adapter will ever launch.
+    fn executable(&self) -> Option<Result<String, String>> {
+        Some(match &self.executable {
+            Some(path) => Ok(path.clone()),
+            None => claude_availability(SpawnVia::StdProcess).resolved(),
+        })
+    }
+
     /// Whatever the last claude session on this machine learned. Never a probe — see
     /// [`crate::models`].
     ///
@@ -218,11 +229,25 @@ impl AgentAdapter for ClaudeAdapter {
         };
         let catalog = self.catalog();
         let stamp = catalog.stamp_of(&executable);
-        // `SpawnOptions::default()` is deliberate: a harvest must not inherit a caller's model,
-        // endpoint or mcp servers. What is wanted is what *this binary* offers, and every one of
-        // those either narrows the answer or spends credentials on a question that needs none —
-        // the `initialize` handshake is answered before any of them apply.
-        let options = claude_options(executable.clone(), &SpawnOptions::default(), &serde_json::Map::new());
+        // A defaulted `SpawnOptions` but for the working directory, and both halves are deliberate.
+        //
+        // **Defaulted**, because a harvest must not inherit a caller's model, endpoint or mcp
+        // servers: what is wanted is what *this binary* offers, and every one of those either
+        // narrows the answer or spends credentials on a question that needs none — the `initialize`
+        // handshake is answered before any of them apply.
+        //
+        // **And a real directory**, because `SpawnOptions::default().cwd` is `""` and this whole
+        // method used to fail on it — `current_dir("")` is `os error 123` on Windows, reported to
+        // the reader as "claude could not be started to read its model list", which made every
+        // claude refresh a no-op. `ClaudeOptions::cwd` now reads an empty path as *inherit*, so
+        // this line is belt as well as braces; the temp directory rather than the daemon's own cwd
+        // is the braces, because a harvest must not stand in a project directory whose `.mcp.json`
+        // or `settings.json` it might be handed.
+        let options = claude_options(
+            executable.clone(),
+            &SpawnOptions::new(std::env::temp_dir().to_string_lossy().to_string()),
+            &serde_json::Map::new(),
+        );
         let (session, _events) = match cadre_claude_sdk::Session::spawn(options).await {
             Ok(started) => started,
             Err(err) => {

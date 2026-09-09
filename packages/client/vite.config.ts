@@ -1,6 +1,6 @@
 // @ts-expect-error plain ESM build helper shared with Tauri's CSP wrapper.
 import { shippedCsp } from './scripts/plugin-frame-csp.mjs';
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, type Plugin, type UserConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import importMetaUrlPlugin from "@codingame/esbuild-import-meta-url-plugin";
 import { createRequire } from "node:module";
@@ -13,6 +13,38 @@ import { assetsInlineLimit, katexWoff2Only } from "./vite.katex";
 import { BUILD_TARGET } from "./src/platform/supported";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
+
+/**
+ * `importMetaUrlPlugin`, retyped against the esbuild **vite** declares.
+ *
+ * Two esbuild versions are in this tree and neither is wrong: vite 5.4 pins `^0.21.3`, while
+ * `@codingame/esbuild-import-meta-url-plugin` asks for `>=0.19.x` and pnpm resolved 0.28.1 for it.
+ * Their `Plugin` types differ on `setup(build)`, so passing the plugin straight to
+ * `optimizeDeps.esbuildOptions.plugins` does not typecheck even though the object is exactly what
+ * esbuild wants at runtime -- a `{ name, setup }` pair, and it has been shipping as one.
+ *
+ * The cast is expressed through vite's own declared type rather than by importing a pinned esbuild,
+ * so it describes the requirement rather than a version number: align the two (a vite bump, or a
+ * pnpm override) and this stops being a cast that hides anything.
+ *
+ * **What it costs, stated because a double cast hides everything and not just the version skew.**
+ * Raised in review: if this plugin's `setup` ever reaches for an esbuild 0.28-only `PluginBuild`
+ * API while vite calls it with 0.21, that typechecks green here and fails — or silently does
+ * nothing — inside the optimizer. Nothing in a type would catch that, and the reason it is accepted
+ * rather than fixed is that both alternatives are worse trades for a type-level mismatch: pinning
+ * esbuild to 0.21.5 forces a version on a package whose peer range is `>=0.19.x` and which was
+ * resolved to 0.28 for a reason, and bumping vite is its own change. The failure mode to watch for
+ * is a broken dev-server pre-bundle after upgrading either one, and `e2e/csp.spec.ts` exercises the
+ * `import.meta.url` rewriting this plugin exists to do.
+ *
+ * Surfaced by putting these config files into the typecheck program at all -- `tsconfig.json`'s
+ * `include` covered only `src` and `e2e`, so nothing had ever compiled this file.
+ */
+type OptimizeEsbuildPlugin = NonNullable<
+  NonNullable<NonNullable<UserConfig["optimizeDeps"]>["esbuildOptions"]>["plugins"]
+>[number];
+const importMetaUrl = importMetaUrlPlugin as unknown as OptimizeEsbuildPlugin;
+
 
 /**
  * Copy `app.security.csp` from tauri.conf.json into the built HTML as a
@@ -319,7 +351,7 @@ export default defineConfig(({ mode, command }) => {
     // node_modules, where that URL is already correct.
     optimizeDeps: {
       exclude: ["@vscode/diff"],
-      esbuildOptions: { plugins: [importMetaUrlPlugin] },
+      esbuildOptions: { plugins: [importMetaUrl] },
     },
     // Emit an ASCII-only bundle: non-ASCII glyphs become \uXXXX escapes
     // instead of raw multibyte UTF-8.

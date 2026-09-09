@@ -278,6 +278,7 @@ fn target() -> RebindTarget {
         mcp_servers: None,
         cols: None,
         rows: None,
+        restart: None,
     }
 }
 
@@ -1665,6 +1666,7 @@ async fn awakening_a_discovered_conversation_carries_the_whole_binding_not_only_
                     cols: Some(120),
                     rows: Some(40),
                     vendor: None,
+                    restart: None,
                 },
                 accept_tier: RebindTier::T1,
                 interrupt: false,

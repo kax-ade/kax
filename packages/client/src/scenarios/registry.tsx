@@ -1392,6 +1392,56 @@ function ScenarioExpandedRound({ sessionId }: { sessionId: string }) {
 }
 
 /**
+ * The **models** half of a Providers page, scrolled into view.
+ *
+ * Everything about a custom model lives below the fold: the rows, the add form, and the two fields
+ * it now has. A shot of the page top photographs the auth block for the fourth time and proves
+ * nothing about them, and there is no prop that scrolls a settings body — so this scrolls the real
+ * container, exactly as `ScenarioExpandedRound` does and for its stated reason: a state with no prop
+ * to seed has to be driven rather than described.
+ *
+ * Anchored on the "Added by you" heading rather than on a pixel offset, so the shot keeps framing
+ * the same thing when a paragraph above it grows.
+ */
+function ScenarioProviderModels({ heading }: { heading: string }): ReactElement {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (ready) return;
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled) return;
+      const target = [...document.querySelectorAll<HTMLElement>("p")].find(
+        (node) => node.textContent === heading,
+      );
+      if (target) {
+        // Its own scroll parent, found rather than assumed: the settings body is a different
+        // element on the modal and the page, and hard-coding either would silently no-op on the
+        // other.
+        let parent = target.parentElement;
+        while (parent && parent.scrollHeight <= parent.clientHeight) parent = parent.parentElement;
+        if (parent) parent.scrollTop = target.offsetTop - parent.offsetTop - 120;
+        // One more frame, so the scroll is painted before `markReady` photographs it.
+        requestAnimationFrame(() => {
+          if (!cancelled) setReady(true);
+        });
+        return;
+      }
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, heading]);
+  return (
+    <>
+      {ready ? null : <span data-scenario-loading="the models half to scroll into view" hidden />}
+      <MachineSettingsPage route={machineSettingsRoute("providers", "claude")} />
+    </>
+  );
+}
+
+/**
  * A session running in a terminal, with real bytes coming down the real channel.
  *
  * The frames go out through `MockSessionTransport`, so they travel the production path -
@@ -2687,6 +2737,13 @@ function workbenchScenario(
      */
     mcpRoster?: boolean;
     /**
+     * Run the primary session on `codex` instead of `claude`, which is what decides **which of the
+     * two refresh affordances** the MCP column draws: codex can be asked for its roster again, so
+     * each row offers a re-query; claude cannot, so each row offers a restart behind a
+     * confirmation. Only interesting with `mcpRoster`, and the reason two shots of one column exist.
+     */
+    mcpVendor?: "claude" | "codex";
+    /**
      * Enable Asset Studio on `machine-studio`, so `SessionHeader`'s plugins menu offers its editor.
      *
      * Written straight onto the store's roster row, the same fact `Controller.settlePlugins`
@@ -2781,6 +2838,7 @@ function workbenchScenario(
     store,
     claudeSession("session-editor", EDITOR_CWD, {
       machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 5,
+      ...(options.mcpVendor === undefined ? {} : { vendor: options.mcpVendor }),
       ...(options.longChatTitle
         ? { name: "Investigate why the relay reconnect handshake drops the first frame after a TURN credential refresh" }
         : {}),
@@ -3699,6 +3757,19 @@ const MACHINE_PROVIDERS: MachineProvider[] = [
       ],
     },
     /*
+      **Which binary, and which build** — a fact this page could not report at all until now, and
+      one no reader can work out from anywhere else on it: `CADRE_CLAUDE_PATH` outranks the `PATH`
+      search, and `claude` updates itself in place.
+
+      Deliberately *not* the `reference` path and not the `settingsFile` path — this is a third file
+      and photographing it beside the other two is what shows the three are different questions.
+    */
+    executable: {
+      path: "/home/ada/.local/bin/claude",
+      version: "2.1.251",
+      raw: "2.1.251 (Claude Code)",
+    },
+    /*
       **A different file from the `reference` above, and that is the whole point of the fixture.**
 
       The reference is the OAuth login in `~/.claude.json`; `settings-file` mode reads an `env` block
@@ -3716,6 +3787,12 @@ const MACHINE_PROVIDERS: MachineProvider[] = [
     vendor: "codex",
     mode: "profile",
     activeProfileId: "profile-proxy",
+    // The second of the four states: a path this machine resolved, dated. See claude's above.
+    executable: {
+      path: "/home/ada/.local/share/openai/codex",
+      version: "0.153.4",
+      raw: "codex-cli 0.153.4",
+    },
     profiles: [
       { id: "profile-proxy", name: "Work proxy", baseUrl: "https://gateway.example/v1", hasToken: true, models: ["gpt-5.6-sol", "gpt-5.5"] },
     ],
@@ -3736,7 +3813,14 @@ const MACHINE_PROVIDERS: MachineProvider[] = [
       hasToken: true,
     },
   },
-  { vendor: "gemini", mode: "cli", profiles: [] },
+  {
+    vendor: "gemini",
+    mode: "cli",
+    profiles: [],
+    // **The third state: nothing installed**, said with the resolver's own sentence rather than
+    // hidden. `VendorUnavailable`'s argument, on the page where somebody would act on it.
+    executable: { detail: "CADRE cannot find gemini on this machine; install it or set CADRE_GEMINI_PATH" },
+  },
 ];
 
 /**
@@ -8750,6 +8834,42 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "settings-account-approvals",
+    title: "Settings - Account (machine waiting)",
+    description: "A second machine waiting to be added, with the code to compare against its screen.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      const signedIn: JoinedServer = { ...RELAY_USER, usk: accountKey.secretKey, deviceId: "d-self" };
+      store.setState({ servers: [signedIn] });
+      // The panel lists over a bearer token from *this membership's* context, so a row with no
+      // token renders the "sign in on this server" line instead of the list.
+      store.getState().ensureContextForServer(signedIn);
+      store.getState().patchContext(signedIn.serverId, (ctx) => {
+        if (ctx.identity) ctx.identity.accessToken = "scenario-token";
+      });
+      // A fixed key, so the six digits in the screenshot are the same every run -- a random one
+      // changes the image on every capture and reviews as a diff.
+      const joinerKey = "5dc35fmmk4uBIQAfDTw2u4FkTvQrd20HV5oGbEslO4c=";
+      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
+        provisioned: true,
+        recoveryPublicKey: accountKey.publicKey,
+        devicesMissingWrap: ["d-2"],
+        rootWrapKinds: ["code", "password"],
+        secure: false,
+      });
+      const listImpl: AccountSettingsProps["listImpl"] = async () => [
+        { deviceId: "d-self", publicKey: RELAY_USER.publicKey, name: "This machine", revokedAt: null },
+        { deviceId: "d-2", publicKey: joinerKey, name: "Ada's laptop", revokedAt: null },
+      ];
+      return renderComponent(
+        store,
+        controller,
+        <AccountSettings statusImpl={statusImpl} listImpl={listImpl} />,
+      );
+    },
+  },
+  {
     id: "recovery-ceremony",
     title: "Recovery Ceremony",
     description: "Manual quorum share entry for guardian or org-key recovery.",
@@ -9878,6 +9998,45 @@ export const SCENARIOS: Scenario[] = [
           }),
         },
         <MachineSettingsPage route={machineSettingsRoute("providers", "gemini")} />,
+      );
+    },
+  },
+  {
+    id: "machine-settings-providers-custom",
+    title: "Machine Settings — providers, models added by hand",
+    description:
+      "The half of the page that lives below the fold: a custom model wearing the name it was "
+      + "given, one wearing only its id, and the two fields the add form now has.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS,
+            /*
+              Both kinds of custom row, which is the comparison this shot exists to make. A named
+              one reads exactly like a harvested row — name, then the id it sends — and an unnamed
+              one is its own label, with no id repeated beside it.
+
+              `claude-fable-5-1` is not an invention: it is served by the endpoint this machine's
+              `ANTHROPIC_BASE_URL` points at and named by no CLI handshake, which is why somebody
+              would be adding it by hand in the first place.
+            */
+            models: [
+              ...MACHINE_MODELS_HARVESTED,
+              { vendor: "claude", id: "claude-fable-5-1", label: "Fable 5.1", source: "custom" },
+              { vendor: "claude", id: "glm-5.3", label: "glm-5.3", source: "custom" },
+            ],
+            harvest: [{ vendor: "claude", outcome: "ok" }],
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <ScenarioProviderModels heading="Added by you" />,
       );
     },
   },
@@ -11132,9 +11291,33 @@ export const SCENARIOS: Scenario[] = [
     title: "Buddy - the MCP column open",
     description:
       "The strip has been pressed: the MCP column sits in the right group as a tab named MCP, the "
-      + "session holds the left group alone, and the list reads problems first.",
+      + "session holds the left group alone, and the list reads problems first. On claude each row's "
+      + "control offers a reconnect, because claude reports its roster once and only a restart can "
+      + "change it.",
     render() {
       return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", mcpRoster: true, pressMcpStrip: true });
+    },
+  },
+  {
+    /**
+     * The same column on the vendor that *can* be asked again, which is the only difference between
+     * the two shots and the whole of what `vendorCanRequeryMcp` decides. Worth its own scenario
+     * because the control changes what it promises: "Refresh" here, "Reconnect" beside it.
+     */
+    id: "buddy-mcp-column-codex",
+    title: "Buddy - the MCP column, a codex session",
+    description:
+      "The MCP column over a codex session: each row's control re-queries the roster, because codex "
+      + "answers mcpServerStatus/list on demand. The claude shot beside this one offers a restart "
+      + "instead — the same control, the only thing the vendor makes possible.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        mcpRoster: true,
+        pressMcpStrip: true,
+        mcpVendor: "codex",
+      });
     },
   },
   {

@@ -44,16 +44,16 @@ const SWEEP_PERIOD_MS: u64 = 60_000;
 pub const METHODS: &[&str] = &[
     "status", "project.discover", "scene.list", "scene.open", "scene.preview",
     "layout.list", "layout.open", "layout.head", "layout.copy", "layout.copyLocal", "layout.save",
-    "layout.rebaseScene", "layout.importScene", "asset.list", "asset.thumbnail",
+    "layout.rebaseScene", "layout.importScene", "layout.startCapture", "layout.captureStatus", "layout.cancelCapture", "asset.list", "asset.thumbnail",
     "design.suggest", "design.create", "design.createBlank", "design.open", "design.save",
     "design.preview", "design.lint", "design.export", "design.verify",
     "context.list", "context.save", "draft.save",
 ];
 
-/// The endpoints that write into the project's `.ui-studio/`. Authorised for a writing role
-/// only; the service refuses them again when the write bit it is handed is off.
+/// Mutating endpoints require a writing role. Starting or cancelling trusted game execution
+/// additionally requires the machine owner; the service enforces that separate capability too.
 const WRITE_METHODS: &[&str] = &[
-    "layout.copy", "layout.copyLocal", "layout.save", "layout.rebaseScene", "layout.importScene",
+    "layout.copy", "layout.copyLocal", "layout.save", "layout.rebaseScene", "layout.importScene", "layout.startCapture", "layout.cancelCapture",
     "design.create", "design.createBlank", "design.save", "design.export", "context.save", "draft.save",
 ];
 
@@ -184,6 +184,9 @@ impl Router {
         let session_id = call.context.session_id.clone();
         let requester = cadre_fs::requester_of(ctx);
         let workspace = self.inner.authorizer.resolve_context(&call.context, &requester, access_of(&call.method)).await?;
+        if matches!(call.method.as_str(), "layout.startCapture" | "layout.cancelCapture") && workspace.role != cadre_protocol::generated::Role::Owner {
+            return Err(StudioError::denied("capture-owner-only", "Only the machine owner can run or cancel game scripts for runtime capture."));
+        }
         Ok(Caller { workspace, session_id, generation })
     }
 
@@ -198,7 +201,7 @@ impl Router {
         }
         let params = call.params.clone().unwrap_or(serde_json::Value::Null);
         let config = serde_json::Value::Object(crate::paths::read_plugin_config(&self.inner.state_dir, UI_STUDIO_PLUGIN_ID));
-        let body = serde_json::json!({ "config": config, "params": params });
+        let body = serde_json::json!({ "config": config, "params": params, "canCapture": caller.workspace.role == cadre_protocol::generated::Role::Owner });
         let answered = self
             .inner
             .supervisor
@@ -331,6 +334,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn collaborators_cannot_run_capture_scripts_with_their_write_role() {
+        let dir = temp_dir("capture-owner");
+        let router = router(&dir, Some(cadre_protocol::generated::Role::Collaborator));
+        let wire = Arc::new(Wire::default());
+        router.handle(call("layout.startCapture", serde_json::json!({ "allowScripts": true, "canCapture": true })), wire.clone()).await;
+        let result = result_of(&wire);
+        assert_eq!(result["ok"], false, "{result}");
+        assert_eq!(result["error"]["denial"], "capture-owner-only");
+        assert_eq!(router.supervisor().epoch(), 0, "scripts were refused before starting the service");
+        let write = Arc::new(Wire::default());
+        router.handle(call("design.save", serde_json::json!({})), write.clone()).await;
+        assert_eq!(result_of(&write)["ok"], true, "ordinary layout editing remains allowed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn an_unknown_endpoint_and_a_foreign_plugin_are_refused_by_name() {
         let dir = temp_dir("unknown");
         let router = router(&dir, Some(cadre_protocol::generated::Role::Owner));
@@ -346,12 +365,13 @@ mod tests {
     }
 
     #[test]
-    fn the_access_split_is_eleven_writes_and_the_rest_reads() {
+    fn the_access_split_is_thirteen_writes_and_the_rest_reads() {
         let writes = METHODS.iter().filter(|m| access_of(m) == FsAccess::Write).count();
-        assert_eq!(writes, 11);
-        assert_eq!(METHODS.len(), 27);
+        assert_eq!(writes, 13);
+        assert_eq!(METHODS.len(), 30);
         assert_eq!(access_of("scene.preview"), FsAccess::Read);
         assert_eq!(access_of("design.export"), FsAccess::Write);
+        assert_eq!(access_of("layout.startCapture"), FsAccess::Write);
         assert!(WRITE_METHODS.iter().all(|m| METHODS.contains(m)));
     }
 

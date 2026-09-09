@@ -258,6 +258,12 @@ impl dm::AgentAdapter for BridgedAdapter {
         self.inner.refresh_models().await
     }
 
+    /// Forwarded verbatim, for the reason [`Self::models`] is: one question, declared identically
+    /// by both traits, so the bridge cannot answer it differently from the adapter it wraps.
+    fn executable(&self) -> Option<Result<String, String>> {
+        self.inner.executable()
+    }
+
     /// Start a session, **with the machine's active provider profile under the binding's own env**.
     ///
     /// This is the whole of the credential injection #408 deferred, and it is three lines because
@@ -404,6 +410,16 @@ impl dm::AgentSession for BridgedSession {
             notes: answer.notes,
         };
         self.inner.answer_question(request_id, &translated).await.map_err(|e| agent_error(&e))
+    }
+
+    /// Forwarded, so the driver's own refusal text is what the client reads.
+    ///
+    /// **Not defaulted away here.** Both traits default this method to a refusal, so omitting the
+    /// line would compile and would answer for codex — the one driver that *can* re-query — with
+    /// the sentence that says it cannot. That is the flattening the `supports` bridge below warns
+    /// about, in the one place where the two defaults happen to agree.
+    async fn refresh_mcp(&self) -> Result<(), dm::AgentError> {
+        self.inner.refresh_mcp().await.map_err(|e| agent_error(&e))
     }
 
     async fn stop(&self) -> Result<(), dm::AgentError> {

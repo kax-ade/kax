@@ -215,7 +215,7 @@ const SERVICE_PLUGINS = [
     id: "ui-studio",
     files: ["manifest.json", "service.mjs"],
     // Pure JS (`pngjs`), plus the GDScript worker the service launches inside Godot.
-    required: () => [join("node_modules", "ui-studio", "godot", "worker.gd"), join("node_modules", "pngjs", "package.json")],
+    required: () => [join("node_modules", "ui-studio", "godot", "worker.gd"), join("node_modules", "ui-studio", "godot", "capture.gd"), join("node_modules", "pngjs", "package.json")],
     describe: () => "pngjs and the Godot worker",
   },
 ];

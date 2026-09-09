@@ -206,6 +206,29 @@ export const MachineModel = z.object({
 export type MachineModel = z.infer<typeof MachineModel>;
 
 /**
+ * **One model a person added by hand, as a write** — an id and, optionally, what to call it.
+ *
+ * The write counterpart of the `custom`-sourced {@link MachineModel}, and the reason the name is
+ * here at all: a harvested model arrives with a `label` a picker shows, and a hand-added id had
+ * none, so the daemon filled `label` with the id and `claude-fable-5-1` rendered as a bare slug
+ * beside "Sonnet 5".
+ *
+ * `name` is optional because an id is a perfectly good thing to call a model, and requiring one
+ * would make an add form refuse a paste. It is stored beside the id in `~/.cadre/config.json` and
+ * read back as {@link MachineModel.label}, so one rendering path serves both kinds of row.
+ *
+ * See {@link MachineModelsWriteCmd.models} for how this reaches the daemon and why it did not
+ * simply widen `ids`.
+ */
+export const CustomModelInput = z.object({
+  /** Exactly what a spawn sends as its `model`. */
+  id: z.string().min(1),
+  /** What a picker shows. Absent means the id is the label. */
+  name: z.string().min(1).optional(),
+});
+export type CustomModelInput = z.infer<typeof CustomModelInput>;
+
+/**
  * The model advertisement field, spelled once and shared by the three messages that carry it:
  * `daemon.info.result` (local), `uplink.hello` (daemon -> relay) and `MachineInfo` (relay -> client).
  *
@@ -753,6 +776,60 @@ export const ProviderSettingsFile = z.object({
 });
 export type ProviderSettingsFile = z.infer<typeof ProviderSettingsFile>;
 
+/**
+ * **Which program this machine would launch for a vendor, and which build of it.**
+ *
+ * # Why it is a wire field and not a client-side guess
+ *
+ * Because the client cannot know either half. The path is the resolver's answer — `CADRE_CLAUDE_PATH`
+ * outranks a `PATH` walk, a version manager may put a shim in front, and on Windows the same name
+ * resolves differently per `PATHEXT` entry — and the version is a `--version` call on that path.
+ * Both live in the daemon, both were already measured there
+ * (`cadre_adapter::availability::AvailabilityProbe` memoises the path;
+ * `cadre_adapter::version::VersionProbe` memoises the version on the pair *(path, size+mtime)*), and
+ * neither had any way to reach a reader.
+ *
+ * # Why a reader needs it
+ *
+ * It is the fact that turns "claude is broken" into "claude moved", which is the entire argument
+ * `cadre_adapter::version`'s header makes. On this page specifically it answers two questions the
+ * rest of it cannot: *which* of the several `claude` installations on this box is CADRE using, and
+ * is the model list I am looking at from the build I just upgraded to. `claude` **updates itself in
+ * place**, so the second question is asked far more often than it looks.
+ *
+ * # Absence, and the two kinds of it
+ *
+ * The whole object absent means **this daemon does not report it** — an older build, the same
+ * contract {@link MachineProvider.settingsFile} keeps. A daemon that does report it sends the object
+ * even when the vendor is not installed, with {@link ProviderExecutable.detail} carrying the
+ * resolver's own sentence; "nothing is installed here, and here is what was looked for" is a strictly
+ * better answer than silence, and it is the same reasoning `VendorUnavailable` is built on.
+ *
+ * **Never a credential.** A path and a version string are not secrets, and nothing else is carried.
+ */
+export const ProviderExecutable = z.object({
+  /**
+   * The program that would be launched — absolute where it was resolved, and otherwise the bare
+   * name the OS is left to find (which is `codex`'s last resort and cannot be made absolute).
+   *
+   * Absent when the vendor could not be resolved at all, in which case {@link detail} says why.
+   */
+  path: z.string().min(1).optional(),
+  /** The `major.minor.patch` read out of `--version`. Absent when none could be read. */
+  version: z.string().optional(),
+  /**
+   * The `--version` line verbatim, which carries more than the number — `claude` names the product
+   * in it. Absent when the probe could not run the binary.
+   */
+  raw: z.string().optional(),
+  /**
+   * Why there is no path or no version: the resolver's failure message, or the reason `--version`
+   * could not be read. Absent when there is nothing to explain.
+   */
+  detail: z.string().optional(),
+});
+export type ProviderExecutable = z.infer<typeof ProviderExecutable>;
+
 /** One vendor's whole provider configuration on one machine: how it authenticates, and with what. */
 export const MachineProvider = z.object({
   vendor: Vendor,
@@ -767,6 +844,12 @@ export const MachineProvider = z.object({
    * file for this vendor (gemini) or when the daemon is older than the field.
    */
   settingsFile: ProviderSettingsFile.optional(),
+  /**
+   * Which program this machine would launch for this vendor, and which build of it. Absent when the
+   * daemon is older than the field — see {@link ProviderExecutable} on why the object is still sent
+   * for a vendor that is not installed.
+   */
+  executable: ProviderExecutable.optional(),
 });
 export type MachineProvider = z.infer<typeof MachineProvider>;
 
@@ -937,6 +1020,38 @@ const VENDOR_SETS_MODEL: Record<Vendor, boolean> = {
  */
 export function vendorCanSetModel(vendor: Vendor | undefined): boolean {
   return vendor === undefined ? false : VENDOR_SETS_MODEL[vendor];
+}
+
+/**
+ * Which vendors can be asked for their MCP roster *again*, on a session that is already running.
+ *
+ * Declared here for the same reason {@link VENDOR_SETS_MODEL} is: it mirrors a capability the
+ * adapter expresses by having the method (`AgentSession::refresh_mcp`), and a client deciding which
+ * affordance to draw needs the answer before the click rather than as a refusal after it.
+ *
+ * - `codex` has `mcpServerStatus/list`, which its driver already calls when a server finishes
+ *   starting. Asking again costs one request.
+ * - `claude` reports its roster once, on the `init` frame, and the SDK's control surface
+ *   (`crates/cadre-claude-sdk/src/wire.rs`) has no subtype that would ask for another. The only way
+ *   to learn anything new about a claude session's MCP servers is to start the process again.
+ *
+ * A re-query is **not** a reconnect on either vendor: it reports where the servers stand, and a
+ * server that failed at startup is still failed. What reconnects is {@link RebindTarget.restart}.
+ */
+const VENDOR_REQUERIES_MCP: Record<Vendor, boolean> = {
+  claude: false,
+  codex: true,
+  gemini: false,
+};
+
+/**
+ * Can this vendor's MCP roster be re-queried on a live session? See {@link VENDOR_REQUERIES_MCP}.
+ *
+ * `undefined` answers `false`, as {@link vendorCanSetModel} does: a session this build cannot name
+ * the vendor of is one whose capabilities it is guessing at.
+ */
+export function vendorCanRequeryMcp(vendor: Vendor | undefined): boolean {
+  return vendor === undefined ? false : VENDOR_REQUERIES_MCP[vendor];
 }
 
 /**
@@ -1578,6 +1693,19 @@ export const RebindTarget = z.object({
   /** Terminal size for the resulting binding (§7.3). Only meaningful when it ends up in `pty`. */
   cols: TerminalAxis.optional(),
   rows: TerminalAxis.optional(),
+  /**
+   * Restart the agent on the binding it already has. Priced **T1** by {@link rebindTier}.
+   *
+   * Every other field of this target describes a *difference*, and a rebind that describes no
+   * difference is priced `null` and does nothing — which leaves "start this process again" with no
+   * way to be said. That is the one thing a caller wants when an MCP server failed to connect: the
+   * config is re-read and the servers are launched again by the act of starting the CLI, and no
+   * vendor exposes a narrower way to reach it (see {@link VENDOR_REQUERIES_MCP}).
+   *
+   * `false` is not "do not restart" — it is indistinguishable from the field being absent, because
+   * the other fields decide the tier on their own. Only `true` adds anything.
+   */
+  restart: z.boolean().optional(),
 });
 export type RebindTarget = z.infer<typeof RebindTarget>;
 
@@ -1644,6 +1772,15 @@ export function rebindTier(
   // Charged only when the resulting binding is a PTY. An `sdk` binding has no terminal, and
   // restarting an agent because a client volunteered its pane size would be a restart for nothing.
   if ((to.mode ?? from.mode) === "pty" && sizeChanged(from, to)) bump("T1");
+  /*
+    The one target that is priced for what it *does* rather than for what it changes.
+
+    A restart on the same binding is a restart — the process dies and the conversation resumes on a
+    new one — so it costs exactly what every other T1 costs, and `acceptTier` makes the caller say
+    so first. Pricing it lower because "nothing changed" would be the silent toggle §4.2 forbids,
+    read backwards: the binding is identical afterwards, and the agent was still killed.
+  */
+  if (to.restart === true) bump("T1");
   return tier;
 }
 
