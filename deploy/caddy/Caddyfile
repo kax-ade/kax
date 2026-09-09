@@ -31,12 +31,14 @@
 	# One Fastify origin became two Go binaries, so this file now routes rather than
 	# forwarding everything to one name. The table is the migration spec's (§3), and the
 	# ownership boundary behind it is the architecture's: identity, accounts and the org
-	# model on cadre-api; connection state, machines and archives on cadre-relay.
+	# model on cadre-api; connection state, machines and archives on cadre-relay; plugin
+	# packages on cadre-registry (plugin-packages design §4.1).
 	#
 	#   /auth/*  /users  /org  /workspaces  /workspaces/*  /projects/*  /checkouts/*
 	#   /invites  /invites/*  /enroll/*  /.well-known/*                    -> cadre-api
 	#   /machines  /machines/*  /ice-servers  /relay/v1  /archives
 	#   /archives/*                                                       -> cadre-relay
+	#   /registry/v1  /registry/v1/*                                       -> cadre-registry
 	#   everything else (the browser sign-in pages)                        -> web
 	#
 	# Named matchers rather than bare `handle` blocks with paths, because a `handle`
@@ -51,6 +53,12 @@
 	# still calls - to fall through to the SPA and answer 404 instead.
 	@api path /version /auth/* /users /org /workspaces /workspaces/* /projects/* /checkouts/* /invites /invites/* /enroll/* /.well-known/*
 	@relay path /machines /machines/* /ice-servers /relay/v1 /archives /archives/*
+	# Both forms, for the reason the paragraph above gives: cadre-registry mounts every route
+	# under `/registry/v1/`, so the starred form is the one that carries traffic - but the bare
+	# path is listed beside it so a client that asks for the prefix itself gets that service's
+	# own 404 rather than the SPA's page. Nothing else in the tree begins `/registry`, so this
+	# matcher claims exactly the one service's path space and no more.
+	@registry path /registry/v1 /registry/v1/*
 
 	# `/version` is in @api and `/health` is in neither, which looks inconsistent and is
 	# not. `/health` has no single true answer at this origin - both binaries serve it with
@@ -86,6 +94,15 @@
 
 	handle @relay {
 		reverse_proxy cadre-relay:8790
+	}
+
+	# No `request_body max_size` here either, and this is the route where that omission is
+	# worth a second look: a plugin publish is an archive upload. The service caps it itself
+	# (§4.3's ceiling, enforced where the bytes are read and where the decompressed size is
+	# counted), so a number here would be a second limit to drift from that one - and the
+	# smaller of two limits is the one that takes effect, silently.
+	handle @registry {
+		reverse_proxy cadre-registry:8792
 	}
 
 	# /, /login, /register, /verify, /device - the sign-in surface, and the fallthrough.

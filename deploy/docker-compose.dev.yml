@@ -42,6 +42,21 @@ services:
     environment:
       TRUST_PROXY: "false"
 
+  # Published for a reason the other two do not have: the desktop app's **Registry URL**
+  # setting is a plain origin the GUI fetches the catalog from (design §3.5, whose dev value
+  # is `http://localhost:8792`), so without this line the one thing a developer opens the
+  # Plugin Store to test cannot be reached at all - caddy is behind the `proxy` profile here.
+  # Same `127.0.0.1:` prefix and the same reason: a bare `8792:` publishes to 0.0.0.0, which
+  # on a laptop means the dev registry is on the coffee-shop wifi.
+  cadre-registry:
+    ports: ["127.0.0.1:8792:8792"]
+    environment:
+      # Off, because the line above makes this service directly reachable: anything that can
+      # talk to :8792 could otherwise set its own X-Forwarded-For and pick its own rate-limit
+      # bucket. Nothing else is overridden - the schema, the bucket and the api base URL come
+      # from the base file, so a dev registry and a deployed one differ only in reachability.
+      TRUST_PROXY: "false"
+
   # Not published: the pages are same-origin fetch against the two services above, so
   # reaching them on their own port would put the API on a different origin and every
   # request would be a CORS failure. Use the `proxy` profile below to exercise them.
