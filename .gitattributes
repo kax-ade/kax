@@ -43,7 +43,12 @@ services/api/go.sum text eol=lf
 # `-- +goose Up` annotation gains a trailing \r before goose's parser sees it, and a
 # migration whose annotations do not match is not a migration goose will apply. That fails
 # only on Windows, from a diff that renders identical on screen.
+# The second pattern is not redundant: a `*` does not cross a `/`, so the line above reaches
+# `migrations/00001_*.sql` and not `migrations/registry/00001_*.sql`. The registry's own set
+# arrived in a subdirectory (one service, one embedded set) and was unpinned for exactly as
+# long as it took someone to notice -- which is the failure this whole block exists to stop.
 services/api/migrations/*.sql text eol=lf
+services/api/migrations/**/*.sql text eol=lf
 
 # The cross-language token contract fixture, same guarantee as the protocol artifacts above:
 # services/api/internal/tokens/contract_test.go byte-compares the committed file against a
