@@ -771,6 +771,10 @@ pub struct RelayModelsHost {
     /// Names the program each vendor would be launched with, for this binding's Providers page.
     /// Optional and absent-means-omitted, exactly as on `DaemonHost` — see there.
     provider_executables: Option<ProviderExecutables>,
+    /// Spends a turn per vendor for `machine.providers.probe` over this binding. Optional and
+    /// absent-means-unanswered, exactly as on `DaemonHost` — a probe answered without having probed
+    /// would report a verdict nothing reached.
+    provider_probe: Option<crate::provider_probe::ProbeProviders>,
     role_for: crate::projects::ProjectRoleResolver,
     now: cadre_daemon_support::projects::Clock,
 }
@@ -801,6 +805,7 @@ impl RelayModelsHost {
             advertised,
             machine_name: None,
             provider_executables: None,
+            provider_probe: None,
             role_for,
             now,
         }
@@ -828,6 +833,20 @@ impl RelayModelsHost {
     #[must_use]
     pub fn with_provider_executables(mut self, executables: ProviderExecutables) -> Self {
         self.provider_executables = Some(executables);
+        self
+    }
+
+    /// Answer `machine.providers.probe` over this binding too, under this host's role rule.
+    ///
+    /// **The same closure the local socket is given**, for the reason `with_provider_executables`
+    /// shares one: a machine that would verify a vendor for the person at its keyboard and refuse to
+    /// for its owner over a relay would be two answers to one question. The *permit* still differs,
+    /// and that is the point of passing it per call — the local socket is the person at the keyboard
+    /// and passes `true`, while this passes the machine share role's answer, so a viewer with `read`
+    /// cannot spend the owner's credential.
+    #[must_use]
+    pub fn with_provider_probe(mut self, probe: crate::provider_probe::ProbeProviders) -> Self {
+        self.provider_probe = Some(probe);
         self
     }
 }
@@ -929,6 +948,30 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
                         )
                         .await
                         {
+                            caller.reply(event);
+                        }
+                    });
+                    return;
+                }
+                /*
+                  And the probe, spawned for the same reason **and a stronger one**: discovery waits
+                  on somebody's gateway, and this waits on a vendor CLI's whole start-up plus a turn,
+                  up to `PROBE_TIMEOUT` per vendor. Awaiting it here would stall every unrelated
+                  command on this relay connection — a session input, a `session.list` — behind a
+                  cold `claude` on this box.
+
+                  `may_write` is the owner rule, and it is load-bearing here in a way it is not on
+                  the local socket: over a relay the caller need not be the machine's owner, and
+                  spending a turn spends the **owner's** credential. Same permit as a provider write,
+                  same resolver.
+                */
+                if let Some(probe) = self.provider_probe.as_ref().filter(|_| {
+                    matches!(command, ClientCommand::MachineProvidersProbeCmd(_))
+                }) {
+                    let probe = Arc::clone(probe);
+                    let caller = caller.clone();
+                    tokio::spawn(async move {
+                        if let Some(event) = probe(command, may_write).await {
                             caller.reply(event);
                         }
                     });

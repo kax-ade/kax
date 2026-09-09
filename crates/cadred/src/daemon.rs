@@ -717,6 +717,23 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         // Which binary each vendor would be launched with, and which build of it — the Providers
         // page's own question, from the same registry the relay chain asks.
         .with_provider_executables(provider_executables(&registry))
+        // And whether each of those binaries can actually complete a turn, which is the one question
+        // the executable report above cannot answer: it names the program, and a named program with
+        // a revoked token is exactly the state that reads as ready everywhere and fails at the first
+        // prompt. See `crate::provider_probe`.
+        //
+        // The **same registry** the executable report and `daemon.info` read, so the vendor this
+        // probes is the vendor a spawn would start; and the same providers store, so the route it
+        // verifies is the route a spawn would take.
+        .with_provider_probe(provider_probe(
+            &registry,
+            {
+                let registry = Arc::clone(&registry);
+                let models = Arc::clone(&models);
+                Arc::new(move || advertisement_with_custom(&registry, &models))
+            },
+            models.state_dir().to_path_buf(),
+        ))
         // The Node the Asset Studio child runs on, read and chosen from Settings over this socket.
         .with_node_runtime(Arc::clone(&node_runtime))
         // And the way to *refill* what that advertisement reads. **Two sources per vendor**, which
@@ -1164,6 +1181,43 @@ pub(crate) fn provider_executables(
     })
 }
 
+/// Answer `machine.providers.probe` from this registry and this state directory.
+///
+/// **One builder for both surfaces**, for the reason [`provider_executables`] is one: the local
+/// socket and every relay binding have to verify the *same* vendor through the *same* route, or a
+/// machine would tell the person at its keyboard one thing and its owner over a relay another. The
+/// permit is the half that legitimately differs, and it travels as an argument rather than being
+/// captured — see [`crate::provider_probe::ProbeProviders`].
+pub(crate) fn provider_probe(
+    registry: &Arc<cadre_daemon::AdapterRegistry>,
+    advertised: crate::models::AdvertisedModels,
+    state_dir: std::path::PathBuf,
+) -> crate::provider_probe::ProbeProviders {
+    let registry = Arc::clone(registry);
+    let executables = provider_executables(&registry);
+    Arc::new(move |command, may_write| {
+        let registry = Arc::clone(&registry);
+        let advertised = Arc::clone(&advertised);
+        let executables = Arc::clone(&executables);
+        let providers = Arc::new(crate::providers::ProvidersStore::new(state_dir.clone()));
+        Box::pin(async move {
+            crate::provider_probe::answer_probe(
+                &registry,
+                &providers,
+                &move || advertised(),
+                // Read here rather than captured, matching `provider_executables`' own note: a
+                // `claude` that upgraded itself since boot changes the key this verdict is filed
+                // under, so a snapshot taken at construction would file it against the wrong build.
+                &executables(),
+                may_write,
+                &|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                &command,
+            )
+            .await
+        }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
+    })
+}
+
 // One argument per subsystem the relay chain wraps, deliberately: a params struct here would
 // only move the same list somewhere a caller can forget to fill in, and `UplinkDeps` — which is
 // that struct — is already the one place that assembles them.
@@ -1233,14 +1287,16 @@ pub(crate) fn binding_host(
     // `SessionManager::handle`, whose `match` ends in `_ => {}` — so a client configuring a remote
     // machine's models would see nothing at all but its own deadline, which is exactly how
     // `project.add` over a relay came to report itself as a timeout.
+    let advertised: crate::models::AdvertisedModels = {
+        let registry = Arc::clone(&registry);
+        let advertising = Arc::clone(&advertising_store);
+        Arc::new(move || advertisement_with_custom(&registry, &advertising))
+    };
+    let state_dir = models.state_dir().to_path_buf();
     Arc::new(crate::models::RelayModelsHost::new(
         Arc::new(host),
         models,
-        {
-            let registry = Arc::clone(&registry);
-            let advertising = Arc::clone(&advertising_store);
-            Arc::new(move || advertisement_with_custom(&registry, &advertising))
-        },
+        Arc::clone(&advertised),
         crate::projects::machine_role_resolver(manager),
         cadre_daemon_support::projects::iso_clock(),
     )
@@ -1249,7 +1305,11 @@ pub(crate) fn binding_host(
     // configured name rather than nothing.
     .with_machine_name(machine_name)
     // The same question the local socket answers, from the same registry.
-    .with_provider_executables(provider_executables(&registry)))
+    .with_provider_executables(provider_executables(&registry))
+    // And the same *verification*, from the same builder — so a machine cannot verify a vendor for
+    // the person at its keyboard and refuse to for its owner over a relay. The role rule is applied
+    // by the host, not here; see `RelayModelsHost::with_provider_probe`.
+    .with_provider_probe(provider_probe(&registry, advertised, state_dir)))
 }
 
 /// `resolveSpawnTarget`, as the manager's injected resolver.
