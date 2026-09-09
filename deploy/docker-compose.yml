@@ -565,8 +565,24 @@ services:
             echo "$$bucket_var must be 3-63 characters; refusing" >&2
             exit 1
           fi
-          mkdir -p "/data/$$bucket_name"
+          # Checked, because this shell has no `set -e`: an unchecked mkdir that failed - a
+          # regular file already at that path, a read-only or full volume - let the next call
+          # and then `exec minio` run anyway, and MinIO came up healthy with a bucket that does
+          # not exist. Every service then starts, and the first archive write is where it
+          # surfaces. Raised by an independent review pass.
+          mkdir -p "/data/$$bucket_name" || {
+            echo "$$bucket_var=$$bucket_name could not be created under /data; refusing" >&2
+            exit 1
+          }
         }
+        # One bucket for both would be accepted by everything above and is wrong: cadre-archives
+        # holds end-to-end-encrypted transcript chunks under a retention sweep and the registry's
+        # holds public artefacts nothing sweeps, so sharing a name puts plugin packages inside the
+        # archive lifecycle rule. Refused here, where the two names are side by side.
+        if [ -n "$$S3_BUCKET" ] && [ "$$S3_BUCKET" = "$$S3_REGISTRY_BUCKET" ]; then
+          echo "S3_BUCKET and S3_REGISTRY_BUCKET name the same bucket ($$S3_BUCKET); refusing" >&2
+          exit 1
+        fi
         provision_bucket S3_BUCKET "$$S3_BUCKET"
         provision_bucket S3_REGISTRY_BUCKET "$$S3_REGISTRY_BUCKET"
         exec minio server /data --console-address :9001
