@@ -2697,17 +2697,21 @@ function workbenchScenario(
     /** Which switcher entry the window is scoped to; the model's own default when absent. */
     activeProjectKey?: string;
     /**
-     * Register **no** project, so the chat is one running in a directory nobody registered.
+     * Answer the project list **empty**, so the chat is one running in a directory nobody
+     * registered.
      *
-     * This is the only state that produces a **chat**-anchored plugin tab. With a project on the
-     * machine the Store deliberately prefers the *project* anchor, so a project-capable tool
-     * survives a chat switch (`PluginStorePage`'s `openEditor`; its own "uses project scope only
-     * when the daemon supports it" test pins both directions). Dropping only the chat's
-     * `projectId` is not enough -- the chat's directory *is* the project's, and the Store's
-     * preference is per machine rather than per chat, so the project is still offered.
+     * For a plugin like Asset Studio, whose editor accepts a project, this is what leaves the
+     * Store a **chat** anchor to open: with an eligible project checkout on the machine it
+     * deliberately prefers the *project*, so a project-capable tool survives a chat switch
+     * (`PluginStorePage`'s `openEditor`; its own "uses project scope only when the daemon supports
+     * it" test pins both directions). It is not the only way to make that preference fall through
+     * -- a contribution not offered at project scope, or a target the availability check rejects,
+     * does it too -- but it is the one a fixture can arrange without also disabling the plugin or
+     * ageing the daemon. Dropping only the chat's `projectId` does not work: the chat's directory
+     * *is* the project's, and the preference is per machine rather than per chat.
      *
-     * Implies no `openFile`: the workspace roots come from the project, so there is nothing the
-     * `cadre://` provider is allowed to read.
+     * Rejects the options that only mean something with a project rather than silently ignoring
+     * them, so a future scenario cannot half-configure itself.
      */
     noProject?: boolean;
     /**
@@ -2792,6 +2796,17 @@ function workbenchScenario(
     remoteMachine?: boolean;
   },
 ): ReactElement {
+  // Refused at the fixture rather than ignored: with no project there are no workspace roots, so a
+  // file cannot be opened, `extraPluginProject` has nothing to add to, and `activeProjectKey` would
+  // name a project the list never carried. Each combination would otherwise produce a scenario that
+  // renders but means nothing, which is how fixtures rot (found by an outside review).
+  if (options.noProject) {
+    const conflicting = (["openFile", "openDirtyFile", "chooseFile", "extraPluginProject", "activeProjectKey"] as const)
+      .filter((key) => options[key] !== undefined && options[key] !== false);
+    if (conflicting.length > 0) {
+      throw new Error(`workbenchScenario: noProject cannot be combined with ${conflicting.join(", ")}`);
+    }
+  }
   const { store, controller, mock } = createScenarioContext(options);
   if (options.remoteMachine) {
     // Before any seeding, so the machines, the session and the roster all land in the relay context.
@@ -2846,10 +2861,16 @@ function workbenchScenario(
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
   // to read, so a shell with sessions and no project can open no file at all.
-  // `noProject` opts out on purpose; see its doc for the one case that needs it.
-  if (!options.noProject) {
-    store.getState().applyEvent({ type: "project.list.result", projects: [WORKBENCH_PROJECT, ...(options.extraPluginProject ? [{ ...WORKBENCH_PROJECT, projectId: "project-other", name: "Other Game", path: "C:/work/other-game" }] : [])] });
-  }
+  // `noProject` still *answers*, with an empty list: a daemon that has no projects registered is a
+  // different state from one that never replied, and skipping the event would fixture the second
+  // while claiming the first -- leaving anything that waits for discovery stuck rather than empty
+  // (found by an outside review).
+  store.getState().applyEvent({
+    type: "project.list.result",
+    projects: options.noProject
+      ? []
+      : [WORKBENCH_PROJECT, ...(options.extraPluginProject ? [{ ...WORKBENCH_PROJECT, projectId: "project-other", name: "Other Game", path: "C:/work/other-game" }] : [])],
+  });
   if (!options.noSession) {
   seedSession(
     store,

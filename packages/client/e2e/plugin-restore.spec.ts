@@ -41,18 +41,18 @@ test.describe.serial("plugin tab restore", () => {
   });
 
   /**
-   * `buddy-plugin-pane-chat-anchored`, not `buddy-plugin-pane`: with a project checkout on the
-   * machine the Store deliberately prefers the **project** anchor, so a project-capable tool
+   * `buddy-plugin-pane-chat-anchored`, not `buddy-plugin-pane`: with an eligible project checkout
+   * on the machine the Store deliberately prefers the **project** anchor, so a project-capable tool
    * survives a chat switch (`PluginStorePage`'s `openEditor`). A tab anchored that way is not the
    * chat's and correctly outlives it, so this case was asserting the opposite of the product's
-   * decision. A chat in an unregistered directory is what still produces a chat anchor.
+   * decision. An empty project list is what leaves this plugin a chat anchor to open.
    *
    * **Ends at the placeholder, and the reopen half is gone on purpose (#682).** Clicking
    * "Reopen for …" cannot succeed from here: the affordance is offered whenever the *manifest*
    * allows project scope (`PluginTabPlaceholder`'s `canReopenForProject`), but the open it performs
    * is refused unless the directory is a **registered** project (`openPlugin`'s
-   * `projectStillRegistered`) -- and a registered project on this machine is exactly what would
-   * have made the Store project-anchor instead, so the two halves cannot both hold. The button is
+   * `projectStillRegistered`) -- and registering this plugin's directory on this machine is what
+   * would have made the Store project-anchor instead, so the two halves cannot both hold. The button is
    * therefore dead in the one state that reaches it; that is a product defect, reported rather than
    * asserted either way here. What is left is the part that matters and is real: the tab is not
    * silently dropped when its chat ends (spec §6, D3).
@@ -63,6 +63,9 @@ test.describe.serial("plugin tab restore", () => {
     await openAssetStudio(page);
     const frame = page.locator('[data-cadre-plugin-pane] iframe[title="2D Asset Studio"]');
     await expect(frame).toBeVisible();
+    const before = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    const groupOf = (layout: { typeIds: string[] }[]) => layout.findIndex((group) => group.typeIds.includes("cadre.pluginEditor"));
+    expect(groupOf(before)).toBeGreaterThanOrEqual(0);
 
     await page.evaluate(() => window.__cadreWorkbench!.endSession("session-editor"));
     await expect(frame).toHaveCount(0);
@@ -70,8 +73,13 @@ test.describe.serial("plugin tab restore", () => {
     await expect(gone).toBeVisible();
     await expect(gone).toContainText("C:/work/cadre");
 
-    // The tab is still there, explaining itself: a pane that removed itself would be the silent
-    // drop this case exists to catch.
-    expect((await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).flatMap((g) => g.typeIds).filter((id) => id === "cadre.pluginEditor")).toHaveLength(1);
+    // **The same tab, where it already was** -- not an equivalent one somewhere else. Asserting
+    // only that a placeholder exists and that some group holds one plugin editor would also pass if
+    // the pane were closed and a replacement inserted elsewhere, which is the silent drop this case
+    // exists to catch (found by an outside review).
+    const after = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    expect(after.flatMap((group) => group.typeIds).filter((id) => id === "cadre.pluginEditor")).toHaveLength(1);
+    expect(groupOf(after)).toBe(groupOf(before));
+    expect(after[groupOf(after)]!.typeIds).toEqual(before[groupOf(before)]!.typeIds);
   });
 });
