@@ -1431,6 +1431,23 @@
       "type": "string",
       "minLength": 1
     },
+    "CustomModelInput": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
     "DaemonBindingInfo": {
       "type": "object",
       "properties": {
@@ -3748,21 +3765,7 @@
         "models": {
           "type": "array",
           "items": {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string",
-                "minLength": 1
-              },
-              "name": {
-                "type": "string",
-                "minLength": 1
-              }
-            },
-            "required": [
-              "id"
-            ],
-            "additionalProperties": false
+            "$ref": "#/$defs/CustomModelInput"
           }
         },
         "expectedVersion": {

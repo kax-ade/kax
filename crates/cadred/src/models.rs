@@ -1152,7 +1152,7 @@ mod tests {
             machine_id: "m-1".to_string(),
             vendor: Vendor::Claude,
             ids: vec!["claude-fable-5-1".to_string()],
-            models: Some(vec![cadre_protocol::generated::MachineModelsWriteCmdModelsItem {
+            models: Some(vec![cadre_protocol::generated::CustomModelInput {
                 id: "claude-fable-5-1".to_string(),
                 name: Some("Fable 5.1".to_string()),
             }]),

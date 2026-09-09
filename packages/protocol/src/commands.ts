@@ -4,7 +4,7 @@ import {
   FsDeleteCmd, FsListDirCmd, FsMkdirCmd, FsReadFileCmd, FsRenameCmd, FsRootsCmd, FsStatCmd,
   FsWriteFileCmd,
 } from "./fs.js";
-import { PermissionMode, ProviderAuthMode, ProviderProfileInput, RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
+import { CustomModelInput, PermissionMode, ProviderAuthMode, ProviderProfileInput, RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
 import { MentionRef } from "./mentions.js";
 import { PtyAttach, PtyDetach, PtyInput, PtyResize } from "./pty.js";
 import { SessionSearchCmd } from "./search.js";
@@ -733,9 +733,7 @@ export const MachineModelsWriteCmd = z.object({
    * A `name` is optional per entry, because an id is a perfectly good thing to call a model and
    * forcing a name would make the add form refuse a paste.
    */
-  models: z
-    .array(z.object({ id: z.string().min(1), name: z.string().min(1).optional() }))
-    .optional(),
+  models: z.array(CustomModelInput).optional(),
   /**
    * The `modelVersions` entry for `vendor` that came with the list this replace was computed from.
    *

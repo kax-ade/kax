@@ -206,6 +206,29 @@ export const MachineModel = z.object({
 export type MachineModel = z.infer<typeof MachineModel>;
 
 /**
+ * **One model a person added by hand, as a write** — an id and, optionally, what to call it.
+ *
+ * The write counterpart of the `custom`-sourced {@link MachineModel}, and the reason the name is
+ * here at all: a harvested model arrives with a `label` a picker shows, and a hand-added id had
+ * none, so the daemon filled `label` with the id and `claude-fable-5-1` rendered as a bare slug
+ * beside "Sonnet 5".
+ *
+ * `name` is optional because an id is a perfectly good thing to call a model, and requiring one
+ * would make an add form refuse a paste. It is stored beside the id in `~/.cadre/config.json` and
+ * read back as {@link MachineModel.label}, so one rendering path serves both kinds of row.
+ *
+ * See {@link MachineModelsWriteCmd.models} for how this reaches the daemon and why it did not
+ * simply widen `ids`.
+ */
+export const CustomModelInput = z.object({
+  /** Exactly what a spawn sends as its `model`. */
+  id: z.string().min(1),
+  /** What a picker shows. Absent means the id is the label. */
+  name: z.string().min(1).optional(),
+});
+export type CustomModelInput = z.infer<typeof CustomModelInput>;
+
+/**
  * The model advertisement field, spelled once and shared by the three messages that carry it:
  * `daemon.info.result` (local), `uplink.hello` (daemon -> relay) and `MachineInfo` (relay -> client).
  *

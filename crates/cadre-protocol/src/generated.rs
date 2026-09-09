@@ -1448,6 +1448,16 @@ impl CommandsListResult {
 /// `#/$defs/ConversationId`
 pub type ConversationId = String;
 
+/// `#/$defs/CustomModelInput`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CustomModelInput {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub name: Option<String>,
+}
+
 /// `#/$defs/DaemonBindingInfo`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -3586,7 +3596,7 @@ pub struct MachineModelsWriteCmd {
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub models: Option<Vec<MachineModelsWriteCmdModelsItem>>,
+    pub models: Option<Vec<CustomModelInput>>,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
     pub r#type: String,
@@ -3596,16 +3606,6 @@ pub struct MachineModelsWriteCmd {
 impl MachineModelsWriteCmd {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "machine.models.write";
-}
-
-/// `MachineModelsWriteCmd.models[]`
-///
-/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct MachineModelsWriteCmdModelsItem {
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub name: Option<String>,
 }
 
 /// `#/$defs/MachineNameReadCmd`
