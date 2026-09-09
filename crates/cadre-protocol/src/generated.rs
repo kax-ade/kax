@@ -3585,6 +3585,8 @@ pub struct MachineModelsWriteCmd {
     pub ids: Vec<String>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub models: Option<Vec<MachineModelsWriteCmdModelsItem>>,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
     pub r#type: String,
@@ -3594,6 +3596,16 @@ pub struct MachineModelsWriteCmd {
 impl MachineModelsWriteCmd {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "machine.models.write";
+}
+
+/// `MachineModelsWriteCmd.models[]`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineModelsWriteCmdModelsItem {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub name: Option<String>,
 }
 
 /// `#/$defs/MachineNameReadCmd`
@@ -3924,6 +3936,8 @@ impl MachinePluginsSetEnabledCmd {
 pub struct MachineProvider {
     #[serde(rename = "activeProfileId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub active_profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub executable: Option<ProviderExecutable>,
     pub mode: ProviderAuthMode,
     #[serde(default = "default_machine_provider_profiles")]
     pub profiles: Vec<ProviderProfile>,
@@ -6022,6 +6036,21 @@ impl<'de> serde::Deserialize<'de> for ProviderAuthMode {
     }
 }
 
+
+/// `#/$defs/ProviderExecutable`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderExecutable {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub raw: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub version: Option<String>,
+}
 
 /// `#/$defs/ProviderProfile`
 ///

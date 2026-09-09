@@ -753,6 +753,60 @@ export const ProviderSettingsFile = z.object({
 });
 export type ProviderSettingsFile = z.infer<typeof ProviderSettingsFile>;
 
+/**
+ * **Which program this machine would launch for a vendor, and which build of it.**
+ *
+ * # Why it is a wire field and not a client-side guess
+ *
+ * Because the client cannot know either half. The path is the resolver's answer — `CADRE_CLAUDE_PATH`
+ * outranks a `PATH` walk, a version manager may put a shim in front, and on Windows the same name
+ * resolves differently per `PATHEXT` entry — and the version is a `--version` call on that path.
+ * Both live in the daemon, both were already measured there
+ * (`cadre_adapter::availability::AvailabilityProbe` memoises the path;
+ * `cadre_adapter::version::VersionProbe` memoises the version on the pair *(path, size+mtime)*), and
+ * neither had any way to reach a reader.
+ *
+ * # Why a reader needs it
+ *
+ * It is the fact that turns "claude is broken" into "claude moved", which is the entire argument
+ * `cadre_adapter::version`'s header makes. On this page specifically it answers two questions the
+ * rest of it cannot: *which* of the several `claude` installations on this box is CADRE using, and
+ * is the model list I am looking at from the build I just upgraded to. `claude` **updates itself in
+ * place**, so the second question is asked far more often than it looks.
+ *
+ * # Absence, and the two kinds of it
+ *
+ * The whole object absent means **this daemon does not report it** — an older build, the same
+ * contract {@link MachineProvider.settingsFile} keeps. A daemon that does report it sends the object
+ * even when the vendor is not installed, with {@link ProviderExecutable.detail} carrying the
+ * resolver's own sentence; "nothing is installed here, and here is what was looked for" is a strictly
+ * better answer than silence, and it is the same reasoning `VendorUnavailable` is built on.
+ *
+ * **Never a credential.** A path and a version string are not secrets, and nothing else is carried.
+ */
+export const ProviderExecutable = z.object({
+  /**
+   * The program that would be launched — absolute where it was resolved, and otherwise the bare
+   * name the OS is left to find (which is `codex`'s last resort and cannot be made absolute).
+   *
+   * Absent when the vendor could not be resolved at all, in which case {@link detail} says why.
+   */
+  path: z.string().min(1).optional(),
+  /** The `major.minor.patch` read out of `--version`. Absent when none could be read. */
+  version: z.string().optional(),
+  /**
+   * The `--version` line verbatim, which carries more than the number — `claude` names the product
+   * in it. Absent when the probe could not run the binary.
+   */
+  raw: z.string().optional(),
+  /**
+   * Why there is no path or no version: the resolver's failure message, or the reason `--version`
+   * could not be read. Absent when there is nothing to explain.
+   */
+  detail: z.string().optional(),
+});
+export type ProviderExecutable = z.infer<typeof ProviderExecutable>;
+
 /** One vendor's whole provider configuration on one machine: how it authenticates, and with what. */
 export const MachineProvider = z.object({
   vendor: Vendor,
@@ -767,6 +821,12 @@ export const MachineProvider = z.object({
    * file for this vendor (gemini) or when the daemon is older than the field.
    */
   settingsFile: ProviderSettingsFile.optional(),
+  /**
+   * Which program this machine would launch for this vendor, and which build of it. Absent when the
+   * daemon is older than the field — see {@link ProviderExecutable} on why the object is still sent
+   * for a vendor that is not installed.
+   */
+  executable: ProviderExecutable.optional(),
 });
 export type MachineProvider = z.infer<typeof MachineProvider>;
 

@@ -287,6 +287,185 @@ pub fn merge_builtin_floor(advertisement: &mut AdapterAdvertisement) {
     }
 }
 
+/// The most models one endpoint may contribute to a vendor's list.
+///
+/// `cadre_adapter::models::MAX_MODELS_PER_VENDOR`, because this list lands in the very same catalog
+/// the vendor harvest writes to and is copied onto every `daemon.info` answer and every
+/// `uplink.hello` from there. `crate::discovery` has its own, smaller cap for its own reason — what
+/// a *profile* can store — so this is a second fence on a second destination rather than a repeat.
+const MAX_ENDPOINT_MODELS: usize = cadre_adapter::models::MAX_MODELS_PER_VENDOR;
+
+/// The longest harvest `detail` this module will compose.
+///
+/// `cadre_adapter::models::MAX_MODEL_STRING_BYTES`, and the reason to truncate here rather than let
+/// the catalog apply it is that the catalog **drops** an over-long detail entirely. A
+/// `DiscoveryFailure` sentence is deliberately long (`Unauthorized`'s names the header and runs to
+/// about 250 characters), so a composed one that also carries the CLI's can pass 512 — and the
+/// reader would then get the outcome with no explanation at all, which is the state this whole field
+/// exists to end.
+const MAX_DETAIL_BYTES: usize = cadre_adapter::models::MAX_MODEL_STRING_BYTES;
+
+/// Trim to [`MAX_DETAIL_BYTES`] on a character boundary, marking that something was cut.
+fn bounded_detail(text: String) -> String {
+    if text.len() <= MAX_DETAIL_BYTES {
+        return text;
+    }
+    let mut end = MAX_DETAIL_BYTES - 1;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
+/// What an endpoint's answer becomes in the machine's model list.
+///
+/// **The `default` sentinel is prepended**, and it is not decoration. A successful harvest makes
+/// [`merge_builtin_floor`] skip the floor for that vendor — correctly, since the floor exists for
+/// machines with nothing better — and the floor is where `default` comes from. Without this line an
+/// endpoint harvest would *remove* the ability to spawn without pinning a model, which is the most
+/// common spawn there is and the one thing `BUILTIN_MODELS` says a table must never take away.
+///
+/// It is also not an invention: claude's own `initialize` reply lists `value: "default"` as its
+/// first entry, so this is the same row from the same position, taken from
+/// `builtin_models` so its label and description are spelled in exactly one place.
+///
+/// `source` is `Vendor` rather than a variant of its own. [`cadre_protocol::generated::ModelSource`]
+/// is a closed enum on a wire the Go relay decodes field by field, so a third value would make a
+/// newer daemon's whole advertisement unparseable to an older client — #406 refused that and so does
+/// this. The endpoint *is* the vendor's side of the conversation, which is the honest reading anyway.
+fn endpoint_models(vendor: Vendor, found: &crate::discovery::Discovered) -> Vec<MachineModel> {
+    let mut out: Vec<MachineModel> = cadre_protocol::builtin_models::builtin_models(vendor)
+        .into_iter()
+        .filter(|model| model.id == crate::paths::DEFAULT_MODEL_SENTINEL)
+        .collect();
+    for model in found.models.iter().take(MAX_ENDPOINT_MODELS) {
+        if model.id == crate::paths::DEFAULT_MODEL_SENTINEL {
+            continue;
+        }
+        out.push(MachineModel {
+            vendor,
+            id: model.id.clone(),
+            // The endpoint's own name where it gave one, and the id otherwise — the fallback
+            // `claude_models_from_initialize` makes, so no picker ever renders a blank row.
+            label: model.label.clone().unwrap_or_else(|| model.id.clone()),
+            description: None,
+            source: ModelSource::Vendor,
+        });
+    }
+    out
+}
+
+/// **Harvest one vendor's models from its provider endpoint *and* its CLI, and file one outcome.**
+///
+/// # Why the endpoint is asked at all
+///
+/// Because it is the only party that will actually refuse an id. Measured 2026-09-09 against this
+/// development machine's `ANTHROPIC_BASE_URL`: the endpoint serves 39 ids, among them
+/// `claude-fable-5-1` and `claude-opus-4-7`, while the CLI's handshake offers six short aliases. A
+/// menu built from the CLI alone cannot name most of what the machine can actually run.
+///
+/// # Why the CLI is still asked
+///
+/// Because it is the only source of everything that is *not* an id: the `default` sentinel, the
+/// `sonnet`/`opus` aliases, the `[1m]` long-context variants that
+/// `packages/client/src/components/modelIdentity.ts` reads a context-window switch off, and the
+/// vendor's display labels. It is also the only source at all for a CLI-OAuth user, who has no API
+/// key for an endpoint to authenticate. So the two are **unioned**, which
+/// `ModelCatalog::for_vendor` does for free by de-duplicating across keys.
+///
+/// # One outcome for two attempts
+///
+/// The half that matters is "does this machine now have a list", so the outcome is `Ok` when
+/// **either** source produced one, and the losing half is named in the `detail` rather than
+/// swallowed. Left to itself each half would file its own, and the last writer would become the
+/// whole story — an endpoint that answered 39 ids followed by a `claude` that is not installed would
+/// report `vendor-error` over a perfectly good list, and `merge_builtin_floor` would then paste the
+/// floor back on top of it.
+///
+/// `cli` resolves to what the CLI harvest filed, or `None` when this machine has no adapter to ask.
+/// It is awaited **after** the endpoint request, so a machine with a working endpoint has its list
+/// before the slower of the two even starts.
+pub async fn harvest_with_endpoint(
+    providers: &crate::providers::ProvidersStore,
+    transport: &(dyn cadre_archive::HttpTransport + Send + Sync),
+    catalog: &cadre_adapter::models::ModelCatalog,
+    vendor: Vendor,
+    cli: impl std::future::Future<Output = Option<cadre_protocol::generated::ModelHarvestOutcome>>,
+) {
+    use cadre_protocol::generated::ModelHarvestOutcome;
+
+    // **The endpoint first, and its outcome deliberately not filed yet.** `record_list` writes the
+    // list and nothing else; the outcome is settled below, once both halves have reported.
+    let mut endpoint_note: Option<String> = None;
+    let mut endpoint_count: Option<usize> = None;
+    if let Some((base_url, token)) = providers.harvest_endpoint(vendor) {
+        match crate::discovery::discover(transport, &base_url, token.as_deref()).await {
+            Ok(found) => {
+                let models = endpoint_models(vendor, &found);
+                let count = found.models.len();
+                // Keyed by the **redacted** URL, so nothing that could carry a credential enters a
+                // map whose keys are iterated for the advertisement. No stamp: there is no file to
+                // `stat`, which is the case `ModelCatalog::get` keeps an entry for.
+                if catalog.record_list(
+                    vendor,
+                    &format!("endpoint:{}", found.endpoint),
+                    None,
+                    models,
+                ) {
+                    endpoint_count = Some(count);
+                }
+                endpoint_note = Some(format!("{count} from {}", found.endpoint));
+            }
+            // The sentence is `DiscoveryFailure`'s, which never carries the token, the transport's
+            // own error or a byte of the response body. `crate::discovery`'s header is the fence.
+            Err((failure, endpoint)) => endpoint_note = Some(failure.message(&endpoint)),
+        }
+    }
+
+    let cli_outcome = cli.await;
+    // Read back what the CLI filed rather than re-deriving it: its sentence is the useful half
+    // ("claude did not answer control_request/initialize within 30s") and only it knows.
+    let cli_detail = catalog.harvest_of(vendor).and_then(|harvest| harvest.detail);
+
+    let endpoint_ok = endpoint_count.is_some();
+    let cli_ok = cli_outcome.as_ref() == Some(&ModelHarvestOutcome::Ok);
+    if !endpoint_ok && endpoint_note.is_none() {
+        // No endpoint configured, so there is nothing to reconcile and the CLI's own filing stands
+        // exactly as it did before this function existed. The most common case on a machine signed
+        // in through the vendor's own CLI login.
+        return;
+    }
+
+    let detail = match (endpoint_ok, cli_ok) {
+        // Both spoke. Say so plainly; the endpoint's count is the interesting number.
+        (true, true) => endpoint_note.map(|note| format!("{note}, plus the local CLI's own list")),
+        // The endpoint answered and the CLI did not. The list is good and the reader still gets to
+        // know that half of it is missing — which is why the CLI's sentence is carried over.
+        (true, false) => Some(match cli_detail {
+            Some(why) => format!("{}. The local CLI did not answer: {why}", endpoint_note.unwrap_or_default()),
+            None => endpoint_note.unwrap_or_default(),
+        }),
+        // The CLI answered and the endpoint did not. Still `Ok` — there is a list — with the
+        // endpoint's refusal named, because "your gateway rejected this token" is the actionable
+        // half and it would otherwise be invisible.
+        (false, true) => endpoint_note.map(|note| format!("The endpoint was not read: {note}")),
+        // Neither. Keep whatever the CLI concluded and add the endpoint's sentence to it.
+        (false, false) => Some(match cli_detail {
+            Some(why) => format!("{why} The endpoint was not read either: {}", endpoint_note.unwrap_or_default()),
+            None => format!("The endpoint was not read: {}", endpoint_note.unwrap_or_default()),
+        }),
+    };
+    let outcome = if endpoint_ok || cli_ok {
+        ModelHarvestOutcome::Ok
+    } else {
+        // The CLI's own verdict where it has one — a timeout and an uninstalled binary are
+        // different afternoons. `VendorError` where nothing ran at all, which is what an endpoint
+        // that refused on a machine with no adapter for the vendor amounts to.
+        cli_outcome.unwrap_or(ModelHarvestOutcome::VendorError)
+    };
+    catalog.record_outcome(vendor, outcome, detail.map(bounded_detail));
+}
+
 /// A vendor wire name back to its enum. `None` for anything the protocol does not name.
 fn vendor_from_wire(name: &str) -> Option<Vendor> {
     [Vendor::Claude, Vendor::Codex, Vendor::Gemini]
@@ -506,6 +685,17 @@ pub type AdvertisedModels = Arc<dyn Fn() -> AdapterAdvertisement + Send + Sync>;
 /// Boxed and pinned because the trait method behind it is `async` and the host stores this behind a
 /// `dyn`. It resolves when the harvest has been *filed*, so the caller can read the advertisement
 /// straight afterwards and see the new answer rather than the one it replaced.
+/// Name the program each vendor would be launched with, and its dated version where one is known.
+///
+/// A closure rather than the [`cadre_daemon::AdapterRegistry`] itself, matching
+/// [`AdvertisedModels`] and for the same reason: the host is handed the question it can ask rather
+/// than the machinery that answers it. `daemon.rs` owns the registry, beside the advertisement.
+///
+/// **Synchronous, and that is a constraint rather than a convenience** — see
+/// `crate::providers::read_executables`, which explains why the version behind this is a memo
+/// lookup and never a `--version` call.
+pub type ProviderExecutables = Arc<dyn Fn() -> crate::providers::Executables + Send + Sync>;
+
 pub type RefreshModels = Arc<
     dyn Fn(
             Option<cadre_protocol::generated::Vendor>,
@@ -533,6 +723,9 @@ pub struct RelayModelsHost {
     /// built without one -- every test that does not exercise the setting -- must not have to
     /// invent a state directory and an uplink broadcast to say so.
     machine_name: Option<Arc<crate::machine_name::MachineNameStore>>,
+    /// Names the program each vendor would be launched with, for this binding's Providers page.
+    /// Optional and absent-means-omitted, exactly as on `DaemonHost` — see there.
+    provider_executables: Option<ProviderExecutables>,
     role_for: crate::projects::ProjectRoleResolver,
     now: cadre_daemon_support::projects::Clock,
 }
@@ -557,7 +750,15 @@ impl RelayModelsHost {
         role_for: crate::projects::ProjectRoleResolver,
         now: cadre_daemon_support::projects::Clock,
     ) -> Self {
-        Self { inner, store, advertised, machine_name: None, role_for, now }
+        Self {
+            inner,
+            store,
+            advertised,
+            machine_name: None,
+            provider_executables: None,
+            role_for,
+            now,
+        }
     }
 
     /// Also answer `machine.name.read` and `machine.name.write` over this binding.
@@ -571,6 +772,17 @@ impl RelayModelsHost {
         store: Arc<crate::machine_name::MachineNameStore>,
     ) -> Self {
         self.machine_name = Some(store);
+        self
+    }
+
+    /// Report which program each vendor would be launched with over this binding too.
+    ///
+    /// **The same closure the local socket is given**, deliberately: a machine that named one
+    /// `claude` to the person at its keyboard and another to a relay client would be the defect the
+    /// shared `advertised` closure exists to prevent, one field along.
+    #[must_use]
+    pub fn with_provider_executables(mut self, executables: ProviderExecutables) -> Self {
+        self.provider_executables = Some(executables);
         self
     }
 }
@@ -627,9 +839,14 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
                 // second answer to "who may change this machine's configuration".
                 let advertised = Arc::clone(&self.advertised);
                 let providers = crate::providers::ProvidersStore::new(self.store.state_dir());
+                // Read here rather than inside `answer`, and synchronously — see
+                // `crate::providers::read_executables`, and `DaemonHost`'s copy of this line.
+                let executables =
+                    self.provider_executables.as_ref().map(|read| read()).unwrap_or_default();
                 if let Some(event) = crate::providers::answer(
                     &providers,
                     &move || advertised(),
+                    &executables,
                     may_write,
                     &*self.now,
                     &command,
@@ -970,7 +1187,8 @@ mod tests {
             r#type: cadre_protocol::generated::MachineModelsWriteCmd::TYPE.to_string(),
             machine_id: "m-1".to_string(),
             vendor: Vendor::Claude,
-            ids: ids.iter().map(|s| (*s).to_string()).collect(),
+            ids: ids.iter().map(|s| (*s).to_string()).collect(),
+            models: None,
             default_model: None,
             expected_version: expected.map(str::to_string),
             request_id: Some("w-1".to_string()),
@@ -1266,7 +1484,8 @@ mod tests {
             r#type: cadre_protocol::generated::MachineModelsWriteCmd::TYPE.to_string(),
             machine_id: "m-1".to_string(),
             vendor: Vendor::Claude,
-            ids: Vec::new(),
+            ids: Vec::new(),
+            models: None,
             default_model: default_model.map(str::to_string),
             expected_version: None,
             request_id: Some("w-1".to_string()),

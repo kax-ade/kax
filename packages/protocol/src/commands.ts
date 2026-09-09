@@ -698,8 +698,44 @@ export const MachineModelsWriteCmd = z.object({
   /** Which machine to configure. See {@link MachineModelsReadCmd}. */
   machineId: MachineId,
   vendor: Vendor,
-  /** The complete set of user-added ids for `vendor`. An empty array removes them all. */
+  /**
+   * The complete set of user-added ids for `vendor`. An empty array removes them all.
+   *
+   * **Still required, and still the same list {@link MachineModelsWriteCmd.models} carries.** A
+   * client sends both; see that field for why.
+   */
   ids: z.array(z.string().min(1)),
+  /**
+   * The same list, **with a name per entry** — and the field that lets a custom row look like every
+   * other one.
+   *
+   * A harvested model arrives with a `label` a picker shows ({@link MachineModel.label}), and a
+   * hand-added id had none: the daemon filled `label` with the id, so `claude-fable-5-1` rendered as
+   * a bare slug beside "Sonnet 5". This is the name, stored beside the id in `config.json` and read
+   * back as that same `label`, so one code path renders both.
+   *
+   * # Why a second field rather than widening `ids`
+   *
+   * Because `ids` is on a wire the Go relay and the Rust daemon decode field by field from an emitted
+   * JSON Schema. Turning its items into a `string | object` union would make every consumer of the
+   * artifact parse a `oneOf` — for a field whose old form still has to work — and {@link ModelSource}
+   * has already refused exactly that shape of change once (#406). Two fields degrade in both
+   * directions instead, which is the property that matters:
+   *
+   * - a **newer client** against an **older daemon** sends both; the daemon ignores this one and
+   *   stores the ids, which is precisely what it did before the field existed;
+   * - an **older client** against a **newer daemon** sends `ids` alone, and the daemon stores them
+   *   unnamed. No name is invented for them.
+   *
+   * When it is present it is **authoritative**, and a daemon that reads it ignores `ids` — sending
+   * disagreeing lists is a client bug, and picking the richer one is the reading that loses nothing.
+   *
+   * A `name` is optional per entry, because an id is a perfectly good thing to call a model and
+   * forcing a name would make the add form refuse a paste.
+   */
+  models: z
+    .array(z.object({ id: z.string().min(1), name: z.string().min(1).optional() }))
+    .optional(),
   /**
    * The `modelVersions` entry for `vendor` that came with the list this replace was computed from.
    *
