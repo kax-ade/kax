@@ -70,9 +70,22 @@ impl HttpResponse {
 pub trait HttpTransport: Send + Sync {
     /// Perform one request.
     ///
-    /// Returning [`crate::error::ArchiveError::Transport`] means "the exchange did not happen";
+    /// Returning [`crate::error::ArchiveError::Transport`] or [`crate::error::ArchiveError::Timeout`]
+    /// means no response was received;
     /// a server that answered — with anything, including a 500 — must come back as `Ok` with
     /// that status. [`crate::archiver::SessionArchiver`] distinguishes the two: a 4xx is a
     /// decision it must not retry, a transport failure is a blip it must.
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse>;
+
+    /// Override the complete-request deadline. Concrete transports must override
+    /// this when `send` applies a shorter internal deadline.
+    async fn send_with_timeout(
+        &self,
+        request: HttpRequest,
+        timeout: std::time::Duration,
+    ) -> Result<HttpResponse> {
+        tokio::time::timeout(timeout, self.send(request))
+            .await
+            .map_err(|_| crate::error::ArchiveError::Timeout)?
+    }
 }

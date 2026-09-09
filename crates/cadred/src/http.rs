@@ -242,18 +242,30 @@ fn refuse_proxied(url: &str, secure: bool, proxies: &dyn ProxyConfig) -> Result<
 #[async_trait]
 impl HttpTransport for DaemonHttpTransport {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ArchiveError> {
+        self.send_with_timeout(request, REQUEST_TIMEOUT).await
+    }
+
+    async fn send_with_timeout(
+        &self,
+        request: HttpRequest,
+        timeout: std::time::Duration,
+    ) -> Result<HttpResponse, ArchiveError> {
         let target = parse(&request.url).map_err(ArchiveError::Transport)?;
         refuse_proxied(&request.url, target.secure, self.proxies.as_ref())
             .map_err(ArchiveError::Transport)?;
         tokio::time::timeout(
-            REQUEST_TIMEOUT,
+            timeout,
             self.connect_and_exchange(&target, &request, MAX_RESPONSE_BYTES),
         )
         .await
-        .map_err(|_| ArchiveError::Transport(format!("{} timed out", request.url)))?
+        .map_err(|_| ArchiveError::Timeout)?
         .map_err(|e| ArchiveError::Transport(format!("{}: {e}", request.url)))
     }
 }
+
+#[cfg(test)]
+#[path = "http_deadline_tests.rs"]
+mod deadline_tests;
 
 /// What a `GET` may bring back through [`DaemonHttpTransport::download`], and how long it may take.
 ///

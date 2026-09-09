@@ -89,6 +89,10 @@ impl Router {
             }
         }
         let mut state = current;
+        if let Some(request) = state.source_request.as_mut().filter(|r| r.elapsed_ms.is_none()) {
+            request.elapsed_ms = Some(now_ms().saturating_sub(request.started_at));
+            request.error_code = Some("CANCELLED".into());
+        }
         state.phase = "cancelled".into();
         state.server_job = None;
         state.server_status = None;
