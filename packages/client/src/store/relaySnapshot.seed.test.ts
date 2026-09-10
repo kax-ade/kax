@@ -101,6 +101,57 @@ describe("seeding a relay context from its snapshot", () => {
   });
 
   /**
+   * **The conversations come across even when no machine row does** — the single-machine case.
+   *
+   * A fix for an earlier defect returned early when the snapshot contributed no new *machine*, which
+   * is exactly what happens to somebody with one box: `markMachineReached` has already written that
+   * row, so nothing is added — and the early return threw away the sessions, the projects, the org
+   * tree and the bar's date with it. A live row, no conversations, no explanation. Found by a second
+   * review, of the fix that introduced it.
+   */
+  it("seeds the cached conversations even when every cached machine is already present", () => {
+    const store = relayStore();
+    store.getState().setRelayReachability("offline", SERVER.serverId);
+    // What `markMachineReached` leaves behind for a one-machine user.
+    store.getState().markMachineReached(SERVER.serverId, "m-1");
+    store.getState().seedRelaySnapshot(SERVER.serverId, snapshot({ takenAt: 4_000 }));
+    const state = store.getState();
+    expect(state.sessions.get("s-1")?.name).toBe("cached conversation");
+    expect(state.projects.get("p-1")?.name).toBe("cadre");
+    expect(state.snapshotTakenAt).toBe(4_000);
+    // And the live row it merged around kept its liveness and stayed out of the seeded set.
+    expect(state.machines.get("m-1")?.online).toBe(true);
+    expect(state.seededMachines.has("m-1")).toBe(false);
+  });
+
+  it("declines quietly when the snapshot has nothing this context lacks", () => {
+    const store = relayStore();
+    store.getState().setRelayReachability("offline", SERVER.serverId);
+    store.getState().seedRelaySnapshot(SERVER.serverId, snapshot());
+    const before = store.getState().snapshotTakenAt;
+    // The same snapshot again: every row and every record is already here.
+    store.getState().seedRelaySnapshot(SERVER.serverId, snapshot({ takenAt: 9_999 }));
+    expect(store.getState().snapshotTakenAt).toBe(before);
+  });
+
+  /**
+   * **A live session summary is never overwritten by the cache's copy of it.**
+   *
+   * While offline the live entries belong to the machine reached over loopback, and a week-old
+   * summary put over one of those would misreport a session that is running right now.
+   */
+  it("leaves a live session summary alone", () => {
+    const store = relayStore();
+    store.getState().setRelayReachability("offline", SERVER.serverId);
+    store.getState().applyEvent({
+      type: "session.lifecycle", sessionId: "s-1", change: "created",
+      summary: { ...session, name: "running right now" },
+    } as never);
+    store.getState().seedRelaySnapshot(SERVER.serverId, snapshot());
+    expect(store.getState().sessions.get("s-1")?.name).toBe("running right now");
+  });
+
+  /**
    * **A row for a machine this client is talking to beats the snapshot's copy of it.**
    *
    * The loopback dial routinely lands before the disk read, so an emptiness test threw the whole
@@ -144,64 +195,65 @@ describe("seeding a relay context from its snapshot", () => {
   });
 });
 
-describe("marking a relay context stale", () => {
+/**
+ * What going offline does to the roster that is already on screen.
+ *
+ * These were written against a `markContextStale` action called from the *engine's* disconnect. That
+ * action is gone: conflating the transport dropping with the relay going away was a defect in its
+ * own right (see `setRelayReachability`), and the reachability flip is the trigger now — so these
+ * cases exercise the flip, which is what production does.
+ */
+describe("going offline with a roster on screen", () => {
   afterEach(() => localStorage.clear());
 
-  it("keeps the roster and marks it seeded when the relay goes away", () => {
+  it("keeps the roster and marks it seeded", () => {
     const store = relayStore();
     store.getState().setMachines([machine("workstation")], SERVER.serverId);
-    store.getState().markContextStale(SERVER.serverId, 7_000);
+    store.getState().setRelayReachability("offline", SERVER.serverId);
     const state = store.getState();
     // Kept, not cleared. An emptied sidebar is what an outage used to amount to, and it answers
     // none of the questions a reader has at that moment.
     expect([...state.machines.keys()]).toEqual(["m-1"]);
     expect(state.machines.get("m-1")?.name).toBe("workstation");
     expect(state.seededMachines.has("m-1")).toBe(true);
-    expect(state.snapshotTakenAt).toBe(7_000);
+    expect(state.snapshotTakenAt).toBeGreaterThan(0);
   });
 
-  it("does nothing to a context with no roster to mark", () => {
+  it("has nothing to mark when there is no roster yet", () => {
     const store = relayStore();
-    store.getState().markContextStale(SERVER.serverId, 7_000);
+    store.getState().setRelayReachability("offline", SERVER.serverId);
     expect(store.getState().snapshotTakenAt).toBeUndefined();
   });
 
   /**
-   * **A second drop must not re-date data that was already stale.**
+   * **A second offline must not re-date data that was already stale.**
    *
-   * The transport can drop more than once during one outage — the loopback socket dies when the
-   * daemon restarts, and the redial announces another close. Each of those runs the teardown, and a
-   * stamp taken there would move "last synced" forward through an outage in which nothing synced:
-   * the bar would report a week-old roster as seconds old, which is worse than reporting no date.
+   * The registry socket reports a failure per backoff attempt, so this fires more than once during
+   * one outage. Re-stamping would move "last synced" forward through an outage in which nothing
+   * synced: the bar would report a week-old roster as seconds old, which is worse than no date.
    */
-  it("keeps the original date when a second drop lands during the same outage", () => {
+  it("keeps the original date across the same outage", () => {
     const store = relayStore();
+    store.getState().setRelayReachability("offline", SERVER.serverId);
     store.getState().seedRelaySnapshot(SERVER.serverId, snapshot({ takenAt: 1_000 }));
     expect(store.getState().snapshotTakenAt).toBe(1_000);
-    store.getState().markContextStale(SERVER.serverId, 9_999);
+    // A flip back and away again, which is what a flapping relay produces.
+    store.getState().setRelayReachability("online", SERVER.serverId);
+    store.getState().setRelayReachability("offline", SERVER.serverId);
     expect(store.getState().snapshotTakenAt).toBe(1_000);
   });
 
-  it("dates the roster from the moment it stopped being live, on the first drop", () => {
+  it("dates the roster from the moment it stopped being live", () => {
     const store = relayStore();
     store.getState().setMachines([machine("workstation")], SERVER.serverId);
-    store.getState().markContextStale(SERVER.serverId, 7_000);
-    // Live until this instant, so "as of now" is the honest answer here.
-    expect(store.getState().snapshotTakenAt).toBe(7_000);
-    // And a fresh roster makes it live again, so the next drop may re-date it.
+    store.getState().setRelayReachability("offline", SERVER.serverId);
+    const first = store.getState().snapshotTakenAt;
+    expect(first).toBeGreaterThan(0);
+    // A fresh roster makes it live again - and clears the date, which is what tells the snapshot
+    // writer that what it holds is the relay's own answer.
+    store.getState().setRelayReachability("online", SERVER.serverId);
     store.getState().setMachines([machine("workstation")], SERVER.serverId);
-    store.getState().markContextStale(SERVER.serverId, 12_000);
-    expect(store.getState().snapshotTakenAt).toBe(12_000);
-  });
-
-  it("a live roster clears the seeded set again", () => {
-    const store = relayStore();
-    store.getState().setMachines([machine("workstation")], SERVER.serverId);
-    store.getState().markContextStale(SERVER.serverId, 7_000);
-    // The relay came back. A machine still absent from this answer is gone, which is why the set
-    // empties wholesale rather than being pruned row by row.
-    store.getState().setMachines([machine("workstation")], SERVER.serverId);
-    expect(store.getState().seededMachines.size).toBe(0);
+    expect(store.getState().snapshotTakenAt).toBeUndefined();
   });
 });
 

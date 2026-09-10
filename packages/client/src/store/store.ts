@@ -653,14 +653,6 @@ export interface SessionState {
    * piece of state that could disagree with it.
    */
   seedRelaySnapshot(contextId: ContextId, snapshot: RelaySnapshot): void;
-  /**
-   * The relay went away: what is held is now a *report* rather than live.
-   *
-   * The roster is deliberately **kept**. Emptying it is what an outage used to amount to, and an
-   * empty sidebar answers none of the questions a reader has at that moment - "is my machine still
-   * going", "what was in that conversation".
-   */
-  markContextStale(contextId: ContextId, takenAt: number): void;
   /** Put a cached transcript in the pane when there is no live connection to attach to. */
   seedTranscript(contextId: ContextId, sessionId: string, events: readonly SessionEventMsg[]): void;
   /**
@@ -2214,9 +2206,18 @@ export function createSessionStore(options: {
 
             Reachability is the honest trigger, and it is also the one the bar reads.
           */
-          if (ctx.machines.size > 0 && ctx.seededMachines.size === 0) {
+          if (ctx.machines.size > 0) {
             ctx.seededMachines = new Set(ctx.machines.keys());
-            ctx.snapshotTakenAt = Date.now();
+            /*
+              **Dated only if what is being marked was live.**
+
+              `snapshotTakenAt` is set by the cache and cleared by `setMachines`, so its absence is
+              exactly "everything held came from the relay" — and only then is "as of now" true. A
+              flapping relay flips online and away again without any roster landing in between, and
+              stamping on each of those would walk the date forward through an outage in which
+              nothing synced, reporting a week-old roster as seconds old.
+            */
+            ctx.snapshotTakenAt ??= Date.now();
           }
         } else {
           ctx.relayOfflineSince = undefined;
@@ -2283,44 +2284,52 @@ export function createSessionStore(options: {
         */
         const machines = new Map<string, MachineRow>(ctx.machines);
         const seeded = new Set(ctx.seededMachines);
+        let added = 0;
         for (const machine of snapshot.machines) {
           if (machines.has(machine.machineId)) continue;
           machines.set(machine.machineId, machine);
           seeded.add(machine.machineId);
+          added += 1;
         }
-        if (seeded.size === 0) return UNCHANGED;
-        ctx.machines = machines;
-        ctx.seededMachines = seeded;
-        ctx.snapshotTakenAt = snapshot.takenAt;
+        if (added > 0) {
+          ctx.machines = machines;
+          ctx.seededMachines = seeded;
+        }
+        /*
+          **The conversations come across whether or not a machine row did**, and that distinction
+          cost a whole feature for a whole class of user.
+
+          An earlier version returned early when no *machine* was added, which is precisely the
+          single-machine case: `markMachineReached` has already written the one row, so the snapshot
+          contributes no new machine — and the early return then threw away its sessions, its
+          projects, its org tree and the bar's date. The reader saw a live row, no conversations, and
+          no explanation. Raised by a second review, of the fix that introduced it.
+
+          `set` only where absent, for the rule that governs the whole module: a live answer wins.
+          While offline the live entries are the loopback machine's, and overwriting one of those
+          with a week-old summary would misreport a session that is running right now.
+        */
+        let seededRecords = added;
         for (const list of Object.values(snapshot.sessions)) {
-          for (const session of list) ctx.sessions.set(session.sessionId, session);
+          for (const session of list) {
+            if (ctx.sessions.has(session.sessionId)) continue;
+            ctx.sessions.set(session.sessionId, session);
+            seededRecords += 1;
+          }
         }
         for (const list of Object.values(snapshot.projects)) {
-          for (const project of list) ctx.projects.set(project.projectId, project);
+          for (const project of list) {
+            if (ctx.projects.has(project.projectId)) continue;
+            ctx.projects.set(project.projectId, project);
+            seededRecords += 1;
+          }
         }
+        // Nothing at all came from the cache, so there is nothing to date and nothing to publish.
+        if (seededRecords === 0 && snapshot.org === undefined) return UNCHANGED;
+        ctx.snapshotTakenAt = snapshot.takenAt;
         // Only when there is nothing better: `GET /org` is fired beside the dial and is not gated on
         // it, so a slow-but-working relay may already have answered.
         if (snapshot.org !== undefined && ctx.org === undefined) ctx.org = snapshot.org;
-      });
-    },
-    markContextStale: (contextId, takenAt) => {
-      get().patchContext(contextId, (ctx) => {
-        if (ctx.kind !== "relay" || ctx.machines.size === 0) return UNCHANGED;
-        /*
-          **Already stale stays stale-dated.**
-
-          The transport can drop more than once during one outage - the loopback socket dies when
-          the daemon restarts, and the redial announces another close - and each of those runs the
-          teardown that calls this. Re-stamping there would walk "last synced" forward through an
-          outage in which nothing synced, so a week-old roster would be reported as seconds old.
-          Worse than reporting no date at all, because it is a confident wrong answer.
-
-          Every row already seeded is the test for it: `setMachines` empties that set on the first
-          live roster, so a context whose rows are seeded is one nothing has refreshed since.
-        */
-        const alreadyStale = ctx.seededMachines.size > 0;
-        ctx.seededMachines = new Set(ctx.machines.keys());
-        if (!alreadyStale) ctx.snapshotTakenAt = takenAt;
       });
     },
     markMachineReached: (contextId, machineId, name) => {
