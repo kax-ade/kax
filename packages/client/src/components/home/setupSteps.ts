@@ -15,14 +15,21 @@
  * configuration from `machine.providers.read`'s `reference`, and folders from
  * `project.list.result`.
  *
- * # What "ready" claims, and what it does not
+ * # What each state claims, and what it does not
  *
- * The agent step reports **configured**, never *verified* (§D10). A `reference` says the vendor's
- * own files name an account or an endpoint; it does not say the token behind it still works. A
- * stale OAuth session, a revoked key and a dead proxy all read as ready here and fail at the first
- * turn. Proving otherwise needs a real turn against the resolved route, which is the deferred
- * companion spec (§8) -- so the copy this drives says "signed in", which is what the file says, and
- * never "working", which nothing here has checked.
+ * There are now two good states rather than one, and the difference is the whole of the
+ * 2026-09-09 provider-probe spec:
+ *
+ * - **`configured`** is what a `reference` proves: the vendor's own files name an account or an
+ *   endpoint. It does *not* say the token behind it still works. A stale OAuth session, a revoked
+ *   key and a dead proxy all reach this state and fail at the first turn.
+ * - **`verified`** is what a `probe` proves: a real turn against the resolved route completed. Only
+ *   this state may be described as *working*.
+ *
+ * The copy has to keep those apart, because conflating them is the exact defect the probe exists to
+ * end. What has **not** changed is what the step gates on: `agentDone` is still satisfied by
+ * `configured`, so a failed probe never blocks setup (spec §D6). It produces a warning and it
+ * disables the vendor where the choice is actually made — the new-chat picker — and nothing here.
  */
 
 import type { MachineProvider, Vendor, VendorUnavailable } from "@cadre/protocol";
@@ -57,18 +64,35 @@ export type StepState = "done" | "ready" | "waiting";
 
 export type SetupStepId = "engine" | "agent" | "folder";
 
-/** What one agent's row says, and which of the two very different problems it has. */
+/** What one agent's row says, and which of the several very different problems it has. */
 export interface AgentStatus {
   vendor: Vendor;
   /**
-   * `ready` — the daemon can launch it and its own files name a credential.
+   * `verified` — a real turn against the resolved route completed. The only state that may be
+   * called *working*.
+   * `broken` — configured, and a real turn **failed**. {@link reason} carries the vendor's own
+   * error text.
+   * `configured` — the daemon can launch it and its own files name a credential, and either nothing
+   * has verified that yet or this daemon cannot. Was called `ready` before the probe existed.
    * `no-credential` — the binary resolves, nothing is signed in.
    * `missing` — the daemon cannot launch it, with the resolver's own sentence in {@link reason}.
    * `unknown` — the machine has not said yet. Never rendered as a failure.
    */
-  state: "ready" | "no-credential" | "missing" | "unknown";
-  /** The daemon's own words for a `missing` vendor. Never composed here. */
+  state: "verified" | "broken" | "configured" | "no-credential" | "missing" | "unknown";
+  /**
+   * The daemon's own words: the resolver's sentence for a `missing` vendor, the vendor's own error
+   * for a `broken` one. **Never composed here** — a CADRE sentence in this field would throw away
+   * the only thing that tells a person what to fix.
+   */
   reason?: string;
+  /**
+   * Is a turn in flight for this vendor right now?
+   *
+   * Separate from {@link state} rather than a seventh member of it, because it is orthogonal: a
+   * vendor being re-tested still has its last verdict, and folding the two would make a **Test**
+   * press on a working vendor look momentarily like a regression.
+   */
+  probing?: boolean;
 }
 
 export interface SetupStep {
@@ -146,10 +170,50 @@ export function agentStatus(
     a state that does not exist. Checked before `providers === undefined`, so a gemini-only machine
     settles without a read having landed at all.
   */
-  if (!READS_A_REFERENCE[vendor]) return { vendor, state: "ready" };
+  const provider = providers?.find((entry) => entry.vendor === vendor);
+  const probing = provider?.probe?.state === "probing";
+  /*
+    **A verdict outranks a reference, in both directions.**
+
+    A `pass` is the strongest thing anything in CADRE can say — a turn completed — so it settles the
+    row whatever the files say, including for a vendor CADRE reads no configuration for at all. That
+    is the one case where the probe is not merely better evidence but the *only* evidence: gemini
+    has no `reference` now or ever (see `READS_A_REFERENCE`), so before this it could be judged on
+    launchability alone.
+
+    A `fail` likewise outranks a reference that says the vendor is signed in, because that is
+    precisely the state this feature exists to expose: the files name an account and the account
+    does not work.
+  */
+  if (provider?.probe?.state === "pass") {
+    return { vendor, state: "verified", ...(probing ? { probing } : {}) };
+  }
+  if (provider?.probe?.state === "fail") {
+    return {
+      vendor,
+      state: "broken",
+      ...(provider.probe.error === undefined ? {} : { reason: provider.probe.error }),
+      ...(probing ? { probing } : {}),
+    };
+  }
+  /*
+    A vendor CADRE reads nothing for is judged on launchability alone. See `READS_A_REFERENCE`: the
+    provider read cannot say anything about gemini, so waiting for it to is waiting for a state that
+    does not exist. **Checked after the probe** rather than before it — the reason it used to come
+    first was that nothing else could ever answer for such a vendor, and a probe can.
+  */
+  if (!READS_A_REFERENCE[vendor]) {
+    return { vendor, state: "configured", ...(probing ? { probing } : {}) };
+  }
+  // **After the arms above and before this one**, which is where it was: a machine that has not
+  // answered the provider read yet has said nothing about a vendor CADRE *does* read a reference
+  // for, and reporting it as signed out would be inventing a fault out of a round trip in flight.
   if (providers === undefined) return { vendor, state: "unknown" };
-  const provider = providers.find((entry) => entry.vendor === vendor);
-  return { vendor, state: hasCredential(provider) ? "ready" : "no-credential" };
+  return {
+    vendor,
+    state: hasCredential(provider) ? "configured" : "no-credential",
+    ...(probing ? { probing } : {}),
+  };
 }
 
 /** Every agent's row, in {@link SETUP_VENDORS} order. */
@@ -185,6 +249,42 @@ export function agentToOffer(agents: readonly AgentStatus[]): AgentStatus | unde
 }
 
 /**
+ * **Should the page be warning about this machine's agents, and about which of them?**
+ *
+ * Returns the vendors worth naming, empty when there is nothing to say. Two conditions, because the
+ * spec asks for two different warnings under one banner:
+ *
+ * - **nothing is set up at all** — no vendor is configured, so the list is empty and the caller
+ *   renders the "no provider is configured" copy;
+ * - **something is configured and provably broken** — one or more vendors have a failed probe, so
+ *   they are named with their own error text.
+ *
+ * A vendor that is `verified` silences neither: a machine with a working Claude and a broken Codex
+ * is a machine whose Codex is broken, and the reader picking Codex tomorrow is the person this
+ * warning is for. What a `verified` vendor *does* do is make the first condition false.
+ *
+ * **`missing` is deliberately not in here.** A vendor that is not installed is not a fault, it is an
+ * absence — the setup step already offers to install it, and warning about every uninstalled vendor
+ * would put a permanent banner on a machine that only ever wanted one agent.
+ */
+export function agentsToWarnAbout(agents: readonly AgentStatus[]): {
+  broken: readonly AgentStatus[];
+  noneConfigured: boolean;
+} {
+  const broken = agents.filter((agent) => agent.state === "broken");
+  /*
+    **`broken` counts as configured here**, which is not a contradiction: it is configured, and it
+    does not work. The two facts get two sentences, and this flag chooses between them — so folding
+    a broken vendor into "nothing is configured" would replace the vendor's own error with generic
+    copy about signing in, on a machine where somebody already has.
+  */
+  const configured = agents.some(
+    (agent) => agent.state === "verified" || agent.state === "configured" || agent.state === "broken",
+  );
+  return { broken, noneConfigured: !configured };
+}
+
+/**
  * The three steps, in order, with **at most one** `ready`.
  *
  * The invariant is produced rather than asserted: the loop hands out `ready` to the first
@@ -207,7 +307,24 @@ export function setupSteps(input: SetupInput): SetupStep[] {
     whether it is satisfied or not, and the engine being down empties the other two inputs anyway.
   */
   const engineDone = input.connected;
-  const agentDone = agentStatuses(input.machine, input.providers).some((agent) => agent.state === "ready");
+  /*
+    **Configured satisfies this, verified is not required, and `broken` counts** — spec §D6, and all
+    three halves are decisions rather than oversights.
+
+    The step's question is *is an agent set up on this machine*, and a vendor whose credential file
+    names an account is set up whatever a turn against it did. Requiring `verified` would park a
+    reader on the agent step whenever a probe failed for something they cannot fix from this page —
+    a proxy that is down, a rate limit — with a folder they had already added sitting behind it as
+    `waiting`, and the hub they were three clicks from unreachable.
+
+    The failure is not swallowed by that: it is named in the warning banner with the vendor's own
+    error, and it disables the vendor where the choice is actually made. This page is a checklist,
+    not a gate.
+  */
+  const agentDone = agentStatuses(input.machine, input.providers).some(
+    (agent) =>
+      agent.state === "verified" || agent.state === "configured" || agent.state === "broken",
+  );
   const folderDone = input.projectCount > 0;
 
   const order: { id: SetupStepId; done: boolean }[] = [

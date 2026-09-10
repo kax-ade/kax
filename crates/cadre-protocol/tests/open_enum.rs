@@ -194,10 +194,17 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     // rather than a compatibility one: `catch`-degrading an unknown mode to `ask` would have an
     // older client draw "every request goes to a person" over a session where that is false, so the
     // string is kept and `permission_mode_grants_all` is what refuses to act on it.
-    // 23 since `AgentQuestionKind`, whose openness is the extension point for questions that are
+    // Plus `AgentQuestionKind`, whose openness is the extension point for questions that are
     // not choices: `text`, `number` and `boolean` — what an MCP `elicitation/create` form needs —
     // become addable without a breaking change, and a client meeting one degrades to
     // "answer in the notes, or skip" rather than discarding a question and leaving a session
     // blocked with nothing on screen to explain why.
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 23);
+    //
+    // 24 since `ProviderProbeState`, and its openness is the compatibility argument at its sharpest
+    // because a client *acts* on this one: the value decides whether a vendor can be selected in a
+    // new chat. A closed enum meeting a newer daemon's fifth state would fail the parse and take the
+    // whole `machine.providers.result` with it — every vendor's configuration, on a page whose job
+    // is to fix exactly that. Open, an unreadable verdict degrades to "no usable verdict", which
+    // `vendorSelectable` treats as the daemon having said nothing and leaves the vendor selectable.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 24);
 }

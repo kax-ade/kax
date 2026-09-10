@@ -4965,17 +4965,24 @@ function homeScenario(
       })),
     } as never);
   }
+  const snapshot = () => ({
+    providers: setup.providers ?? [],
+    models: [],
+    harvest: undefined,
+    modelVersions: undefined,
+    providerVersions: undefined,
+    modelDefaults: undefined,
+  });
   const scenarioController: Controller = {
     ...controller,
     async readMachineProviders() {
-      return {
-        providers: setup.providers ?? [],
-        models: [],
-        harvest: undefined,
-        modelVersions: undefined,
-        providerVersions: undefined,
-        modelDefaults: undefined,
-      };
+      return snapshot();
+    },
+    // The page asks for a verdict on mount. Answering with the same seeded snapshot keeps a
+    // scenario's state exactly what it declared: a probe that invented verdicts here would make the
+    // photograph disagree with the description above it.
+    async probeMachineProviders() {
+      return snapshot();
     },
   };
   const daemon = scenarioDaemon(
@@ -12870,6 +12877,48 @@ export const SCENARIOS: Scenario[] = [
         capabilities: ["claude", "codex"],
         providers: [scenarioProvider("claude", true), scenarioProvider("codex", true)],
         projects: 2,
+      });
+    },
+  },
+  {
+    id: "local-home-broken-agent",
+    title: "Local Home - an agent that cannot answer",
+    description:
+      "Everything is configured and Claude's own files name an account, but a real test message "
+      + "came back 401. The hub is still on screen -- a failed test warns, it does not block -- and "
+      + "the banner carries the vendor's own error, a route into Providers, and a forced retry.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude"],
+        providers: [
+          {
+            ...scenarioProvider("claude", true),
+            probe: {
+              state: "fail",
+              route: "cli",
+              checkedAt: "2026-09-09T09:00:00.000Z",
+              error: "401 Unauthorized: OAuth token expired",
+            },
+          } as MachineProvider,
+        ],
+        projects: 2,
+      });
+    },
+  },
+  {
+    id: "local-home-nothing-configured",
+    title: "Local Home - no agent at all",
+    description:
+      "The other half of the same banner: nothing is signed in anywhere, so it says so in different "
+      + "words and points at the step that fixes it rather than naming an error nobody has yet.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude"],
+        providers: [scenarioProvider("claude", false)],
       });
     },
   },

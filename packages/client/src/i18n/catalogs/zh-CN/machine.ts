@@ -179,6 +179,13 @@ export const machine: Catalog["machine"] = {
       settingsFilePath_other: "读取自 {{paths}}——CADRE 从不写入它们。",
       referenceEmpty: "在这台机器上没有找到 {{vendor}} 自己的配置。",
       referenceUnreadable: "读不到 {{vendor}} 自己的配置：{{detail}}",
+      test: "测试",
+      testRunning: "正在向 {{vendor}} 发送测试消息…",
+      testUntested: "尚未测试。",
+      testPass: "通过 {{route}} 的测试消息成功 · {{at}}",
+      testFail: "通过 {{route}} 的测试消息失败 — {{reason}}",
+      testUnsupported: "这台机器的 daemon 版本过旧，无法测试供应商。",
+      testFailed: "无法测试 {{vendor}}：{{detail}}",
       referenceNone: "CADRE 不读取 Gemini 自己的任何配置，所以这里没有可显示的内容。",
       referenceUnknown: "这台机器的 daemon 不会报告 {{vendor}} 的现有配置。",
 

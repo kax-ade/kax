@@ -12,13 +12,14 @@ import {
   SelectValue,
 } from "../ui/select.js";
 import type { ModelOption } from "../useAvailableModels.js";
-import { vendorAvailability, type MachineAdvertisement } from "../SpawnModeChoice.js";
+import { type MachineAdvertisement } from "../SpawnModeChoice.js";
+import { vendorSelectable } from "./vendorSelectable.js";
 import type { SpawnPathOption } from "../session-list.js";
 import type { DraftChat } from "../../store/drafts.js";
 import { LongContextToggle } from "../LongContextToggle.js";
 import { PermissionModePicker } from "../PermissionModePicker.js";
 import { ModelIdLine } from "../ModelIdLine.js";
-import { useEndpointModels } from "../useEndpointModels.js";
+import { useEndpointModels, useProbedProviders } from "../useEndpointModels.js";
 import { MachineAccessMark } from "../MachineSharingToggle.js";
 import { ThisMachineBadge, useThisMachineId } from "../ThisMachineBadge.js";
 import {
@@ -39,6 +40,14 @@ import {
  * `␟`, so `decodeFolderValue` reads it as "not a folder" rather than as a machine called `draft`.
  */
 export const ADD_FOLDER_VALUE = "draft:add-folder";
+
+/**
+ * The sentinel value of the provider menu's `Configure providers…` entry.
+ *
+ * Spelled like {@link ADD_FOLDER_VALUE} and safe for the same reason: `:` keeps it out of the space
+ * of `Vendor` wire values, which are bare lower-case words, so it can never collide with a real one.
+ */
+export const CONFIGURE_PROVIDERS_VALUE = "draft:configure-providers";
 
 /**
  * The controls a chat needs before it can exist, on the footer row of the composer card.
@@ -79,6 +88,7 @@ export function DraftControls({
   onPatch,
   onPickFolder,
   onAddFolder,
+  onConfigureProviders,
   onLongContext,
 }: {
   draft: DraftChat;
@@ -125,6 +135,14 @@ export function DraftControls({
   onPickFolder: (machineId: string, path: string) => void;
   /** Opens the route that registers a folder. See `DraftPanel` for where that goes and why. */
   onAddFolder: () => void;
+  /**
+   * Opens this machine's Providers page — the way out of a provider the probe has refused.
+   *
+   * Optional, so a caller with nowhere to send the reader simply gets no such row rather than a
+   * button that does nothing. Owned by the panel for the same reason `onAddFolder` is: where a route
+   * goes is not a thing a control that draws a menu should know.
+   */
+  onConfigureProviders?: () => void;
   /** The 1M switch was flipped. A stored preference rather than a draft field; see the store. */
   onLongContext: (on: boolean) => void;
 }) {
@@ -151,6 +169,20 @@ export function DraftControls({
     condition under which it answers at all.
   */
   const endpoint = useEndpointModels(draft.machineId, draft.vendor, !disabled && models.length > 0);
+  /*
+    **The verdicts, and the ask that produces them** (provider-probe spec §6.2).
+
+    `useProbedProviders` rather than `useMachineProviders`, because this is the surface whose gate
+    refuses an unverified vendor: a menu that only read would disable every vendor on a machine
+    nobody had probed, with nothing here able to change it. Asking is what turns `unprobed` into a
+    state that clears in seconds. It shares the cache and the round trip with `endpoint` above, so
+    the two lines under a row and the row's own enabled state are one reading of one machine.
+
+    Not gated on `disabled`, unlike `endpoint`: a card mid-send still draws its provider menu, and a
+    verdict that arrived only for an idle card would make the enabled set change under the reader
+    the moment a send settled.
+  */
+  const providers = useProbedProviders(draft.machineId, draft.machineId !== "")?.providers;
   /*
     The value the trigger reads back, and it names the *draft's* machine rather than the group the
     option was picked from. A path only ever belongs to the machine whose draft holds it: choosing one
@@ -254,7 +286,16 @@ export function DraftControls({
           the moment of the switch, where the reader can see the model control go blank and pick again,
           rather than one control silently invalidating another.
         */
-        onValueChange={(next) => onPatch({ vendor: next as Vendor, model: undefined })}
+        onValueChange={(next) => {
+          // The sentinel is a route, not a vendor — the same shape `ADD_FOLDER_VALUE` uses in the
+          // folder menu above, and for the same reason: "go somewhere that can fix this" is one of
+          // the answers to "which provider", so it belongs in the list rather than beside it.
+          if (next === CONFIGURE_PROVIDERS_VALUE) {
+            onConfigureProviders?.();
+            return;
+          }
+          onPatch({ vendor: next as Vendor, model: undefined });
+        }}
       >
         <SelectTrigger aria-label={t("spawn.draft.providerAria")} className={TRIGGER}>
           <Bot className={COMPOSER_PILL_ICON} aria-hidden />
@@ -267,12 +308,49 @@ export function DraftControls({
             missing for a reason nobody states is indistinguishable from one that is broken, and
             `capabilities` is legitimately empty on a healthy machine until `daemon.info.result`
             lands. The ids are the wire enum and are proper nouns, so they are not translated.
+
+            **And disabled for a second reason now**: a vendor whose probe failed cannot complete a
+            turn, so offering it here would be offering a chat that ends in the vendor's own error at
+            the first prompt. `vendorSelectable` composes the two questions and states which of them
+            refused; the `description` under the row is where the answer goes, because a disabled
+            `SelectItem` has no tooltip a keyboard reader would ever reach.
           */}
-          {DRAFT_VENDORS.map((vendor) => (
-            <SelectItem key={vendor} value={vendor} disabled={!vendorAvailability(machine, vendor).available}>
-              {vendor}
+          {DRAFT_VENDORS.map((vendor) => {
+            const verdict = vendorSelectable(machine, providers, vendor);
+            return (
+              <SelectItem
+                key={vendor}
+                value={vendor}
+                disabled={!verdict.selectable}
+                description={
+                  verdict.reason === undefined ? undefined : (
+                    <span className="text-[10px] text-muted-foreground">
+                      {verdict.reason === "testing"
+                        ? t("spawn.draft.vendorTesting")
+                        : verdict.detail ?? t("spawn.draft.vendorUnusable")}
+                    </span>
+                  )
+                }
+              >
+                {vendor}
+              </SelectItem>
+            );
+          })}
+          {/*
+            **The way out, in the menu that refused.** A reader told Codex cannot be chosen has no
+            route from here to the page that would let them fix it — the machine settings are three
+            clicks away behind a name in the chat list — so the refusal would be a dead end wearing a
+            reason. Rendered only when something actually failed: a menu whose vendors all work has
+            nothing to configure from here, and a permanent extra row would make the common case
+            noisier to serve the rare one.
+          */}
+          {DRAFT_VENDORS.some(
+            (vendor) => vendorSelectable(machine, providers, vendor).reason === "failed",
+          ) ? (
+            <SelectItem value={CONFIGURE_PROVIDERS_VALUE}>
+              {t("spawn.draft.configureProviders")}
             </SelectItem>
-          ))}
+          ) : null}
         </SelectContent>
       </Select>
 

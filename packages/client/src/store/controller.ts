@@ -728,6 +728,26 @@ export interface Controller {
    */
   readMachineProviders(machineId: string): Promise<MachineProvidersSnapshot>;
   /**
+   * **Spend a turn per vendor to find out which of them actually work on this machine.**
+   *
+   * Answers with the same {@link MachineProvidersSnapshot} a read does, because the verdict rides
+   * `MachineProvider.probe` — so a caller that already renders providers needs no second shape, and
+   * the daemon broadcasts an uncorrelated copy so every other window's picker updates too.
+   *
+   * `force` is what a **Test** button sends and the only thing that should: without it a verdict
+   * still valid for the inputs that decided it is answered from the daemon's cache and costs
+   * nothing, which is what lets the home page, the provider menu and the Providers page all ask on
+   * mount between them spending at most one turn per vendor.
+   *
+   * `vendors` absent means every vendor the machine says it can launch. Naming one is how a Test
+   * press on a single row is expressed — including for a vendor the machine reports as
+   * *unavailable*, where the attempt and its error are what the reader asked for.
+   */
+  probeMachineProviders(
+    machineId: string,
+    options?: { vendors?: readonly Vendor[]; force?: boolean },
+  ): Promise<MachineProvidersSnapshot>;
+  /**
    * Replace one vendor's provider configuration, and return the state after the write.
    *
    * **Whole-list, exactly like {@link writeMachineModels}**, and with one addition that only
@@ -927,6 +947,16 @@ export interface ControllerOptions {
    * report a client timeout for a case the machine was about to explain properly.
    */
   discoveryTimeoutMs?: number;
+  /**
+   * The deadline on {@link Controller.probeMachineProviders}. Defaults to 2 minutes.
+   *
+   * Its own knob, and much longer than {@link fsTimeoutMs}, because the daemon's work here is up to
+   * three **vendor turns** run in sequence, each with its own 30s deadline (`PROBE_TIMEOUT`) —
+   * so the machine's own worst case is 90s plus the cold start of each CLI. A client deadline
+   * shorter than that would report a timeout for verdicts the daemon was about to file, and the
+   * next read would then show them arriving from nowhere.
+   */
+  providerProbeTimeoutMs?: number;
   /**
    * The deadline on {@link Controller.installMachineNode}. Defaults to 15 minutes -- a ~30 MiB
    * download from nodejs.org on whatever link the *daemon's* machine has, verified and unpacked
@@ -1153,6 +1183,10 @@ export function keyAccessHandlers(
 
 export function createController(store: StoreApi<SessionState>, engine: Engine, options: ControllerOptions = {}): Controller {
   const fsTimeoutMs = options.fsTimeoutMs ?? 10_000;
+  // Two minutes: the daemon's own worst case is three 30s vendor turns in sequence plus their cold
+  // starts, and a client that gave up first would report a timeout for verdicts it was about to be
+  // handed. See {@link ControllerOptions.providerProbeTimeoutMs}.
+  const providerProbeTimeoutMs = options.providerProbeTimeoutMs ?? 120_000;
   const installTimeoutMs = options.installTimeoutMs ?? 15 * 60_000;
   const modelRefreshTimeoutMs = options.modelRefreshTimeoutMs ?? 40_000;
   const discoveryTimeoutMs = options.discoveryTimeoutMs ?? 20_000;
@@ -2672,13 +2706,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     machineId: string,
     what: string,
     command: (requestId: string) => ClientCommandMsg,
+    /**
+     * Longer than `fsTimeoutMs` for the one `machine.providers.*` command whose work is a **vendor
+     * turn** rather than a file read — see {@link ControllerOptions.providerProbeTimeoutMs}. Every
+     * other caller here wants the shared deadline and says so by omitting this, exactly as
+     * {@link askModels}' callers do.
+     */
+    timeoutMs: number = fsTimeoutMs,
   ): Promise<MachineProvidersSnapshot> {
     return new Promise<MachineProvidersSnapshot>((resolve, reject) => {
       const requestId = nextRequestId();
       const timer = setTimeout(() => {
         pendingProviders.delete(requestId);
         reject(new Error(`${what} timeout`));
-      }, fsTimeoutMs);
+      }, timeoutMs);
       pendingProviders.set(requestId, { resolve, reject, timer, machineId, seq: ++modelsIssued });
       if (!engine.send(command(requestId))) {
         pendingProviders.delete(requestId);
@@ -4714,6 +4755,24 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         machineId,
         requestId,
       }));
+    },
+    probeMachineProviders(machineId, options) {
+      return askProviders(
+        machineId,
+        `machine.providers.probe ${machineId}`,
+        (requestId) => ({
+          type: "machine.providers.probe",
+          machineId,
+          // Spread rather than always-present, for the reason every other optional field here is:
+          // absent is a *meaning* on this command ("every vendor the machine can launch"), so a
+          // transport that serialises `undefined` as `null` would fail the daemon's parse rather
+          // than express it. Copied for the reason `writeMachineProviders` copies its profiles.
+          ...(options?.vendors === undefined ? {} : { vendors: [...options.vendors] }),
+          ...(options?.force === undefined ? {} : { force: options.force }),
+          requestId,
+        }),
+        providerProbeTimeoutMs,
+      );
     },
     writeMachineProviders(machineId, vendor, config, expectedVersion) {
       return askProviders(machineId, `machine.providers.write ${machineId}`, (requestId) => ({
