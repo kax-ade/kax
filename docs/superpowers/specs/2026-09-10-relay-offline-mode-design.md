@@ -442,6 +442,19 @@ dropped so the next person meets a decision instead of a surprise.
 - **The archive viewer, the recovery/security pages and the workspace dialog are not gated.** Each is
   a page whose job already includes rendering its own fetch failure; greying their contents would
   replace a specific message with a generic one. See `components/relayOffline.ts`.
+- **`store/context.ts` holds a raw NUL byte** (in `collapseDuplicateIdentities`'s pin key), so git
+  reports the whole file as binary and neither `git diff` nor ripgrep will show its contents. That
+  predates this change, and it is why this branch's additions to that file had to be reviewed by
+  reading the file rather than the diff. Fixing it is a **separate change**: the moment the file
+  stops being binary git normalises its line endings, and the blob is CRLF while every sibling is
+  LF — so the smallest possible fix is a 1,046-line whitespace commit, which does not belong in a
+  feature PR. Replace the NUL with `|` (as `relaySnapshot.ts` now does) in a commit of its own.
+- **`setRelayReachability("online")` un-marks every row before the roster confirms them.** Clearing
+  is what guarantees dialling resumes, and the alternative — waiting for `setMachines` — reinstates
+  "nothing dialled" whenever the roster fetch fails. The cost is a window of three HTTP round trips
+  in which the reconciler may dial a machine a stale roster still calls online; those dials fail and
+  the eviction pass cleans them up when the real roster lands. Accepted: bounded and
+  self-correcting, against a failure mode that was unbounded.
 
 ## Appendix B — Why not the alternatives
 

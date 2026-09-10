@@ -22,6 +22,16 @@ function fakeEngine() {
   const handlers = new Set<(e: DaemonEventMsg) => void>();
   const sent: ClientCommandMsg[] = [];
   const connectWithCalls: SessionTransport[] = [];
+  /**
+   * The status subscription, **which this fake used to omit** — and that omission made the headline
+   * regression test in this file vacuous.
+   *
+   * `onStatusChange` is optional on the `Engine` interface, so a fake without it silently registers
+   * no teardown at all: the disconnect path the test claimed to exercise never ran, and the
+   * assertion passed on state that was trivially true. It would have stayed green with the defect
+   * put back. Raised by a second review. `drop()` below is what drives it.
+   */
+  const statusHandlers = new Set<(status: string) => void>();
   return {
     sent,
     connectWithCalls,
@@ -33,9 +43,16 @@ function fakeEngine() {
     onBinary: () => () => {},
     canReceiveBinary: () => true,
     onEvent: (h: (e: DaemonEventMsg) => void) => { handlers.add(h); return () => handlers.delete(h); },
+    onStatusChange: (h: (status: string) => void) => {
+      statusHandlers.add(h);
+      return () => statusHandlers.delete(h);
+    },
+    lastCloseReason: () => "transport close",
     status: () => "connected" as const,
     transportInfo: () => undefined,
     fire: (e: DaemonEventMsg) => { for (const h of [...handlers]) h(e); },
+    /** The connection goes away under us, which is what runs the controller's teardown. */
+    drop: () => { for (const h of [...statusHandlers]) h("disconnected"); },
   };
 }
 
@@ -70,8 +87,14 @@ function relayStore() {
   return store;
 }
 
-/** Replace the pool's dial surface, recording what the reconciler asks for. */
-function stubPool(transport: SessionTransport) {
+/**
+ * Replace the pool's dial surface, recording what the reconciler asks for.
+ *
+ * `refuse` names machines whose dial starts and never lands — the case a stub that always resolves
+ * cannot pose, and the one where marking a row live on the strength of a *binding* rather than a
+ * connection put a machine nothing could reach under ONLINE.
+ */
+function stubPool(transport: SessionTransport, refuse = new Set<string>()) {
   const connected = new Set<string>();
   const added: string[] = [];
   const removed: string[] = [];
@@ -82,16 +105,32 @@ function stubPool(transport: SessionTransport) {
     machineReady: (machineId: string) => boolean;
     machineDialFailures: () => unknown[];
   };
-  pool.addMachine = vi.fn(async (machineId: string) => { added.push(machineId); connected.add(machineId); });
-  pool.removeMachine = vi.fn((machineId: string) => { removed.push(machineId); connected.delete(machineId); });
+  /**
+   * Machines whose dial actually landed, as opposed to merely started.
+   *
+   * The pool draws that distinction itself (`clients` gains a slot the instant a dial begins;
+   * `ready` gains the id only once `connect()` resolves) and the controller reads the second
+   * question. So the stub has to model both, or a test cannot pose a dial that failed.
+   */
+  const ready = new Set<string>();
+  pool.addMachine = vi.fn(async (machineId: string) => {
+    added.push(machineId);
+    connected.add(machineId);
+    if (!refuse.has(machineId)) ready.add(machineId);
+  });
+  pool.removeMachine = vi.fn((machineId: string) => {
+    removed.push(machineId);
+    connected.delete(machineId);
+    ready.delete(machineId);
+  });
   pool.connectedMachines = () => [...connected];
-  pool.machineReady = () => true;
+  pool.machineReady = (machineId: string) => ready.has(machineId);
   pool.machineDialFailures = () => [];
-  return { added, removed, connected };
+  return { added, removed, connected, ready };
 }
 
 /** A controller over a stubbed pool, with every background timer silenced. */
-async function rig(store: ReturnType<typeof relayStore>) {
+async function rig(store: ReturnType<typeof relayStore>, refuse?: Set<string>) {
   const engine = fakeEngine();
   const controller = createController(store, engine as never, {
     fsTimeoutMs: 60_000,
@@ -100,7 +139,7 @@ async function rig(store: ReturnType<typeof relayStore>) {
     fetchImpl: (async () => ({ ok: false, status: 500, json: async () => ({}) })) as unknown as typeof fetch,
   });
   await controller.connectRelayFanout();
-  return { controller, engine, pool: stubPool(engine.connectWithCalls[0]!) };
+  return { controller, engine, pool: stubPool(engine.connectWithCalls[0]!, refuse) };
 }
 
 /**
@@ -258,14 +297,23 @@ describe("the fan-out while the relay is unreachable", () => {
    */
   it("keeps dialling after a transport drop that the relay had nothing to do with", async () => {
     const store = relayStore();
-    const { controller, pool } = await rig(store);
+    const { controller, engine, pool } = await rig(store);
     store.getState().setRelayReachability("online", SERVER.serverId);
     store.getState().setMachines([machine(LOCAL), machine(REMOTE)], SERVER.serverId);
     await vi.waitFor(() => expect([...pool.added].sort()).toEqual([LOCAL, REMOTE]));
 
-    // The engine reports the connection gone while the relay is still answering. Nothing about the
-    // roster has changed, so nothing about it should be marked.
+    /*
+      **The connection goes away under us while the relay is still answering** — a relay restart, or
+      one machine's daemon restarting. This is the line the test was missing: without a status
+      subscription on the fake engine the teardown never ran, and the assertion below was trivially
+      true. It would have passed with the defect restored.
+    */
+    engine.drop();
+
+    // Nothing about the roster has changed, so nothing about it may be marked. Marking here is what
+    // stopped the reconciler ever dialling again, with a green relay and a full sidebar.
     expect(store.getState().seededMachines.size).toBe(0);
+    expect(store.getState().snapshotTakenAt).toBeUndefined();
 
     // A fresh pool, as the redial builds - and it must still find both machines worth dialling.
     const second = await rig(store);
@@ -300,7 +348,7 @@ describe("the fan-out while the relay is unreachable", () => {
     controller.dispose?.();
   });
 
-  it("does not invent a row for a machine it never reached", async () => {
+  it("invents no row when the daemon names no machine on this relay", async () => {
     const store = relayStore();
     const { controller } = await rig(store);
     store.getState().setRelayReachability("offline", SERVER.serverId);
@@ -309,6 +357,39 @@ describe("the fan-out while the relay is unreachable", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     // A row for a machine nothing is talking to would be a claim with no evidence behind it.
     expect(store.getState().machines.size).toBe(0);
+    controller.dispose?.();
+  });
+
+  /**
+   * **A binding is not a connection**, and the row claims `online: true`.
+   *
+   * The daemon saying it is enrolled here does not mean the dial that follows lands — a refused
+   * socket, the wrong port, a daemon still starting. Marking the row on the binding alone put the
+   * reader's own machine under ONLINE with a live `+`, no cached badge and no date, for a machine
+   * nothing could reach: the same two-surfaces-disagreeing defect this feature set out to remove.
+   * Raised by a second review, of the fix that introduced it.
+   */
+  it("invents no row when the dial to this machine never lands", async () => {
+    const store = relayStore();
+    const { controller, pool } = await rig(store, new Set([LOCAL]));
+    goOffline(store);
+
+    // Dialled, and it never became ready.
+    await vi.waitFor(() => expect(pool.added).toEqual([LOCAL]));
+    expect(pool.ready.has(LOCAL)).toBe(false);
+    // So the row stays exactly what the snapshot said it was: a dated report.
+    expect(store.getState().seededMachines.has(LOCAL)).toBe(true);
+    controller.dispose?.();
+  });
+
+  it("marks the row the moment that dial does land", async () => {
+    const store = relayStore();
+    const { controller, pool } = await rig(store);
+    goOffline(store);
+    await vi.waitFor(() => expect(pool.ready.has(LOCAL)).toBe(true));
+    // The evidence is a socket, so now the claim is backed and the row is live.
+    await vi.waitFor(() => expect(store.getState().seededMachines.has(LOCAL)).toBe(false));
+    expect(store.getState().machines.get(LOCAL)?.online).toBe(true);
     controller.dispose?.();
   });
 

@@ -62,7 +62,16 @@ export const REGISTRY_RETRY_MAX_MS = 4_000;
 export const MACHINE_LIST_UNAVAILABLE = "The machine list could not be loaded";
 
 export interface RelayRegistry {
-  start(): Promise<void>;
+  /**
+   * Fetch the opening roster and open the event socket.
+   *
+   * Resolves `"started"` when this call is the one that did it, and **`"superseded"`** when a later
+   * `start` or a `stop` overtook it — which is not the same thing and must not be read as success.
+   * A caller that cannot tell them apart clears its own failure notice and resets its backoff on
+   * behalf of a loop that abandoned: two `start`s race routinely now that a retry timer sits beside
+   * the Retry button, and the surviving one may still be failing. Raised by a second review.
+   */
+  start(): Promise<"started" | "superseded">;
   /**
    * Ask `/machines` again, **leaving the event socket alone**.
    *
@@ -307,10 +316,27 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
         `setMachines` is the only thing that clears `snapshotTakenAt`, and `worthSaving` reads it to
         tell the relay's own answer from the cache's.
       */
-      void refreshRoster(mine).catch(() => {
-        // The roster it has is still the best answer available, and the caller's notice is already
-        // up from whatever put this socket down. See `refresh`'s own note on not retrying.
-      });
+      /*
+        **Retried, unlike a caller-driven `refresh`.** Nothing else will ask: `refresh`'s other
+        callers are a workspace join, an enrolment and the offline bar's Retry, and the bar is gone
+        by now because reachability is `online`. A single failed attempt therefore left the roster
+        unconfirmed for the rest of the window — and with it `snapshotTakenAt`, which is what
+        `worthSaving` reads, so the snapshot writer stayed off too. Raised by a second review.
+
+        The same backoff `start` uses, so a relay that is up but still warming gets the same grace.
+      */
+      void (async () => {
+        for (let attempt = 1; attempt <= attempts; attempt += 1) {
+          if (mine !== generation) return;
+          try {
+            await refreshRoster(mine);
+            return;
+          } catch {
+            if (attempt >= attempts) return;
+            await sleep(Math.min(maxMs, baseMs * 2 ** (attempt - 1)));
+          }
+        }
+      })();
     });
     socket.on("disconnect", () => reachable("offline", mine));
     socket.on("connect_error", () => reachable("offline", mine));
@@ -331,18 +357,18 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
           const machines = await fetchSnapshot(token);
           // Checked after each await: `stop` is the effect cleanup, so a window closed mid-flight
           // must not publish a roster or open a socket nobody will ever disconnect.
-          if (mine !== generation) return;
+          if (mine !== generation) return "superseded";
           options.onMachines(machines);
           reachable("online", mine);
           openSocket(token, mine);
-          return;
+          return "started";
         } catch (error) {
           // Rethrown on the last attempt rather than swallowed, so the caller has something to put
           // in front of the user. Retrying first is what makes the common case - one failed fetch
           // against a relay on somebody else's laptop - heal itself.
           // A stop is an unmount: there is nobody left to tell, so it abandons quietly rather than
           // rejecting into a handler whose component has gone.
-          if (mine !== generation) return;
+          if (mine !== generation) return "superseded";
           // On the *last* attempt only. A retry in progress is not yet an outage, and reporting one
           // per attempt would put the bar up during the ordinary LAN blip these retries exist for.
           if (attempt >= attempts) {
@@ -350,7 +376,7 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
             throw error;
           }
           await sleep(Math.min(maxMs, baseMs * 2 ** (attempt - 1)));
-          if (mine !== generation) return;
+          if (mine !== generation) return "superseded";
         }
       }
     },

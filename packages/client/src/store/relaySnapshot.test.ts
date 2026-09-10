@@ -145,14 +145,25 @@ describe("relay snapshot store", () => {
     const config = fakeConfig();
     const store = createRelaySnapshotStore(config);
     // Just under the ceiling counted as units, comfortably over it counted as bytes.
-    const events = [{ seq: 1, payload: "汉".repeat(200 * 1024) } as unknown as SessionEventMsg];
+    /*
+      Several events rather than one, so "trimmed to fit" is a reachable outcome: a *single*
+      oversized event is declined outright, and an assertion that tolerated an absent document
+      would pass if transcript caching stopped working altogether - which is the very failure this
+      case exists to guard against. Raised by a second review.
+    */
+    const events = Array.from({ length: 8 }, (_, index) => (
+      { seq: index, payload: "汉".repeat(40 * 1024) } as unknown as SessionEventMsg
+    ));
     await store.saveTranscript("srv1", "m1", "s1", { takenAt: 1, events });
     const [, body] = [...config.docs].find(([key]) => key.startsWith("relaytx/")) ?? [];
-    if (body !== undefined) {
-      expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(TRANSCRIPT_MAX_BYTES);
-    }
-    // Either trimmed to fit or declined outright - never written at a size the shell refuses.
-    expect(body === undefined || new TextEncoder().encode(body).length <= TRANSCRIPT_MAX_BYTES).toBe(true);
+    // Written - the whole point is that this content is cacheable at all.
+    expect(body).toBeDefined();
+    // 320k characters is under the cap counted as UTF-16 units and nearly a megabyte counted as
+    // bytes, so a `.length` check would have written a document the shell refuses.
+    expect(new TextEncoder().encode(body!).length).toBeLessThanOrEqual(TRANSCRIPT_MAX_BYTES);
+    const held = await store.loadTranscript("srv1", "m1", "s1");
+    expect(held!.events.length).toBeLessThan(8);
+    expect(held!.events.length).toBeGreaterThan(0);
   });
 
   it("writes nothing when even one event is over the ceiling", async () => {

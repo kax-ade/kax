@@ -543,8 +543,15 @@ export function AppShell() {
       }
       registry
         .start()
-        .then(() => {
-          if (cancelledStart) return;
+        .then((outcome) => {
+          /*
+            **Only the start that actually did it may report success.** A superseded loop resolves
+            too - it abandons at its next checkpoint rather than throwing - and treating that as
+            success cleared the outage notice and reset the backoff on behalf of a loop that gave
+            up, while the surviving start was still failing. Two of these race routinely now that a
+            timer sits beside the Retry button. Raised by a second review.
+          */
+          if (cancelledStart || outcome === "superseded") return;
           clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE);
           retryDelay = 4_000;
         })
@@ -570,7 +577,22 @@ export function AppShell() {
     const offStale = onMachineRosterStale(() => {
       if (cancelledStart) return;
       void registry.refresh().then(
-        () => { if (!cancelledStart) clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE); },
+        () => {
+          if (cancelledStart) return;
+          clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE);
+          /*
+            And the armed retry goes with it. A refresh that got through has a live socket behind it
+            (`refreshRoster` opens one when there is none), and letting the timer fire afterwards
+            would run `start` — which tears that socket down and re-authenticates, for nothing. The
+            reachable path is: boot offline (timer armed), press the offline bar's Retry, succeed,
+            then lose the socket seconds later. Raised by a second review.
+          */
+          if (retryTimer !== undefined) {
+            clearTimeout(retryTimer);
+            retryTimer = undefined;
+          }
+          retryDelay = 4_000;
+        },
         (error: unknown) => {
           if (!cancelledStart) reportWorkbenchProblem(MACHINE_LIST_UNAVAILABLE, error, { retry: attempt });
         },

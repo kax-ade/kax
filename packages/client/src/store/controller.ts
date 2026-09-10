@@ -57,6 +57,7 @@ import type { KeyAccessFailure } from "@cadre/transport/client";
 import {
   SNAPSHOT_MAX_SESSIONS,
   SNAPSHOT_VERSION,
+  startedAtMs,
   type RelaySnapshotStore,
 } from "./relaySnapshot.js";
 import type { Engine } from "../engine/engine.js";
@@ -2195,8 +2196,17 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       the past. `markMachineReached` writes the row if the roster lacks it and takes it out of the
       seeded set either way — a store action rather than a helper here, so the offline scenario can
       pose this state by invoking the rule instead of imitating it.
+
+      **`machineReady`, not `bound !== undefined`, and not `connectedMachines`.** The row claims
+      `online: true`, and that claim has to be backed by a socket. A binding only says the daemon
+      *said* it is enrolled here; the dial that follows is async and can fail (a refused socket, the
+      wrong port, a daemon that is starting). Marking on the binding alone put the reader's own
+      machine under ONLINE with a live `+` and no date, for a machine nothing could reach — the same
+      two-surfaces-disagreeing defect this code exists to remove, moved into the failed-dial case.
+      `connectedMachines` is no better: the pool claims a slot the instant it starts dialling, which
+      is why it has a second question. Raised by a second review, of the fix that introduced it.
     */
-    if (bound !== undefined) {
+    if (bound !== undefined && transport.machineReady(bound)) {
       store.getState().markMachineReached(state.active.contextId, bound, state.machineNames[bound]);
     }
     for (const machineId of connected) {
@@ -3297,7 +3307,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         correctness, so this must never be the thing that delays or fails a snapshot write.
       */
       const keep = [...ctx.sessions.values()]
-        .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))
+        // `startedAtMs`, not `Date.parse`: a cached summary may carry a malformed date, and a `NaN`
+        // makes the comparator inconsistent rather than merely wrong. See its own note.
+        .sort((a, b) => startedAtMs(b) - startedAtMs(a))
         .slice(0, SNAPSHOT_MAX_SESSIONS)
         .map((session) => [session.machineId, session.sessionId] as const);
       void snapshots.prune(serverId, keep);

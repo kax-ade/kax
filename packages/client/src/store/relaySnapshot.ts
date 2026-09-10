@@ -88,6 +88,21 @@ function byteLength(body: string): number {
   return new TextEncoder().encode(body).length;
 }
 
+/**
+ * A session's start time as a number, with a floor rather than a `NaN`.
+ *
+ * `load` deliberately validates nothing below the three collections, so a cached summary may carry a
+ * missing or malformed `startedAt` — and `Date.parse` answers `NaN` for those. A `NaN` in a
+ * comparator makes it inconsistent, and an inconsistent comparator does not merely misorder: it
+ * makes "keeps the newest" an arbitrary claim, silently. Sorting such a row to the *back* is the
+ * honest degradation, since an undated session is the one there is least reason to keep. Raised by
+ * a second review.
+ */
+export function startedAtMs(session: { startedAt?: string }): number {
+  const at = Date.parse(session.startedAt ?? "");
+  return Number.isNaN(at) ? 0 : at;
+}
+
 const SNAPSHOT_PREFIX = "snapshots";
 /**
  * The transcript family's directory.
@@ -199,7 +214,7 @@ export function trimSnapshot(snapshot: RelaySnapshot): RelaySnapshot {
     // must be trimmed as readily as one that spreads them.
     const ordered = Object.entries(sessions)
       .flatMap(([machineId, list]) => list.map((session) => ({ machineId, session })))
-      .sort((a, b) => Date.parse(b.session.startedAt) - Date.parse(a.session.startedAt))
+      .sort((a, b) => startedAtMs(b.session) - startedAtMs(a.session))
       .slice(0, target);
     sessions = {};
     for (const { machineId, session } of ordered) (sessions[machineId] ??= []).push(session);

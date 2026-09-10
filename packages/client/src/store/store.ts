@@ -2324,12 +2324,22 @@ export function createSessionStore(options: {
             seededRecords += 1;
           }
         }
+        /*
+          The org tree, and it counts as a record only if it is actually going to be applied.
+
+          Only when there is nothing better: `GET /org` is fired beside the dial and is not gated on
+          it, so a slow-but-working relay may already have answered. Testing `snapshot.org !==
+          undefined` alone re-dated the context for a tree it then refused to apply — publishing,
+          and moving the bar's "as of", for a seed that contributed nothing. Raised by a second
+          review.
+        */
+        if (snapshot.org !== undefined && ctx.org === undefined) {
+          ctx.org = snapshot.org;
+          seededRecords += 1;
+        }
         // Nothing at all came from the cache, so there is nothing to date and nothing to publish.
-        if (seededRecords === 0 && snapshot.org === undefined) return UNCHANGED;
+        if (seededRecords === 0) return UNCHANGED;
         ctx.snapshotTakenAt = snapshot.takenAt;
-        // Only when there is nothing better: `GET /org` is fired beside the dial and is not gated on
-        // it, so a slow-but-working relay may already have answered.
-        if (snapshot.org !== undefined && ctx.org === undefined) ctx.org = snapshot.org;
       });
     },
     markMachineReached: (contextId, machineId, name) => {
@@ -2344,6 +2354,8 @@ export function createSessionStore(options: {
           // The name comes from the caller's own cache (`machineNames`), falling back to the id,
           // which is where every unnamed row already lands. `online: true` is a claim this client
           // can back: there is a socket to the daemon behind it.
+          // `online: true` is a claim the *caller* must be able to back — see the caller's note on
+          // `machineReady`, which is what makes it true rather than hopeful.
           ? { machineId, name: name ?? machineId, online: true, lastSeenAt: "", capabilities: [] }
           // A row the relay described keeps everything it said - capabilities, owner, plugins - and
           // gains only the liveness this connection proves.
