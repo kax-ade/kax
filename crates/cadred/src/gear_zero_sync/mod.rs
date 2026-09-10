@@ -1,4 +1,5 @@
 //! Local-owner Gear Zero publishing. Secrets and file bytes stay in the daemon.
+mod admission;
 mod assistance;
 mod download;
 #[cfg(test)]
@@ -11,10 +12,15 @@ mod progress;
 #[cfg(test)]
 mod progress_tests;
 mod project;
+mod push;
+#[cfg(test)]
+mod push_tests;
 mod scope;
 mod source;
 #[cfg(test)]
 mod source_tests;
+#[cfg(test)]
+mod split_tests;
 #[cfg(test)]
 mod tests;
 mod workflow;
@@ -36,6 +42,7 @@ use std::{
 pub type Error = crate::asset_studio::StudioError;
 pub type Result<T> = std::result::Result<T, Error>;
 pub const PLUGIN_ID: &str = "gear-zero-sync";
+pub const HELP_PLUGIN_ID: &str = "gear-zero-help";
 pub const METHODS: &[&str] = &[
     "help.list",
     "help.detail",
@@ -110,6 +117,8 @@ pub struct State {
     pub account_id: Option<String>,
     pub binding: Option<Value>,
     pub head: Option<String>,
+    #[serde(default)]
+    pub last_push: Option<Value>,
     pub phase: String,
     pub error: Option<String>,
     pub log: Vec<String>,
@@ -192,6 +201,7 @@ impl State {
             account_id: None,
             binding: None,
             head: None,
+            last_push: None,
             phase: "idle".into(),
             error: None,
             log: vec![],
@@ -224,13 +234,14 @@ impl State {
 #[derive(Clone)]
 pub struct Router(Arc<Inner>);
 struct Inner {
-    authorizer: StudioAuthorizer,
+    plugin_id: &'static str,
+    authorizer: Arc<StudioAuthorizer>,
     state_dir: PathBuf,
     enabled: AtomicBool,
     generation: AtomicU64,
-    tasks: Mutex<HashMap<PathBuf, (String, tokio::task::AbortHandle)>>,
-    auth_lock: tokio::sync::Mutex<()>,
-    locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    tasks: Arc<Mutex<HashMap<PathBuf, (String, tokio::task::AbortHandle, &'static str)>>>,
+    auth_lock: Arc<tokio::sync::Mutex<()>>,
+    locks: Arc<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>>,
     http: Arc<dyn HttpTransport>,
 }
 
@@ -245,13 +256,14 @@ impl Router {
     }
     pub fn new(authorizer: StudioAuthorizer, state_dir: PathBuf) -> Self {
         Self(Arc::new(Inner {
-            authorizer,
+            plugin_id: PLUGIN_ID,
+            authorizer: Arc::new(authorizer),
             state_dir,
             enabled: AtomicBool::new(false),
             generation: AtomicU64::new(0),
-            tasks: Mutex::new(HashMap::new()),
-            auth_lock: tokio::sync::Mutex::new(()),
-            locks: Mutex::new(HashMap::new()),
+            tasks: Arc::new(Mutex::new(HashMap::new())),
+            auth_lock: Arc::new(tokio::sync::Mutex::new(())),
+            locks: Arc::new(Mutex::new(HashMap::new())),
             http: Arc::new(crate::http::DaemonHttpTransport::default()),
         }))
     }
@@ -264,32 +276,54 @@ impl Router {
             .or_default()
             .clone()
     }
-    fn server(&self) -> Result<String> {
-        let config = crate::paths::read_plugin_config(&self.0.state_dir, PLUGIN_ID);
-        let selected = config.get("server").and_then(Value::as_str)
+    fn server_for(&self, params: &Value) -> Result<String> {
+        let config = crate::paths::read_plugin_config(&self.0.state_dir, self.0.plugin_id);
+        let selected = params
+            .get("environment")
+            .and_then(Value::as_str)
+            .or_else(|| config.get("server").and_then(Value::as_str))
             .unwrap_or("https://zero-staging.alayalab.ai");
         let server = if selected == "preview" {
-            config.get("previewUrl").and_then(Value::as_str).unwrap_or("")
-        } else { selected }.trim().trim_end_matches('/');
+            config
+                .get("previewUrl")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+        } else {
+            selected
+        }
+        .trim()
+        .trim_end_matches('/');
         // Only tagged revisions of our actual Preview service, never arbitrary run.app hosts.
-        let preview = server.strip_prefix("https://pv-")
-            .and_then(|value| value.strip_suffix("---gear-zero-frontend-preview-pdmzyriria-an.a.run.app"))
-            .is_some_and(|tag| !tag.is_empty() && tag.len() <= 60
-                && tag.as_bytes()[0].is_ascii_alphanumeric()
-                && tag.as_bytes()[tag.len() - 1].is_ascii_alphanumeric()
-                && tag.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
+        let preview = server
+            .strip_prefix("https://pv-")
+            .and_then(|value| {
+                value.strip_suffix("---gear-zero-frontend-preview-pdmzyriria-an.a.run.app")
+            })
+            .is_some_and(|tag| {
+                !tag.is_empty()
+                    && tag.len() <= 60
+                    && tag.as_bytes()[0].is_ascii_alphanumeric()
+                    && tag.as_bytes()[tag.len() - 1].is_ascii_alphanumeric()
+                    && tag
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            });
         if !matches!(
             server,
             "https://zero-staging.alayalab.ai"
                 | "https://zero.alayalab.ai"
                 | "http://127.0.0.1:8082"
-        ) && !preview {
+        ) && !preview
+        {
             return Err(fail(
                 "SERVER_INVALID",
                 "请选择 Staging、Production、本地测试环境，或填写当前 PR 的 Gear Zero Preview 地址。",
             ));
         }
         Ok(server.into())
+    }
+    fn server(&self) -> Result<String> {
+        self.server_for(&Value::Null)
     }
     fn secret_key(server: &str, kind: &str) -> String {
         format!("{kind}-{}", project::digest(server.as_bytes()))
@@ -345,13 +379,22 @@ impl Router {
         };
         let source = source::is_snapshot_request(method, path);
         let response = if source {
-            self.0.http.send_with_timeout(request, source::TIMEOUT).await
+            self.0
+                .http
+                .send_with_timeout(request, source::TIMEOUT)
+                .await
         } else {
             self.0.http.send(request).await
         }
         .map_err(|error| {
             if source && matches!(error, cadre_archive::ArchiveError::Timeout) {
-                return fail("SOURCE_TIMEOUT", &format!("读取云端源码超过 {} 秒，可继续重试。", source::TIMEOUT.as_secs()));
+                return fail(
+                    "SOURCE_TIMEOUT",
+                    &format!(
+                        "读取云端源码超过 {} 秒，可继续重试。",
+                        source::TIMEOUT.as_secs()
+                    ),
+                );
             }
             fail(
                 "NETWORK",
@@ -416,9 +459,9 @@ impl Router {
             .lock()
             .unwrap()
             .get(dir)
-            .is_some_and(|(_, t)| !t.is_finished())
+            .is_some_and(|(_, t, _)| !t.is_finished())
     }
-    fn changing_account(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+    fn changing_account(&self, server: &str) -> Result<tokio::sync::MutexGuard<'_, ()>> {
         let guard = self
             .0
             .auth_lock
@@ -429,8 +472,8 @@ impl Router {
             .tasks
             .lock()
             .unwrap()
-            .values()
-            .any(|(_, h)| !h.is_finished())
+            .iter()
+            .any(|(dir, (_, h, _))| !h.is_finished() && load::<State>(&dir.join("state.json")).map_or(true, |state| state.server == server))
         {
             return Err(fail("TASK_ACTIVE", "请先停止同步任务，再切换账号。"));
         }
@@ -468,20 +511,12 @@ impl Router {
                 "首版仅支持本机 macOS 桌面连接。",
             ));
         }
-        if call.plugin_id != PLUGIN_ID
-            || !matches!(
-                call.contribution_id.as_str(),
-                "gear-zero-sync.editor" | "gear-zero-sync.service" | "gear-zero-sync.help"
-            )
-            || !METHODS.contains(&call.method.as_str())
-        {
-            return Err(fail("UNKNOWN_METHOD", "未知插件操作。"));
-        }
+        self.authorize_method(call)?;
         if self.0.authorizer.role_of(&requester_of(ctx)) != Some(Role::Owner) {
             return Err(fail("OWNER_REQUIRED", "只有本机 owner 可以同步项目。"));
         }
         let params = call.params.clone().unwrap_or_else(|| json!({}));
-        let server = self.server()?;
+        let server = self.server_for(&params)?;
         if call.method.starts_with("help.") {
             return self
                 .help_call(call, ctx, generation, &server, &params)
@@ -501,7 +536,7 @@ impl Router {
                 };
                 return Ok(
                     json!({"server":server,"connected":!account.is_null(),"name":account["name"],"accountId":account["id"],
-                           "canAssistRooms":account["canAssistRooms"],"capabilities":account["capabilities"]}),
+                           "canAssistRooms":account["canAssistRooms"],"capabilities":account["capabilities"],"sourcePush":account["capabilities"]["sourcePush"],"environmentSelection":true}),
                 );
             }
             "games.list" => {
@@ -547,7 +582,7 @@ impl Router {
                     .await?;
                 self.check_generation(generation)?;
                 if result["status"] == "approved" {
-                    let _auth = self.changing_account()?;
+                    let _auth = self.changing_account(&server)?;
                     self.put_secret(&server, "token", Some(text(&result, "token")?.into()))?;
                     self.put_secret(&server, "device", None)?;
                     return self.api(&server, "GET", "/me", None, true).await;
@@ -555,7 +590,7 @@ impl Router {
                 return Ok(json!({"status":"pending"}));
             }
             "auth.logout" => {
-                let _auth = self.changing_account()?;
+                let _auth = self.changing_account(&server)?;
                 self.api(&server, "DELETE", "/me", None, true).await?;
                 self.put_secret(&server, "token", None)?;
                 return Ok(json!({"connected":false}));
@@ -576,6 +611,9 @@ impl Router {
             return Ok(json!({"path":path,"directories":directories,"truncated":truncated}));
         }
         if call.method == "task.start" && params["action"] == "download" {
+            if self.0.plugin_id != PLUGIN_ID || !params["helpRequestId"].is_null() {
+                return Err(fail("HELP_PLUGIN_REQUIRED", "接单下载必须从接单大厅开始。"));
+            }
             return self
                 .start_download(Path::new(&workspace.root), &server, &params, generation)
                 .await;
@@ -586,20 +624,37 @@ impl Router {
             return Err(fail("INVALID_PATH", "请选择项目目录。"));
         }
         let dir = self.dir(&root, &server);
+        self.authorize_project(&self.state(&root, &dir, &server)?, &call.method)?;
         if call.method == "task.poll" {
             let mut state = self.state(&root, &dir, &server)?;
+            if self.0.plugin_id == PLUGIN_ID
+                && state
+                    .binding
+                    .as_ref()
+                    .is_some_and(|b| b["helpRequestId"].is_string())
+            {
+                return Ok(
+                    json!({"state":state,"path":root,"active":self.active(&dir),"environmentSelection":true}),
+                );
+            }
             if !self.active(&dir) && state.server_job.is_some() {
                 let lock = self.lock(&dir);
                 if let Ok(_guard) = lock.try_lock() {
                     state = self.state(&root, &dir, &server)?;
                     if !self.active(&dir) && state.server_job.is_some() {
                         self.poll_import(&dir, &mut state).await?;
+                        if state.action == "push" && state.server_status.as_deref() == Some("ready")
+                        {
+                            self.finish_push(&dir, &mut state)?;
+                        }
                     }
                 };
             }
             state.recovery_required = state.operation.is_some()
                 && operation_dir(&dir, &state)?.join("apply.json").exists();
-            return Ok(json!({"state":state,"active":self.active(&dir)}));
+            return Ok(
+                json!({"state":state,"path":root,"active":self.active(&dir),"environmentSelection":true}),
+            );
         }
         if call.method == "task.cancel" {
             let state = self.cancel_sync_task(&root, &dir, &server).await?;
@@ -615,6 +670,13 @@ impl Router {
             return Err(fail("TASK_ACTIVE", "当前项目已有同步任务。"));
         }
         let mut state = self.state(&root, &dir, &server)?;
+        self.authorize_project(&state, &call.method)?;
+        if self.0.plugin_id == HELP_PLUGIN_ID && params["expectedHelpRequestId"].is_string()
+            && (state.binding.as_ref().map(|b| &b["helpRequestId"]) != Some(&params["expectedHelpRequestId"])
+                || state.account_id.as_deref() != params["expectedAccountId"].as_str())
+        {
+            return Err(fail("HELP_LOCAL_UNAVAILABLE", "本地项目已关联到其他任务或账号，请重新打开当前任务。"));
+        }
         if state.phase == "scope"
             && matches!(call.method.as_str(), "project.configure" | "project.unbind")
         {
@@ -625,7 +687,13 @@ impl Router {
         }
         if call.method == "scope.confirm" {
             if !params["choice"].is_null() {
-                return self.spawn_task(root, dir, state, generation, SyncTask::ScopeReview(params));
+                return self.spawn_task(
+                    root,
+                    dir,
+                    state,
+                    generation,
+                    SyncTask::ScopeReview(params),
+                );
             }
             return self.confirm_scope(&root, &dir, &mut state, &params).await;
         }
@@ -639,6 +707,8 @@ impl Router {
         }
         if call.method == "project.inspect" {
             if state.presentation.is_none()
+                && !state.configured
+                && self.0.plugin_id == HELP_PLUGIN_ID
                 && state.server_job.is_none()
                 && matches!(state.phase.as_str(), "idle" | "ready" | "cancelled")
             {
@@ -701,9 +771,11 @@ impl Router {
             {
                 return Err(fail("TASK_PENDING", "请先完成或取消上次上传。"));
             }
-            state.build = serde_json::from_value(params["build"].clone())
-                .map_err(|_| fail("BUILD_CONFIG", "构建配置无效。"))?;
-            project::check_build(&state.build)?;
+            if self.0.plugin_id == HELP_PLUGIN_ID {
+                state.build = serde_json::from_value(params["build"].clone())
+                    .map_err(|_| fail("BUILD_CONFIG", "构建配置无效。"))?;
+                project::check_build(&state.build)?;
+            }
             state.title = text(&params, "title")?.chars().take(40).collect();
             if !params["presentation"].is_null() {
                 let mut value: presentation::Presentation =
@@ -736,6 +808,8 @@ impl Router {
             return Ok(json!({"state":state}));
         }
         if call.method == "recover" {
+            let root_lock = self.lock(&root);
+            let _root_guard = root_lock.lock().await;
             let op = operation_dir(&dir, &state)?;
             project::recover(&root, &op.join("local"), &op)?;
             state.recovery_required = false;
@@ -899,15 +973,24 @@ impl Router {
                 ));
             }
             if !state.configured
-                && (action == "upload" || (action == "resume" && state.action == "upload"))
+                && (matches!(action, "upload" | "push") || action == "resume" && matches!(state.action.as_str(), "upload" | "push"))
             {
-                return Err(fail("CONFIGURE_FIRST", "请先确认构建配置与上传清单。"));
+                return Err(fail("CONFIGURE_FIRST", "请先确认项目设置与源码清单。"));
             }
             if state.action == "download" && state.head.is_none() && action != "resume" {
                 return Err(fail("DOWNLOAD_PENDING", "请继续或取消当前下载。"));
             }
-            if !matches!(action, "upload" | "pull" | "resume") {
+            if !matches!(action, "upload" | "push" | "pull" | "resume") {
                 return Err(fail("ACTION", "请选择上传或拉取。"));
+            }
+            self.authorize_action(&state, action)?;
+            if (action == "push" || action == "resume" && state.action == "push")
+                && account["capabilities"]["sourcePush"] != true
+            {
+                return Err(fail(
+                    "SERVER_UPDATE_REQUIRED",
+                    "当前服务尚不支持纯源码上传，请更新服务端。",
+                ));
             }
             if action == "resume"
                 && (matches!(state.phase.as_str(), "ready" | "idle")
@@ -921,7 +1004,7 @@ impl Router {
             if state.phase == "conflicts" && (action != "resume" || !state.conflicts.is_empty()) {
                 return Err(fail("CONFLICTS", "先解决所有冲突，再继续。"));
             }
-            if action == "upload"
+            if matches!(action, "upload" | "push")
                 && matches!(state.server_status.as_deref(), Some("failed" | "cancelled"))
             {
                 if let Some(job) = &state.server_job {
@@ -1008,6 +1091,11 @@ impl Router {
         let task = tokio::spawn(async move {
             let lock = router.lock(&workdir);
             let _guard = lock.lock().await;
+            let root_lock = router.lock(&root);
+            let _root_guard = root_lock.lock().await;
+            if router.check_generation(generation).is_err() {
+                return;
+            }
             let scope_review = matches!(work, SyncTask::ScopeReview(_));
             let result = match work {
                 SyncTask::Workflow { resumed } => {
@@ -1033,7 +1121,7 @@ impl Router {
             task.abort();
             return Err(fail("PLUGIN_DISABLED", "插件已停用。"));
         }
-        tasks.insert(dir, (task_id, task.abort_handle()));
+        tasks.insert(dir, (task_id, task.abort_handle(), self.0.plugin_id));
         Ok(reply)
     }
 }
@@ -1062,8 +1150,10 @@ impl crate::plugins::ServicePlugin for Router {
         if self.0.enabled.swap(enabled, Ordering::SeqCst) != enabled {
             self.0.generation.fetch_add(1, Ordering::SeqCst);
             if !enabled {
-                for (_, t) in self.0.tasks.lock().unwrap().values() {
-                    t.abort();
+                for (_, t, owner) in self.0.tasks.lock().unwrap().values() {
+                    if *owner == self.0.plugin_id {
+                        t.abort();
+                    }
                 }
             }
         }

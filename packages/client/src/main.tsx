@@ -1,5 +1,6 @@
 import React from "react";
 import { addFolder } from "./components/addFolder.js";
+import { focusSyncEnvironment } from "./plugins/gearZeroSyncTasks.js";
 import { openPlugin } from "./components/openPlugin.js";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
@@ -214,7 +215,7 @@ async function main(): Promise<void> {
     makeDir: (machineId, path) => controller.makeDir(machineId, path),
     writeFile: (machineId, path, bytes, opts) => controller.writeFile(machineId, path, bytes, opts),
     helpProjectRoots: (identity) => [...store.getState().projects.values()].filter(p => p.machineId === identity.machineId).map(p => p.path),
-    async openHelpProject(identity, path) {
+    async openHelpProject(identity, path, environment) {
       if (store.getState().active.contextId !== "local") throw new Error("请切回本机工作区。");
       const state = store.getState();
       const outcome = await addFolder({ machineId: identity.machineId, path },
@@ -222,9 +223,17 @@ async function main(): Promise<void> {
       if (outcome.kind === "cancelled") throw new Error("此目录已属于其他项目。");
       if (outcome.kind === "added" && outcome.path !== path) throw new Error("导入目录没有注册为独立项目。");
       if (store.getState().active.contextId !== "local") throw new Error("项目已导入，请切回本机工作区打开。");
-      const opened = await openPlugin({ store }, { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.editor", title: "Zero 房间协助 · 源码与试玩" },
+      focusSyncEnvironment({ ...identity, pluginId: "gear-zero-help", contributionId: "gear-zero-help.delivery", workspacePath: path, sessionId: undefined }, environment);
+      const opened = await openPlugin({ store }, { pluginId: "gear-zero-help", contributionId: "gear-zero-help.delivery", title: "接单交付" },
         { machineId: identity.machineId, workspacePath: path }, { contextId: identity.contextId });
-      if (opened !== "opened") throw new Error("项目已导入，请从项目列表打开 Gear Zero Sync。");
+      if (opened !== "opened") throw new Error("项目已导入，请从项目列表打开接单交付。");
+    },
+    async openHelpLobby(identity, environment) {
+      const target = { ...identity, pluginId: "gear-zero-help", contributionId: "gear-zero-help.editor", workspacePath: undefined, sessionId: undefined };
+      focusSyncEnvironment(target, environment);
+      const opened = await openPlugin({ store }, { pluginId: target.pluginId, contributionId: target.contributionId, title: "接单助手" },
+        { machineId: identity.machineId }, { contextId: identity.contextId });
+      if (opened !== "opened") throw new Error("请从插件商店打开接单助手。");
     },
   });
 

@@ -5593,6 +5593,10 @@ pub enum PluginIconGlyph {
     Companion,
     #[serde(rename = "theme")]
     Theme,
+    #[serde(rename = "sync")]
+    Sync,
+    #[serde(rename = "help")]
+    Help,
 }
 
 /// `#/$defs/PluginIconTone`

@@ -199,7 +199,7 @@ const PLUGIN_BUNDLES_DIR = join(TAURI_DIR, "plugin-bundles");
  */
 const SERVICE_PLUGINS = [
   {
-    id: "gear-zero-sync",
+    id: "gear-zero-help",
     files: ["manifest.json", "service.mjs"],
     required: () => [join("node_modules", "playwright-core", "package.json")],
     describe: () => "Playwright screenshot worker (uses installed Chrome)",

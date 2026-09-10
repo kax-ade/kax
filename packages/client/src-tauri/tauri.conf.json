@@ -31,7 +31,7 @@
     "resources": {
       "plugin-bundles/asset-studio/": "plugin-bundles/asset-studio/",
       "plugin-bundles/ui-studio/": "plugin-bundles/ui-studio/",
-      "plugin-bundles/gear-zero-sync/": "plugin-bundles/gear-zero-sync/"
+      "plugin-bundles/gear-zero-help/": "plugin-bundles/gear-zero-help/"
     },
     "macOS": {
       "minimumSystemVersion": "13.0"

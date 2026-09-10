@@ -377,6 +377,7 @@ async fn timeout_keeps_the_879_file_scope_then_resumes_into_real_merge_conflicts
         .unwrap();
         let before = serde_json::to_value(&state.scope).unwrap();
         let error = router
+            .help_router()
             .workflow(&root, &dir, &mut state, true)
             .await
             .unwrap_err();
@@ -399,6 +400,7 @@ async fn timeout_keeps_the_879_file_scope_then_resumes_into_real_merge_conflicts
         assert_eq!(serde_json::to_value(&restored.scope).unwrap(), before);
         assert!(!op.join("prepared.json").exists());
         router
+            .help_router()
             .workflow(&root, &dir, &mut restored, true)
             .await
             .unwrap();
@@ -408,6 +410,7 @@ async fn timeout_keeps_the_879_file_scope_then_resumes_into_real_merge_conflicts
         assert!(restored.server_job.is_none());
         assert_eq!(
             router
+                .help_router()
                 .workflow(&root, &dir, &mut restored, true)
                 .await
                 .unwrap_err()
