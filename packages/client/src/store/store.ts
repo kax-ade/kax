@@ -39,8 +39,10 @@ import {
   type JoinedServer,
   type PinnedWorkspace,
   type RelayContext,
+  type RelayReachability,
   type SessionHistorySlice,
 } from "./context.js";
+import type { RelaySnapshot } from "./relaySnapshot.js";
 import {
   DEFAULT_MACHINE_SESSION_VIEW,
   isDefaultMachineSessionView,
@@ -344,6 +346,14 @@ export interface SessionState {
   machineAccessStatus: MachineAccessStatus;
   /** See {@link ActiveProjection.relayScoped} - whether the machines here are reached over a relay. */
   relayScoped: boolean;
+  /** See {@link RelayReachability} - whether the relay behind this context can be reached. */
+  relayReachability: RelayReachability;
+  /** See {@link RelayContext.relayOfflineSince} - when the current outage began. */
+  relayOfflineSince?: number;
+  /** See {@link RelayContext.seededMachines} - which rows are a cached report rather than live. */
+  seededMachines: Set<string>;
+  /** See {@link RelayContext.snapshotTakenAt} - when the cached rows were recorded. */
+  snapshotTakenAt?: number;
   transcripts: Map<string, SessionEventMsg[]>;
   /** See {@link SessionHistorySlice} - paged-in history, kept apart from the live stream. */
   history: Map<string, SessionHistorySlice>;
@@ -504,6 +514,19 @@ export interface SessionState {
    */
   awaitingSessionList: Set<string>;
   /**
+   * The `(relayUrl, machineId)` bindings the local daemon reports, mirrored out of its probe.
+   *
+   * Store state rather than a hook read because the fan-out reconciler needs it and is not a
+   * component. `undefined` means "the daemon has not answered" and `[]` means "answered, enrolled
+   * with nothing" - the same distinction `daemon/enrolment.ts` draws, and the reason
+   * {@link selectBoundLocalMachineId} can decline to guess.
+   *
+   * Not persisted: it describes a running process, and a remembered copy would name a machine this
+   * box is no longer enrolled as. It is also absent in a browser tab, which has no daemon probe -
+   * so the offline bypass it feeds is desktop-only by construction.
+   */
+  daemonBindings?: readonly { relayUrl: string; machineId: string }[];
+  /**
    * Machines the relay has refused this user a decryption key for, keyed by `machineId`, holding
    * the relay's own words.
    *
@@ -613,6 +636,33 @@ export interface SessionState {
   org: OrgTree | undefined;
 
   setConnection(state: ConnectionState, error?: string, contextId?: ContextId): void;
+  /**
+   * Whether the relay behind a context can be reached. See {@link RelayReachability}.
+   *
+   * A no-op on the local context, and idempotent: the registry publishes on every socket event, and
+   * the fan-out reconciler runs on every store update.
+   */
+  setRelayReachability(reachability: RelayReachability, contextId?: ContextId): void;
+  /** Mirror the local daemon's relay bindings in. See {@link SessionState.daemonBindings}. */
+  setDaemonBindings(bindings: readonly { relayUrl: string; machineId: string }[] | undefined): void;
+  /**
+   * Apply a persisted snapshot into a relay context that has **no live roster yet**.
+   *
+   * Declines otherwise, which is what lets the disk read and the dial race safely in either order:
+   * a live answer always wins, and testing the roster rather than a flag means there is no second
+   * piece of state that could disagree with it.
+   */
+  seedRelaySnapshot(contextId: ContextId, snapshot: RelaySnapshot): void;
+  /**
+   * The relay went away: what is held is now a *report* rather than live.
+   *
+   * The roster is deliberately **kept**. Emptying it is what an outage used to amount to, and an
+   * empty sidebar answers none of the questions a reader has at that moment - "is my machine still
+   * going", "what was in that conversation".
+   */
+  markContextStale(contextId: ContextId, takenAt: number): void;
+  /** Put a cached transcript in the pane when there is no live connection to attach to. */
+  seedTranscript(contextId: ContextId, sessionId: string, events: readonly SessionEventMsg[]): void;
   setTransportMode(info?: TransportInfo, contextId?: ContextId): void;
   setActiveSession(sessionId: string | undefined): void;
   /** Record (or, with no `failure`, clear) this session's undelivered command. */
@@ -2123,6 +2173,84 @@ export function createSessionStore(options: {
         ctx.connectionError = error;
       });
     },
+    setRelayReachability: (reachability, contextId) => {
+      get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+        // Relay contexts only. The local context has no relay to be unreachable, and writing this
+        // there would let `selectRelayOffline`'s guard be the only thing standing between a relay
+        // outage and a disabled local app.
+        if (ctx.kind !== "relay") return UNCHANGED;
+        if (ctx.relayReachability === reachability) return UNCHANGED;
+        ctx.relayReachability = reachability;
+        if (reachability === "offline") {
+          // Stamped once per outage. The registry socket reports a failure per backoff attempt, and
+          // re-stamping would walk "last synced" forward through an outage in which nothing synced.
+          ctx.relayOfflineSince ??= Date.now();
+        } else {
+          ctx.relayOfflineSince = undefined;
+        }
+      });
+    },
+    setDaemonBindings: (bindings) => {
+      /*
+        Value-compared, and that is not an optimisation.
+
+        The probe repolls every 10 s and hands back a fresh array each time, while the fan-out
+        reconciler runs on *every* store update - so publishing an identical roster of bindings would
+        put a reconcile pass on a 10 s timer for the life of the window.
+      */
+      const held = get().daemonBindings;
+      if (held === bindings) return;
+      if (
+        held !== undefined && bindings !== undefined
+        && held.length === bindings.length
+        && held.every((b, i) => b.relayUrl === bindings[i]?.relayUrl && b.machineId === bindings[i]?.machineId)
+      ) return;
+      set({ daemonBindings: bindings });
+    },
+    seedRelaySnapshot: (contextId, snapshot) => {
+      get().patchContext(contextId, (ctx) => {
+        if (ctx.kind !== "relay") return UNCHANGED;
+        /*
+          **Only into an empty context.**
+
+          The seed and the dial race by design - the snapshot is read off disk while the relay is
+          being called - and a live answer has to win whichever order they land in. Testing the roster
+          rather than a "have we seeded yet" flag is what makes that true without a second piece of
+          state to keep honest.
+        */
+        if (ctx.machines.size > 0) return UNCHANGED;
+        ctx.machines = new Map<string, MachineRow>(
+          snapshot.machines.map((machine): [string, MachineRow] => [machine.machineId, machine]),
+        );
+        ctx.seededMachines = new Set(snapshot.machines.map((machine) => machine.machineId));
+        ctx.snapshotTakenAt = snapshot.takenAt;
+        for (const list of Object.values(snapshot.sessions)) {
+          for (const session of list) ctx.sessions.set(session.sessionId, session);
+        }
+        for (const list of Object.values(snapshot.projects)) {
+          for (const project of list) ctx.projects.set(project.projectId, project);
+        }
+        // Only when there is nothing better: `GET /org` is fired beside the dial and is not gated on
+        // it, so a slow-but-working relay may already have answered.
+        if (snapshot.org !== undefined && ctx.org === undefined) ctx.org = snapshot.org;
+      });
+    },
+    markContextStale: (contextId, takenAt) => {
+      get().patchContext(contextId, (ctx) => {
+        if (ctx.kind !== "relay" || ctx.machines.size === 0) return UNCHANGED;
+        ctx.seededMachines = new Set(ctx.machines.keys());
+        ctx.snapshotTakenAt = takenAt;
+      });
+    },
+    seedTranscript: (contextId, sessionId, events) => {
+      get().patchContext(contextId, (ctx) => {
+        // Never over a live transcript. The caller checks too, but it checks *before* an await, and
+        // this is the write that would lose the end of a conversation if an attach landed in between.
+        if ((ctx.transcripts.get(sessionId)?.length ?? 0) > 0) return UNCHANGED;
+        if (events.length === 0) return UNCHANGED;
+        ctx.transcripts.set(sessionId, [...events]);
+      });
+    },
     setTransportMode: (transportMode, contextId) => {
       const target = contextId ?? get().active.contextId;
       // Written after **every** inbound event (`controller.ts`, `engine.onEvent`), and all three
@@ -2629,6 +2757,15 @@ export function createSessionStore(options: {
       const target = contextId ?? get().active.contextId;
       get().patchContext(target, (ctx) => {
         ctx.machines = new Map<string, MachineRow>(machines.map((machine): [string, MachineRow] => [machine.machineId, machine]));
+        /*
+          A live roster supersedes every seeded fact, in one answer.
+
+          Emptied wholesale rather than pruned row by row, because that is the only shape that can
+          say "this machine is gone": a machine removed from the relay is exactly a machine absent
+          from the new answer and present in the old one, so a merge would keep it forever. The
+          snapshot's whole contract is that a live answer wins - see `seedRelaySnapshot`.
+        */
+        if (ctx.seededMachines.size > 0) ctx.seededMachines = new Set<string>();
       });
       /*
         **Never from the local context**, whose row is not a roster row.
