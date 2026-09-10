@@ -5,6 +5,7 @@ import { AppProvider } from "../react/context.js";
 import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import { SubagentStrip } from "./SubagentStrip.js";
+import { AgentBoard } from "./transcript/AgentBoard.js";
 
 /** The strip reaches nothing on the controller; a stub keeps the provider honest. */
 const controller = {} as unknown as Controller;
@@ -117,5 +118,49 @@ describe("SubagentStrip", () => {
       </AppProvider>,
     );
     expect(screen.queryByTestId("subagent-strip")).toBeNull();
+  });
+
+  /**
+   * The pair, as `SessionPanel` stacks them, in a **subagent's** own pane - where the two hazards of
+   * a disjoint board and strip meet. Every running row is the strip's now, so a surface that dropped
+   * out here would take the running work off the screen entirely rather than merely repeat it; and a
+   * pane one level down is exactly where such a suppression would be tempting. Each row exactly
+   * once, both directions checked at the same time.
+   */
+  it("shows each row on exactly one of the two surfaces, inside a child's pane as well", () => {
+    const events: SessionEventMsg[] = [
+      evt(1, "tool_call", { toolCallId: "toolu_g", name: "Agent", input: { description: "Grandchild running" } }),
+      evt(2, "tool_result", { toolCallId: "toolu_g", output: "launched", agentId: "g1", async: true }),
+      evt(3, "tool_call", { toolCallId: "toolu_h", name: "Agent", input: { description: "Grandchild finished" } }),
+      evt(4, "tool_result", { toolCallId: "toolu_h", output: "done", agentId: "h1" }),
+      evt(5, "tool_call", { toolCallId: "toolu_s", name: "Bash", input: { command: "cargo test", description: "Run the Rust suite", run_in_background: true } }),
+      evt(6, "tool_result", { toolCallId: "toolu_s", output: "running in background", backgroundTaskId: "bn0zrmlgx" }),
+    ];
+    const store = createSessionStore();
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [
+        summary("s-parent"),
+        summary("agent-aaa", { parentSessionId: "s-parent" }),
+        summary("agent-g1", { parentSessionId: "agent-aaa", name: "Grandchild running" }),
+        summary("agent-h1", { parentSessionId: "agent-aaa", name: "Grandchild finished" }),
+      ],
+    });
+    render(
+      <AppProvider value={{ store, controller }}>
+        <AgentBoard sessionId="agent-aaa" events={events} />
+        <SubagentStrip sessionId="agent-aaa" events={events} />
+      </AppProvider>,
+    );
+    fireEvent.click(screen.getByTestId("agent-board").querySelector("button")!);
+
+    // Nothing twice, and nothing missing: the running pair is the strip's, the ended one the board's.
+    expect(screen.getAllByText("Grandchild running")).toHaveLength(1);
+    expect(screen.getAllByText("Run the Rust suite")).toHaveLength(1);
+    expect(screen.getAllByText("Grandchild finished")).toHaveLength(1);
+    const strip = screen.getByTestId("subagent-strip");
+    expect(strip.textContent).toContain("Grandchild running");
+    expect(strip.textContent).toContain("Run the Rust suite");
+    expect(screen.getByTestId("agent-board").textContent).toContain("Grandchild finished");
   });
 });

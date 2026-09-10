@@ -151,11 +151,15 @@ test.describe.serial("native subagents in buddy mode", () => {
     await gotoScenario(page, "buddy-subagents-strip");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
 
-    // Expand the board, then click the delegation whose child the roster holds.
+    // Expand the board, then click the delegation whose child the roster holds. Exactly one row:
+    // the board and the strip are disjoint (`stripOwnsSubagentRow`), so the running child above is
+    // the strip's and this surface keeps the one that has ended.
     await page.locator("[data-testid='agent-board'] > button").click();
     const rows = page.locator("[data-testid='agent-board-subagent']");
-    await expect(rows).toHaveCount(2);
-    await rows.filter({ hasText: "Write the migration" }).click();
+    await expect(rows).toHaveCount(1);
+    await expect(page.locator("[data-testid='subagent-row']")).toHaveCount(1);
+    await expect(rows).toContainText("Write the migration");
+    await rows.click();
 
     await expect(page.locator(`[data-cadre-subagent-pane][data-session-id='${FINISHED}']`)).toBeVisible();
   });

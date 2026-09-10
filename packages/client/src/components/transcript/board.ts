@@ -412,6 +412,31 @@ export function attachSubagentSessions(rows: readonly SubagentRow[], children: r
 }
 
 /**
+ * Whether the strip below the board has taken this delegation over.
+ *
+ * The board and the strip used to draw the same row twice - "1 agent running" above "1 subagent
+ * running", the same child under each - because the board listed *every* delegation and the strip
+ * listed the running ones again, one line lower. The two surfaces answer different questions (the
+ * board is the history of what was delegated, the strip is what is running *now*), and the fix is
+ * to make them disjoint rather than to delete either: this predicate is the boundary, negated by
+ * `AgentBoard` and applied by `SubagentStrip` through {@link joinSubagents}, so the two cannot
+ * drift apart into overlapping again.
+ *
+ * A row is the strip's only when the strip can actually draw it - it needs the *child session* for
+ * the vendor and the title - so a running delegation the roster has not adopted yet stays on the
+ * board. That is what keeps a row from vanishing from both surfaces in the window before discovery
+ * catches up.
+ */
+export function stripOwnsSubagentRow(row: SubagentRow): boolean {
+  return row.status === "running" && row.sessionId !== undefined;
+}
+
+/** The same boundary for a background shell, which needs no roster entry to be drawn. */
+export function stripOwnsShellRow(row: ShellRow): boolean {
+  return row.status === "running";
+}
+
+/**
  * Whether each child is still running, by the parent's own account.
  *
  * No probe knows a subagent, so its summary's `state` says nothing (a mirror reads `dead` when
@@ -424,6 +449,6 @@ export function joinSubagents<T extends ChildRef>(board: AgentBoard, children: r
   const rows = attachSubagentSessions(board.subagents, children);
   return children.map((child) => ({
     child,
-    running: rows.some((row) => row.sessionId === child.sessionId && row.status === "running"),
+    running: rows.some((row) => row.sessionId === child.sessionId && stripOwnsSubagentRow(row)),
   }));
 }

@@ -825,8 +825,10 @@ export const session = {
    * `docs/superpowers/specs/2026-09-07-claude-shells-design.md`.
    */
   shells: {
-    boardRunning_one: "{{count}} shell running",
-    boardRunning_other: "{{count}} shells running",
+    /*
+     * No `boardRunning` counterpart: a running shell belongs to the strip, and the board draws only
+     * what the strip does not (`stripOwnsShellRow`), so every shell the board still lists has ended.
+     */
     boardDone_one: "{{count}} shell finished",
     boardDone_other: "{{count}} shells finished",
     running_one: "{{count}} shell running",
