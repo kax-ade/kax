@@ -426,8 +426,8 @@ describe("MachineSection - what the header says", () => {
 describe("MachineSection - right-click is the rest of the row", () => {
   /*
     The keyboard route, which is the one the `⋯` used to carry and the reason its removal is not a
-    regression: <kbd>Menu</kbd>/<kbd>Shift+F10</kbd> arrive as a `contextmenu` event that bubbles to
-    the header from whichever control inside the row has focus. The name being a button is what
+    regression: <kbd>Menu</kbd>/<kbd>Shift+F10</kbd> are handled on the header, including macOS
+    browsers that do not synthesize a contextmenu event for Shift+F10. The name being a button is what
     guarantees there *is* such a control on every enrolled row -- before this the row could be
     entered only at the fold, and a row whose name was plain text had nothing to press the key on.
 
@@ -447,7 +447,7 @@ describe("MachineSection - right-click is the rest of the row", () => {
     thrown away -- and a reader who opened the menu from the name would silently find themselves one
     control to the right of where they started.
   */
-  it("opens from the focused name, and gives it focus back", async () => {
+  it.each(["ContextMenu", "F10", "pointer"])("opens with %s from the focused name, and gives it focus back", async (key) => {
     const user = userEvent.setup();
     mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
     const { header } = headerAndSiblings();
@@ -456,10 +456,12 @@ describe("MachineSection - right-click is the rest of the row", () => {
     await user.tab();
     expect(document.activeElement).toBe(name);
 
-    // What the browser delivers for the Menu key, from the element that has focus.
-    fireEvent.contextMenu(name, { clientX: 40, clientY: 60 });
+    if (key === "pointer") fireEvent.contextMenu(name, { clientX: 40, clientY: 60 });
+    else fireEvent.keyDown(name, { key, shiftKey: key === "F10" });
 
     expect(await screen.findByRole("menu", { name: "more actions for Studio" })).toBeTruthy();
+    // A late native contextmenu must not replace the keyboard origin after focus enters the portal.
+    if (key !== "pointer") fireEvent.contextMenu(name, { clientX: 0, clientY: 0 });
 
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
 
@@ -468,8 +470,7 @@ describe("MachineSection - right-click is the rest of the row", () => {
   });
 
   /*
-    Right-click stays the fast path, and is the route the <kbd>Menu</kbd> key and <kbd>Shift+F10</kbd>
-    also produce -- so this is the case that would notice if the row stopped listening on the header.
+    Right-click stays the pointer shortcut; it still opens the same menu from the whole header.
   */
   it("opens the machine's menu, naming the machine", async () => {
     mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));

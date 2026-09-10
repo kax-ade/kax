@@ -4954,6 +4954,8 @@ function homeScenario(
     capabilities: Vendor[];
     unavailable?: { vendor: Vendor; reason: string }[];
     providers?: MachineProvider[];
+    providersPending?: boolean;
+    providersReadFails?: boolean;
     projects?: number;
   },
 ): ReactElement {
@@ -4993,6 +4995,8 @@ function homeScenario(
   const scenarioController: Controller = {
     ...controller,
     async readMachineProviders() {
+      if (setup.providersPending) return new Promise<ReturnType<typeof snapshot>>(() => {});
+      if (setup.providersReadFails) throw new Error("Provider settings read failed");
       return snapshot();
     },
     // The page asks for a verdict on mount. Answering with the same seeded snapshot keeps a
@@ -12882,6 +12886,35 @@ export const SCENARIOS: Scenario[] = [
         capabilities: ["claude"],
         unavailable: [{ vendor: "codex", reason: "codex: not found on PATH" }],
         providers: [scenarioProvider("claude", false)],
+      });
+    },
+  },
+  {
+    id: "local-home-checking-agents",
+    title: "Local Home - waiting for provider settings",
+    description: "Installed Claude and Codex are still being checked; a missing Gemini is not an installation recommendation.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude", "codex"],
+        unavailable: [{ vendor: "gemini", reason: "Gemini CLI was not found on PATH" }],
+        providersPending: true,
+        projects: 1,
+      });
+    },
+  },
+  {
+    id: "local-home-agent-read-failed",
+    title: "Local Home - provider settings unavailable",
+    description: "A failed provider read has a retry action without accusing an installed agent of being unconfigured.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["codex"],
+        providersReadFails: true,
+        projects: 1,
       });
     },
   },
