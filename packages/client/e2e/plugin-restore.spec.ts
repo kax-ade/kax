@@ -60,7 +60,15 @@ test.describe.serial("plugin tab restore", () => {
   test("a chat's tab says the chat ended rather than vanishing with it", async ({ page }) => {
     await gotoScenario(page, "buddy-plugin-pane-chat-anchored");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    await openAssetStudio(page);
+    // Restore a legacy session-bound tab. The Store now opens project-capable
+    // editors for the checkout, so using it here would never exercise session expiry.
+    await page.evaluate(async () => {
+      const modulePath = "/src/workbench/pluginPane.tsx";
+      const api = await (await import(modulePath)).registerPluginEditor();
+      await api.open({ pluginId: "asset-studio", contributionId: "asset-studio.editor",
+        machineId: "machine-studio", workspacePath: "C:/work/cadre",
+        sessionId: "session-editor", contextId: "local" }, "machine-studio", "2D Asset Studio");
+    });
     const frame = page.locator('[data-cadre-plugin-pane] iframe[title="2D Asset Studio"]');
     await expect(frame).toBeVisible();
     const before = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());

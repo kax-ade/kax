@@ -1,4 +1,6 @@
 import React from "react";
+import { addFolder } from "./components/addFolder.js";
+import { openPlugin } from "./components/openPlugin.js";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
 import { ErrorBoundary, installGlobalErrorReporting } from "./components/ErrorBoundary.js";
@@ -211,6 +213,19 @@ async function main(): Promise<void> {
     fileSystemFor: machineFileSystem,
     makeDir: (machineId, path) => controller.makeDir(machineId, path),
     writeFile: (machineId, path, bytes, opts) => controller.writeFile(machineId, path, bytes, opts),
+    helpProjectRoots: (identity) => [...store.getState().projects.values()].filter(p => p.machineId === identity.machineId).map(p => p.path),
+    async openHelpProject(identity, path) {
+      if (store.getState().active.contextId !== "local") throw new Error("请切回本机工作区。");
+      const state = store.getState();
+      const outcome = await addFolder({ machineId: identity.machineId, path },
+        { projects: [...state.projects.values()], org: state.org, workspaceId: state.active.workspaceId }, controller, async () => false);
+      if (outcome.kind === "cancelled") throw new Error("此目录已属于其他项目。");
+      if (outcome.kind === "added" && outcome.path !== path) throw new Error("导入目录没有注册为独立项目。");
+      if (store.getState().active.contextId !== "local") throw new Error("项目已导入，请切回本机工作区打开。");
+      const opened = await openPlugin({ store }, { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.editor", title: "Zero 房间协助 · 源码与试玩" },
+        { machineId: identity.machineId, workspacePath: path }, { contextId: identity.contextId });
+      if (opened !== "opened") throw new Error("项目已导入，请从项目列表打开 Gear Zero Sync。");
+    },
   });
 
   // Built-ins apply immediately; user themes merge in once disk read resolves.

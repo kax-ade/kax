@@ -90,12 +90,13 @@ impl Router {
             load(&metadata_path)?
         } else if let Some(binding) = &state.binding {
             let game = text(binding, "gameId")?.to_owned();
+            let source_route = assistance::route(binding, &format!("/games/{game}/source?scopeVersion=1&metadataOnly=true"));
             let value = self
                 .source_api(
                     dir,
                     state,
                     "GET",
-                    &format!("/games/{game}/source?scopeVersion=1&metadataOnly=true"),
+                    &source_route,
                     None,
                 )
                 .await?;
@@ -173,7 +174,7 @@ impl Router {
         let Some(binding) = &state.binding else {
             return Ok(());
         };
-        let game = text(binding, "gameId")?.to_owned();
+        let source_route = assistance::route(binding, &format!("/games/{}/source", text(binding, "gameId")?));
         if metadata["paths"].as_array().is_some_and(|paths| paths.len() > 100000) {
             return Err(fail("SOURCE_LIMIT", "云端目录超过 100000 个路径，请先整理项目。"));
         }
@@ -210,7 +211,7 @@ impl Router {
                 .cloned()
                 .chain(candidates.iter().cloned())
                 .collect();
-            let response = self.source_api(dir, state, "POST", &format!("/games/{game}/source"),
+            let response = self.source_api(dir, state, "POST", &source_route,
                 Some(json!({"commitId":scope.head,"sourceIgnore":scope.manifest(),"metadataOnly":true,"rulePaths":requested}))).await?;
             if response["head"].as_str() != scope.head.as_deref() || response["scopeVersion"] != 1 {
                 return Err(fail("SOURCE_CHANGED", "云端规则与固定版本不一致。"));

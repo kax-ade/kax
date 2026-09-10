@@ -83,6 +83,168 @@ async fn terminal_imports_do_not_keep_querying_the_cloud() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn assistance_machine_scope_and_completion_check_the_account_and_uploaded_tree() {
+    use crate::plugins::ServicePlugin;
+    struct Local;
+    impl ReplyContext for Local {
+        fn connection_id(&self) -> &str {
+            "fixture-local"
+        }
+        fn reply(&self, _: cadre_protocol::generated::DaemonEvent) {}
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (router, mut state, cloud) = fixture(&root, vec![]);
+    router.set_enabled(true);
+    let server = router.server().unwrap();
+    router
+        .put_secret(&server, "token", Some("fixture-token".into()))
+        .unwrap();
+    let me = json!({"id":"owner","canAssistRooms":true,"capabilities":{"roomAssistance":true}});
+    let mut call = PluginCall {
+        r#type: PluginCall::TYPE.into(),
+        plugin_id: PLUGIN_ID.into(),
+        contribution_id: "gear-zero-sync.help".into(),
+        instance_id: None,
+        request_id: None,
+        method: "help.list".into(),
+        context: cadre_protocol::generated::PluginContextRef {
+            machine_id: "local".into(),
+            session_id: None,
+            workspace_path: None,
+        },
+        params: Some(
+            json!({"server":server,"accountId":"owner","requestId":"help_1","summary":"Fixed jump"}),
+        ),
+    };
+    cloud
+        .replies
+        .lock()
+        .unwrap()
+        .extend([(200, me.clone()), (200, json!({"items":[]}))]);
+    assert_eq!(
+        router
+            .answer(&call, &Local, router.generation())
+            .await
+            .unwrap()["items"],
+        json!([])
+    );
+    call.params.as_mut().unwrap()["accountId"] = json!("other");
+    cloud.replies.lock().unwrap().push_back((200, me.clone()));
+    assert_eq!(
+        router
+            .answer(&call, &Local, router.generation())
+            .await
+            .unwrap_err()
+            .code,
+        "ACCOUNT_CHANGED"
+    );
+    call.params.as_mut().unwrap()["accountId"] = json!("owner");
+    call.method = "help.complete".into();
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("index.html"), b"uploaded").unwrap();
+    let dir = router.dir(&project, &server);
+    std::fs::create_dir_all(dir.join("base")).unwrap();
+    std::fs::write(dir.join("base/index.html"), b"uploaded").unwrap();
+    save(
+        &router.help_path(&server, "owner", "help_1"),
+        &project.to_string_lossy(),
+    )
+    .unwrap();
+    state.server = server;
+    state.account_id = Some("owner".into());
+    state.binding = Some(json!({"gameId":"game","helpRequestId":"help_1"}));
+    state.phase = "ready".into();
+    state.build = project::Build {
+        kind: "static".into(),
+        output_dir: ".".into(),
+    };
+    state.server_job = None;
+    // Exercise the machine lobby's real recovery dispatch against an interrupted
+    // initial download journal, before the project has a local cloud head.
+    state.action = "download".into();
+    state.head = None;
+    state.recovery_required = true;
+    let op = operation_dir(&dir, &state).unwrap();
+    std::fs::create_dir_all(op.join("local")).unwrap();
+    let after = project::scan(&project, &state.build, false, &state.source_paths).unwrap();
+    save(
+        &op.join("apply.json"),
+        &json!({"before":[],"after":after,"applied":["index.html"]}),
+    )
+    .unwrap();
+    save(&dir.join("state.json"), &state).unwrap();
+    cloud.replies.lock().unwrap().push_back((200, me.clone()));
+    call.method = "help.recover".into();
+    let recovered = router
+        .answer(&call, &Local, router.generation())
+        .await
+        .unwrap();
+    assert_eq!(recovered["recovered"], true);
+    assert_eq!(recovered["state"]["recoveryRequired"], false);
+    assert!(!project.join("index.html").exists());
+    assert!(!op.join("apply.json").exists());
+    std::fs::write(project.join("index.html"), b"uploaded").unwrap();
+    state.recovery_required = false;
+    call.method = "help.complete".into();
+    save(&dir.join("state.json"), &state).unwrap();
+    cloud
+        .replies
+        .lock()
+        .unwrap()
+        .extend([(200, me.clone()), (200, me.clone())]);
+    assert_eq!(
+        router
+            .answer(&call, &Local, router.generation())
+            .await
+            .unwrap_err()
+            .code,
+        "HELP_DELIVERY_REQUIRED"
+    );
+    state.help_import_id = Some("import_1".into());
+    save(&dir.join("state.json"), &state).unwrap();
+    std::fs::write(project.join("index.html"), b"not uploaded").unwrap();
+    cloud
+        .replies
+        .lock()
+        .unwrap()
+        .extend([(200, me.clone()), (200, me.clone())]);
+    assert_eq!(
+        router
+            .answer(&call, &Local, router.generation())
+            .await
+            .unwrap_err()
+            .code,
+        "HELP_LOCAL_CHANGES"
+    );
+    std::fs::write(project.join("index.html"), b"uploaded").unwrap();
+    cloud.replies.lock().unwrap().extend([
+        (200, me.clone()),
+        (200, me),
+        (200, json!({"status":"completed"})),
+    ]);
+    assert_eq!(
+        router
+            .answer(&call, &Local, router.generation())
+            .await
+            .unwrap()["status"],
+        "completed"
+    );
+    assert_eq!(
+        cloud
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(url, _)| url.contains("/complete"))
+            .count(),
+        1
+    );
+}
+
 #[tokio::test]
 async fn frozen_legacy_upload_finishes_writeback_after_client_upgrade() {
     let temp = tempfile::tempdir().unwrap();

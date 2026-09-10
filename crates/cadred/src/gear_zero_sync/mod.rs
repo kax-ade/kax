@@ -1,4 +1,5 @@
 //! Local-owner Gear Zero publishing. Secrets and file bytes stay in the daemon.
+mod assistance;
 mod download;
 #[cfg(test)]
 mod download_tests;
@@ -36,6 +37,20 @@ pub type Error = crate::asset_studio::StudioError;
 pub type Result<T> = std::result::Result<T, Error>;
 pub const PLUGIN_ID: &str = "gear-zero-sync";
 pub const METHODS: &[&str] = &[
+    "help.list",
+    "help.detail",
+    "help.claim",
+    "help.profile",
+    "help.release",
+    "help.complete",
+    "help.messages",
+    "help.message",
+    "help.attachment",
+    "help.download",
+    "help.forget",
+    "help.project",
+    "help.resume",
+    "help.recover",
     "status",
     "games.list",
     "presentation.localize",
@@ -132,6 +147,8 @@ pub struct State {
     #[serde(default)]
     pub recovery_required: bool,
     #[serde(default)]
+    pub help_import_id: Option<String>,
+    #[serde(default)]
     pub ignore_supported: bool,
     #[serde(default)]
     pub scope: Option<scope::Scope>,
@@ -181,6 +198,7 @@ impl State {
             operation: None,
             action: "upload".into(),
             server_job: None,
+            help_import_id: None,
             cloud_head: None,
             conflicts: vec![],
             base_snapshot: None,
@@ -248,20 +266,27 @@ impl Router {
     }
     fn server(&self) -> Result<String> {
         let config = crate::paths::read_plugin_config(&self.0.state_dir, PLUGIN_ID);
-        let server = config
-            .get("server")
-            .and_then(Value::as_str)
-            .unwrap_or("https://zero-staging.alayalab.ai")
-            .trim_end_matches('/');
+        let selected = config.get("server").and_then(Value::as_str)
+            .unwrap_or("https://zero-staging.alayalab.ai");
+        let server = if selected == "preview" {
+            config.get("previewUrl").and_then(Value::as_str).unwrap_or("")
+        } else { selected }.trim().trim_end_matches('/');
+        // Only tagged revisions of our actual Preview service, never arbitrary run.app hosts.
+        let preview = server.strip_prefix("https://pv-")
+            .and_then(|value| value.strip_suffix("---gear-zero-frontend-preview-pdmzyriria-an.a.run.app"))
+            .is_some_and(|tag| !tag.is_empty() && tag.len() <= 60
+                && tag.as_bytes()[0].is_ascii_alphanumeric()
+                && tag.as_bytes()[tag.len() - 1].is_ascii_alphanumeric()
+                && tag.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
         if !matches!(
             server,
             "https://zero-staging.alayalab.ai"
                 | "https://zero.alayalab.ai"
                 | "http://127.0.0.1:8082"
-        ) {
+        ) && !preview {
             return Err(fail(
                 "SERVER_INVALID",
-                "请选择 Staging、Production 或本地测试环境。",
+                "请选择 Staging、Production、本地测试环境，或填写当前 PR 的 Gear Zero Preview 地址。",
             ));
         }
         Ok(server.into())
@@ -446,23 +471,22 @@ impl Router {
         if call.plugin_id != PLUGIN_ID
             || !matches!(
                 call.contribution_id.as_str(),
-                "gear-zero-sync.editor" | "gear-zero-sync.service"
+                "gear-zero-sync.editor" | "gear-zero-sync.service" | "gear-zero-sync.help"
             )
             || !METHODS.contains(&call.method.as_str())
         {
             return Err(fail("UNKNOWN_METHOD", "未知插件操作。"));
         }
-        let workspace = self
-            .0
-            .authorizer
-            .resolve_context(&call.context, &requester_of(ctx), FsAccess::Write)
-            .await?;
-        self.check_generation(generation)?;
-        if workspace.role != Role::Owner {
+        if self.0.authorizer.role_of(&requester_of(ctx)) != Some(Role::Owner) {
             return Err(fail("OWNER_REQUIRED", "只有本机 owner 可以同步项目。"));
         }
         let params = call.params.clone().unwrap_or_else(|| json!({}));
         let server = self.server()?;
+        if call.method.starts_with("help.") {
+            return self
+                .help_call(call, ctx, generation, &server, &params)
+                .await;
+        }
         match call.method.as_str() {
             "presentation.localize" => {
                 return self
@@ -476,7 +500,8 @@ impl Router {
                     Value::Null
                 };
                 return Ok(
-                    json!({"server":server,"connected":!account.is_null(),"name":account["name"],"accountId":account["id"]}),
+                    json!({"server":server,"connected":!account.is_null(),"name":account["name"],"accountId":account["id"],
+                           "canAssistRooms":account["canAssistRooms"],"capabilities":account["capabilities"]}),
                 );
             }
             "games.list" => {
@@ -537,6 +562,12 @@ impl Router {
             }
             _ => {}
         }
+        let workspace = self
+            .0
+            .authorizer
+            .resolve_context(&call.context, &requester_of(ctx), FsAccess::Write)
+            .await?;
+        self.check_generation(generation)?;
         if call.method == "project.directories" {
             let path = text(&params, "path")?;
             let mut directories = project::directories(Path::new(&workspace.root), path)?;
@@ -634,7 +665,7 @@ impl Router {
                 self.api(
                     &server,
                     "GET",
-                    &format!("/games/{}", text(binding, "gameId")?),
+                    &assistance::route(binding, &format!("/games/{}", text(binding, "gameId")?)),
                     None,
                     true,
                 )
@@ -810,6 +841,12 @@ impl Router {
                 .binding
                 .as_ref()
                 .ok_or_else(|| fail("UPLOAD_FIRST", "请先上传游戏。"))?;
+            if binding["helpRequestId"].is_string() {
+                return Err(fail(
+                    "HELP_PRIVATE_ONLY",
+                    "协助仅回传私有试玩，由房主决定公开发布。",
+                ));
+            }
             let result = self
                 .api(
                     &server,
