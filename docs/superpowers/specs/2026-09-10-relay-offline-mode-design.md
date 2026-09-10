@@ -213,7 +213,6 @@ export interface RelaySnapshot {
   sessions: Record<string, SessionInfo[]>; // by machineId
   projects: Record<string, ProjectInfo[]>; // by machineId
   org?: OrgTree;
-  machineAccess?: MachineAccess;
 }
 export interface RelaySnapshotStore {
   load(serverId): Promise<RelaySnapshot | undefined>;
@@ -230,8 +229,15 @@ the same rule, ids are cuids):
 
 - `snapshots/<serverId>` — the `RelaySnapshot` above. Written debounced (~2 s trailing) by a
   store subscription in the controller whenever the active relay context's `machines`,
-  `sessions`, `projects`, `org` or `machineAccess` change **while `relayReachability` is
-  `online`**. Never written while offline (it would overwrite a good snapshot with the seed).
+  `sessions`, `projects` or `org` change **while `relayReachability` is `online`**. Never written
+  while offline (it would overwrite a good snapshot with the seed).
+
+  **`machineAccess` is deliberately not cached.** It is what the relay says about *this viewer* —
+  a permission — and a cached permission is the one field in this snapshot whose staleness could
+  enable something rather than merely misdate it. `machineAccessStatus` stays `unasked` while
+  offline, which is already the state every permission reader treats as "do not offer the control",
+  and every relay-scoped control is disabled anyway (§4.4). See
+  `2026-08-24-machine-permission-grid-design.md` for why that status exists.
 - `transcripts/<serverId>.<machineId>.<sessionId>` — `CachedTranscript { takenAt; events }`,
   the normalised transcript slice the store holds for that session (`transcripts` map). Written
   debounced (~3 s after the last live event) for sessions **attached in this window**, capped at
@@ -247,7 +253,7 @@ applies it via one store action, `seedRelaySnapshot(contextId, snapshot)`, which
 2. writes `machines` with `online` **preserved as recorded** but every row flagged as seeded
    (a new `MachineInfo`-adjacent store field `seededMachines: Set<string>`, so the sidebar and
    `MachineNewChatButton` can tell "cached" from "the registry said offline");
-3. writes `sessions`/`projects`/`org`/`machineAccess`, and `snapshotTakenAt`;
+3. writes `sessions`/`projects`/`org`, and `snapshotTakenAt`;
 4. marks every seeded machine's `known` as `false` (via the existing `awaitingSessionList` /
    `listedMachines` mechanism — a seeded machine is one nobody has asked yet).
 
