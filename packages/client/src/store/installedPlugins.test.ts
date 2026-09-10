@@ -71,3 +71,16 @@ it("persists app-level disable separately and clears it on uninstall", () => {
   reopened.getState().setPluginInstalled("desktop-pet", false);
   expect(reopened.getState().disabledAppPlugins).toEqual([]);
 });
+
+it("migrates the combined package once and respects subsequent independent choices", () => {
+  const old = settingsFromDocument(JSON.stringify({ installedPlugins: ["gear-zero-sync"], disabledAppPlugins: ["gear-zero-sync"] }));
+  expect(old.installedPlugins).toEqual(["gear-zero-sync", "gear-zero-help"]);
+  expect(old.disabledAppPlugins).toEqual(["gear-zero-sync", "gear-zero-help"]);
+  expect(old.zeroPluginsSplitVersion).toBe(1);
+  const current = settingsFromDocument(JSON.stringify({ ...old, installedPlugins: ["gear-zero-sync"], disabledAppPlugins: [] }));
+  expect(current.installedPlugins).toEqual(["gear-zero-sync"]);
+  expect(current.disabledAppPlugins).toEqual([]);
+  const store = createSessionStore();
+  store.getState().setPluginInstalled("gear-zero-help", true);
+  expect(store.getState().installedPlugins).toEqual(["gear-zero-help"]);
+});

@@ -137,3 +137,15 @@ describe("machineSupportedLevels", () => {
     expect(machineSupportedLevels(undefined)).toEqual(["session"]);
   });
 });
+
+it("redirects the legacy combined lobby to the independently installed helper", async () => {
+  const help: MachinePluginStateMsg = { enabled: true, manifest: { id: "gear-zero-help", name: "Help", version: "0.2.0", permissions: [], contributions: [
+    { kind: "editor", id: "gear-zero-help.editor", title: "接单助手", entry: "gear-zero-help.html", scope: { min: "machine", max: "machine" } },
+  ] } };
+  const { store, deps, opened } = setup({ plugins: [help] });
+  store.getState().setMachinePlugins("m1", [help], { supportedLevels: ["machine", "project"] });
+  store.getState().setPluginInstalled("gear-zero-help", true);
+  expect(await openPlugin(deps, { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.help", title: "Old lobby" }, { machineId: "m1", workspacePath: "/game" })).toBe("opened");
+  expect(opened[0]!.ref).toMatchObject({ pluginId: "gear-zero-help", contributionId: "gear-zero-help.editor" });
+  expect(opened[0]!.ref.workspacePath).toBeUndefined();
+});

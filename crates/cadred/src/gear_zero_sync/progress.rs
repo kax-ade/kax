@@ -56,15 +56,15 @@ impl Router {
             let mut tasks = self.0.tasks.lock().unwrap();
             if tasks
                 .get(dir)
-                .is_some_and(|(operation, _)| Some(operation) != state.operation.as_ref())
+                .is_some_and(|(operation, _, _)| Some(operation) != state.operation.as_ref())
             {
                 return self.state(root, dir, server);
             }
             if tasks
                 .get(dir)
-                .is_some_and(|(operation, _)| Some(operation) == state.operation.as_ref())
+                .is_some_and(|(operation, _, _)| Some(operation) == state.operation.as_ref())
             {
-                if let Some((_, task)) = tasks.remove(dir) {
+                if let Some((_, task, _)) = tasks.remove(dir) {
                     task.abort();
                 }
             }
@@ -81,15 +81,19 @@ impl Router {
             let mut tasks = self.0.tasks.lock().unwrap();
             if tasks
                 .get(dir)
-                .is_some_and(|(operation, _)| Some(operation) == current.operation.as_ref())
+                .is_some_and(|(operation, _, _)| Some(operation) == current.operation.as_ref())
             {
-                if let Some((_, task)) = tasks.remove(dir) {
+                if let Some((_, task, _)) = tasks.remove(dir) {
                     task.abort();
                 }
             }
         }
         let mut state = current;
-        if let Some(request) = state.source_request.as_mut().filter(|r| r.elapsed_ms.is_none()) {
+        if let Some(request) = state
+            .source_request
+            .as_mut()
+            .filter(|r| r.elapsed_ms.is_none())
+        {
             request.elapsed_ms = Some(now_ms().saturating_sub(request.started_at));
             request.error_code = Some("CANCELLED".into());
         }
@@ -123,15 +127,29 @@ impl Router {
         state.progress = serde_json::from_value(result["progress"].clone()).ok();
         if status == "ready" {
             // A successful cloud version is independent of the local common base.
-            let version = text(&result, "versionId")?;
             let head = text(&result, "head")?;
-            if let Some(binding) = state.binding.as_mut() {
-                binding["versionId"] = json!(version);
-                binding["head"] = json!(head);
+            if state.action == "push" {
+                if !matches!(head.len(), 40 | 64) || !head.bytes().all(|c| c.is_ascii_hexdigit()) {
+                    return Err(fail(
+                        "SOURCE_RESPONSE",
+                        "云端源码提交标识无效，请重试查询原任务。",
+                    ));
+                }
+                state.last_push = Some(
+                    json!({"head":head,"jobId":state.server_job,"operationId":state.operation,"completedAt":now_ms()}),
+                );
+            } else {
+                let version = text(&result, "versionId")?;
+                if let Some(binding) = state.binding.as_mut() {
+                    binding["versionId"] = json!(version);
+                }
+                if state.local_apply_status.is_none() {
+                    state.local_apply_status = Some("pending".into());
+                    state.error = None;
+                }
             }
-            if state.local_apply_status.is_none() {
-                state.local_apply_status = Some("pending".into());
-                state.error = None;
+            if let Some(binding) = state.binding.as_mut() {
+                binding["head"] = json!(head);
             }
         } else if matches!(status, "failed" | "cancelled") {
             state.phase = "interrupted".into();
@@ -211,6 +229,17 @@ impl Router {
                         }
                         _ => tokio::time::sleep(Duration::from_secs(3)).await,
                     }
+                }
+                Err(error) if state.action == "push" && error.code == "source_changed" => {
+                    if let Some(job) = state.server_job.as_deref() {
+                        self.api(&state.server, "DELETE", &format!("/imports/{job}"), None, true)
+                            .await?;
+                    }
+                    state.server_job = None;
+                    state.server_status = Some("failed".into());
+                    state.error = Some("云端有新修改，请先拉取更新再上传源码。".into());
+                    save(&dir.join("state.json"), state)?;
+                    return Err(fail("SOURCE_CHANGED", state.error.as_deref().unwrap()));
                 }
                 Err(error) if error.code == "NETWORK" => {
                     state.connection_error = Some(error.message);

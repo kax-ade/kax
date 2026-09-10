@@ -1,12 +1,13 @@
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
-for (const width of [1280, 720]) test(`room assistance from machine lobby through return at ${width}px`, async ({ page }) => {
-  await page.setViewportSize({ width, height: 1000 });
+for (const width of [1280, 900, 720, 390]) test(`room assistance from machine lobby through return at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width: Math.max(1100, width + 440), height: 1000 });
   await gotoScenario(page, "buddy-gear-zero-help");
-  const iframe = page.locator('iframe[title="Zero 房间协助"]');
+  const iframe = page.locator('iframe[title="接单助手"]');
   const view = iframe.contentFrame();
-  const card = view.getByRole("button", { name: /鱼塘小馆.*厨房小游戏.*350.*小鱼同学/ });
+  await iframe.evaluate((el, width) => { el.style.setProperty("width", `${width}px`, "important"); }, width);
+  const card = view.getByRole("button", { name: /鱼塘小馆/ });
   await expect(card.locator("img")).toBeVisible();
   await expect.poll(() => card.locator("img").evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await card.click();

@@ -1,0 +1,25 @@
+# Gear Zero plugin integration — 2026-09-11
+
+Integrated the developer-directory Gear Zero Sync and Gear Zero Help packages at version 0.2.0 into Cadre main `fa4c8bc19fcca1cf51b273cc817fc6fb60a356dc`. All 21 package/shared source files match the supplied development snapshot byte for byte. The host integration includes independent manifests, native admission and enablement, one-time settings migration, source-only push, three registered editor documents, and the Help screenshot service in the macOS resource bundle. The earlier implementation record remains in `2026-09-10-zero-plugin-split.md`.
+
+The final store design exposes one Help lobby entry. A missed scenario still tried to click a hidden delivery entry, which failed the four delivery widths and the delivery screenshot. The scenario now opens its seeded project through the same `openPlugin` function as the production task-to-project route, then waits for the loaded iframe. Other plugin scenarios still use the store. Refusals retain their reason in the existing readiness marker.
+
+## Validation in this integration worktree
+
+- Rust workspace with a real Go relay: 3,588 passed, 1 failed, 34 ignored. The failure was `live_relay` binding a test port already in use; a parallel retry collided on a different port/case. The complete relay file passed 18/18 with `--test-threads=1`. The full invocation itself was not green.
+- `pnpm test`: all workspace packages and Go tests passed; client 334 files, 4,863 passed and 29 skipped. The two Gear Zero packages passed all 60 tests.
+- Existing installation-migration test passed, failed when its migration branch was temporarily disabled, then passed again in the restored complete client suite.
+- Workspace typecheck and desktop/Web builds passed; client typecheck and both builds passed again after the scenario correction. Protocol artifacts were regenerated and the Rust generated-fresh check passed.
+- Tauri release-profile shell tests: 100 passed. Native release CLI and service resource packaging completed.
+- Full GUI: 504 passed, 7 failed, 1 skipped. Four failures shared the delivery-scenario entry issue above. After correction, the entire Gear Zero/store selection passed 26/26, including Sync/Help/Delivery at 1280, 900, 720 and 390 pixels and store layouts at 1280, 720 and 320 pixels.
+- Screenshot capture after correction: 4/4 passed (store, Sync, Help lobby, delivery). Store, both main views, delivery and the 390-pixel delivery settings capture were visually inspected.
+
+Three generic GUI cases remained unsuccessful: `machine-session-horizon.spec.ts:140` (Shift+F10), `session-mode-badge-layer.spec.ts:246` (Control+backslash), and `workbench.spec.ts:1461` (Control+Z). The latter two hard-code Control on this macOS host. Their product paths were not changed here; no clean-main comparison was performed, so this is not a claim of confirmed baseline failures or an entirely green GUI suite.
+
+GUI business responses use scenario fixtures. Native tests exercise temporary real filesystems and controlled HTTP responses. No online Staging/Production source upload, order acceptance, delivery, or two-account room cycle is claimed.
+
+## Independent review
+
+The initial whole-diff Claude Code CLI request produced no result in approximately 15 minutes and was terminated. A fresh Codex context completed the whole-integration fallback review permitted by AGENTS.md and found two P2 defects. Both were confirmed against their callers: persisted old Help lobby inputs bypassed the explicit-open migration, and Help lobby observations could replace a project-scoped background watcher with an identity forbidden from calling `task.poll`. The serializer now migrates the retired identity and retains machine/connection scope. The observer uses the daemon-returned canonical project path and delivery contribution; explicit lobby resumes also reset completion deduplication. Four regression cases failed before these fixes and passed afterwards (68/68 in the affected files); the complete client suite then passed 4,867 tests with 29 skipped. After the compatibility fixes, all 29 selected plugin/store/tab-restore GUI cases passed. The independent follow-up confirmed both findings resolved and reported no new concrete regression in its focused read-only review; it did not run tests.
+
+The focused scenario correction received two completed Claude Code CLI reviews using its configured default; response metadata identified `claude-fable-5-1`. Accepted findings preserved the refusal reason, routed refusal through the existing readiness reporter, and took both project anchors from the same fixture. The possible asynchronous-seeding race was rejected against the caller: machines, plugin roster, installed set and project are all seeded synchronously before rendering. Final focused review reported no blocker. Its ancillary success-union concern was checked: `OpenOutcome` has only `"opened"` as success; its timeout observation follows the existing readiness convention. The outer catch/finally still exists; the reviewer did not see that wrapper, and its contrary wording is not relied on.

@@ -103,10 +103,18 @@ async fn assistance_machine_scope_and_completion_check_the_account_and_uploaded_
         .put_secret(&server, "token", Some("fixture-token".into()))
         .unwrap();
     let me = json!({"id":"owner","canAssistRooms":true,"capabilities":{"roomAssistance":true}});
+    let router = router.help_router();
+    router.set_enabled(true);
+    crate::paths::write_plugin_config(
+        &router.0.state_dir,
+        HELP_PLUGIN_ID,
+        &BTreeMap::from([("server".into(), server.clone())]),
+    )
+    .unwrap();
     let mut call = PluginCall {
         r#type: PluginCall::TYPE.into(),
-        plugin_id: PLUGIN_ID.into(),
-        contribution_id: "gear-zero-sync.help".into(),
+        plugin_id: HELP_PLUGIN_ID.into(),
+        contribution_id: "gear-zero-help.editor".into(),
         instance_id: None,
         request_id: None,
         method: "help.list".into(),
@@ -417,11 +425,16 @@ async fn terminal_uploads_allow_config_changes_and_journal_recovery_has_an_hones
     router
         .put_secret(&state.server, "token", Some("fixture-token".into()))
         .unwrap();
-    cloud
-        .replies
-        .lock()
-        .unwrap()
-        .extend([(200, json!({"id":"owner"})), (200, json!({"id":"owner"}))]);
+    cloud.replies.lock().unwrap().extend([
+        (
+            200,
+            json!({"id":"owner","capabilities":{"sourcePush":true}}),
+        ),
+        (
+            200,
+            json!({"id":"owner","capabilities":{"sourcePush":true}}),
+        ),
+    ]);
     state.phase = "interrupted".into();
     let state_dir = router.dir(&workspace, &state.server);
     let call = |method: &str| PluginCall {
@@ -463,7 +476,7 @@ async fn terminal_uploads_allow_config_changes_and_journal_recovery_has_an_hones
                 .unwrap();
         }
     }
-    for action in ["upload", "pull"] {
+    for action in ["push", "pull"] {
         state.configured = true;
         state.server_status = Some("ready".into());
         state.local_apply_status = Some("pending".into());
@@ -557,12 +570,10 @@ async fn rejected_cancel_keeps_the_original_local_watcher_alive() {
     );
     save(&dir.path().join("state.json"), &state).unwrap();
     let watcher = tokio::spawn(std::future::pending::<()>());
-    router
-        .0
-        .tasks
-        .lock()
-        .unwrap()
-        .insert(dir.path().to_owned(), ("aa".into(), watcher.abort_handle()));
+    router.0.tasks.lock().unwrap().insert(
+        dir.path().to_owned(),
+        ("aa".into(), watcher.abort_handle(), PLUGIN_ID),
+    );
     let result = router
         .cancel_sync_task(dir.path(), dir.path(), &state.server)
         .await;
@@ -624,12 +635,10 @@ async fn delayed_cancel_cannot_abort_or_clear_a_new_operation() {
         fixture(dir.path(), vec![(200, json!({"status":"cancelled"}))]);
     save(&dir.path().join("state.json"), &state).unwrap();
     let old = tokio::spawn(std::future::pending::<()>());
-    router
-        .0
-        .tasks
-        .lock()
-        .unwrap()
-        .insert(dir.path().to_owned(), ("aa".into(), old.abort_handle()));
+    router.0.tasks.lock().unwrap().insert(
+        dir.path().to_owned(),
+        ("aa".into(), old.abort_handle(), PLUGIN_ID),
+    );
     let gate = Arc::new(tokio::sync::Notify::new());
     *cloud.delete_gate.lock().unwrap() = Some(gate.clone());
     let cancel_router = router.clone();
@@ -643,12 +652,10 @@ async fn delayed_cancel_cannot_abort_or_clear_a_new_operation() {
     state.server_job = Some("new_job".into());
     save(&dir.path().join("state.json"), &state).unwrap();
     let new = tokio::spawn(std::future::pending::<()>());
-    router
-        .0
-        .tasks
-        .lock()
-        .unwrap()
-        .insert(dir.path().to_owned(), ("bb".into(), new.abort_handle()));
+    router.0.tasks.lock().unwrap().insert(
+        dir.path().to_owned(),
+        ("bb".into(), new.abort_handle(), PLUGIN_ID),
+    );
     gate.notify_one();
     let result = cancel.await.unwrap().unwrap();
     assert_eq!(result.server_job.as_deref(), Some("new_job"));
@@ -721,4 +728,39 @@ async fn completion_acceptance_is_saved_before_the_next_query() {
     assert_eq!(saved.server_status.as_deref(), Some("queued"));
     assert_eq!(saved.server_job.as_deref(), Some("same_job"));
     follow.abort();
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn source_settings_survive_inspection_and_push_requires_server_capability() {
+    use crate::plugins::ServicePlugin;
+    struct Local;
+    impl ReplyContext for Local {
+        fn connection_id(&self) -> &str { "fixture-local" }
+        fn reply(&self, _: cadre_protocol::generated::DaemonEvent) {}
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    std::fs::write(root.join("index.html"), "<title>Detected</title>").unwrap();
+    let (router, _, cloud) = fixture(&root, vec![]);
+    let server = "http://127.0.0.1:8082";
+    crate::paths::write_plugin_config(&router.0.state_dir, PLUGIN_ID, &BTreeMap::from([("server".into(), server.into())])).unwrap();
+    router.set_enabled(true);
+    let mut call = PluginCall { r#type: PluginCall::TYPE.into(), plugin_id: PLUGIN_ID.into(), contribution_id: "gear-zero-sync.editor".into(), instance_id: None, request_id: None,
+        method: "project.configure".into(), context: cadre_protocol::generated::PluginContextRef { machine_id: "local".into(), session_id: None, workspace_path: Some(root.to_string_lossy().into()) },
+        params: Some(json!({"project":".","title":"My chosen name"})) };
+    assert_eq!(router.answer(&call, &Local, router.generation()).await.unwrap()["state"]["configured"], true);
+    call.method = "project.inspect".into();
+    let reply = router.answer(&call, &Local, router.generation()).await.unwrap();
+    assert_eq!(reply["state"]["configured"], true);
+    assert_eq!(reply["state"]["title"], "My chosen name");
+    assert!(!root.join(project::CONFIG).exists());
+    call.method = "task.start".into();
+    call.params = Some(json!({"project":".","action":"push"}));
+    cloud.replies.lock().unwrap().push_back((200, json!({"id":"owner","capabilities":{}})));
+    assert_eq!(router.answer(&call, &Local, router.generation()).await.unwrap_err().code, "SERVER_UPDATE_REQUIRED");
+    assert_eq!(cloud.calls.lock().unwrap().len(), 1);
+    call.params = Some(json!({"project":".","action":"download","helpRequestId":"forged"}));
+    assert_eq!(router.answer(&call, &Local, router.generation()).await.unwrap_err().code, "HELP_PLUGIN_REQUIRED");
+    assert_eq!(cloud.calls.lock().unwrap().len(), 1);
 }

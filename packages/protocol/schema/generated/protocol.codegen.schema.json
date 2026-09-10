@@ -5780,7 +5780,9 @@
         "interface",
         "play",
         "companion",
-        "theme"
+        "theme",
+        "sync",
+        "help"
       ]
     },
     "PluginIconTone": {

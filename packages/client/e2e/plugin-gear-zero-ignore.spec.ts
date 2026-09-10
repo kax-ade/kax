@@ -3,12 +3,13 @@ import { gotoScenario } from "./_ready.js";
 
 for (const width of [1280, 720]) {
   test(`source scope review preserves files and remains readable at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 1050 });
+    await page.setViewportSize({ width: Math.max(1100, width + 440), height: 1050 });
     await gotoScenario(page, "buddy-gear-zero-sync");
-    const iframe = page.locator('iframe[title="Gear Zero Sync"]');
+    const iframe = page.locator('iframe[title="代码同步"]');
     const view = iframe.contentFrame();
-    await expect(view.locator("#phase")).toContainText("私有试玩已就绪");
-    await page.evaluate(() => window.__gearZeroSyncFixture!({ phase: "scope", action: "upload", operation: "scope-review", serverStatus: undefined,
+    await iframe.evaluate((el, width) => { el.style.setProperty("width", `${width}px`, "important"); }, width);
+    await expect(view.locator("#phase")).toContainText("源码已同步");
+    await page.evaluate(() => window.__gearZeroSyncFixture!({ phase: "scope", action: "push", operation: "scope-review", serverStatus: undefined,
       scope: { revision: "scope-one", rules: { files: { ".gitignore": "# 本地验收记录\nartifacts/\n" } }, local: { files: { ".gitignore": "artifacts/\n" } }, cloud: { files: {} }, conflict: false, ruleConflicts: [], confirmed: false,
         excludedPaths: ["artifacts/primary-skills/after.avi", "artifacts/balance/agent-playtest/recording.webm"], addedPaths: [] } }, false));
     await expect(view.getByRole("region", { name: "确认源码同步范围" })).toBeVisible();

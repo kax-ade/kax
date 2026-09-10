@@ -267,6 +267,7 @@ export interface SessionState {
    * told otherwise" would flash the pet at every fresh boot until the roster landed.
    */
   installedPlugins?: string[];
+  zeroPluginsSplitVersion?: number;
   /** Installed app-level plugins temporarily turned off on this client. */
   disabledAppPlugins?: string[];
   /**
@@ -929,6 +930,7 @@ interface PersistedSettings {
   selectionMemory: SelectionMemory;
   collapsedMachines: Record<string, true>;
   installedPlugins?: string[];
+  zeroPluginsSplitVersion?: number;
   /** Installed app-level plugins temporarily turned off on this client. */
   disabledAppPlugins?: string[];
   pluginWidgets: Record<string, PluginWidgetPrefs>;
@@ -1282,6 +1284,15 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
      * in storage unmigrated, so the same boot would lose the selection every time. Raised by an
      * independent review.
      */
+    let installedPlugins = loadInstalledPlugins(parsed.installedPlugins);
+    let disabledAppPlugins = loadInstalledPlugins(parsed.disabledAppPlugins);
+    if ((parsed.zeroPluginsSplitVersion ?? 0) < 1) {
+      if (installedPlugins?.includes("gear-zero-sync") && !installedPlugins.includes("gear-zero-help")) {
+        installedPlugins = [...installedPlugins, "gear-zero-help"];
+        if (disabledAppPlugins?.includes("gear-zero-sync")) disabledAppPlugins = [...disabledAppPlugins, "gear-zero-help"];
+      }
+      if (installedPlugins?.includes("gear-zero-sync")) upgraded = true;
+    }
     let selectionMemory = loadSelectionMemory(parsed.selectionMemory);
     const storedNothing = Object.keys(selectionMemory.projects).length === 0
       && Object.keys(selectionMemory.sessions).length === 0;
@@ -1377,8 +1388,7 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       // Same rule: `parsed` is a cast rather than a parse, so a hand-edited file could put anything
       // here. Both are validated entry by entry and a bad entry costs that entry.
       collapsedMachines: loadCollapsedMachines(parsed.collapsedMachines),
-      installedPlugins: loadInstalledPlugins(parsed.installedPlugins),
-      disabledAppPlugins: loadInstalledPlugins(parsed.disabledAppPlugins),
+      installedPlugins, disabledAppPlugins, zeroPluginsSplitVersion: 1,
       pluginWidgets: readPluginWidgetPrefs(parsed.pluginWidgets),
       roundMemory: loadRoundMemory(parsed.roundMemory),
       machineNames: loadMachineNames(parsed.machineNames),
@@ -1756,6 +1766,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     selectionMemory: s.selectionMemory,
     collapsedMachines: s.collapsedMachines,
     installedPlugins: s.installedPlugins,
+    zeroPluginsSplitVersion: 1,
     disabledAppPlugins: s.disabledAppPlugins,
     pluginWidgets: s.pluginWidgets,
     roundMemory: s.roundMemory,

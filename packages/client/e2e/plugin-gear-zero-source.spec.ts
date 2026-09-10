@@ -3,14 +3,14 @@ import { gotoScenario } from "./_ready.js";
 
 for (const width of [1280, 720]) {
   test(`source preparation and timeout remain actionable at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 1050 });
+    await page.setViewportSize({ width: Math.max(1100, width + 440), height: 1050 });
     await gotoScenario(page, "buddy-gear-zero-sync");
-    await page.getByRole("button", { name: /^Maximize Right Pane/ }).click();
-    const iframe = page.locator('iframe[title="Gear Zero Sync"]');
+    const iframe = page.locator('iframe[title="代码同步"]');
     const view = iframe.contentFrame();
-    await expect(view.locator("#phase")).toContainText("私有试玩已就绪");
+    await iframe.evaluate((el, width) => { el.style.setProperty("width", `${width}px`, "important"); }, width);
+    await expect(view.locator("#phase")).toContainText("源码已同步");
     await page.evaluate(() => window.__gearZeroSyncFixture!({
-      phase: "downloading", action: "upload", operation: "source-operation", serverJob: undefined,
+      phase: "downloading", action: "pull", operation: "source-operation", serverJob: undefined,
       serverStatus: null, progress: null, uploadProgress: null, error: undefined, localApplyStatus: null,
       sourceRequest: { stage: "snapshot", startedAt: Date.now() - 35000, elapsedMs: null, errorCode: null },
     }, true));

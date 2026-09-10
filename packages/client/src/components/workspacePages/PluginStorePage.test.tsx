@@ -10,7 +10,7 @@ import { pickOption } from "../../test-support/select.js";
 import { getWorkspaceRoute, openPluginStore, openWorkspacePage, resetWorkspacePage } from "./route.js";
 import { PluginStorePage } from "./PluginStorePage.js";
 import { WorkspacePageHost } from "./WorkspacePageHost.js";
-import gearZeroSyncManifest from "../../../../../plugins/gear-zero-sync/manifest.json" with { type: "json" };
+import gearZeroHelpManifest from "../../../../../plugins/gear-zero-help/manifest.json" with { type: "json" };
 import godotPlayManifest from "../../../../../plugins/godot-play/manifest.json" with { type: "json" };
 
 const localBridge = vi.hoisted(() => ({ create: vi.fn() }));
@@ -679,12 +679,12 @@ describe("PluginStorePage", () => {
   });
 
   it("offers a machine lobby alongside the project editor without an active session", async () => {
-    const plugin: MachinePluginStateMsg = { manifest: gearZeroSyncManifest as MachinePluginStateMsg["manifest"], enabled: true };
+    const plugin: MachinePluginStateMsg = { manifest: gearZeroHelpManifest as MachinePluginStateMsg["manifest"], enabled: true };
     const store = seed({ plugins: [plugin] });
     store.getState().setMachinePlugins("m-1", [plugin], { supportedLevels: ["machine", "project", "session"] });
     openPluginStore("m-1"); mount(store);
-    await userEvent.setup().click(await screen.findByRole("button", { name: "Open Zero 房间协助" }));
-    expect(pluginEditor.open).toHaveBeenCalledWith(expect.objectContaining({ contributionId: "gear-zero-sync.help", machineId: "m-1" }), "m-1", "Zero 房间协助");
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Open 接单助手" }));
+    expect(pluginEditor.open).toHaveBeenCalledWith(expect.objectContaining({ contributionId: "gear-zero-help.editor", machineId: "m-1" }), "m-1", "接单助手");
     expect(pluginEditor.open).not.toHaveBeenCalledWith(expect.objectContaining({ sessionId: expect.any(String) }), expect.anything(), expect.anything());
   });
 

@@ -145,7 +145,7 @@ impl Router {
                 let lock = self.lock(&mapping);
                 let _guard = lock.lock().await;
                 // No worker may start or change accounts while checking its saved receipts.
-                let _auth = self.changing_account()?;
+                let _auth = self.changing_account(server)?;
                 let fresh = self.api(server, "GET", "/me", None, true).await?;
                 if fresh["id"] != account {
                     return Err(fail("ACCOUNT_CHANGED", "账号已变化，请刷新。"));
@@ -156,23 +156,38 @@ impl Router {
                 }
                 // The original path may no longer exist or may have been a symlink.
                 // Find its receipts by identity, without reading the user's project files.
-                for entry in std::fs::read_dir(self.0.state_dir.join(PLUGIN_ID)).map_err(project::io)? {
+                for entry in
+                    std::fs::read_dir(self.0.state_dir.join(PLUGIN_ID)).map_err(project::io)?
+                {
                     let entry = entry.map_err(project::io)?;
                     let name = entry.file_name();
                     let name = name.to_string_lossy();
-                    if name.len() != 64 || !name.bytes().all(|b| b.is_ascii_hexdigit())
-                        || !entry.file_type().map_err(project::io)?.is_dir() {
+                    if name.len() != 64
+                        || !name.bytes().all(|b| b.is_ascii_hexdigit())
+                        || !entry.file_type().map_err(project::io)?.is_dir()
+                    {
                         continue;
                     }
                     let saved = entry.path().join("state.json");
-                    if !saved.exists() { continue; }
-                    let state: State = load(&saved)?;
-                    if state.server == server && state.account_id.as_deref() == Some(account)
+                    if !saved.exists() {
+                        continue;
+                    }
+                    let state: State = load(&saved).map_err(|_| fail("STATE_UNREADABLE", &format!("无法读取同步记录 {}；请恢复此记录后重试，避免丢失未完成任务。", saved.display())))?;
+                    if state.server == server
+                        && state.account_id.as_deref() == Some(account)
                         && state.binding.as_ref().map(|b| &b["helpRequestId"]) == Some(&json!(id))
-                        && (state.recovery_required || state.server_job.is_some()
-                            || state.operation.is_some() && operation_dir(&entry.path(), &state)?.join("apply.json").exists()
-                            || state.phase != "ready" && state.action != "download") {
-                        return Err(fail("TASK_PENDING", "旧项目还有待确认的上传或本地写回，请先恢复原目录并继续任务。"));
+                        && (state.recovery_required
+                            || state.server_job.is_some()
+                            || state.operation.is_some()
+                                && operation_dir(&entry.path(), &state)?
+                                    .join("apply.json")
+                                    .exists()
+                            || state.phase != "ready" && state.action != "download")
+                    {
+                        return Err(fail(
+                            "TASK_PENDING",
+                            "旧项目还有待确认的上传或本地写回，请先恢复原目录并继续任务。",
+                        ));
                     }
                 }
                 match std::fs::remove_file(&mapping) {
@@ -230,7 +245,7 @@ impl Router {
                 let mut forwarded = call.clone();
                 forwarded.context.session_id = None;
                 forwarded.context.workspace_path = Some(root.clone());
-                forwarded.contribution_id = "gear-zero-sync.editor".into();
+                forwarded.contribution_id = "gear-zero-help.delivery".into();
                 forwarded.method = if call.method == "help.recover" {
                     "recover"
                 } else if call.method == "help.resume" {
@@ -239,15 +254,18 @@ impl Router {
                     "task.poll"
                 }
                 .into();
-                forwarded.params = Some(json!({"project":".","action":"resume"}));
+                forwarded.params =
+                    Some(json!({"project":".","action":"resume","environment":server,"expectedHelpRequestId":id,"expectedAccountId":account}));
                 if call.method != "help.complete" {
                     let mut reply = Box::pin(self.answer(&forwarded, ctx, generation)).await.map_err(|error| {
-                        if call.method == "help.project" && (error.denial.as_deref() == Some("no-workspace") || error.code == "PROJECT_IO") {
+                        if call.method == "help.project" && (error.denial.as_deref() == Some("no-workspace") || matches!(error.code.as_str(), "PROJECT_IO" | "HELP_BINDING_REQUIRED")) {
                             fail("HELP_LOCAL_UNAVAILABLE", "本地目录已移动、删除或不再授权。可以恢复原目录，或重新下载到新目录；原有文件不会被删除。")
                         } else { error }
                     })?;
-                    if call.method == "help.project" && (reply["state"]["accountId"] != account
-                        || reply["state"]["binding"]["helpRequestId"] != id) {
+                    if call.method == "help.project"
+                        && (reply["state"]["accountId"] != account
+                            || reply["state"]["binding"]["helpRequestId"] != id)
+                    {
                         return Err(fail("HELP_LOCAL_UNAVAILABLE", "本地下载记录尚未建立或关联已改变。可以重新下载到新目录，原有文件不会被删除。"));
                     }
                     // Project registration uses the canonical repo root; authorize through the
@@ -264,6 +282,8 @@ impl Router {
                 let dir = self.dir(&root, server);
                 let lock = self.lock(&dir);
                 let _guard = lock.lock().await;
+                let root_lock = self.lock(&root);
+                let _root_guard = root_lock.lock().await;
                 let _auth = self.0.auth_lock.lock().await;
                 let fresh = self.api(server, "GET", "/me", None, true).await?;
                 if fresh["id"] != account {
@@ -283,9 +303,11 @@ impl Router {
                     return Err(fail("HELP_DELIVERY_REQUIRED", "请先完成源码和试玩回传。"));
                 }
                 let base = dir.join(state.base_snapshot.as_deref().unwrap_or("base"));
+                let rules = ignore::Rules::read_for(&root, &state.build, &state.source_paths)?;
                 let current =
-                    project::scan(&root, &state.build, false, &state.source_paths)?;
-                let uploaded = project::scan(&base, &state.build, false, &state.source_paths)?;
+                    project::scan_scoped(&root, &state.build, false, &state.source_paths, &rules)?;
+                let uploaded =
+                    project::scan_scoped(&base, &state.build, false, &state.source_paths, &rules)?;
                 if current != uploaded {
                     return Err(fail(
                         "HELP_LOCAL_CHANGES",

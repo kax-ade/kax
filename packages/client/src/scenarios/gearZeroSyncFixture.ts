@@ -3,7 +3,7 @@ import { registerGearZeroSyncBridge } from "../plugins/gearZeroSyncBridge.js";
 import { pluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 
 let installed = false;
-declare global { interface Window { __gearZeroSyncFixture?: (patch: Partial<State>, active: boolean) => void } }
+declare global { interface Window { __gearZeroSyncFixture?: (patch: Partial<State>, active: boolean) => void; __gearZeroHelpFixture?: (mode: "normal" | "empty" | "loading" | "error" | "long") => void } }
 /** Product iframe and host bridge, with a daemon double. No network or build side effects. */
 export function installGearZeroSyncFixture() {
   if (installed) return;
@@ -18,13 +18,15 @@ export function installGearZeroSyncFixture() {
   let active = false;
   const help = { id: "help_fixture", requesterId: "fixture-requester", requester: { displayName: "小鱼同学", avatarSeed: "little-fish" }, bountyCoins: 350, settlementStatus: "held", gameId: "fixture_room", castleId: "fixture", title: "鱼塘小馆", roomName: "厨房小游戏", engine: "godot", description: "小鱼放进锅后会卡住，希望帮忙修好烹饪流程。", status: "open", helperId: null as string | null, helperName: null as string | null, summary: "", busy: false, createdAt: "2026-09-09T06:00:00Z" };
   let downloaded = false;
+  let helpMode = "normal";
+  window.__gearZeroHelpFixture = mode => { helpMode = mode; if (mode === "long") { help.title = "很长的游戏名称_".repeat(12); help.description = "修复敌人路径与存档，并保留目前的角色动画。".repeat(35); } };
   window.__gearZeroSyncFixture = (patch, running) => { Object.assign(state, patch); active = running; };
   const runtime: PluginHostRuntime = {
     helpProjectRoots: () => ["/games"],
     openHelpProject: async () => { downloaded = true; },
     canWrite: (...args) => previous?.canWrite(...args) ?? true,
     async call(identity, method, params) {
-      if (identity.pluginId !== "gear-zero-sync") {
+      if (!["gear-zero-sync", "gear-zero-help"].includes(identity.pluginId)) {
         if (previous) return previous.call(identity, method, params);
         throw new Error("No fixture for this plugin");
       }
@@ -33,10 +35,15 @@ export function installGearZeroSyncFixture() {
         const directories: Record<string, string[]> = { ".": ["bus-jam", "games", "pond-kitchen"], games: ["鱼塘 小馆"], "games/鱼塘 小馆": [] };
         return { ok: true, value: { path, directories: directories[path] ?? [] } };
       }
+      if (identity.contributionId === "gear-zero-help.delivery" && state.binding) state.binding.helpRequestId = "help_fixture";
       if (method === "project.inspect" || method === "task.poll") state.projectId = String((params as { project: string }).project);
       if (method === "task.cancel") { active = false; state.phase = "cancelled"; }
-      if (method === "status") return { ok: true, value: { connected: true, name: "Staging Tester", accountId: "fixture-owner", server: state.server, canAssistRooms: true, capabilities: { roomAssistance: true } } };
-      if (method === "help.list") return { ok: true, value: { items: [structuredClone(help)] } };
+      if (method === "status") return { ok: true, value: { connected: true, name: "Staging Tester", accountId: "fixture-owner", server: state.server, canAssistRooms: true, sourcePush: true, environmentSelection: true, capabilities: { roomAssistance: true } } };
+      if (method === "help.list") {
+        if (helpMode === "error") return { ok: false, error: { code: "NETWORK", message: "测试连接中断，请稍后重试。" } };
+        if (helpMode === "loading") await new Promise(resolve => setTimeout(resolve, 2500));
+        return { ok: true, value: { items: helpMode === "empty" ? [] : [structuredClone(help)] } };
+      }
       if (method === "help.detail") return { ok: true, value: structuredClone(help) };
       if (method === "help.claim") { help.status = "claimed"; help.helperId = "fixture-owner"; help.helperName = "Staging Tester"; return { ok: true, value: structuredClone(help) }; }
       if (method === "help.release" || method === "help.complete") { help.status = method === "help.complete" ? "completed" : "revoked"; help.summary = String((params as { summary: string }).summary); help.settlementStatus = method === "help.complete" ? "paid" : "refunded"; return { ok: true, value: structuredClone(help) }; }
@@ -60,7 +67,7 @@ export function installGearZeroSyncFixture() {
         binding: { gameId: (params as { gameId: string }).gameId, title: "鱼塘小馆 · 云端原作", roomPath: "/coop/cloud-pond" },
         log: ["游戏源码已下载并关联；首次上传前请确认构建配置。"],
       });
-      if (method === "project.configure") Object.assign(state, { configured: true, presentation: (params as { presentation: State["presentation"] }).presentation });
+      if (method === "project.configure") Object.assign(state, { configured: true, title: (params as { title: string }).title });
       if (method === "project.unbind") { state.binding = undefined; state.head = undefined; }
       if (method === "task.start") state.phase = "ready";
       return { ok: true, value: { state: structuredClone(state), active, localChanges: 0, cloudChanged: false,

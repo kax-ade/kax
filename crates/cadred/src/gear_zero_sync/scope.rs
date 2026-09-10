@@ -90,15 +90,12 @@ impl Router {
             load(&metadata_path)?
         } else if let Some(binding) = &state.binding {
             let game = text(binding, "gameId")?.to_owned();
-            let source_route = assistance::route(binding, &format!("/games/{game}/source?scopeVersion=1&metadataOnly=true"));
+            let source_route = assistance::route(
+                binding,
+                &format!("/games/{game}/source?scopeVersion=1&metadataOnly=true"),
+            );
             let value = self
-                .source_api(
-                    dir,
-                    state,
-                    "GET",
-                    &source_route,
-                    None,
-                )
+                .source_api(dir, state, "GET", &source_route, None)
                 .await?;
             if value["scopeVersion"] != 1 {
                 return Err(fail(
@@ -152,7 +149,7 @@ impl Router {
                     && scope.rules == scope.local
                     && scope.rules == scope.cloud));
         self.scope_paths(root, state, &metadata, &mut scope)?;
-        if state.action == "upload" && !scope.excluded_paths.is_empty() {
+        if matches!(state.action.as_str(), "upload" | "push") && !scope.excluded_paths.is_empty() {
             scope.confirmed = false;
         }
         state.scope = Some(scope);
@@ -174,9 +171,18 @@ impl Router {
         let Some(binding) = &state.binding else {
             return Ok(());
         };
-        let source_route = assistance::route(binding, &format!("/games/{}/source", text(binding, "gameId")?));
-        if metadata["paths"].as_array().is_some_and(|paths| paths.len() > 100000) {
-            return Err(fail("SOURCE_LIMIT", "云端目录超过 100000 个路径，请先整理项目。"));
+        let source_route = assistance::route(
+            binding,
+            &format!("/games/{}/source", text(binding, "gameId")?),
+        );
+        if metadata["paths"]
+            .as_array()
+            .is_some_and(|paths| paths.len() > 100000)
+        {
+            return Err(fail(
+                "SOURCE_LIMIT",
+                "云端目录超过 100000 个路径，请先整理项目。",
+            ));
         }
         while !scope.conflict {
             let mut matcher = ignore::Matcher::new(&scope.rules)?;

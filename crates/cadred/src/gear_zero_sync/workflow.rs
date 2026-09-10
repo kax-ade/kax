@@ -2,7 +2,7 @@ use super::*;
 use project::{io, Build};
 use std::time::Duration;
 
-fn phase(dir: &Path, state: &mut State, name: &str, message: &str) -> Result<()> {
+pub(super) fn phase(dir: &Path, state: &mut State, name: &str, message: &str) -> Result<()> {
     if state.phase != name || state.phase_started_at.is_none() {
         state.phase_started_at = Some(progress::now_ms());
     }
@@ -27,7 +27,7 @@ async fn capture(state_dir: &Path, op: &Path, godot: bool) -> Result<Vec<u8>> {
             "请在设置中配置 Node.js 后重新上传以补拍截图。",
         )
     })?;
-    let service = crate::asset_studio::supervisor::configured_service(PLUGIN_ID);
+    let service = crate::asset_studio::supervisor::configured_service(HELP_PLUGIN_ID);
     let reference = op.join("reference/promo/screenshot.png");
     std::fs::create_dir_all(reference.parent().unwrap()).map_err(io)?;
     let home = op.join("capture-home");
@@ -507,7 +507,7 @@ mod packaging_smoke {
         );
     }
 }
-fn replace_base(
+pub(super) fn replace_base(
     dir: &Path,
     source: &Path,
     build: &Build,
@@ -611,6 +611,9 @@ impl Router {
         state: &mut State,
         resume: bool,
     ) -> Result<()> {
+        if state.action == "push" {
+            return self.push_source(root, dir, state).await;
+        }
         let op = operation_dir(dir, state)?;
         std::fs::create_dir_all(&op).map_err(io)?;
         if op.join("apply.json").exists() {
@@ -618,6 +621,17 @@ impl Router {
                 "RECOVERY_REQUIRED",
                 "上次写回中断，请先恢复本地文件。",
             ));
+        }
+        if self.0.plugin_id == PLUGIN_ID && state.action == "upload" {
+            let manifest: Value = load(&op.join("manifest.json")).map_err(|_| {
+                fail(
+                    "LEGACY_SNAPSHOT_REQUIRED",
+                    "请恢复原上传快照后继续；不会重新构建旧任务。",
+                )
+            })?;
+            return self
+                .transfer_manifest(root, dir, state, &op, manifest)
+                .await;
         }
         let local = op.join("local");
         let cloud = op.join("cloud");
@@ -683,16 +697,11 @@ impl Router {
                 } else {
                     let value = if let Some(scope) = &state.scope {
                         let body = json!({"commitId":scope.head,"sourceIgnore":scope.manifest(),"rulePaths":scope.cloud.files.keys().collect::<Vec<_>>()});
-                        self.source_api(
-                            dir,
-                            state,
-                            "POST",
-                            &source_route,
-                            Some(body),
-                        )
-                        .await?
+                        self.source_api(dir, state, "POST", &source_route, Some(body))
+                            .await?
                     } else {
-                        self.source_api(dir, state, "GET", &source_route, None).await?
+                        self.source_api(dir, state, "GET", &source_route, None)
+                            .await?
                     };
                     if state.action == "download" {
                         let head = value["head"].as_str().unwrap_or_default();
@@ -872,7 +881,7 @@ impl Router {
                 state,
                 "ready",
                 if state.action == "download" {
-                    "游戏源码已下载并关联；首次上传前请确认构建配置。"
+                    "游戏源码已下载并关联。"
                 } else {
                     "云端修改已合并到本地"
                 },
@@ -884,7 +893,7 @@ impl Router {
             load(&manifest_path)?
         } else {
             save(&merged.join(project::CONFIG), &state.build)?;
-            let config = crate::paths::read_plugin_config(&self.0.state_dir, PLUGIN_ID);
+            let config = crate::paths::read_plugin_config(&self.0.state_dir, HELP_PLUGIN_ID);
             let built = op.join("build-work");
             if built.exists() {
                 std::fs::remove_dir_all(&built).map_err(io)?;
@@ -927,6 +936,20 @@ impl Router {
             save(&manifest_path, &value)?;
             value
         };
+        self.transfer_manifest(root, dir, state, &op, manifest)
+            .await
+    }
+
+    pub(super) async fn transfer_manifest(
+        &self,
+        root: &Path,
+        dir: &Path,
+        state: &mut State,
+        op: &Path,
+        manifest: Value,
+    ) -> Result<()> {
+        let server = state.server.clone();
+        let merged = op.join("merged");
         if state.binding.is_none() {
             phase(dir, state, "binding", "创建私有 Gear Zero 游戏")?;
             state.binding=Some(self.api(&server,"POST","/projects",Some(json!({"localProjectId":state.project_id,"title":state.title,"build":state.build,"presentation":manifest["presentation"]})),true).await?);
@@ -966,7 +989,16 @@ impl Router {
                 total_bytes: files.iter().map(|f| f["size"].as_u64().unwrap_or(0)).sum(),
                 ..Default::default()
             });
-            phase(dir, state, "uploading", "上传源码与试玩产物")?;
+            phase(
+                dir,
+                state,
+                "uploading",
+                if state.action == "push" {
+                    "上传源码"
+                } else {
+                    "上传源码与试玩产物"
+                },
+            )?;
             for (index, file) in manifest["files"]
                 .as_array()
                 .ok_or_else(|| fail("MANIFEST", "上传清单损坏。"))?
@@ -1075,8 +1107,13 @@ impl Router {
         phase(dir, state, "finalizing", "云端校验并登记私有版本")?;
         let result = self.finish_import(dir, state).await?;
         if let Some(binding) = state.binding.as_mut() {
-            binding["versionId"] = result["versionId"].clone();
+            if state.action != "push" {
+                binding["versionId"] = result["versionId"].clone();
+            }
             binding["head"] = result["head"].clone();
+        }
+        if state.action == "push" {
+            return self.finish_push(dir, state);
         }
         phase(dir, state, "applying", "上传成功，保存本地共同版本")?;
         writeback_upload(root, dir, &op, state, text(&result, "head")?)
