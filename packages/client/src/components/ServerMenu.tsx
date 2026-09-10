@@ -74,6 +74,15 @@ export function ServerMenu() {
   async function signOut(serverId: string) {
     await controller.disconnectContext(serverId);
     removeServer(serverId);
+    /*
+      And the offline cache for this membership, which would otherwise outlive it: a snapshot holds
+      the roster, every project path and every session name. Unlike the device keypair - kept on
+      purpose, since archive grants are sealed to it - this is a copy of data the relay hands over
+      again on the next sign-in, so there is nothing to preserve by keeping it.
+
+      After `removeServer`, so a failed clear cannot leave the row on screen.
+    */
+    await controller.forgetRelayCache?.(serverId);
   }
 
   function switchTo(serverId: string): void {

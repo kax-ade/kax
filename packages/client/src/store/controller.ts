@@ -947,6 +947,18 @@ export interface Controller {
    * on one wire both see every event, and only their ids keep them apart.
    */
   dispose?(): void;
+  /**
+   * Forget everything cached for one relay membership — its roster snapshot and every conversation
+   * kept against it (`relaySnapshot.ts`).
+   *
+   * Called on sign-out, where the alternative is a cache of somebody's project paths and session
+   * names surviving the membership it belonged to. Deliberately **not** part of the sign-out that
+   * keeps the device keypair: archives stay readable because their grants are sealed to that key,
+   * but this is a copy of data the relay will hand over again on the next sign-in.
+   *
+   * Optional for {@link dispose}'s reason, and a no-op when no cache was supplied.
+   */
+  forgetRelayCache?(serverId: string): Promise<void>;
 }
 
 export interface ControllerOptions {
@@ -4573,6 +4585,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       await refreshMachineAccess(server);
     },
     disconnect: disconnectEngine,
+    async forgetRelayCache(serverId) {
+      await snapshots?.clear(serverId);
+    },
     switchContext,
     async disconnectContext(contextId) {
       if (store.getState().active.contextId === contextId) {

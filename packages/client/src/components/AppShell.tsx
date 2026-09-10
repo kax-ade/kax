@@ -1,4 +1,5 @@
 import { GearZeroSyncNotice } from "./GearZeroSyncNotice.js";
+import { RelayOfflineBar } from "./RelayOfflineBar.js";
 import { PluginAgentTargetDialog } from "./PluginAgentTargetDialog.js";
 import { PluginTargetDialog } from "./PluginTargetDialog.js";
 import { PLUGIN_EDITOR_TYPE_ID } from "../workbench/pluginPane.js";
@@ -85,6 +86,8 @@ export function AppShell() {
   const server = useSessionState(selectActiveServer);
   const setMachines = useSessionState((s) => s.setMachines);
   const applyRegistryEvent = useSessionState((s) => s.applyRegistryEvent);
+  const setRelayReachability = useSessionState((s) => s.setRelayReachability);
+  const setDaemonBindings = useSessionState((s) => s.setDaemonBindings);
   const connection = useSessionState((s) => s.connection);
   const connectionError = useSessionState((s) => s.connectionError);
   const daemonUrl = useSessionState((s) => s.daemonUrl);
@@ -500,6 +503,10 @@ export function AppShell() {
       // on the floor and every picker looks like a relay with no machines.
       onMachines: (machines) => setMachines(machines, server.serverId),
       onRegistryEvent: (event) => applyRegistryEvent(event, server.serverId),
+      // Under the server id like the two above, and for the same reason: this registry's answers
+      // belong to the membership it was built for, not to whichever context happens to be active
+      // when a socket event lands.
+      onReachability: (state) => setRelayReachability(state, server.serverId),
     });
     /*
      * Reported, not swallowed. `.catch(() => undefined)` meant a relay that refused the handshake or
@@ -553,7 +560,23 @@ export function AppShell() {
       clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE);
       registry.stop();
     };
-  }, [server, setMachines, applyRegistryEvent]);
+  }, [server, setMachines, applyRegistryEvent, setRelayReachability]);
+
+  /*
+    The daemon's own `(relayUrl, machineId)` bindings, mirrored into the store.
+
+    The probe is a hook and the fan-out reconciler is not a component, so the value has to cross into
+    store state for the offline bypass to read it (`selectBoundLocalMachineId`). Value-compared inside
+    `setDaemonBindings`, because the probe repolls every 10s and the reconciler runs on every store
+    update - an identical roster of bindings would otherwise schedule a reconcile pass on a timer.
+
+    There is no probe in a browser tab, so `bindings` is `undefined` there and the bypass is
+    desktop-only by construction rather than by a target check.
+  */
+  const daemonBindings = localDaemon.status?.info?.bindings;
+  useEffect(() => {
+    setDaemonBindings(daemonBindings);
+  }, [daemonBindings, setDaemonBindings]);
 
   return (
     // `data-layout-mode` is what the buddy column colours in `styles.css` hang off. An attribute
@@ -562,6 +585,12 @@ export function AppShell() {
     // apply. Written on the shell root so the workbench, which mounts below it, is in scope.
     <div className="flex h-full min-h-0 flex-col bg-background text-foreground" data-layout-mode={layoutMode}>
       <GearZeroSyncNotice />
+      {/*
+        Above the workbench and outside it, because it explains the state of everything below: the
+        sidebar's cached rows, the greyed relay controls, and the read-only conversations all point
+        back at this one sentence.
+      */}
+      <RelayOfflineBar />
       {/*
         §3's panel gaps: 6px between the three columns and 6px around them, with the app
         background showing through. The radius is on `.cadre-part-host` (styles.css) and
