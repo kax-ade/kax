@@ -20,7 +20,19 @@ export interface MultiMachineTransportOptions {
   onKeyAccessFailure?: RelayTransportClientOptions["onKeyAccessFailure"];
   onKeyAccessRestored?: RelayTransportClientOptions["onKeyAccessRestored"];
   clientHello?: { userId: string; name: string };
-  clientFactory?: (machineId: string) => SessionTransport;
+  /**
+   * Build the client for one machine, or return `undefined` to take the relay default.
+   *
+   * The `undefined` arm is what lets a caller override **one** member: the client's offline mode
+   * dials the machine the user is sitting at over its loopback daemon socket while every other
+   * member stays a `RelayTransportClient`. A factory obliged to answer for every machine would have
+   * to build relay clients itself, duplicating {@link MultiMachineTransport.createClient}'s option
+   * plumbing and drifting from it the next time an option is added there.
+   *
+   * Note that `undefined` is *not* "skip this machine" — {@link MultiMachineTransport.addMachine}
+   * has no such outcome, and a caller that does not want a machine dialled must not ask.
+   */
+  clientFactory?: (machineId: string) => SessionTransport | undefined;
   /** Redial policy for a machine whose dial failed. Test hook; see {@link DIAL_BASE_MS}. */
   dialBackoff?: { baseMs?: number; maxMs?: number };
   /** The clock the backoff window is measured against. Test hook. */
