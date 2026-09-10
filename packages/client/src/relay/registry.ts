@@ -2,12 +2,28 @@ import { signDetached } from "@cadre/crypto";
 import { MachineInfo, RegistryEvent, type MachineInfo as MachineInfoData, type RegistryEvent as RegistryEventData } from "@cadre/protocol";
 import { createRelayWsSocket } from "@cadre/transport/client";
 import type { RelayIdentity, RelaySocket, RelaySocketFactory } from "@cadre/transport/client";
+import type { RelayReachability } from "../store/context.js";
 
 export interface RelayRegistryOptions {
   relayUrl: string;
   identity: RelayIdentity;
   onMachines(machines: MachineInfoData[]): void;
   onRegistryEvent(event: RegistryEventData): void;
+  /**
+   * Whether the relay can be reached, as this registry learns it.
+   *
+   * **This component is the authority** because it is the only per-relay thing holding both halves
+   * of the answer: an HTTP snapshot that either lands or exhausts its retries, and a long-lived
+   * socket whose own redial reports coming back. A separate probe beside it could disagree with it,
+   * and two sources would then need a tie-break nobody could justify.
+   *
+   * Reported once per *transition* the caller can act on, not once per attempt: a retry in progress
+   * is not yet an outage, so `offline` waits for the last attempt to fail. Recovery needs no polling
+   * — the socket re-mints a token per attempt and says `connect` when it is back.
+   *
+   * Optional, so every existing caller and every fixture compiles unchanged.
+   */
+  onReachability?(state: RelayReachability): void;
   fetchImpl?: typeof fetch;
   /**
    * Test seam. Default: {@link createRelayWsSocket}, the relay's raw-WebSocket protocol.
@@ -140,6 +156,17 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
   let refreshSeq = 0;
   /** Wakes the default backoff early, so `stop` leaves neither a timer nor a pending promise. */
   let wakeBackoff: (() => void) | undefined;
+  /**
+   * Publish a reachability transition, if this loop still speaks for the relay.
+   *
+   * Generation-guarded like every other publish here. Without it, switching relays would leave the
+   * old registry's socket reporting - and its `disconnect` would mark the relay the user has just
+   * moved *to* as offline, because the store writes against the active context.
+   */
+  const reachable = (state: RelayReachability, mine: number): void => {
+    if (mine !== generation) return;
+    options.onReachability?.(state);
+  };
   const sleep = options.sleepImpl ?? ((ms: number) => new Promise<void>((resolve) => {
     const timer = setTimeout(() => wakeBackoff?.(), ms);
     wakeBackoff = () => {
@@ -186,7 +213,7 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
     });
   }
 
-  function openSocket(token: string): void {
+  function openSocket(token: string, mine: number): void {
     // Spend the token the `/machines` snapshot just used on the first connection attempt, then
     // re-mint per attempt after that. Two challenge/verify round trips to open one socket is a
     // needless cost at every app start; a socket that never re-mints cannot survive an outage
@@ -207,6 +234,17 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
       const parsed = RegistryEvent.safeParse(raw);
       if (parsed.success) options.onRegistryEvent(parsed.data);
     });
+    /*
+      The live half of the reachability answer, and the whole of the recovery path.
+
+      This socket already redials on its own and re-mints a token per attempt (`relay-ws-socket.ts`),
+      so subscribing to it costs nothing and needs no timer: a relay that comes back after an outage
+      longer than one token's life still says `connect`. Nothing here polls, and there is deliberately
+      no second probe - see `onReachability`.
+    */
+    socket.on("connect", () => reachable("online", mine));
+    socket.on("disconnect", () => reachable("offline", mine));
+    socket.on("connect_error", () => reachable("offline", mine));
   }
 
   return {
@@ -226,7 +264,8 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
           // must not publish a roster or open a socket nobody will ever disconnect.
           if (mine !== generation) return;
           options.onMachines(machines);
-          openSocket(token);
+          reachable("online", mine);
+          openSocket(token, mine);
           return;
         } catch (error) {
           // Rethrown on the last attempt rather than swallowed, so the caller has something to put
@@ -235,7 +274,12 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
           // A stop is an unmount: there is nobody left to tell, so it abandons quietly rather than
           // rejecting into a handler whose component has gone.
           if (mine !== generation) return;
-          if (attempt >= attempts) throw error;
+          // On the *last* attempt only. A retry in progress is not yet an outage, and reporting one
+          // per attempt would put the bar up during the ordinary LAN blip these retries exist for.
+          if (attempt >= attempts) {
+            reachable("offline", mine);
+            throw error;
+          }
           await sleep(Math.min(maxMs, baseMs * 2 ** (attempt - 1)));
           if (mine !== generation) return;
         }
@@ -261,6 +305,9 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
       const machines = await fetchSnapshot(token);
       if (mine !== generation || mineRefresh !== refreshSeq) return;
       options.onMachines(machines);
+      // A snapshot that landed is a relay that answered, which is the Retry button's whole point:
+      // it is the one way back online for a client whose socket has not noticed yet.
+      reachable("online", mine);
     },
     stop() {
       generation += 1;
