@@ -121,9 +121,8 @@ export function useMachineSessionsPending(
  * Ordering and horizon are also on the row's context menu ({@link MachineRowMenu}), where they are a
  * click away rather than a page away. The handler is on the whole `<h3>` rather than on the name:
  * the target of a right-click is the row, and a reader who hits the gap between two glyphs has still
- * hit the machine. It also means the <kbd>Menu</kbd> key opens it from whichever control inside the
- * row has focus, since browsers deliver that as a `contextmenu` event that bubbles -- and the name
- * being a button is what guarantees every row has such a control in every state.
+ * hit the machine. Explicit keyboard handling also opens it from the focused row control on
+ * macOS, where Shift+F10 does not synthesize a contextmenu event.
  */
 export function MachineSection({
   host,
@@ -220,6 +219,17 @@ export function MachineSection({
 
         */
         title={!host.known ? t("session.chatList.machineLivenessUnknown") : undefined}
+        onKeyDown={menu ? (event) => {
+          if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (menuAt !== null) return;
+          const focused = document.activeElement;
+          returnFocusTo.current =
+            focused instanceof HTMLElement && event.currentTarget.contains(focused) ? focused : null;
+          const bounds = (returnFocusTo.current ?? event.currentTarget).getBoundingClientRect();
+          setMenuAt({ x: bounds.left, y: bounds.bottom });
+        } : undefined}
         onContextMenu={
           menu
             ? (event) => {
@@ -231,6 +241,7 @@ export function MachineSection({
                 */
                 event.preventDefault();
                 event.stopPropagation();
+                if (menuAt !== null) return;
                 /*
                   Recorded before the menu takes focus, and only when it is one of this row's own
                   controls -- `document.activeElement` is the `<body>` for a mouse right-click.

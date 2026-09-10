@@ -116,10 +116,13 @@ const PROVIDER_POLL_MS = 5_000;
  */
 function useProviders(machineId: string | undefined): {
   providers: readonly MachineProvider[] | undefined;
+  readFailed: boolean;
   refresh: () => void;
+  retry: () => void;
 } {
   const controller = useController();
   const [providers, setProviders] = useState<readonly MachineProvider[] | undefined>();
+  const [readFailed, setReadFailed] = useState(false);
   /** Guards a write from a read that a later one has superseded, and one after unmount. */
   const generation = useRef(0);
   /**
@@ -134,22 +137,23 @@ function useProviders(machineId: string | undefined): {
    */
   const inFlight = useRef(false);
 
-  const read = useCallback(() => {
-    if (machineId === undefined || inFlight.current) return;
+  const read = useCallback((retry = false) => {
+    if (machineId === undefined) return;
+    if (retry) setReadFailed(false);
+    if (inFlight.current) return;
     const mine = ++generation.current;
     inFlight.current = true;
     void controller
       .readMachineProviders(machineId)
       .then((snapshot) => {
-        if (generation.current === mine) setProviders(snapshot.providers);
+        if (generation.current === mine) {
+          setProviders(snapshot.providers);
+          setReadFailed(false);
+        }
       })
       .catch(() => {
-        /*
-          Left as it was, deliberately. A failed read is nearly always a daemon that is not there,
-          which the engine step above is already reporting in its own words — and replacing a known
-          answer with "unknown" because one poll missed would make the agent rows flicker between
-          "signed in" and "not asked yet" for the length of a hiccup.
-        */
+        // Keep any known snapshot on a transient failure, but let an initial failure be retried.
+        if (generation.current === mine) setReadFailed(true);
       })
       .finally(() => {
         // Unconditionally, and outside the generation guard: this is a latch on *making requests*,
@@ -160,13 +164,14 @@ function useProviders(machineId: string | undefined): {
 
   useEffect(() => {
     setProviders(undefined);
+    setReadFailed(false);
     read();
     return () => {
       generation.current += 1;
     };
   }, [read]);
 
-  return { providers, refresh: read };
+  return { providers, readFailed, refresh: read, retry: () => read(true) };
 }
 
 /**
@@ -531,9 +536,10 @@ export function LocalHomePage({
     only a host with one can answer it.
   */
   const connected = useSessionState((s) => s.connection === "connected");
-  const { providers, refresh } = useProviders(machineId);
+  const { providers, readFailed, refresh, retry } = useProviders(machineId);
   const resolved = agentStatuses(machine, providers);
-  const toOffer = agentToOffer(resolved);
+  // An installed agent may already work; wait for its snapshot before offering another install.
+  const toOffer = providers === undefined ? undefined : agentToOffer(resolved);
   const agentReady = resolved.some(
     (entry) => entry.state === "verified" || entry.state === "configured",
   );
@@ -617,7 +623,7 @@ export function LocalHomePage({
           `unknown`, and "no provider is configured" over a daemon that has not answered would be an
           accusation built out of silence.
         */}
-        {connected && (broken.length > 0 || noneConfigured) ? (
+        {connected && providers !== undefined && (broken.length > 0 || noneConfigured) ? (
           <AgentWarning
             broken={broken}
             probing={probeInFlight}
@@ -733,9 +739,16 @@ export function LocalHomePage({
                   a blank space under it. An independent review caught it; the honest answer is to say
                   what is being waited for.
                 */
-                <p role="status" className="text-xs text-muted-foreground">
-                  {t("workspace.home.agentChecking")}
-                </p>
+                <div className="flex flex-col items-start gap-2">
+                  <p role={readFailed ? "alert" : "status"} className="text-xs text-muted-foreground">
+                    {t(readFailed ? "workspace.home.agentReadFailed" : "workspace.home.agentChecking")}
+                  </p>
+                  {readFailed ? (
+                    <Button variant="secondary" size="sm" onClick={retry}>
+                      {t("connection.daemonUnavailable.retry")}
+                    </Button>
+                  ) : null}
+                </div>
               ) : (
                 <div className="flex flex-col gap-2">
                   {resolved.map((entry) => (
