@@ -440,6 +440,40 @@ describe("relay registry client", () => {
       expect(h.reachability.at(-1)).toBe("offline");
     });
 
+    /**
+     * **A reconnected socket has missed every change**, so it has to re-ask.
+     *
+     * The socket carries changes rather than the roster, so a machine enrolled or removed during the
+     * outage produced an event addressed to a connection that no longer existed — and nothing else
+     * asks again (`refresh`'s other callers are a workspace join and an enrolment). It is also what
+     * re-confirms the rows as live, which is what lets the snapshot writer resume.
+     */
+    it("re-asks for the roster when its socket comes back, but not on the first connect", async () => {
+      const h = harness();
+      await h.registry.start();
+      const afterStart = h.countOf("/machines");
+      // The first `connect` is the one `start` just fetched for; asking again would double every boot.
+      h.socket.emit("connect");
+      expect(h.countOf("/machines")).toBe(afterStart);
+
+      h.socket.emit("disconnect", "transport close");
+      h.socket.emit("connect");
+      await vi.waitFor(() => expect(h.countOf("/machines")).toBe(afterStart + 1));
+      expect(h.machineBatches.length).toBeGreaterThan(1);
+    });
+
+    it("survives a failed re-ask rather than rejecting into a socket handler", async () => {
+      let ok = true;
+      const h = harness({ machines: () => (ok ? { ok: true, status: 200, json: async () => [machineRow] } : { ok: false, status: 500 }) });
+      await h.registry.start();
+      ok = false;
+      h.socket.emit("disconnect", "transport close");
+      h.socket.emit("connect");
+      // The roster it has is still the best answer available; there is nobody to reject to.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(h.reachability.at(-1)).toBe("online");
+    });
+
     it("leaves a live socket alone on refresh, rather than doubling every event", async () => {
       const h = harness();
       await h.registry.start();
