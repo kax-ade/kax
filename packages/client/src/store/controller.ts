@@ -31,6 +31,7 @@ import type {
   DaemonEventMsg,
   SessionEventMsg,
   SessionHistoryResultMsg,
+  SessionSummary,
   SessionTaskOutputResultMsg,
   SlashCommand,
   SpawnTargetMsg,
@@ -51,8 +52,13 @@ export interface QuestionAnswerInput {
   answers: { questionId: string; optionIds: string[]; other?: string }[];
   notes?: string;
 }
-import { MultiMachineTransport, RelayTransportClient, createBrowserPeer } from "@cadre/transport/client";
+import { MultiMachineTransport, RelayTransportClient, TransportClient, createBrowserPeer } from "@cadre/transport/client";
 import type { KeyAccessFailure } from "@cadre/transport/client";
+import {
+  SNAPSHOT_MAX_SESSIONS,
+  SNAPSHOT_VERSION,
+  type RelaySnapshotStore,
+} from "./relaySnapshot.js";
 import type { Engine } from "../engine/engine.js";
 import { createDaemonFsClient, type DaemonFsClient } from "../fs/daemonClient.js";
 import {
@@ -79,7 +85,14 @@ import {
   setMachinePlugins as mirrorMachinePlugins,
 } from "../workbench/pluginRegistry.js";
 import type { RelayUser, SendFailure, SessionState } from "./store.js";
-import { selectActiveServer, selectLocalMachineId, type ActiveScope, type ContextId } from "./context.js";
+import {
+  selectActiveServer,
+  selectLocalMachineId,
+  selectLoopbackMachineId,
+  selectRelayOffline,
+  type ActiveScope,
+  type ContextId,
+} from "./context.js";
 import {
   addWorkspaceMember as addRelayWorkspaceMember,
   createCheckout as createRelayCheckout,
@@ -1035,6 +1048,16 @@ export interface ControllerOptions {
    * and for the same reason: a test that wants to watch the wire supplies its own.
    */
   searchClient?: SearchClient;
+  /**
+   * Where a relay context's roster and conversations are remembered, so an outage can still show
+   * them (`relaySnapshot.ts`).
+   *
+   * A seam rather than a `ConfigStore` import, for {@link onProblem}'s reason: nothing else in the
+   * store layer holds a reference to a storage implementation, and a controller in a test must be
+   * constructible without one. **Absent means no caching at all** - nothing is written, nothing is
+   * seeded - which is exactly what a hand-written controller in a test should get.
+   */
+  snapshots?: RelaySnapshotStore;
 }
 
 /**
@@ -1058,6 +1081,16 @@ export const LOCAL_MACHINE: MachineInfo = {
 
 /** The only string `TransportClient.connect()` ever rejects with; carries no diagnostic value. */
 const EMPTY_TRANSPORT_ERROR = "websocket connection error";
+
+/**
+ * How long the roster snapshot and a conversation wait before being written.
+ *
+ * Both are leading-edge and are not re-armed (see `scheduleSnapshotWrite`), so these are "at most one
+ * write per N ms" rather than "N ms of quiet first" - the difference matters because the busiest
+ * moment is the one most worth having a copy of.
+ */
+const SNAPSHOT_WRITE_DEBOUNCE_MS = 2_000;
+const TRANSCRIPT_WRITE_DEBOUNCE_MS = 3_000;
 
 /**
  * The pseudo-session `cadred` reports project and worktree failures on.
@@ -1296,6 +1329,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   /** Which server {@link orgRetryAttempt} is counting for; see `scheduleOrgRetry`. */
   let orgRetryServerId: string | undefined;
   const pendingFanoutAdds = new Set<string>();
+  /**
+   * Machines the pool is holding over a **loopback** client rather than a relay one.
+   *
+   * The route lives in the client object - `clientFactory` is consulted once per dial - so this is
+   * what lets the reconciler know a member needs *replacing* when the relay comes back, rather than
+   * leaving it on a socket that bypasses the relay for the life of the window.
+   *
+   * Belongs to the pool being held, so it is cleared by `disposeFanoutReconciler` alongside the dial
+   * failures and the outstanding questions: the next pool starts from nothing known.
+   */
+  const loopbackMembers = new Set<string>();
+  /** Where a relay context's roster and conversations are remembered, when a caller supplied one. */
+  const snapshots = options.snapshots;
+  let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
+  /** One pending transcript write per session; see {@link scheduleTranscriptWrite}. */
+  const transcriptTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   /**
    * The sessions a panel is currently subscribed to, so they can be re-subscribed after a drop.
@@ -1881,6 +1930,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // together, so the redial re-asks from nothing known: a plugin installed during the outage is
     // seen, and a read that failed against the socket we lost is not held against the next one.
     forgetAllMachinePlugins();
+    /*
+      What is on screen is now a **report**, not live - so it is marked, and deliberately *kept*.
+
+      Emptying the roster is what an outage used to amount to, and an empty sidebar answers none of
+      the questions a reader has at that moment: is my machine still going, what was in that
+      conversation. The rows stay, dated, and `seededMachines` is what stops the reconciler dialling
+      them and the `+` offering to start a chat on one.
+    */
+    store.getState().markContextStale(store.getState().active.contextId, Date.now());
     store.getState().setConnection("disconnected", engine.lastCloseReason?.());
     store.getState().setTransportMode(undefined);
     scheduleReconnect();
@@ -1919,6 +1977,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     fanoutListUnsubscribe = undefined;
     cancelFanoutRetry();
     pendingFanoutAdds.clear();
+    // The loopback routing belongs to the pool being let go. Left behind it would have the next
+    // pool's reconciler try to "swap back" a member that pool never dialled.
+    loopbackMembers.clear();
     // The unreachable set belongs to the pool being let go. Left behind, it would mark rows
     // unreachable for a transport that no longer exists - and the next pool starts from nothing
     // known, not from another pool's verdict.
@@ -2012,14 +2073,39 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (!transport) return;
     const state = store.getState();
     const connected = new Set(transport.connectedMachines());
-    for (const machine of state.machines.values()) {
-      if (!machine.online || connected.has(machine.machineId) || pendingFanoutAdds.has(machine.machineId)) continue;
+    const offline = selectRelayOffline(state);
+    // The same selector the `clientFactory` consults, so the two cannot disagree about which member
+    // is on which route - see `selectLoopbackMachineId`.
+    const bound = selectLoopbackMachineId(state);
+    /*
+      **Which machines are worth dialling, which is a different question in each of the two states.**
+
+      While the relay is reachable: its online rows, minus anything still marked seeded (a roster
+      push clears that set, so the exclusion only covers the instant between reachability flipping
+      and the new roster landing).
+
+      While it is not: **exactly one machine, and it need not be in the roster at all.** That last
+      part is the whole reason this is a list rather than a filter over `state.machines` - on a first
+      boot with the relay down there is no snapshot and therefore no roster, and a filter would have
+      found nothing to dial and left the reader with a daemon that was running and unreachable.
+
+      And no *other* machine is dialled while offline, seeded or not: it is relay-unreachable by
+      definition, so a dial can only fail - once per backoff window, for as long as the window is
+      open, stamping a cached row with a failure it did not earn.
+    */
+    const targets: string[] = offline
+      ? (bound === undefined ? [] : [bound])
+      : [...state.machines.values()]
+          .filter((row) => row.online && !state.seededMachines.has(row.machineId))
+          .map((row) => row.machineId);
+    for (const machineId of targets) {
+      if (connected.has(machineId) || pendingFanoutAdds.has(machineId)) continue;
       // Asking on every store update is deliberate and no longer a hot loop: this runs for every
       // transcript line, and `addMachine` is the single place that decides whether a dial is due -
       // a machine inside its backoff window is declined there rather than dialled here. Guarding it
       // a second time from this side would only duplicate the rule, in the file that cannot enforce
       // it.
-      pendingFanoutAdds.add(machine.machineId);
+      pendingFanoutAdds.add(machineId);
       /*
         The question, recorded where it is asked. `addMachine` sends `session.list` to the machine the
         moment its dial succeeds, so this is the point at which an answer becomes outstanding - and
@@ -2033,14 +2119,56 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         loop a store subscription drives, and that re-entry destabilised the fan-out suite when it was
         tried. A machine with no standing failure is one `addMachine` will really dial.
       */
-      if (!state.machineDialFailures.has(machine.machineId)) {
-        store.getState().awaitSessionList(machine.machineId);
+      if (!state.machineDialFailures.has(machineId)) {
+        store.getState().awaitSessionList(machineId);
       }
-      void transport.addMachine(machine.machineId).finally(() => {
-        pendingFanoutAdds.delete(machine.machineId);
+      /*
+        Which route this dial is taking, recorded where the *decision* is made.
+
+        The `clientFactory` is what actually builds the client, and recording it there would be the
+        obvious place - but the factory is only consulted when a dial really happens, so the record
+        would be unobservable to anything that has not opened a socket. Here it is a straight
+        consequence of `bound`, which the factory reads through the same selector, so the two agree
+        by construction rather than by bookkeeping.
+
+        A disagreement is possible in principle (the state could move between this line and the
+        dial) and is harmless: the next pass removes the member and re-adds it once.
+      */
+      if (machineId === bound) loopbackMembers.add(machineId);
+      void transport.addMachine(machineId).finally(() => {
+        pendingFanoutAdds.delete(machineId);
       });
     }
+    /*
+      **The relay came back, and this machine is in the pool on the wrong route.**
+
+      `removeMachine` then `addMachine` rather than a mutation, because the route lives in the client
+      object: the factory is consulted once per dial, so the only way back onto the relay is a fresh
+      one. The add is left to the loop above, which runs again on the next store update (the very
+      update that cleared `seededMachines`, in fact) - doing it here would dial inside a pass that has
+      already read `connected`.
+
+      Deliberately **not** followed by `removeMachineSessions`: the machine id is identical on either
+      route, the sessions are the same sessions, and dropping them would blank the sidebar at the exact
+      moment the outage ended.
+    */
+    for (const machineId of [...loopbackMembers]) {
+      if (offline && machineId === bound) continue;
+      loopbackMembers.delete(machineId);
+      pendingFanoutAdds.delete(machineId);
+      transport.removeMachine(machineId);
+    }
     for (const machineId of connected) {
+      /*
+        The loopback member is exempt from eviction while the relay is down.
+
+        This loop reads the roster's `online`, and the roster is exactly what cannot be trusted during
+        an outage: a seeded row may say `false` (recorded as the relay went away) or the machine may
+        not be in the roster at all (a first boot with no snapshot). Either way `machine?.online` is
+        falsy and this loop would drop the one connection that is actually working - immediately after
+        the loop above dialled it, on the same pass.
+      */
+      if (offline && machineId === bound) continue;
       const machine = state.machines.get(machineId);
       if (machine?.online) continue;
       pendingFanoutAdds.delete(machineId);
@@ -2052,6 +2180,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // loop above cannot reach it, because it never made it into the pool. Without this its dial
     // failure outlives it and the row keeps reporting a dial nobody is attempting any more.
     for (const failure of transport.machineDialFailures()) {
+      // Same exemption as above: while offline the roster cannot say whether this box is reachable,
+      // and this one is - a failed loopback dial is retried by the pool's own backoff, not forgotten.
+      if (offline && failure.machineId === bound) continue;
       if (state.machines.get(failure.machineId)?.online) continue;
       pendingFanoutAdds.delete(failure.machineId);
       forgetMachine(transport, failure.machineId);
@@ -3055,6 +3186,108 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * whole of the cost in the steady state: one `Map` lookup per online machine, no allocation, and
    * no command.
    */
+  /**
+   * Record the active relay context to disk, debounced, so an outage has something to show.
+   *
+   * **Never while offline**, which is the load-bearing half. The store then holds the *cache's own*
+   * contents - that is what seeding did - so writing it back would stamp a fresh `takenAt` on data
+   * from the last time the relay answered, and the bar would report a week-old roster as seconds old.
+   *
+   * Leading-edge debounce with no re-arm: this runs from the same store subscription as the plugin
+   * reconciler, which means once per transcript line, and re-arming on each would push the write out
+   * indefinitely while an agent was talking - the case where there is most worth saving.
+   */
+  function scheduleSnapshotWrite(): void {
+    if (disposed || snapshots === undefined || snapshotTimer !== undefined) return;
+    const state = store.getState();
+    const context = state.contexts.get(state.active.contextId);
+    if (context?.kind !== "relay" || context.relayReachability !== "online") return;
+    if (context.machines.size === 0) return;
+    snapshotTimer = setTimeout(() => {
+      snapshotTimer = undefined;
+      const now = store.getState();
+      const ctx = now.contexts.get(now.active.contextId);
+      // Re-read rather than closed over: the window has moved on by a couple of seconds, and the
+      // context may have switched or the relay gone away inside it.
+      if (ctx?.kind !== "relay" || ctx.relayReachability !== "online" || ctx.machines.size === 0) return;
+      const sessions: Record<string, SessionSummary[]> = {};
+      for (const session of ctx.sessions.values()) {
+        (sessions[session.machineId] ??= []).push(session);
+      }
+      const projects: Record<string, ProjectInfo[]> = {};
+      for (const project of ctx.projects.values()) {
+        (projects[project.machineId] ??= []).push(project);
+      }
+      const serverId = ctx.contextId;
+      void snapshots.save(serverId, {
+        version: SNAPSHOT_VERSION,
+        takenAt: Date.now(),
+        machines: [...ctx.machines.values()],
+        sessions,
+        projects,
+        org: ctx.org,
+      });
+      /*
+        Bound the transcript family to the sessions the roster still names.
+
+        Not awaited by the save and deliberately after it: an unpruned document costs disk, not
+        correctness, so this must never be the thing that delays or fails a snapshot write.
+      */
+      const keep = [...ctx.sessions.values()]
+        .slice(0, SNAPSHOT_MAX_SESSIONS)
+        .map((session) => [session.machineId, session.sessionId] as const);
+      void snapshots.prune(serverId, keep);
+    }, SNAPSHOT_WRITE_DEBOUNCE_MS);
+  }
+
+  /**
+   * Keep a copy of one conversation, so an outage can still show it.
+   *
+   * Debounced per session and **not** re-armed, for `scheduleSnapshotWrite`'s reason: this is called
+   * as events arrive, and re-arming on each would mean a busy agent's conversation was never written
+   * at all. Skipped while the relay is unreachable, because the events held then may themselves have
+   * come out of this cache.
+   */
+  function scheduleTranscriptWrite(sessionId: string): void {
+    if (disposed || snapshots === undefined || transcriptTimers.has(sessionId)) return;
+    const state = store.getState();
+    const context = state.contexts.get(state.active.contextId);
+    if (context?.kind !== "relay" || context.relayReachability !== "online") return;
+    transcriptTimers.set(sessionId, setTimeout(() => {
+      transcriptTimers.delete(sessionId);
+      const now = store.getState();
+      const ctx = now.contexts.get(now.active.contextId);
+      if (ctx?.kind !== "relay" || ctx.relayReachability !== "online") return;
+      const events = ctx.transcripts.get(sessionId);
+      const machineId = ctx.sessions.get(sessionId)?.machineId;
+      if (events === undefined || events.length === 0 || machineId === undefined) return;
+      void snapshots.saveTranscript(ctx.contextId, machineId, sessionId, { takenAt: Date.now(), events });
+    }, TRANSCRIPT_WRITE_DEBOUNCE_MS));
+  }
+
+  /**
+   * Put a cached conversation in the pane when there is no live connection to attach to.
+   *
+   * Only when the pane would otherwise be **empty**: a session this window has already been watching
+   * holds the real thing, and overwriting it with an older copy would lose the end of the
+   * conversation on a re-open. Checked here and again inside `seedTranscript`, because this check
+   * happens before an await and a live attach can land inside it.
+   */
+  function seedCachedTranscript(sessionId: string): void {
+    if (snapshots === undefined) return;
+    const state = store.getState();
+    if (!selectRelayOffline(state)) return;
+    if ((state.transcripts.get(sessionId)?.length ?? 0) > 0) return;
+    const context = state.contexts.get(state.active.contextId);
+    const machineId = context?.sessions.get(sessionId)?.machineId;
+    if (context === undefined || machineId === undefined) return;
+    const serverId = context.contextId;
+    void snapshots.loadTranscript(serverId, machineId, sessionId).then((held) => {
+      if (held === undefined) return;
+      store.getState().seedTranscript(serverId, sessionId, held.events);
+    });
+  }
+
   function reconcileMachinePlugins(): void {
     if (disposed || suppressPluginReconcile) return;
     const state = store.getState();
@@ -3100,7 +3333,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * the only thing that may stop it - a disconnect must *keep* watching, since the row going offline
    * is what forgets a machine's roster.
    */
-  const unsubscribePlugins = store.subscribe(() => reconcileMachinePlugins());
+  const unsubscribePlugins = store.subscribe(() => {
+    reconcileMachinePlugins();
+    scheduleSnapshotWrite();
+  });
   /*
     And once for the state that is already there, which no subscription will ever announce. A
     controller built over a store that was seeded first - a scenario, a restored context, a second
@@ -3226,6 +3462,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     pendingSessionEvents = [];
     pendingSessionContext = undefined;
     store.getState().applySessionEvents(batch, contextId);
+    /*
+      And keep a copy of every conversation this batch touched.
+
+      Here rather than per frame, because this is the one funnel every buffered event passes through
+      and it already knows which sessions changed. `scheduleTranscriptWrite` is itself debounced and
+      declines while offline, so a replay burst costs one `Set` per flush and no disk at all.
+    */
+    if (snapshots !== undefined) {
+      const touched = new Set<string>();
+      for (const event of batch) {
+        if (event.type === "session.event") touched.add(event.sessionId);
+      }
+      for (const sessionId of touched) scheduleTranscriptWrite(sessionId);
+    }
   }
 
   /**
@@ -4047,6 +4297,28 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         fetchImpl,
         peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
         relayOnly: server.relayOnly,
+        /*
+          **The one machine reachable without the relay, while the relay cannot be reached.**
+
+          Read at dial time rather than decided when the pool is built, because the answer moves: the
+          same machine id must go back onto a `RelayTransportClient` the moment the relay returns, and
+          a captured decision would pin it to loopback for the life of the pool. `undefined` for every
+          other machine takes the pool's own relay client.
+
+          The hello rides the dial (`handshake`) for the reason `connectLocal` gives: a broadcast
+          issued while this socket is still CONNECTING is buffered and flushed inside the socket's own
+          `open` listener, a microtask ahead of the pool's `client.hello` - so it would reach the
+          daemon on a connection with no identity, which its authorizers refuse outright. The pool
+          then sends its own hello too; a repeated hello carrying the same identity is a no-op by
+          design (`crates/cadre-daemon/src/manager.rs` - "a hello arrives on every connect").
+        */
+        clientFactory: (machineId) => {
+          const current = store.getState();
+          if (machineId !== selectLoopbackMachineId(current)) return undefined;
+          return new TransportClient(current.daemonUrl, {
+            handshake: () => ({ type: "client.hello", userId: server.userId, name: server.displayName }),
+          });
+        },
         ...keyAccess,
       });
       fanoutTransport = pool;
@@ -4268,7 +4540,21 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // hand back whichever of your identities on that server happened to be stored first, and two
     // identities on one relay would take turns being each other.
     const server = store.getState().servers.find((candidate) => candidate.serverId === scope.contextId);
-    if (server) store.getState().ensureContextForServer(server);
+    if (server) {
+      store.getState().ensureContextForServer(server);
+      /*
+        **The cache is read beside the dial, not before it.**
+
+        `void`, so the sidebar is not waiting on a disk read: `seedRelaySnapshot` declines to apply
+        into a context that already has a live roster, so the two race safely in either order and a
+        live answer always wins. Awaiting it here would put a file read in front of every workspace
+        switch for the benefit of the one case where the relay is down.
+      */
+      const serverId = server.serverId;
+      void snapshots?.load(serverId).then((held) => {
+        if (held !== undefined) store.getState().seedRelaySnapshot(serverId, held);
+      });
+    }
     await connectActive();
   }
 
@@ -4365,6 +4651,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     setLoop: loopSet,
     attach(sessionId) {
       attachCounts.set(sessionId, (attachCounts.get(sessionId) ?? 0) + 1);
+      /*
+        A cached conversation is the only thing that can fill this pane while the relay is down: the
+        attach below has no transport to reach that machine on, so no transcript will ever arrive.
+        Declines unless the pane is empty and the relay really is unreachable.
+      */
+      seedCachedTranscript(sessionId);
       // `resumeSeq`, not 0: a panel that mounts while the connection is down attaches for real
       // only on the next connect, and by then the store may already hold part of the transcript.
       if (!engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) })) {
@@ -5098,6 +5390,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       pendingResume.clear();
       pendingPtyResume.clear();
       disposeFanoutReconciler();
+      // The cache writers are the last timers left. Cleared rather than left to fire: they read the
+      // store on the way out, and a write scheduled by a controller nobody is using would record
+      // whatever context the *next* one happens to have made active.
+      if (snapshotTimer !== undefined) clearTimeout(snapshotTimer);
+      snapshotTimer = undefined;
+      for (const timer of transcriptTimers.values()) clearTimeout(timer);
+      transcriptTimers.clear();
       ownedFsClient?.dispose();
       ownedSearchClient?.dispose();
     },

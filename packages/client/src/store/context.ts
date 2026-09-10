@@ -1024,3 +1024,23 @@ export function selectBoundLocalMachineId(state: {
   if (relayUrl === undefined) return undefined;
   return state.daemonBindings?.find((binding) => sameRelay(binding.relayUrl, relayUrl))?.machineId;
 }
+
+/**
+ * **Which machine, if any, this window may reach over its own loopback socket right now.**
+ *
+ * The whole routing rule, in one place, because it has two readers that must not disagree: the
+ * pool's `clientFactory`, which decides what kind of client to build for a dial, and the fan-out
+ * reconciler, which decides which machines to dial and which pooled member is on the wrong route.
+ * When those two held their own copies of this condition, either could have said "loopback" while
+ * the other said "relay" — and the member would then be dialled and immediately swapped, forever.
+ *
+ * `undefined` is the answer almost always: while the relay is reachable there is nothing to bypass,
+ * and the relay path is the one that carries sender identity for shared sessions.
+ */
+export function selectLoopbackMachineId(state: {
+  active: ActiveScope;
+  contexts: Map<ContextId, RelayContext>;
+  daemonBindings?: readonly { relayUrl: string; machineId: string }[];
+}): string | undefined {
+  return selectRelayOffline(state) ? selectBoundLocalMachineId(state) : undefined;
+}
