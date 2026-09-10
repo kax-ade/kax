@@ -9,7 +9,7 @@ import { openShell, openSubagent } from "./openSubagent.js";
  * promise, so unless this module says something the failure is invisible.
  */
 vi.mock("../workbench/subagentPane.js", () => ({
-  openSubagentEditor: vi.fn(() => Promise.reject(new Error("no editor part"))),
+  openSubagentEditor: vi.fn((sessionId: string) => Promise.reject(new Error(`no editor part for ${sessionId}`))),
 }));
 vi.mock("../workbench/shellPane.js", () => ({
   openShellEditor: vi.fn(() => Promise.reject(new Error("no output file"))),
@@ -25,7 +25,7 @@ describe("opening a subagent or a shell from a click handler", () => {
     await expect(openSubagent("agent-aaa")).resolves.toBeUndefined();
 
     expect(workbenchProblems().map((problem) => [problem.what, problem.detail])).toEqual([
-      ["Could not open the subagent", "no editor part"],
+      ["Could not open the subagent", "no editor part for agent-aaa"],
     ]);
   });
 
@@ -35,11 +35,19 @@ describe("opening a subagent or a shell from a click handler", () => {
     expect(workbenchProblems().map((problem) => problem.what)).toEqual(["Could not open the background command"]);
   });
 
-  /** Keyed by `what`, so pressing a dead row twice replaces the message rather than stacking it. */
-  it("does not stack a repeated failure", async () => {
+  /**
+   * Keyed by what did not open rather than by which row, so a second failed click replaces the
+   * first - the same subagent or a different one. Both directions asserted, because the second is
+   * the deliberate part and the one a reader would otherwise read as an oversight: the newest
+   * reason survives, which is the attempt the user just made.
+   */
+  it("replaces the message rather than stacking it, for a repeat and for another child", async () => {
     await openSubagent("agent-aaa");
     await openSubagent("agent-aaa");
-
     expect(workbenchProblems()).toHaveLength(1);
+
+    await openSubagent("agent-bbb");
+
+    expect(workbenchProblems().map((problem) => problem.detail)).toEqual(["no editor part for agent-bbb"]);
   });
 });

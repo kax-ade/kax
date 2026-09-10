@@ -78,6 +78,11 @@ test.describe.serial("background shells in buddy mode", () => {
     */
     const board = page.locator("[data-testid='agent-board']");
     await expect(board).toContainText("1 shell finished");
+    // The row itself, not only the count: a summary that survives a row that did not is exactly the
+    // regression this pair is here to catch.
+    const stripRow = page.locator("[data-testid='subagent-strip'] [data-testid='shell-row']");
+    await expect(stripRow).toHaveCount(1);
+    await expect(stripRow).toContainText("Run the e2e suite");
     await expect(page.locator("[data-testid='subagent-strip']")).toContainText("1 shell running");
     await board.locator("> button").click();
     const rows = page.locator("[data-testid='agent-board-shell']");

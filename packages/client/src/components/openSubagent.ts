@@ -15,8 +15,14 @@
  * nothing at all, with no tab, no message, and nothing to report but "it doesn't open".
  *
  * Catching it here fixes all three at once and is the only place that can: a caller which awaited
- * would still have nowhere to put the error. `reportWorkbenchProblem` is keyed by its `what`, so a
- * user pressing the same dead row twice replaces the message rather than stacking it.
+ * would still have nowhere to put the error.
+ *
+ * The message names *what did not open*, not which row - so a second failed click replaces the
+ * first rather than stacking, whether or not it was the same subagent. Deliberate, and the same
+ * wording `AppShell` already uses for this failure: the id is opaque to a reader, and the failures
+ * that arrive together arrive together for one reason (a lost chunk, a workbench that never
+ * started), so a stack of them would be one fact repeated. The reason itself is never lost - it is
+ * the problem's `detail`, and the console line beside it carries the stack.
  */
 
 import { reportWorkbenchProblem } from "../workbench/problems.js";

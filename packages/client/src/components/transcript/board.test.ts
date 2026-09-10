@@ -330,12 +330,14 @@ describe("the join between rows and child sessions", () => {
   });
 
   /**
-   * The two surfaces partition the rows: what the strip draws, the board does not, and the
-   * disjointness is what stops the same delegation appearing twice one line apart. Asserted on both
-   * sides of the boundary at once, because a fix applied to one surface alone is exactly how they
-   * came to overlap.
+   * The helper half of the boundary: `joinSubagents` - which is all the strip knows - selects
+   * exactly the rows the predicate claims, so the board's filter and the strip's list cannot come
+   * to disagree about which is which. That the two *sets* are disjoint is true by construction; what
+   * this pins is which rows land on which side, and that the answer is the same one both callers
+   * ask for. The rendered halves are asserted where they render, in `AgentBoard.test.tsx` and
+   * `SubagentStrip.test.tsx`.
    */
-  it("hands the strip exactly the rows the board stops drawing", () => {
+  it("selects for the strip exactly the rows the board's filter drops", () => {
     const board = rows();
     const children = [
       { sessionId: "agent-aaa" },

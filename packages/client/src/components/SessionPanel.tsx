@@ -1815,7 +1815,11 @@ export function SessionPanel({
           Needs both inputs: the transcript says what was delegated and whether it is still running,
           the roster supplies the child session behind the row. A running delegation the roster has
           not adopted yet therefore stays on the *board* until discovery catches up, rather than
-          falling out of both. Renders `null` inside a subagent's own pane.
+          falling out of both.
+
+          Both surfaces render inside a **subagent's** pane as well, and must: a subagent of a
+          subagent is real work, and so is its background shell. Suppressing the strip there is what
+          would make the pair leaky, since everything it owns the board no longer draws.
         */}
         <SubagentStrip sessionId={sessionId} events={events} />
         <SendFailureNotice sessionId={sessionId} />
