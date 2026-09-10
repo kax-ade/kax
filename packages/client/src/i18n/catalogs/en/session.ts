@@ -64,6 +64,16 @@ export const session = {
       + "send. It becomes writable as soon as the session is reported.",
     composerObserver:
       "You are an observer in this session. An owner can make you a collaborator if you need to send.",
+    /**
+     * The relay is unreachable and this conversation is on a machine only the relay can reach.
+     *
+     * Says what is being shown as well as what cannot be done, because the two together are what
+     * stop a reader treating a stale transcript as the live one — a read-only pane with no date on
+     * it looks exactly like a conversation that has gone quiet.
+     */
+    composerRelayOffline:
+      "The relay network is disconnected, so this conversation is read-only. You are seeing it as it "
+      + "was when the relay last answered.",
     observerNoTakeover:
       "Your role on this machine is observer, so you cannot take this session over. An owner can make you a collaborator.",
     takeKeyboardTitle: "Take the keyboard from {{name}}?",

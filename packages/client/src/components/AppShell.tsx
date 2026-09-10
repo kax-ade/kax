@@ -1,4 +1,5 @@
 import { GearZeroSyncNotice } from "./GearZeroSyncNotice.js";
+import { RelayOfflineBar } from "./RelayOfflineBar.js";
 import { PluginAgentTargetDialog } from "./PluginAgentTargetDialog.js";
 import { PluginTargetDialog } from "./PluginTargetDialog.js";
 import { PLUGIN_EDITOR_TYPE_ID } from "../workbench/pluginPane.js";
@@ -85,6 +86,8 @@ export function AppShell() {
   const server = useSessionState(selectActiveServer);
   const setMachines = useSessionState((s) => s.setMachines);
   const applyRegistryEvent = useSessionState((s) => s.applyRegistryEvent);
+  const setRelayReachability = useSessionState((s) => s.setRelayReachability);
+  const setDaemonBindings = useSessionState((s) => s.setDaemonBindings);
   const connection = useSessionState((s) => s.connection);
   const connectionError = useSessionState((s) => s.connectionError);
   const daemonUrl = useSessionState((s) => s.daemonUrl);
@@ -500,6 +503,10 @@ export function AppShell() {
       // on the floor and every picker looks like a relay with no machines.
       onMachines: (machines) => setMachines(machines, server.serverId),
       onRegistryEvent: (event) => applyRegistryEvent(event, server.serverId),
+      // Under the server id like the two above, and for the same reason: this registry's answers
+      // belong to the membership it was built for, not to whichever context happens to be active
+      // when a socket event lands.
+      onReachability: (state) => setRelayReachability(state, server.serverId),
     });
     /*
      * Reported, not swallowed. `.catch(() => undefined)` meant a relay that refused the handshake or
@@ -509,19 +516,50 @@ export function AppShell() {
      * same start again, and success clears the notice.
      */
     let cancelledStart = false;
+    /**
+     * Come back to a `start` that failed, on a widening schedule.
+     *
+     * **Without this a boot with an unreachable relay never recovers.** `start` only opens the event
+     * socket on its success path, so four failed attempts leave no socket — and the socket's own
+     * redial is what the rest of the design leans on for "it comes back by itself". The end state
+     * was a client that stayed offline until somebody found a button, which is precisely the
+     * experience the offline mode exists to improve. Raised by an independent review.
+     *
+     * Doubling from four seconds to a minute, and a ceiling rather than an attempt limit for
+     * `MultiMachineTransport`'s reason: a relay that is down because somebody is restarting it
+     * should be picked up without anyone pressing anything, and one attempt a minute is not a loop.
+     */
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryDelay = 4_000;
     const attempt = (): void => {
       // Guarded at the top, not only in the handlers. The Retry button lives on inside the problem
       // entry, so it can be pressed after this effect was cleaned up - a switch to another relay, or
       // the window closing - and starting *this* registry then would authenticate and open a socket
       // for a context nobody is looking at, writing its roster under the old server id.
       if (cancelledStart) return;
+      if (retryTimer !== undefined) {
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+      }
       registry
         .start()
-        .then(() => {
-          if (!cancelledStart) clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE);
+        .then((outcome) => {
+          /*
+            **Only the start that actually did it may report success.** A superseded loop resolves
+            too - it abandons at its next checkpoint rather than throwing - and treating that as
+            success cleared the outage notice and reset the backoff on behalf of a loop that gave
+            up, while the surviving start was still failing. Two of these race routinely now that a
+            timer sits beside the Retry button. Raised by a second review.
+          */
+          if (cancelledStart || outcome === "superseded") return;
+          clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE);
+          retryDelay = 4_000;
         })
         .catch((error: unknown) => {
-          if (!cancelledStart) reportWorkbenchProblem(MACHINE_LIST_UNAVAILABLE, error, { retry: attempt });
+          if (cancelledStart) return;
+          reportWorkbenchProblem(MACHINE_LIST_UNAVAILABLE, error, { retry: attempt });
+          retryTimer = setTimeout(attempt, retryDelay);
+          retryDelay = Math.min(60_000, retryDelay * 2);
         });
     };
     attempt();
@@ -539,7 +577,22 @@ export function AppShell() {
     const offStale = onMachineRosterStale(() => {
       if (cancelledStart) return;
       void registry.refresh().then(
-        () => { if (!cancelledStart) clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE); },
+        () => {
+          if (cancelledStart) return;
+          clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE);
+          /*
+            And the armed retry goes with it. A refresh that got through has a live socket behind it
+            (`refreshRoster` opens one when there is none), and letting the timer fire afterwards
+            would run `start` — which tears that socket down and re-authenticates, for nothing. The
+            reachable path is: boot offline (timer armed), press the offline bar's Retry, succeed,
+            then lose the socket seconds later. Raised by a second review.
+          */
+          if (retryTimer !== undefined) {
+            clearTimeout(retryTimer);
+            retryTimer = undefined;
+          }
+          retryDelay = 4_000;
+        },
         (error: unknown) => {
           if (!cancelledStart) reportWorkbenchProblem(MACHINE_LIST_UNAVAILABLE, error, { retry: attempt });
         },
@@ -548,12 +601,31 @@ export function AppShell() {
     return () => {
       offStale();
       cancelledStart = true;
+      // The pending retry goes with the effect. `cancelledStart` already makes it a no-op, but an
+      // armed timer over a relay the user has left is a minute of an event loop nobody wants.
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
       // The notice goes with the registry it belonged to: its Retry is now inert, and a dead button
       // over a relay the user has already left is worse than no notice at all.
       clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE);
       registry.stop();
     };
-  }, [server, setMachines, applyRegistryEvent]);
+  }, [server, setMachines, applyRegistryEvent, setRelayReachability]);
+
+  /*
+    The daemon's own `(relayUrl, machineId)` bindings, mirrored into the store.
+
+    The probe is a hook and the fan-out reconciler is not a component, so the value has to cross into
+    store state for the offline bypass to read it (`selectBoundLocalMachineId`). Value-compared inside
+    `setDaemonBindings`, because the probe repolls every 10s and the reconciler runs on every store
+    update - an identical roster of bindings would otherwise schedule a reconcile pass on a timer.
+
+    There is no probe in a browser tab, so `bindings` is `undefined` there and the bypass is
+    desktop-only by construction rather than by a target check.
+  */
+  const daemonBindings = localDaemon.status?.info?.bindings;
+  useEffect(() => {
+    setDaemonBindings(daemonBindings);
+  }, [daemonBindings, setDaemonBindings]);
 
   return (
     // `data-layout-mode` is what the buddy column colours in `styles.css` hang off. An attribute
@@ -562,6 +634,12 @@ export function AppShell() {
     // apply. Written on the shell root so the workbench, which mounts below it, is in scope.
     <div className="flex h-full min-h-0 flex-col bg-background text-foreground" data-layout-mode={layoutMode}>
       <GearZeroSyncNotice />
+      {/*
+        Above the workbench and outside it, because it explains the state of everything below: the
+        sidebar's cached rows, the greyed relay controls, and the read-only conversations all point
+        back at this one sentence.
+      */}
+      <RelayOfflineBar />
       {/*
         §3's panel gaps: 6px between the three columns and 6px around them, with the app
         background showing through. The radius is on `.cadre-part-host` (styles.css) and

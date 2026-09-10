@@ -114,6 +114,18 @@ export interface HostGroup {
    * capabilities, no owner to ask, and a `+` on it would aim a spawn at an id nothing can confirm.
    */
   known: boolean;
+  /**
+   * This row came from a **persisted snapshot**, or was live until the relay went away.
+   *
+   * Beside {@link known} rather than folded into it, because they are different sentences a reader
+   * needs told differently. `known: false` is "the roster does not name this machine" — a synthetic
+   * row, invented by a session or a checkout, about which nothing at all is known. This is "the
+   * relay is unreachable, so what you are looking at is from the last time it answered", and it has
+   * a *date* to give.
+   *
+   * Both file the row under OFFLINE and both refuse the `+`. Only this one earns a mark on the row.
+   */
+  seeded: boolean;
 }
 
 /**
@@ -257,6 +269,13 @@ export interface ChatListInput {
    * is the state this reduces to, the machine id. See `SettingsState.machineNames`.
    */
   machineNames?: Record<string, string>;
+  /**
+   * Machines whose row came from a **persisted snapshot** rather than from the relay.
+   *
+   * Optional and empty by default, which is every existing caller, fixture and screenshot. See
+   * {@link HostGroup.seeded} for why this is beside `known` rather than folded into it.
+   */
+  seededMachines?: ReadonlySet<string>;
   sessions: SessionSummary[];
   projects: ProjectInfo[];
   /** Titles, and dating a session the daemon sent no `modifiedAt` for. */
@@ -778,7 +797,7 @@ function orgMatchForGroup(index: OrgIndex, group: ProjectGroup, machineId: strin
 export function buildChatListModel(input: ChatListInput): ChatListModel {
   const {
     machines, machineNames = {}, projects, transcripts, liveEventAt, activeKey, org, workspaceId,
-    contextKind = "local",
+    contextKind = "local", seededMachines = new Set<string>(),
   } = input;
   // A subagent is listed under the chat that started it (`SubagentStrip`, the previewer's empty
   // page), not beside it - see `topLevelSessions` for the one case that still lists a child here.
@@ -984,13 +1003,32 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
         && group.known
         && machineForWorkspace(group.machine, index?.activeWorkspaceId));
     if (listed) {
+      const seeded = seededMachines.has(group.machine.machineId);
       hosts.push({
         machineId: group.machine.machineId,
         name: nameFor(group.machine.machineId, group.machine.name),
-        online: group.machine.online,
-        // The group's own answer, not a second lookup in `roster`: they agree by construction, and
-        // one of them would eventually stop agreeing. See `MachineGroup.known`.
-        known: group.known,
+        /*
+          **A cached row reports no liveness**, whatever the snapshot recorded.
+
+          `online: true` is precisely what a snapshot taken while the relay was answering holds, and
+          it is precisely the claim that has since stopped being checkable — so carrying it through
+          would put a green dot and an ONLINE heading over a machine no command can reach.
+          `categorizeHosts` splits on this field, so this is also what files the row under OFFLINE,
+          exactly as the synthetic rows below are constructed to.
+        */
+        online: seeded ? false : group.machine.online,
+        /*
+          The group's own answer, not a second lookup in `roster`: they agree by construction, and
+          one of them would eventually stop agreeing. See `MachineGroup.known`.
+
+          **And a seeded row is not `known` either**, which is what does most of the work here
+          rather than the mark: `known` already refuses the `+` and already carries the "liveness
+          unknown" title, so a cached machine inherits the treatment a synthetic one gets without a
+          second condition threaded through every reader. The distinction between the two is for the
+          reader, not for the code — see `HostGroup.seeded`.
+        */
+        known: group.known && !seeded,
+        seeded,
         sessions: matched.sort((a, b) => {
           /*
             Two keys, and the second one is the *whole* of the old comparator rather than a variant
@@ -1036,7 +1074,8 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
       machineId,
       name: nameFor(machineId, machineId),
       online: false,
-      known: roster.has(machineId),
+      known: roster.has(machineId) && !seededMachines.has(machineId),
+      seeded: seededMachines.has(machineId),
       sessions: [],
       paths,
     });

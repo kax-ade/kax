@@ -58,6 +58,7 @@ function host(over: Partial<HostGroup> = {}): HostGroup {
     sessions: [],
     paths: [],
     known: true,
+    seeded: false,
     ...over,
   };
 }

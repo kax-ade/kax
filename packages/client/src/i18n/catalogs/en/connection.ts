@@ -293,4 +293,30 @@ export const connection = {
     deviceRegistrationFailed: "device registration failed ({{status}})",
     fetchDevicesFailed: "getting devices failed ({{status}})",
   },
+
+  /**
+   * The relay-outage bar, and the tooltip every control it disables shares.
+   *
+   * One group, because the bar is the *explanation* for the tooltips: a reader who meets a greyed
+   * sharing switch has to be able to look up and find out why, and two separately-worded strings
+   * would let those drift.
+   *
+   * `controlTooltip` is deliberately about the network rather than about the control ("unavailable
+   * while..." rather than "you cannot..."), since nothing about the reader's permissions has
+   * changed and telling them otherwise would send them looking for access they already have.
+   */
+  relayOffline: {
+    title: "Relay network disconnected",
+    asOf: "Showing machines and sessions as of {{when}}",
+    noSnapshot: "No cached machines or sessions for this workspace",
+    retry: "Retry",
+    retryAria: "retry connecting to the relay network",
+    controlTooltip: "Unavailable while the relay network is disconnected",
+    cachedMark: "cached",
+    cachedMarkTitle: "From the last time the relay answered, {{when}}",
+    // The one machine that still works, named on the bar so the reader knows there is a way
+    // forward rather than only what is broken.
+    localStillWorks: "This machine is still reachable directly.",
+    localUnreachable: "This machine's daemon is not reachable either.",
+  },
 };

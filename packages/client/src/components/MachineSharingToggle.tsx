@@ -6,6 +6,7 @@ import { writeMachineSharing } from "../relay/permissions.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { MachinePermissionIcon } from "./MachinePermissionIcon.js";
+import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "./relayOffline.js";
 
 /**
  * **Whether this machine is on offer to anybody else** — one glyph on your own machine's row.
@@ -120,6 +121,8 @@ export function MachineSharingToggle({ machineId, className }: { machineId: stri
     **tooltip** has no `aria-pressed` to lean on, so it leads with the status. See `machine.sharing`
     for the wording rule and for why neither of them says "everyone".
   */
+  // Writing a share is a relay call (`relay/permissions.ts`), so an outage refuses it outright.
+  const relayOffline = useRelayOffline();
   const label = t(shared ? "machine.sharing.stopAria" : "machine.sharing.startAria");
   const hover = t(shared ? "machine.sharing.stopTitle" : "machine.sharing.startTitle");
   const Icon = shared ? Users : Lock;
@@ -128,8 +131,13 @@ export function MachineSharingToggle({ machineId, className }: { machineId: stri
       type="button"
       aria-pressed={shared}
       aria-label={label}
-      title={hover}
-      disabled={busy || server === undefined}
+      // The outage explains itself where it is met. Kept as a `title` rather than replacing the
+      // label, because the label is what a screen reader reads and "start sharing" is still what
+      // this control is *for* - it is unavailable, not something else.
+      title={relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : hover}
+      // Folded in, never replacing: a switch the relay would refuse anyway must stay refused when
+      // the relay comes back.
+      disabled={busy || server === undefined || relayOffline}
       onClick={flip}
       className={cn(
         "inline-flex shrink-0 rounded text-muted-foreground hover:text-foreground disabled:opacity-60",
