@@ -14,6 +14,7 @@ import { adoptConfig, adoptCredentials, configWritesSettled, createSessionStore,
 import { resolveCredentials } from "./store/credentials.js";
 import { selectLocalMachineId, type MachineRow } from "./store/context.js";
 import { createController } from "./store/controller.js";
+import { createRelaySnapshotStore } from "./store/relaySnapshot.js";
 import { bootConnect } from "./store/boot.js";
 import { bootstrapPlatformThemes } from "./theme/platformBootstrap.js";
 import { startI18nBootstrap } from "./i18n/bootstrap.js";
@@ -180,6 +181,16 @@ async function main(): Promise<void> {
      * This is for the person reading a log afterwards, asking why.
      */
     onKeyAccessLog: (line) => { console.warn(`[cadre] ${line}`); },
+    /*
+     * Where a relay context's roster and conversations are remembered, so an outage can still show
+     * them (`store/relaySnapshot.ts`).
+     *
+     * Over `platform.config` - the same seam the settings and the themes go through, so the desktop
+     * writes files under `~/.cadre/gui/` and a browser tab falls back to `localStorage`. The
+     * transcript half is skipped where that store is not `external`, because a tab's whole quota is
+     * about the size of one long conversation.
+     */
+    snapshots: createRelaySnapshotStore(platform.config),
   });
 
   /** One daemon-backed filesystem per machine, shared by the workbench and read-only plugins. */

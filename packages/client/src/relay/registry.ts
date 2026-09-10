@@ -2,12 +2,28 @@ import { signDetached } from "@cadre/crypto";
 import { MachineInfo, RegistryEvent, type MachineInfo as MachineInfoData, type RegistryEvent as RegistryEventData } from "@cadre/protocol";
 import { createRelayWsSocket } from "@cadre/transport/client";
 import type { RelayIdentity, RelaySocket, RelaySocketFactory } from "@cadre/transport/client";
+import type { RelayReachability } from "../store/context.js";
 
 export interface RelayRegistryOptions {
   relayUrl: string;
   identity: RelayIdentity;
   onMachines(machines: MachineInfoData[]): void;
   onRegistryEvent(event: RegistryEventData): void;
+  /**
+   * Whether the relay can be reached, as this registry learns it.
+   *
+   * **This component is the authority** because it is the only per-relay thing holding both halves
+   * of the answer: an HTTP snapshot that either lands or exhausts its retries, and a long-lived
+   * socket whose own redial reports coming back. A separate probe beside it could disagree with it,
+   * and two sources would then need a tie-break nobody could justify.
+   *
+   * Reported once per *transition* the caller can act on, not once per attempt: a retry in progress
+   * is not yet an outage, so `offline` waits for the last attempt to fail. Recovery needs no polling
+   * — the socket re-mints a token per attempt and says `connect` when it is back.
+   *
+   * Optional, so every existing caller and every fixture compiles unchanged.
+   */
+  onReachability?(state: RelayReachability): void;
   fetchImpl?: typeof fetch;
   /**
    * Test seam. Default: {@link createRelayWsSocket}, the relay's raw-WebSocket protocol.
@@ -46,7 +62,16 @@ export const REGISTRY_RETRY_MAX_MS = 4_000;
 export const MACHINE_LIST_UNAVAILABLE = "The machine list could not be loaded";
 
 export interface RelayRegistry {
-  start(): Promise<void>;
+  /**
+   * Fetch the opening roster and open the event socket.
+   *
+   * Resolves `"started"` when this call is the one that did it, and **`"superseded"`** when a later
+   * `start` or a `stop` overtook it — which is not the same thing and must not be read as success.
+   * A caller that cannot tell them apart clears its own failure notice and resets its backoff on
+   * behalf of a loop that abandoned: two `start`s race routinely now that a retry timer sits beside
+   * the Retry button, and the surviving one may still be failing. Raised by a second review.
+   */
+  start(): Promise<"started" | "superseded">;
   /**
    * Ask `/machines` again, **leaving the event socket alone**.
    *
@@ -140,6 +165,17 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
   let refreshSeq = 0;
   /** Wakes the default backoff early, so `stop` leaves neither a timer nor a pending promise. */
   let wakeBackoff: (() => void) | undefined;
+  /**
+   * Publish a reachability transition, if this loop still speaks for the relay.
+   *
+   * Generation-guarded like every other publish here. Without it, switching relays would leave the
+   * old registry's socket reporting - and its `disconnect` would mark the relay the user has just
+   * moved *to* as offline, because the store writes against the active context.
+   */
+  const reachable = (state: RelayReachability, mine: number): void => {
+    if (mine !== generation) return;
+    options.onReachability?.(state);
+  };
   const sleep = options.sleepImpl ?? ((ms: number) => new Promise<void>((resolve) => {
     const timer = setTimeout(() => wakeBackoff?.(), ms);
     wakeBackoff = () => {
@@ -186,7 +222,48 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
     });
   }
 
-  function openSocket(token: string): void {
+  /**
+   * Ask `/machines` again, leaving a live event socket alone — the body of {@link RelayRegistry.refresh},
+   * factored out so the socket's own reconnect can use it too.
+   *
+   * `mine` is the **current** generation at the call site, never a new one: this must not supersede
+   * the `start` that owns the socket, and it must abandon if a later `start` or a `stop` happens
+   * while it is away. A fresh generation would be current by construction, which is no check at all.
+   */
+  async function refreshRoster(mine: number): Promise<void> {
+    /*
+      And a second stamp, because the generation cannot order two refreshes *within* one.
+
+      Two are easy to provoke and the sequence is the interesting one: joining a workspace and then
+      enrolling this machine are one click apart, and both ask. If the second answer arrives first
+      the first would overwrite it with a roster taken before the enrolment — putting the machine the
+      user has just added back out of sight, which is the defect this exists to fix, reintroduced by
+      its own concurrency. Raised by an independent review.
+    */
+    const mineRefresh = ++refreshSeq;
+    const token = await authenticate();
+    const machines = await fetchSnapshot(token);
+    if (mine !== generation || mineRefresh !== refreshSeq) return;
+    options.onMachines(machines);
+    // A snapshot that landed is a relay that answered, which is the Retry button's whole point:
+    // it is the one way back online for a client whose socket has not noticed yet.
+    reachable("online", mine);
+    /*
+      **And it opens the event socket if there is not one.**
+
+      `openSocket` is only reached from `start`'s success path, so a boot whose attempts all failed
+      has no socket at all — which makes this the *only* way back, and made a client that recovered
+      through it permanently deaf to registry events afterwards. Worse, with no socket nothing can
+      ever emit `disconnect`, so reachability was pinned at `online` and the offline bar could never
+      return on a second outage. Raised by an independent review.
+
+      Guarded on absence rather than replacing: a live socket is the thing this exists to leave
+      alone, and re-dialling one would double every event it delivers.
+    */
+    if (socket === undefined) openSocket(token, mine);
+  }
+
+  function openSocket(token: string, mine: number): void {
     // Spend the token the `/machines` snapshot just used on the first connection attempt, then
     // re-mint per attempt after that. Two challenge/verify round trips to open one socket is a
     // needless cost at every app start; a socket that never re-mints cannot survive an outage
@@ -207,6 +284,62 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
       const parsed = RegistryEvent.safeParse(raw);
       if (parsed.success) options.onRegistryEvent(parsed.data);
     });
+    /*
+      The live half of the reachability answer, and the whole of the recovery path.
+
+      This socket already redials on its own and re-mints a token per attempt (`relay-ws-socket.ts`),
+      so subscribing to it costs nothing and needs no timer: a relay that comes back after an outage
+      longer than one token's life still says `connect`. Nothing here polls, and there is deliberately
+      no second probe - see `onReachability`.
+    */
+    /*
+      The first `connect` is the one `start` just fetched a roster for, so it has nothing to ask.
+      Every later one is a **reconnection**, which is a different thing entirely — see below.
+    */
+    let everConnected = false;
+    socket.on("connect", () => {
+      reachable("online", mine);
+      if (!everConnected) {
+        everConnected = true;
+        return;
+      }
+      /*
+        **A reconnected socket has to re-ask for the roster**, because it missed every change while
+        it was down.
+
+        This socket carries *changes*, not the roster, so a machine enrolled or removed during the
+        outage produced an event addressed to a connection that no longer existed — and nothing else
+        ever asks again (`refresh`'s callers are a workspace join and an enrolment). Coming back
+        having silently missed those is worse than the outage was.
+
+        It is also what re-confirms the rows as live, which is what lets the snapshot writer resume:
+        `setMachines` is the only thing that clears `snapshotTakenAt`, and `worthSaving` reads it to
+        tell the relay's own answer from the cache's.
+      */
+      /*
+        **Retried, unlike a caller-driven `refresh`.** Nothing else will ask: `refresh`'s other
+        callers are a workspace join, an enrolment and the offline bar's Retry, and the bar is gone
+        by now because reachability is `online`. A single failed attempt therefore left the roster
+        unconfirmed for the rest of the window — and with it `snapshotTakenAt`, which is what
+        `worthSaving` reads, so the snapshot writer stayed off too. Raised by a second review.
+
+        The same backoff `start` uses, so a relay that is up but still warming gets the same grace.
+      */
+      void (async () => {
+        for (let attempt = 1; attempt <= attempts; attempt += 1) {
+          if (mine !== generation) return;
+          try {
+            await refreshRoster(mine);
+            return;
+          } catch {
+            if (attempt >= attempts) return;
+            await sleep(Math.min(maxMs, baseMs * 2 ** (attempt - 1)));
+          }
+        }
+      })();
+    });
+    socket.on("disconnect", () => reachable("offline", mine));
+    socket.on("connect_error", () => reachable("offline", mine));
   }
 
   return {
@@ -224,44 +357,30 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
           const machines = await fetchSnapshot(token);
           // Checked after each await: `stop` is the effect cleanup, so a window closed mid-flight
           // must not publish a roster or open a socket nobody will ever disconnect.
-          if (mine !== generation) return;
+          if (mine !== generation) return "superseded";
           options.onMachines(machines);
-          openSocket(token);
-          return;
+          reachable("online", mine);
+          openSocket(token, mine);
+          return "started";
         } catch (error) {
           // Rethrown on the last attempt rather than swallowed, so the caller has something to put
           // in front of the user. Retrying first is what makes the common case - one failed fetch
           // against a relay on somebody else's laptop - heal itself.
           // A stop is an unmount: there is nobody left to tell, so it abandons quietly rather than
           // rejecting into a handler whose component has gone.
-          if (mine !== generation) return;
-          if (attempt >= attempts) throw error;
+          if (mine !== generation) return "superseded";
+          // On the *last* attempt only. A retry in progress is not yet an outage, and reporting one
+          // per attempt would put the bar up during the ordinary LAN blip these retries exist for.
+          if (attempt >= attempts) {
+            reachable("offline", mine);
+            throw error;
+          }
           await sleep(Math.min(maxMs, baseMs * 2 ** (attempt - 1)));
-          if (mine !== generation) return;
+          if (mine !== generation) return "superseded";
         }
       }
     },
-    async refresh() {
-      // The **current** generation, not a new one: this must not supersede the `start` that owns the
-      // socket, and it must abandon if a later `start` or a `stop` happens while it is away. A fresh
-      // generation would be current by construction, which is no check at all — and it would leave
-      // the live socket's own loop abandoned.
-      const mine = generation;
-      /*
-        And a second stamp, because the generation cannot order two refreshes *within* one.
-
-        Two are easy to provoke and the sequence is the interesting one: joining a workspace and then
-        enrolling this machine are one click apart, and both ask. If the second answer arrives first
-        the first would overwrite it with a roster taken before the enrolment — putting the machine
-        the user has just added back out of sight, which is the defect this method exists to fix,
-        reintroduced by its own concurrency. Raised by an independent review.
-      */
-      const mineRefresh = ++refreshSeq;
-      const token = await authenticate();
-      const machines = await fetchSnapshot(token);
-      if (mine !== generation || mineRefresh !== refreshSeq) return;
-      options.onMachines(machines);
-    },
+    refresh: () => refreshRoster(generation),
     stop() {
       generation += 1;
       // Woken rather than left to expire: the loop is abandoned either way, but an armed timer and

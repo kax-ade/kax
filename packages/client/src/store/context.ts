@@ -17,6 +17,10 @@ import type {
   WorktreeStatus,
 } from "@cadre/protocol";
 import type { TransportInfo } from "@cadre/transport/client";
+// One rule for "are these the same relay", shared with the enrolment surfaces: a binding stores
+// whatever URL the enrolment used and a membership stores whatever it was saved with, so comparing
+// them raw is how one box gets treated as two machines.
+import { sameRelay } from "../daemon/enrolment.js";
 
 /**
  * What `session.history` has fetched for one session, and where the next page starts.
@@ -47,6 +51,22 @@ export interface SessionHistorySlice {
 }
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting" | "error";
+/**
+ * Whether the **relay** behind a context can be reached — a different question from
+ * {@link ConnectionState}, which is about the transport engine.
+ *
+ * The two came apart because a fan-out reports `connected` the instant its pool is built
+ * (`MultiMachineTransport.connect()` is a no-op, and members join afterwards), so a relay workspace
+ * whose relay was down showed a green dot for the life of the window while every command it sent was
+ * dropped. This is the axis the offline bar, the snapshot seeding and the relay-only gating read;
+ * `connection` keeps saying what the engine is doing.
+ *
+ * `unknown` is the initial value and is deliberately not a synonym for `offline`: a boot that put the
+ * bar up for the length of one HTTP round trip would show it on every launch. Only the relay registry
+ * writes this - it is the one per-relay component that holds both halves of the answer, an HTTP
+ * snapshot and a long-lived socket (`relay/registry.ts`).
+ */
+export type RelayReachability = "unknown" | "online" | "offline";
 /**
  * The key a context is pooled under: `"local"`, or a {@link JoinedServer.serverId}.
  *
@@ -153,6 +173,31 @@ export interface RelayContext {
   orgStale?: boolean;
   connection: ConnectionState;
   connectionError?: string;
+  /** See {@link RelayReachability}. `"unknown"` for the local context, which has no relay. */
+  relayReachability: RelayReachability;
+  /**
+   * Epoch ms of the **first** `offline` in the current outage; cleared on `online`.
+   *
+   * Stamped once rather than per event, because the registry socket reports a failure per backoff
+   * attempt and re-stamping would make an outage look like it started seconds ago however long it
+   * has really been running.
+   */
+  relayOfflineSince?: number;
+  /**
+   * Machines in {@link machines} that came from a **persisted snapshot**, or that were live until the
+   * relay went away — either way, rows nothing can confirm right now.
+   *
+   * A seeded row is a report rather than an offer: its capabilities are as old as the snapshot, there
+   * is no owner to ask, and the fan-out must not dial it (there is no relay to dial through). Cleared
+   * wholesale by `setMachines`, because a live roster supersedes every seeded fact in one answer —
+   * and a machine still absent from that answer is *gone*, which a row-by-row merge could not say.
+   *
+   * Deliberately not in `CONTEXT_MAPS`: it is a `Set`, and that list's copy-on-read builds a `Map`.
+   * Replaced wholesale by its writers, exactly as {@link machineManage} is.
+   */
+  seededMachines: Set<string>;
+  /** When the seeded/stale data was recorded, for the offline bar's "as of" line. */
+  snapshotTakenAt?: number;
   transportMode?: TransportInfo;
   sessions: Map<string, SessionSummary>;
   projects: Map<string, ProjectInfo>;
@@ -517,6 +562,14 @@ export function selectScopeForServer(
 export interface ActiveProjection {
   connection: ConnectionState;
   connectionError?: string;
+  /** See {@link RelayReachability}. */
+  relayReachability: RelayReachability;
+  /** See {@link RelayContext.relayOfflineSince}. */
+  relayOfflineSince?: number;
+  /** See {@link RelayContext.seededMachines}. */
+  seededMachines: Set<string>;
+  /** See {@link RelayContext.snapshotTakenAt}. */
+  snapshotTakenAt?: number;
   transportMode?: TransportInfo;
   org: OrgTree | undefined;
   sessions: Map<string, SessionSummary>;
@@ -573,6 +626,8 @@ export function emptyContext(kind: "relay" | "local", contextId: ContextId): Rel
     contextId,
     kind,
     connection: "disconnected",
+    relayReachability: "unknown",
+    seededMachines: new Set<string>(),
     sessions: new Map<string, SessionSummary>(),
     projects: new Map<string, ProjectInfo>(),
     worktrees: new Map<string, WorktreeInfo[]>(),
@@ -599,6 +654,14 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
   if (!context) {
     return {
       connection: "disconnected",
+      /*
+        `unknown`, not `offline`. There is no relay context here at all, so there is nothing to be
+        disconnected *from* - and claiming otherwise would put the offline bar over a client that
+        dials `daemonUrl` (`selectActiveEndpoint` says so), which is the same mistake `relayScoped`
+        below exists to prevent.
+      */
+      relayReachability: "unknown",
+      seededMachines: new Set<string>(),
       org: undefined,
       sessions: new Map<string, SessionSummary>(),
       projects: new Map<string, ProjectInfo>(),
@@ -629,6 +692,10 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
   return {
     connection: context.connection,
     connectionError: context.connectionError,
+    relayReachability: context.relayReachability,
+    relayOfflineSince: context.relayOfflineSince,
+    seededMachines: context.seededMachines,
+    snapshotTakenAt: context.snapshotTakenAt,
     transportMode: context.transportMode,
     org: context.org,
     sessions: context.sessions,
@@ -906,4 +973,74 @@ export function selectRequiresRelayAuth(
     return !state.servers.some((server) => server.serverId === state.active.contextId);
   }
   return !options.hasLocalDaemon && state.servers.length === 0;
+}
+
+/**
+ * **The relay behind the active context cannot be reached right now.**
+ *
+ * The single gate every relay-only surface reads, so a control added later has one thing to ask
+ * rather than a condition to re-derive. There are a dozen such surfaces - sharing, invites, members,
+ * archives, fork-resume, rename, enrolment, recovery - and the way they drift is each holding its own
+ * version of this test.
+ *
+ * The `kind === "relay"` half is load-bearing, not defensive: it is the same rule
+ * {@link ActiveProjection.relayScoped} states, and it is what keeps a relay outage off the machine
+ * the user is sitting at. A local context has no relay, so it can never be offline from one, and
+ * disabling its controls to protect a write nothing was going to refuse is precisely the failure the
+ * local-mode spec was written to remove.
+ */
+export function selectRelayOffline(state: {
+  active: ActiveScope;
+  contexts: Map<ContextId, RelayContext>;
+}): boolean {
+  const context = state.contexts.get(state.active.contextId);
+  return context?.kind === "relay" && context.relayReachability === "offline";
+}
+
+/**
+ * **Which relay-minted machine id names the box this window is running on**, on the active relay.
+ *
+ * The same answer `useThisMachineId` draws its badge from, in a form the *controller* can read: the
+ * fan-out reconciler is not a component and cannot call a hook. Kept here rather than duplicated so
+ * the badge and the offline bypass cannot disagree about which row is the reader's own machine.
+ *
+ * The daemon holds one `(relayUrl, machineId)` binding per relay it is enrolled with, so a box
+ * enrolled with two relays is correctly a different machine on each (`daemon/enrolment.ts`), and
+ * `sameRelay` is what stops a trailing slash splitting one relay into two.
+ *
+ * `undefined` for the local context - one machine, already called "This machine" - and `undefined`
+ * whenever the daemon has not answered, is too old to report bindings, or is not enrolled with this
+ * relay. That costs a feature rather than inventing one: a guess here would point a loopback socket
+ * at somebody else's machine id, and every session it listed would be filed under their row.
+ */
+export function selectBoundLocalMachineId(state: {
+  active: ActiveScope;
+  contexts: Map<ContextId, RelayContext>;
+  daemonBindings?: readonly { relayUrl: string; machineId: string }[];
+}): string | undefined {
+  const context = state.contexts.get(state.active.contextId);
+  if (context?.kind !== "relay") return undefined;
+  const relayUrl = context.relayUrl;
+  if (relayUrl === undefined) return undefined;
+  return state.daemonBindings?.find((binding) => sameRelay(binding.relayUrl, relayUrl))?.machineId;
+}
+
+/**
+ * **Which machine, if any, this window may reach over its own loopback socket right now.**
+ *
+ * The whole routing rule, in one place, because it has two readers that must not disagree: the
+ * pool's `clientFactory`, which decides what kind of client to build for a dial, and the fan-out
+ * reconciler, which decides which machines to dial and which pooled member is on the wrong route.
+ * When those two held their own copies of this condition, either could have said "loopback" while
+ * the other said "relay" — and the member would then be dialled and immediately swapped, forever.
+ *
+ * `undefined` is the answer almost always: while the relay is reachable there is nothing to bypass,
+ * and the relay path is the one that carries sender identity for shared sessions.
+ */
+export function selectLoopbackMachineId(state: {
+  active: ActiveScope;
+  contexts: Map<ContextId, RelayContext>;
+  daemonBindings?: readonly { relayUrl: string; machineId: string }[];
+}): string | undefined {
+  return selectRelayOffline(state) ? selectBoundLocalMachineId(state) : undefined;
 }

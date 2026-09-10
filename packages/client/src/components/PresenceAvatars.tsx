@@ -3,6 +3,7 @@ import { cn } from "../lib/utils.js";
 import { useT } from "../i18n/index.js";
 import { useSessionState } from "../react/context.js";
 import { Avatar } from "./Avatar.js";
+import { useRelayOffline } from "./relayOffline.js";
 import { UserCard } from "./UserCard.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
 
@@ -46,6 +47,19 @@ export function PresenceAvatars({ sessionId, fetchImpl }: {
     answers `"local"` before consulting anything else.
   */
   const relayScoped = useSessionState((s) => s.relayScoped);
+  /*
+    **Hidden while the relay is unreachable, not greyed** — the one surface in the offline set that
+    is not disabled in place.
+
+    The rule everywhere else is that a control which will work again should stay visible and say
+    why. This is not a control: it is a live claim *about other people*, made from a list that
+    stopped being able to refresh the moment the relay went away. Held across an outage it would go
+    on naming colleagues who have since closed the session, for as long as the window stays open —
+    which is exactly the reasoning `forgetPresence` records for dropping the list on a drop, applied
+    to the render. There is nothing to grey out and nothing true to say.
+  */
+  const relayOffline = useRelayOffline();
+  if (relayOffline) return null;
   if (viewers.length === 0) return null;
 
   const visible = viewers.slice(0, 3);

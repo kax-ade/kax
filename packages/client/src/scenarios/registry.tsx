@@ -89,6 +89,7 @@ import { PermissionsSection } from "../components/machine/PermissionsSection.js"
 import { SettingsModal } from "../components/SettingsModal.js";
 import { WorkspaceRail } from "../components/WorkspaceRail.js";
 import { ChatList } from "../components/ChatList.js";
+import { RelayOfflineBar } from "../components/RelayOfflineBar.js";
 import { UserProfile } from "../components/UserProfile.js";
 import { DiffSummary } from "../components/DiffSummary.js";
 import { MarkdownContent } from "../components/markdown/Markdown.js";
@@ -10119,6 +10120,105 @@ export const SCENARIOS: Scenario[] = [
         },
         <ScenarioProviderModels heading="Added by you" />,
       );
+    },
+  },
+  {
+    /**
+     * **A relay workspace whose relay is unreachable.**
+     *
+     * The whole surface at once, because the pieces only make sense together: the bar says what is
+     * wrong and how old the rest of the screen is, the cached rows say which machines are a report
+     * rather than an offer, and the one row without a "cached" mark is the box the reader is sitting
+     * at — reached over loopback, still able to start a chat.
+     *
+     * `snapshotTakenAt` is relative to now, like every other date in this file: a fixed 2026 stamp
+     * would render as a date rather than "as of 40m ago", which is the string the shot exists to
+     * show, and would rot past the sidebar's seven-day horizon.
+     */
+    id: "relay-offline",
+    title: "Relay offline",
+    description:
+      "The relay network is unreachable: the bar, the cached machine rows, and the one machine "
+      + "still reachable directly.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      activateServer(store);
+      seedMachines(store, [MACHINES[0], MACHINES[1]]);
+      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+      seedSession(store, claudeSession("session-here", "C:/work/cadre", {
+        machineId: "machine-studio", name: "Wire the offline bar",
+      }));
+      seedSession(store, claudeSession("session-there", "C:/work/cadre", {
+        machineId: "machine-laptop", name: "Reviewed on the laptop",
+      }));
+      /*
+        The daemon on this box is bound to this relay, so the fan-out still reaches
+        `machine-studio` - which is what makes its row the one with a working `+`. Without this
+        every row would be cached and the shot would show only what is broken.
+      */
+      store.getState().setDaemonBindings([
+        { relayUrl: RELAY_USER.relayUrl, machineId: "machine-studio" },
+      ]);
+      /*
+        The relay goes away, and that one call is the whole of it.
+
+        This used to be three: `markContextStale`, then the reachability flip, then a `patchContext`
+        that hand-wrote `seededMachines` to exclude this box — because otherwise every row came out
+        cached and the shot showed only what was broken. That hand-correction was the tell: it was
+        posing a state neither production writer could produce, and the e2e resting on it was
+        asserting against a fixture rather than against the app. `setRelayReachability` marks the
+        rows now, and the reconciler's `reviveLoopbackRow` takes this machine back out — so the
+        scenario states the *cause* and lets the product decide what the sidebar looks like.
+      */
+      store.getState().setRelayReachability("offline", RELAY_USER.serverId);
+      store.getState().patchContext(RELAY_USER.serverId, (ctx) => {
+        // Dated to something a reader can see is old, since a scenario has no outage to have lived
+        // through. The rows themselves are marked by the flip above.
+        ctx.snapshotTakenAt = Date.now() - 40 * 60_000;
+      });
+      /*
+        And the reconciler's own conclusion, through the action it uses rather than a copy of it: a
+        scenario has no pool, so nothing here dials, but the *state* a successful loopback dial
+        leaves behind is what this shot is about.
+      */
+      store.getState().markMachineReached(RELAY_USER.serverId, "machine-studio");
+      return renderComponent(
+        store,
+        controller,
+        <>
+          <RelayOfflineBar />
+          <ChatList onOpenSession={() => undefined} />
+        </>,
+      );
+    },
+  },
+  {
+    /**
+     * **A cached conversation, opened.**
+     *
+     * The pane a reader lands on when they click a machine the relay can no longer reach: the
+     * transcript as it was, and the composer refusing with the reason in place of the field. The
+     * point of the shot is that the transcript is *there* — a read-only pane with nothing in it
+     * would be a worse answer than a stale one, since the conversation is what the reader came back
+     * for.
+     */
+    id: "relay-offline-conversation",
+    title: "Relay offline conversation",
+    description: "A conversation on an unreachable machine: read-only, with the reason where the composer was.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      activateServer(store);
+      seedMachines(store, [MACHINES[0], MACHINES[1]]);
+      const sessionId = seedActiveTranscript(store, "session-cached");
+      // Onto the machine only the relay could reach, which is what makes it read-only.
+      store.getState().patchContext(RELAY_USER.serverId, (ctx) => {
+        const held = ctx.sessions.get(sessionId);
+        if (held !== undefined) ctx.sessions.set(sessionId, { ...held, machineId: "machine-laptop" });
+        ctx.snapshotTakenAt = Date.now() - 40 * 60_000;
+      });
+      // The flip is what marks the rows; nothing here hand-writes the seeded set. See `relay-offline`.
+      store.getState().setRelayReachability("offline", RELAY_USER.serverId);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
   {

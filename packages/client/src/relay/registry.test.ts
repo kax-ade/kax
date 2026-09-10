@@ -56,11 +56,13 @@ function harness(overrides: {
   const signImpl = vi.fn((nonceB64: string) => `sig(${nonceB64})`);
   const machineBatches: MachineInfo[][] = [];
   const registryEvents: RegistryEvent[] = [];
+  const reachability: string[] = [];
   const registry = createRelayRegistry({
     relayUrl: "http://relay.test",
     identity,
     onMachines: (machines) => machineBatches.push(machines),
     onRegistryEvent: (event) => registryEvents.push(event),
+    onReachability: (state) => reachability.push(state),
     fetchImpl: fetchImpl as unknown as typeof fetch,
     socketFactory: socketFactory as unknown as RelayRegistryOptions["socketFactory"],
     signImpl,
@@ -69,7 +71,7 @@ function harness(overrides: {
   });
   const requestTo = (suffix: string) => requests.find((entry) => entry.url.endsWith(suffix));
   const countOf = (suffix: string) => requests.filter((entry) => entry.url.endsWith(suffix)).length;
-  return { registry, requests, requestTo, countOf, socket, socketFactory, signImpl, machineBatches, registryEvents, sleeps };
+  return { registry, requests, requestTo, countOf, socket, socketFactory, signImpl, machineBatches, registryEvents, sleeps, reachability };
 }
 
 describe("relay registry client", () => {
@@ -355,6 +357,142 @@ describe("relay registry client", () => {
       await pending;
 
       expect(h.machineBatches).toHaveLength(before);
+    });
+  });
+
+  /**
+   * Whether the relay can be reached, which this component is the authority on because it is the
+   * only per-relay thing holding both halves of the answer: an HTTP snapshot that either lands or
+   * exhausts its retries, and a long-lived socket whose own redial reports coming back.
+   */
+  describe("reachability", () => {
+    it("reports online once the opening snapshot lands", async () => {
+      const h = harness();
+      await h.registry.start();
+      expect(h.reachability).toEqual(["online"]);
+    });
+
+    it("reports offline when every snapshot attempt fails", async () => {
+      const h = harness({ machines: () => ({ ok: false, status: 500 }), retry: { attempts: 2 } });
+      await expect(h.registry.start()).rejects.toThrow(/machine list failed/);
+      // Once, on the last attempt - not once per attempt. A retry in progress is not yet an outage.
+      expect(h.reachability).toEqual(["offline"]);
+    });
+
+    it("reports offline when the handshake itself fails", async () => {
+      const h = harness({ challenge: () => ({ ok: false, status: 503 }), retry: { attempts: 1 } });
+      await expect(h.registry.start()).rejects.toThrow();
+      expect(h.reachability).toEqual(["offline"]);
+    });
+
+    it("follows the event socket down and back up", async () => {
+      const h = harness();
+      await h.registry.start();
+      expect(h.reachability).toEqual(["online"]);
+      h.socket.emit("disconnect", "transport close");
+      expect(h.reachability).toEqual(["online", "offline"]);
+      // The socket re-mints a token per attempt, so recovery rides its own redial - there is no
+      // second probe and nothing polls.
+      h.socket.emit("connect");
+      expect(h.reachability).toEqual(["online", "offline", "online"]);
+    });
+
+    it("treats a failed socket connect as offline", async () => {
+      const h = harness();
+      await h.registry.start();
+      h.socket.emit("connect_error", new Error("refused"));
+      expect(h.reachability).toEqual(["online", "offline"]);
+    });
+
+    it("reports online again from a successful refresh", async () => {
+      const h = harness();
+      await h.registry.start();
+      h.socket.emit("disconnect", "transport close");
+      await h.registry.refresh();
+      expect(h.reachability).toEqual(["online", "offline", "online"]);
+    });
+
+    /**
+     * **A boot whose snapshot never landed has no socket, so a recovery through `refresh` must open
+     * one.**
+     *
+     * `openSocket` sits on `start`'s success path only. Four failed attempts therefore leave no
+     * socket at all — which makes `refresh` (the Retry) the only way back, and left a client that
+     * recovered through it permanently deaf to registry events. Worse: with no socket nothing can
+     * emit `disconnect`, so reachability was pinned at `online` and the bar could never return on a
+     * second outage. Raised by an independent review.
+     */
+    it("opens the event socket when a refresh is the thing that got through", async () => {
+      let ok = false;
+      const h = harness({
+        machines: () => (ok ? { ok: true, status: 200, json: async () => [machineRow] } : { ok: false, status: 500 }),
+        retry: { attempts: 1 },
+      });
+      await expect(h.registry.start()).rejects.toThrow();
+      // The whole of the defect, stated as its cause: nothing to hear events on.
+      expect(h.socketFactory).not.toHaveBeenCalled();
+
+      ok = true;
+      await h.registry.refresh();
+      expect(h.socketFactory).toHaveBeenCalledTimes(1);
+      // And the socket is live, so a second outage can be reported.
+      h.socket.emit("disconnect", "transport close");
+      expect(h.reachability.at(-1)).toBe("offline");
+    });
+
+    /**
+     * **A reconnected socket has missed every change**, so it has to re-ask.
+     *
+     * The socket carries changes rather than the roster, so a machine enrolled or removed during the
+     * outage produced an event addressed to a connection that no longer existed — and nothing else
+     * asks again (`refresh`'s other callers are a workspace join and an enrolment). It is also what
+     * re-confirms the rows as live, which is what lets the snapshot writer resume.
+     */
+    it("re-asks for the roster when its socket comes back, but not on the first connect", async () => {
+      const h = harness();
+      await h.registry.start();
+      const afterStart = h.countOf("/machines");
+      // The first `connect` is the one `start` just fetched for; asking again would double every boot.
+      h.socket.emit("connect");
+      expect(h.countOf("/machines")).toBe(afterStart);
+
+      h.socket.emit("disconnect", "transport close");
+      h.socket.emit("connect");
+      await vi.waitFor(() => expect(h.countOf("/machines")).toBe(afterStart + 1));
+      expect(h.machineBatches.length).toBeGreaterThan(1);
+    });
+
+    it("survives a failed re-ask rather than rejecting into a socket handler", async () => {
+      let ok = true;
+      const h = harness({ machines: () => (ok ? { ok: true, status: 200, json: async () => [machineRow] } : { ok: false, status: 500 }) });
+      await h.registry.start();
+      ok = false;
+      h.socket.emit("disconnect", "transport close");
+      h.socket.emit("connect");
+      // The roster it has is still the best answer available; there is nobody to reject to.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(h.reachability.at(-1)).toBe("online");
+    });
+
+    it("leaves a live socket alone on refresh, rather than doubling every event", async () => {
+      const h = harness();
+      await h.registry.start();
+      expect(h.socketFactory).toHaveBeenCalledTimes(1);
+      await h.registry.refresh();
+      // One registry, one socket: re-dialling would deliver every registry event twice.
+      expect(h.socketFactory).toHaveBeenCalledTimes(1);
+    });
+
+    it("says nothing once stopped, so a dead registry cannot report on a relay nobody is on", async () => {
+      const h = harness();
+      await h.registry.start();
+      h.registry.stop();
+      const before = h.reachability.length;
+      // The socket object outlives `stop` in this fake; a real one is disconnected. Either way a
+      // superseded registry must not publish, or switching relays would have the old one's socket
+      // marking the *new* relay offline.
+      h.socket.emit("disconnect", "transport close");
+      expect(h.reachability).toHaveLength(before);
     });
   });
 });

@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { Loader2, MonitorUp } from "lucide-react";
 import { useT } from "../i18n/index.js";
+import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "./relayOffline.js";
 import { Button } from "./ui/button.js";
 
 /**
@@ -37,6 +38,17 @@ export function AddThisMachineCallout({
   */
   const [clicked, setClicked] = useState(false);
   const inFlight = busy || clicked;
+  /*
+    **Refused up front while the relay is unreachable**, and this is the sharpest case in the set.
+
+    Enrolment redeems a workspace auth key against the relay, so it cannot possibly succeed during
+    an outage - and "this machine is not on this server yet" is precisely the prompt an offline
+    reader is most likely to act on, because it looks like the reason nothing works. Left live it
+    spends a round trip and answers with a network error, which reads as a broken product rather
+    than as a network that is down. Raised by an independent review.
+  */
+  const relayOffline = useRelayOffline();
+  const blocked = inFlight || relayOffline;
 
   return (
     <aside
@@ -58,8 +70,13 @@ export function AddThisMachineCallout({
         size="sm"
         aria-label={t("session.chatList.addThisMachineAria")}
         aria-describedby={error === null ? undefined : errorId}
-        title={inFlight ? t("session.chatList.addingThisMachine") : t("session.chatList.addThisMachineTitle")}
-        disabled={inFlight}
+        title={
+          relayOffline
+            ? t(RELAY_OFFLINE_TOOLTIP)
+            : inFlight ? t("session.chatList.addingThisMachine") : t("session.chatList.addThisMachineTitle")
+        }
+        disabled={blocked}
+        // Still only about the click that is in flight: an unreachable relay is unavailable, not busy.
         aria-busy={inFlight}
         className="w-full"
         onClick={() => {
