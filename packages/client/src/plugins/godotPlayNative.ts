@@ -55,9 +55,14 @@ function elementVisible(element: Element): boolean {
   return true;
 }
 
-/** Native surfaces are above the webview, so every visible DOM menu/dialog must hide them. */
-export function godotOverlayVisible(document: Document): boolean {
-  return [...document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], .monaco-menu-container, .quick-input-widget')].some(elementVisible);
+/** Native surfaces sit above the webview; inline approvals only occlude a surface they overlap. */
+export function godotOverlayVisible(document: Document, surface: Box): boolean {
+  return [...document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], .monaco-menu-container, .quick-input-widget')].some(element => {
+    if (!elementVisible(element)) return false;
+    if (element.tagName === "DIALOG" || element.getAttribute("role") !== "alertdialog" || element.getAttribute("aria-modal") === "true") return true;
+    const overlap = intersection(element.getBoundingClientRect(), surface);
+    return overlap.width > 0 && overlap.height > 0;
+  });
 }
 
 export class GodotPlayFrame {
@@ -90,7 +95,7 @@ export class GodotPlayFrame {
     this.resize = new this.win.ResizeObserver(this.schedule);
     this.resize.observe(iframe); this.resize.observe(pane);
     this.mutation = new this.win.MutationObserver(this.schedule);
-    this.mutation.observe(iframe.ownerDocument.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "class", "hidden", "aria-hidden", "open", "data-state"] });
+    this.mutation.observe(iframe.ownerDocument.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "class", "hidden", "aria-hidden", "open", "data-state", "role", "aria-modal"] });
     this.win.addEventListener("resize", this.schedule);
     this.win.addEventListener("scroll", this.schedule, true);
     this.win.addEventListener("pagehide", this.stopAndDetach);
@@ -182,11 +187,12 @@ export class GodotPlayFrame {
   private update(): void {
     if (this.disposed || !this.active || !this.attached) return;
     const document = this.iframe.ownerDocument;
-    if (!this.editorVisible || !this.eligible() || document.visibilityState === "hidden" || !elementVisible(this.iframe) || godotOverlayVisible(document)) { this.hide(); return; }
+    if (!this.editorVisible || !this.eligible() || document.visibilityState === "hidden" || !elementVisible(this.iframe)) { this.hide(); return; }
     const iframe = this.iframe.getBoundingClientRect();
-    this.applyRect(godotNativeRect(this.hint, iframe, this.pane.getBoundingClientRect(),
+    const rect = godotNativeRect(this.hint, iframe, this.pane.getBoundingClientRect(),
       { x: 0, y: 0, width: this.win.innerWidth, height: this.win.innerHeight },
-      { width: this.iframe.clientWidth || iframe.width, height: this.iframe.clientHeight || iframe.height }));
+      { width: this.iframe.clientWidth || iframe.width, height: this.iframe.clientHeight || iframe.height });
+    this.applyRect(godotOverlayVisible(document, rect) ? { ...HIDDEN } : rect);
   }
 
   private applyRect(rect: GodotPlayViewport): void {
