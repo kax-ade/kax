@@ -7,6 +7,7 @@ import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24 } from "./ui/hit-target.js";
 import { MachineNewChatButton } from "./MachineNewChatButton.js";
 import { MachineAccessMark } from "./MachineSharingToggle.js";
+import { CachedBadge } from "./MachineRowMarks.js";
 import { MachineRowMenu, type MenuAnchor } from "./MachineRowMenu.js";
 import { openMachineSettings } from "./workspacePages/route.js";
 import { ThisMachineIcon, useThisMachineId } from "./ThisMachineBadge.js";
@@ -149,6 +150,9 @@ export function MachineSection({
   const count = host.sessions.length;
   const sessionsPending = useMachineSessionsPending(host);
   const thisMachineId = useThisMachineId();
+  // When the cached rows were recorded, for the mark's `title`. Read here rather than in the badge
+  // so a list of rows makes one store read between them instead of one each.
+  const snapshotTakenAt = useSessionState((s) => s.snapshotTakenAt);
   /**
    * Where the context menu is open, or `null`.
    *
@@ -298,6 +302,10 @@ export function MachineSection({
             nothing at all in a local context, where the one machine is already *named* "This
             machine" and a mark saying the same would have nothing to distinguish it from. */}
         {host.machineId === thisMachineId ? <ThisMachineIcon /> : null}
+        {/* Beside the name rather than out by the count, because it qualifies what the name is
+            *about*: this row describes a machine as it was, not as it is. The date is in its
+            `title`; the reason is on the bar above the workbench. */}
+        <CachedBadge seeded={host.seeded} takenAt={snapshotTakenAt} />
         <button
           ref={foldRef}
           type="button"

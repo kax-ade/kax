@@ -32,6 +32,7 @@ function host(machineId: string, sessionCount: number): HostGroup {
     })),
     paths: [],
     known: true,
+    seeded: false,
   };
 }
 

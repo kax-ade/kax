@@ -1,6 +1,7 @@
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { useMachinePermission } from "./MachinePermissionIcon.js";
+import { relativeTime } from "./session-list.js";
 import { ROW_BADGE_CLASS } from "./ThisMachineBadge.js";
 
 /**
@@ -121,6 +122,37 @@ export function NoAccessBadge({ machineId }: { machineId: string }) {
   return (
     <span className={cn(ROW_BADGE_CLASS, "bg-destructive/10 text-destructive")}>
       {t("machine.access.noneBadge")}
+    </span>
+  );
+}
+
+/**
+ * "What you are looking at here is from the last time the relay answered."
+ *
+ * The row is already under OFFLINE and already refuses the `+` — `known: false` does both, and a
+ * cached row inherits that treatment rather than needing its own (see `HostGroup.seeded`). What
+ * neither of those conveys is the one thing a reader can act on: *how old* this is. So this mark
+ * exists to carry the date, in its `title`, and the bar above carries the explanation.
+ *
+ * Not a dot. The liveness dot beside it is spoken for, and its `unknown` state - hollow, "liveness
+ * unknown" - is the honest thing for a cached row to say in that slot; a second swatch would be one
+ * more thing to learn and would compete with the one that is already right.
+ */
+export function CachedBadge({ seeded, takenAt }: {
+  seeded: boolean;
+  /** When the snapshot was recorded, epoch ms. Absent while nothing has been recorded yet. */
+  takenAt?: number;
+}) {
+  const t = useT();
+  if (!seeded) return null;
+  return (
+    <span
+      className={cn(ROW_BADGE_CLASS, "bg-accent text-muted-foreground")}
+      title={takenAt === undefined
+        ? t("connection.relayOffline.noSnapshot")
+        : t("connection.relayOffline.cachedMarkTitle", { when: relativeTime(new Date(takenAt).toISOString()) })}
+    >
+      {t("connection.relayOffline.cachedMark")}
     </span>
   );
 }

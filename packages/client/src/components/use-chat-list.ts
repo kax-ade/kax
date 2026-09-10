@@ -14,6 +14,9 @@ export function useChatListModel(): ChatListModel {
   const machines = useSessionState(useShallow((s) => [...s.machines.values()]));
   // What each machine was last called, for rows the roster no longer covers; see `nameFor`.
   const machineNames = useSessionState((s) => s.machineNames);
+  // Which rows are a cached report rather than live; see `HostGroup.seeded`. A stable `Set`
+  // identity per publish, so this does not defeat the memo below.
+  const seededMachines = useSessionState((s) => s.seededMachines);
   const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
   const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
   const transcripts = useSessionState((s) => s.transcripts);
@@ -44,6 +47,7 @@ export function useChatListModel(): ChatListModel {
     () => buildChatListModel({
       machines,
       machineNames,
+      seededMachines,
       sessions,
       projects,
       transcripts,
@@ -53,6 +57,6 @@ export function useChatListModel(): ChatListModel {
       workspaceId,
       contextKind,
     }),
-    [machines, machineNames, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId, contextKind],
+    [machines, machineNames, seededMachines, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId, contextKind],
   );
 }
