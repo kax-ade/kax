@@ -121,6 +121,34 @@ describe("marking a relay context stale", () => {
     expect(store.getState().snapshotTakenAt).toBeUndefined();
   });
 
+  /**
+   * **A second drop must not re-date data that was already stale.**
+   *
+   * The transport can drop more than once during one outage — the loopback socket dies when the
+   * daemon restarts, and the redial announces another close. Each of those runs the teardown, and a
+   * stamp taken there would move "last synced" forward through an outage in which nothing synced:
+   * the bar would report a week-old roster as seconds old, which is worse than reporting no date.
+   */
+  it("keeps the original date when a second drop lands during the same outage", () => {
+    const store = relayStore();
+    store.getState().seedRelaySnapshot(SERVER.serverId, snapshot({ takenAt: 1_000 }));
+    expect(store.getState().snapshotTakenAt).toBe(1_000);
+    store.getState().markContextStale(SERVER.serverId, 9_999);
+    expect(store.getState().snapshotTakenAt).toBe(1_000);
+  });
+
+  it("dates the roster from the moment it stopped being live, on the first drop", () => {
+    const store = relayStore();
+    store.getState().setMachines([machine("workstation")], SERVER.serverId);
+    store.getState().markContextStale(SERVER.serverId, 7_000);
+    // Live until this instant, so "as of now" is the honest answer here.
+    expect(store.getState().snapshotTakenAt).toBe(7_000);
+    // And a fresh roster makes it live again, so the next drop may re-date it.
+    store.getState().setMachines([machine("workstation")], SERVER.serverId);
+    store.getState().markContextStale(SERVER.serverId, 12_000);
+    expect(store.getState().snapshotTakenAt).toBe(12_000);
+  });
+
   it("a live roster clears the seeded set again", () => {
     const store = relayStore();
     store.getState().setMachines([machine("workstation")], SERVER.serverId);

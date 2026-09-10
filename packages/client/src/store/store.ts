@@ -2238,8 +2238,21 @@ export function createSessionStore(options: {
     markContextStale: (contextId, takenAt) => {
       get().patchContext(contextId, (ctx) => {
         if (ctx.kind !== "relay" || ctx.machines.size === 0) return UNCHANGED;
+        /*
+          **Already stale stays stale-dated.**
+
+          The transport can drop more than once during one outage - the loopback socket dies when
+          the daemon restarts, and the redial announces another close - and each of those runs the
+          teardown that calls this. Re-stamping there would walk "last synced" forward through an
+          outage in which nothing synced, so a week-old roster would be reported as seconds old.
+          Worse than reporting no date at all, because it is a confident wrong answer.
+
+          Every row already seeded is the test for it: `setMachines` empties that set on the first
+          live roster, so a context whose rows are seeded is one nothing has refreshed since.
+        */
+        const alreadyStale = ctx.seededMachines.size > 0;
         ctx.seededMachines = new Set(ctx.machines.keys());
-        ctx.snapshotTakenAt = takenAt;
+        if (!alreadyStale) ctx.snapshotTakenAt = takenAt;
       });
     },
     seedTranscript: (contextId, sessionId, events) => {

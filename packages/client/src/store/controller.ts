@@ -3240,12 +3240,19 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         org: ctx.org,
       });
       /*
-        Bound the transcript family to the sessions the roster still names.
+        Bound the transcript family to the sessions the roster still names, **most recent first**.
+
+        Sorted rather than taken in Map order, which is insertion order: the roster arrives in
+        whatever order the relay listed it, so slicing that would keep an arbitrary fifty and could
+        prune the conversation the reader had open a minute ago. `startedAt` is the sort key because
+        it is the one timestamp every summary carries — `lastActivityAt` would be better and is not
+        available for a session this window never attached to, which is most of them.
 
         Not awaited by the save and deliberately after it: an unpruned document costs disk, not
         correctness, so this must never be the thing that delays or fails a snapshot write.
       */
       const keep = [...ctx.sessions.values()]
+        .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))
         .slice(0, SNAPSHOT_MAX_SESSIONS)
         .map((session) => [session.machineId, session.sessionId] as const);
       void snapshots.prune(serverId, keep);
