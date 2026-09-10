@@ -89,6 +89,14 @@ describe("SessionPanel while the relay is unreachable", () => {
     mount({ machineId: REMOTE, reachability: "offline" });
     expect(note()).not.toBeNull();
     expect(field().disabled).toBe(true);
+    /*
+      The send too, not only the field. A screenshot cannot tell these apart - a disabled textarea
+      keeps its placeholder and the send button keeps its fill - so the button is asserted here
+      rather than eyeballed. A live send over an unreachable machine would be a command that goes
+      nowhere and a message the reader believes they sent.
+    */
+    const send = screen.getByRole("button", { name: /send/i }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
     // What it *was* is still on screen: a read-only pane with nothing in it would be a worse
     // answer than a stale one, since the transcript is what the reader came back for.
     expect(screen.getByText(/what the agent last said/)).toBeTruthy();

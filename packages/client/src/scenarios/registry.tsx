@@ -88,6 +88,7 @@ import { PermissionsSection } from "../components/machine/PermissionsSection.js"
 import { SettingsModal } from "../components/SettingsModal.js";
 import { WorkspaceRail } from "../components/WorkspaceRail.js";
 import { ChatList } from "../components/ChatList.js";
+import { RelayOfflineBar } from "../components/RelayOfflineBar.js";
 import { UserProfile } from "../components/UserProfile.js";
 import { DiffSummary } from "../components/DiffSummary.js";
 import { MarkdownContent } from "../components/markdown/Markdown.js";
@@ -10098,6 +10099,90 @@ export const SCENARIOS: Scenario[] = [
         },
         <ScenarioProviderModels heading="Added by you" />,
       );
+    },
+  },
+  {
+    /**
+     * **A relay workspace whose relay is unreachable.**
+     *
+     * The whole surface at once, because the pieces only make sense together: the bar says what is
+     * wrong and how old the rest of the screen is, the cached rows say which machines are a report
+     * rather than an offer, and the one row without a "cached" mark is the box the reader is sitting
+     * at — reached over loopback, still able to start a chat.
+     *
+     * `snapshotTakenAt` is relative to now, like every other date in this file: a fixed 2026 stamp
+     * would render as a date rather than "as of 40m ago", which is the string the shot exists to
+     * show, and would rot past the sidebar's seven-day horizon.
+     */
+    id: "relay-offline",
+    title: "Relay offline",
+    description:
+      "The relay network is unreachable: the bar, the cached machine rows, and the one machine "
+      + "still reachable directly.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      activateServer(store);
+      seedMachines(store, [MACHINES[0], MACHINES[1]]);
+      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+      seedSession(store, claudeSession("session-here", "C:/work/cadre", {
+        machineId: "machine-studio", name: "Wire the offline bar",
+      }));
+      seedSession(store, claudeSession("session-there", "C:/work/cadre", {
+        machineId: "machine-laptop", name: "Reviewed on the laptop",
+      }));
+      /*
+        The daemon on this box is bound to this relay, so the fan-out still reaches
+        `machine-studio` - which is what makes its row the one with a working `+`. Without this
+        every row would be cached and the shot would show only what is broken.
+      */
+      store.getState().setDaemonBindings([
+        { relayUrl: RELAY_USER.relayUrl, machineId: "machine-studio" },
+      ]);
+      // The relay went away, and what is held became a report. Order matters: the mark is applied
+      // to the roster that is already there, exactly as `onStatusChange` does it.
+      store.getState().markContextStale(RELAY_USER.serverId, Date.now() - 40 * 60_000);
+      store.getState().setRelayReachability("offline", RELAY_USER.serverId);
+      // `machine-studio` is reachable directly, so it is not a cached row - see the note above.
+      store.getState().patchContext(RELAY_USER.serverId, (ctx) => {
+        ctx.seededMachines = new Set(["machine-laptop"]);
+      });
+      return renderComponent(
+        store,
+        controller,
+        <>
+          <RelayOfflineBar />
+          <ChatList onOpenSession={() => undefined} />
+        </>,
+      );
+    },
+  },
+  {
+    /**
+     * **A cached conversation, opened.**
+     *
+     * The pane a reader lands on when they click a machine the relay can no longer reach: the
+     * transcript as it was, and the composer refusing with the reason in place of the field. The
+     * point of the shot is that the transcript is *there* — a read-only pane with nothing in it
+     * would be a worse answer than a stale one, since the conversation is what the reader came back
+     * for.
+     */
+    id: "relay-offline-conversation",
+    title: "Relay offline conversation",
+    description: "A conversation on an unreachable machine: read-only, with the reason where the composer was.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      activateServer(store);
+      seedMachines(store, [MACHINES[0], MACHINES[1]]);
+      const sessionId = seedActiveTranscript(store, "session-cached");
+      // Onto the machine only the relay could reach, which is what makes it read-only.
+      store.getState().patchContext(RELAY_USER.serverId, (ctx) => {
+        const held = ctx.sessions.get(sessionId);
+        if (held !== undefined) ctx.sessions.set(sessionId, { ...held, machineId: "machine-laptop" });
+        ctx.seededMachines = new Set(["machine-laptop"]);
+        ctx.snapshotTakenAt = Date.now() - 40 * 60_000;
+      });
+      store.getState().setRelayReachability("offline", RELAY_USER.serverId);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
   {
