@@ -5,14 +5,37 @@
  * workbench, which is the rule `PreviewEmpty`'s `workbenchOpen` already follows. And the pane module
  * renders `SessionPanel`, which renders `SubagentStrip`, which opens a subagent - so a static import
  * from either surface would close that loop at module load.
+ *
+ * ## Why the failures are reported here and not by the callers
+ *
+ * All three surfaces that open a subagent - `SubagentStrip`, `AgentBoard`, `PreviewEmpty` - are
+ * click handlers, so they can only discard the promise (`onClick={() => void onOpen(id)}`). That
+ * made *every* way this can fail completely silent: the lazy `import()` losing its chunk, the
+ * workbench not having started, `openEditor` rejecting. On screen it read as a click that did
+ * nothing at all, with no tab, no message, and nothing to report but "it doesn't open".
+ *
+ * Catching it here fixes all three at once and is the only place that can: a caller which awaited
+ * would still have nowhere to put the error. `reportWorkbenchProblem` is keyed by its `what`, so a
+ * user pressing the same dead row twice replaces the message rather than stacking it.
  */
+
+import { reportWorkbenchProblem } from "../workbench/problems.js";
+
 export async function openSubagent(sessionId: string): Promise<void> {
-  const { openSubagentEditor } = await import("../workbench/subagentPane.js");
-  await openSubagentEditor(sessionId);
+  try {
+    const { openSubagentEditor } = await import("../workbench/subagentPane.js");
+    await openSubagentEditor(sessionId);
+  } catch (error) {
+    reportWorkbenchProblem("Could not open the subagent", error);
+  }
 }
 
-/** Open a background shell's tab beside the chat, lazily for the same two reasons. */
+/** Open a background shell's tab beside the chat, lazily - and loudly - for the same reasons. */
 export async function openShell(sessionId: string, taskId: string): Promise<void> {
-  const { openShellEditor } = await import("../workbench/shellPane.js");
-  await openShellEditor(sessionId, taskId);
+  try {
+    const { openShellEditor } = await import("../workbench/shellPane.js");
+    await openShellEditor(sessionId, taskId);
+  } catch (error) {
+    reportWorkbenchProblem("Could not open the background command", error);
+  }
 }

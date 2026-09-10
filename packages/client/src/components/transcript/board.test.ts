@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionEventMsg } from "@cadre/protocol";
-import { agentBoard, attachSubagentSessions, joinSubagents, planProgress } from "./board.js";
+import { agentBoard, attachSubagentSessions, joinSubagents, planProgress, stripOwnsSubagentRow } from "./board.js";
 
 const SESSION = "s-1";
 
@@ -327,5 +327,26 @@ describe("the join between rows and child sessions", () => {
       // No row for it in this turn: not running, whatever its summary says.
       ["agent-old", false],
     ]);
+  });
+
+  /**
+   * The two surfaces partition the rows: what the strip draws, the board does not, and the
+   * disjointness is what stops the same delegation appearing twice one line apart. Asserted on both
+   * sides of the boundary at once, because a fix applied to one surface alone is exactly how they
+   * came to overlap.
+   */
+  it("hands the strip exactly the rows the board stops drawing", () => {
+    const board = rows();
+    const children = [
+      { sessionId: "agent-aaa" },
+      { sessionId: "agent-bbb", parentToolCallId: "toolu_b" },
+      { sessionId: "ccc" },
+    ];
+    const kept = attachSubagentSessions(board.subagents, children).filter((row) => !stripOwnsSubagentRow(row));
+    const strip = joinSubagents(board, children).filter((entry) => entry.running).map((entry) => entry.child.sessionId);
+
+    expect(kept.map((row) => row.sessionId)).toEqual(["agent-aaa"]);
+    expect(strip).toEqual(["agent-bbb", "ccc"]);
+    expect(kept.filter((row) => row.sessionId !== undefined && strip.includes(row.sessionId))).toEqual([]);
   });
 });
