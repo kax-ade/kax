@@ -146,3 +146,35 @@ test("project sidebar keeps different checkouts and their native runs isolated, 
   expect(stopped.map(call => call.workspacePath).sort()).toEqual(["C:/work/cadre", "C:/work/other-game"]);
   expect(stopped.every(call => call.contextId === "local")).toBe(true);
 });
+
+
+test("inline approval beside Godot preserves its surface while overlapping and modal prompts hide it", async ({ page }) => {
+  await gotoScenario(page, "buddy-godot-play");
+  const iframe = page.locator('[data-cadre-plugin-pane] iframe[title="Godot Play"]');
+  const bounds = (await iframe.boundingBox())!;
+  await page.evaluate(bounds => {
+    const prompt = document.createElement("div");
+    prompt.id = "inline-approval-regression";
+    prompt.setAttribute("role", "alertdialog");
+    prompt.textContent = "Agent permission requested";
+    prompt.style.cssText = `position:fixed;left:${bounds.x - 180}px;top:${bounds.y + 220}px;width:160px;height:50px;background:#533;color:white;z-index:10000`;
+    document.body.append(prompt);
+  }, bounds);
+  await iframe.contentFrame().getByRole("button", { name: "▶ 运行", exact: true }).click();
+  const visible = (value: boolean) => expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.filter(call => call.method === "viewport").at(-1)?.rect?.visible)).toBe(value);
+  await visible(true);
+  await page.screenshot({ path: test.info().outputPath("godot-inline-approval.png") });
+  const prompt = page.locator("#inline-approval-regression");
+  await prompt.evaluate((element, x) => { element.style.left = `${x}px`; }, bounds.x + 20);
+  await visible(false);
+  await prompt.evaluate(element => element.setAttribute("role", "status"));
+  await visible(true);
+  await prompt.evaluate((element, x) => {
+    element.style.left = `${x}px`;
+    element.setAttribute("role", "alertdialog");
+    element.setAttribute("aria-modal", "true");
+  }, bounds.x - 180);
+  await visible(false);
+  await prompt.evaluate(element => element.removeAttribute("aria-modal"));
+  await visible(true);
+});
