@@ -10138,14 +10138,29 @@ export const SCENARIOS: Scenario[] = [
       store.getState().setDaemonBindings([
         { relayUrl: RELAY_USER.relayUrl, machineId: "machine-studio" },
       ]);
-      // The relay went away, and what is held became a report. Order matters: the mark is applied
-      // to the roster that is already there, exactly as `onStatusChange` does it.
-      store.getState().markContextStale(RELAY_USER.serverId, Date.now() - 40 * 60_000);
+      /*
+        The relay goes away, and that one call is the whole of it.
+
+        This used to be three: `markContextStale`, then the reachability flip, then a `patchContext`
+        that hand-wrote `seededMachines` to exclude this box — because otherwise every row came out
+        cached and the shot showed only what was broken. That hand-correction was the tell: it was
+        posing a state neither production writer could produce, and the e2e resting on it was
+        asserting against a fixture rather than against the app. `setRelayReachability` marks the
+        rows now, and the reconciler's `reviveLoopbackRow` takes this machine back out — so the
+        scenario states the *cause* and lets the product decide what the sidebar looks like.
+      */
       store.getState().setRelayReachability("offline", RELAY_USER.serverId);
-      // `machine-studio` is reachable directly, so it is not a cached row - see the note above.
       store.getState().patchContext(RELAY_USER.serverId, (ctx) => {
-        ctx.seededMachines = new Set(["machine-laptop"]);
+        // Dated to something a reader can see is old, since a scenario has no outage to have lived
+        // through. The rows themselves are marked by the flip above.
+        ctx.snapshotTakenAt = Date.now() - 40 * 60_000;
       });
+      /*
+        And the reconciler's own conclusion, through the action it uses rather than a copy of it: a
+        scenario has no pool, so nothing here dials, but the *state* a successful loopback dial
+        leaves behind is what this shot is about.
+      */
+      store.getState().markMachineReached(RELAY_USER.serverId, "machine-studio");
       return renderComponent(
         store,
         controller,
@@ -10178,9 +10193,9 @@ export const SCENARIOS: Scenario[] = [
       store.getState().patchContext(RELAY_USER.serverId, (ctx) => {
         const held = ctx.sessions.get(sessionId);
         if (held !== undefined) ctx.sessions.set(sessionId, { ...held, machineId: "machine-laptop" });
-        ctx.seededMachines = new Set(["machine-laptop"]);
         ctx.snapshotTakenAt = Date.now() - 40 * 60_000;
       });
+      // The flip is what marks the rows; nothing here hand-writes the seeded set. See `relay-offline`.
       store.getState().setRelayReachability("offline", RELAY_USER.serverId);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },

@@ -308,6 +308,19 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
       // A snapshot that landed is a relay that answered, which is the Retry button's whole point:
       // it is the one way back online for a client whose socket has not noticed yet.
       reachable("online", mine);
+      /*
+        **And it opens the event socket if there is not one.**
+
+        `openSocket` is only reached from `start`'s success path, so a boot whose four attempts all
+        failed has no socket at all — which makes this method the *only* way back, and made a client
+        that recovered through it permanently deaf to registry events afterwards. Worse, with no
+        socket nothing can ever emit `disconnect`, so `relayReachability` was pinned at `online` and
+        the offline bar could never return on a second outage. Raised by an independent review.
+
+        Guarded on absence rather than replacing: a live socket is the thing `refresh` exists to
+        leave alone (see the note above), and re-dialling one would double every event it delivers.
+      */
+      if (socket === undefined) openSocket(token, mine);
     },
     stop() {
       generation += 1;

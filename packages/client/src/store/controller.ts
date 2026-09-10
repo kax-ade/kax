@@ -1941,16 +1941,23 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // Every roster was one connection's answer, and so was every failure to give one. Forgotten
     // together, so the redial re-asks from nothing known: a plugin installed during the outage is
     // seen, and a read that failed against the socket we lost is not held against the next one.
-    forgetAllMachinePlugins();
     /*
-      What is on screen is now a **report**, not live - so it is marked, and deliberately *kept*.
+      **The roster is deliberately *not* marked stale here**, and that is a correction.
 
-      Emptying the roster is what an outage used to amount to, and an empty sidebar answers none of
-      the questions a reader has at that moment: is my machine still going, what was in that
-      conversation. The rows stay, dated, and `seededMachines` is what stops the reconciler dialling
-      them and the `+` offering to start a chat on one.
+      It was, and it was a defect with a much larger blast radius than the feature: the transport
+      dropping and the relay being unreachable are independent axes. A relay restart - or just the
+      one pooled machine's daemon restarting - runs this teardown while the relay is perfectly
+      reachable, and marking every row seeded here made the reconciler decline to dial any of them.
+      Only a roster snapshot clears that set, and the registry socket's reconnect does not fetch one,
+      so the end state was a green relay, a full sidebar, nothing dialled, and no bar on screen to
+      explain it. Raised by an independent review.
+
+      `setRelayReachability("offline")` owns the marking now, which is the axis that actually means
+      "what you are looking at is a report". The rows stay either way: emptying them is what an
+      outage used to amount to, and an empty sidebar answers none of the questions a reader has at
+      that moment.
     */
-    store.getState().markContextStale(store.getState().active.contextId, Date.now());
+    forgetAllMachinePlugins();
     store.getState().setConnection("disconnected", engine.lastCloseReason?.());
     store.getState().setTransportMode(undefined);
     scheduleReconnect();
@@ -2110,6 +2117,28 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       : [...state.machines.values()]
           .filter((row) => row.online && !state.seededMachines.has(row.machineId))
           .map((row) => row.machineId);
+    /*
+      **The relay came back, and this machine is in the pool on the wrong route.**
+
+      `removeMachine` then a fresh dial, because the route lives in the client object: the factory is
+      consulted once per dial, so the only way back onto the relay is to build another one.
+
+      **Before the add loop, not after it.** After it, `connected` still held this member when the
+      loop ran, so the add was skipped and the re-dial waited on some *later* store update - which on
+      an otherwise-idle, fully-disconnected client may never come. Removing first means the loop
+      below sees it absent and re-adds it on this same pass. Raised by an independent review.
+
+      Deliberately **not** `forgetMachine`: the machine id is identical on either route, the sessions
+      are the same sessions, and dropping them would blank the sidebar at the exact moment the outage
+      ended.
+    */
+    for (const machineId of [...loopbackMembers]) {
+      if (offline && machineId === bound) continue;
+      loopbackMembers.delete(machineId);
+      pendingFanoutAdds.delete(machineId);
+      connected.delete(machineId);
+      transport.removeMachine(machineId);
+    }
     for (const machineId of targets) {
       if (connected.has(machineId) || pendingFanoutAdds.has(machineId)) continue;
       // Asking on every store update is deliberate and no longer a hot loop: this runs for every
@@ -2152,23 +2181,23 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       });
     }
     /*
-      **The relay came back, and this machine is in the pool on the wrong route.**
+      **The machine we are actually talking to is live, and its row has to say so.**
 
-      `removeMachine` then `addMachine` rather than a mutation, because the route lives in the client
-      object: the factory is consulted once per dial, so the only way back onto the relay is a fresh
-      one. The add is left to the loop above, which runs again on the next store update (the very
-      update that cleared `seededMachines`, in fact) - doing it here would dial inside a pass that has
-      already read `connected`.
+      Two things went wrong without this, and they contradicted each other on screen. The offline
+      marking covers every row including this one, so the box the reader is sitting at was drawn as a
+      dated cached row whose `+` refused - while `SessionPanel` correctly left its composer *enabled*,
+      because that surface asks about the machine rather than about the roster. And on a boot with no
+      snapshot there is no row at all, so it arrived as a synthetic group (`known: false`) with the
+      same refusal, in the one case where nothing else works either. Both raised by an independent
+      review; the scenario had been hand-correcting the first, which is how it stayed hidden.
 
-      Deliberately **not** followed by `removeMachineSessions`: the machine id is identical on either
-      route, the sessions are the same sessions, and dropping them would blank the sidebar at the exact
-      moment the outage ended.
+      One rule fixes both: a machine this client has a working connection to is not a report about
+      the past. `markMachineReached` writes the row if the roster lacks it and takes it out of the
+      seeded set either way — a store action rather than a helper here, so the offline scenario can
+      pose this state by invoking the rule instead of imitating it.
     */
-    for (const machineId of [...loopbackMembers]) {
-      if (offline && machineId === bound) continue;
-      loopbackMembers.delete(machineId);
-      pendingFanoutAdds.delete(machineId);
-      transport.removeMachine(machineId);
+    if (bound !== undefined) {
+      store.getState().markMachineReached(state.active.contextId, bound, state.machineNames[bound]);
     }
     for (const machineId of connected) {
       /*
@@ -3199,6 +3228,25 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * no command.
    */
   /**
+   * Whether what the active context holds is **the relay's own answer**, and so worth recording.
+   *
+   * Three conditions, and the third is the one that is easy to miss. Reachability being `online` is
+   * not enough on its own: between the relay answering and its roster landing, the store still holds
+   * whatever the *cache* put there, and saving that back would stamp a week-old roster with a fresh
+   * `takenAt` — the bar would then report it as seconds old, which is a confident wrong answer and
+   * exactly what the marking path already refuses to do. `snapshotTakenAt` is the marker: `setMachines`
+   * clears it when a live roster lands, so its absence means everything held came from the relay.
+   * Raised by an independent review.
+   */
+  function worthSaving(state: SessionState): boolean {
+    const context = state.contexts.get(state.active.contextId);
+    return context?.kind === "relay"
+      && context.relayReachability === "online"
+      && context.machines.size > 0
+      && context.snapshotTakenAt === undefined;
+  }
+
+  /**
    * Record the active relay context to disk, debounced, so an outage has something to show.
    *
    * **Never while offline**, which is the load-bearing half. The store then holds the *cache's own*
@@ -3211,17 +3259,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    */
   function scheduleSnapshotWrite(): void {
     if (disposed || snapshots === undefined || snapshotTimer !== undefined) return;
-    const state = store.getState();
-    const context = state.contexts.get(state.active.contextId);
-    if (context?.kind !== "relay" || context.relayReachability !== "online") return;
-    if (context.machines.size === 0) return;
+    if (!worthSaving(store.getState())) return;
     snapshotTimer = setTimeout(() => {
       snapshotTimer = undefined;
       const now = store.getState();
       const ctx = now.contexts.get(now.active.contextId);
       // Re-read rather than closed over: the window has moved on by a couple of seconds, and the
       // context may have switched or the relay gone away inside it.
-      if (ctx?.kind !== "relay" || ctx.relayReachability !== "online" || ctx.machines.size === 0) return;
+      if (ctx === undefined || !worthSaving(now)) return;
       const sessions: Record<string, SessionSummary[]> = {};
       for (const session of ctx.sessions.values()) {
         (sessions[session.machineId] ??= []).push(session);

@@ -74,11 +74,56 @@ describe("seeding a relay context from its snapshot", () => {
   it("declines to overwrite a context that already has a live roster", () => {
     const store = relayStore();
     store.getState().setMachines([machine("live name")], SERVER.serverId);
+    store.getState().setRelayReachability("online", SERVER.serverId);
     store.getState().seedRelaySnapshot(SERVER.serverId, snapshot());
     const state = store.getState();
     expect(state.machines.get("m-1")?.name).toBe("live name");
     expect(state.seededMachines.size).toBe(0);
     expect(state.snapshotTakenAt).toBeUndefined();
+  });
+
+  /**
+   * **An empty roster is an answer, not an absence.**
+   *
+   * `GET /machines` returns only the machines of workspaces you are a member of, so somebody who has
+   * left theirs legitimately sees none — and an emptiness test cannot tell that from "nothing has
+   * arrived yet". Seeding over it would put back a full roster of machines the relay says they
+   * cannot see, with no bar on screen to explain the cached marks, none of them dialled. Raised by
+   * an independent review.
+   */
+  it("declines once the relay has answered, even with nothing", () => {
+    const store = relayStore();
+    store.getState().setMachines([], SERVER.serverId);
+    store.getState().setRelayReachability("online", SERVER.serverId);
+    store.getState().seedRelaySnapshot(SERVER.serverId, snapshot());
+    expect(store.getState().machines.size).toBe(0);
+    expect(store.getState().snapshotTakenAt).toBeUndefined();
+  });
+
+  /**
+   * **A row for a machine this client is talking to beats the snapshot's copy of it.**
+   *
+   * The loopback dial routinely lands before the disk read, so an emptiness test threw the whole
+   * cached roster away in exactly the case it exists for. The seed merges instead, and the live row
+   * stays out of the seeded set so it keeps its `+`. Raised by an independent review.
+   */
+  it("merges around a live row rather than declining or replacing it", () => {
+    const store = relayStore();
+    // What `reviveLoopbackRow` leaves behind: one live row, nothing seeded, relay still unreachable.
+    store.getState().setRelayReachability("offline", SERVER.serverId);
+    store.getState().patchContext(SERVER.serverId, (ctx) => {
+      ctx.machines = new Map([["m-1", { ...machine("reached directly"), online: true }]]);
+    });
+    store.getState().seedRelaySnapshot(SERVER.serverId, snapshot({
+      machines: [machine("stale copy"), machine("somebody else", "m-2")],
+    }));
+    const state = store.getState();
+    expect(state.machines.get("m-1")?.name).toBe("reached directly");
+    expect(state.machines.get("m-2")?.name).toBe("somebody else");
+    expect(state.seededMachines.has("m-1")).toBe(false);
+    expect(state.seededMachines.has("m-2")).toBe(true);
+    // Its sessions still come across: the snapshot is the only thing that has them.
+    expect(state.sessions.get("s-1")?.name).toBe("cached conversation");
   });
 
   it("is a no-op on the local context, which has no relay to have a snapshot of", () => {
@@ -172,6 +217,43 @@ describe("relay reachability in the store", () => {
     store.getState().setRelayReachability("online", SERVER.serverId);
     expect(store.getState().relayOfflineSince).toBeUndefined();
     expect(store.getState().relayReachability).toBe("online");
+  });
+
+  /**
+   * **Going offline is what makes the held roster a report** — not the transport dropping.
+   *
+   * The two are independent axes, and marking on the transport's drop meant an ordinary reconnect
+   * with a healthy relay marked every row cached, after which nothing was ever dialled again.
+   * Raised by an independent review; this pins the marking to the axis that means it.
+   */
+  it("marks the held roster only when the relay itself goes away", () => {
+    const store = relayStore();
+    store.getState().setMachines([machine("workstation")], SERVER.serverId);
+    store.getState().setRelayReachability("online", SERVER.serverId);
+    expect(store.getState().seededMachines.size).toBe(0);
+
+    store.getState().setRelayReachability("offline", SERVER.serverId);
+    expect(store.getState().seededMachines.has("m-1")).toBe(true);
+    expect(store.getState().snapshotTakenAt).toBeGreaterThan(0);
+  });
+
+  /**
+   * And the relay answering makes them live again **immediately**, not when its roster lands.
+   *
+   * The reconciler runs on this very update, and leaving the set standing until `setMachines` is
+   * exactly the window in which nothing would be dialled.
+   */
+  it("clears the seeded set the moment the relay answers, before its roster arrives", () => {
+    const store = relayStore();
+    store.getState().setMachines([machine("workstation")], SERVER.serverId);
+    store.getState().setRelayReachability("offline", SERVER.serverId);
+    store.getState().setRelayReachability("online", SERVER.serverId);
+    expect(store.getState().seededMachines.size).toBe(0);
+    // The date survives until a live roster lands, which is what tells the snapshot writer that
+    // what it is looking at still came from the cache.
+    expect(store.getState().snapshotTakenAt).toBeGreaterThan(0);
+    store.getState().setMachines([machine("workstation")], SERVER.serverId);
+    expect(store.getState().snapshotTakenAt).toBeUndefined();
   });
 
   it("never writes reachability onto the local context", () => {

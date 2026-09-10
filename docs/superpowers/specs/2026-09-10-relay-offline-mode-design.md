@@ -317,8 +317,8 @@ Per relay context; every arrow is driven by the registry callback of §4.1.
 |---|---|
 | `unknown → online` (normal boot) | Nothing new. Seed (if applied) is replaced by the live roster on `setMachines`; snapshot writer starts. |
 | `unknown → offline` (boot, relay down) | Bar appears. Seed stays. Reconciler dials the bound local id through loopback if bindings say so. |
-| `online → offline` (mid-session) | The relay clients close; once the last member is gone the pool announces close (`announceCloseIfEmpty`) and the existing `onStatusChange` teardown runs unchanged (queued drafts returned, presence forgotten, PTY cleared, reconciler disposed, redial scheduled). **Two things change in that teardown**: `machines`/`sessions`/`projects` are **kept**, every machine is marked seeded, and `snapshotTakenAt = now`. The scheduled redial builds a fresh pool as it does today; its reconciler dials the bound local id via loopback and nothing else (§4.2). Open remote panels flip to the `relay-offline` rung in place; an open local panel re-attaches through the new pool like any reconnect. |
-| `offline → online` | Registry snapshot replaces the roster and clears `seededMachines`. The pool is alive (the loopback member kept it from announcing close), so no redial happens; the reconciler sees the bound local id in the live roster and swaps: `removeMachine(bound)` then `addMachine(bound)` — the factory now returns `undefined`, so the relay client is built. **`removeMachineSessions` is not called for the swap**; the ids are identical and the next `session.list.result` reconciles. Bar disappears, controls re-enable, snapshot writer resumes. |
+| `online → offline` (mid-session) | **`setRelayReachability("offline")` is what marks the held roster a report** — it marks every machine seeded and stamps `snapshotTakenAt`, keeping the rows rather than clearing them. Deliberately *not* the engine's disconnect: the transport dropping and the relay being unreachable are independent axes, and marking on the former meant an ordinary reconnect (a relay restart, one machine's daemon restarting) marked every row cached while the relay was fine — after which nothing was ever dialled again, with a green relay and no bar to explain it. The engine's own teardown is unchanged otherwise. The scheduled redial builds a fresh pool whose reconciler dials the bound local id via loopback and nothing else (§4.2), then `markMachineReached` takes that one row back out of the seeded set so it keeps its liveness and its `+`. |
+| `offline → online` | `setRelayReachability("online")` clears `seededMachines` immediately — not when the roster lands, because the reconciler runs on this very update and the gap between the two is exactly the window in which nothing would be dialled. `snapshotTakenAt` survives until `setMachines`, which is what tells the snapshot writer that what it holds still came from the cache. The reconciler then swaps in one pass: the loopback member is removed **before** the add loop, so the same pass re-dials it over the relay. **`removeMachineSessions` is not called for the swap**; the ids are identical and the next `session.list.result` reconciles. Bar disappears, controls re-enable, snapshot writer resumes. |
 | `offline`, no bypass possible | The fresh pool has no member; every redial resolves instantly (`pool.connect()` is a no-op) and dials nothing, so `connection` reads `connected` with an empty pool — exactly as today. The bar, not the connection dot, is what tells the truth here, which is D1's point. |
 
 The swap is the one place the pool's `removeMachine` + `addMachine` are used for the same id
@@ -420,7 +420,30 @@ GUI, so the e2e run is not skipped.
 
 ---
 
-## Appendix A — Why not the alternatives
+## Appendix A — Known limits, accepted deliberately
+
+Found by the independent review and **not** fixed in this change. Each is recorded rather than
+dropped so the next person meets a decision instead of a surprise.
+
+- **A byte-trimmed cached transcript leaves a hole the reconnect will not fill.** `saveTranscript`
+  drops the oldest events, `seedTranscript` puts the survivors in the pane, and `resumeSeq` then
+  returns the *highest* seq present — so the re-attach asks from the newest cached event and the
+  trimmed prefix is never re-delivered. The pane keeps a gap at the top with nothing marking it.
+  Bounded: it needs a conversation over 384 KiB *and* an outage *and* a reconnect. The fix is to
+  record which transcripts came from the cache and drop them when the relay returns, so the attach
+  starts clean.
+- **`prune` re-lists the transcript directory after every snapshot write.** Once converged that is a
+  `readdir` over IPC every two seconds for the life of an active session, for a keep-set that only
+  changes when the session roster does. Pure overhead, no correctness cost.
+- **`clear` and `prune` select a relay's documents by digest prefix without verifying the triple**,
+  unlike `loadTranscript`. Two `serverId`s colliding in 32 bits means signing out of one relay
+  deletes the other's cached transcripts. Cache-only, recoverable, and around one in four billion
+  per pair.
+- **The archive viewer, the recovery/security pages and the workspace dialog are not gated.** Each is
+  a page whose job already includes rendering its own fetch failure; greying their contents would
+  replace a specific message with a generic one. See `components/relayOffline.ts`.
+
+## Appendix B — Why not the alternatives
 
 - **Blocking "continue offline?" prompt on entry** — a dialog for a condition that may clear in
   seconds, and the user already chose the workspace. Rejected in favour of opening degraded.

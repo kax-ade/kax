@@ -3,6 +3,7 @@ import type { SessionEventMsg } from "@cadre/protocol";
 import type { ConfigStore } from "./configStore.js";
 import {
   createRelaySnapshotStore,
+  SNAPSHOT_MAX_BYTES,
   SNAPSHOT_VERSION,
   TRANSCRIPT_MAX_BYTES,
   TRANSCRIPT_MAX_EVENTS,
@@ -130,6 +131,30 @@ describe("relay snapshot store", () => {
     expect((held!.events.at(-1) as unknown as { seq: number }).seq).toBe(9);
   });
 
+  /**
+   * **The cap is in bytes, because that is what the shell measures.**
+   *
+   * `config.rs` compares `body.len()` — UTF-8 bytes — while `String.length` is UTF-16 code units. A
+   * CJK conversation is three bytes a character, so ten events of 64k characters is 640k units and
+   * nearly 2 MiB: it passed a `.length` check, was refused by the shell, and the trim loop never
+   * ran — leaving transcript caching silently and permanently dead for that content. This repo
+   * ships a `zh-CN` catalog, so it is the ordinary case rather than a pathological one. Raised by an
+   * independent review.
+   */
+  it("measures the transcript in bytes, not UTF-16 units", async () => {
+    const config = fakeConfig();
+    const store = createRelaySnapshotStore(config);
+    // Just under the ceiling counted as units, comfortably over it counted as bytes.
+    const events = [{ seq: 1, payload: "汉".repeat(200 * 1024) } as unknown as SessionEventMsg];
+    await store.saveTranscript("srv1", "m1", "s1", { takenAt: 1, events });
+    const [, body] = [...config.docs].find(([key]) => key.startsWith("relaytx/")) ?? [];
+    if (body !== undefined) {
+      expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(TRANSCRIPT_MAX_BYTES);
+    }
+    // Either trimmed to fit or declined outright - never written at a size the shell refuses.
+    expect(body === undefined || new TextEncoder().encode(body).length <= TRANSCRIPT_MAX_BYTES).toBe(true);
+  });
+
   it("writes nothing when even one event is over the ceiling", async () => {
     const config = fakeConfig();
     const store = createRelaySnapshotStore(config);
@@ -208,6 +233,54 @@ describe("relay snapshot store", () => {
     }
     // And a name that had to be folded still round-trips.
     expect(await store.load(long)).toEqual(snapshot);
+  });
+
+  /**
+   * **The roster document needs a cap too, and it had none.**
+   *
+   * "The roster is small, bounded by the workspace" was an assumption. The document carries every
+   * session and every project plus the org tree, which crosses the shell's 512 KiB refusal somewhere
+   * around fifteen hundred sessions — after which the write is refused, the failure is swallowed, and
+   * the workspace silently has no cached roster at all. For exactly the large multi-machine
+   * workspaces this feature is aimed at. Raised by an independent review.
+   */
+  it("trims a roster that would be refused, keeping the newest sessions", async () => {
+    const config = fakeConfig();
+    const store = createRelaySnapshotStore(config);
+    const sessions = Array.from({ length: 4_000 }, (_, index) => ({
+      sessionId: `s-${index}`,
+      machineId: "m1",
+      vendor: "claude",
+      cwd: "C:/some/reasonably/long/path/to/a/checkout",
+      name: `a session with a name of about the length a real one has ${index}`,
+      status: "running",
+      // Ascending, so the highest indices are the newest and must be the survivors.
+      startedAt: new Date(1_000_000 + index * 1_000).toISOString(),
+      lastSeq: 0,
+      state: "alive",
+    })) as unknown as RelaySnapshot["sessions"][string];
+    await store.save("srv1", { ...snapshot, sessions: { m1: sessions } });
+
+    const [, body] = [...config.docs].find(([key]) => key.startsWith("snapshots/"))!;
+    // Written rather than refused, which is the whole point.
+    expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(SNAPSHOT_MAX_BYTES);
+    const held = (await store.load("srv1"))!;
+    const kept = held.sessions.m1!;
+    expect(kept.length).toBeLessThan(4_000);
+    expect(kept.length).toBeGreaterThan(0);
+    // The machine roster is never what gets dropped: the sidebar cannot draw a single row without it.
+    expect(held.machines).toHaveLength(snapshot.machines.length);
+    // And the newest survive, not an arbitrary slice of insertion order.
+    expect(kept.some((session) => session.sessionId === "s-3999")).toBe(true);
+    expect(kept.some((session) => session.sessionId === "s-0")).toBe(false);
+  });
+
+  it("leaves a roster that already fits exactly as it is", async () => {
+    const config = fakeConfig();
+    const store = createRelaySnapshotStore(config);
+    const small = { ...snapshot, sessions: { m1: [] } };
+    await store.save("srv1", small);
+    expect(await store.load("srv1")).toEqual(small);
   });
 
   it("folds a name that would otherwise start with a character the shell refuses", async () => {

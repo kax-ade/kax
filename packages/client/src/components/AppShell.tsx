@@ -516,19 +516,43 @@ export function AppShell() {
      * same start again, and success clears the notice.
      */
     let cancelledStart = false;
+    /**
+     * Come back to a `start` that failed, on a widening schedule.
+     *
+     * **Without this a boot with an unreachable relay never recovers.** `start` only opens the event
+     * socket on its success path, so four failed attempts leave no socket — and the socket's own
+     * redial is what the rest of the design leans on for "it comes back by itself". The end state
+     * was a client that stayed offline until somebody found a button, which is precisely the
+     * experience the offline mode exists to improve. Raised by an independent review.
+     *
+     * Doubling from four seconds to a minute, and a ceiling rather than an attempt limit for
+     * `MultiMachineTransport`'s reason: a relay that is down because somebody is restarting it
+     * should be picked up without anyone pressing anything, and one attempt a minute is not a loop.
+     */
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryDelay = 4_000;
     const attempt = (): void => {
       // Guarded at the top, not only in the handlers. The Retry button lives on inside the problem
       // entry, so it can be pressed after this effect was cleaned up - a switch to another relay, or
       // the window closing - and starting *this* registry then would authenticate and open a socket
       // for a context nobody is looking at, writing its roster under the old server id.
       if (cancelledStart) return;
+      if (retryTimer !== undefined) {
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+      }
       registry
         .start()
         .then(() => {
-          if (!cancelledStart) clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE);
+          if (cancelledStart) return;
+          clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE);
+          retryDelay = 4_000;
         })
         .catch((error: unknown) => {
-          if (!cancelledStart) reportWorkbenchProblem(MACHINE_LIST_UNAVAILABLE, error, { retry: attempt });
+          if (cancelledStart) return;
+          reportWorkbenchProblem(MACHINE_LIST_UNAVAILABLE, error, { retry: attempt });
+          retryTimer = setTimeout(attempt, retryDelay);
+          retryDelay = Math.min(60_000, retryDelay * 2);
         });
     };
     attempt();
@@ -555,6 +579,9 @@ export function AppShell() {
     return () => {
       offStale();
       cancelledStart = true;
+      // The pending retry goes with the effect. `cancelledStart` already makes it a no-op, but an
+      // armed timer over a relay the user has left is a minute of an event loop nobody wants.
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
       // The notice goes with the registry it belonged to: its Retry is now inert, and a dead button
       // over a relay the user has already left is worse than no notice at all.
       clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE);

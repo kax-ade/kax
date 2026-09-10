@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
+import { onMachineRosterStale } from "../relay/registry.js";
 import { RelayOfflineBar } from "./RelayOfflineBar.js";
 
 /**
@@ -103,15 +104,23 @@ describe("RelayOfflineBar", () => {
     expect(bar()!.textContent).toContain("daemon is not reachable either");
   });
 
+  /**
+   * Both halves, asserted separately — because the first version of this test asserted only the
+   * redial, and would have passed with the roster half deleted. That half is the one that actually
+   * clears the bar: it is what re-fetches the roster and publishes `online`, and (since the registry
+   * only opens its event socket on a successful start) it is also the one thing that can give a
+   * client which booted offline a socket to hear recovery on. Raised by an independent review.
+   */
   it("retries both halves of coming back", async () => {
+    const stale = vi.fn();
+    const off = onMachineRosterStale(stale);
     const { controller } = mount({ reachability: "offline" });
     await userEvent.click(screen.getByRole("button", { name: /retry connecting/i }));
-    /*
-      The redial is what brings the transport back; the roster refresh is what refills the sidebar
-      and reports `online`. A button that did only one would leave either a live roster nothing can
-      reach, or the bar up over a working connection.
-    */
+    // The transport, so a pool that gave up dials again.
     expect(controller.reconnect).toHaveBeenCalled();
+    // And the roster, so the bar can actually come down.
+    expect(stale).toHaveBeenCalled();
+    off();
   });
 
   it("survives a relay url it cannot parse rather than taking the window down", () => {

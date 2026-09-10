@@ -663,6 +663,20 @@ export interface SessionState {
   markContextStale(contextId: ContextId, takenAt: number): void;
   /** Put a cached transcript in the pane when there is no live connection to attach to. */
   seedTranscript(contextId: ContextId, sessionId: string, events: readonly SessionEventMsg[]): void;
+  /**
+   * **This client has a working connection to this machine**, so its row is not a report about the
+   * past — however the roster came to be on screen.
+   *
+   * Written when the fan-out reaches a machine without the relay's help, which today means the one
+   * it dials over loopback during an outage. It writes the row if the roster lacks it and takes it
+   * out of the seeded set either way, so the row keeps its `+` and its liveness.
+   *
+   * An action rather than a helper inside the controller because a scenario has to be able to pose
+   * this state, and the alternative was a fixture re-implementing the rule beside the production
+   * copy — which is exactly how the first version of the offline scenario came to be asserting
+   * against itself instead of against the app.
+   */
+  markMachineReached(contextId: ContextId, machineId: string, name?: string): void;
   setTransportMode(info?: TransportInfo, contextId?: ContextId): void;
   setActiveSession(sessionId: string | undefined): void;
   /** Record (or, with no `failure`, clear) this session's undelivered command. */
@@ -2185,8 +2199,37 @@ export function createSessionStore(options: {
           // Stamped once per outage. The registry socket reports a failure per backoff attempt, and
           // re-stamping would walk "last synced" forward through an outage in which nothing synced.
           ctx.relayOfflineSince ??= Date.now();
+          /*
+            **Going offline is what makes the held roster a report**, and this is the only place that
+            decides it.
+
+            It used to be the *engine's* disconnect that marked the rows stale, and that was a defect
+            with a much larger blast radius than the feature: the transport dropping and the relay
+            being unreachable are independent axes, so an ordinary reconnect - a relay restart, or
+            just the one pooled machine's daemon restarting - marked every row seeded while the relay
+            was perfectly reachable. The reconciler then declined to dial any of them, and only a
+            roster *snapshot* clears the set, which the socket's reconnect does not fetch. End state:
+            a green relay, a full sidebar, nothing dialled, and no bar on screen to explain it.
+            Raised by an independent review.
+
+            Reachability is the honest trigger, and it is also the one the bar reads.
+          */
+          if (ctx.machines.size > 0 && ctx.seededMachines.size === 0) {
+            ctx.seededMachines = new Set(ctx.machines.keys());
+            ctx.snapshotTakenAt = Date.now();
+          }
         } else {
           ctx.relayOfflineSince = undefined;
+          /*
+            And the relay answering is what makes them live again.
+
+            Cleared here as well as in `setMachines`, because the two happen in that order and the
+            gap between them is not empty: the reconciler runs on this very update, and leaving the
+            set standing until the roster arrived is exactly the window in which nothing would be
+            dialled. `snapshotTakenAt` stays until `setMachines`, so the snapshot writer can still
+            tell that what is held came from the cache - see `scheduleSnapshotWrite`.
+          */
+          if (ctx.seededMachines.size > 0) ctx.seededMachines = new Set<string>();
         }
       });
     },
@@ -2214,15 +2257,40 @@ export function createSessionStore(options: {
           **Only into an empty context.**
 
           The seed and the dial race by design - the snapshot is read off disk while the relay is
-          being called - and a live answer has to win whichever order they land in. Testing the roster
-          rather than a "have we seeded yet" flag is what makes that true without a second piece of
-          state to keep honest.
+          being called - and a live answer has to win whichever order they land in.
+
+          **The test is "has the relay answered", not "is the roster empty".** Two reasons, both
+          found the hard way:
+
+          - An empty roster is a real answer. `GET /machines` returns only the machines of workspaces
+            you are a member of, so somebody who has left theirs legitimately sees none — and seeding
+            over that would put back a full roster of machines the relay says they cannot see, with
+            no bar on screen to explain the cached marks.
+          - The roster is *not* empty during an outage either. `reviveLoopbackRow` writes a live row
+            for the machine this client reached over loopback, and that dial routinely beats the disk
+            read — so an emptiness test threw the whole cached roster away in exactly the case it
+            exists for.
+
+          Reachability is sound as the discriminator because the registry publishes `online` in the
+          same synchronous breath as the roster it just fetched, so no async read can land between
+          them. Both raised by an independent review.
         */
-        if (ctx.machines.size > 0) return UNCHANGED;
-        ctx.machines = new Map<string, MachineRow>(
-          snapshot.machines.map((machine): [string, MachineRow] => [machine.machineId, machine]),
-        );
-        ctx.seededMachines = new Set(snapshot.machines.map((machine) => machine.machineId));
+        if (ctx.relayReachability === "online") return UNCHANGED;
+        /*
+          Merged, not replaced, for the second reason above: a row already here describes a machine
+          this client is *talking to*, and the snapshot's copy of it is a week-old report of the same
+          box. The live one wins, and it stays out of the seeded set so it keeps its `+`.
+        */
+        const machines = new Map<string, MachineRow>(ctx.machines);
+        const seeded = new Set(ctx.seededMachines);
+        for (const machine of snapshot.machines) {
+          if (machines.has(machine.machineId)) continue;
+          machines.set(machine.machineId, machine);
+          seeded.add(machine.machineId);
+        }
+        if (seeded.size === 0) return UNCHANGED;
+        ctx.machines = machines;
+        ctx.seededMachines = seeded;
         ctx.snapshotTakenAt = snapshot.takenAt;
         for (const list of Object.values(snapshot.sessions)) {
           for (const session of list) ctx.sessions.set(session.sessionId, session);
@@ -2253,6 +2321,29 @@ export function createSessionStore(options: {
         const alreadyStale = ctx.seededMachines.size > 0;
         ctx.seededMachines = new Set(ctx.machines.keys());
         if (!alreadyStale) ctx.snapshotTakenAt = takenAt;
+      });
+    },
+    markMachineReached: (contextId, machineId, name) => {
+      get().patchContext(contextId, (ctx) => {
+        if (ctx.kind !== "relay") return UNCHANGED;
+        const held = ctx.machines.get(machineId);
+        const seeded = ctx.seededMachines.has(machineId);
+        // Idempotent and quiet: the caller is the fan-out reconciler, which runs on every store
+        // update, so a publish for a fact already recorded would be a re-render per transcript line.
+        if (held !== undefined && held.online && !seeded) return UNCHANGED;
+        ctx.machines = new Map(ctx.machines).set(machineId, held === undefined
+          // The name comes from the caller's own cache (`machineNames`), falling back to the id,
+          // which is where every unnamed row already lands. `online: true` is a claim this client
+          // can back: there is a socket to the daemon behind it.
+          ? { machineId, name: name ?? machineId, online: true, lastSeenAt: "", capabilities: [] }
+          // A row the relay described keeps everything it said - capabilities, owner, plugins - and
+          // gains only the liveness this connection proves.
+          : { ...held, online: true });
+        if (seeded) {
+          const next = new Set(ctx.seededMachines);
+          next.delete(machineId);
+          ctx.seededMachines = next;
+        }
       });
     },
     seedTranscript: (contextId, sessionId, events) => {
@@ -2779,6 +2870,16 @@ export function createSessionStore(options: {
           snapshot's whole contract is that a live answer wins - see `seedRelaySnapshot`.
         */
         if (ctx.seededMachines.size > 0) ctx.seededMachines = new Set<string>();
+        /*
+          And the date goes with them: everything held is now the relay's own answer.
+
+          This is what lets `scheduleSnapshotWrite` tell live data from cached without a second flag.
+          Without it, the window between the relay answering and this roster landing would let the
+          writer save the *cache's* rows back with a fresh `takenAt` - re-dating a week-old roster as
+          seconds old, which is the confident wrong answer `markContextStale` already guards against
+          on the marking path. Raised by an independent review.
+        */
+        if (ctx.snapshotTakenAt !== undefined) ctx.snapshotTakenAt = undefined;
       });
       /*
         **Never from the local context**, whose row is not a roster row.

@@ -1,10 +1,23 @@
 /**
  * **The one thing a relay-only control asks before offering itself.**
  *
- * A hook plus a message key rather than a condition each surface re-derives, because there are a
- * dozen such surfaces — sharing, invites, members, archives, fork-resume, rename, enrolment,
- * recovery — and the way a set that size drifts is each holding its own version of the test. A
+ * A hook plus a message key rather than a condition each surface re-derives, because there are many
+ * such surfaces and the way a set that size drifts is each holding its own version of the test. A
  * control added later has one thing to read.
+ *
+ * # What is gated, and what is deliberately not
+ *
+ * Gated: machine sharing, workspace invites, the members roster's writes, machine permissions,
+ * rename, fork-resume, and the enrol-this-machine callout. Those are the controls an offline reader
+ * meets from the sidebar and the machine pages, and every one of them is a relay write that could
+ * only fail.
+ *
+ * **Not** gated, and listed so the omission is a decision rather than an oversight: the archive
+ * viewer, the recovery and security settings pages, and the workspace dialog. Each of those is a
+ * *page* whose whole job includes rendering the failure of its own fetch — they already say
+ * something true when the relay does not answer, and pre-emptively greying their contents would
+ * replace a specific message with a generic one. An earlier draft of this comment claimed they were
+ * covered when they were not; an independent review caught the over-claim.
  *
  * # Disabled, not hidden
  *

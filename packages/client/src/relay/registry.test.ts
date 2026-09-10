@@ -412,6 +412,43 @@ describe("relay registry client", () => {
       expect(h.reachability).toEqual(["online", "offline", "online"]);
     });
 
+    /**
+     * **A boot whose snapshot never landed has no socket, so a recovery through `refresh` must open
+     * one.**
+     *
+     * `openSocket` sits on `start`'s success path only. Four failed attempts therefore leave no
+     * socket at all — which makes `refresh` (the Retry) the only way back, and left a client that
+     * recovered through it permanently deaf to registry events. Worse: with no socket nothing can
+     * emit `disconnect`, so reachability was pinned at `online` and the bar could never return on a
+     * second outage. Raised by an independent review.
+     */
+    it("opens the event socket when a refresh is the thing that got through", async () => {
+      let ok = false;
+      const h = harness({
+        machines: () => (ok ? { ok: true, status: 200, json: async () => [machineRow] } : { ok: false, status: 500 }),
+        retry: { attempts: 1 },
+      });
+      await expect(h.registry.start()).rejects.toThrow();
+      // The whole of the defect, stated as its cause: nothing to hear events on.
+      expect(h.socketFactory).not.toHaveBeenCalled();
+
+      ok = true;
+      await h.registry.refresh();
+      expect(h.socketFactory).toHaveBeenCalledTimes(1);
+      // And the socket is live, so a second outage can be reported.
+      h.socket.emit("disconnect", "transport close");
+      expect(h.reachability.at(-1)).toBe("offline");
+    });
+
+    it("leaves a live socket alone on refresh, rather than doubling every event", async () => {
+      const h = harness();
+      await h.registry.start();
+      expect(h.socketFactory).toHaveBeenCalledTimes(1);
+      await h.registry.refresh();
+      // One registry, one socket: re-dialling would deliver every registry event twice.
+      expect(h.socketFactory).toHaveBeenCalledTimes(1);
+    });
+
     it("says nothing once stopped, so a dead registry cannot report on a relay nobody is on", async () => {
       const h = harness();
       await h.registry.start();

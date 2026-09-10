@@ -215,25 +215,115 @@ describe("the fan-out while the relay is unreachable", () => {
     controller.dispose?.();
   });
 
-  it("swaps the loopback member back onto the relay when the relay returns, without dropping its sessions", async () => {
+  /**
+   * **Recovery must complete on the update that announces it**, not on some later one.
+   *
+   * The swap runs before the add loop for exactly this reason. After it, the member was still in
+   * `connected` when the add loop read it, so the re-dial waited on a *subsequent* store update —
+   * which on an otherwise-idle, fully-disconnected client may never arrive. Raised by an independent
+   * review; this asserts against the reachability flip alone, with no roster push to supply the
+   * missing tick.
+   */
+  it("swaps the loopback member back onto the relay in one pass, without dropping its sessions", async () => {
     const store = relayStore();
     const { controller, pool } = await rig(store);
     goOffline(store);
     await vi.waitFor(() => expect(pool.added).toEqual([LOCAL]));
 
-    // The relay answers again: a live roster clears the seeded set, and reachability follows.
+    // The relay answers. Nothing else happens - no roster push, no other traffic.
     store.getState().setRelayReachability("online", SERVER.serverId);
-    store.getState().setMachines([machine(LOCAL), machine(REMOTE)], SERVER.serverId);
 
     // The route lives in the client object, so the only way back onto the relay is a fresh dial.
-    await vi.waitFor(() => expect(pool.removed).toEqual([LOCAL]));
-    await vi.waitFor(() => expect([...pool.added].sort()).toEqual([LOCAL, LOCAL, REMOTE]));
+    expect(pool.removed).toEqual([LOCAL]);
+    expect([...pool.added].sort()).toEqual([LOCAL, LOCAL, REMOTE]);
     /*
       And the sessions survive it. The machine id is identical on either route, so dropping them
       would blank the sidebar at the exact moment the outage ended - which is why the swap does not
       go through `forgetMachine`.
     */
     expect(store.getState().sessions.has("s-here")).toBe(true);
+    expect(store.getState().sessions.has("s-there")).toBe(true);
+    controller.dispose?.();
+  });
+
+  /**
+   * **The transport dropping is not the relay going away**, and conflating them broke the ordinary
+   * reconnect.
+   *
+   * The teardown used to mark every row a cached report. Nothing but a roster *snapshot* clears that
+   * set, and the registry socket's own reconnect does not fetch one — so after any pool-emptying
+   * drop with a perfectly healthy relay (a relay restart, or just one machine's daemon restarting)
+   * the reconciler declined to dial anything, forever, with a green relay and a full sidebar and no
+   * bar on screen to explain it. Raised by an independent review.
+   */
+  it("keeps dialling after a transport drop that the relay had nothing to do with", async () => {
+    const store = relayStore();
+    const { controller, pool } = await rig(store);
+    store.getState().setRelayReachability("online", SERVER.serverId);
+    store.getState().setMachines([machine(LOCAL), machine(REMOTE)], SERVER.serverId);
+    await vi.waitFor(() => expect([...pool.added].sort()).toEqual([LOCAL, REMOTE]));
+
+    // The engine reports the connection gone while the relay is still answering. Nothing about the
+    // roster has changed, so nothing about it should be marked.
+    expect(store.getState().seededMachines.size).toBe(0);
+
+    // A fresh pool, as the redial builds - and it must still find both machines worth dialling.
+    const second = await rig(store);
+    store.getState().applyEvent({ type: "session.list.result", sessions: [] } as never);
+    await vi.waitFor(() => expect([...second.pool.added].sort()).toEqual([LOCAL, REMOTE]));
+    controller.dispose?.();
+    second.controller.dispose?.();
+  });
+
+  /**
+   * **A boot with the relay down and no snapshot at all.**
+   *
+   * The dial works — the reconciler's target list is a list precisely so it need not find the
+   * machine in a roster it does not have. But the *sidebar* is built from the roster, so without a
+   * row the reader's own machine arrives as a synthetic group: `known: false`, no `+`, no way to
+   * start the session the daemon is sitting there ready to run. That is the whole capability the
+   * offline mode exists to keep, missing in the one case where nothing else works either.
+   */
+  it("gives the machine it reached a roster row, so a chat can still be started on it", async () => {
+    const store = relayStore();
+    const { controller, pool } = await rig(store);
+    // No snapshot: reachability and a binding, and nothing else.
+    store.getState().setRelayReachability("offline", SERVER.serverId);
+    store.getState().setDaemonBindings(HERE_BINDING);
+
+    await vi.waitFor(() => expect(pool.added).toEqual([LOCAL]));
+    // The row exists, is live (nothing cached about a machine answering right now), and is not
+    // marked seeded - so `buildChatListModel` reports it `known` and the `+` works.
+    await vi.waitFor(() => expect(store.getState().machines.get(LOCAL)).toBeDefined());
+    expect(store.getState().machines.get(LOCAL)?.online).toBe(true);
+    expect(store.getState().seededMachines.has(LOCAL)).toBe(false);
+    controller.dispose?.();
+  });
+
+  it("does not invent a row for a machine it never reached", async () => {
+    const store = relayStore();
+    const { controller } = await rig(store);
+    store.getState().setRelayReachability("offline", SERVER.serverId);
+    store.getState().setDaemonBindings([{ relayUrl: "http://elsewhere.test", machineId: "theirs" }]);
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // A row for a machine nothing is talking to would be a claim with no evidence behind it.
+    expect(store.getState().machines.size).toBe(0);
+    controller.dispose?.();
+  });
+
+  it("lets a live roster replace the row it synthesized", async () => {
+    const store = relayStore();
+    const { controller, pool } = await rig(store);
+    store.getState().setRelayReachability("offline", SERVER.serverId);
+    store.getState().setDaemonBindings(HERE_BINDING);
+    await vi.waitFor(() => expect(pool.added).toEqual([LOCAL]));
+
+    // The relay answers with the machine's real name, which supersedes the placeholder wholesale.
+    store.getState().setRelayReachability("online", SERVER.serverId);
+    store.getState().setMachines([{ ...machine(LOCAL), name: "the real name" }], SERVER.serverId);
+    expect(store.getState().machines.get(LOCAL)?.name).toBe("the real name");
+    expect(store.getState().machines.size).toBe(1);
     controller.dispose?.();
   });
 
