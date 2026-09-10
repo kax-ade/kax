@@ -531,6 +531,13 @@ pub(super) fn writeback_upload(
     state: &mut State,
     head: &str,
 ) -> Result<()> {
+    if state
+        .binding
+        .as_ref()
+        .is_some_and(|b| b["helpRequestId"].is_string())
+    {
+        state.help_import_id = state.server_job.clone().or(state.help_import_id.clone());
+    }
     let merged = op.join("merged");
     let rules = state
         .scope
@@ -667,6 +674,7 @@ impl Router {
             // by the cloud Host. Original scripts/presets are never rewritten.
             if let Some(binding) = state.binding.as_ref() {
                 let game = text(binding, "gameId")?.to_owned();
+                let source_route = assistance::route(binding, &format!("/games/{game}/source"));
                 phase(dir, state, "downloading", "检查并下载云端修改")?;
                 let pinned = op.join("download-source.json");
                 let pin_snapshot = state.scope.is_some() || state.action == "download";
@@ -679,13 +687,12 @@ impl Router {
                             dir,
                             state,
                             "POST",
-                            &format!("/games/{game}/source"),
+                            &source_route,
                             Some(body),
                         )
                         .await?
                     } else {
-                        self.source_api(dir, state, "GET", &format!("/games/{game}/source"), None)
-                            .await?
+                        self.source_api(dir, state, "GET", &source_route, None).await?
                     };
                     if state.action == "download" {
                         let head = value["head"].as_str().unwrap_or_default();
@@ -733,8 +740,14 @@ impl Router {
                         .into_iter()
                         .map(|file| file.path),
                 );
-                self.download_source(&server, &game, &snapshot, &cloud)
-                    .await?;
+                self.download_source(
+                    &server,
+                    &game,
+                    &snapshot,
+                    &cloud,
+                    state.binding.as_ref().unwrap(),
+                )
+                .await?;
                 if let Some(scope) = &state.scope {
                     if ignore::Rules::read_fixed(
                         &cloud,
@@ -836,6 +849,24 @@ impl Router {
             )?);
             state.head = state.cloud_head.clone();
             state.build = build;
+            // Each assistance download opens as its own Cadre project, even
+            // when its chosen parent belongs to another Git repository.
+            if state.action == "download"
+                && state
+                    .binding
+                    .as_ref()
+                    .is_some_and(|b| b["helpRequestId"].is_string())
+                && !root.join(".git").exists()
+            {
+                let output = std::process::Command::new("git")
+                    .args(["init", "--initial-branch=main"])
+                    .arg(root)
+                    .output()
+                    .map_err(io)?;
+                if !output.status.success() {
+                    return Err(fail("PROJECT_INIT", "无法初始化本地项目，请重试下载。"));
+                }
+            }
             phase(
                 dir,
                 state,
@@ -881,7 +912,15 @@ impl Router {
                 Ok(bytes) => files.push(json!({"kind":"reference","path":"promo/screenshot.png","sha256":project::digest(&bytes),"size":bytes.len()})),
                 Err(error) => { state.log.push(format!("{} 上传和试玩将继续；封面暂停生成。可重新上传以重试截图。", error.message)); }
             }
-            let mut value = json!({"operationId":state.operation,"expectedHead":state.cloud_head.as_ref().or(state.head.as_ref()),"build":state.build,"presentation":state.presentation,"files":files});
+            let help_id = state
+                .binding
+                .as_ref()
+                .and_then(|b| b["helpRequestId"].as_str());
+            let mut value = json!({"operationId":state.operation,"expectedHead":state.cloud_head.as_ref().or(state.head.as_ref()),"build":state.build,
+                "presentation":if help_id.is_some() { None } else { state.presentation.as_ref() },"files":files});
+            if let Some(id) = help_id {
+                value["helpRequestId"] = json!(id);
+            }
             if let Some(scope) = &state.scope {
                 value["sourceIgnore"] = scope.manifest();
             }

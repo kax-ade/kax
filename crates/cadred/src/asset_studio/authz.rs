@@ -41,6 +41,10 @@ pub struct StudioAuthorizer {
 }
 
 impl StudioAuthorizer {
+    pub fn role_of(&self, requester: &FsRequester) -> Option<Role> {
+        self.fs.role_of(requester)
+    }
+
     #[must_use]
     pub fn new(sessions: Arc<dyn SessionWorkspaces>, fs: Arc<FsAuthorizer>) -> Self {
         Self { sessions, fs }

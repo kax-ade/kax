@@ -24,5 +24,8 @@
   },
   "gear-zero-sync": {
     "entry": "gear-zero-sync.html"
+  },
+  "gear-zero-help": {
+    "entry": "gear-zero-help.html"
   }
 }

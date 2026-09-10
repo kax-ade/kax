@@ -52,6 +52,8 @@ export interface PluginAnchorState {
  * store, the live controller, the one `PluginClient` and the one `AssetStudioTransfers`.
  */
 export interface PluginHostRuntime {
+  helpProjectRoots?(identity: PluginIdentity): string[];
+  openHelpProject?(identity: PluginIdentity, path: string): Promise<void>;
   /**
    * **May this viewer mutate this session, as of this instant?**
    *
