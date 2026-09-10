@@ -9,6 +9,7 @@ export const session = {
     composerNotLoaded:
       "守护进程尚未向此客户端报告这个会话，因此没有可发送的去处。一旦该会话被报告，输入框就会恢复可用。",
     composerObserver: "你在此会话中是观察者。如果需要发送消息，所有者可以将你设为协作者。",
+    composerRelayOffline: "中继网络已断开，此会话为只读。你看到的是中继最后一次响应时的内容。",
     observerNoTakeover: "你在这台机器上的角色是观察者，因此无法接管此会话。所有者可以将你设为协作者。",
     takeKeyboardTitle: "要从 {{name}} 手中接过键盘吗？",
     takeKeyboardBody:
