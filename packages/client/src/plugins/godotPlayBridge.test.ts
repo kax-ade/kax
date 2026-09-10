@@ -155,13 +155,42 @@ describe("Godot Play bridge and native ownership", () => {
     expect(call.mock.calls.filter(([, method]) => method === "run.stop").map(([, , params]) => params)).toEqual([{ runId: "run-1" }]);
   });
 
+  it("keeps an adjacent inline approval visible without hiding the game, but respects overlapping and modal prompts", async () => {
+    const { session, native } = setup();
+    const prompt = document.createElement("div");
+    prompt.setAttribute("role", "alertdialog");
+    shown(prompt, { x: 0, y: 150, width: 80, height: 60 });
+    document.body.append(prompt);
+    await session.handle(request("run.start", { projectId: "." }));
+    const visible = (value: boolean) => vi.waitFor(() => expect(native.viewport).toHaveBeenLastCalledWith("run-1", expect.objectContaining({ visible: value })));
+    await visible(true);
+
+    // An inline prompt can still cover the native surface after a layout change.
+    shown(prompt, { x: 120, y: 150, width: 80, height: 60 });
+    prompt.style.left = "120px";
+    await visible(false);
+    shown(prompt, { x: 0, y: 150, width: 80, height: 60 });
+    prompt.style.left = "0px";
+    await visible(true);
+
+    // Modal prompts suppress the game even when their panel is beside it.
+    prompt.setAttribute("aria-modal", "true");
+    await visible(false);
+    prompt.setAttribute("role", "status");
+    await visible(true);
+    prompt.setAttribute("role", "alertdialog");
+    await visible(false);
+    prompt.removeAttribute("aria-modal");
+    await visible(true);
+  });
+
   it("hides for a host menu, editor tab change, and role revocation; then releases the run on teardown", async () => {
     const { session, frame, native, call } = setup();
     await session.handle(request("run.start", { projectId: "." }));
     await vi.waitFor(() => expect(native.viewport).toHaveBeenLastCalledWith("run-1", expect.objectContaining({ visible: true })));
     const menu = document.createElement("div"); menu.setAttribute("role", "menu"); document.body.append(menu); shown(menu, { x: 120, y: 100, width: 130, height: 200 });
     await vi.waitFor(() => expect(native.viewport).toHaveBeenLastCalledWith("run-1", expect.objectContaining({ visible: false })));
-    expect(godotOverlayVisible(document)).toBe(true);
+    expect(godotOverlayVisible(document, frame.iframe.getBoundingClientRect())).toBe(true);
     menu.remove();
     await vi.waitFor(() => expect(native.viewport).toHaveBeenLastCalledWith("run-1", expect.objectContaining({ visible: true })));
     frame.setVisible(false);
@@ -175,6 +204,14 @@ describe("Godot Play bridge and native ownership", () => {
 });
 
 describe("native viewport geometry", () => {
+  it("hides for native dialog elements even when their alertdialog role has no aria-modal attribute", () => {
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("open", "");
+    dialog.setAttribute("role", "alertdialog");
+    document.body.append(dialog);
+    shown(dialog, { x: 0, y: 0, width: 80, height: 60 });
+    expect(godotOverlayVisible(document, { x: 100, y: 150, width: 600, height: 350 })).toBe(true);
+  });
   it("clips offscreen and panel-overflow coordinates", () => {
     expect(godotNativeRect({ x: 0, y: 0, width: 800, height: 600, visible: true },
       { x: -20, y: 30, width: 800, height: 600 }, { x: 0, y: 50, width: 500, height: 400 },
