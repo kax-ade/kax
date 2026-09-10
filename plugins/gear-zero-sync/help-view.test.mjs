@@ -6,7 +6,7 @@ import { HelpView } from "./help-view.ts";
 const tick = () => new Promise(resolve => setTimeout(resolve, 25));
 async function setup(t, overrides = {}) {
   const dom = new JSDOM("<body></body>");
-  const row = { id: "help_1", gameId: "game_1", title: "Game", roomName: "Side room", description: "<img src=x onerror=alert(1)>", status: "claimed", helperId: "helper", summary: "", busy: false };
+  const row = { id: "help_1", gameId: "game_1", title: "Game", roomName: "Side room", description: "<img src=x onerror=alert(1)>", status: "claimed", helperId: "helper", summary: "", busy: false, createdAt: "2026-09-10T00:00:00Z" };
   const values = { status: { connected: true, server: "http://127.0.0.1:8082", accountId: "helper", canAssistRooms: true, capabilities: { roomAssistance: true } },
     "help.list": { items: [row] }, "help.detail": row, "help.messages": { items: [], cursor: 0 }, "help.roots": { items: ["/games"] },
     "help.project": { state: { phase: "ready", action: "download" }, path: "/games/fix", active: false }, ...overrides };
@@ -20,6 +20,43 @@ async function setup(t, overrides = {}) {
   return { view, values, calls, document: dom.window.document };
 }
 async function select(document) { document.querySelector("#requests button").click(); await tick(); }
+
+test("bounty cards show public identity and disable self-claim", async t => {
+  const row = { id: "help_1", status: "open", requesterId: "helper", requester: { displayName: "小林", avatarSeed: "lin" }, bountyCoins: 350, settlementStatus: "held", title: "Game", roomName: "Main", description: "Fix jump", createdAt: "2026-09-10T00:00:00Z" };
+  const { document, calls } = await setup(t, { "help.list": { items: [row] }, "help.detail": row });
+  assert.match(document.querySelector("#requests").textContent, /小林/);
+  assert.match(document.querySelector("#requests").textContent, /350 金币/);
+  await select(document);
+  assert.equal(document.querySelector("#claim").disabled, true);
+  assert.match(document.querySelector("#claim-reason").textContent, /不能接管自己/);
+  document.querySelector("#profile").click(); await tick();
+  assert.equal(calls.find(c => c.method === "help.profile").params.requestId, "help_1");
+});
+
+test("claim failures use understandable Chinese", async t => {
+  const row = { id: "help_1", status: "open", requesterId: "owner", title: "Game", roomName: "Main", description: "Fix jump", createdAt: "2026-09-10T00:00:00Z" };
+  const { document } = await setup(t, { "help.list": { items: [row] }, "help.detail": row, "help.claim": Object.assign(new Error("Another helper must take this request"), { code: "help_self_claim" }) });
+  await select(document);
+  assert.equal(document.querySelector("#claim").hidden, false);
+  assert.equal(document.querySelector("#claim").disabled, false);
+  document.querySelector("#claim").click(); await tick();
+  assert.match(document.querySelector("#notice").textContent, /不能接管自己/);
+});
+
+test("lifecycle messages show Chinese actions, summary and settlement", async t => {
+  const events = ["claimed", "complete", "reclaim"].map((action, index) => ({
+    id: `event_${index}`, role: "system", content: "Room assistance: raw", attachments: [],
+    assistanceEvent: { action, actorName: "小林", summary: action === "complete" ? "修好了跳跃" : "", bountyCoins: 350, settlementStatus: action === "complete" ? "paid" : action === "reclaim" ? "refunded" : "held" },
+  }));
+  const { document } = await setup(t, { "help.messages": { items: events, cursor: 3 } });
+  await select(document);
+  const text = document.querySelector("#messages").textContent;
+  assert.match(text, /小林已接管房间/);
+  assert.match(text, /修好了跳跃/);
+  assert.match(text, /350 金币已奖励协助者/);
+  assert.match(text, /350 金币已全额退还求助者/);
+  assert.doesNotMatch(text, /Room assistance: raw/);
+});
 
 test("device approval uses the real daemon identity response and stops polling the consumed code", async t => {
   const { document, values, calls, view } = await setup(t, { "auth.start": { userCode: "ABCD" }, "auth.poll": { id: "helper", name: "Helper" } });
@@ -94,4 +131,26 @@ test("download completion imports once and opens the project without marking ass
   await view.refresh(); await view.refresh();
   assert.equal(calls.filter(c => c.method === "help.open").length, 1);
   assert.equal(calls.some(c => c.method === "help.complete"), false);
+});
+
+
+test("missing local project keeps the room and offers an explicit fresh download", async t => {
+  const unavailable = Object.assign(new Error("本地目录已移动，原有文件不会被删除。"), { code: "HELP_LOCAL_UNAVAILABLE" });
+  const { document, values, calls, view } = await setup(t, { "help.project": unavailable });
+  await select(document);
+  assert.equal(document.querySelector("#detail").hidden, false);
+  assert.equal(document.querySelector("#forget").hidden, false);
+  assert.equal(document.querySelector("#download-form").hidden, true);
+  assert.equal(document.querySelector("#complete").disabled, true);
+  assert.match(document.querySelector("#project-error").textContent, /原有文件不会被删除/);
+  values["help.forget"] = () => { values["help.project"] = Object.assign(new Error("Download first"), { code: "HELP_NOT_DOWNLOADED" }); return {}; };
+  document.querySelector("#forget").click(); await tick();
+  assert.equal(calls.filter(c => c.method === "help.forget").length, 1);
+  assert.equal(document.querySelector("#download-form").hidden, false);
+  assert.equal(document.querySelector("#forget").hidden, true);
+  values["help.project"] = unavailable;
+  values["help.forget"] = Object.assign(new Error("旧项目还有待确认的上传"), { code: "TASK_PENDING" });
+  await view.refresh(); document.querySelector("#forget").click(); await tick();
+  assert.match(document.querySelector("#notice").textContent, /待确认的上传/);
+  assert.equal(document.querySelector("#download-form").hidden, true);
 });

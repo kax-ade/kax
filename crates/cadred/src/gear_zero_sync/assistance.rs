@@ -77,6 +77,13 @@ impl Router {
         let mapping = self.help_path(server, account, id);
         match call.method.as_str() {
             "help.detail" => self.api(server, "GET", &path, None, true).await,
+            "help.profile" => {
+                let request = self.api(server, "GET", &path, None, true).await?;
+                let requester = text(&request, "requesterId")?;
+                download::identifier(requester)?;
+                open(&format!("{server}/play/by/{requester}"))?;
+                Ok(json!({"opened": true}))
+            }
             "help.claim" | "help.release" | "help.message" | "help.messages" => {
                 let _auth = self.0.auth_lock.lock().await;
                 let fresh = self.api(server, "GET", "/me", None, true).await?;
@@ -129,7 +136,51 @@ impl Router {
                         "服务端返回的附件分块过大，请升级服务端。",
                     ));
                 }
+                if offset + bytes.len() as u64 > 128 * 1024 * 1024 {
+                    return Err(fail("ATTACHMENT_TOO_LARGE", "附件超过 128 MiB 下载限制。"));
+                }
                 Ok(json!({"base64":base64::engine::general_purpose::STANDARD.encode(bytes)}))
+            }
+            "help.forget" => {
+                let lock = self.lock(&mapping);
+                let _guard = lock.lock().await;
+                // No worker may start or change accounts while checking its saved receipts.
+                let _auth = self.changing_account()?;
+                let fresh = self.api(server, "GET", "/me", None, true).await?;
+                if fresh["id"] != account {
+                    return Err(fail("ACCOUNT_CHANGED", "账号已变化，请刷新。"));
+                }
+                let request = self.api(server, "GET", &path, None, true).await?;
+                if request["status"] != "claimed" || request["helperId"] != account {
+                    return Err(fail("HELP_NOT_CLAIMED", "请先接管此房间。"));
+                }
+                // The original path may no longer exist or may have been a symlink.
+                // Find its receipts by identity, without reading the user's project files.
+                for entry in std::fs::read_dir(self.0.state_dir.join(PLUGIN_ID)).map_err(project::io)? {
+                    let entry = entry.map_err(project::io)?;
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    if name.len() != 64 || !name.bytes().all(|b| b.is_ascii_hexdigit())
+                        || !entry.file_type().map_err(project::io)?.is_dir() {
+                        continue;
+                    }
+                    let saved = entry.path().join("state.json");
+                    if !saved.exists() { continue; }
+                    let state: State = load(&saved)?;
+                    if state.server == server && state.account_id.as_deref() == Some(account)
+                        && state.binding.as_ref().map(|b| &b["helpRequestId"]) == Some(&json!(id))
+                        && (state.recovery_required || state.server_job.is_some()
+                            || state.operation.is_some() && operation_dir(&entry.path(), &state)?.join("apply.json").exists()
+                            || state.phase != "ready" && state.action != "download") {
+                        return Err(fail("TASK_PENDING", "旧项目还有待确认的上传或本地写回，请先恢复原目录并继续任务。"));
+                    }
+                }
+                match std::fs::remove_file(&mapping) {
+                    Ok(()) => (),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(error) => return Err(project::io(error)),
+                }
+                Ok(json!({"forgotten": true}))
             }
             "help.download" => {
                 let lock = self.lock(&mapping);
@@ -160,9 +211,17 @@ impl Router {
                 // Keep the granted spelling (e.g. /tmp on macOS) for subsequent authorization.
                 // The sync engine independently resolves and checks the real project path.
                 let granted = Path::new(&workspace.root).join(project);
-                let reply = self.start_download(Path::new(&workspace.root),server,
-                    &json!({"server":server,"accountId":account,"gameId":request["gameId"],"helpRequestId":id,"project":project}),generation).await?;
+                // Reserve the mapping before starting a worker; a failed start removes it.
+                // A process interruption leaves a visible, explicitly resettable mapping.
                 save(&mapping, &granted.to_string_lossy())?;
+                let reply = match self.start_download(Path::new(&workspace.root),server,
+                    &json!({"server":server,"accountId":account,"gameId":request["gameId"],"helpRequestId":id,"project":project}),generation).await {
+                    Ok(reply) => reply,
+                    Err(error) => {
+                        std::fs::remove_file(&mapping).map_err(project::io)?;
+                        return Err(error);
+                    }
+                };
                 Ok(json!({"path":target,"state":reply["state"],"active":reply["active"]}))
             }
             "help.project" | "help.resume" | "help.recover" | "help.complete" => {
@@ -182,7 +241,15 @@ impl Router {
                 .into();
                 forwarded.params = Some(json!({"project":".","action":"resume"}));
                 if call.method != "help.complete" {
-                    let mut reply = Box::pin(self.answer(&forwarded, ctx, generation)).await?;
+                    let mut reply = Box::pin(self.answer(&forwarded, ctx, generation)).await.map_err(|error| {
+                        if call.method == "help.project" && (error.denial.as_deref() == Some("no-workspace") || error.code == "PROJECT_IO") {
+                            fail("HELP_LOCAL_UNAVAILABLE", "本地目录已移动、删除或不再授权。可以恢复原目录，或重新下载到新目录；原有文件不会被删除。")
+                        } else { error }
+                    })?;
+                    if call.method == "help.project" && (reply["state"]["accountId"] != account
+                        || reply["state"]["binding"]["helpRequestId"] != id) {
+                        return Err(fail("HELP_LOCAL_UNAVAILABLE", "本地下载记录尚未建立或关联已改变。可以重新下载到新目录，原有文件不会被删除。"));
+                    }
                     // Project registration uses the canonical repo root; authorize through the
                     // saved grant above before returning that spelling to the client.
                     reply["path"] = json!(project::contained(Path::new(&root), ".")?);

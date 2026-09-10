@@ -54,6 +54,12 @@ impl HttpTransport for Cloud {
                 json!({"id":"owner","capabilities":{"roomAssistance":help,"sourceIgnoreVersion":if self.supports_ignore.load(Ordering::SeqCst) {1} else {0}}})
             }
             "/help-requests/help_1" => json!({"status":"claimed","helperId":"owner","gameId":"game_native"}),
+            "/help-requests/help_1/attachments/file_end?offset=134217728" => {
+                return Ok(HttpResponse { status: 200, body: vec![1] });
+            }
+            "/help-requests/help_1/attachments/file_empty?offset=134217728" => {
+                return Ok(HttpResponse { status: 200, body: vec![] });
+            }
             "/games/game_native" => {
                 if self.pause_detail.load(Ordering::SeqCst) {
                     self.detail_started.notify_one();
@@ -1039,6 +1045,13 @@ async fn helper_download_under_a_linked_workspace_can_poll_before_project_regist
         context: cadre_protocol::generated::PluginContextRef { machine_id: "local".into(), session_id: None, workspace_path: None },
         params: Some(json!({"server":SERVER,"accountId":"owner","requestId":"help_1","parent":alias,"name":"downloaded"})),
     };
+    let mut attachment_call = call.clone();
+    attachment_call.method = "help.attachment".into();
+    attachment_call.params.as_mut().unwrap()["attachmentId"] = json!("file_end");
+    attachment_call.params.as_mut().unwrap()["offset"] = json!(128 * 1024 * 1024);
+    assert_eq!(router.answer(&attachment_call, &Local, router.generation()).await.unwrap_err().code, "ATTACHMENT_TOO_LARGE");
+    attachment_call.params.as_mut().unwrap()["attachmentId"] = json!("file_empty");
+    assert_eq!(router.answer(&attachment_call, &Local, router.generation()).await.unwrap()["base64"], "");
     let started = router.answer(&call, &Local, router.generation()).await.unwrap();
     let root = real.join("downloaded").canonicalize().unwrap();
     assert_eq!(finished(&router, &root).await.phase, "ready");
@@ -1056,5 +1069,84 @@ async fn helper_download_under_a_linked_workspace_can_poll_before_project_regist
     allowed.store(false, Ordering::SeqCst);
     call.method = "help.project".into();
     let refused = router.answer(&call, &Local, router.generation()).await.unwrap_err();
-    assert_eq!(refused.denial.as_deref(), Some("no-workspace"));
+    assert_eq!(refused.code, "HELP_LOCAL_UNAVAILABLE");
+    let mapping = router.help_path(SERVER, "owner", "help_1");
+    let dir = router.dir(&root, SERVER);
+    let mut state = router.state(&root, &dir, SERVER).unwrap();
+    state.phase = "interrupted".into();
+    state.action = "upload".into();
+    state.server_job = Some("import_pending".into());
+    save(&dir.join("state.json"), &state).unwrap();
+    call.method = "help.forget".into();
+    assert_eq!(router.answer(&call, &Local, router.generation()).await.unwrap_err().code, "TASK_PENDING");
+    assert!(mapping.exists(), "never orphan an unconfirmed upload");
+    state.server_job = None;
+    state.action = "download".into();
+    let journal = operation_dir(&dir, &state).unwrap().join("apply.json");
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    std::fs::write(&journal, b"{}").unwrap();
+    save(&dir.join("state.json"), &state).unwrap();
+    assert_eq!(router.answer(&call, &Local, router.generation()).await.unwrap_err().code, "TASK_PENDING", "actual journal must block even when cached recovery flag is false");
+    std::fs::remove_file(journal).unwrap();
+    state.phase = "ready".into();
+    save(&dir.join("state.json"), &state).unwrap();
+    let pending = tokio::spawn(std::future::pending::<()>());
+    router.0.tasks.lock().unwrap().insert(dir.clone(), ("busy".into(), pending.abort_handle()));
+    assert_eq!(router.answer(&call, &Local, router.generation()).await.unwrap_err().code, "TASK_ACTIVE");
+    pending.abort();
+    let _ = pending.await;
+    router.answer(&call, &Local, router.generation()).await.unwrap();
+    assert!(!mapping.exists());
+    assert_eq!(std::fs::read(root.join("index.html")).unwrap(), b"cloud source", "forget must keep local files");
+    assert!(dir.join("state.json").exists(), "keep recovery and sync history");
+    allowed.store(true, Ordering::SeqCst);
+    call.method = "help.download".into();
+    call.params.as_mut().unwrap()["name"] = json!("retry");
+    // A failed start rolls back its reservation and leaves no running worker.
+    let retry = real.canonicalize().unwrap().join("retry");
+    let retry_state = router.dir(&retry, SERVER).join("state.json");
+    save(&retry_state, &state).unwrap();
+    assert_eq!(router.answer(&call, &Local, router.generation()).await.unwrap_err().code, "DIRECTORY_EXISTS");
+    assert!(!mapping.exists());
+    assert!(!retry.exists());
+    std::fs::remove_file(&retry_state).unwrap();
+    // If the mapping cannot be persisted, don't even start a download.
+    let parent = mapping.parent().unwrap();
+    std::fs::remove_dir(parent).unwrap();
+    std::fs::write(parent, b"write failure fixture").unwrap();
+    assert!(router.answer(&call, &Local, router.generation()).await.is_err());
+    assert!(!retry.exists());
+    std::fs::remove_file(parent).unwrap();
+    router.answer(&call, &Local, router.generation()).await.unwrap();
+    assert_eq!(finished(&router, &retry).await.phase, "ready");
+    call.method = "help.project".into();
+    assert_eq!(router.answer(&call, &Local, router.generation()).await.unwrap()["path"], retry.to_string_lossy().as_ref());
+    // Crash between directory creation and state persistence: expose a reset, not idle/resume.
+    std::fs::remove_file(&retry_state).unwrap();
+    assert_eq!(router.answer(&call, &Local, router.generation()).await.unwrap_err().code, "HELP_LOCAL_UNAVAILABLE");
+    call.method = "help.forget".into();
+    router.answer(&call, &Local, router.generation()).await.unwrap();
+    assert!(!mapping.exists());
+    assert!(retry.join("index.html").exists());
+}
+
+
+#[test]
+fn preview_configuration_accepts_only_our_tagged_https_service() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, _) = fixture(temp.path(), &[("index.html", b"cloud source")], false, false);
+    for (url, allowed) in [
+        ("https://pv-codex-help-123---gear-zero-frontend-preview-pdmzyriria-an.a.run.app", true),
+        ("http://pv-help---gear-zero-frontend-preview-pdmzyriria-an.a.run.app", false),
+        ("https://pv-help---gear-zero-frontend-preview-other-an.a.run.app", false),
+        ("https://pv-help---gear-zero-frontend-preview-pdmzyriria-an.a.run.app.evil.test", false),
+        ("https://user:pass@pv-help---gear-zero-frontend-preview-pdmzyriria-an.a.run.app", false),
+        ("https://pv-help---gear-zero-frontend-preview-pdmzyriria-an.a.run.app/api", false),
+        ("https://pv-help---gear-zero-frontend-preview-pdmzyriria-an.a.run.app?x=1", false),
+        ("https://pv----gear-zero-frontend-preview-pdmzyriria-an.a.run.app", false),
+    ] {
+        crate::paths::write_plugin_config(&router.0.state_dir, PLUGIN_ID,
+            &BTreeMap::from([("server".into(), "preview".into()), ("previewUrl".into(), url.into())])).unwrap();
+        assert_eq!(router.server().is_ok(), allowed, "{url}");
+    }
 }

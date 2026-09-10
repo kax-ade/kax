@@ -40,12 +40,14 @@ pub const METHODS: &[&str] = &[
     "help.list",
     "help.detail",
     "help.claim",
+    "help.profile",
     "help.release",
     "help.complete",
     "help.messages",
     "help.message",
     "help.attachment",
     "help.download",
+    "help.forget",
     "help.project",
     "help.resume",
     "help.recover",
@@ -264,20 +266,27 @@ impl Router {
     }
     fn server(&self) -> Result<String> {
         let config = crate::paths::read_plugin_config(&self.0.state_dir, PLUGIN_ID);
-        let server = config
-            .get("server")
-            .and_then(Value::as_str)
-            .unwrap_or("https://zero-staging.alayalab.ai")
-            .trim_end_matches('/');
+        let selected = config.get("server").and_then(Value::as_str)
+            .unwrap_or("https://zero-staging.alayalab.ai");
+        let server = if selected == "preview" {
+            config.get("previewUrl").and_then(Value::as_str).unwrap_or("")
+        } else { selected }.trim().trim_end_matches('/');
+        // Only tagged revisions of our actual Preview service, never arbitrary run.app hosts.
+        let preview = server.strip_prefix("https://pv-")
+            .and_then(|value| value.strip_suffix("---gear-zero-frontend-preview-pdmzyriria-an.a.run.app"))
+            .is_some_and(|tag| !tag.is_empty() && tag.len() <= 60
+                && tag.as_bytes()[0].is_ascii_alphanumeric()
+                && tag.as_bytes()[tag.len() - 1].is_ascii_alphanumeric()
+                && tag.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
         if !matches!(
             server,
             "https://zero-staging.alayalab.ai"
                 | "https://zero.alayalab.ai"
                 | "http://127.0.0.1:8082"
-        ) {
+        ) && !preview {
             return Err(fail(
                 "SERVER_INVALID",
-                "请选择 Staging、Production 或本地测试环境。",
+                "请选择 Staging、Production、本地测试环境，或填写当前 PR 的 Gear Zero Preview 地址。",
             ));
         }
         Ok(server.into())

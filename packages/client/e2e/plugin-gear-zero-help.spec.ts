@@ -6,7 +6,11 @@ for (const width of [1280, 720]) test(`room assistance from machine lobby throug
   await gotoScenario(page, "buddy-gear-zero-help");
   const iframe = page.locator('iframe[title="Zero 房间协助"]');
   const view = iframe.contentFrame();
-  await view.getByRole("button", { name: /鱼塘小馆.*厨房小游戏/ }).click();
+  const card = view.getByRole("button", { name: /鱼塘小馆.*厨房小游戏.*350.*小鱼同学/ });
+  await expect(card.locator("img")).toBeVisible();
+  await expect.poll(() => card.locator("img").evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await card.click();
+  await expect(view.getByRole("button", { name: "查看公开个人信息" })).toBeVisible();
   await view.getByRole("button", { name: "接管房间", exact: true }).click();
   await expect(view.locator("#messages")).toContainText("保留现在的角色造型");
   await expect(view.locator("#complete")).toBeDisabled();
