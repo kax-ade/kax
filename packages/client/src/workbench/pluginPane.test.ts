@@ -81,6 +81,15 @@ describe("plugin editor serializer", () => {
     expect(deserializePluginEditor(JSON.stringify({ v: 1, ref: { ...base, sessionId: "" } }))).toBeUndefined();
   });
 
+  it.each(["local", "workspace-1"])("restores a retired Help lobby in its original %s connection", contextId => {
+    const legacy = { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.help", machineId: "m-1",
+      title: "Zero 房间协助", contextId, workspacePath: "/old-project", sessionId: "old-session", scopeLabel: "Old project" };
+    const restored = deserializePluginEditor(serializePluginEditor(legacy));
+    expect(restored).toEqual({ pluginId: "gear-zero-help", contributionId: "gear-zero-help.editor",
+      machineId: "m-1", contextId, title: "接单助手" });
+    expect(deserializePluginEditor(serializePluginEditor(restored!))).toEqual(restored);
+  });
+
   it("carries nothing but the ref: a dirty flag or an instance id never lands in the memento", () => {
     const raw = serializePluginEditor({ ...base, sessionId: "s-1", instanceId: "i", dirty: true } as never);
     expect(Object.keys(JSON.parse(raw).ref).sort()).toEqual(["contributionId", "machineId", "pluginId", "sessionId", "title"]);

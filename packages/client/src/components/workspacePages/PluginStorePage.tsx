@@ -640,6 +640,8 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
     const machineId = editorMachineId;
     const sessionMatches = activeSession !== undefined && activeSession.machineId === machineId;
     const openButtons = editors.map((entry) => {
+      // Help delivery is opened from the accepted task's local project.
+      if (plugin.manifest.id === "gear-zero-help" && entry.id === "gear-zero-help.delivery") return null;
       const action = { pluginId: plugin.manifest.id, contributionId: entry.id, title: entry.title };
       const offered = (level: "machine" | "project" | "session") => editorPlugin !== undefined && contributionOffered(editorPlugin, entry.id, level, state.installedPlugins);
       const withChat = machineId !== undefined && sessionMatches && offered("session")

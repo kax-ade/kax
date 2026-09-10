@@ -50,7 +50,7 @@ describe("bundled plugin registries agree", () => {
   it("every declared icon names a glyph and a tone the client draws", () => {
     for (const manifest of bundledPluginManifests()) {
       if (!manifest.icon) continue;
-      expect(["canvas", "volume", "interface", "play", "companion", "theme"], `${manifest.id}: glyph`).toContain(manifest.icon.glyph);
+      expect(["canvas", "volume", "interface", "play", "companion", "theme", "sync", "help"], `${manifest.id}: glyph`).toContain(manifest.icon.glyph);
       expect(["violet", "emerald", "sky", "rose", "amber", "slate"], `${manifest.id}: tone`).toContain(manifest.icon.tone);
     }
   });

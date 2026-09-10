@@ -436,7 +436,7 @@ describe("installPluginHost", () => {
     state.machines = new Map([[MACHINE, machine]]);
     state.contexts.get("local")!.machines.set(MACHINE, machine);
     const { fake, host } = install(state);
-    const identity = { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.help", instanceId: INSTANCE,
+    const identity = { pluginId: "gear-zero-help", contributionId: "gear-zero-help.editor", instanceId: INSTANCE,
       machineId: MACHINE, contextId: "local" };
     const session = new PluginBridgeSession(identity, () => host.runtime.canWrite(MACHINE, undefined, undefined, "local"));
     try {
@@ -444,7 +444,7 @@ describe("installPluginHost", () => {
         ...identity, method: "status", params: {} });
       await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
       expect(fake.calls()[0]).toMatchObject({ type: "plugin.call", context: { machineId: MACHINE },
-        contributionId: "gear-zero-sync.help", method: "status" });
+        contributionId: "gear-zero-help.editor", method: "status" });
       const envelope = { ok: true, value: { connected: true, canAssistRooms: true } };
       fake.emit(resultFor(fake.calls()[0]!, envelope));
       const reply = await pending;
