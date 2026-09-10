@@ -18,14 +18,11 @@
 //! writes `buffered`, and two locks would let a `spawned` event land between them and lose the
 //! line into a buffer nobody flushes again.
 //!
-//! # `awaitingPromptAnswer` and `awaitingRequestId` are one field here
+//! # Approval prompts are a FIFO
 //!
-//! The TypeScript holds a closure *and* the id it answers. The closure only ever calls
-//! `respond(requestId, …)`, and every site that clears one clears the other, so the pair carries
-//! exactly one bit of information more than the id alone does — and that bit is `is_some()`.
-//! Collapsing them is a simplification of the *representation*, not of the behaviour: the
-//! withdrawal branch still compares ids before taking the prompt back, which is the whole point of
-//! the second variable (`session-client.ts:31-39`).
+//! Vendors can request several approvals concurrently. Keep each id with its rendered prompt,
+//! display only the front, and advance after a decision or withdrawal. Replacing one parked id
+//! loses the older requests and can forward approval answers as ordinary agent input.
 //!
 //! # Schema looseness this preserves
 //!
@@ -59,6 +56,7 @@
 //! 3. **A spawn that produces no session is an error**, by refusal, by deadline, or by the input
 //!    ending. It used to be `Ok(())`, which is how a terminal exited 0 having delivered nothing.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -71,7 +69,7 @@ use cadre_transport::session_transport::SessionTransport;
 use cadre_transport::ClientError;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use super::session_format::{field, format_event, or_chain, or_else, or_empty, strictly_equals};
+use super::session_format::{approval_text, field, format_event, or_chain, or_else, or_empty, strictly_equals};
 
 /// How long a `--machine` spawn waits for its session before giving up (issue #181).
 ///
@@ -190,8 +188,11 @@ struct State {
     session_id: Option<String>,
     counter: u64,
     buffered: Vec<String>,
-    /// The request the parked `y/N` answers. See the module docs for why this is one field.
-    awaiting: Option<String>,
+    /// Pending (request id, rendered prompt) pairs; `y/N` always answers the displayed front.
+    awaiting: VecDeque<(String, String)>,
+    /// An external retirement can leave an already typed `y` in stdin. Require the next id,
+    /// including when the replacement request arrives after an interval with an empty queue.
+    approval_changed: bool,
     turn_acquired: bool,
     /// A refusal the daemon stamped with **this run's** spawn `requestId`, before any session
     /// existed. Read by [`drive`]'s loop, which ends the run with it.
@@ -351,6 +352,29 @@ impl Session {
         }));
     }
 
+    /// Called under the same lock that changes the front, before stdin can answer it.
+    fn show_permission(&self, state: &State) {
+        if let Some((id, prompt)) = state.awaiting.front() {
+            let answer = if state.approval_changed {
+                format!("y {}", approval_text(&serde_json::to_string(id).expect("string JSON")))
+            } else {
+                "y".to_string()
+            };
+            (self.stderr)(&format!("{prompt} — approve? [{answer}/N]"));
+        }
+    }
+
+    fn retire_permission(state: &mut State, request_id: &str) -> bool {
+        if let Some(index) = state.awaiting.iter().position(|(id, _)| id == request_id) {
+            state.awaiting.remove(index);
+            if index == 0 {
+                state.approval_changed = true;
+                return true;
+            }
+        }
+        false
+    }
+
     /// The `onEvent` body, verbatim in order.
     fn on_event(&self, event: &DaemonEvent) {
         if let DaemonEvent::Turn(turn) = event {
@@ -401,6 +425,11 @@ impl Session {
             }
             return;
         }
+        match Self::ready(&self.state.lock().expect("session state")) {
+            Some(id) if id != session_event.session_id => return,
+            None if matches!(kind, EventKind::PermissionRequest | EventKind::PermissionWithdrawn | EventKind::ApprovalResolved) => return,
+            _ => {}
+        }
         if kind == EventKind::PermissionRequest {
             let request_id = or_empty(field(d, "requestId"));
             match self.permissions {
@@ -413,52 +442,52 @@ impl Session {
                     self.respond(&state, &request_id, PermissionDecisionDecision::Deny);
                 }
                 PermissionPolicy::Prompt => {
-                    // Parked **before** the prompt is printed, and the order is the whole point.
-                    //
-                    // Node cannot get this wrong: its event callback runs to completion before the
-                    // input loop resumes, so "print" and "record" are one step whatever their
-                    // order. Here the reader is a concurrent task, and printing first opens a
-                    // window in which the user can already see `approve? [y/N]`, type `y`, and have
-                    // the input loop find nothing awaiting an answer -- sending it to the agent as
-                    // ordinary input while the permission stays parked forever.
-                    self.state.lock().expect("session state").awaiting = Some(request_id);
-                    (self.stderr)(&format!("{} — approve? [y/N]", format_event(session_event)));
+                    let mut state = self.state.lock().expect("session state");
+                    if !state.awaiting.iter().any(|(id, _)| id == &request_id) {
+                        let prompt = format_event(session_event);
+                        state.awaiting.push_back((request_id, prompt));
+                        if state.awaiting.len() == 1 {
+                            self.show_permission(&state);
+                        }
+                    }
                 }
             }
             return;
         }
         if kind == EventKind::PermissionWithdrawn {
             let request_id = or_empty(field(d, "requestId"));
-            // Cleared before it is announced, for the reason the prompt above is recorded before it
-            // is printed: between the two, a concurrently typed `y` would be answered against a
-            // request the daemon has already withdrawn.
-            {
-                let mut state = self.state.lock().expect("session state");
-                if state.awaiting.as_deref() == Some(request_id.as_str()) {
-                    state.awaiting = None;
-                }
-            }
+            let mut state = self.state.lock().expect("session state");
+            let changed = Self::retire_permission(&mut state, &request_id);
             // Said out loud, because the alternative is a prompt that silently stops meaning
             // anything: a user who has been staring at `? Bash — approve? [y/N]` for ten minutes
             // needs to be told the question was taken away, not left to discover it by answering.
             (self.stderr)(&format!(
-                "↩ {request_id} withdrawn: {}",
-                or_else(field(d, "reason"), "it can no longer be answered")
+                "↩ {} withdrawn: {}",
+                approval_text(&request_id),
+                approval_text(&or_else(field(d, "reason"), "it can no longer be answered"))
             ));
+            if changed {
+                self.show_permission(&state);
+            }
             return;
         }
         if kind == EventKind::ApprovalResolved {
+            let mut state = self.state.lock().expect("session state");
+            let changed = Self::retire_permission(&mut state, &or_empty(field(d, "requestId")));
             // Somebody else's decision is news; this run's own is not.
-            if strictly_equals(field(d, "userId"), &self.user_id) {
+            if !changed && strictly_equals(field(d, "userId"), &self.user_id) {
                 return;
             }
             let verb =
                 if strictly_equals(field(d, "decision"), "allow") { "approved" } else { "denied" };
             (self.stdout)(&format!(
                 "{} {verb} {}",
-                or_chain(field(d, "name"), field(d, "userId"), "?"),
-                or_empty(field(d, "requestId"))
+                approval_text(&or_chain(field(d, "name"), field(d, "userId"), "?")),
+                approval_text(&or_empty(field(d, "requestId")))
             ));
+            if changed {
+                self.show_permission(&state);
+            }
             return;
         }
         if kind == EventKind::Error {
@@ -684,15 +713,35 @@ async fn drive(
         // The lock is taken once per line and released before the next `await`, which is the
         // closest Rust gets to the TypeScript's "nothing else runs until I yield".
         let mut state = session.state.lock().expect("session state");
-        if let Some(request_id) = state.awaiting.take() {
+        let approval_id = line.trim().split_once(char::is_whitespace)
+            .filter(|(answer, _)| is_yes(answer))
+            .and_then(|(_, id)| serde_json::from_str::<String>(id.trim()).ok());
+        if let Some((request_id, _)) = state.awaiting.front() {
+            let explicit_yes = approval_id.as_ref() == Some(request_id);
+            if state.approval_changed && !explicit_yes
+                && !matches!(line.trim().to_ascii_lowercase().as_str(), "" | "n" | "no")
+            {
+                (session.stderr)("The previous approval ended elsewhere. Include the displayed request id to approve this command.");
+                session.show_permission(&state);
+                continue;
+            }
+            let (request_id, _) = state.awaiting.pop_front().expect("pending approval");
             // `/^y(es)?$/i.test(line.trim())` — anchored, case-insensitive, and `yes` or `y` only.
             // `.trim()` is JavaScript's, which strips whitespace at both ends.
-            let decision = if is_yes(&line) {
+            let decision = if is_yes(&line) || explicit_yes {
                 PermissionDecisionDecision::Allow
             } else {
                 PermissionDecisionDecision::Deny
             };
             session.respond(&state, &request_id, decision);
+            if explicit_yes {
+                state.approval_changed = false;
+            }
+            session.show_permission(&state);
+            continue;
+        }
+        if state.approval_changed && (is_yes(&line) || approval_id.is_some()) {
+            (session.stderr)("That approval has ended; there is no pending command to approve.");
             continue;
         }
         if Session::ready(&state).is_none() {
@@ -1302,6 +1351,184 @@ mod tests {
         harness.end().await;
     }
 
+    #[tokio::test]
+    async fn simultaneous_approvals_queue_without_overwriting_or_forwarding_answers() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Prompt, false);
+        flush().await;
+        client.emit(&spawned("s-1"));
+        for request in ["r-1", "r-2", "r-2", "r-3"] {
+            client.emit(&session_event("s-1", EventKind::PermissionRequest,
+                json!({"requestId": request, "tool": request, "input": {"command": request}})));
+        }
+        flush().await;
+        assert_eq!(harness.errs().iter().filter(|s| s.contains("approve?")).count(), 1);
+        for answer in ["yes", "no", "y"] {
+            harness.line(answer);
+        }
+        flush().await;
+        let prompts: Vec<_> = harness.errs().into_iter().filter(|s| s.contains("approve?")).collect();
+        assert_eq!(prompts.len(), 3);
+        for (index, prompt) in prompts.iter().enumerate() {
+            assert!(prompt.contains(&format!("r-{}", index + 1)));
+        }
+        let decisions: Vec<_> = client.sent().into_iter()
+            .filter(|c| c["type"] == "permission.decision")
+            .map(|c| (c["requestId"].clone(), c["decision"].clone())).collect();
+        assert_eq!(decisions, vec![(json!("r-1"), json!("allow")),
+            (json!("r-2"), json!("deny")), (json!("r-3"), json!("allow"))]);
+        assert!(client.find("session.input").is_none());
+        harness.end().await;
+    }
+
+    #[tokio::test]
+    async fn withdrawn_and_resolved_approvals_retire_only_the_matching_queue_entry() {
+        for (kind, user_id) in [(EventKind::PermissionWithdrawn, "u-2"),
+            (EventKind::ApprovalResolved, "u-2"), (EventKind::ApprovalResolved, "u")] {
+            let client = Arc::new(FakeTransport::default());
+            let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Prompt, false);
+            flush().await;
+            client.emit(&spawned("s-1"));
+            for id in ["r-1", "r-2", "r-3"] {
+                client.emit(&session_event("s-1", EventKind::PermissionRequest,
+                    json!({"requestId": id, "tool": id})));
+            }
+            for id in ["r-2", "unknown"] {
+                client.emit(&session_event("s-1", kind,
+                    json!({"requestId": id, "userId": user_id, "decision": "allow"})));
+            }
+            flush().await;
+            assert_eq!(harness.errs().iter().filter(|s| s.contains("approve?")).count(), 1);
+            // The repeated resolution is an echo, not a second advancement.
+            for _ in 0..2 {
+                client.emit(&session_event("s-1", kind,
+                    json!({"requestId": "r-1", "userId": user_id, "decision": "allow"})));
+            }
+            flush().await;
+            let prompts: Vec<_> = harness.errs().into_iter().filter(|s| s.contains("approve?")).collect();
+            assert_eq!(prompts.len(), 2);
+            assert!(prompts[1].contains("r-3"));
+            harness.line("yes \"r-3\"");
+            flush().await;
+            assert_eq!(client.find("permission.decision").map(|c| c["requestId"].clone()), Some(json!("r-3")));
+            assert!(client.find("session.input").is_none());
+            harness.end().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn approval_broadcasts_from_other_sessions_cannot_be_answered_or_retire_ours() {
+        for policy in [PermissionPolicy::Prompt, PermissionPolicy::Allow, PermissionPolicy::Deny] {
+            let client = Arc::new(FakeTransport::default());
+            let mut harness = start(Arc::clone(&client),
+                RunSessionStart::Attach {session_id: "mine".to_string()}, policy, false);
+            flush().await;
+            client.emit(&session_event("other", EventKind::PermissionRequest,
+                json!({"requestId": "same-id", "tool": "foreign"})));
+            flush().await;
+            assert!(harness.errs().iter().all(|s| !s.contains("approve?")));
+            assert!(client.find("permission.decision").is_none());
+            client.emit(&session_event("mine", EventKind::PermissionRequest,
+                json!({"requestId": "same-id", "tool": "own"})));
+            for kind in [EventKind::PermissionWithdrawn, EventKind::ApprovalResolved] {
+                client.emit(&session_event("other", kind,
+                    json!({"requestId": "same-id", "userId": "u", "decision": "allow"})));
+            }
+            flush().await;
+            if matches!(policy, PermissionPolicy::Prompt) {
+                harness.line("yes");
+                flush().await;
+            }
+            assert_eq!(client.sent().iter().filter(|c| c["type"] == "permission.decision").count(), 1);
+            assert_eq!(client.find("permission.decision").unwrap()["sessionId"], json!("mine"));
+            assert!(client.find("session.input").is_none());
+            harness.end().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_external_retirement_requires_the_new_id_even_across_an_empty_queue() {
+        for delayed in [false, true] {
+            let client = Arc::new(FakeTransport::default());
+            let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Prompt, false);
+            flush().await;
+            client.emit(&spawned("s-1"));
+            client.emit(&session_event("s-1", EventKind::PermissionRequest,
+                json!({"requestId": "old", "tool": "old"})));
+            if !delayed {
+                client.emit(&session_event("s-1", EventKind::PermissionRequest,
+                    json!({"requestId": "New", "tool": "new"})));
+            }
+            client.emit(&session_event("s-1", EventKind::PermissionWithdrawn,
+                json!({"requestId": "old", "reason": "expired"})));
+            harness.line("y");
+            flush().await;
+            assert!(client.find("permission.decision").is_none());
+            assert!(client.find("session.input").is_none());
+            if delayed {
+                client.emit(&session_event("s-1", EventKind::PermissionRequest,
+                    json!({"requestId": "New", "tool": "new"})));
+            }
+            for answer in ["yes", "y \"new\"", "y \"old\""] {
+                harness.line(answer);
+            }
+            flush().await;
+            assert!(client.find("permission.decision").is_none());
+            assert!(harness.errs().last().unwrap().contains("approve? [y \"New\"/N]"));
+            harness.line("yes \"New\"");
+            flush().await;
+            assert_eq!(client.find("permission.decision").unwrap()["requestId"], "New");
+            client.emit(&session_event("s-1", EventKind::PermissionRequest,
+                json!({"requestId": "last", "tool": "last"})));
+            harness.line("y");
+            flush().await;
+            assert_eq!(client.sent().iter().filter(|c| c["type"] == "permission.decision").count(), 2);
+            harness.end().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn foreign_transcript_events_do_not_mix_with_the_attached_session() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness = start(Arc::clone(&client),
+            RunSessionStart::Attach {session_id: "mine".to_string()}, PermissionPolicy::Prompt, false);
+        flush().await;
+        for id in ["other", "mine"] {
+            client.emit(&session_event(id, EventKind::AssistantText, json!({"text": id})));
+            client.emit(&session_event(id, EventKind::Error, json!({"message": id})));
+        }
+        assert!(harness.out().iter().all(|s| !s.contains("other")));
+        assert!(harness.errs().iter().all(|s| !s.contains("other")));
+        assert!(harness.out().iter().any(|s| s.contains("mine")));
+        harness.end().await;
+    }
+
+    #[tokio::test]
+    async fn stale_denials_do_not_rearm_bare_approval_and_retired_explicit_answers_are_not_chat() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Prompt, false);
+        flush().await;
+        client.emit(&spawned("s-1"));
+        for id in ["A", "B", "C"] {
+            client.emit(&session_event("s-1", EventKind::PermissionRequest,
+                json!({"requestId": id, "tool": id})));
+        }
+        client.emit(&session_event("s-1", EventKind::PermissionWithdrawn, json!({"requestId": "A"})));
+        harness.line("n");
+        harness.line("y");
+        flush().await;
+        let decisions: Vec<_> = client.sent().into_iter()
+            .filter(|c| c["type"] == "permission.decision").collect();
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0]["requestId"], "B");
+        assert_eq!(decisions[0]["decision"], "deny");
+        client.emit(&session_event("s-1", EventKind::PermissionWithdrawn, json!({"requestId": "C"})));
+        harness.line("yes \"C\"");
+        flush().await;
+        assert!(client.find("session.input").is_none());
+        harness.end().await;
+    }
+
     /// `session-client.test.ts`: "auto-allows and auto-denies permission requests per policy".
     #[tokio::test]
     async fn a_policy_of_allow_or_deny_answers_every_request_without_asking() {
@@ -1395,11 +1622,10 @@ mod tests {
         harness.line("y");
         flush().await;
         assert_eq!(client.find("permission.decision"), None);
-        assert_eq!(
-            client.find("session.input").map(|c| c["text"].clone()),
-            Some(json!("y")),
-            "the next line is the user's message again"
-        );
+        assert!(client.find("session.input").is_none(), "a stale approval is not chat input");
+        harness.line("continue the task");
+        flush().await;
+        assert_eq!(client.find("session.input").unwrap()["text"], "continue the task");
         harness.end().await;
     }
 

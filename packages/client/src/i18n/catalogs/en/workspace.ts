@@ -97,6 +97,7 @@ export const workspace = {
     agentWaiting: "Waiting for the engine.",
     /** The roster has not answered yet, so every agent's state is unknown - said, not left blank. */
     agentChecking: "Asking this machine what it can run…",
+    agentReadFailed: "Could not check the agents on this machine.",
     /** Never composed: `reason` is the daemon's own sentence about why it cannot launch the vendor. */
     agentMissing: "{{vendor}} is not installed — {{reason}}",
     /**

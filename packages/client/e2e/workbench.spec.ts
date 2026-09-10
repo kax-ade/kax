@@ -1470,7 +1470,7 @@ test.describe("markdown view modes", () => {
     await expect(page.locator(".tab.dirty")).toHaveCount(1);
     // Repainted from the same model, so the edit is visible on both sides at once.
     await expect(pane(page).locator("h1")).toContainText("edited");
-    await page.keyboard.press("Control+Z");
+    await page.keyboard.press("ControlOrMeta+Z");
     await expect(page.locator(".tab.dirty")).toHaveCount(0);
     await expect(pane(page).locator("h1")).toHaveText("Bundle budgets");
   });

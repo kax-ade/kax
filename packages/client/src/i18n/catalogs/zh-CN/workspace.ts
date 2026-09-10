@@ -60,6 +60,7 @@ export const workspace = {
     agentDone: "已就绪。",
     agentWaiting: "等待引擎。",
     agentChecking: "正在询问这台机器能运行什么…",
+    agentReadFailed: "无法检查这台机器上的智能体。",
     agentMissing: "{{vendor}} 未安装 — {{reason}}",
     agentSignedOut: "{{vendor}} 已安装，但 CADRE 没有找到它的登录信息。",
     agentReady: "{{vendor}} 已配置。",
