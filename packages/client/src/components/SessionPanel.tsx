@@ -1806,9 +1806,20 @@ export function SessionPanel({
         <McpStrip events={events} onOpen={() => void openMcpPane()} />
         <AgentBoard sessionId={sessionId} events={events} />
         {/*
-          Below the board: the plan and the Task-tool rows above are what the *model* decided; these are
-          sessions a *person* started from here, each openable beside this chat. Reads the roster, not
-          the transcript. Renders `null` inside a subagent's own pane.
+          Below the board, and **disjoint from it**: the board is the history of what this session
+          delegated, the strip is what is running right now, each row openable beside this chat.
+          They used to overlap -- a running child drew a row on both, one line above the other, and
+          each surface counted it in its own summary -- so `stripOwnsSubagentRow`/`stripOwnsShellRow`
+          in `transcript/board.ts` draw the boundary and the board filters by its negation.
+
+          Needs both inputs: the transcript says what was delegated and whether it is still running,
+          the roster supplies the child session behind the row. A running delegation the roster has
+          not adopted yet therefore stays on the *board* until discovery catches up, rather than
+          falling out of both.
+
+          Both surfaces render inside a **subagent's** pane as well, and must: a subagent of a
+          subagent is real work, and so is its background shell. Suppressing the strip there is what
+          would make the pair leaky, since everything it owns the board no longer draws.
         */}
         <SubagentStrip sessionId={sessionId} events={events} />
         <SendFailureNotice sessionId={sessionId} />

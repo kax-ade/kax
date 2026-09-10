@@ -6,7 +6,16 @@ import { useT } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
 import { subagentsOf } from "../../store/subagents.js";
 import { openShell, openSubagent } from "../openSubagent.js";
-import { agentBoard, attachSubagentSessions, planProgress, PLAN_MARK, type ShellRow, type SubagentRow } from "./board.js";
+import {
+  agentBoard,
+  attachSubagentSessions,
+  planProgress,
+  PLAN_MARK,
+  stripOwnsShellRow,
+  stripOwnsSubagentRow,
+  type ShellRow,
+  type SubagentRow,
+} from "./board.js";
 
 /**
  * The plan, the sub-agents and the background shells, in one collapsible strip above the activity
@@ -48,12 +57,20 @@ export function AgentBoard({
   // Same memo bargain as `ActivityLine`: `insertBySeq` returns the same array when nothing changed.
   const board = useMemo(() => agentBoard(events), [events]);
   const children = useSessionState(useShallow((s) => subagentsOf(s.sessions.values(), sessionId)));
-  const rows = useMemo(() => attachSubagentSessions(board.subagents, children), [board, children]);
-  const shells = board.shells;
+  // What the strip below draws is **not** drawn here as well: see `stripOwnsSubagentRow`. The board
+  // is the history of what was delegated, the strip is what is running now, and listing a running
+  // child on both put the same row - and the same count - on screen twice.
+  const rows = useMemo(
+    () => attachSubagentSessions(board.subagents, children).filter((row) => !stripOwnsSubagentRow(row)),
+    [board, children],
+  );
+  const shells = board.shells.filter((row) => !stripOwnsShellRow(row));
 
   const plan = board.plan;
+  // The rows left after that filter, so the collapsed line does not state a count the strip is
+  // about to state again. Only a delegation whose child the roster has not adopted can still be
+  // running here; every shell that is left has finished, which is why there is no count for them.
   const running = rows.filter((row) => row.status === "running").length;
-  const shellsRunning = shells.filter((row) => row.status === "running").length;
   if (plan === undefined && rows.length === 0 && shells.length === 0) return null;
 
   const progress = plan === undefined ? undefined : planProgress(plan);
@@ -68,11 +85,7 @@ export function AgentBoard({
       : running > 0
         ? t("session.agent.boardAgentsRunning", { count: running })
         : t("session.agent.boardAgentsDone", { count: rows.length }),
-    shells.length === 0
-      ? undefined
-      : shellsRunning > 0
-        ? t("session.shells.boardRunning", { count: shellsRunning })
-        : t("session.shells.boardDone", { count: shells.length }),
+    shells.length === 0 ? undefined : t("session.shells.boardDone", { count: shells.length }),
   ]
     .filter((part) => part !== undefined)
     .join(" · ");

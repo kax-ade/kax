@@ -386,8 +386,6 @@ export const session = {
   },
 
   shells: {
-    boardRunning_one: "{{count}} 个后台命令运行中",
-    boardRunning_other: "{{count}} 个后台命令运行中",
     boardDone_one: "{{count}} 个后台命令已结束",
     boardDone_other: "{{count}} 个后台命令已结束",
     running_one: "{{count}} 个后台命令运行中",
