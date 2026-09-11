@@ -1061,6 +1061,20 @@ impl Router {
                     "没有待继续的任务，请选择上传或拉取。",
                 ));
             }
+            if state.phase == "conflicts" && matches!(action, "upload" | "push" | "pull") {
+                // Legacy three-way conflict records remain on disk for recovery, but
+                // a new explicit overwrite direction starts a fresh operation.
+                state
+                    .log
+                    .push("旧冲突任务已保留；按新的覆盖方向重新开始".into());
+                state.phase = "idle".into();
+                state.operation = None;
+                state.server_job = None;
+                state.server_status = None;
+                state.scope = None;
+                state.local_apply_status = None;
+                state.conflicts.clear();
+            }
             if state.phase == "conflicts" && (action != "resume" || !state.conflicts.is_empty()) {
                 return Err(fail("CONFLICTS", "先解决所有冲突，再继续。"));
             }
