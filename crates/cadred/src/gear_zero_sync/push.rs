@@ -85,7 +85,7 @@ impl Router {
             return Err(fail("SOURCE_EMPTY", "项目没有可上传的源码文件。"));
         }
         let files: Vec<Value> = files.iter().map(|f| json!({"kind":"source","path":f.path,"sha256":f.sha256,"size":f.size,"mode":f.mode})).collect();
-        let mut manifest = json!({"mode":"source","operationId":state.operation,"expectedHead":state.head,"replaceSource":true,"build":state.build,"presentation":state.presentation,"files":files});
+        let mut manifest = json!({"mode":"source","operationId":state.operation,"expectedHead":state.head,"replaceSource":true,"build":state.build,"presentation":state.presentation.as_ref().map(presentation::Presentation::cloud_value),"files":files});
         if let Some(scope) = &state.scope {
             manifest["sourceIgnore"] = scope.manifest();
         }

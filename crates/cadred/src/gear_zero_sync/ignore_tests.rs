@@ -41,8 +41,8 @@ fn rules_skip_untracked_generated_directories_and_stats_count_whole_ignored_tree
         b"not read, only size counted",
     );
     let stats = ignore::stats(dir.path(), &rules(), &build, &BTreeSet::new()).unwrap();
-    assert_eq!(stats["excludedFiles"], 2);
-    assert_eq!(stats["bytes"], 32);
+    assert_eq!(stats["excludedFiles"], 5);
+    assert_eq!(stats["bytes"], 68);
     put(dir.path(), FILE, &[0xff]);
     assert_eq!(
         Rules::read_for(dir.path(), &build, &BTreeSet::new())
@@ -568,5 +568,27 @@ fn changed_rule_file_requires_a_new_operation() {
         .unwrap_err()
         .code,
         "LOCAL_CHANGED"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn inaccessible_excluded_directories_return_an_explicit_lower_bound() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path(), "index.html", b"source");
+    put(dir.path(), "node_modules/unreadable/cache.bin", b"cache");
+    let excluded = dir.path().join("node_modules/unreadable");
+    std::fs::set_permissions(&excluded, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let result = ignore::stats(dir.path(), &Rules::default(), &build(), &BTreeSet::new());
+    std::fs::set_permissions(&excluded, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let stats = result.unwrap();
+    assert_eq!(stats["truncated"], true);
+    assert_eq!(stats["unreadable"], true);
+    assert_eq!(
+        scan(dir.path(), &build(), false, &BTreeSet::new())
+            .unwrap()
+            .len(),
+        1
     );
 }
