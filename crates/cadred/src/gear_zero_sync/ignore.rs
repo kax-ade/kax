@@ -479,7 +479,7 @@ pub fn reconcile(base: &Rules, local: &Rules, cloud: &Rules) -> (Rules, Vec<Stri
     (result, conflicts)
 }
 
-/// Opt-in stats may descend into excluded directories; synchronization prunes them.
+/// Bounded preview stats may descend into excluded directories; synchronization prunes them.
 pub fn stats(
     root: &Path,
     rules: &Rules,
@@ -489,35 +489,60 @@ pub fn stats(
     let mut matcher = Matcher::new(rules)?;
     let (mut files, mut bytes, mut visited) = (0u64, 0u64, 0u64);
     let mut queue = vec![(root.to_owned(), false)];
+    let mut unreadable = false;
     while let Some((dir, parent_ignored)) = queue.pop() {
-        for entry in std::fs::read_dir(dir).map_err(project::io)? {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(_) => {
+                unreadable = true;
+                continue;
+            }
+        };
+        for entry in entries {
             visited += 1;
             if visited > 100000 {
                 return Ok(
-                    serde_json::json!({"excludedFiles":files,"bytes":bytes,"truncated":true}),
+                    serde_json::json!({"excludedFiles":files,"bytes":bytes,"truncated":true,"unreadable":unreadable}),
                 );
             }
-            let entry = entry.map_err(project::io)?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) => {
+                    unreadable = true;
+                    continue;
+                }
+            };
             let path = entry.path();
             let rel = path
                 .strip_prefix(root)
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
-            if !parent_ignored && project::safe(&rel).is_err() {
-                continue;
-            }
-            let kind = entry.file_type().map_err(project::io)?;
-            let excluded = parent_ignored || matcher.excludes(&rel, kind.is_dir())?;
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(_) => {
+                    unreadable = true;
+                    continue;
+                }
+            };
+            let excluded = parent_ignored
+                || project::safe(&rel).is_err()
+                || matcher.excludes(&rel, kind.is_dir())?
+                || !project::selected_source(&rel, build, tracked);
             if kind.is_dir() {
                 if excluded || project::selected_source(&rel, build, tracked) {
                     queue.push((path, excluded));
                 }
             } else if kind.is_file() && excluded {
                 files += 1;
-                bytes = bytes.saturating_add(entry.metadata().map_err(project::io)?.len());
+                match entry.metadata() {
+                    Ok(metadata) => bytes = bytes.saturating_add(metadata.len()),
+                    Err(_) => unreadable = true,
+                }
             }
         }
     }
-    Ok(serde_json::json!({"excludedFiles":files,"bytes":bytes,"truncated":false}))
+    Ok(
+        serde_json::json!({"excludedFiles":files,"bytes":bytes,"truncated":unreadable,"unreadable":unreadable}),
+    )
 }

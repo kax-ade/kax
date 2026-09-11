@@ -19,6 +19,8 @@ impl Router {
                 _ => return Err(fail("PRESENTATION", "玩法简介无效。")),
             },
             localized_titles: BTreeMap::new(),
+            supported_languages: vec![],
+            detected_from: None,
         };
         preview.validate()?;
         let token = self.secret(server, "token");
@@ -61,9 +63,27 @@ pub struct Presentation {
     pub description: String,
     #[serde(default)]
     pub localized_titles: BTreeMap<String, String>,
+    #[serde(default)]
+    pub supported_languages: Vec<String>,
+    #[serde(default)]
+    pub detected_from: Option<String>,
 }
 
 impl Presentation {
+    /// Detection hints are local UI metadata, not part of the cloud sync contract.
+    pub fn cloud_value(&self) -> Value {
+        json!({"title":self.title,"language":self.language,"description":self.description,"localizedTitles":self.localized_titles})
+    }
+
+    pub fn rename(&mut self, title: String) {
+        for name in self.localized_titles.values_mut() {
+            if name == &self.title {
+                *name = title.clone();
+            }
+        }
+        self.title = title;
+        self.detected_from = None;
+    }
     pub fn validate(&mut self) -> Result<()> {
         self.title = self.title.trim().into();
         self.description = self.description.trim().into();
@@ -88,6 +108,21 @@ impl Presentation {
         }
         self.localized_titles
             .insert(self.language.clone(), self.title.clone());
+        for language in LANGUAGES {
+            self.localized_titles
+                .entry((*language).into())
+                .or_insert_with(|| self.title.clone());
+        }
+        if self
+            .supported_languages
+            .iter()
+            .any(|lang| !LANGUAGES.contains(&lang.as_str()))
+            || self.detected_from.as_deref().is_some_and(|source| {
+                !["project.godot", "index.html", "package.json", "README.md"].contains(&source)
+            })
+        {
+            return Err(fail("PRESENTATION", "项目识别信息无效。"));
+        }
         Ok(())
     }
 }
@@ -126,12 +161,18 @@ fn language(title: &str) -> &'static str {
 
 pub fn detect(root: &Path) -> Presentation {
     let godot = read(root, "project.godot");
+    let mut detected_from = None;
     let mut title = godot
         .lines()
         .filter_map(|line| line.trim().split_once('='))
         .find(|(key, _)| key.trim() == "config/name")
         .and_then(|(_, value)| serde_json::from_str::<String>(value.trim()).ok())
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    if !title.is_empty() {
+        detected_from = Some("project.godot".into());
+    }
     if title.is_empty() {
         let html = read(root, "index.html");
         let lower = html.to_ascii_lowercase();
@@ -145,13 +186,23 @@ pub fn detect(root: &Path) -> Presentation {
                         .replace("&#39;", "'")
                         .replace("&lt;", "<")
                         .replace("&gt;", ">");
+                    detected_from = Some("index.html".into());
                 }
             }
         }
     }
     let package: Value = serde_json::from_str(&read(root, "package.json")).unwrap_or(Value::Null);
     if title.is_empty() {
-        title = package["productName"].as_str().unwrap_or_default().into();
+        title = package["productName"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| package["name"].as_str())
+            .unwrap_or_default()
+            .trim()
+            .into();
+        if !title.is_empty() {
+            detected_from = Some("package.json".into());
+        }
     }
     let readme = read(root, "README.md");
     let heading = readme
@@ -165,6 +216,9 @@ pub fn detect(root: &Path) -> Presentation {
         .collect();
     if title.is_empty() {
         title = names.first().copied().unwrap_or_default().into();
+        if !title.is_empty() {
+            detected_from = Some("README.md".into());
+        }
     }
     title = title.chars().take(40).collect();
     let mut localized_titles = BTreeMap::new();
@@ -184,12 +238,42 @@ pub fn detect(root: &Path) -> Presentation {
         .chars()
         .take(2000)
         .collect();
+    if !title.is_empty() {
+        localized_titles.insert(language(&title).into(), title.clone());
+        for language in LANGUAGES {
+            localized_titles
+                .entry((*language).into())
+                .or_insert_with(|| title.clone());
+        }
+    }
+    let supported_languages = detect_languages(root);
     Presentation {
         language: language(&title).into(),
         title,
         description,
         localized_titles,
+        supported_languages,
+        detected_from,
     }
+}
+
+fn detect_languages(root: &Path) -> Vec<String> {
+    let catalog = read(root, "locales/catalog.json");
+    let Ok(value) = serde_json::from_str::<Value>(&catalog) else {
+        return vec![];
+    };
+    let Some(entries) = value.as_object() else {
+        return vec![];
+    };
+    LANGUAGES
+        .iter()
+        .filter(|language| {
+            entries
+                .values()
+                .any(|entry| entry.get(**language).is_some())
+        })
+        .map(|language| (*language).into())
+        .collect()
 }
 
 #[cfg(test)]
@@ -351,6 +435,28 @@ mod tests {
         assert_eq!(p.title, "鱼塘小馆");
         assert_eq!(p.localized_titles["en"], "Pond & Plate");
         assert_eq!(p.description, "钓鱼、做菜。");
+    }
+    #[test]
+    fn graveyard_title_and_six_languages_keep_source_names() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("project.godot"),
+            "[application]\nconfig/name=\"GRAVEYARD SHIFT\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.path().join("locales")).unwrap();
+        std::fs::write(root.path().join("locales/catalog.json"), r#"{"start":{"zh":"开始","en":"Start","zh-Hant":"開始","es":"Inicio","ja":"開始","ko":"시작"}}"#).unwrap();
+        let p = detect(root.path());
+        assert_eq!(p.title, "GRAVEYARD SHIFT");
+        assert_eq!(p.detected_from.as_deref(), Some("project.godot"));
+        assert_eq!(p.supported_languages.len(), 6);
+        assert_eq!(p.localized_titles.len(), 6);
+        assert!(p
+            .localized_titles
+            .values()
+            .all(|name| name == "GRAVEYARD SHIFT"));
+        assert!(p.cloud_value().get("detectedFrom").is_none());
+        assert!(p.cloud_value().get("supportedLanguages").is_none());
     }
     #[test]
     fn web_application_title_and_missing_name() {

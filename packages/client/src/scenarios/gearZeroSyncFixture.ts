@@ -16,6 +16,7 @@ export function installGearZeroSyncFixture() {
     binding: { gameId: "fixture_game", title: "鱼塘小馆 · 云端游戏", roomPath: "/coop/fixture", versionId: "fixture_version" },
     log: ["已复制 24 个源码文件", "npm ci · npm run build", "已上传源码和试玩 · 私有版本 3", "可以打开私有房间继续开发。"] };
   let active = false;
+  let project = ".";
   let uploadBlocker: Reply["uploadBlocker"] = null;
   window.__gearZeroUploadBlockerFixture = blocker => { uploadBlocker = blocker; };
   const help = { id: "help_fixture", requesterId: "fixture-requester", requester: { displayName: "小鱼同学", avatarSeed: "little-fish" }, bountyCoins: 350, settlementStatus: "held", gameId: "fixture_room", castleId: "fixture", title: "鱼塘小馆", roomName: "厨房小游戏", engine: "godot", description: "小鱼放进锅后会卡住，希望帮忙修好烹饪流程。", status: "open", helperId: null as string | null, helperName: null as string | null, summary: "", busy: false, createdAt: "2026-09-09T06:00:00Z" };
@@ -35,10 +36,10 @@ export function installGearZeroSyncFixture() {
       if (method === "project.directories") {
         const path = (params as { path: string }).path;
         const directories: Record<string, string[]> = { ".": ["bus-jam", "games", "pond-kitchen"], games: ["鱼塘 小馆"], "games/鱼塘 小馆": [] };
-        return { ok: true, value: { path, directories: directories[path] ?? [] } };
+        return { ok: true, value: { path, workspaceName: state.titleHint || "pond-kitchen", directories: directories[path] ?? [] } };
       }
       if (identity.contributionId === "gear-zero-help.delivery" && state.binding) state.binding.helpRequestId = "help_fixture";
-      if (method === "project.inspect" || method === "task.poll") state.projectId = String((params as { project: string }).project);
+      if (["project.inspect", "task.poll"].includes(method) && project !== (params as { project: string }).project) { project = String((params as { project: string }).project); state.projectId = project; }
       if (method === "task.cancel") { active = false; state.phase = "cancelled"; }
       if (method === "status") return { ok: true, value: { connected: true, name: "Staging Tester", accountId: "fixture-owner", server: state.server, canAssistRooms: true, sourcePush: true, environmentSelection: true, capabilities: { roomAssistance: true } } };
       if (method === "help.list") {
@@ -69,11 +70,13 @@ export function installGearZeroSyncFixture() {
         binding: { gameId: (params as { gameId: string }).gameId, title: "鱼塘小馆 · 云端原作", roomPath: "/coop/cloud-pond" },
         log: ["游戏源码已下载并关联；首次上传前请确认构建配置。"],
       });
-      if (method === "project.configure") Object.assign(state, { configured: true, title: (params as { title: string }).title });
+      if (method === "project.excludedStats") return { ok: true, value: { excludedFiles: 38, bytes: 1048576, truncated: false } };
+      if (method === "project.bind") state.binding = { gameId: (params as { gameId: string }).gameId, title: "Color Cube", roomPath: "/coop/cube", head: "cloud-head" };
+      if (method === "project.configure") Object.assign(state, { configured: true, title: (params as { title: string }).title, presentation: (params as { presentation: State["presentation"] }).presentation });
       if (method === "project.unbind") { state.binding = undefined; state.head = undefined; }
       if (method === "task.start") state.phase = "ready";
       if ((method === "project.inspect" || method === "project.configure") && uploadBlocker) return { ok: true, value: { state: structuredClone(state), uploadBlocker } };
-      return { ok: true, value: { state: structuredClone(state), active, localChanges: 0, cloudChanged: false,
+      return { ok: true, value: { path: `/games/${state.titleHint || "pond-kitchen"}`, workspaceName: state.titleHint || "pond-kitchen", state: structuredClone(state), active, localChanges: 0, cloudChanged: false,
         ...(["project.inspect", "project.configure"].includes(method) ? { uploadBlocker, gitignores: { ".gitignore": "/artifacts/\n" } } : {}),
         files: ["index.html", "package.json", "package-lock.json", "src/game.ts", "vite.config.ts"].map(path => ({ path, size: 1024 })) } };
     },

@@ -606,7 +606,9 @@ impl Router {
             let mut directories = project::directories(Path::new(&workspace.root), path)?;
             let truncated = directories.len() > 1000;
             directories.truncate(1000);
-            return Ok(json!({"path":path,"directories":directories,"truncated":truncated}));
+            return Ok(
+                json!({"path":path,"directories":directories,"truncated":truncated,"workspaceName":Path::new(&workspace.root).file_name().map(|s| s.to_string_lossy())}),
+            );
         }
         if call.method == "task.start" && params["action"] == "download" {
             if self.0.plugin_id != PLUGIN_ID || !params["helpRequestId"].is_null() {
@@ -709,15 +711,29 @@ impl Router {
             );
         }
         if call.method == "project.inspect" {
-            if state.presentation.is_none()
-                && !state.configured
-                && self.0.plugin_id == HELP_PLUGIN_ID
-                && state.server_job.is_none()
+            if state.server_job.is_none()
                 && matches!(state.phase.as_str(), "idle" | "ready" | "cancelled")
             {
-                state.presentation = Some(presentation::detect(&root));
-                state.title = state.presentation.as_ref().unwrap().title.clone();
-                state.configured = false;
+                let detected = presentation::detect(&root);
+                if !state.configured && state.title.is_empty() {
+                    state.title = detected.title.clone();
+                    state.presentation = Some(detected.clone());
+                }
+                if let Some(value) = &mut state.presentation {
+                    value.detected_from = if value.title == detected.title {
+                        detected.detected_from
+                    } else {
+                        None
+                    };
+                    value.supported_languages = detected.supported_languages;
+                } else {
+                    let mut value = detected;
+                    if !state.title.is_empty() && value.title != state.title {
+                        value.rename(state.title.clone());
+                    }
+                    state.title = value.title.clone();
+                    state.presentation = Some(value);
+                }
                 save(&dir.join("state.json"), &state)?;
             }
             let rules = match ignore::require_upload(&root)
@@ -762,7 +778,7 @@ impl Router {
                 }
             }
             return Ok(
-                json!({"state":state,"files":files,"gitignores":rules.files,"uploadBlocker":null,"localChanges":changed,"cloudChanged":cloud["head"].as_str()!=state.head.as_deref()}),
+                json!({"state":state,"path":root,"workspaceName":Path::new(&workspace.root).file_name().map(|s| s.to_string_lossy()),"files":files,"gitignores":rules.files,"uploadBlocker":null,"localChanges":changed,"cloudChanged":cloud["head"].as_str()!=state.head.as_deref()}),
             );
         }
         if matches!(call.method.as_str(), "project.configure" | "project.unbind")
@@ -794,10 +810,26 @@ impl Router {
                     serde_json::from_value(params["presentation"].clone())
                         .map_err(|_| fail("PRESENTATION", "游戏介绍配置无效。"))?;
                 value.validate()?;
+                if let Some(previous) = &state.presentation {
+                    value.supported_languages = previous.supported_languages.clone();
+                    value.detected_from = if value.title == previous.title {
+                        previous.detected_from.clone()
+                    } else {
+                        None
+                    };
+                }
                 state.title = value.title.clone();
                 state.presentation = Some(value);
             } else {
-                state.presentation = None;
+                let mut value = state
+                    .presentation
+                    .clone()
+                    .unwrap_or_else(|| presentation::detect(&root));
+                if value.title != state.title {
+                    value.rename(state.title.clone());
+                }
+                value.validate()?;
+                state.presentation = Some(value);
             }
             state.configured = true;
             save(&dir.join("state.json"), &state)?;
