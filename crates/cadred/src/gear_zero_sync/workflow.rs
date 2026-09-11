@@ -269,6 +269,121 @@ async fn command(
     }
     Ok(())
 }
+// A project theme loads before Godot imports its textures/fonts. Only retry
+// that loader-error chain when every referenced file now exists. In particular,
+// a first-pass script/importer error must not disappear behind a warm-cache run.
+// These diagnostic shapes come from the supported official Godot 4.7 editor.
+fn imported_theme_can_reload(root: &Path) -> bool {
+    use std::io::{BufRead, Read};
+    let Ok(file) = std::fs::File::open(root.join(".gear-zero/build.stderr.log")) else {
+        return false;
+    };
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = String::new();
+    let exists = |resource: &str| {
+        resource.strip_prefix("res://").is_some_and(|path| {
+            crate::godot_play::projects::contained(root, path).is_ok_and(|path| path.is_file())
+        })
+    };
+    let mut missing_import = false;
+    let mut custom_theme = false;
+    loop {
+        line.clear();
+        let Ok(length) = (&mut reader).take(65537).read_line(&mut line) else {
+            return false;
+        };
+        if length == 0 {
+            break;
+        }
+        // Bound individual diagnostics without dropping later errors from a
+        // large project's log. An oversized or invalid line declines recovery.
+        if length > 65536 {
+            return false;
+        }
+        let line = line.trim_end_matches(['\r', '\n']).trim_start();
+        if line.starts_with("SCRIPT ERROR:")
+            || line.starts_with("USER ERROR:")
+            || line.starts_with("USER SCRIPT ERROR:")
+        {
+            return false;
+        }
+        let Some(error) = line.strip_prefix("ERROR:") else {
+            continue;
+        };
+        let error = error.trim_start();
+        let resource = if let Some(path) = error
+            .strip_prefix("Cannot open file '")
+            .and_then(|s| s.strip_suffix("'."))
+            .or_else(|| {
+                error
+                    .strip_prefix("Unable to open file: ")
+                    .and_then(|s| s.strip_suffix('.'))
+            }) {
+            if !path.starts_with("res://.godot/imported/") {
+                return false;
+            }
+            missing_import = true;
+            path
+        } else if let Some(path) = error
+            .strip_prefix("Failed loading resource: ")
+            .and_then(|s| s.strip_suffix('.'))
+        {
+            path
+        } else if let Some(path) = error
+            .strip_prefix("Error loading custom project theme '")
+            .and_then(|s| s.strip_suffix('\''))
+        {
+            custom_theme = true;
+            path
+        } else if let Some((location, path)) =
+            error.split_once(" - Parse Error: [ext_resource] referenced non-existent resource at: ")
+        {
+            let Some((source, line)) = location.rsplit_once(':') else {
+                return false;
+            };
+            if line.parse::<usize>().is_err() || !exists(source) {
+                return false;
+            }
+            let Some(path) = path.strip_suffix('.') else {
+                return false;
+            };
+            path
+        } else {
+            return false;
+        };
+        if !exists(resource) {
+            return false;
+        }
+    }
+    missing_import && custom_theme
+}
+
+async fn import_godot(root: &Path, engine: &Path, dir: &Path, state: &mut State) -> Result<()> {
+    let args = ["--headless", "--path", ".", "--import"];
+    match command(root, engine, &args, dir, state).await {
+        Err(error) if error.code == "BUILD_DEPENDENCY" && imported_theme_can_reload(root) => {
+            for (from, to) in [
+                ("build.log", "import-first.log"),
+                ("build.stderr.log", "import-first.stderr.log"),
+            ] {
+                std::fs::copy(
+                    root.join(".gear-zero").join(from),
+                    root.join(".gear-zero").join(to),
+                )
+                .map_err(io)?;
+            }
+            phase(
+                dir,
+                state,
+                "building",
+                "Godot 首次导入已生成缺失缓存，正在复检项目资源",
+            )?;
+            command(root, engine, &args, dir, state).await
+        }
+        result => result,
+    }
+}
+
 async fn build(root: &Path, dir: &Path, state: &mut State, godot: Option<&str>) -> Result<PathBuf> {
     phase(dir, state, "building", "正在构建固定源码快照")?;
     match state.build.kind.as_str() {
@@ -313,14 +428,7 @@ async fn build(root: &Path, dir: &Path, state: &mut State, godot: Option<&str>) 
                 return Err(fail("OUTPUT_DIR", "Godot 导出目录必须与源码根目录分开。"));
             }
             std::fs::create_dir_all(&output).map_err(io)?;
-            command(
-                root,
-                &engine,
-                &["--headless", "--path", ".", "--import"],
-                dir,
-                state,
-            )
-            .await?;
+            import_godot(root, &engine, dir, state).await?;
             let target = output.join("index.html");
             command(
                 root,
@@ -394,6 +502,158 @@ async fn build(root: &Path, dir: &Path, state: &mut State, godot: Option<&str>) 
 #[cfg(test)]
 mod packaging_smoke {
     use super::*;
+
+    #[cfg(unix)]
+    fn cold_theme_fixture(root: &Path, extra_error: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::write(root.join("project.godot"), "config_version=5\n[application]\nrun/main_scene=\"res://main.tscn\"\n[rendering]\nrenderer/rendering_method=\"gl_compatibility\"\n").unwrap();
+        std::fs::write(
+            root.join("export_presets.cfg"),
+            "[preset.0]\nname=\"Web\"\nplatform=\"Web\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("font.otf"), "font source").unwrap();
+        std::fs::write(root.join("theme.tres"), "theme source").unwrap();
+        std::fs::write(root.join("diagnostics"), format!("ERROR: Cannot open file 'res://.godot/imported/font.otf-test.fontdata'.\n   at: load (core/io/resource_format_binary.cpp:1156)\nERROR: Failed loading resource: res://.godot/imported/font.otf-test.fontdata.\nERROR: Failed loading resource: res://font.otf.\nERROR: res://theme.tres:4 - Parse Error: [ext_resource] referenced non-existent resource at: res://font.otf.\nERROR: Failed loading resource: res://theme.tres.\nERROR: Error loading custom project theme 'res://theme.tres'\n{extra_error}")).unwrap();
+        let engine = root.join("godot-test");
+        std::fs::write(
+            &engine,
+            r#"#!/bin/sh
+case "$*" in
+  *--version*) echo '4.7.stable.official.5b4e0cb0f';;
+  *--help*) echo '(this build = editor)';;
+  *--import*)
+    echo import >> calls
+    if [ ! -f imported ] || [ -f persistent ]; then
+      cat diagnostics >&2
+      mkdir -p .godot/imported
+      if [ ! -f missing-cache ]; then touch .godot/imported/font.otf-test.fontdata; fi
+      touch imported
+      if [ -f nonzero ]; then exit 1; fi
+    fi;;
+  *--export-release*)
+    echo export >> calls
+    if [ -f export-error ]; then echo 'SCRIPT ERROR: export failed' >&2; fi
+    echo '<html>game</html>' > "$6";;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        engine
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cold_theme_import_rechecks_generated_cache_before_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("snapshot");
+        let engine = cold_theme_fixture(&root, "");
+        // Large logs must still recover, while the negative case below proves
+        // that errors after the same padding cannot be hidden.
+        let diagnostics = root.join("diagnostics");
+        let padded = format!(
+            "{}{}",
+            std::fs::read_to_string(&diagnostics).unwrap(),
+            "   at: load (resource.cpp:1)\n".repeat(3000)
+        );
+        std::fs::write(diagnostics, padded).unwrap();
+        let mut state = State::new(&root, "https://zero-staging.alayalab.ai".into());
+        state.build = Build {
+            kind: "godot".into(),
+            output_dir: "build".into(),
+        };
+        build(&root, dir.path(), &mut state, engine.to_str())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("calls")).unwrap(),
+            "import\nimport\nexport\n"
+        );
+        assert!(
+            std::fs::read_to_string(root.join(".gear-zero/import-first.stderr.log"))
+                .unwrap()
+                .contains("Cannot open file")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cold_theme_import_keeps_real_errors_blocking() {
+        for (marker, extra_error, expected_calls) in [
+            (
+                "script-error",
+                "SCRIPT ERROR: invalid preload\n",
+                "import\n",
+            ),
+            ("user-error", "USER ERROR: invalid asset\n", "import\n"),
+            ("compact-error", "ERROR:Import failed\n", "import\n"),
+            ("late-script-error", "", "import\n"),
+            ("outside-cache", "", "import\n"),
+            (
+                "other-error",
+                "ERROR: Import failed: broken image\n",
+                "import\n",
+            ),
+            ("missing-source", "", "import\n"),
+            ("missing-cache", "", "import\n"),
+            ("nonzero", "", "import\n"),
+            ("persistent", "", "import\nimport\n"),
+            ("export-error", "", "import\nimport\nexport\n"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("snapshot");
+            let engine = cold_theme_fixture(&root, extra_error);
+            std::fs::write(root.join(marker), "").unwrap();
+            if marker == "missing-source" {
+                std::fs::remove_file(root.join("font.otf")).unwrap();
+            }
+            if matches!(marker, "late-script-error" | "outside-cache") {
+                let diagnostics = root.join("diagnostics");
+                let text = std::fs::read_to_string(&diagnostics).unwrap();
+                let text = if marker == "late-script-error" {
+                    format!(
+                        "{text}{}SCRIPT ERROR: late import failure\n",
+                        "   at: load (resource.cpp:1)\n".repeat(3000)
+                    )
+                } else {
+                    text.replace(
+                        "res://.godot/imported/font.otf-test.fontdata",
+                        "res://font.otf",
+                    )
+                };
+                std::fs::write(diagnostics, text).unwrap();
+            }
+            let mut state = State::new(&root, "https://zero-staging.alayalab.ai".into());
+            state.build = Build {
+                kind: "godot".into(),
+                output_dir: "build".into(),
+            };
+            let error = build(&root, dir.path(), &mut state, engine.to_str())
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.code,
+                if marker == "nonzero" {
+                    "BUILD_FAILED"
+                } else {
+                    "BUILD_DEPENDENCY"
+                },
+                "{marker}: {error:?}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(root.join("calls")).unwrap(),
+                expected_calls,
+                "{marker}"
+            );
+            assert_eq!(
+                root.join(".gear-zero/import-first.stderr.log").exists(),
+                expected_calls != "import\n",
+                "{marker}"
+            );
+        }
+    }
 
     #[cfg(unix)]
     #[tokio::test]
@@ -506,13 +766,26 @@ mod packaging_smoke {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("snapshot");
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("project.godot"), "config_version=5\n[application]\nconfig/name=\"Sync smoke\"\nrun/main_scene=\"res://main.tscn\"\n[rendering]\nrenderer/rendering_method=\"gl_compatibility\"\n").unwrap();
+        std::fs::write(root.join("project.godot"), "config_version=5\n[application]\nconfig/name=\"Sync smoke\"\nrun/main_scene=\"res://main.tscn\"\n[gui]\ntheme/custom=\"res://theme.tres\"\n[rendering]\nrenderer/rendering_method=\"gl_compatibility\"\n").unwrap();
+        std::fs::write(root.join("icon.svg"), r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#ffffff"/></svg>"##).unwrap();
+        std::fs::write(root.join("theme.tres"), "[gd_resource type=\"Theme\" load_steps=2 format=3]\n[ext_resource type=\"Texture2D\" path=\"res://icon.svg\" id=\"1\"]\n[resource]\nButton/icons/icon=ExtResource(\"1\")\n").unwrap();
         std::fs::write(
             root.join("main.tscn"),
             "[gd_scene format=3]\n[node name=\"Game\" type=\"Node2D\"]\n",
         )
         .unwrap();
         std::fs::write(root.join("export_presets.cfg"), "[preset.0]\nname=\"Web\"\nplatform=\"Web\"\nexport_filter=\"all_resources\"\ninclude_filter=\"\"\nexclude_filter=\"\"\n[preset.0.options]\nvariant/thread_support=false\n").unwrap();
+        // Keep the source-side .import metadata but drop generated caches, as
+        // happens when Sync freezes a source-only snapshot into build-work.
+        let imported = tokio::process::Command::new("/Applications/Godot.app/Contents/MacOS/Godot")
+            .args(["--headless", "--path", ".", "--import"])
+            .current_dir(&root)
+            .output()
+            .await
+            .unwrap();
+        assert!(imported.status.success());
+        assert!(root.join("icon.svg.import").is_file());
+        std::fs::remove_dir_all(root.join(".godot")).unwrap();
         let mut state = State::new(&root, "https://zero-staging.alayalab.ai".into());
         state.build = Build {
             kind: "godot".into(),
@@ -526,6 +799,7 @@ mod packaging_smoke {
         )
         .await
         .unwrap_or_else(|e| panic!("{e:?}\n{:?}", state.log));
+        assert!(root.join(".gear-zero/import-first.stderr.log").is_file());
         let files = project::scan(&output, &state.build, true, &state.source_paths).unwrap();
         for extension in ["html", "wasm", "pck"] {
             assert!(
