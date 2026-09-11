@@ -31,6 +31,7 @@ for (const width of [1280, 720, 390]) for (const status of ["building", "failed"
       await expect(view.locator("#open-result")).toBeVisible();
     }
     expect(await view.locator("main").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-    await view.locator("main").screenshot({ path: `screenshots/gear-zero-web-${status}-${width}.png` });
+    await view.locator("#sync-operations").evaluate(el => el.scrollIntoView({ block: "start" }));
+    await iframe.screenshot({ path: `screenshots/gear-zero-web-${status}-${width}.png` });
   });
 }
