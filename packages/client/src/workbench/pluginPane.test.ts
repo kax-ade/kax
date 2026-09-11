@@ -86,13 +86,23 @@ describe("plugin editor serializer", () => {
       title: "Zero 房间协助", contextId, workspacePath: "/old-project", sessionId: "old-session", scopeLabel: "Old project" };
     const restored = deserializePluginEditor(serializePluginEditor(legacy));
     expect(restored).toEqual({ pluginId: "gear-zero-help", contributionId: "gear-zero-help.editor",
-      machineId: "m-1", contextId, title: "接单助手" });
+      machineId: "m-1", contextId, title: "Gear Zero Assistant" });
     expect(deserializePluginEditor(serializePluginEditor(restored!))).toEqual(restored);
   });
 
   it("carries nothing but the ref: a dirty flag or an instance id never lands in the memento", () => {
     const raw = serializePluginEditor({ ...base, sessionId: "s-1", instanceId: "i", dirty: true } as never);
     expect(Object.keys(JSON.parse(raw).ref).sort()).toEqual(["contributionId", "machineId", "pluginId", "sessionId", "title"]);
+  });
+
+  it.each([
+    ["gear-zero-sync", "gear-zero-sync.editor", "Gear Zero Sync"],
+    ["gear-zero-help", "gear-zero-help.editor", "Gear Zero Assistant"],
+    ["gear-zero-help", "gear-zero-help.delivery", "Gear Zero Assistant · Delivery"],
+  ])("refreshes the restored %s / %s title without changing its binding", (pluginId, contributionId, title) => {
+    const ref = { pluginId, contributionId, title: "旧中文名称", machineId: "m-1",
+      contextId: "local", workspacePath: "/game", sessionId: "s-1", scopeLabel: "Mac · /game" };
+    expect(deserializePluginEditor(serializePluginEditor(ref))).toEqual({ ...ref, title });
   });
 });
 

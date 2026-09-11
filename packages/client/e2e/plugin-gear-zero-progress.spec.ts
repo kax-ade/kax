@@ -1,11 +1,13 @@
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
+test.use({ locale: "zh-CN" });
+
 for (const width of [1280, 720]) {
   test(`sync shows live progress, slow diagnostics and a completion notice at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width: Math.max(1100, width + 440), height: 1050 });
     await gotoScenario(page, "buddy-gear-zero-sync");
-    const iframe = page.locator('iframe[title="代码同步"]');
+    const iframe = page.locator('iframe[title="Gear Zero Sync"]');
     const view = iframe.contentFrame();
     await iframe.evaluate((el, width) => { el.style.setProperty("width", `${width}px`, "important"); }, width);
     await expect(view.locator("#phase")).toContainText("私有试玩已就绪");
@@ -42,7 +44,7 @@ for (const width of [1280, 720]) {
     await expect(view.locator("#sync-progress")).not.toHaveAttribute("value");
     await iframe.screenshot({ path: `screenshots/gear-zero-progress-slow-${width}.png` });
     // Closing the real editor unmounts its iframe; the host monitor must survive.
-    await page.getByRole("tab", { name: "代码同步", exact: true }).getByRole("button", { name: /^Close/ }).click();
+    await page.getByRole("tab", { name: "Gear Zero Sync", exact: true }).getByRole("button", { name: /^(Close|关闭)/ }).click();
     await expect(iframe).toHaveCount(0);
     await page.evaluate(() => window.__gearZeroSyncFixture!({ phase: "ready", serverJob: undefined, serverStatus: "ready", localApplyStatus: "applied" }, false));
     await expect(page.getByRole("button", { name: "查看同步", exact: true })).toBeVisible({ timeout: 10000 });

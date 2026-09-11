@@ -1,10 +1,12 @@
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
+test.use({ locale: "zh-CN" });
+
 for (const width of [1280, 900, 720, 390]) test(`personal source sync and settings at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width: Math.max(1100, width + 440), height: 1000 });
   await gotoScenario(page, "buddy-gear-zero-sync");
-  const iframe = page.locator('iframe[title="代码同步"]'), view = iframe.contentFrame();
+  const iframe = page.locator('iframe[title="Gear Zero Sync"]'), view = iframe.contentFrame();
   await iframe.evaluate((el, width) => { el.style.setProperty("width", `${width}px`, "important"); }, width);
   await expect(view.locator("#account")).toHaveText("已连接：Staging Tester");
   await expect(view.locator("#binding-name")).toHaveText("鱼塘小馆 · 云端游戏");
@@ -29,7 +31,7 @@ for (const width of [1280, 900, 720, 390]) test(`personal source sync and settin
 for (const width of [1280, 900, 720, 390]) test(`standalone help delivery at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width: Math.max(1100, width + 440), height: 1000 });
   await gotoScenario(page, "buddy-gear-zero-delivery");
-  const iframe = page.locator('iframe[title="接单交付"]'), view = iframe.contentFrame();
+  const iframe = page.locator('iframe[title="Gear Zero Assistant · Delivery"]'), view = iframe.contentFrame();
   await iframe.evaluate((el, width) => { el.style.setProperty("width", `${width}px`, "important"); }, width);
   await expect(view.locator("#upload")).toBeEnabled();
   await expect(view.locator("#upload")).toHaveText("回传源码与试玩");
