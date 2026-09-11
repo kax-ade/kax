@@ -820,6 +820,14 @@ async fn terminal_uploads_allow_config_changes_and_journal_recovery_has_an_hones
         state.configured = true;
         state.server_status = Some("ready".into());
         state.local_apply_status = Some("pending".into());
+        state.local_sync_result = Some(LocalSyncResult {
+            operation_id: "aa".into(),
+            action: "pull".into(),
+            path: root.clone(),
+            head: state.head.clone(),
+            completed_at: 1,
+            changes: project::LocalChanges::default(),
+        });
         save(&state_dir.join("state.json"), &state).unwrap();
         let mut start = call("task.start");
         start.params.as_mut().unwrap()["action"] = json!(action);
@@ -829,6 +837,9 @@ async fn terminal_uploads_allow_config_changes_and_journal_recovery_has_an_hones
             .unwrap();
         assert_eq!(result["active"], true);
         assert_eq!(result["state"]["serverJob"], Value::Null);
+        assert_eq!(result["state"]["localSyncResult"], Value::Null);
+        assert_eq!(result["state"]["localApplyStatus"], Value::Null);
+        assert_eq!(result["state"]["error"], Value::Null);
         assert_eq!(result["state"]["head"], "old_local_base");
         assert_ne!(result["state"]["operation"], "aa");
         router.set_enabled(false);
