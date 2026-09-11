@@ -1,7 +1,7 @@
 import type { Reply, State } from "@cadre/gear-zero-sync-plugin/contract";
 import type { PluginIdentity } from "./pluginClient.js";
 
-export type SyncNotice = { key: string; identity: PluginIdentity; project: string; accountId?: string; server?: string; title: string; message: string };
+export type SyncNotice = { key: string; identity: PluginIdentity; project: string; accountId?: string; server?: string; title: string; message: string; messageValues?: number[]; expiresAt?: number };
 let notices: SyncNotice[] = [];
 const listeners = new Set<() => void>();
 const focusedProjects = new Map<string, string>();
@@ -66,7 +66,7 @@ export class GearZeroSyncTasks {
     const state = value.state;
     if (state?.accountId && this.accounts.has(accountScope) && this.accounts.get(accountScope) !== state.accountId) return envelope;
     if (state && ["project.inspect", "task.start"].includes(method)) selectedProjects.set(scope, project);
-    if (state?.operation && ["upload", "push"].includes(state.action ?? "upload")) {
+    if (state?.operation && ["upload", "push", "pull", "download"].includes(state.action ?? "upload")) {
       const stoppedLocally = !value.active && (["binding", "snapshot", "downloading", "merging", "building", "capturing", "uploading", "applying"].includes(state.phase) || (!state.serverJob && !["idle", "ready"].includes(state.phase)) || (state.phase === "finalizing" && state.serverStatus === "uploading"));
       const key = JSON.stringify([identity.contextId, identity.machineId, identity.pluginId, state.projectId, state.server, state.accountId, state.operation]);
       if (method === "task.start") for (const outcome of this.delivered) if (outcome.startsWith(`${key}:`)) this.delivered.delete(outcome);
@@ -79,13 +79,22 @@ export class GearZeroSyncTasks {
         if (method !== "background.poll") { task.identity = { ...identity }; task.project = project; }
         task.state = state;
         if (!value.active && (stoppedLocally || state.serverStatus === "ready" || ["ready", "interrupted", "cancelled", "conflicts"].includes(state.phase))) {
-          const cloudReady = state.serverStatus === "ready" || state.phase === "ready";
+          const local = state.action === "pull" || state.action === "download";
+          const localReady = local && state.phase === "ready" && !state.error && !state.recoveryRequired
+            && (!state.localApplyStatus || state.localApplyStatus === "applied");
+          const cloudReady = !local && (state.serverStatus === "ready" || state.phase === "ready");
           const needsLocal = state.localApplyStatus && state.localApplyStatus !== "applied";
-          const message = cloudReady && state.action === "push" ? "源码已同步" : cloudReady ? needsLocal ? "私有版本已就绪，本地同步需要处理" : "私有试玩已就绪"
+          const result = state.localSyncResult && state.localSyncResult.operationId === state.operation && state.localSyncResult.action === state.action ? state.localSyncResult : undefined;
+          const counts = result?.changes;
+          const label = state.action === "download" ? "下载" : "拉取";
+          const message = localReady ? !counts ? `${label}完成，历史变更明细未记录`
+            : counts.added.length + counts.modified.length + counts.deleted.length === 0 ? `${label}完成，文件已一致，无需修改`
+            : `${label}完成：新增 {0}、修改 {1}、删除 {2}`
+            : cloudReady && state.action === "push" ? "源码已同步" : cloudReady ? needsLocal ? "私有版本已就绪，本地同步需要处理" : "私有试玩已就绪"
             : state.phase === "cancelled" ? "同步已取消" : "同步需要处理";
           const outcome = `${key}:${message}`;
           if (method !== "task.cancel" && !this.delivered.has(outcome)) {
-            notices = [...notices.filter(n => n.key !== key), { key, identity: task.identity, project: task.project, accountId: state.accountId, server: state.server, title: state.title, message }];
+            notices = [...notices.filter(n => n.key !== key), { key, identity: task.identity, project: task.project, accountId: state.accountId, server: state.server, title: state.title, message, ...(localReady && counts ? { messageValues: [counts.added.length, counts.modified.length, counts.deleted.length] } : {}), ...(localReady ? { expiresAt: Date.now() + 8000 } : {}) }];
             this.delivered.add(outcome); changed();
           }
           clearTimeout(task.timer); this.tasks.delete(key);

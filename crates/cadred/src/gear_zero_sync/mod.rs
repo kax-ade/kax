@@ -105,6 +105,17 @@ pub fn load<T: DeserializeOwned>(path: &Path) -> Result<T> {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LocalSyncResult {
+    pub operation_id: String,
+    pub action: String,
+    pub path: PathBuf,
+    pub head: Option<String>,
+    pub completed_at: u64,
+    pub changes: project::LocalChanges,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct State {
     pub project_id: String,
     pub build: project::Build,
@@ -120,6 +131,8 @@ pub struct State {
     pub head: Option<String>,
     #[serde(default)]
     pub last_push: Option<Value>,
+    #[serde(default)]
+    pub local_sync_result: Option<LocalSyncResult>,
     pub phase: String,
     pub error: Option<String>,
     pub log: Vec<String>,
@@ -203,6 +216,7 @@ impl State {
             binding: None,
             head: None,
             last_push: None,
+            local_sync_result: None,
             phase: "idle".into(),
             error: None,
             log: vec![],
@@ -1136,6 +1150,7 @@ impl Router {
                 state.ignore_supported = account["capabilities"]["sourceIgnoreVersion"] == 1;
                 state.operation = Some(uuid::Uuid::new_v4().simple().to_string());
                 state.action = action.into();
+                state.local_sync_result = None;
                 state.server_job = None;
                 state.cloud_head = None;
                 state.conflicts.clear();
