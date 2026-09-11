@@ -17,11 +17,21 @@ A fifth suggestion asked admission to prove that patterns such as a dangling esc
 
 ## Validation
 
-- Focused daemon suite: 93 passed, 4 ignored. The upload-admission test failed with `PROJECT_FILE_TOO_LARGE` instead of `GITIGNORE_REQUIRED` when the root gate was temporarily removed, then passed after restoration. Review regressions also failed before their fixes and passed afterwards.
-- Both plugin packages: 63 tests passed, including blocked upload, successful recheck, failed recheck and cancellation without a cloud job. Client typecheck and production build passed.
-- The four new real-iframe GUI cases passed for Sync/Help at 720 and 390 pixels. All four screenshots were visually checked. The normal Sync/Help/delivery screenshot command also passed all three cases.
-- First `pnpm test` stopped on a timing-ratio assertion in the untouched transcript converter (12.47 versus limit 12); 4,976 client tests passed, one failed and 29 skipped. Its isolated retry passed both tests. The next complete attempt stopped earlier on UI Studio's fake-Godot detection test; that same test failed in an isolated run and in the unchanged primary checkout. A no-bail run is collecting the complete workspace results.
-- The first full GUI invocation lacked the production `dist` prerequisite: five app-entry cases returned 404. It was interrupted, the client was built, and the complete suite restarted. Those app-entry cases passed on the prepared run.
-- Full Rust workspace, the no-bail TS/Go run and the prepared full GUI run are still running at this draft checkpoint. macOS startup delay precedes the Rust test harness itself (`_dyld_start`); parallel `--list` calls execute no tests and are not counted as test results.
+- Both plugin packages: 63 tests passed. Client typecheck and production build passed. The four new Sync/Help iframe cases passed at 720 and 390 pixels; all four screenshots were visually inspected. Normal Sync/Help/delivery screenshot capture passed all three cases.
+- All 93 Zero Sync/Help daemon cases passed, with four default ignored packaging cases, both in the focused run and in the full local workspace. The new upload-admission test failed with `PROJECT_FILE_TOO_LARGE` instead of `GITIGNORE_REQUIRED` when the root gate was temporarily removed, then passed after restoration. Review regressions also failed before their fixes and passed afterwards. Repairing the root file allows both entry points to continue to scope review while the excluded oversized file stays local and outside the source list.
+- Complete local Rust workspace with the real Go relay finished after approximately 75 minutes: **3,602 passed, 7 failed, 34 ignored**, including doctests. One failure was a temporary port collision in `cadre-relay-client/tests/live_relay.rs`; the same compiled harness then passed all 18 cases with `--test-threads=1`. Three cases failed to read macOS user/admin/system trust settings (`NoTrustAnchors`, OS error -36), and three HTTPS cases timed out. The native trust-store failure reproduced in an isolated retry. These untouched TLS/HTTP paths were not relaxed. The original full invocation was not green.
+- New executable startup was unusually slow on this host, before the Rust harness itself (`_dyld_start`). An optional parallel `--list` probe was stopped when it did not resolve the delay; it executed no tests and is not counted as validation. The full workspace command was allowed to finish; no CI substitution was needed to complete the requested local run.
+- The first `pnpm test` reached the complete client suite and stopped on the untouched transcript converter's timing-ratio assertion (12.47 versus limit 12). Its isolated retry passed both tests. A later no-bail full workspace run completed: **10 packages passed, 2 untouched UI Studio packages failed** (10 editor cases, chiefly timeouts, plus the fake-Godot service case). The client passed **4,977 tests with 29 skipped**, including the performance assertion. Go and the remaining packages passed. The fake-Godot service failure also reproduced in the primary checkout. There was no entirely green local TS/Go invocation.
+- The first full GUI attempt lacked the production `dist` prerequisite and returned 404 in five app-entry cases. It was interrupted, the client was built, and the complete suite restarted. The prepared run finished with **519 passed, 1 failed, 2 skipped**. Its only failure was the untouched UI Studio panel opener, which passed isolated retry. The original complete invocation was not green.
 
-GUI business replies use scenario fixtures. Native admission/transfer tests use real temporary files and controlled HTTP replies. No online Staging/Production upload, order delivery or installed-app release is claimed.
+## CI on implementation commit b501888f
+
+[CI run 34556671275](https://github.com/AlayaGear/gear-cadre/actions/runs/34556671275) completed successfully on `b501888f619f31940ae60d0cea23ce57ef17ef22`:
+
+- Linux Rust: 3,584 passed, 34 default ignored cases.
+- Node build/typecheck/workspace tests passed, including the full client suite: 4,977 passed, 29 skipped.
+- Full GUI: 520 passed, 2 skipped.
+- Database-backed Go, relay wire conformance, the real daemon build and generated repository-instruction checks passed.
+- Windows Rust is skipped by the repository's normal PR configuration; it is not counted as a pass.
+
+The follow-up commit only finalizes this validation record. GUI business replies use scenario fixtures; native admission/transfer tests use real temporary files and controlled HTTP replies. No online Staging/Production upload, order delivery or installed-app release is claimed.
