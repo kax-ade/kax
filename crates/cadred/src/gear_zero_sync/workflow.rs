@@ -558,12 +558,7 @@ pub(super) fn writeback_upload(
     state.server_job = None;
     state.local_apply_status = Some("applied".into());
     state.recovery_required = false;
-    phase(
-        dir,
-        state,
-        "ready",
-        "源码已上传，本地版本完整覆盖云端。",
-    )
+    phase(dir, state, "ready", "源码已上传，本地版本完整覆盖云端。")
 }
 
 impl Router {
@@ -748,14 +743,6 @@ impl Router {
                         ));
                     }
                 }
-                let base = dir.join(state.base_snapshot.as_deref().unwrap_or("base"));
-                if !base.exists() && state.head.is_some() {
-                    return Err(fail(
-                        "BASE_MISSING",
-                        "共同版本缺失，不能安全自动合并；请使用新目录重新绑定。",
-                    ));
-                }
-                std::fs::create_dir_all(&base).map_err(io)?;
                 phase(dir, state, "applying", "使用云端源码覆盖本地受管理文件")?;
                 project::copy_snapshot(
                     &cloud,
