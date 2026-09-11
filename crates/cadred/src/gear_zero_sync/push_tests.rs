@@ -3,7 +3,84 @@ use cadre_archive::{ArchiveError, HttpResponse};
 
 const SERVER: &str = "http://127.0.0.1:8082";
 const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+#[tokio::test]
+async fn uploads_require_root_gitignore_before_scanning_or_building() {
+    for action in ["push", "upload"] {
+        let temp = tempfile::tempdir().unwrap();
+        let (sync, cloud, root, dir, mut state) = fixture(temp.path());
+        let router = if action == "upload" {
+            sync.help_router()
+        } else {
+            sync
+        };
+        state.action = action.into();
+        let _ = std::fs::remove_file(root.join(ignore::FILE));
+        std::fs::File::create(root.join("recording.webm"))
+            .unwrap()
+            .set_len(project::MAX_FILE + 1)
+            .unwrap();
+        let error = router
+            .workflow(&root, &dir, &mut state, false)
+            .await
+            .err()
+            .expect("missing root .gitignore must block uploads");
+        assert_eq!(error.code, "GITIGNORE_REQUIRED", "{action}");
+        assert!(cloud.calls.lock().unwrap().is_empty());
+        assert!(!dir
+            .join(state.operation.as_ref().unwrap())
+            .join("merged")
+            .exists());
+        std::fs::write(root.join(ignore::FILE), b"recording.webm\n").unwrap();
+        router
+            .workflow(&root, &dir, &mut state, false)
+            .await
+            .unwrap();
+        assert_eq!(state.phase, "scope");
+        let files = project::scan_scoped(
+            &root,
+            &state.build,
+            false,
+            &state.source_paths,
+            &state.scope.as_ref().unwrap().rules,
+        )
+        .unwrap();
+        assert!(files.iter().all(|file| file.path != "recording.webm"));
+        assert_eq!(
+            std::fs::metadata(root.join("recording.webm"))
+                .unwrap()
+                .len(),
+            project::MAX_FILE + 1
+        );
+    }
+}
 struct NoSessions;
+
+#[tokio::test]
+async fn prepared_help_checks_frozen_rules_before_copying_or_building() {
+    let temp = tempfile::tempdir().unwrap();
+    let (sync, cloud, root, dir, mut state) = fixture(temp.path());
+    let router = sync.help_router();
+    state.action = "upload".into();
+    assert!(!router.prepare_scope(&root, &dir, &mut state).await.unwrap());
+    state.phase = "scope".into();
+    let revision = state.scope.as_ref().unwrap().revision.clone();
+    router
+        .confirm_scope(&root, &dir, &mut state, &json!({"revision":revision}))
+        .await
+        .unwrap();
+    let op = operation_dir(&dir, &state).unwrap();
+    save(&op.join("prepared.json"), &true).unwrap();
+    std::fs::create_dir_all(op.join("merged")).unwrap();
+    let error = router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "GITIGNORE_REQUIRED");
+    assert!(error.message.contains("取消本轮任务"));
+    assert!(!op.join("build-work").exists());
+    assert!(cloud.calls.lock().unwrap().is_empty());
+}
 impl crate::asset_studio::SessionWorkspaces for NoSessions {
     fn cwd_of(&self, _: &str) -> Option<String> {
         None
@@ -90,6 +167,7 @@ pub(super) fn fixture(temp: &Path) -> (Router, Arc<Cloud>, PathBuf, PathBuf, Sta
     // No Web export preset, Godot, Chrome or build script is needed.
     std::fs::write(root.join("project.godot"), b"config_version=5").unwrap();
     std::fs::write(root.join(".env"), b"must not upload").unwrap();
+    std::fs::write(root.join(ignore::FILE), b"artifacts/\n").unwrap();
     let cloud = Arc::new(Cloud {
         calls: Mutex::new(vec![]),
         manifest: Mutex::new(Value::Null),
@@ -114,16 +192,29 @@ pub(super) fn fixture(temp: &Path) -> (Router, Arc<Cloud>, PathBuf, PathBuf, Sta
     let dir = router.dir(&root, SERVER);
     let mut state = State::new(&root, SERVER.into());
     state.action = "push".into();
+    state.ignore_supported = true;
     state.operation = Some(uuid::Uuid::new_v4().simple().to_string());
     (router, cloud, root, dir, state)
+}
+
+async fn confirm_upload(router: &Router, root: &Path, dir: &Path, state: &mut State) {
+    state.ignore_supported = true;
+    router.workflow(root, dir, state, false).await.unwrap();
+    assert_eq!(state.phase, "scope");
+    let revision = state.scope.as_ref().unwrap().revision.clone();
+    router
+        .confirm_scope(root, dir, state, &json!({"revision":revision}))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
 async fn source_push_uses_frozen_snapshot_without_building_or_writing_back() {
     let temp = tempfile::tempdir().unwrap();
     let (router, cloud, root, dir, mut state) = fixture(temp.path());
+    confirm_upload(&router, &root, &dir, &mut state).await;
     router
-        .workflow(&root, &dir, &mut state, false)
+        .workflow(&root, &dir, &mut state, true)
         .await
         .unwrap();
     assert_eq!(state.phase, "ready");
@@ -143,7 +234,7 @@ async fn source_push_uses_frozen_snapshot_without_building_or_writing_back() {
             .as_array()
             .unwrap()
             .len(),
-        1
+        2
     );
     assert!(!root.join(project::CONFIG).exists());
 }
@@ -152,10 +243,11 @@ async fn source_push_uses_frozen_snapshot_without_building_or_writing_back() {
 async fn uncertain_completion_reconciles_original_job_after_restart_without_resubmitting() {
     let temp = tempfile::tempdir().unwrap();
     let (router, cloud, root, dir, mut state) = fixture(temp.path());
+    confirm_upload(&router, &root, &dir, &mut state).await;
     cloud.lose_reply.store(true, Ordering::SeqCst);
     assert!(tokio::time::timeout(
         std::time::Duration::from_millis(100),
-        router.workflow(&root, &dir, &mut state, false)
+        router.workflow(&root, &dir, &mut state, true)
     )
     .await
     .is_err());
@@ -223,8 +315,9 @@ async fn metadata_is_detected_for_each_source_project_without_creating_a_build_c
         let mut state = State::new(&root, SERVER.into());
         state.action = "push".into();
         state.operation = Some("abcdef".into());
+        confirm_upload(&router, &root, &dir, &mut state).await;
         router
-            .workflow(&root, &dir, &mut state, false)
+            .workflow(&root, &dir, &mut state, true)
             .await
             .unwrap();
         assert_eq!(cloud.manifest.lock().unwrap()["build"]["kind"], kind);
@@ -293,10 +386,11 @@ async fn first_source_push_confirms_rules_preserves_git_index_and_ignored_files(
 async fn source_change_at_complete_releases_rejected_job_and_preserves_local_edits() {
     let temp = tempfile::tempdir().unwrap();
     let (router, cloud, root, dir, mut state) = fixture(temp.path());
+    confirm_upload(&router, &root, &dir, &mut state).await;
     cloud.advance_before_complete.store(true, Ordering::SeqCst);
     assert_eq!(
         router
-            .workflow(&root, &dir, &mut state, false)
+            .workflow(&root, &dir, &mut state, true)
             .await
             .unwrap_err()
             .code,

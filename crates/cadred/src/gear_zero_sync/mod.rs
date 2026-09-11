@@ -467,14 +467,11 @@ impl Router {
             .auth_lock
             .try_lock()
             .map_err(|_| fail("TASK_ACTIVE", "同步任务正在启动，请稍后重试。"))?;
-        if self
-            .0
-            .tasks
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(dir, (_, h, _))| !h.is_finished() && load::<State>(&dir.join("state.json")).map_or(true, |state| state.server == server))
-        {
+        if self.0.tasks.lock().unwrap().iter().any(|(dir, (_, h, _))| {
+            !h.is_finished()
+                && load::<State>(&dir.join("state.json"))
+                    .map_or(true, |state| state.server == server)
+        }) {
             return Err(fail("TASK_ACTIVE", "请先停止同步任务，再切换账号。"));
         }
         Ok(guard)
@@ -671,11 +668,16 @@ impl Router {
         }
         let mut state = self.state(&root, &dir, &server)?;
         self.authorize_project(&state, &call.method)?;
-        if self.0.plugin_id == HELP_PLUGIN_ID && params["expectedHelpRequestId"].is_string()
-            && (state.binding.as_ref().map(|b| &b["helpRequestId"]) != Some(&params["expectedHelpRequestId"])
+        if self.0.plugin_id == HELP_PLUGIN_ID
+            && params["expectedHelpRequestId"].is_string()
+            && (state.binding.as_ref().map(|b| &b["helpRequestId"])
+                != Some(&params["expectedHelpRequestId"])
                 || state.account_id.as_deref() != params["expectedAccountId"].as_str())
         {
-            return Err(fail("HELP_LOCAL_UNAVAILABLE", "本地项目已关联到其他任务或账号，请重新打开当前任务。"));
+            return Err(fail(
+                "HELP_LOCAL_UNAVAILABLE",
+                "本地项目已关联到其他任务或账号，请重新打开当前任务。",
+            ));
         }
         if state.phase == "scope"
             && matches!(call.method.as_str(), "project.configure" | "project.unbind")
@@ -717,7 +719,16 @@ impl Router {
                 state.configured = false;
                 save(&dir.join("state.json"), &state)?;
             }
-            let rules = ignore::Rules::read_for(&root, &state.build, &state.source_paths)?;
+            let rules = match ignore::require_upload(&root)
+                .and_then(|_| ignore::Rules::read_for(&root, &state.build, &state.source_paths))
+            {
+                Ok(rules) => rules,
+                Err(error) => {
+                    return Ok(
+                        json!({"state":state,"uploadBlocker":{"code":error.code,"message":error.message}}),
+                    )
+                }
+            };
             let files =
                 project::scan_scoped(&root, &state.build, false, &state.source_paths, &rules)?;
             let base = dir.join(state.base_snapshot.as_deref().unwrap_or("base"));
@@ -750,7 +761,7 @@ impl Router {
                 }
             }
             return Ok(
-                json!({"state":state,"files":files,"gitignores":rules.files,"localChanges":changed,"cloudChanged":cloud["head"].as_str()!=state.head.as_deref()}),
+                json!({"state":state,"files":files,"gitignores":rules.files,"uploadBlocker":null,"localChanges":changed,"cloudChanged":cloud["head"].as_str()!=state.head.as_deref()}),
             );
         }
         if matches!(call.method.as_str(), "project.configure" | "project.unbind")
@@ -789,9 +800,18 @@ impl Router {
             }
             state.configured = true;
             save(&dir.join("state.json"), &state)?;
-            let rules = ignore::Rules::read_for(&root, &state.build, &state.source_paths)?;
+            let rules = match ignore::require_upload(&root)
+                .and_then(|_| ignore::Rules::read_for(&root, &state.build, &state.source_paths))
+            {
+                Ok(rules) => rules,
+                Err(error) => {
+                    return Ok(
+                        json!({"state":state,"uploadBlocker":{"code":error.code,"message":error.message}}),
+                    )
+                }
+            };
             return Ok(
-                json!({"state":state,"files":project::scan_scoped(&root,&state.build,false, &state.source_paths, &rules)?,"gitignores":rules.files}),
+                json!({"state":state,"files":project::scan_scoped(&root,&state.build,false, &state.source_paths, &rules)?,"gitignores":rules.files,"uploadBlocker":null}),
             );
         }
         if call.method == "project.unbind" {
@@ -973,7 +993,8 @@ impl Router {
                 ));
             }
             if !state.configured
-                && (matches!(action, "upload" | "push") || action == "resume" && matches!(state.action.as_str(), "upload" | "push"))
+                && (matches!(action, "upload" | "push")
+                    || action == "resume" && matches!(state.action.as_str(), "upload" | "push"))
             {
                 return Err(fail("CONFIGURE_FIRST", "请先确认项目设置与源码清单。"));
             }
@@ -984,6 +1005,9 @@ impl Router {
                 return Err(fail("ACTION", "请选择上传或拉取。"));
             }
             self.authorize_action(&state, action)?;
+            if matches!(action, "upload" | "push") {
+                ignore::require_upload(&root)?;
+            }
             if (action == "push" || action == "resume" && state.action == "push")
                 && account["capabilities"]["sourcePush"] != true
             {
