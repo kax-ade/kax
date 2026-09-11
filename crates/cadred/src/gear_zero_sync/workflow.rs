@@ -852,7 +852,7 @@ impl Router {
                 state.build = build.clone();
             }
             phase(dir, state, "applying", "安全写回本地文件")?;
-            if let Err(error) = project::overwrite_scoped(
+            let changes = match project::overwrite_scoped(
                 root,
                 &merged,
                 &op,
@@ -860,12 +860,15 @@ impl Router {
                 &state.source_paths,
                 &rules,
             ) {
-                if state.action == "download" && !op.join("apply.json").exists() {
-                    // Re-snapshot new local edits on retry, retaining the pinned cloud snapshot.
-                    std::fs::remove_file(op.join("prepared.json")).map_err(io)?;
+                Ok(changes) => changes,
+                Err(error) => {
+                    if state.action == "download" && !op.join("apply.json").exists() {
+                        // Re-snapshot new local edits on retry, retaining the pinned cloud snapshot.
+                        std::fs::remove_file(op.join("prepared.json")).map_err(io)?;
+                    }
+                    return Err(error);
                 }
-                return Err(error);
-            }
+            };
             state.base_snapshot = Some(replace_base(
                 dir,
                 &cloud,
@@ -893,6 +896,17 @@ impl Router {
                     return Err(fail("PROJECT_INIT", "无法初始化本地项目，请重试下载。"));
                 }
             }
+            state.local_sync_result = Some(LocalSyncResult {
+                operation_id: state
+                    .operation
+                    .clone()
+                    .ok_or_else(|| fail("TASK_MISSING", "缺少同步操作记录。"))?,
+                action: state.action.clone(),
+                path: root.to_owned(),
+                head: state.head.clone(),
+                completed_at: progress::now_ms(),
+                changes,
+            });
             phase(
                 dir,
                 state,
@@ -900,7 +914,7 @@ impl Router {
                 if state.action == "download" {
                     "游戏源码已下载并关联。"
                 } else {
-                    "云端修改已合并到本地"
+                    "云端源码已覆盖本地"
                 },
             )?;
             return Ok(());

@@ -9,6 +9,61 @@ const envelope = (s: State, active: boolean) => ({ ok: true, value: { state: s, 
 let monitor: GearZeroSyncTasks;
 afterEach(() => { monitor?.dispose(); vi.useRealTimers(); });
 
+it.each(["pull", "download"] as const)("notifies once when %s finishes after the frame closes", async action => {
+  vi.useFakeTimers();
+  const pulling = { ...state, action, phase: "downloading", serverJob: undefined, serverStatus: undefined };
+  const ready = { ...pulling, phase: "ready", localSyncResult: { operationId: "op", action, path: "/games/pond", head: "cloud-head", completedAt: 1789132422541,
+    changes: { added: ["new.gd"], modified: ["main.gd"], deleted: ["old.gd"] } } };
+  const call = vi.fn(async () => envelope(ready, false));
+  monitor = new GearZeroSyncTasks(call, () => true);
+  monitor.observe(identity, "task.start", { project: "pond" }, envelope(pulling, true));
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(call).toHaveBeenCalledWith(identity, "task.poll", { project: "pond", environment: state.server });
+  expect(getSyncNotices()).toHaveLength(1);
+  expect(getSyncNotices()[0]?.message).toBe(`${action === "pull" ? "拉取" : "下载"}完成：新增 {0}、修改 {1}、删除 {2}`);
+  expect(getSyncNotices()[0]?.messageValues).toEqual([1, 1, 1]);
+  expect(getSyncNotices()[0]?.expiresAt).toBe(Date.now() + 8000);
+  dismissSyncNotice(getSyncNotices()[0]!.key);
+  monitor.observe(identity, "task.poll", { project: "pond" }, envelope(ready, false));
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(getSyncNotices()).toEqual([]);
+});
+
+it("restores attention for interrupted pulls but does not reannounce old completed pulls", () => {
+  monitor = new GearZeroSyncTasks(vi.fn(), () => true);
+  const local = { ...state, action: "pull", serverJob: undefined, serverStatus: undefined };
+  monitor.observe(identity, "project.inspect", {}, envelope({ ...local, phase: "ready" }, false));
+  expect(getSyncNotices()).toHaveLength(0);
+  monitor.observe(identity, "project.inspect", {}, envelope({ ...local, phase: "interrupted" }, false));
+  expect(getSyncNotices()[0]?.message).toBe("同步需要处理");
+  expect(getSyncNotices()[0]?.expiresAt).toBeUndefined();
+});
+
+it.each([
+  { phase: "interrupted" }, { phase: "cancelled" }, { phase: "ready", recoveryRequired: true },
+  { phase: "ready", localApplyStatus: "pending" as const }, { phase: "ready", error: "write failed" },
+])("does not announce pull success for $phase with unfinished local work", patch => {
+  monitor = new GearZeroSyncTasks(vi.fn(), () => true);
+  const pulling = { ...state, action: "pull", serverJob: undefined, serverStatus: undefined, phase: "applying" };
+  monitor.observe(identity, "task.start", {}, envelope(pulling, true));
+  monitor.observe(identity, "task.poll", {}, envelope({ ...pulling, ...patch }, false));
+  expect(getSyncNotices()).toHaveLength(1);
+  expect(getSyncNotices()[0]?.expiresAt).toBeUndefined();
+  expect(getSyncNotices()[0]?.message).not.toContain("完成");
+});
+
+it("reports no-op pulls and keeps identical operation names separate across environments", () => {
+  monitor = new GearZeroSyncTasks(vi.fn(), () => true);
+  for (const server of [state.server, "https://prod"]) {
+    const pulling: State = { ...state, server, action: "pull", serverJob: undefined, serverStatus: undefined, phase: "applying",
+      localSyncResult: { operationId: "op", action: "pull", path: "/games", head: "head", completedAt: 1, changes: { added: [], modified: [], deleted: [] } } };
+    monitor.observe(identity, "task.start", { environment: server }, envelope(pulling, true));
+    monitor.observe(identity, "task.poll", { environment: server }, envelope({ ...pulling, phase: "ready" }, false));
+  }
+  expect(getSyncNotices()).toHaveLength(2);
+  expect(getSyncNotices().every(n => n.message === "拉取完成，文件已一致，无需修改")).toBe(true);
+});
+
 it.each(["help.resume", "help.project"])("%s in the lobby keeps delivery notifications on the returned project", async method => {
   vi.useFakeTimers();
   const delivery = { ...identity, pluginId: "gear-zero-help", contributionId: "gear-zero-help.delivery", workspacePath: "/games/help" };
