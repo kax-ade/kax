@@ -8,7 +8,7 @@ for (const width of [1280, 720]) {
     const iframe = page.locator('iframe[title="代码同步"]');
     const view = iframe.contentFrame();
     await iframe.evaluate((el, width) => { el.style.setProperty("width", `${width}px`, "important"); }, width);
-    await expect(view.locator("#phase")).toContainText("源码已同步");
+    await expect(view.locator("#phase")).toContainText("私有试玩已就绪");
     await page.evaluate(() => window.__gearZeroSyncFixture!({
       phase: "downloading", action: "pull", operation: "source-operation", serverJob: undefined,
       serverStatus: null, progress: null, uploadProgress: null, error: undefined, localApplyStatus: null,

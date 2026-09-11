@@ -23,7 +23,7 @@ for (const width of [1280, 720, 390]) test(`source identity, destination and pri
   await expect(view.locator("#preview-target")).toContainText("新建私有项目 · GRAVEYARD SHIFT");
   await expect(view.locator("#preview-files")).toHaveText("5 个源码文件 · 5.0 KiB");
   await expect(view.locator("#preview-excluded")).toContainText("38 个文件");
-  await expect(view.locator("#upload-preview")).toContainText("只上传源码，不发布公开游戏");
+  await expect(view.locator("#upload-preview")).toContainText("先构建 Web，再上传源码与私有试玩；构建失败不会上传，不发布公开游戏。");
   await expect(view.locator("#upload")).toBeDisabled();
   for (const id of ["cancel", "resume", "diagnostics"]) await expect(view.locator(`#${id}`)).toBeHidden();
   await view.locator("#configuration").evaluate(el => el.scrollIntoView({ block: "start" }));
@@ -56,7 +56,7 @@ for (const width of [1280, 720, 390]) test(`source identity, destination and pri
   await page.evaluate(() => window.__gearZeroSyncFixture!({ phase: "ready", action: "push", serverStatus: "ready", head: "new-source-head",
     binding: { gameId: "game_cloud_cube", title: "Color Cube", roomPath: "/coop/cube", versionId: "v12" },
   }, false));
-  await expect(view.locator("#version")).toContainText("私有源码版本 v12");
+  await expect(view.locator("#version")).toContainText("私有试玩版本 v12");
   await expect(view.locator("#open-result")).toBeVisible();
   await view.locator("#open-result").scrollIntoViewIfNeeded();
   await iframe.screenshot({ path: `screenshots/zero-sync-result-${width}.png` });
