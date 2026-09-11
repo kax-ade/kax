@@ -28,6 +28,7 @@ impl Router {
                 | "project.excludedStats"
                 | "project.directories"
                 | "project.configure"
+                | "project.bind"
                 | "scope.confirm"
                 | "task.start"
                 | "task.poll"
