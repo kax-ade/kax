@@ -87,7 +87,7 @@ impl Router {
             if action != "resume" || state.operation.is_none() {
                 return Err(fail(
                     "SOURCE_ONLY",
-                    "代码同步只上传源码；旧打包任务可取消后重新上传源码。",
+                    "请使用构建并上传游戏；旧打包任务仅可按原快照恢复。",
                 ));
             }
         }

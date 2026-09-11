@@ -128,11 +128,10 @@ async fn complete_rechecks_ordinary_frozen_source_before_cloud_commit() {
         state.action = action.into();
         let op = operation_dir(temp.path(), &state).unwrap();
         let mut manifest = frozen_upload(temp.path(), &state);
-        manifest["mode"] = json!(if action == "push" {
-            "source"
-        } else {
-            "playable"
-        });
+        manifest["mode"] = json!("playable");
+        std::fs::create_dir_all(op.join("playable")).unwrap();
+        std::fs::write(op.join("playable/index.html"), b"<h1>Game</h1>").unwrap();
+        manifest["files"].as_array_mut().unwrap().push(json!({"kind":"playable","path":"index.html","sha256":project::digest(b"<h1>Game</h1>"),"size":13}));
         manifest["files"].as_array_mut().unwrap().push(json!({"kind":"source","path":"main.ts","sha256":project::digest(b"original"),"size":8}));
         save(&op.join("manifest.json"), &manifest).unwrap();
         std::fs::write(op.join("merged/main.ts"), b"changed").unwrap();
@@ -1158,4 +1157,32 @@ async fn source_settings_survive_inspection_and_push_requires_server_capability(
         "HELP_PLUGIN_REQUIRED"
     );
     assert_eq!(cloud.calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn playable_push_requires_version_before_recording_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let (router, mut state, _) = fixture(
+        dir.path(),
+        vec![(
+            200,
+            json!({"status":"ready","head":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","versionId":null}),
+        )],
+    );
+    state.action = "push".into();
+    save(
+        &operation_dir(dir.path(), &state)
+            .unwrap()
+            .join("manifest.json"),
+        &json!({"mode":"playable","files":[]}),
+    )
+    .unwrap();
+    let error = router
+        .check_import(dir.path(), &mut state)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "PLAYABLE_RESPONSE");
+    assert_ne!(state.server_status.as_deref(), Some("ready"));
+    assert!(state.last_push.is_none());
+    assert!(state.binding.as_ref().unwrap()["versionId"].is_null());
 }

@@ -8,7 +8,7 @@ for (const width of [1280, 720]) {
     const iframe = page.locator('iframe[title="代码同步"]');
     const view = iframe.contentFrame();
     await iframe.evaluate((el, width) => { el.style.setProperty("width", `${width}px`, "important"); }, width);
-    await expect(view.locator("#phase")).toContainText("源码已同步");
+    await expect(view.locator("#phase")).toContainText("私有试玩已就绪");
     await page.evaluate(() => {
       const now = Date.now();
       window.__gearZeroSyncFixture!({ phase: "finalizing", operation: "op-progress", action: "push", serverJob: "job-progress", serverStatus: "committing",
@@ -50,7 +50,7 @@ for (const width of [1280, 720]) {
     await page.getByRole("button", { name: "查看同步", exact: true }).focus();
     await page.keyboard.press("Enter");
     await expect(iframe).toBeVisible();
-    await expect(view.locator("#phase")).toContainText("源码已同步");
+    await expect(view.locator("#phase")).toContainText("私有试玩已就绪");
     await expect(view.locator("#open-result")).toBeVisible();
   });
 }

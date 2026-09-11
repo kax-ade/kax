@@ -129,18 +129,23 @@ impl HttpTransport for Cloud {
                         }})).unwrap(),
                     });
                 }
-                assert_eq!(manifest["mode"], "source");
+                assert_eq!(manifest["mode"], "playable");
                 assert!(manifest["files"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .all(|f| f["kind"] == "source"));
+                    .any(|f| f["kind"] == "source" && f["path"] == "index.html"));
+                assert!(manifest["files"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|f| f["kind"] == "playable" && f["path"] == "index.html"));
                 *self.manifest.lock().unwrap() = manifest;
                 json!({"id":"job_source","status":"uploading"})
             }
             ("GET", "/imports/job_source") => {
                 if self.ready.load(Ordering::SeqCst) {
-                    json!({"status":"ready","head":HEAD,"versionId":null})
+                    json!({"status":"ready","head":HEAD,"versionId":if self.manifest.lock().unwrap()["mode"] == "playable" { json!("version_web") } else { Value::Null }})
                 } else {
                     json!({"status":"uploading","uploaded":{}})
                 }
@@ -161,11 +166,11 @@ impl HttpTransport for Cloud {
                         body: vec![],
                     });
                 }
-                json!({"status":"ready","head":HEAD,"versionId":null})
+                json!({"status":"ready","head":HEAD,"versionId":if self.manifest.lock().unwrap()["mode"] == "playable" { json!("version_web") } else { Value::Null }})
             }
             ("DELETE", "/imports/job_source") => json!({"status":"cancelled"}),
             _ => panic!(
-                "unexpected {} {path}; source sync must never download, build or publish",
+                "unexpected {} {path}; personal upload must never download, merge or publish",
                 r.method
             ),
         };
@@ -178,8 +183,8 @@ impl HttpTransport for Cloud {
 pub(super) fn fixture(temp: &Path) -> (Router, Arc<Cloud>, PathBuf, PathBuf, State) {
     let root = temp.join("game");
     std::fs::create_dir_all(&root).unwrap();
-    // No Web export preset, Godot, Chrome or build script is needed.
-    std::fs::write(root.join("project.godot"), b"config_version=5").unwrap();
+    // A static Web game exercises uploads without requiring a local engine.
+    std::fs::write(root.join("index.html"), b"<h1>Game</h1>").unwrap();
     std::fs::write(root.join(".env"), b"must not upload").unwrap();
     std::fs::write(root.join(ignore::FILE), b"artifacts/\n").unwrap();
     let cloud = Arc::new(Cloud {
@@ -190,7 +195,7 @@ pub(super) fn fixture(temp: &Path) -> (Router, Arc<Cloud>, PathBuf, PathBuf, Sta
         lose_reply: AtomicBool::new(false),
         advance_before_complete: AtomicBool::new(false),
         reject_import_once: AtomicBool::new(false),
-        edit: root.join("project.godot"),
+        edit: root.join("index.html"),
     });
     let auth = StudioAuthorizer::new(
         Arc::new(NoSessions),
@@ -224,7 +229,7 @@ async fn confirm_upload(router: &Router, root: &Path, dir: &Path, state: &mut St
 }
 
 #[tokio::test]
-async fn source_push_uses_frozen_snapshot_without_building_or_writing_back() {
+async fn personal_upload_builds_frozen_web_snapshot_without_writing_back() {
     let temp = tempfile::tempdir().unwrap();
     let (router, cloud, root, dir, mut state) = fixture(temp.path());
     confirm_upload(&router, &root, &dir, &mut state).await;
@@ -237,20 +242,29 @@ async fn source_push_uses_frozen_snapshot_without_building_or_writing_back() {
     assert_eq!(state.last_push.as_ref().unwrap()["head"], HEAD);
     assert!(state.server_job.is_none());
     assert_eq!(
-        std::fs::read(root.join("project.godot")).unwrap(),
+        std::fs::read(root.join("index.html")).unwrap(),
         b"edited during push"
     );
     assert_eq!(
-        std::fs::read(dir.join(state.base_snapshot.unwrap()).join("project.godot")).unwrap(),
-        b"config_version=5"
+        std::fs::read(
+            dir.join(state.base_snapshot.as_ref().unwrap())
+                .join("index.html")
+        )
+        .unwrap(),
+        b"<h1>Game</h1>"
     );
     assert_eq!(
         cloud.manifest.lock().unwrap()["files"]
             .as_array()
             .unwrap()
             .len(),
-        2
+        4
     );
+    assert_eq!(state.binding.as_ref().unwrap()["versionId"], "version_web");
+    assert!(operation_dir(&dir, &state)
+        .unwrap()
+        .join("playable/index.html")
+        .is_file());
     assert!(!root.join(project::CONFIG).exists());
 }
 
@@ -276,7 +290,7 @@ async fn retry_legacy_validation_failure_reuses_project_and_frozen_source() {
     manifest["replaceSource"] = json!(true); // Frozen by an older client.
     save(&manifest_path, &manifest).unwrap();
     let frozen = std::fs::read(&manifest_path).unwrap();
-    std::fs::write(root.join("project.godot"), b"edited before retry").unwrap();
+    std::fs::write(root.join("index.html"), b"edited before retry").unwrap();
     let mut restarted: State = load(&dir.join("state.json")).unwrap();
     router
         .workflow(&root, &dir, &mut restarted, true)
@@ -290,10 +304,10 @@ async fn retry_legacy_validation_failure_reuses_project_and_frozen_source() {
     assert_eq!(
         std::fs::read(
             dir.join(restarted.base_snapshot.unwrap())
-                .join("project.godot")
+                .join("index.html")
         )
         .unwrap(),
-        b"config_version=5"
+        b"<h1>Game</h1>"
     );
     let calls = cloud.calls.lock().unwrap();
     assert_eq!(
@@ -341,7 +355,7 @@ async fn uncertain_completion_reconciles_original_job_after_restart_without_resu
     );
     assert_eq!(calls.iter().filter(|c| c.ends_with("/complete")).count(), 1);
     assert_eq!(
-        std::fs::read(root.join("project.godot")).unwrap(),
+        std::fs::read(root.join("index.html")).unwrap(),
         b"edited during push"
     );
 }
@@ -359,48 +373,35 @@ async fn cloud_change_stops_push_before_any_remote_mutation() {
     assert_eq!(error.code, "SOURCE_CHANGED");
     assert_eq!(*cloud.calls.lock().unwrap(), vec!["GET /games/game_source"]);
     assert_eq!(
-        std::fs::read(root.join("project.godot")).unwrap(),
-        b"config_version=5"
+        std::fs::read(root.join("index.html")).unwrap(),
+        b"<h1>Game</h1>"
     );
 }
 
 #[tokio::test]
-async fn metadata_is_detected_for_each_source_project_without_creating_a_build_config() {
-    for kind in ["godot", "npm", "pnpm", "static"] {
-        let temp = tempfile::tempdir().unwrap();
-        let (router, cloud, root, dir, _) = fixture(temp.path());
-        if kind != "godot" {
-            std::fs::remove_file(root.join("project.godot")).unwrap();
-        }
-        if matches!(kind, "npm" | "pnpm") {
-            // Any invocation of the build is a failure; source sync does not need node_modules.
-            std::fs::write(
-                root.join("package.json"),
-                br#"{"scripts":{"build":"exit 73"}}"#,
-            )
-            .unwrap();
-            if kind == "pnpm" {
-                std::fs::write(root.join("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n").unwrap();
-            }
-        } else if kind == "static" {
-            std::fs::write(root.join("index.html"), "<h1>Source</h1>").unwrap();
-        }
-        let mut state = State::new(&root, SERVER.into());
-        state.action = "push".into();
-        state.operation = Some("abcdef".into());
-        confirm_upload(&router, &root, &dir, &mut state).await;
-        router
-            .workflow(&root, &dir, &mut state, true)
-            .await
-            .unwrap();
-        assert_eq!(cloud.manifest.lock().unwrap()["build"]["kind"], kind);
-        assert_eq!(state.phase, "ready");
-        assert!(!root.join(project::CONFIG).exists());
-        assert!(!operation_dir(&dir, &state)
-            .unwrap()
-            .join("playable")
-            .exists());
-    }
+async fn failed_build_never_uploads_stale_local_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, cloud, root, dir, mut state) = fixture(temp.path());
+    std::fs::write(
+        root.join("package.json"),
+        br#"{"name":"failed-build","version":"1.0.0","scripts":{"build":"exit 73"}}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("package-lock.json"), br#"{"name":"failed-build","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"failed-build","version":"1.0.0"}}}"#).unwrap();
+    std::fs::create_dir(root.join("dist")).unwrap();
+    std::fs::write(root.join("dist/index.html"), "<h1>Stale Web game</h1>").unwrap();
+    confirm_upload(&router, &root, &dir, &mut state).await;
+    let error = router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "BUILD_FAILED");
+    assert!(cloud.calls.lock().unwrap().is_empty());
+    assert!(state.binding.is_none());
+    assert_eq!(
+        std::fs::read_to_string(root.join("dist/index.html")).unwrap(),
+        "<h1>Stale Web game</h1>"
+    );
 }
 
 #[tokio::test]
@@ -416,7 +417,7 @@ async fn first_source_push_confirms_rules_preserves_git_index_and_ignored_files(
         .unwrap()
         .success());
     assert!(std::process::Command::new("git")
-        .args(["add", "project.godot"])
+        .args(["add", "index.html"])
         .current_dir(&root)
         .status()
         .unwrap()
@@ -473,7 +474,144 @@ async fn source_change_at_complete_releases_rejected_job_and_preserves_local_edi
     assert_eq!(state.server_status.as_deref(), Some("failed"));
     assert!(state.last_push.is_none());
     assert_eq!(
-        std::fs::read(root.join("project.godot")).unwrap(),
+        std::fs::read(root.join("index.html")).unwrap(),
         b"edited during push"
+    );
+}
+
+#[tokio::test]
+async fn missing_web_entry_blocks_sync_before_creating_cloud_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, cloud, root, dir, mut state) = fixture(temp.path());
+    std::fs::remove_file(root.join("index.html")).unwrap();
+    std::fs::write(root.join("README.md"), "No Web export yet").unwrap();
+    confirm_upload(&router, &root, &dir, &mut state).await;
+    let error = router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "PLAYABLE_MISSING");
+    assert!(cloud.calls.lock().unwrap().is_empty());
+    assert!(state.binding.is_none());
+    assert!(state.server_job.is_none());
+}
+
+#[tokio::test]
+async fn invalid_godot_web_config_blocks_sync_before_remote_mutation() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, cloud, root, dir, mut state) = fixture(temp.path());
+    std::fs::write(root.join("project.godot"), "config_version=5").unwrap();
+    confirm_upload(&router, &root, &dir, &mut state).await;
+    let error = router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "GODOT_WEB_CONFIG");
+    assert!(cloud.calls.lock().unwrap().is_empty());
+    assert!(state.binding.is_none());
+}
+
+#[tokio::test]
+async fn old_source_only_operations_cannot_upload_but_ready_jobs_can_reconcile() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, cloud, root, dir, mut state) = fixture(temp.path());
+    confirm_upload(&router, &root, &dir, &mut state).await;
+    cloud.reject_import_once.store(true, Ordering::SeqCst);
+    assert!(router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .is_err());
+    let path = operation_dir(&dir, &state).unwrap().join("manifest.json");
+    let mut manifest: Value = load(&path).unwrap();
+    manifest["mode"] = json!("source");
+    manifest["files"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|f| f["kind"] == "source");
+    save(&path, &manifest).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    for job in [None, Some("job_source".into())] {
+        state.server_job = job;
+        cloud.calls.lock().unwrap().clear();
+        let error = router
+            .workflow(&root, &dir, &mut state, true)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "WEB_BUILD_REQUIRED");
+        assert!(cloud
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|c| c.starts_with("GET")));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+    cloud.ready.store(true, Ordering::SeqCst);
+    router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap();
+    assert_eq!(state.phase, "ready");
+    assert!(state.binding.as_ref().unwrap()["versionId"].is_null());
+    assert!(state.log.last().unwrap().contains("尚未构建试玩"));
+    assert!(cloud
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|c| c.starts_with("GET")));
+}
+
+#[tokio::test]
+async fn retry_checks_all_web_files_before_any_upload() {
+    for remove in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let (router, cloud, root, dir, mut state) = fixture(temp.path());
+        std::fs::write(root.join("game.js"), "original").unwrap();
+        confirm_upload(&router, &root, &dir, &mut state).await;
+        cloud.reject_import_once.store(true, Ordering::SeqCst);
+        assert!(router
+            .workflow(&root, &dir, &mut state, true)
+            .await
+            .is_err());
+        let op = operation_dir(&dir, &state).unwrap();
+        if remove {
+            std::fs::remove_file(op.join("playable/game.js")).unwrap();
+        } else {
+            std::fs::write(op.join("playable/game.js"), "changed").unwrap();
+        }
+        cloud.calls.lock().unwrap().clear();
+        let error = router
+            .workflow(&root, &dir, &mut state, true)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "SNAPSHOT_CHANGED");
+        assert!(cloud.calls.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn successful_build_command_cannot_reuse_tracked_old_web_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, cloud, root, dir, mut state) = fixture(temp.path());
+    std::fs::write(
+        root.join("package.json"),
+        br#"{"name":"no-output","version":"1.0.0","scripts":{"build":"exit 0"}}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("package-lock.json"), br#"{"name":"no-output","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"no-output","version":"1.0.0"}}}"#).unwrap();
+    std::fs::create_dir(root.join("dist")).unwrap();
+    std::fs::write(root.join("dist/index.html"), "<h1>Old output</h1>").unwrap();
+    state.source_paths.insert("dist/index.html".into());
+    confirm_upload(&router, &root, &dir, &mut state).await;
+    let error = router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "PLAYABLE_MISSING");
+    assert!(cloud.calls.lock().unwrap().is_empty());
+    assert_eq!(
+        std::fs::read_to_string(root.join("dist/index.html")).unwrap(),
+        "<h1>Old output</h1>"
     );
 }

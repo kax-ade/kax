@@ -119,6 +119,18 @@ impl Router {
 
     fn record_import(&self, dir: &Path, state: &mut State, result: Value) -> Result<Value> {
         let status = text(&result, "status")?;
+        // Do not mark a playable upload ready when the service only saved source.
+        if status == "ready" && state.action == "push" {
+            let manifest: Value = load(&operation_dir(dir, state)?.join("manifest.json"))?;
+            if manifest["mode"] == "playable"
+                && result["versionId"].as_str().is_none_or(str::is_empty)
+            {
+                return Err(fail(
+                    "PLAYABLE_RESPONSE",
+                    "云端已处理源码，但没有返回可试玩版本。这是服务端异常，请检查 Gear Zero 服务后重试查询原任务。",
+                ));
+            }
+        }
         state.last_checked_at = Some(now_ms());
         state.query_failures = 0;
         state.next_query_at = Some(now_ms() + 3000);
@@ -136,8 +148,13 @@ impl Router {
                     ));
                 }
                 state.last_push = Some(
-                    json!({"head":head,"jobId":state.server_job,"operationId":state.operation,"completedAt":now_ms()}),
+                    json!({"head":head,"versionId":result["versionId"],"jobId":state.server_job,"operationId":state.operation,"completedAt":now_ms()}),
                 );
+                if let Some(binding) = state.binding.as_mut() {
+                    if result["versionId"].is_string() {
+                        binding["versionId"] = result["versionId"].clone();
+                    }
+                }
             } else {
                 let version = text(&result, "versionId")?;
                 if let Some(binding) = state.binding.as_mut() {
@@ -197,6 +214,7 @@ impl Router {
                 Ok(result) if result["status"] == "uploading" => {
                     let op = operation_dir(dir, state)?;
                     let manifest = load(&op.join("manifest.json"))?;
+                    workflow::require_playable_upload(state, &manifest, &op)?;
                     ignore::validate_upload(
                         &op.join("merged"),
                         &state.build,
