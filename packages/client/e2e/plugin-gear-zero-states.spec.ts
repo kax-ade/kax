@@ -1,10 +1,12 @@
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
+test.use({ locale: "zh-CN" });
+
 test("helper loading, empty, errors, long requirements and compact keyboard navigation", async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 1000 });
   await gotoScenario(page, "buddy-gear-zero-help");
-  const iframe = page.locator('iframe[title="接单助手"]'), view = iframe.contentFrame();
+  const iframe = page.locator('iframe[title="Gear Zero Assistant"]'), view = iframe.contentFrame();
   await iframe.evaluate(el => { el.style.setProperty("width", "720px", "important"); });
   await expect(view.locator("#requests button")).toHaveCount(1);
   await page.evaluate(() => window.__gearZeroHelpFixture?.("empty"));
@@ -38,7 +40,7 @@ test("helper loading, empty, errors, long requirements and compact keyboard navi
 });
 
 
-for (const [scenario, title] of [["buddy-gear-zero-sync", "代码同步"], ["buddy-gear-zero-help", "接单助手"]] as const) test(`compact ${title} menu releases the main panel when widened`, async ({ page }) => {
+for (const [scenario, title] of [["buddy-gear-zero-sync", "Gear Zero Sync"], ["buddy-gear-zero-help", "Gear Zero Assistant"]] as const) test(`compact ${title} menu releases the main panel when widened`, async ({ page }) => {
   await page.setViewportSize({ width: 1720, height: 1000 });
   await gotoScenario(page, scenario);
   const iframe = page.locator(`iframe[title="${title}"]`), view = iframe.contentFrame();

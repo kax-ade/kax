@@ -1,11 +1,13 @@
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
+test.use({ locale: "zh-CN" });
+
 for (const width of [1280, 720, 390]) for (const status of ["building", "failed", "ready"] as const) {
   test(`Web upload ${status} at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width: Math.max(1100, width + 440), height: 1100 });
     await gotoScenario(page, "buddy-gear-zero-sync");
-    const iframe = page.locator('iframe[title="代码同步"]'), view = iframe.contentFrame();
+    const iframe = page.locator('iframe[title="Gear Zero Sync"]'), view = iframe.contentFrame();
     await iframe.evaluate((el, width) => el.style.setProperty("width", `${width}px`, "important"), width);
     await expect(view.locator("#upload-preview")).toContainText("先构建 Web，再上传源码与私有试玩");
     await expect(view.locator("#upload")).toHaveText("构建并上传（本地覆盖云端）");
