@@ -1,4 +1,4 @@
-//! Source pushes freeze local files and reuse imports, without builds or local writeback.
+//! Personal uploads build a frozen local snapshot, without local writeback.
 use super::*;
 use workflow::phase;
 
@@ -13,8 +13,8 @@ impl Router {
         let manifest_path = op.join("manifest.json");
         if manifest_path.exists() {
             let manifest: Value = load(&manifest_path)?;
-            if manifest["mode"] != "source" {
-                return Err(fail("MANIFEST", "不能将旧试玩任务改为源码上传。"));
+            if !matches!(manifest["mode"].as_str(), Some("source" | "playable")) {
+                return Err(fail("MANIFEST", "上传清单损坏。"));
             }
             return self
                 .transfer_manifest(root, dir, state, &op, manifest)
@@ -84,8 +84,11 @@ impl Router {
         if files.is_empty() {
             return Err(fail("SOURCE_EMPTY", "项目没有可上传的源码文件。"));
         }
-        let files: Vec<Value> = files.iter().map(|f| json!({"kind":"source","path":f.path,"sha256":f.sha256,"size":f.size,"mode":f.mode})).collect();
-        let mut manifest = json!({"mode":"source","operationId":state.operation,"expectedHead":state.head,"build":state.build,"presentation":state.presentation.as_ref().map(presentation::Presentation::cloud_value),"files":files});
+        // A failed or missing Web build must stop before even creating a cloud project.
+        let playable = self.build_playable(dir, state, &op).await?;
+        let files: Vec<Value> = files.iter().map(|f| json!({"kind":"source","path":f.path,"sha256":f.sha256,"size":f.size,"mode":f.mode}))
+            .chain(playable.iter().map(|f| json!({"kind":"playable","path":f.path,"sha256":f.sha256,"size":f.size,"mode":f.mode}))).collect();
+        let mut manifest = json!({"mode":"playable","operationId":state.operation,"expectedHead":state.head,"build":state.build,"presentation":state.presentation.as_ref().map(presentation::Presentation::cloud_value),"files":files});
         if let Some(scope) = &state.scope {
             manifest["sourceIgnore"] = scope.manifest();
         }
@@ -113,10 +116,20 @@ impl Router {
         let snapshot = op.join("merged");
         let files =
             project::scan_scoped(&snapshot, &state.build, false, &state.source_paths, &rules)?;
-        let expected = manifest["files"]
+        let expected: Vec<&Value> = manifest["files"]
             .as_array()
-            .ok_or_else(|| fail("MANIFEST", "源码清单损坏。"))?;
-        if manifest["mode"] != "source"
+            .ok_or_else(|| fail("MANIFEST", "源码清单损坏。"))?
+            .iter()
+            .filter(|f| f["kind"] == "source")
+            .collect();
+        if manifest["mode"] == "playable" && receipt["versionId"].as_str().is_none_or(str::is_empty)
+        {
+            return Err(fail(
+                "PLAYABLE_RESPONSE",
+                "云端已处理源码，但没有返回可试玩版本。这是服务端异常，请检查 Gear Zero 服务后重试查询原任务。",
+            ));
+        }
+        if !matches!(manifest["mode"].as_str(), Some("source" | "playable"))
             || files.len() != expected.len()
             || files.iter().any(|f| {
                 !expected.iter().any(|e| {
@@ -145,6 +158,15 @@ impl Router {
         state.server_job = None;
         state.local_apply_status = None;
         state.error = None;
-        phase(dir, state, "ready", "源码上传成功")
+        phase(
+            dir,
+            state,
+            "ready",
+            if manifest["mode"] == "playable" {
+                "源码与私有试玩上传成功"
+            } else {
+                "旧任务源码已同步，尚未构建试玩；请重新构建并上传"
+            },
+        )
     }
 }

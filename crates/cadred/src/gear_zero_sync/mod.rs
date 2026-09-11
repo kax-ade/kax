@@ -534,7 +534,7 @@ impl Router {
                 };
                 return Ok(
                     json!({"server":server,"connected":!account.is_null(),"name":account["name"],"accountId":account["id"],
-                           "canAssistRooms":account["canAssistRooms"],"capabilities":account["capabilities"],"sourcePush":account["capabilities"]["sourcePush"],"environmentSelection":true}),
+                           "canAssistRooms":account["canAssistRooms"],"capabilities":account["capabilities"],"sourcePush":account["capabilities"]["sourcePush"],"playableUpload":account["capabilities"]["sourcePush"] == true,"environmentSelection":true}),
                 );
             }
             "games.list" => {
@@ -1081,7 +1081,7 @@ impl Router {
             {
                 return Err(fail(
                     "SERVER_UPDATE_REQUIRED",
-                    "当前服务尚不支持纯源码上传，请更新服务端。",
+                    "当前服务尚不支持游戏同步，请更新服务端。",
                 ));
             }
             if action == "resume"
