@@ -267,8 +267,10 @@ pub fn scan_scoped(
                 return Err(fail("SPECIAL_FILE", "只支持普通文件。"));
             }
             let size = entry.metadata().map_err(io)?.len();
-            total += size;
             if size > MAX_FILE {
+                if !playable && !source_paths.contains(&rel) {
+                    continue;
+                }
                 return Err(fail(
                     "PROJECT_FILE_TOO_LARGE",
                     &format!(
@@ -277,9 +279,13 @@ pub fn scan_scoped(
                     ),
                 ));
             }
-            if total > MAX_TOTAL {
-                return Err(fail("PROJECT_TOTAL_TOO_LARGE", &format!("总大小超限：扫描至 {rel} 时累计 {:.2} MiB，上限 512 MiB。请在 .gitignore 中排除验收产物。", total as f64 / 1048576.0)));
+            if total > MAX_TOTAL - size {
+                if !playable && !source_paths.contains(&rel) {
+                    continue;
+                }
+                return Err(fail("PROJECT_TOTAL_TOO_LARGE", &format!("总大小超限：扫描至 {rel} 时累计超过 512 MiB。请在 .gitignore 中排除验收产物。")));
             }
+            total += size;
             let limit = if playable { 2000 } else { 20000 };
             if out.len() >= limit {
                 return Err(fail(

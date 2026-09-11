@@ -1,12 +1,11 @@
-//! Project .gitignore files, evaluated by Git in an isolated temporary repository.
-//! Neither the user's index nor personal/global excludes participate.
+//! Project .gitignore files, evaluated in-process.
+//! Neither Git nor the user's index participates.
 use super::{fail, project, project::Build, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{BufRead, BufReader, Read, Write},
+    io::Read,
     path::Path,
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 
 pub const FILE: &str = ".gitignore";
@@ -24,26 +23,6 @@ impl Rules {
     /// Upload admission only: downloads and historical merge inputs may have no rules.
     pub fn require_upload(&self) -> Result<()> {
         self.validate()?;
-        let content = self.files.get(FILE).ok_or_else(|| {
-            fail(
-                "GITIGNORE_REQUIRED",
-                "项目根目录缺少 .gitignore，请补齐排除规则后重新检查。",
-            )
-        })?;
-        // Git recognizes comments/negations only in column one. Escaped #/!
-        // are ordinary patterns; a UTF-8 BOM is skipped at the start of a file.
-        if !content
-            .strip_prefix('\u{feff}')
-            .unwrap_or(content)
-            .lines()
-            .any(|line| {
-                !line.trim().is_empty()
-                    && !line.starts_with(['#', '!'])
-                    && line.trim_end_matches(' ') != "/"
-            })
-        {
-            return Err(fail("GITIGNORE_EMPTY", "根目录 .gitignore 至少需要一条排除规则，不能只有空白、注释或 ! 重新纳入规则。请补齐后重新检查。"));
-        }
         Ok(())
     }
 
@@ -331,64 +310,82 @@ fn read_file(root: &Path, path: &str) -> Result<Option<String>> {
     Ok(Some(content))
 }
 
-fn git(root: &Path) -> Command {
-    let mut command = Command::new("git");
-    for (key, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("GIT_")) {
-        command.env_remove(key);
-    }
-    command
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_FLUSH", "1")
-        .arg("-C")
-        .arg(root)
-        .args([
-            "-c",
-            "core.excludesFile=/dev/null",
-            "-c",
-            "core.ignorecase=false",
-        ]);
-    command
+#[derive(Clone)]
+struct Pattern {
+    base: String,
+    text: String,
+    negated: bool,
+    directory: bool,
+    slash: bool,
 }
-
 pub struct Matcher {
-    child: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    patterns: Vec<Pattern>,
     controls: BTreeSet<String>,
-    _directory: tempfile::TempDir,
 }
 impl Matcher {
     pub fn new(rules: &Rules) -> Result<Self> {
         rules.validate()?;
-        let directory = tempfile::tempdir().map_err(project::io)?;
-        let status = git(directory.path())
-            .args(["init", "--quiet", "--template="])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map_err(project::io)?;
-        if !status.success() {
-            return Err(fail("IGNORE_GIT", "无法初始化隔离的 Git 规则检查。"));
-        }
+        let mut patterns = Vec::new();
         for (path, content) in &rules.files {
-            let target = directory.path().join(path);
-            std::fs::create_dir_all(target.parent().unwrap()).map_err(project::io)?;
-            std::fs::write(target, content).map_err(project::io)?;
+            let base = path
+                .rsplit_once('/')
+                .map(|(p, _)| p)
+                .unwrap_or("")
+                .to_owned();
+            for raw in content.lines() {
+                let mut line = raw.to_owned();
+                while matches!(line.as_bytes().last(), Some(b' ' | b'\t')) {
+                    let mut slashes = 0;
+                    for byte in line.as_bytes().iter().rev().skip(1) {
+                        if *byte == b'\\' {
+                            slashes += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if slashes % 2 == 1 {
+                        break;
+                    }
+                    line.pop();
+                }
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let negated = line.starts_with('!') && !line.starts_with("\\!");
+                if negated {
+                    line.remove(0);
+                }
+                if line.starts_with('\\')
+                    && line
+                        .as_bytes()
+                        .get(1)
+                        .is_some_and(|b| *b == b'#' || *b == b'!')
+                {
+                    line.remove(0);
+                }
+                let directory = line.ends_with('/');
+                if directory {
+                    line.pop();
+                }
+                let anchored = line.starts_with('/');
+                if anchored {
+                    line.remove(0);
+                }
+                let text = line.replace("\\ ", " ");
+                if !text.is_empty() {
+                    patterns.push(Pattern {
+                        base: base.clone(),
+                        slash: anchored || text.contains('/'),
+                        text,
+                        negated,
+                        directory,
+                    });
+                }
+            }
         }
-        let mut child = git(directory.path())
-            .args(["check-ignore", "--no-index", "--stdin", "-z", "-v", "-n"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(project::io)?;
         Ok(Self {
-            input: child.stdin.take().unwrap(),
-            output: BufReader::new(child.stdout.take().unwrap()),
-            child,
+            patterns,
             controls: rules.files.keys().cloned().collect(),
-            _directory: directory,
         })
     }
     pub fn excludes(&mut self, path: &str, directory: bool) -> Result<bool> {
@@ -398,37 +395,57 @@ impl Matcher {
         if project::safe(path).is_err() {
             return Ok(false);
         }
-        let input = if directory {
-            format!("{path}/")
-        } else {
-            path.to_owned()
-        };
-        self.input
-            .write_all(input.as_bytes())
-            .and_then(|_| self.input.write_all(&[0]))
-            .and_then(|_| self.input.flush())
-            .map_err(project::io)?;
-        let mut fields = Vec::new();
-        for _ in 0..4 {
-            let mut bytes = Vec::new();
-            if self.output.read_until(0, &mut bytes).map_err(project::io)? == 0
-                || bytes.pop() != Some(0)
-            {
-                return Err(fail("IGNORE_GIT", "Git 规则检查中断，请重试。"));
+        let mut ignored = false;
+        for rule in &self.patterns {
+            let relative = if rule.base.is_empty() {
+                path
+            } else if path == rule.base {
+                ""
+            } else if let Some(rest) = path.strip_prefix(&format!("{}/", rule.base)) {
+                rest
+            } else {
+                continue;
+            };
+            let matched = if rule.directory {
+                let mut prefix = String::new();
+                relative.split('/').enumerate().any(|(index, part)| {
+                    if index > 0 {
+                        prefix.push('/');
+                    }
+                    prefix.push_str(part);
+                    glob_match(&rule.text, &prefix)
+                })
+            } else if rule.slash {
+                glob_match(&rule.text, relative)
+            } else {
+                relative.split('/').any(|part| glob_match(&rule.text, part))
+            };
+            if matched {
+                ignored = !rule.negated;
             }
-            fields.push(bytes);
         }
-        if fields[3] != input.as_bytes() {
-            return Err(fail("IGNORE_GIT", "Git 规则检查返回了错误路径。"));
-        }
-        Ok(!fields[2].is_empty() && fields[2][0] != b'!')
+        Ok(ignored)
     }
 }
-impl Drop for Matcher {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+
+fn glob_match(pattern: &str, value: &str) -> bool {
+    fn rec(p: &[u8], v: &[u8]) -> bool {
+        if p.is_empty() {
+            return v.is_empty();
+        }
+        match p[0] {
+            b'*' => {
+                if p.get(1) == Some(&b'*') {
+                    rec(&p[2..], v) || (!v.is_empty() && rec(p, &v[1..]))
+                } else {
+                    rec(&p[1..], v) || (!v.is_empty() && v[0] != b'/' && rec(p, &v[1..]))
+                }
+            }
+            b'?' => !v.is_empty() && v[0] != b'/' && rec(&p[1..], &v[1..]),
+            c => !v.is_empty() && c == v[0] && rec(&p[1..], &v[1..]),
+        }
     }
+    rec(pattern.as_bytes(), value.as_bytes())
 }
 
 /// Independent edits to different rule files combine before source merging.

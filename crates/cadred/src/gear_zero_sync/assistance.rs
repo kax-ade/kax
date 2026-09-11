@@ -172,7 +172,15 @@ impl Router {
                     if !saved.exists() {
                         continue;
                     }
-                    let state: State = load(&saved).map_err(|_| fail("STATE_UNREADABLE", &format!("无法读取同步记录 {}；请恢复此记录后重试，避免丢失未完成任务。", saved.display())))?;
+                    let state: State = load(&saved).map_err(|_| {
+                        fail(
+                            "STATE_UNREADABLE",
+                            &format!(
+                                "无法读取同步记录 {}；请恢复此记录后重试，避免丢失未完成任务。",
+                                saved.display()
+                            ),
+                        )
+                    })?;
                     if state.server == server
                         && state.account_id.as_deref() == Some(account)
                         && state.binding.as_ref().map(|b| &b["helpRequestId"]) == Some(&json!(id))
@@ -254,8 +262,9 @@ impl Router {
                     "task.poll"
                 }
                 .into();
-                forwarded.params =
-                    Some(json!({"project":".","action":"resume","environment":server,"expectedHelpRequestId":id,"expectedAccountId":account}));
+                forwarded.params = Some(
+                    json!({"project":".","action":"resume","environment":server,"expectedHelpRequestId":id,"expectedAccountId":account}),
+                );
                 if call.method != "help.complete" {
                     let mut reply = Box::pin(self.answer(&forwarded, ctx, generation)).await.map_err(|error| {
                         if call.method == "help.project" && (error.denial.as_deref() == Some("no-workspace") || matches!(error.code.as_str(), "PROJECT_IO" | "HELP_BINDING_REQUIRED")) {

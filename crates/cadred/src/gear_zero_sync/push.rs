@@ -35,7 +35,7 @@ impl Router {
             if cloud["head"].as_str() != state.head.as_deref() {
                 return Err(fail(
                     "SOURCE_CHANGED",
-                    "云端有新修改，请先拉取更新再上传源码。",
+                    "云端版本已变化，本次本地覆盖已取消，请重新检查后确认覆盖。",
                 ));
             }
             if cloud["busy"] == true {
@@ -49,7 +49,7 @@ impl Router {
         if state.scope.as_ref().is_some_and(|s| s.head != state.head) {
             return Err(fail(
                 "SOURCE_CHANGED",
-                "云端有新修改，请取消本轮并先拉取更新。",
+                "云端版本已变化，本次本地覆盖已取消，请重新检查后确认覆盖。",
             ));
         }
         let rules = state
@@ -63,13 +63,6 @@ impl Router {
             .as_ref()
             .map(|s| s.local.clone())
             .unwrap_or_default();
-        let base = dir.join(state.base_snapshot.as_deref().unwrap_or("base"));
-        if state.head.is_some() && !base.is_dir() {
-            return Err(fail(
-                "BASE_MISSING",
-                "共同版本缺失，请先恢复原同步记录或下载到新目录。",
-            ));
-        }
         phase(dir, state, "snapshot", "准备源码快照")?;
         let merged = op.join("merged");
         if merged.exists() {
@@ -91,19 +84,8 @@ impl Router {
         if files.is_empty() {
             return Err(fail("SOURCE_EMPTY", "项目没有可上传的源码文件。"));
         }
-        if state.head.is_some()
-            && files
-                == project::scan_scoped(&base, &state.build, false, &state.source_paths, &rules)?
-            && state
-                .scope
-                .as_ref()
-                .is_none_or(|s| s.excluded_paths.is_empty())
-        {
-            phase(dir, state, "ready", "源码没有变化，无需上传")?;
-            return Ok(());
-        }
         let files: Vec<Value> = files.iter().map(|f| json!({"kind":"source","path":f.path,"sha256":f.sha256,"size":f.size,"mode":f.mode})).collect();
-        let mut manifest = json!({"mode":"source","operationId":state.operation,"expectedHead":state.head,"build":state.build,"presentation":state.presentation,"files":files});
+        let mut manifest = json!({"mode":"source","operationId":state.operation,"expectedHead":state.head,"replaceSource":true,"build":state.build,"presentation":state.presentation,"files":files});
         if let Some(scope) = &state.scope {
             manifest["sourceIgnore"] = scope.manifest();
         }
