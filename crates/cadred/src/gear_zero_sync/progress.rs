@@ -195,6 +195,15 @@ impl Router {
         loop {
             let response = match self.check_import(dir, state).await {
                 Ok(result) if result["status"] == "uploading" => {
+                    let op = operation_dir(dir, state)?;
+                    let manifest = load(&op.join("manifest.json"))?;
+                    ignore::validate_upload(
+                        &op.join("merged"),
+                        &state.build,
+                        &state.source_paths,
+                        &manifest,
+                        state.scope.as_ref(),
+                    )?;
                     // Also reconciles a lost /complete reply. Never upload the
                     // bytes again just because the acknowledgement was lost.
                     let job = state.server_job.as_deref().unwrap();
@@ -232,8 +241,14 @@ impl Router {
                 }
                 Err(error) if state.action == "push" && error.code == "source_changed" => {
                     if let Some(job) = state.server_job.as_deref() {
-                        self.api(&state.server, "DELETE", &format!("/imports/{job}"), None, true)
-                            .await?;
+                        self.api(
+                            &state.server,
+                            "DELETE",
+                            &format!("/imports/{job}"),
+                            None,
+                            true,
+                        )
+                        .await?;
                     }
                     state.server_job = None;
                     state.server_status = Some("failed".into());

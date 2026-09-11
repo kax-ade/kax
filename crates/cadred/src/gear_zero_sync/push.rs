@@ -20,9 +20,11 @@ impl Router {
                 .transfer_manifest(root, dir, state, &op, manifest)
                 .await;
         }
+        ignore::require_upload(root)?;
         if state.scope.is_none() {
             state.build = load::<project::Build>(&root.join(project::CONFIG))
-                .ok().filter(|b| project::check_build(b).is_ok())
+                .ok()
+                .filter(|b| project::check_build(b).is_ok())
                 .unwrap_or_else(|| State::new(root, state.server.clone()).build);
         }
         if let Some(binding) = &state.binding {
@@ -55,6 +57,7 @@ impl Router {
             .as_ref()
             .map(|s| s.rules.clone())
             .unwrap_or_default();
+        rules.require_upload()?;
         let local_rules = state
             .scope
             .as_ref()

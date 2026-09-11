@@ -1,9 +1,9 @@
-import type { State } from "@cadre/gear-zero-sync-plugin/contract";
+import type { Reply, State } from "@cadre/gear-zero-sync-plugin/contract";
 import { registerGearZeroSyncBridge } from "../plugins/gearZeroSyncBridge.js";
 import { pluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 
 let installed = false;
-declare global { interface Window { __gearZeroSyncFixture?: (patch: Partial<State>, active: boolean) => void; __gearZeroHelpFixture?: (mode: "normal" | "empty" | "loading" | "error" | "long") => void } }
+declare global { interface Window { __gearZeroUploadBlockerFixture?: (blocker: Reply["uploadBlocker"]) => void; __gearZeroSyncFixture?: (patch: Partial<State>, active: boolean) => void; __gearZeroHelpFixture?: (mode: "normal" | "empty" | "loading" | "error" | "long") => void } }
 /** Product iframe and host bridge, with a daemon double. No network or build side effects. */
 export function installGearZeroSyncFixture() {
   if (installed) return;
@@ -16,6 +16,8 @@ export function installGearZeroSyncFixture() {
     binding: { gameId: "fixture_game", title: "鱼塘小馆 · 云端游戏", roomPath: "/coop/fixture", versionId: "fixture_version" },
     log: ["已复制 24 个源码文件", "npm ci · npm run build", "已上传源码和试玩 · 私有版本 3", "可以打开私有房间继续开发。"] };
   let active = false;
+  let uploadBlocker: Reply["uploadBlocker"] = null;
+  window.__gearZeroUploadBlockerFixture = blocker => { uploadBlocker = blocker; };
   const help = { id: "help_fixture", requesterId: "fixture-requester", requester: { displayName: "小鱼同学", avatarSeed: "little-fish" }, bountyCoins: 350, settlementStatus: "held", gameId: "fixture_room", castleId: "fixture", title: "鱼塘小馆", roomName: "厨房小游戏", engine: "godot", description: "小鱼放进锅后会卡住，希望帮忙修好烹饪流程。", status: "open", helperId: null as string | null, helperName: null as string | null, summary: "", busy: false, createdAt: "2026-09-09T06:00:00Z" };
   let downloaded = false;
   let helpMode = "normal";
@@ -70,7 +72,9 @@ export function installGearZeroSyncFixture() {
       if (method === "project.configure") Object.assign(state, { configured: true, title: (params as { title: string }).title });
       if (method === "project.unbind") { state.binding = undefined; state.head = undefined; }
       if (method === "task.start") state.phase = "ready";
+      if ((method === "project.inspect" || method === "project.configure") && uploadBlocker) return { ok: true, value: { state: structuredClone(state), uploadBlocker } };
       return { ok: true, value: { state: structuredClone(state), active, localChanges: 0, cloudChanged: false,
+        ...(["project.inspect", "project.configure"].includes(method) ? { uploadBlocker, gitignores: { ".gitignore": "/artifacts/\n" } } : {}),
         files: ["index.html", "package.json", "package-lock.json", "src/game.ts", "vite.config.ts"].map(path => ({ path, size: 1024 })) } };
     },
     async upload(identity, request, bytes) { if (previous) return previous.upload(identity, request, bytes); throw new Error("No fixture uploads"); },

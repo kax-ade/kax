@@ -58,6 +58,211 @@ fn rules() -> Rules {
 }
 
 #[test]
+fn upload_requires_a_root_exclusion_without_requiring_a_match_or_git_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path(), "nested/.gitignore", b"*.tmp\n");
+    assert_eq!(
+        ignore::require_upload(dir.path()).unwrap_err().code,
+        "GITIGNORE_REQUIRED"
+    );
+    for content in [
+        "",
+        " \t\r\n",
+        "# notes\n",
+        "!keep.txt\n",
+        "# notes\r\n!keep\r\n",
+        "\u{feff}# notes\n",
+        "/\n",
+    ] {
+        put(dir.path(), FILE, content.as_bytes());
+        assert_eq!(
+            ignore::require_upload(dir.path()).unwrap_err().code,
+            "GITIGNORE_EMPTY",
+            "{content:?}"
+        );
+    }
+    for content in [
+        "/artifacts/\n",
+        "*.tmp\r\n!keep.tmp\r\n",
+        "\\#literal\n",
+        "\\!literal\n",
+        " #literal\n",
+        "\u{feff}*.tmp\r\n",
+    ] {
+        put(dir.path(), FILE, content.as_bytes());
+        ignore::require_upload(dir.path()).unwrap();
+    }
+    assert!(!dir.path().join(".git").exists());
+    for content in [
+        vec![0xff],
+        b"*.tmp\0".to_vec(),
+        vec![b'a'; ignore::MAX_BYTES as usize + 1],
+    ] {
+        put(dir.path(), FILE, &content);
+        assert!(matches!(
+            ignore::require_upload(dir.path())
+                .unwrap_err()
+                .code
+                .as_str(),
+            "IGNORE_INVALID" | "IGNORE_LIMIT"
+        ));
+    }
+    std::fs::remove_file(dir.path().join(FILE)).unwrap();
+    std::fs::create_dir(dir.path().join(FILE)).unwrap();
+    assert_eq!(
+        ignore::require_upload(dir.path()).unwrap_err().code,
+        "IGNORE_INVALID"
+    );
+    #[cfg(unix)]
+    {
+        std::fs::remove_dir(dir.path().join(FILE)).unwrap();
+        std::os::unix::fs::symlink("nested/.gitignore", dir.path().join(FILE)).unwrap();
+        assert_eq!(
+            ignore::require_upload(dir.path()).unwrap_err().code,
+            "IGNORE_INVALID"
+        );
+    }
+}
+
+#[test]
+fn frozen_upload_checks_rule_hashes_manifest_scope_and_excluded_source_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let rules = rules();
+    rules.write(root).unwrap();
+    put(root, "index.html", b"game");
+    let source = scan_scoped(root, &build(), false, &BTreeSet::new(), &rules).unwrap();
+    let mut manifest = json!({"sourceIgnore":{"version":1,"gitignores":rules.files,"excludedPaths":[]},
+        "files":source.iter().map(|f| json!({"kind":"source","path":f.path,"sha256":f.sha256,"size":f.size})).collect::<Vec<_>>()});
+    // Exported playable assets are separate from the source exclusion list.
+    manifest["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"playable","path":"artifacts/runtime.js"}));
+    ignore::validate_upload(root, &build(), &BTreeSet::new(), &manifest, None).unwrap();
+    for defect in [
+        "missing-rule-entry",
+        "hash",
+        "source-hash",
+        "scope",
+        "excluded",
+        "duplicate",
+        "legacy",
+        "excluded-path",
+        "missing-exclusions",
+    ] {
+        let mut invalid = manifest.clone();
+        match defect {
+            "missing-rule-entry" => {
+                invalid["files"].as_array_mut().unwrap().remove(0);
+            }
+            "hash" => invalid["files"][0]["sha256"] = json!("changed"),
+            "source-hash" => invalid["files"][1]["sha256"] = json!("changed"),
+            "excluded-path" => invalid["sourceIgnore"]["excludedPaths"] = json!(["index.html"]),
+            "missing-exclusions" => {
+                invalid["sourceIgnore"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("excludedPaths");
+            }
+            "scope" => invalid["sourceIgnore"]["gitignores"][FILE] = json!("other/\n"),
+            "excluded" => invalid["files"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"kind":"source","path":"artifacts/recording.webm"})),
+            "duplicate" => {
+                let file = invalid["files"][0].clone();
+                invalid["files"].as_array_mut().unwrap().push(file);
+            }
+            "legacy" => {
+                invalid.as_object_mut().unwrap().remove("sourceIgnore");
+            }
+            _ => unreachable!(),
+        }
+        let error =
+            ignore::validate_upload(root, &build(), &BTreeSet::new(), &invalid, None).unwrap_err();
+        assert!(error.message.contains("取消本轮任务"), "{defect}");
+    }
+    put(root, FILE, b"changed/\n");
+    assert!(ignore::validate_upload(root, &build(), &BTreeSet::new(), &manifest, None).is_err());
+}
+
+#[tokio::test]
+async fn upload_scope_cannot_confirm_empty_or_deleted_rules_or_resume_changed_local_rules() {
+    for action in ["push", "upload"] {
+        let temp = tempfile::tempdir().unwrap();
+        let (sync, _, root, dir, mut state) = super::push_tests::fixture(temp.path());
+        let router = if action == "upload" {
+            sync.help_router()
+        } else {
+            sync
+        };
+        state.action = action.into();
+        put(&root, "artifacts/recording.webm", b"");
+        std::fs::File::options()
+            .write(true)
+            .open(root.join("artifacts/recording.webm"))
+            .unwrap()
+            .set_len(project::MAX_FILE + 1)
+            .unwrap();
+        assert!(!router.prepare_scope(&root, &dir, &mut state).await.unwrap());
+        state.phase = "scope".into();
+        for choice in ["manual", "cloud"] {
+            let revision = state.scope.as_ref().unwrap().revision.clone();
+            router.confirm_scope(&root, &dir, &mut state,
+                &json!({"revision":revision,"choice":choice,"path":FILE,"content":"# comments only\n"})).await.unwrap();
+            let revision = state.scope.as_ref().unwrap().revision.clone();
+            let error = router
+                .confirm_scope(&root, &dir, &mut state, &json!({"revision":revision}))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.code,
+                if choice == "manual" {
+                    "GITIGNORE_EMPTY"
+                } else {
+                    "GITIGNORE_REQUIRED"
+                }
+            );
+            assert!(!state.scope.as_ref().unwrap().confirmed);
+        }
+        let revision = state.scope.as_ref().unwrap().revision.clone();
+        router
+            .confirm_scope(
+                &root,
+                &dir,
+                &mut state,
+                &json!({"revision":revision,"choice":"local","path":FILE}),
+            )
+            .await
+            .unwrap();
+        let revision = state.scope.as_ref().unwrap().revision.clone();
+        router
+            .confirm_scope(&root, &dir, &mut state, &json!({"revision":revision}))
+            .await
+            .unwrap();
+        put(&root, FILE, b"different/\n");
+        assert_eq!(
+            router
+                .workflow(&root, &dir, &mut state, true)
+                .await
+                .unwrap_err()
+                .code,
+            "IGNORE_CHANGED"
+        );
+        std::fs::remove_file(root.join(FILE)).unwrap();
+        assert_eq!(
+            router
+                .workflow(&root, &dir, &mut state, true)
+                .await
+                .unwrap_err()
+                .code,
+            "GITIGNORE_REQUIRED"
+        );
+    }
+}
+
+#[test]
 fn discovers_active_nested_rules_without_touching_the_users_git_index() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

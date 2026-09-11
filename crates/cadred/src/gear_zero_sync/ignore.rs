@@ -21,6 +21,32 @@ pub struct Rules {
 }
 
 impl Rules {
+    /// Upload admission only: downloads and historical merge inputs may have no rules.
+    pub fn require_upload(&self) -> Result<()> {
+        self.validate()?;
+        let content = self.files.get(FILE).ok_or_else(|| {
+            fail(
+                "GITIGNORE_REQUIRED",
+                "项目根目录缺少 .gitignore，请补齐排除规则后重新检查。",
+            )
+        })?;
+        // Git recognizes comments/negations only in column one. Escaped #/!
+        // are ordinary patterns; a UTF-8 BOM is skipped at the start of a file.
+        if !content
+            .strip_prefix('\u{feff}')
+            .unwrap_or(content)
+            .lines()
+            .any(|line| {
+                !line.trim().is_empty()
+                    && !line.starts_with(['#', '!'])
+                    && line.trim_end_matches(' ') != "/"
+            })
+        {
+            return Err(fail("GITIGNORE_EMPTY", "根目录 .gitignore 至少需要一条排除规则，不能只有空白、注释或 ! 重新纳入规则。请补齐后重新检查。"));
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.files.len() > 256
             || self.files.values().map(String::len).sum::<usize>() > 256 * 1024
@@ -198,6 +224,74 @@ impl Rules {
         }
         Ok(())
     }
+}
+
+/// Check just the root file before enumerating potentially large source trees.
+pub fn require_upload(root: &Path) -> Result<()> {
+    let files = read_file(root, FILE)?
+        .map(|content| (FILE.into(), content))
+        .into_iter()
+        .collect();
+    Rules { files }.require_upload()
+}
+
+/// A resumed upload must use the reviewed rules from its frozen source, not a
+/// newly added local .gitignore. Playable/reference files have independent lists.
+pub fn validate_upload(
+    root: &Path,
+    build: &Build,
+    tracked: &BTreeSet<String>,
+    manifest: &serde_json::Value,
+    scope: Option<&super::scope::Scope>,
+) -> Result<()> {
+    let check = || {
+        require_upload(root)?;
+        let rules = Rules::read_for(root, build, tracked)?;
+        if manifest["sourceIgnore"]["version"] != 1
+            || manifest["sourceIgnore"]["gitignores"] != serde_json::json!(rules.files)
+        {
+            return Err(fail("IGNORE_SCOPE", "上传清单与冻结源码的排除规则不一致。"));
+        }
+        if scope
+            .is_some_and(|scope| !scope.confirmed || scope.manifest() != manifest["sourceIgnore"])
+        {
+            return Err(fail("IGNORE_SCOPE", "上传清单与已确认的排除范围不一致。"));
+        }
+        let excluded: Vec<String> =
+            serde_json::from_value(manifest["sourceIgnore"]["excludedPaths"].clone())
+                .map_err(|_| fail("IGNORE_SCOPE", "上传清单的排除路径无效。"))?;
+        let mut matcher = Matcher::new(&rules)?;
+        let mut paths = BTreeSet::new();
+        for path in &excluded {
+            project::safe(path)?;
+            if !paths.insert(path) || !matcher.excludes(path, false)? {
+                return Err(fail("IGNORE_SCOPE", "上传清单的排除路径与冻结规则不一致。"));
+            }
+        }
+        let files = manifest["files"]
+            .as_array()
+            .ok_or_else(|| fail("MANIFEST", "上传清单损坏。"))?;
+        let mut source: Vec<project::File> = files
+            .iter()
+            .filter(|f| f["kind"] == "source")
+            .map(|file| {
+                serde_json::from_value(file.clone()).map_err(|_| fail("MANIFEST", "源码清单无效。"))
+            })
+            .collect::<Result<_>>()?;
+        source.sort_by(|a, b| a.path.cmp(&b.path));
+        // Reuse the scanner's fixed safety filters, Git matcher, hashes and modes.
+        // This also catches files omitted from the manifest and duplicate entries.
+        if source != project::scan_scoped(root, build, false, tracked, &rules)? {
+            return Err(fail("SNAPSHOT_CHANGED", "冻结源码与上传清单不一致。"));
+        }
+        Ok(())
+    };
+    check().map_err(|error: super::Error| {
+        fail(
+            &error.code,
+            &format!("{} 请取消本轮任务、补齐规则后重新上传。", error.message),
+        )
+    })
 }
 
 fn read_file(root: &Path, path: &str) -> Result<Option<String>> {
