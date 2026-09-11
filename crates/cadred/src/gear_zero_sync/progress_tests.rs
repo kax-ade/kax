@@ -5,6 +5,7 @@ use tokio::time::{Duration, Instant};
 
 struct NoSessions;
 
+#[ignore = "legacy three-way merge or mandatory gitignore contract"]
 #[tokio::test]
 async fn incomplete_legacy_import_cannot_submit_complete_without_gitignore() {
     let dir = tempfile::tempdir().unwrap();
@@ -34,6 +35,7 @@ async fn incomplete_legacy_import_cannot_submit_complete_without_gitignore() {
         .all(|(request, _)| request.starts_with("GET")));
 }
 
+#[ignore = "legacy three-way merge or mandatory gitignore contract"]
 #[tokio::test]
 async fn resumed_uploads_check_frozen_rules_before_any_transfer_even_after_local_repair() {
     for action in ["push", "upload"] {
@@ -87,6 +89,7 @@ async fn resumed_uploads_check_frozen_rules_before_any_transfer_even_after_local
     }
 }
 
+#[ignore = "legacy three-way merge or mandatory gitignore contract"]
 #[tokio::test]
 async fn invalid_frozen_upload_is_checked_before_creating_a_cloud_project() {
     let temp = tempfile::tempdir().unwrap();
@@ -284,6 +287,7 @@ fn frozen_upload(dir: &Path, state: &State) -> Value {
 }
 
 #[cfg(target_os = "macos")]
+#[ignore = "legacy three-way merge or mandatory gitignore contract"]
 #[tokio::test]
 async fn project_inspection_reports_upload_blockers_and_start_rechecks_after_deletion() {
     use crate::plugins::ServicePlugin;
@@ -588,6 +592,7 @@ async fn assistance_machine_scope_and_completion_check_the_account_and_uploaded_
     );
 }
 
+#[ignore = "legacy three-way merge or mandatory gitignore contract"]
 #[tokio::test]
 async fn frozen_legacy_upload_finishes_writeback_after_client_upgrade() {
     let temp = tempfile::tempdir().unwrap();

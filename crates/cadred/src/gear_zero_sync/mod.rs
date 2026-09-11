@@ -68,6 +68,7 @@ pub const METHODS: &[&str] = &[
     "project.excludedStats",
     "project.directories",
     "project.configure",
+    "project.bind",
     "scope.confirm",
     "project.unbind",
     "task.start",
@@ -813,6 +814,41 @@ impl Router {
             return Ok(
                 json!({"state":state,"files":project::scan_scoped(&root,&state.build,false, &state.source_paths, &rules)?,"gitignores":rules.files,"uploadBlocker":null}),
             );
+        }
+        if call.method == "project.bind" {
+            if state.binding.is_some() {
+                return Err(fail(
+                    "ALREADY_BOUND",
+                    "当前目录已经关联 Gear Zero 游戏，请先解除绑定。",
+                ));
+            }
+            let game = text(&params, "gameId")?;
+            let binding = self
+                .api(&server, "GET", &format!("/games/{game}"), None, true)
+                .await?;
+            if binding["gameId"] != game {
+                return Err(fail(
+                    "SOURCE_RESPONSE",
+                    "服务器返回了不同的游戏，请刷新后重试。",
+                ));
+            }
+            if !matches!(binding["role"].as_str(), Some("owner" | "editor")) {
+                return Err(fail(
+                    "EDITOR_REQUIRED",
+                    "需要该游戏的 Owner 或 Editor 权限。",
+                ));
+            }
+            if binding["busy"] == true {
+                return Err(fail("GAME_BUSY", "云端正在构建或导入，请稍后重试。"));
+            }
+            state.binding = Some(binding);
+            state.head = state
+                .binding
+                .as_ref()
+                .and_then(|b| b["head"].as_str())
+                .map(str::to_owned);
+            save(&dir.join("state.json"), &state)?;
+            return Ok(json!({"state":state}));
         }
         if call.method == "project.unbind" {
             if state.server_job.is_some()

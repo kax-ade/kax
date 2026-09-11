@@ -86,7 +86,9 @@ impl Router {
         let existing = params["existing"] == true;
         let root = if existing {
             let root = project::contained(workspace, text(params, "project")?)?;
-            if !root.is_dir() { return Err(fail("INVALID_PATH", "请选择项目目录。")); }
+            if !root.is_dir() {
+                return Err(fail("INVALID_PATH", "请选择项目目录。"));
+            }
             root
         } else {
             new_target(workspace, text(params, "project")?)?
@@ -165,8 +167,16 @@ impl Router {
         } else {
             State::new(&root, server.into())
         };
-        if existing && state.binding.as_ref().is_some_and(|old| old["gameId"] != game) {
-            return Err(fail("ALREADY_BOUND", "当前目录已经关联另一个 Gear Zero 游戏，请先解除绑定。"));
+        if existing
+            && state
+                .binding
+                .as_ref()
+                .is_some_and(|old| old["gameId"] != game)
+        {
+            return Err(fail(
+                "ALREADY_BOUND",
+                "当前目录已经关联另一个 Gear Zero 游戏，请先解除绑定。",
+            ));
         }
         state.title = title;
         state.presentation = None;
