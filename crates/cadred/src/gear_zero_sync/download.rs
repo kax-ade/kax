@@ -1,4 +1,4 @@
-//! Bootstrap an existing cloud game using the same snapshot/merge/writeback as pull.
+//! Bootstrap an existing cloud game using the same snapshot/overwrite/writeback as pull.
 use super::*;
 use std::collections::BTreeSet;
 
@@ -83,7 +83,14 @@ impl Router {
         if text(params, "server")? != server {
             return Err(fail("ACCOUNT_CHANGED", "环境已变化，请刷新游戏列表。"));
         }
-        let root = new_target(workspace, text(params, "project")?)?;
+        let existing = params["existing"] == true;
+        let root = if existing {
+            let root = project::contained(workspace, text(params, "project")?)?;
+            if !root.is_dir() { return Err(fail("INVALID_PATH", "请选择项目目录。")); }
+            root
+        } else {
+            new_target(workspace, text(params, "project")?)?
+        };
         let game = text(params, "gameId")?;
         identifier(game)?;
         if let Some(id) = params["helpRequestId"].as_str() {
@@ -92,7 +99,7 @@ impl Router {
         let dir = self.dir(&root, server);
         let lock = self.lock(&dir);
         let _guard = lock.lock().await;
-        if self.active(&dir) || dir.join("state.json").exists() {
+        if self.active(&dir) || (!existing && dir.join("state.json").exists()) {
             return Err(fail(
                 "DIRECTORY_EXISTS",
                 "该目录有同步记录，请使用新目录或继续原任务。",
@@ -136,18 +143,31 @@ impl Router {
         self.check_generation(generation)?;
         // Recheck after network awaits: the chosen parent may have moved or
         // become a symlink while authorization was in flight.
-        if new_target(workspace, text(params, "project")?)? != root {
+        let checked_root = if existing {
+            project::contained(workspace, text(params, "project")?)?
+        } else {
+            new_target(workspace, text(params, "project")?)?
+        };
+        if checked_root != root {
             return Err(fail("INVALID_PATH", "目标父目录已变化，请重新选择。"));
         }
-        // create_dir is exclusive: never adopt or clear an existing directory.
-        std::fs::create_dir(&root).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::AlreadyExists {
-                fail("DIRECTORY_EXISTS", "目标目录已存在，请换一个新目录名称。")
-            } else {
-                project::io(error)
-            }
-        })?;
-        let mut state = State::new(&root, server.into());
+        if !existing {
+            std::fs::create_dir(&root).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    fail("DIRECTORY_EXISTS", "目标目录已存在，请换一个新目录名称。")
+                } else {
+                    project::io(error)
+                }
+            })?;
+        }
+        let mut state = if existing && dir.join("state.json").exists() {
+            super::load(&dir.join("state.json"))?
+        } else {
+            State::new(&root, server.into())
+        };
+        if existing && state.binding.as_ref().is_some_and(|old| old["gameId"] != game) {
+            return Err(fail("ALREADY_BOUND", "当前目录已经关联另一个 Gear Zero 游戏，请先解除绑定。"));
+        }
         state.title = title;
         state.presentation = None;
         state.binding = Some(binding);
