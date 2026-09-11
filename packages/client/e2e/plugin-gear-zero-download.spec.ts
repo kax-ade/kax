@@ -21,8 +21,6 @@ for (const width of [1280, 720]) {
     await expect(view.locator("#binding-name")).toHaveText("鱼塘小馆 · 云端原作");
     await expect(view.locator("#upload")).toBeDisabled();
     await expect(view.locator("#pull")).toBeEnabled();
-    if (await view.locator("#menu-open").isVisible()) await view.locator("#menu-open").click();
-    await view.locator("#nav-settings").click();
     await expect(view.locator("#project")).toHaveValue("cloud-pond");
     await expect(view.locator("#title")).toHaveValue("鱼塘小馆 · 云端原作");
     await expect(view.locator("#kind, #output")).toHaveCount(0);
