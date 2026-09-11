@@ -692,6 +692,38 @@ pub fn apply_scoped(
     }
     Ok(())
 }
+
+/// Replace every managed local file with a cloud snapshot while preserving
+/// ignored and protected content. The current managed tree is captured as the
+/// write-ahead baseline so the existing journaled writer can still detect an
+/// editor racing the replacement and recover after interruption.
+pub fn overwrite_scoped(
+    root: &Path,
+    after_root: &Path,
+    dir: &Path,
+    build: &Build,
+    source_paths: &BTreeSet<String>,
+    rules: &super::ignore::Rules,
+) -> Result<()> {
+    let before_root = dir.join("overwrite-before");
+    if before_root.exists() {
+        std::fs::remove_dir_all(&before_root).map_err(io)?;
+    }
+    copy_snapshot(
+        root,
+        &before_root,
+        &scan_scoped(root, build, false, source_paths, rules)?,
+    )?;
+    apply_scoped(
+        root,
+        &before_root,
+        after_root,
+        dir,
+        build,
+        source_paths,
+        rules,
+    )
+}
 fn conditional_write(
     root: &Path,
     path: &str,
