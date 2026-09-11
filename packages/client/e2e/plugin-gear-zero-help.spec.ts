@@ -1,10 +1,12 @@
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
+test.use({ locale: "zh-CN" });
+
 for (const width of [1280, 900, 720, 390]) test(`room assistance from machine lobby through return at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width: Math.max(1100, width + 440), height: 1000 });
   await gotoScenario(page, "buddy-gear-zero-help");
-  const iframe = page.locator('iframe[title="接单助手"]');
+  const iframe = page.locator('iframe[title="Gear Zero Assistant"]');
   const view = iframe.contentFrame();
   await iframe.evaluate((el, width) => { el.style.setProperty("width", `${width}px`, "important"); }, width);
   const card = view.getByRole("button", { name: /鱼塘小馆/ });

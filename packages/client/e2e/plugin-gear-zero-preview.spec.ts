@@ -1,10 +1,12 @@
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
+test.use({ locale: "zh-CN" });
+
 for (const width of [1280, 720, 390]) test(`source identity, destination and private result at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width: Math.max(1100, width + 440), height: 1100 });
   await gotoScenario(page, "buddy-gear-zero-sync");
-  const iframe = page.locator('iframe[title="代码同步"]'), view = iframe.contentFrame();
+  const iframe = page.locator('iframe[title="Gear Zero Sync"]'), view = iframe.contentFrame();
   await iframe.evaluate((el, width) => el.style.setProperty("width", `${width}px`, "important"), width);
   await expect(view.locator("#binding-name")).toBeVisible();
   await page.evaluate(() => window.__gearZeroSyncFixture!({ projectId: "graveyard-preview", title: "GRAVEYARD SHIFT", titleHint: "graveyard-shift", configured: false,

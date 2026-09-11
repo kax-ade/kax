@@ -1,7 +1,7 @@
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
-const names = ["2D Asset Studio", "3D Asset Studio", "UI Studio", "Godot Play", "Gear Zero Sync · 代码同步", "Gear Zero Help · 接单助手", "Desktop Pet", "Gear Zero Theme"];
+const names = ["2D Asset Studio", "3D Asset Studio", "UI Studio", "Godot Play", "Gear Zero Sync", "Gear Zero Assistant", "Desktop Pet", "Gear Zero Theme"];
 
 for (const width of [320, 720, 1280]) {
   test(`store names and actions remain readable at ${width}px`, async ({ page }) => {

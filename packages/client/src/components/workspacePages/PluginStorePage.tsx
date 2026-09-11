@@ -621,6 +621,7 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
     const editorPlugin = editorMachine?.plugins?.find((candidate) => candidate.manifest.id === plugin.manifest.id);
     const editors = (editorPlugin ?? plugin).manifest.contributions.filter((c): c is Extract<Contribution, { kind: "editor" }> => c.kind === "editor");
     const editor = editors[0];
+    const zeroPlugin = ["gear-zero-sync", "gear-zero-help"].includes(plugin.manifest.id);
     const busy = busyIds.has(plugin.manifest.id);
     const locallyAvailable = localPlugins.some((local) => local.manifest.id === plugin.manifest.id);
     const installed = isInstalled(plugin);
@@ -652,9 +653,9 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
         && contributionAvailability(state, action, { machineId }) === undefined;
       if (busy || !(withChat || forProject || forMachine)) return null;
       return <Button key={entry.id} size="sm" variant="default" className="h-7 rounded-full px-3 text-xs"
-        aria-label={t("workspace.pluginStore.openAria", { plugin: editors.length > 1 ? entry.title : plugin.manifest.name })}
+        aria-label={zeroPlugin ? `Open ${plugin.manifest.name}` : t("workspace.pluginStore.openAria", { plugin: editors.length > 1 ? entry.title : plugin.manifest.name })}
         onClick={() => void openEditor(editorPlugin!, entry)}>
-        {editors.length > 1 ? entry.title : t("workspace.pluginStore.open")}
+        {zeroPlugin ? "Open" : editors.length > 1 ? entry.title : t("workspace.pluginStore.open")}
       </Button>;
     });
     return (

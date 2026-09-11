@@ -121,7 +121,7 @@ export async function openPlugin(
   opts: { contextId?: string; projects?: PluginProjectCandidate[]; stillWanted?: (state: SessionState) => boolean } = {},
 ): Promise<OpenOutcome> {
   if (action.pluginId === "gear-zero-sync" && action.contributionId === "gear-zero-sync.help") {
-    action = { ...action, pluginId: "gear-zero-help", contributionId: "gear-zero-help.editor", title: "接单助手" };
+    action = { ...action, pluginId: "gear-zero-help", contributionId: "gear-zero-help.editor", title: "Gear Zero Assistant" };
   }
   const initial = deps.store.getState();
   const contextId = opts.contextId ?? initial.active.contextId;
