@@ -622,7 +622,9 @@ impl Router {
                 "上次写回中断，请先恢复本地文件。",
             ));
         }
-        if self.0.plugin_id == PLUGIN_ID && state.action == "upload" {
+        if state.action == "upload"
+            && (self.0.plugin_id == PLUGIN_ID || op.join("manifest.json").exists())
+        {
             let manifest: Value = load(&op.join("manifest.json")).map_err(|_| {
                 fail(
                     "LEGACY_SNAPSHOT_REQUIRED",
@@ -633,12 +635,21 @@ impl Router {
                 .transfer_manifest(root, dir, state, &op, manifest)
                 .await;
         }
+        if state.action == "upload" {
+            ignore::require_upload(root)?;
+        }
         let local = op.join("local");
         let cloud = op.join("cloud");
         let merged = op.join("merged");
         let server = state.server.clone();
         let legacy_prepared =
             resume && !state.ignore_supported && op.join("prepared.json").exists();
+        if legacy_prepared && state.action == "upload" {
+            return Err(fail(
+                "IGNORE_UPGRADE",
+                "旧任务未固定有效排除规则，请取消本轮任务、补齐规则后重新上传。",
+            ));
+        }
         if !legacy_prepared && !self.prepare_scope(root, dir, state).await? {
             phase(
                 dir,
@@ -654,6 +665,9 @@ impl Router {
             .as_ref()
             .map(|s| s.rules.clone())
             .unwrap_or_default();
+        if state.action == "upload" {
+            rules.require_upload()?;
+        }
         let local_rules = state
             .scope
             .as_ref()
@@ -888,6 +902,18 @@ impl Router {
             )?;
             return Ok(());
         }
+        ignore::require_upload(&merged).map_err(|error| {
+            fail(
+                &error.code,
+                &format!("{} 请取消本轮任务、补齐规则后重新上传。", error.message),
+            )
+        })?;
+        if ignore::Rules::read_for(&merged, &state.build, &state.source_paths)? != rules {
+            return Err(fail(
+                "IGNORE_CHANGED",
+                "冻结源码的排除规则已变化，请取消本轮任务、补齐规则后重新上传。",
+            ));
+        }
         let manifest_path = op.join("manifest.json");
         let manifest: Value = if manifest_path.exists() {
             load(&manifest_path)?
@@ -950,6 +976,15 @@ impl Router {
     ) -> Result<()> {
         let server = state.server.clone();
         let merged = op.join("merged");
+        if state.binding.is_none() || state.server_job.is_none() {
+            ignore::validate_upload(
+                &merged,
+                &state.build,
+                &state.source_paths,
+                &manifest,
+                state.scope.as_ref(),
+            )?;
+        }
         if state.binding.is_none() {
             phase(dir, state, "binding", "创建私有 Gear Zero 游戏")?;
             state.binding=Some(self.api(&server,"POST","/projects",Some(json!({"localProjectId":state.project_id,"title":state.title,"build":state.build,"presentation":manifest["presentation"]})),true).await?);
@@ -981,6 +1016,13 @@ impl Router {
                 .await?
         };
         if current["status"] == "uploading" {
+            ignore::validate_upload(
+                &merged,
+                &state.build,
+                &state.source_paths,
+                &manifest,
+                state.scope.as_ref(),
+            )?;
             let files = manifest["files"]
                 .as_array()
                 .ok_or_else(|| fail("MANIFEST", "上传清单损坏。"))?;
