@@ -525,7 +525,7 @@ pub(super) fn replace_base(
 }
 
 pub(super) fn writeback_upload(
-    root: &Path,
+    _root: &Path,
     dir: &Path,
     op: &Path,
     state: &mut State,
@@ -544,63 +544,26 @@ pub(super) fn writeback_upload(
         .as_ref()
         .map(|s| s.rules.clone())
         .unwrap_or_default();
-    let applied = project::apply_scoped(
-        root,
-        &op.join("local"),
+    // Upload is a snapshot operation: the server has already atomically
+    // replaced its source tree, so local edits made during the build remain
+    // local and are picked up by the next explicit upload.
+    state.base_snapshot = Some(replace_base(
+        dir,
         &merged,
-        op,
         &state.build,
         &state.source_paths,
         &rules,
-    );
-    if let Err(error) = applied {
-        // These cloud changes have not reached the user's tree. Retain the old
-        // common base so the next merge cannot mistake them for local reverts.
-        state.recovery_required = op.join("apply.json").exists();
-        if state.recovery_required || error.code != "LOCAL_CHANGED" {
-            state.local_apply_status = Some(
-                if state.recovery_required {
-                    "recovery_required"
-                } else {
-                    "pending"
-                }
-                .into(),
-            );
-            return Err(fail(
-                "LOCAL_APPLY",
-                &format!("私有版本已就绪，本地同步待完成：{}", error.message),
-            ));
-        }
-        state.server_job = None;
-        state.local_apply_status = Some("local_changes".into());
-        phase(
-            dir,
-            state,
-            "ready",
-            &format!(
-                "上传已完成；本地新修改保留，下次同步将继续合并云端修改：{}",
-                error.message
-            ),
-        )
-    } else {
-        state.base_snapshot = Some(replace_base(
-            dir,
-            &merged,
-            &state.build,
-            &state.source_paths,
-            &rules,
-        )?);
-        state.head = Some(head.into());
-        state.server_job = None;
-        state.local_apply_status = Some("applied".into());
-        state.recovery_required = false;
-        phase(
-            dir,
-            state,
-            "ready",
-            "源码与试玩已上传。进入私有房间继续开发，或另点发布。",
-        )
-    }
+    )?);
+    state.head = Some(head.into());
+    state.server_job = None;
+    state.local_apply_status = Some("applied".into());
+    state.recovery_required = false;
+    phase(
+        dir,
+        state,
+        "ready",
+        "源码已上传，本地版本完整覆盖云端。",
+    )
 }
 
 impl Router {
@@ -793,24 +756,21 @@ impl Router {
                     ));
                 }
                 std::fs::create_dir_all(&base).map_err(io)?;
-                phase(dir, state, "merging", "三方合并本地与云端源码")?;
-                state.conflicts = project::merge_scoped(
-                    &base,
-                    &local,
+                phase(dir, state, "applying", "使用云端源码覆盖本地受管理文件")?;
+                project::copy_snapshot(
                     &cloud,
                     &merged,
-                    &state.build,
-                    &state.source_paths,
-                    &rules,
+                    &project::scan_scoped(
+                        &cloud,
+                        &state.build,
+                        false,
+                        &state.source_paths,
+                        &rules,
+                    )?,
                 )?;
-                // Persist unresolved paths before publishing the marker that
-                // lets a restarted daemon skip preparation.
+                state.conflicts.clear();
                 save(&dir.join("state.json"), state)?;
                 save(&op.join("prepared.json"), &true)?;
-                if !state.conflicts.is_empty() {
-                    phase(dir, state, "conflicts", "存在冲突；逐文件解决后点击继续")?;
-                    return Ok(());
-                }
             } else {
                 if state.action == "pull" {
                     return Err(fail("UPLOAD_FIRST", "先上传项目，建立云端绑定。"));
@@ -848,9 +808,8 @@ impl Router {
                 state.build = build.clone();
             }
             phase(dir, state, "applying", "安全写回本地文件")?;
-            if let Err(error) = project::apply_scoped(
+            if let Err(error) = project::overwrite_scoped(
                 root,
-                &local,
                 &merged,
                 &op,
                 &state.build,
@@ -951,7 +910,7 @@ impl Router {
                 .binding
                 .as_ref()
                 .and_then(|b| b["helpRequestId"].as_str());
-            let mut value = json!({"operationId":state.operation,"expectedHead":state.cloud_head.as_ref().or(state.head.as_ref()),"build":state.build,
+            let mut value = json!({"operationId":state.operation,"expectedHead":state.cloud_head.as_ref().or(state.head.as_ref()),"replaceSource":true,"build":state.build,
                 "presentation":if help_id.is_some() { None } else { state.presentation.as_ref() },"files":files});
             if let Some(id) = help_id {
                 value["helpRequestId"] = json!(id);
