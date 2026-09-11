@@ -898,7 +898,7 @@ impl Router {
                 .as_ref()
                 .and_then(|b| b["helpRequestId"].as_str());
             let mut value = json!({"operationId":state.operation,"expectedHead":state.cloud_head.as_ref().or(state.head.as_ref()),"replaceSource":true,"build":state.build,
-                "presentation":if help_id.is_some() { None } else { state.presentation.as_ref() },"files":files});
+                "presentation":if help_id.is_some() { None } else { state.presentation.as_ref().map(presentation::Presentation::cloud_value) },"files":files});
             if let Some(id) = help_id {
                 value["helpRequestId"] = json!(id);
             }

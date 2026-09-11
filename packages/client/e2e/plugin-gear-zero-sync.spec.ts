@@ -9,16 +9,14 @@ for (const width of [1280, 900, 720, 390]) test(`personal source sync and settin
   await expect(view.locator("#account")).toHaveText("已连接：Staging Tester");
   await expect(view.locator("#binding-name")).toHaveText("鱼塘小馆 · 云端游戏");
   await expect(view.locator("#upload")).toBeEnabled();
-  await expect(view.locator("#upload")).toHaveText("上传源码");
+  await expect(view.locator("#upload")).toHaveText("上传源码（本地覆盖云端）");
   await expect(view.locator("#publish, #localize, #play, #kind, #output")).toHaveCount(0);
   await iframe.screenshot({ path: `screenshots/gear-zero-sync-${width}.png` });
-  if (await view.locator("#menu-open").isVisible()) await view.locator("#menu-open").click();
-  await view.locator("#nav-settings").click();
   await expect(view.locator("#title")).toBeVisible();
   await expect(view.locator("#menu-open")).toHaveAttribute("aria-expanded", "false");
   await view.locator("#title").fill("我的代码项目");
   await view.locator("#configure").click();
-  await expect(view.locator("#notice")).toContainText("设置已保存");
+  await expect(view.locator("#notice")).toContainText("清单已确认");
   await view.locator("#browse").click();
   await view.locator("#directory-list").getByRole("button", { name: /games/ }).click();
   await view.locator("#directory-list").getByRole("button", { name: /鱼塘 小馆/ }).click();
@@ -35,8 +33,6 @@ for (const width of [1280, 900, 720, 390]) test(`standalone help delivery at ${w
   await iframe.evaluate((el, width) => { el.style.setProperty("width", `${width}px`, "important"); }, width);
   await expect(view.locator("#upload")).toBeEnabled();
   await expect(view.locator("#upload")).toHaveText("回传源码与试玩");
-  if (await view.locator("#menu-open").isVisible()) await view.locator("#menu-open").click();
-  await view.locator("#nav-settings").click();
   await expect(view.locator("#kind")).toBeVisible();
   await expect(view.locator("#output")).toBeVisible();
   await view.locator("#browse").click();

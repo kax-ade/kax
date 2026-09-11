@@ -8,8 +8,6 @@ for (const delivery of [false, true]) for (const width of [720, 390]) test(`giti
   await iframe.evaluate((el, width) => { el.style.setProperty("width", `${width}px`, "important"); }, width);
   await expect(view.locator("#upload")).toBeEnabled();
   await page.evaluate(() => window.__gearZeroUploadBlockerFixture!({ code: "GITIGNORE_REQUIRED", message: "项目根目录缺少 .gitignore，请补齐排除规则后重新检查。" }));
-  if (await view.locator("#menu-open").isVisible()) await view.locator("#menu-open").click();
-  await view.locator("#nav-settings").click();
   await view.locator("#inspect").click();
   await expect(view.locator("#upload-blocker")).toContainText("缺少 .gitignore");
   await expect(view.locator("#files li")).toHaveCount(0);
@@ -21,8 +19,6 @@ for (const delivery of [false, true]) for (const width of [720, 390]) test(`giti
   await iframe.screenshot({ path: `screenshots/gear-zero-gitignore-${delivery ? "help" : "sync"}-${width}.png` });
 
   await page.evaluate(() => window.__gearZeroUploadBlockerFixture!(null));
-  if (await view.locator("#menu-open").isVisible()) await view.locator("#menu-open").click();
-  await view.locator("#nav-settings").click();
   await view.locator("#inspect").click();
   await expect(view.locator("#upload-blocker")).toBeHidden();
   await expect(view.locator("#files li")).not.toHaveCount(0);

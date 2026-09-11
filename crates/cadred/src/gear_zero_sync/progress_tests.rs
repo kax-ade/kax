@@ -1126,6 +1126,11 @@ async fn source_settings_survive_inspection_and_push_requires_server_capability(
         .unwrap();
     assert_eq!(reply["state"]["configured"], true);
     assert_eq!(reply["state"]["title"], "My chosen name");
+    assert_eq!(reply["state"]["presentation"]["title"], "My chosen name");
+    assert_eq!(
+        reply["state"]["presentation"]["localizedTitles"]["ja"],
+        "My chosen name"
+    );
     assert!(!root.join(project::CONFIG).exists());
     call.method = "task.start".into();
     call.params = Some(json!({"project":".","action":"push"}));
