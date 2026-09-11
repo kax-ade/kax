@@ -14,6 +14,57 @@ pub(super) fn phase(dir: &Path, state: &mut State, name: &str, message: &str) ->
     save(&dir.join("state.json"), state)
 }
 
+pub(super) fn require_playable_upload(state: &State, manifest: &Value, op: &Path) -> Result<()> {
+    if state.action == "push"
+        && (manifest["mode"] != "playable"
+            || !manifest["files"].as_array().is_some_and(|files| {
+                files.iter().any(|f| {
+                    f["kind"] == "playable"
+                        && f["path"] == "index.html"
+                        && f["size"].as_u64().is_some_and(|n| n > 0)
+                })
+            }))
+    {
+        return Err(fail(
+            "WEB_BUILD_REQUIRED",
+            "上传必须包含 Web 构建。请取消旧任务后重新构建并上传游戏。",
+        ));
+    }
+    if state.action == "push" {
+        let expected: Vec<&Value> = manifest["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["kind"] == "playable")
+            .collect();
+        let actual = project::scan(
+            &op.join("playable"),
+            &state.build,
+            true,
+            &state.source_paths,
+        )
+        .map_err(|_| {
+            fail(
+                "PLAYABLE_MISSING",
+                "固定的 Web 构建已丢失或不可读取，请恢复原构建快照，或取消后重新构建。",
+            )
+        })?;
+        if actual.len() != expected.len()
+            || actual.iter().any(|f| {
+                !expected
+                    .iter()
+                    .any(|e| e["path"] == f.path && e["sha256"] == f.sha256 && e["size"] == f.size)
+            })
+        {
+            return Err(fail(
+                "SNAPSHOT_CHANGED",
+                "固定的 Web 构建已变化，请恢复原构建快照，或取消后重新构建。",
+            ));
+        }
+    }
+    Ok(())
+}
+
 async fn capture(state_dir: &Path, op: &Path, godot: bool) -> Result<Vec<u8>> {
     let node = crate::node_runtime::NodeRuntimeStore::new(
         state_dir,
@@ -327,11 +378,17 @@ async fn build(root: &Path, dir: &Path, state: &mut State, godot: Option<&str>) 
         }
         _ => return Err(fail("BUILD_KIND", "无效构建类型。")),
     }
-    let output = project::contained(root, &state.build.output_dir)?;
-    if !output.join("index.html").is_file() {
-        return Err(fail("PLAYABLE_MISSING", "构建产物中没有 index.html。"));
+    if !root
+        .join(&state.build.output_dir)
+        .join("index.html")
+        .is_file()
+    {
+        return Err(fail(
+            "PLAYABLE_MISSING",
+            "Web 构建未生成 index.html，尚未上传。",
+        ));
     }
-    Ok(output)
+    project::contained(root, &state.build.output_dir)
 }
 
 #[cfg(test)]
@@ -455,7 +512,7 @@ mod packaging_smoke {
             "[gd_scene format=3]\n[node name=\"Game\" type=\"Node2D\"]\n",
         )
         .unwrap();
-        std::fs::write(root.join("export_presets.cfg"), "[preset.0]\nname=\"Web\"\nplatform=\"Web\"\nexport_filter=\"all_resources\"\n[preset.0.options]\nvariant/thread_support=false\n").unwrap();
+        std::fs::write(root.join("export_presets.cfg"), "[preset.0]\nname=\"Web\"\nplatform=\"Web\"\nexport_filter=\"all_resources\"\ninclude_filter=\"\"\nexclude_filter=\"\"\n[preset.0.options]\nvariant/thread_support=false\n").unwrap();
         let mut state = State::new(&root, "https://zero-staging.alayalab.ai".into());
         state.build = Build {
             kind: "godot".into(),
@@ -865,25 +922,7 @@ impl Router {
             load(&manifest_path)?
         } else {
             save(&merged.join(project::CONFIG), &state.build)?;
-            let config = crate::paths::read_plugin_config(&self.0.state_dir, HELP_PLUGIN_ID);
-            let built = op.join("build-work");
-            if built.exists() {
-                std::fs::remove_dir_all(&built).map_err(io)?;
-            }
-            project::copy_snapshot(
-                &merged,
-                &built,
-                &project::scan_scoped(&merged, &state.build, false, &state.source_paths, &rules)?,
-            )?;
-            let output = build(
-                &built,
-                dir,
-                state,
-                config.get("godotPath").and_then(Value::as_str),
-            )
-            .await?;
-            let playable = project::scan(&output, &state.build, true, &state.source_paths)?;
-            project::copy_snapshot(&output, &op.join("playable"), &playable)?;
+            let playable = self.build_playable(dir, state, &op).await?;
             let source =
                 project::scan_scoped(&merged, &state.build, false, &state.source_paths, &rules)?;
             let mut files:Vec<Value>=source.iter().map(|f|json!({"kind":"source","path":f.path,"sha256":f.sha256,"size":f.size,"mode":f.mode}))
@@ -912,6 +951,62 @@ impl Router {
             .await
     }
 
+    pub(super) async fn build_playable(
+        &self,
+        dir: &Path,
+        state: &mut State,
+        op: &Path,
+    ) -> Result<Vec<project::File>> {
+        let merged = op.join("merged");
+        let rules = state
+            .scope
+            .as_ref()
+            .map(|s| s.rules.clone())
+            .unwrap_or_default();
+        let config = crate::paths::read_plugin_config(&self.0.state_dir, self.0.plugin_id);
+        let built = op.join("build-work");
+        if built.exists() {
+            std::fs::remove_dir_all(&built).map_err(io)?;
+        }
+        project::copy_snapshot(
+            &merged,
+            &built,
+            &project::scan_scoped(&merged, &state.build, false, &state.source_paths, &rules)?,
+        )?;
+        // Old cloud-tracked output can be part of the source snapshot too.
+        // A successful command must produce a fresh Web entry, not reuse it.
+        if state.build.kind != "static"
+            && state.build.output_dir != "."
+            && built.join(&state.build.output_dir).exists()
+        {
+            let output = project::contained(&built, &state.build.output_dir)?;
+            std::fs::remove_dir_all(output).map_err(io)?;
+        }
+        let output = build(
+            &built,
+            dir,
+            state,
+            config.get("godotPath").and_then(Value::as_str),
+        )
+        .await?;
+        let playable = project::scan(&output, &state.build, true, &state.source_paths)?;
+        let destination = op.join("playable");
+        if destination.exists() {
+            std::fs::remove_dir_all(&destination).map_err(io)?;
+        }
+        project::copy_snapshot(&output, &destination, &playable)?;
+        if !playable
+            .iter()
+            .any(|f| f.path == "index.html" && f.size > 0)
+        {
+            return Err(fail(
+                "PLAYABLE_MISSING",
+                "Web 构建缺少有效的 index.html，尚未上传。",
+            ));
+        }
+        Ok(playable)
+    }
+
     pub(super) async fn transfer_manifest(
         &self,
         root: &Path,
@@ -923,6 +1018,7 @@ impl Router {
         let server = state.server.clone();
         let merged = op.join("merged");
         if state.binding.is_none() || state.server_job.is_none() {
+            require_playable_upload(state, &manifest, op)?;
             ignore::validate_upload(
                 &merged,
                 &state.build,
@@ -968,6 +1064,7 @@ impl Router {
                 .await?
         };
         if current["status"] == "uploading" {
+            require_playable_upload(state, &manifest, op)?;
             ignore::validate_upload(
                 &merged,
                 &state.build,
@@ -983,16 +1080,7 @@ impl Router {
                 total_bytes: files.iter().map(|f| f["size"].as_u64().unwrap_or(0)).sum(),
                 ..Default::default()
             });
-            phase(
-                dir,
-                state,
-                "uploading",
-                if state.action == "push" {
-                    "上传源码"
-                } else {
-                    "上传源码与试玩产物"
-                },
-            )?;
+            phase(dir, state, "uploading", "上传源码与试玩产物")?;
             for (index, file) in manifest["files"]
                 .as_array()
                 .ok_or_else(|| fail("MANIFEST", "上传清单损坏。"))?
@@ -1101,7 +1189,7 @@ impl Router {
         phase(dir, state, "finalizing", "云端校验并登记私有版本")?;
         let result = self.finish_import(dir, state).await?;
         if let Some(binding) = state.binding.as_mut() {
-            if state.action != "push" {
+            if result["versionId"].is_string() {
                 binding["versionId"] = result["versionId"].clone();
             }
             binding["head"] = result["head"].clone();

@@ -9,7 +9,7 @@ for (const width of [1280, 900, 720, 390]) test(`personal source sync and settin
   await expect(view.locator("#account")).toHaveText("已连接：Staging Tester");
   await expect(view.locator("#binding-name")).toHaveText("鱼塘小馆 · 云端游戏");
   await expect(view.locator("#upload")).toBeEnabled();
-  await expect(view.locator("#upload")).toHaveText("上传源码（本地覆盖云端）");
+  await expect(view.locator("#upload")).toHaveText("构建并上传（本地覆盖云端）");
   await expect(view.locator("#publish, #localize, #play, #kind, #output")).toHaveCount(0);
   await iframe.screenshot({ path: `screenshots/gear-zero-sync-${width}.png` });
   await expect(view.locator("#title")).toBeVisible();
