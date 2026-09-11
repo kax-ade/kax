@@ -12,6 +12,79 @@ fn config() -> Build {
 }
 
 #[test]
+fn overwrite_result_survives_retries_and_counts_only_managed_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("user");
+    let cloud = temp.path().join("cloud");
+    let op = temp.path().join("op");
+    for dir in [&root, &cloud] {
+        put(dir, ".gitignore", b"*.tmp\n");
+        put(dir, "same.txt", b"same");
+    }
+    put(&root, "main.txt", b"local");
+    put(&root, "old.txt", b"delete me");
+    put(&root, "blocked/keep.tmp", b"protected");
+    put(&cloud, "main.txt", b"cloud");
+    put(&cloud, "blocked", b"new");
+    let rules = ignore::Rules::read(&root).unwrap();
+    let paths = Default::default();
+    assert!(overwrite_scoped(&root, &cloud, &op, &config(), &paths, &rules).is_err());
+    assert!(op.join("apply.json").exists());
+    assert!(
+        !root.join("old.txt").exists(),
+        "deletions happen before the blocked addition"
+    );
+    assert_eq!(
+        std::fs::read(root.join("blocked/keep.tmp")).unwrap(),
+        b"protected"
+    );
+    // Resolve the protected-directory obstruction without discarding its files.
+    std::fs::rename(root.join("blocked"), root.join("saved.tmp")).unwrap();
+    recover(&root, &op.join("overwrite-before"), &op).unwrap();
+    assert_eq!(std::fs::read(root.join("old.txt")).unwrap(), b"delete me");
+    assert_eq!(
+        std::fs::read(root.join("saved.tmp/keep.tmp")).unwrap(),
+        b"protected"
+    );
+    let changes = overwrite_scoped(&root, &cloud, &op, &config(), &paths, &rules).unwrap();
+    assert_eq!(
+        changes,
+        LocalChanges {
+            added: vec!["blocked".into()],
+            modified: vec!["main.txt".into()],
+            deleted: vec!["old.txt".into()]
+        }
+    );
+    // Simulate a retry after writes completed but the common-base save failed.
+    assert_eq!(
+        overwrite_scoped(&root, &cloud, &op, &config(), &paths, &rules).unwrap(),
+        changes
+    );
+    put(&root, "during-retry.txt", b"new local edit");
+    put(&root, "keep.tmp", b"still protected");
+    let retried = overwrite_scoped(&root, &cloud, &op, &config(), &paths, &rules).unwrap();
+    assert_eq!(retried.deleted, ["during-retry.txt", "old.txt"]);
+    assert_eq!(
+        std::fs::read(root.join("keep.tmp")).unwrap(),
+        b"still protected"
+    );
+    let next = temp.path().join("next-operation");
+    assert_eq!(
+        overwrite_scoped(&root, &cloud, &next, &config(), &paths, &rules).unwrap(),
+        LocalChanges::default()
+    );
+    put(&op, "local-sync-before.json", b"broken");
+    put(&root, "main.txt", b"keep this edit");
+    let error = overwrite_scoped(&root, &cloud, &op, &config(), &paths, &rules).unwrap_err();
+    assert_eq!(error.code, "LOCAL_SYNC_RESULT_READ");
+    assert!(error.message.contains("请取消本轮任务后重新拉取"));
+    assert_eq!(
+        std::fs::read(root.join("main.txt")).unwrap(),
+        b"keep this edit"
+    );
+}
+
+#[test]
 fn assistance_delivery_receipt_survives_successful_writeback() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");

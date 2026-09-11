@@ -699,6 +699,13 @@ pub fn apply_scoped(
     Ok(())
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocalChanges {
+    pub added: Vec<String>,
+    pub modified: Vec<String>,
+    pub deleted: Vec<String>,
+}
+
 /// Replace every managed local file with a cloud snapshot while preserving
 /// ignored and protected content. The current managed tree is captured as the
 /// write-ahead baseline so the existing journaled writer can still detect an
@@ -710,7 +717,18 @@ pub fn overwrite_scoped(
     build: &Build,
     source_paths: &BTreeSet<String>,
     rules: &super::ignore::Rules,
-) -> Result<()> {
+) -> Result<LocalChanges> {
+    let result_file = dir.join("local-sync-before.json");
+    let mut original: BTreeMap<String, Option<File>> = if result_file.exists() {
+        super::load(&result_file).map_err(|_| {
+            fail(
+                "LOCAL_SYNC_RESULT_READ",
+                "无法读取本次变更统计。已有本地文件和恢复备份均保留；请取消本轮任务后重新拉取。",
+            )
+        })?
+    } else {
+        BTreeMap::new()
+    };
     let before_root = dir.join("overwrite-before");
     if before_root.exists() {
         std::fs::remove_dir_all(&before_root).map_err(io)?;
@@ -720,6 +738,26 @@ pub fn overwrite_scoped(
         &before_root,
         &scan_scoped(root, build, false, source_paths, rules)?,
     )?;
+    let before: BTreeMap<_, _> = scan_scoped(&before_root, build, false, source_paths, rules)?
+        .into_iter()
+        .map(|f| (f.path.clone(), f))
+        .collect();
+    let after: BTreeMap<_, _> = scan_scoped(after_root, build, false, source_paths, rules)?
+        .into_iter()
+        .map(|f| (f.path.clone(), f))
+        .collect();
+    // The recovery baseline above is refreshed on retry. Keep the earliest
+    // pre-write state for each changed path separately, so a retry after a
+    // successful write (but failed base save) cannot turn the result into zero.
+    // Newly encountered edits during a retry also belong to this operation.
+    for path in before.keys().chain(after.keys()) {
+        if before.get(path) != after.get(path) {
+            original
+                .entry(path.clone())
+                .or_insert_with(|| before.get(path).cloned());
+        }
+    }
+    super::save(&result_file, &original)?;
     apply_scoped(
         root,
         &before_root,
@@ -728,7 +766,22 @@ pub fn overwrite_scoped(
         build,
         source_paths,
         rules,
-    )
+    )?;
+    let mut changes = LocalChanges::default();
+    for (path, old) in original {
+        let new = after.get(&path);
+        if old.as_ref() == new {
+            continue;
+        }
+        if old.is_none() {
+            changes.added.push(path);
+        } else if new.is_none() {
+            changes.deleted.push(path);
+        } else {
+            changes.modified.push(path);
+        }
+    }
+    Ok(changes)
 }
 fn conditional_write(
     root: &Path,

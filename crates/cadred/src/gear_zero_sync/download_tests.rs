@@ -265,6 +265,13 @@ async fn ignored_download_retries_with_fixed_rules_and_never_requests_recordings
         .unwrap();
     assert_eq!(state.phase, "ready");
     assert_eq!(state.scope.as_ref().unwrap().revision, revision);
+    let result = state.local_sync_result.as_ref().unwrap();
+    assert_eq!(result.action, "download");
+    assert_eq!(Some(&result.operation_id), state.operation.as_ref());
+    assert_eq!(result.path, root);
+    assert_eq!(result.changes.added, [".gitignore", "index.html"]);
+    assert!(result.changes.modified.is_empty());
+    assert!(result.changes.deleted.is_empty());
     assert_eq!(
         std::fs::read(root.join(ignore::FILE)).unwrap(),
         b"artifacts/\n"
@@ -295,6 +302,76 @@ async fn ignored_download_retries_with_fixed_rules_and_never_requests_recordings
             .unwrap()
             .len(),
         2
+    );
+}
+
+#[tokio::test]
+async fn interrupted_pull_publishes_original_changes_only_after_recovery_and_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, cloud) = fixture(
+        temp.path(),
+        &[
+            (".gitignore", b"*.tmp\n"),
+            ("index.html", b"cloud"),
+            ("blocked", b"new"),
+        ],
+        false,
+        false,
+    );
+    cloud.supports_ignore.store(true, Ordering::SeqCst);
+    let root = temp.path().join("user");
+    std::fs::create_dir_all(root.join("blocked")).unwrap();
+    for (path, bytes) in [
+        (".gitignore", &b"*.tmp\n"[..]),
+        ("index.html", b"local"),
+        ("old.txt", b"delete"),
+        ("blocked/keep.tmp", b"protected"),
+    ] {
+        std::fs::write(root.join(path), bytes).unwrap();
+    }
+    let dir = router.dir(&root, SERVER);
+    std::fs::create_dir_all(dir.join("base")).unwrap();
+    std::fs::write(dir.join("base/.gitignore"), b"*.tmp\n").unwrap();
+    let mut state = State::new(&root, SERVER.into());
+    state.head = Some("old-head".into());
+    state.action = "pull".into();
+    state.binding = Some(json!({"gameId":"game_native"}));
+    state.operation = Some("aabbcc".into());
+    state.ignore_supported = true;
+    router
+        .spawn_workflow(root.clone(), dir.clone(), state, false, router.generation())
+        .unwrap();
+    let state = finished(&router, &root).await;
+    assert_eq!(state.phase, "interrupted", "{:?}", state.error);
+    assert!(state.error.is_some());
+    assert!(state.local_sync_result.is_none());
+    let op = operation_dir(&dir, &state).unwrap();
+    assert!(op.join("apply.json").exists());
+    assert!(!root.join("old.txt").exists());
+    std::fs::rename(root.join("blocked"), root.join("saved.tmp")).unwrap();
+    project::recover(&root, &op.join("local"), &op).unwrap();
+    assert_eq!(std::fs::read(root.join("old.txt")).unwrap(), b"delete");
+    // Resume using the persisted interrupted state, including its old error.
+    router
+        .spawn_workflow(root.clone(), dir.clone(), state, true, router.generation())
+        .unwrap();
+    let state = finished(&router, &root).await;
+    assert_eq!(state.phase, "ready", "{:?}", state.error);
+    assert!(state.error.is_none());
+    assert!(!state.recovery_required);
+    assert!(state.local_apply_status.is_none());
+    let result = state.local_sync_result.unwrap();
+    assert_eq!(result.operation_id, "aabbcc");
+    assert_eq!(result.changes.added, ["blocked"]);
+    assert_eq!(result.changes.modified, ["index.html"]);
+    assert_eq!(result.changes.deleted, ["old.txt"]);
+    assert_eq!(
+        std::fs::read(root.join("saved.tmp/keep.tmp")).unwrap(),
+        b"protected"
+    );
+    assert_eq!(
+        std::fs::read(dir.join(state.base_snapshot.unwrap()).join("index.html")).unwrap(),
+        b"cloud"
     );
 }
 
@@ -361,6 +438,19 @@ async fn rule_migration_pauses_for_review_and_preserves_local_history_on_pull() 
         b"local recording"
     );
     assert_eq!(state.head, state.cloud_head);
+    let restored: State = load(&dir.join("state.json")).unwrap();
+    let result = restored.local_sync_result.unwrap();
+    assert_eq!(result.operation_id, "aabb");
+    assert_eq!(result.action, "pull");
+    assert_eq!(result.path, root);
+    assert_eq!(result.head, state.head);
+    assert!(result.completed_at > 0);
+    assert_eq!(result.changes.modified, ["index.html"]);
+    assert!(!result
+        .changes
+        .deleted
+        .iter()
+        .any(|p| p.starts_with("artifacts/")));
 }
 
 #[ignore = "legacy three-way merge or mandatory gitignore contract"]
@@ -889,6 +979,7 @@ async fn failed_digest_never_writes_cloud_files_or_marks_completion() {
     let root = temp.path().join("downloaded").canonicalize().unwrap();
     let state = finished(&router, &root).await;
     assert_eq!(state.phase, "interrupted");
+    assert!(state.local_sync_result.is_none());
     assert!(state.head.is_none());
     assert!(!root.join("index.html").exists());
     assert!(state.error.unwrap().contains("摘要"));
