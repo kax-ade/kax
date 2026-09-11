@@ -683,8 +683,10 @@ describe("PluginStorePage", () => {
     const store = seed({ plugins: [plugin] });
     store.getState().setMachinePlugins("m-1", [plugin], { supportedLevels: ["machine", "project", "session"] });
     openPluginStore("m-1"); mount(store);
-    await userEvent.setup().click(await screen.findByRole("button", { name: "Open 接单助手" }));
-    expect(pluginEditor.open).toHaveBeenCalledWith(expect.objectContaining({ contributionId: "gear-zero-help.editor", machineId: "m-1" }), "m-1", "接单助手");
+    const openButton = await screen.findByRole("button", { name: "Open Gear Zero Assistant" });
+    expect(openButton.textContent).toBe("Open");
+    await userEvent.setup().click(openButton);
+    expect(pluginEditor.open).toHaveBeenCalledWith(expect.objectContaining({ contributionId: "gear-zero-help.editor", machineId: "m-1" }), "m-1", "Gear Zero Assistant");
     expect(pluginEditor.open).not.toHaveBeenCalledWith(expect.objectContaining({ sessionId: expect.any(String) }), expect.anything(), expect.anything());
   });
 
