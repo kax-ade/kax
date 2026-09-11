@@ -897,7 +897,7 @@ impl Router {
                 .binding
                 .as_ref()
                 .and_then(|b| b["helpRequestId"].as_str());
-            let mut value = json!({"operationId":state.operation,"expectedHead":state.cloud_head.as_ref().or(state.head.as_ref()),"replaceSource":true,"build":state.build,
+            let mut value = json!({"operationId":state.operation,"expectedHead":state.cloud_head.as_ref().or(state.head.as_ref()),"build":state.build,
                 "presentation":if help_id.is_some() { None } else { state.presentation.as_ref().map(presentation::Presentation::cloud_value) },"files":files});
             if let Some(id) = help_id {
                 value["helpRequestId"] = json!(id);
@@ -938,12 +938,18 @@ impl Router {
         }
         let game = text(state.binding.as_ref().unwrap(), "gameId")?.to_owned();
         if state.server_job.is_none() {
+            // Imports already replace the source tree. Older frozen manifests
+            // contain this unsupported flag; omit it without changing the snapshot.
+            let mut request = manifest.clone();
+            if let Some(fields) = request.as_object_mut() {
+                fields.remove("replaceSource");
+            }
             let answer = self
                 .api(
                     &server,
                     "POST",
                     &format!("/games/{game}/imports"),
-                    Some(manifest.clone()),
+                    Some(request),
                     true,
                 )
                 .await?;

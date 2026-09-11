@@ -95,6 +95,7 @@ pub(super) struct Cloud {
     ready: AtomicBool,
     lose_reply: AtomicBool,
     advance_before_complete: AtomicBool,
+    reject_import_once: AtomicBool,
     edit: PathBuf,
 }
 #[async_trait::async_trait]
@@ -117,6 +118,17 @@ impl HttpTransport for Cloud {
             }
             ("POST", "/games/game_source/imports") => {
                 let manifest: Value = serde_json::from_slice(r.body.as_ref().unwrap()).unwrap();
+                if self.reject_import_once.swap(false, Ordering::SeqCst)
+                    || manifest.get("replaceSource").is_some()
+                {
+                    return Ok(HttpResponse {
+                        status: 422,
+                        body: serde_json::to_vec(&json!({"error": {
+                            "code": "validation_error", "message": "Request validation failed",
+                            "details": {"errors": [{"loc": ["body", "replaceSource"], "type": "extra_forbidden"}]}
+                        }})).unwrap(),
+                    });
+                }
                 assert_eq!(manifest["mode"], "source");
                 assert!(manifest["files"]
                     .as_array()
@@ -177,6 +189,7 @@ pub(super) fn fixture(temp: &Path) -> (Router, Arc<Cloud>, PathBuf, PathBuf, Sta
         ready: AtomicBool::new(false),
         lose_reply: AtomicBool::new(false),
         advance_before_complete: AtomicBool::new(false),
+        reject_import_once: AtomicBool::new(false),
         edit: root.join("project.godot"),
     });
     let auth = StudioAuthorizer::new(
@@ -239,6 +252,64 @@ async fn source_push_uses_frozen_snapshot_without_building_or_writing_back() {
         2
     );
     assert!(!root.join(project::CONFIG).exists());
+}
+
+#[tokio::test]
+async fn retry_legacy_validation_failure_reuses_project_and_frozen_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, cloud, root, dir, mut state) = fixture(temp.path());
+    confirm_upload(&router, &root, &dir, &mut state).await;
+    cloud.reject_import_once.store(true, Ordering::SeqCst);
+    assert_eq!(
+        router
+            .workflow(&root, &dir, &mut state, true)
+            .await
+            .unwrap_err()
+            .code,
+        "validation_error"
+    );
+    assert!(state.binding.is_some());
+    assert!(state.server_job.is_none());
+
+    let manifest_path = operation_dir(&dir, &state).unwrap().join("manifest.json");
+    let mut manifest: Value = load(&manifest_path).unwrap();
+    manifest["replaceSource"] = json!(true); // Frozen by an older client.
+    save(&manifest_path, &manifest).unwrap();
+    let frozen = std::fs::read(&manifest_path).unwrap();
+    std::fs::write(root.join("project.godot"), b"edited before retry").unwrap();
+    let mut restarted: State = load(&dir.join("state.json")).unwrap();
+    router
+        .workflow(&root, &dir, &mut restarted, true)
+        .await
+        .unwrap();
+
+    assert_eq!(restarted.phase, "ready");
+    assert_eq!(std::fs::read(&manifest_path).unwrap(), frozen);
+    manifest.as_object_mut().unwrap().remove("replaceSource");
+    assert_eq!(*cloud.manifest.lock().unwrap(), manifest);
+    assert_eq!(
+        std::fs::read(
+            dir.join(restarted.base_snapshot.unwrap())
+                .join("project.godot")
+        )
+        .unwrap(),
+        b"config_version=5"
+    );
+    let calls = cloud.calls.lock().unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.as_str() == "POST /projects")
+            .count(),
+        1
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.as_str() == "POST /games/game_source/imports")
+            .count(),
+        2
+    );
 }
 
 #[tokio::test]
