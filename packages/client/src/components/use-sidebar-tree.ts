@@ -100,7 +100,7 @@ export function useSidebarTree(now: number): SidebarTreeModel {
       machineId,
       view: machineId === undefined
         ? DEFAULT_MACHINE_SESSION_VIEW
-        : { sort: view.sort, window: view.window, groupBy: view.groupBy },
+        : { sort: view.sort, window: view.window, groupBy: view.groupBy, pageSize: view.pageSize },
       worktrees,
       transcripts,
       liveEventAt,
