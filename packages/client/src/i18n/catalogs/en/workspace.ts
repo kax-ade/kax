@@ -53,6 +53,10 @@ export const workspace = {
     cancel: "Cancel",
     send: "Send",
   },
+  /** The page behind the nav's `Archived` row. */
+  archivedPage: {
+    empty: "Nothing archived yet. Filing a conversation from its row in the chat list puts it here.",
+  },
   nav: {
     /** The `aria-label` of the nav region between the workspace title and the chat list. */
     regionAria: "workspace",
@@ -60,6 +64,14 @@ export const workspace = {
     plugins: "Plugin Store",
     settings: "Settings",
     members: "Members",
+    /**
+     * Where archived conversations went.
+     *
+     * A nav row rather than a heading in the list, because the archive is the one place the sidebar
+     * deliberately does *not* show: a list you can finish is the whole point of filing something,
+     * and a collapsed section at the bottom would be the sink `done` already was.
+     */
+    archived: "Archived",
     /**
      * Why all four rows are inert while the engine is down (design 2026-09-06 §D6). Every one of
      * them needs a daemon to answer, so this is a reason rather than a refusal.
@@ -167,6 +179,7 @@ export const workspace = {
     pluginsTitle: "Plugin Store",
     settingsTitle: "Workspace settings",
     membersTitle: "Members",
+    archivedTitle: "Archived",
     /**
      * The `<` in the header names its destination, not the page it leaves.
      *

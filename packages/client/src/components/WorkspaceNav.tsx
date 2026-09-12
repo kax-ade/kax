@@ -16,7 +16,7 @@
  * settings modal used for its section nav, and the one `MachineSettingsModal` still uses for its.
  */
 
-import { Puzzle, Search, Settings, Users } from "lucide-react";
+import { Archive, Puzzle, Search, Settings, Users } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
@@ -39,6 +39,7 @@ const ROWS: { id: PlainWorkspacePageId; icon: LucideIcon; label: MessageKey }[] 
   { id: "plugins", icon: Puzzle, label: "workspace.nav.plugins" },
   { id: "settings", icon: Settings, label: "workspace.nav.settings" },
   { id: "members", icon: Users, label: "workspace.nav.members" },
+  { id: "archived", icon: Archive, label: "workspace.nav.archived" },
 ];
 
 /**

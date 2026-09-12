@@ -89,6 +89,7 @@ import { PermissionsSection } from "../components/machine/PermissionsSection.js"
 import { SettingsModal } from "../components/SettingsModal.js";
 import { WorkspaceRail } from "../components/WorkspaceRail.js";
 import { ChatList } from "../components/ChatList.js";
+import { ArchivedPage } from "../components/workspacePages/ArchivedPage.js";
 import { RelayOfflineBar } from "../components/RelayOfflineBar.js";
 import { UserProfile } from "../components/UserProfile.js";
 import { DiffSummary } from "../components/DiffSummary.js";
@@ -3240,6 +3241,47 @@ function AutoClickByLabel({ label, children }: { label: string | string[]; child
  * scenario came to render with the card shut, and the e2e test reading it to report an absent
  * dialog rather than a closed one.
  */
+/**
+ * Open a card that has **no trigger**, by focusing the thing it hangs off.
+ *
+ * The session card is not a `PopoverTrigger`: the row's click has to keep opening the conversation,
+ * so the card is driven from the pointer entering the row and from focus reaching it. A scenario has
+ * no pointer, and `.click()` would open the session -- but focus is the other half of the same
+ * contract and is what a keyboard reader uses, so this poses the card exactly as they meet it.
+ *
+ * The wait outlasts the row's own open delay rather than matching it, because a shot taken on the
+ * boundary is a coin toss between a card and an empty frame.
+ */
+function AutoFocusCard({ label, children }: { label: string; children: ReactNode }) {
+  const [done, setDone] = useState(false);
+  const marker = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    let cancelled = false;
+    const alive = (): boolean => !cancelled;
+    const target = (): HTMLElement | null => document.querySelector<HTMLElement>(`[aria-label^="${label}"]`);
+
+    async function run(): Promise<void> {
+      if (!(await settleWhen(marker, () => unless(target() !== null, `the "${label}" row to mount`), alive))) {
+        return;
+      }
+      target()!.focus();
+      await sleep(1200);
+      if (!cancelled) setDone(true);
+    }
+
+    void run();
+    return () => { cancelled = true; };
+  }, [label]);
+
+  return (
+    <>
+      {!done ? <div ref={marker} data-scenario-loading className="sr-only" /> : null}
+      {children}
+    </>
+  );
+}
+
 function AutoOpenPopover({ label, children }: { label: string; children: ReactNode }) {
   const [done, setDone] = useState(false);
   const marker = useRef<HTMLDivElement>(null);
@@ -12954,6 +12996,61 @@ export const SCENARIOS: Scenario[] = [
       seedSidebar(store);
       store.getState().setSessionPinned("machine-studio", "chat-frames", true);
       return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "workspace-archived-page",
+    title: "Archived — where filed conversations went",
+    description:
+      "The page behind the chat list's `2 archived`: what this machine filed, newest first, each "
+      + "with the one action that undoes it. Flat rather than grouped, because this is where you "
+      + "come to find one thing rather than to navigate.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      for (const id of ["chat-untitled", "chat-frames"]) {
+        store.getState().applyEvent({
+          type: "session.lifecycle",
+          sessionId: id,
+          change: "ended",
+          summary: { ...store.getState().sessions.get(id)!, done: true },
+        });
+      }
+      return renderComponent(store, controller, <ArchivedPage />);
+    },
+  },
+  {
+    id: "sidebar-archived",
+    title: "Sidebar With An Archive",
+    description: "Two conversations filed: they are out of the list, and the foot says where they went.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      // Filed *after* seeding, through the same flag the row's Archive sets, so the scenario poses
+      // the state the product produces rather than one hand-written to look like it.
+      for (const id of ["chat-untitled", "chat-frames"]) {
+        store.getState().applyEvent({
+          type: "session.lifecycle",
+          sessionId: id,
+          change: "ended",
+          summary: { ...store.getState().sessions.get(id)!, done: true },
+        });
+      }
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-session-card",
+    title: "Sidebar Session Card",
+    description: "The card on a session row: what it is about, the machine it runs on, and its folder.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      return renderComponent(
+        store,
+        controller,
+        <AutoFocusCard label="open session Fix the transport race">{sidebarFrame()}</AutoFocusCard>,
+      );
     },
   },
   {

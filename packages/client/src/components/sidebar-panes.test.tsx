@@ -546,7 +546,50 @@ describe("chat list rows", () => {
    * age. The accessible name is asserted because strikethrough is a visual cue and nothing else -
    * without a word in the label, a screen reader could not tell this row from a live one.
    */
-  it("renders a done session's title struck through, leaving the dot and the time alone", () => {
+  /**
+   * A machine whose only conversations are filed says **where they went**, not that it has none.
+   *
+   * `noSessions` and `1 archived` are two sentences about the same machine, and one of them is
+   * false: the emptiness key predates archiving and means "this machine holds nothing". The count
+   * is the honest answer for this state, and it is the one that tells the reader what to do next.
+   */
+  it("does not call a machine empty when everything on it is archived", () => {
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
+    ]);
+    /*
+      **No registered project**, and the filed conversation in a folder nobody claimed.
+
+      That combination is what makes the contradiction reachable at all: a registered project draws
+      an empty group whether or not anything is running in it -- that is where the `+` for its first
+      chat lives -- so `groups.length === 0` is only true for a machine whose work is all inferred
+      from cwds. Which is the ordinary state of a machine nobody has set up, and exactly the reader
+      most likely to meet the wrong sentence.
+    */
+    store.getState().applyEvent({ type: "project.list.result", projects: [] });
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [session("s-filed", { cwd: "D:/scratch/loose", name: "Bump the bundle budget", done: true })],
+    });
+    store.getState().setActiveMachineId("m-1");
+    store.getState().setConnection("connected");
+    renderSidebar(store);
+
+    expect(screen.getByText("1 archived")).toBeTruthy();
+    expect(screen.queryByText("No sessions in this project")).toBeNull();
+  });
+
+  /**
+   * **An archived conversation is not in the list at all**, which is what filing one now means.
+   *
+   * This case used to assert the opposite and was right to: `done` was a *sink*, so the row stayed
+   * where its own recency put it, greyed and struck through. The strike-through styling still
+   * exists -- a session can be filed while its tab is open, and that surface still says so -- but
+   * the sidebar is no longer where anybody meets it. What is asserted instead is the absence, and
+   * the count that replaces it. Where the row went is `ArchivedPage`.
+   */
+  it("keeps an archived session out of the list, and says how many went there", () => {
     const store = createSessionStore();
     store.getState().setMachines([
       { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
@@ -559,24 +602,14 @@ describe("chat list rows", () => {
         session("s-filed", { projectId: "p-1", name: "Bump the bundle budget", status: "error", done: true }),
       ],
     });
+    store.getState().setActiveMachineId("m-1");
     renderSidebar(store);
 
-    const filed = screen.getByLabelText(/open done session Bump the bundle budget/);
-    const title = within(filed).getByText("Bump the bundle budget");
-    expect(title.className).toContain("line-through");
-    expect(title.className).toContain("text-muted-foreground");
-    // The status dot keeps the colour its own status earns it, not a muted one.
-    expect(within(filed).getByTitle("error session").className).toContain("bg-destructive");
-    // And the age is not struck through either. Asserted rather than implied: "only the title" is a
-    // claim about the other two cells, so a test that reads one of them proves half of it. Taken
-    // positionally, as the row-shape test above does - dot, title, time - with the text checked so a
-    // reordering cannot make this assert about the wrong cell.
-    const when = [...filed.children][2]!;
-    expect(when.textContent).toBe("11m ago");
-    expect(when.className).not.toContain("line-through");
-
-    const live = screen.getByLabelText(/open session Fix the transport race/);
-    expect(within(live).getByText("Fix the transport race").className).not.toContain("line-through");
+    expect(screen.queryByText("Bump the bundle budget")).toBeNull();
+    expect(screen.getByLabelText(/open session Fix the transport race/)).toBeTruthy();
+    // The one thing on screen saying the archive is not empty. Without it the row simply vanishes,
+    // and a reader cannot tell filing from losing.
+    expect(screen.getByText("1 archived")).toBeTruthy();
   });
 
   /*
@@ -594,10 +627,10 @@ describe("chat list rows", () => {
     const items = await screen.findAllByRole("menuitem");
     expect(items[0]!.textContent).toBe("Rename");
     expect(items[1]!.textContent).toBe("Pin");
-    await user.click(screen.getByLabelText("pin session Fix the transport race"));
+    await user.click(screen.getByRole("menuitem", { name: "pin session Fix the transport race" }));
     expect(Object.values(store.getState().pinnedSessions)).toEqual([true]);
     await user.click(screen.getAllByLabelText("more actions for Fix the transport race")[0]!);
-    await user.click(screen.getByLabelText("unpin session Fix the transport race"));
+    await user.click(screen.getByRole("menuitem", { name: "unpin session Fix the transport race" }));
     expect(store.getState().pinnedSessions).toEqual({});
   });
 
@@ -622,7 +655,7 @@ describe("chat list rows", () => {
     expect(screen.queryByLabelText("pinned sessions")).toBeNull();
 
     await user.click(screen.getByLabelText("more actions for Fix the transport race"));
-    await user.click(screen.getByLabelText("pin session Fix the transport race"));
+    await user.click(screen.getByRole("menuitem", { name: "pin session Fix the transport race" }));
 
     const band = screen.getByLabelText("pinned sessions");
     expect(within(band).getByLabelText(/open session Fix the transport race/)).toBeDefined();
@@ -750,6 +783,74 @@ describe("chat list rows", () => {
    * resume tomorrow - which is exactly the session a person files - and the test below covers the
    * other half, where an agent is still executing the turn.
    */
+  /**
+   * Pin and Archive are **on the row**, one click each, and neither opens the session under them.
+   *
+   * The second half is a *structural* guard, and is honest about being one: the actions are siblings
+   * of the row's button rather than children of it, so today no click can reach both and this
+   * assertion cannot fail. It is kept because that is a property of the markup somebody could
+   * plausibly change -- nesting the controls inside the row button is the obvious way to write this
+   * -- and the failure it would cause is silent: every pin would also open the conversation.
+   *
+   * Verified by falsification the other way round: adding a `stopPropagation` guard changes nothing
+   * here, which is what says the guard would be dead code rather than what makes this pass.
+   */
+  it("pins and archives from the row itself, without opening the session", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
+    ]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    store.getState().applyEvent({
+      type: "session.list.result",
+      // Two conversations, because pinning one *duplicates its row* -- the band's copy and the
+      // group's -- and a single fixture would make the second click ambiguous rather than wrong.
+      sessions: [
+        session("s-rest", { projectId: "p-1", name: "Fix the transport race", state: "dead" as const }),
+        session("s-other", { projectId: "p-1", name: "Trim the archive manifest", state: "dead" as const }),
+      ],
+    });
+    store.getState().setActiveMachineId("m-1");
+    const { controller, onOpenSession } = renderSidebar(store);
+
+    // `button`, not `menuitem`: the row's own copy, reached without opening anything.
+    await user.click(screen.getByRole("button", { name: "pin session Fix the transport race" }));
+    expect(Object.values(store.getState().pinnedSessions)).toEqual([true]);
+    expect(onOpenSession).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "archive session Trim the archive manifest" }));
+    expect(controller.setSessionDone).toHaveBeenCalledWith("s-other", true);
+    expect(onOpenSession).not.toHaveBeenCalled();
+  });
+
+  /**
+   * The row's Archive makes the same prediction the menu's does, from the same `setDoneReason`.
+   *
+   * Two surfaces offering one verb is two chances to disagree about whether it will act, which is
+   * the whole reason that prediction is a shared function rather than a condition written twice.
+   */
+  it("refuses the row's Archive on a running agent, reachably and with the reason", async () => {
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
+    ]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [session("s-busy", { projectId: "p-1", name: "Fix the transport race", state: "alive" as const })],
+    });
+    store.getState().setActiveMachineId("m-1");
+    renderSidebar(store);
+
+    const archive = screen.getByRole("button", { name: "archive session Fix the transport race" });
+    // `aria-disabled`, never `disabled`: the reason has to stay reachable by the reader who cannot
+    // see the greyed ink, and a disabled button leaves the focus order entirely.
+    expect(archive.getAttribute("aria-disabled")).toBe("true");
+    expect(archive.hasAttribute("disabled")).toBe(false);
+    expect(archive.getAttribute("title")).toContain("still running");
+  });
+
   it("archives a session from the row's menu, and offers the way back on a filed one", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
@@ -764,21 +865,25 @@ describe("chat list rows", () => {
         session("s-filed", { projectId: "p-1", name: "Bump the bundle budget", done: true }),
       ],
     });
+    store.getState().setActiveMachineId("m-1");
     const { controller } = renderSidebar(store);
 
     await user.click(screen.getByLabelText("more actions for Fix the transport race"));
-    const archive = await screen.findByLabelText("archive session Fix the transport race");
+    const archive = await screen.findByRole("menuitem", { name: "archive session Fix the transport race" });
     expect(archive.textContent).toBe("Archive");
     await user.click(archive);
     expect(controller.setSessionDone).toHaveBeenCalledWith("s-rest", true);
 
-    await user.click(screen.getByLabelText("more actions for Bump the bundle budget"));
-    const unarchive = await screen.findByLabelText("unarchive session Bump the bundle budget");
-    expect(unarchive.textContent).toBe("Unarchive");
-    await user.click(unarchive);
-    // Clearing `done` is allowed whatever the session is doing - it is the recovery path when a
-    // filed conversation gets awakened - so this one is live in the fixture and still offered.
-    expect(controller.setSessionDone).toHaveBeenCalledWith("s-filed", false);
+    /*
+      **The way back is not here any more**, and that is the point of the second fixture.
+
+      This used to open the filed session's own menu and press Unarchive. An archived conversation
+      is not in this list at all now -- which is what filing one is for -- so the menu that carried
+      the way back has no row to hang on. `ArchivedPage` is where it went, and
+      `ArchivedPage.test.tsx` is where that half of this case now lives.
+    */
+    expect(screen.queryByLabelText("more actions for Bump the bundle budget")).toBeNull();
+    expect(screen.getByText("1 archived")).toBeTruthy();
   });
 
   /**
@@ -793,7 +898,7 @@ describe("chat list rows", () => {
     const { controller } = renderSidebar(store);
 
     await user.click(screen.getByLabelText("more actions for Fix the transport race"));
-    const archive = await screen.findByLabelText("archive session Fix the transport race");
+    const archive = await screen.findByRole("menuitem", { name: "archive session Fix the transport race" });
     expect(archive.getAttribute("aria-disabled")).toBe("true");
     expect(archive.getAttribute("title")).toContain("still running");
 
