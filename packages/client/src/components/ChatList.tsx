@@ -964,14 +964,29 @@ function RowAction({
       title={reason ?? label}
       {...(blocked ? { "aria-disabled": true, "aria-describedby": reasonId } : {})}
       className={cn(
-        "absolute top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 focus:opacity-100 group-hover:opacity-100",
+        /*
+          `group-focus-within`, not `focus`, and the difference is a gap on screen.
+
+          The row's timestamp fades whenever anything inside the row has focus, so that the actions
+          can take its place. Revealing each action only on *its own* focus meant tabbing to the row
+          hid the clock and put nothing where it had been -- the row simply lost its right-hand cell.
+          Both halves key on the same condition now, so they swap rather than one of them vanishing.
+        */
+        "absolute top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 group-focus-within:opacity-100 group-hover:opacity-100",
         blocked ? "cursor-default" : "hover:bg-accent hover:text-foreground",
         offset,
         HIT_TARGET_24_POSITIONED,
       )}
-      onClick={(event) => {
-        // The row underneath opens the session; without this, pinning one also opened it.
-        event.stopPropagation();
+      /*
+        No `stopPropagation`, and that is worth saying because it looks missing.
+
+        These controls are **siblings** of the row's own button, not children of it -- the row button
+        is `absolute`-free and fills the width, and each action is positioned over it. A click on one
+        therefore never reaches the other, so a guard here would be an assertion about a path that
+        does not exist. Nesting them inside the row button *would* need one, which is exactly what
+        the structural case in `sidebar-panes.test.tsx` is there to catch if anybody ever does.
+      */
+      onClick={() => {
         if (blocked) return;
         onClick();
       }}
