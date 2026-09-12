@@ -12959,7 +12959,7 @@ export const SCENARIOS: Scenario[] = [
         machineId: "machine-studio", tracked: false,
         name: "Rework the pane splitter", startedAt: minutesAgo(6), lastSeq: 4,
       }));
-      store.getState().setMachineSessionView("machine-studio", { sort: "activity", window: "7d", groupBy: "folder" });
+      store.getState().setMachineSessionView("machine-studio", { sort: "activity", window: "7d", groupBy: "folder", pageSize: 10 });
       return renderComponent(store, controller, sidebarFrame());
     },
   },
@@ -13017,6 +13017,29 @@ export const SCENARIOS: Scenario[] = [
         });
       }
       return renderComponent(store, controller, <ArchivedPage />);
+    },
+  },
+  {
+    id: "sidebar-load-more",
+    title: "Sidebar Load More",
+    description:
+      "A project with more chats than one batch: ten rows and an offer of the rest, with how many "
+      + "the rest is.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      /*
+        Enough to overflow a batch and no more. The point of the shot is the *offer* -- the row that
+        says how much is left -- so a fixture with two hundred would only make the screenshot slower
+        to produce without making the claim any clearer.
+      */
+      for (let i = 0; i < 18; i += 1) {
+        seedSession(store, claudeSession(`chat-bulk-${i}`, "C:/work/cadre", {
+          machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main",
+          name: `Trace the retry budget, run ${i + 1}`, startedAt: minutesAgo(40 + i),
+        }));
+      }
+      return renderComponent(store, controller, sidebarFrame());
     },
   },
   {

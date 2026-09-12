@@ -46,6 +46,7 @@ import {
 import type { RelaySnapshot } from "./relaySnapshot.js";
 import {
   DEFAULT_MACHINE_SESSION_VIEW,
+  machineSessionViewsEqual,
   isDefaultMachineSessionView,
   loadMachineSessionViews,
   type MachineSessionView,
@@ -3372,14 +3373,17 @@ export function createSessionStore(options: {
       const current = get().machineSessionViews;
       const held = current[machineId] ?? DEFAULT_MACHINE_SESSION_VIEW;
       /*
-        Every field, not two of them. The guard exists to keep an idempotent write off the
-        settings document, and it was written when the view held exactly `sort` and `window` --
-        so adding `groupBy` beside them silently made the guard swallow a groupBy-only change.
-        A fresh machine is at the default sort and the default window, which is precisely the
-        state every reader is in the first time they reach for `Group by`, so folder grouping
-        was unreachable except on a machine whose sort or horizon had already been changed.
+        Compared by `machineSessionViewsEqual`, which walks the view's own keys rather than naming
+        them here.
+
+        This guard keeps an idempotent write off the settings document, and it has swallowed a real
+        change twice: it was written when a view was `sort` and `window`, and both fields added since
+        -- `groupBy`, then `pageSize` -- were forgotten in it. The symptom is silent and identical
+        each time: a change to only the new field compares equal, the write is skipped, and the
+        control does nothing on a machine still at its defaults, which is every machine the first
+        time anybody reaches for it. Naming fields here is what kept being wrong, so it stopped.
       */
-      if (held.sort === view.sort && held.window === view.window && held.groupBy === view.groupBy) return;
+      if (machineSessionViewsEqual(held, view)) return;
       const next = { ...current };
       if (isDefaultMachineSessionView(view)) delete next[machineId];
       else next[machineId] = view;

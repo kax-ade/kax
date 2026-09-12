@@ -37,10 +37,25 @@ export type MachineSessionWindow = "7d" | "1m" | "all";
  */
 export type MachineSessionGroupBy = "project" | "folder";
 
+/**
+ * How many conversations a heading draws before it offers to draw more.
+ *
+ * A horizon answers "how far back does this reach"; this answers "how much of it arrives at once",
+ * which is a different question and needs its own control. A machine with three hundred
+ * conversations inside the window is still three hundred rows of scrollbar, and the reader who
+ * wanted the last ten paid for all of them.
+ *
+ * The choices are small on purpose. This is not a page *number* -- there is no going back, and
+ * nothing is hidden that a click does not reveal -- so the only thing being chosen is how big a
+ * first bite to take.
+ */
+export type MachineSessionPageSize = 10 | 25 | 50;
+
 export type MachineSessionView = {
   sort: MachineSessionSort;
   window: MachineSessionWindow;
   groupBy: MachineSessionGroupBy;
+  pageSize: MachineSessionPageSize;
 };
 
 /**
@@ -59,6 +74,12 @@ export const DEFAULT_MACHINE_SESSION_VIEW: MachineSessionView = {
     them shows the repo once and is the same list for anybody who cuts no worktrees at all.
   */
   groupBy: "project",
+  /*
+    Ten, which is about a screen of rows in a 287px sidebar and comfortably more than most projects
+    hold. The default matters more than the choices: a reader who never finds this control should
+    never notice it is there, which means the first batch has to cover the ordinary case outright.
+  */
+  pageSize: 10,
 };
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -91,6 +112,19 @@ function isGroupBy(value: unknown): value is MachineSessionGroupBy {
 }
 
 /**
+ * Validated against the offered set rather than against a range.
+ *
+ * A stored `1` or `10000` is not a batch size somebody chose -- it is a hand-edited or older
+ * document -- and clamping it would silently honour a number no control can produce. The menu is
+ * the vocabulary, so anything outside it falls back to the default like every other field here.
+ */
+export const MACHINE_SESSION_PAGE_SIZES: readonly MachineSessionPageSize[] = [10, 25, 50];
+
+function isPageSize(value: unknown): value is MachineSessionPageSize {
+  return MACHINE_SESSION_PAGE_SIZES.includes(value as MachineSessionPageSize);
+}
+
+/**
  * Validate a stored per-machine view record.
  *
  * Entry by entry, like `loadCollapsedMachines` and `loadLastFolders`, and for the same reason: the
@@ -106,11 +140,14 @@ export function loadMachineSessionViews(value: unknown): Record<string, MachineS
   const views: Record<string, MachineSessionView> = {};
   for (const [machineId, entry] of Object.entries(value as Record<string, unknown>)) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-    const { sort, window, groupBy } = entry as { sort?: unknown; window?: unknown; groupBy?: unknown };
+    const { sort, window, groupBy, pageSize } = entry as {
+      sort?: unknown; window?: unknown; groupBy?: unknown; pageSize?: unknown;
+    };
     const view: MachineSessionView = {
       sort: isSort(sort) ? sort : DEFAULT_MACHINE_SESSION_VIEW.sort,
       window: isWindow(window) ? window : DEFAULT_MACHINE_SESSION_VIEW.window,
       groupBy: isGroupBy(groupBy) ? groupBy : DEFAULT_MACHINE_SESSION_VIEW.groupBy,
+      pageSize: isPageSize(pageSize) ? pageSize : DEFAULT_MACHINE_SESSION_VIEW.pageSize,
     };
     // The default is what an absent entry already means, so storing one would only grow the
     // document. Same rule the setter applies on write; applied here too because a stored document
@@ -121,9 +158,24 @@ export function loadMachineSessionViews(value: unknown): Record<string, MachineS
   return views;
 }
 
+/**
+ * Whether two views say the same thing, **compared field by field without naming any of them**.
+ *
+ * This has now been got wrong twice in the same way. The comparison used to be a hand-written
+ * conjunction, and every field added to {@link MachineSessionView} since has been forgotten in it:
+ * `groupBy` first, then `pageSize`. The symptom is the same each time and is silent -- a change to
+ * only the new field compares equal to what is held, the write is skipped as idempotent, and the
+ * control does nothing on a machine still at its defaults, which is every machine the first time
+ * anybody reaches for it.
+ *
+ * Keyed off the default's own shape, so a field cannot be added without being compared.
+ */
+export function machineSessionViewsEqual(a: MachineSessionView, b: MachineSessionView): boolean {
+  return (Object.keys(DEFAULT_MACHINE_SESSION_VIEW) as (keyof MachineSessionView)[])
+    .every((key) => a[key] === b[key]);
+}
+
 /** Whether this view is the one an unset machine already has. */
 export function isDefaultMachineSessionView(view: MachineSessionView): boolean {
-  return view.sort === DEFAULT_MACHINE_SESSION_VIEW.sort
-    && view.window === DEFAULT_MACHINE_SESSION_VIEW.window
-    && view.groupBy === DEFAULT_MACHINE_SESSION_VIEW.groupBy;
+  return machineSessionViewsEqual(view, DEFAULT_MACHINE_SESSION_VIEW);
 }

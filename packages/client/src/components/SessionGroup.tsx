@@ -1,5 +1,7 @@
-import { useState, type ReactNode } from "react";
-import { Folder, FolderGit2, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings } from "lucide-react";
+import { useState } from "react";
+import type { ReactNode } from "react";
+import type { SessionSummary } from "@cadre/protocol";
+import { ChevronDown, Folder, FolderGit2, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings } from "lucide-react";
 import { useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
@@ -36,6 +38,19 @@ import type { HostGroup } from "./session-list.js";
  * The card is a hover/focus popover rather than a menu, because its contents are mostly there to be
  * **read**. A menu is a list of commands, and four of these five lines are facts.
  *
+ * # One batch at a time
+ *
+ * A heading draws `pageSize` rows and offers the rest. That is deliberately *not* a page number:
+ * there is no going back, nothing is hidden that one click does not reveal, and the count on the
+ * button says exactly how much is left -- so the reader is choosing how much to look at rather than
+ * navigating. The horizon above it answers a different question ("how far back does this reach"),
+ * and the two compose: widening the window makes the remainder bigger, it does not draw it.
+ *
+ * How many are shown is **this component's own state**, not the tree's. It is a fact about one
+ * heading in one window -- two windows on the same machine should not share it, and it must not
+ * survive a reload -- and the key is `group.key`, so a heading that becomes a different project
+ * remounts and starts at one batch again rather than inheriting the last one's scroll.
+ *
  * # The `+` is per heading
  *
  * It starts a chat *in this project*, which is what the reader is pointing at. The machine-level `+`
@@ -46,15 +61,33 @@ import type { HostGroup } from "./session-list.js";
 export function SessionGroup({
   group,
   machine,
-  children,
+  pageSize,
+  renderRow,
 }: {
   group: SidebarGroup;
   /** The machine in scope, for the spawn target. Absent only before a roster lands. */
   machine?: HostGroup;
-  /** The session rows, rendered inside this group's `<ul>`. */
-  children: ReactNode;
+  /** How many rows one batch is. See `MachineSessionView.pageSize`. */
+  pageSize: number;
+  /**
+   * One session's row.
+   *
+   * A render function rather than ready-made `children`, because the slicing has to happen *here*:
+   * the caller would otherwise need this component's own `shown` state to know what to render, and
+   * lifting that into `ChatList` would put one heading's local state in the component that draws
+   * all of them.
+   */
+  renderRow: (session: SessionSummary) => ReactNode;
 }) {
   const t = useT();
+  const [batches, setBatches] = useState(1);
+  /*
+    Counted in *batches*, not rows, so that changing the batch size in the switcher re-scales what is
+    already on screen instead of freezing it: a reader who asks for 25 after loading three lots of 10
+    gets 75, which is the same *amount of looking* they had asked for, at the new granularity.
+  */
+  const shown = Math.min(pageSize * batches, group.sessions.length);
+  const remaining = group.sessions.length - shown;
   const pinned = useSessionState((s) => s.pinnedProjects[projectPinKey(group.entryKey)] === true);
   const setProjectPinned = useSessionState((s) => s.setProjectPinned);
   const openNewChat = useOpenNewChat();
@@ -155,7 +188,29 @@ export function SessionGroup({
           </DropdownMenuContent>
         </DropdownMenu>
       </h3>
-      <ul>{children}</ul>
+      <ul>{group.sessions.slice(0, shown).map(renderRow)}</ul>
+      {/*
+        The rest, and how much of it there is.
+
+        The number is the point: "Load more" alone leaves a reader unable to tell two more from two
+        hundred, which is precisely what they are deciding about. It is a plain row rather than a
+        centred control because it is the continuation of a list and should read as the next line of
+        one -- and it sits inside the group so it can never be mistaken for the next project's.
+      */}
+      {remaining > 0 ? (
+        <button
+          type="button"
+          aria-label={t("session.chatList.loadMoreAria", { count: remaining, name: group.name })}
+          className={cn(
+            "flex w-full items-center gap-1.5 rounded-md py-1.5 pl-2 pr-2 text-left text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground",
+            FOCUS_RING,
+          )}
+          onClick={() => setBatches((held) => held + 1)}
+        >
+          <ChevronDown className="h-3 w-3 shrink-0" aria-hidden />
+          <span className="min-w-0 truncate">{t("session.chatList.loadMore", { count: remaining })}</span>
+        </button>
+      ) : null}
       {/* Held outside both the menu and the popover, which Radix unmounts the moment an item is
           selected — state owned in there is destroyed in the same tick it is set. */}
       {settingsOpen && group.entry ? (
