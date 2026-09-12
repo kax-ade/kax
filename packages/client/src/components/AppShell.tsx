@@ -5,7 +5,7 @@ import { PluginTargetDialog } from "./PluginTargetDialog.js";
 import { PLUGIN_EDITOR_TYPE_ID } from "../workbench/pluginPane.js";
 import { useCallback, useEffect, useRef } from "react";
 import { WorkspaceRail } from "./WorkspaceRail.js";
-import { ProjectSwitcher } from "./ProjectSwitcher.js";
+import { MachineSwitcher } from "./MachineSwitcher.js";
 import { WorkspaceNav } from "./WorkspaceNav.js";
 import { WorkspacePageHost } from "./workspacePages/WorkspacePageHost.js";
 import { SettingsModal, type SettingsSection } from "./SettingsModal.js";
@@ -683,7 +683,7 @@ export function AppShell() {
           6px gap and the radius doing the rest.
         */}
         <div className="surface-pop flex w-72 shrink-0 flex-col overflow-hidden rounded-lg bg-card text-sm">
-          <ProjectSwitcher />
+          <MachineSwitcher />
           {/*
             Under the workspace title, above everything that lists conversations.
 

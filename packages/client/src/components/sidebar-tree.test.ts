@@ -195,7 +195,7 @@ describe("buildSidebarTree", () => {
     };
     expect(rows(tree({ ...over, machineId: "m-1" }))).toEqual([["a"]]);
     expect(rows(tree({ ...over, machineId: "m-2" }))).toEqual([["b"]]);
-    expect(tree({ ...over, machineId: undefined })).toEqual({ pinnedSessions: [], groups: [] });
+    expect(tree({ ...over, machineId: undefined })).toEqual({ pinnedSessions: [], groups: [], naming: false, heldCount: 0 });
   });
 });
 

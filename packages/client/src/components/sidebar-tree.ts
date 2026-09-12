@@ -82,6 +82,22 @@ export interface SidebarTree {
    */
   pinnedSessions: SessionSummary[];
   groups: SidebarGroup[];
+  /**
+   * The daemon is still deriving titles for at least one of this machine's conversations.
+   *
+   * Reported here because `applyMachineSessionView` holds those rows back — so by the time the
+   * groups exist the evidence is gone, and the list's empty state would explain their absence with
+   * the *horizon's* sentence ("nothing in the last 7 days") beside a button offering to widen a
+   * window that is not what hid them.
+   */
+  naming: boolean;
+  /**
+   * How many sessions this machine holds **before** the horizon, across every group.
+   *
+   * What tells "this machine is empty" apart from "the window is hiding everything": the first
+   * wants no explanation, the second wants the offer to widen.
+   */
+  heldCount: number;
 }
 
 export interface SidebarTreeInput {
@@ -214,7 +230,7 @@ export function entryKeyForSession(model: ChatListModel, sessionId: string | und
 
 export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
   const { model, machineId, view, worktrees, transcripts, liveEventAt, now, keepSessionId } = input;
-  if (machineId === undefined) return { pinnedSessions: [], groups: [] };
+  if (machineId === undefined) return { pinnedSessions: [], groups: [], naming: false, heldCount: 0 };
 
   const entries = new Map(model.entries.map((entry) => [entry.key, entry]));
   const buckets = model.buckets.filter((bucket) => bucket.machineId === machineId);
@@ -330,5 +346,7 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
   return {
     pinnedSessions: pinnedFor(input, everySession),
     groups: orderGroups([...groups.values()], input, activityOf),
+    naming: everySession.some((session) => session.titlePending === true),
+    heldCount: everySession.length,
   };
 }
