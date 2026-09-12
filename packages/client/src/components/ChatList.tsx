@@ -195,9 +195,13 @@ export function ChatList({
           </p>
         ) : null}
         {groups.map((group) => (
-          <SessionGroup key={group.key} group={group} machine={machine}>
-            {group.sessions.map(row)}
-          </SessionGroup>
+          <SessionGroup
+            key={group.key}
+            group={group}
+            machine={machine}
+            pageSize={view.pageSize}
+            renderRow={row}
+          />
         ))}
         {/*
           Being read, not empty. Ahead of the horizon's message below and outranking it, because a

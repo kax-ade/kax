@@ -158,6 +158,13 @@ export const project = {
     sortActivity: "Last response",
     sortCreated: "Date created",
     show: "Show",
+    /**
+     * How many rows a heading draws before it offers the rest.
+     *
+     * Named for the batch rather than for a page, because there are no pages: nothing is hidden that
+     * one click does not reveal, and there is nothing to go back to.
+     */
+    batch: "Load in batches of",
     machineSettings: "Machine settings…",
     newChat: "New chat",
   },

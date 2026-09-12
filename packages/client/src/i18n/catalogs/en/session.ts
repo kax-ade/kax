@@ -297,6 +297,17 @@ export const session = {
      * once, on demand, beside the machine it is on.
      */
     sessionCardAria: "details for {{title}}",
+    /**
+     * The rest of a project's conversations, and **how many** of them there are.
+     *
+     * The number carries the decision: "Load more" alone leaves a reader unable to tell two more
+     * from two hundred, which is exactly what they are choosing about. Pluralised as a whole
+     * sentence, the convention this file's `queue` block explains.
+     */
+    loadMore_one: "1 more chat",
+    loadMore_other: "{{count}} more chats",
+    loadMoreAria_one: "show 1 more chat in {{name}}",
+    loadMoreAria_other: "show {{count}} more chats in {{name}}",
     projectCardAria: "details for {{name}}",
     editProject: "Edit project",
     /**

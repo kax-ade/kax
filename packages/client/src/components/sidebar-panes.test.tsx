@@ -547,6 +547,69 @@ describe("chat list rows", () => {
    * without a word in the label, a screen reader could not tell this row from a live one.
    */
   /**
+   * A heading draws one batch and offers the rest, with **how many** the rest is.
+   *
+   * The count is the decision: "Load more" alone leaves a reader unable to tell two more from two
+   * hundred, which is exactly what they are choosing about.
+   */
+  it("draws one batch of chats and offers the rest by name", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
+    ]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: Array.from({ length: 14 }, (_, i) =>
+        session(`s-${i}`, { projectId: "p-1", name: `Chat number ${i}` })),
+    });
+    store.getState().setActiveMachineId("m-1");
+    renderSidebar(store);
+
+    const rows = () => screen.queryAllByLabelText(/^open session /);
+    expect(rows()).toHaveLength(10);
+    await user.click(screen.getByRole("button", { name: "show 4 more chats in cadre" }));
+    expect(rows()).toHaveLength(14);
+    // Nothing left to offer, so nothing is offered: the button is the remainder, not a permanent
+    // footer on every group.
+    expect(screen.queryByRole("button", { name: /more chats in/ })).toBeNull();
+  });
+
+  /**
+   * The batch size is the machine's, and changing it **re-scales what is already shown**.
+   *
+   * Counted in batches rather than in rows for exactly this: a reader who has pressed Load more
+   * twice has asked for three batches of looking, and asking for bigger batches should give them
+   * more of it rather than freezing them at the old total.
+   */
+  it("re-scales an expanded group when the batch size changes", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
+    ]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: Array.from({ length: 60 }, (_, i) =>
+        session(`s-${i}`, { projectId: "p-1", name: `Chat number ${i}` })),
+    });
+    store.getState().setActiveMachineId("m-1");
+    renderSidebar(store);
+
+    await user.click(screen.getByRole("button", { name: "show 50 more chats in cadre" }));
+    expect(screen.queryAllByLabelText(/^open session /)).toHaveLength(20);
+
+    act(() => {
+      store.getState().setMachineSessionView("m-1", { sort: "activity", window: "7d", groupBy: "project", pageSize: 25 });
+    });
+    expect(store.getState().machineSessionViews["m-1"]?.pageSize).toBe(25);
+    // Two batches, at the new size.
+    expect(screen.queryAllByLabelText(/^open session /)).toHaveLength(50);
+  });
+
+  /**
    * A machine whose only conversations are filed says **where they went**, not that it has none.
    *
    * `noSessions` and `1 archived` are two sentences about the same machine, and one of them is
