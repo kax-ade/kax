@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { MachineInfo, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import { buildChatListModel } from "./session-list.js";
-import { buildSidebarTree, foldersForEntry, type SidebarTreeInput } from "./sidebar-tree.js";
+import { buildSidebarTree, entryKeyForSession, foldersForEntry, type SidebarTreeInput } from "./sidebar-tree.js";
+import { resolveActiveMachine } from "./use-sidebar-tree.js";
+import type { HostGroup } from "./session-list.js";
 import { DEFAULT_MACHINE_SESSION_VIEW, type MachineSessionView } from "../store/machineSessionView.js";
 import { projectPinKey } from "../store/pins.js";
 import { sessionPinKey } from "../store/sessionPins.js";
@@ -194,6 +196,47 @@ describe("buildSidebarTree", () => {
     expect(rows(tree({ ...over, machineId: "m-1" }))).toEqual([["a"]]);
     expect(rows(tree({ ...over, machineId: "m-2" }))).toEqual([["b"]]);
     expect(tree({ ...over, machineId: undefined })).toEqual({ pinnedSessions: [], groups: [] });
+  });
+});
+
+describe("entryKeyForSession", () => {
+  const model = () => buildChatListModel({
+    machines: [machine("m-1", "Studio")],
+    projects: [project("p-cadre", "cadre", "C:/work/cadre")],
+    worktrees: new Map([["p-cadre", [worktree("p-cadre", "C:/work/cadre-sidebar", "feat/sidebar")]]]),
+    sessions: [session("a", { cwd: "C:/work/cadre" }), session("b", { cwd: "C:/work/cadre-sidebar" })],
+    transcripts: new Map(),
+  });
+
+  it("reads the project straight out of the model's own buckets", () => {
+    expect(entryKeyForSession(model(), "a")).toBe("p-cadre");
+    // The worktree session resolves to the *same* project, which is the whole point of the fold:
+    // focusing it must not re-root the explorer at a look-alike project of its own.
+    expect(entryKeyForSession(model(), "b")).toBe("p-cadre");
+  });
+
+  it("has no answer for no session, or one the model is not carrying", () => {
+    expect(entryKeyForSession(model(), undefined)).toBeUndefined();
+    expect(entryKeyForSession(model(), "nobody")).toBeUndefined();
+  });
+});
+
+describe("resolveActiveMachine", () => {
+  const host = (machineId: string, name: string, online: boolean): HostGroup =>
+    ({ machineId, name, online, sessions: [], paths: [], known: true, seeded: false });
+
+  it("keeps the stored machine while the roster still has it", () => {
+    const hosts = [host("m-1", "Studio", true), host("m-2", "Laptop", true)];
+    expect(resolveActiveMachine(hosts, "m-2")?.machineId).toBe("m-2");
+  });
+
+  it("falls back to the first online machine, then to any, then to nothing", () => {
+    const hosts = [host("m-off", "Attic", false), host("m-on", "Studio", true)];
+    // Stored names a machine that is gone: the selection is lost, never the list.
+    expect(resolveActiveMachine(hosts, "vanished")?.machineId).toBe("m-on");
+    expect(resolveActiveMachine(hosts, undefined)?.machineId).toBe("m-on");
+    expect(resolveActiveMachine([host("m-off", "Attic", false)], undefined)?.machineId).toBe("m-off");
+    expect(resolveActiveMachine([], undefined)).toBeUndefined();
   });
 });
 

@@ -85,7 +85,7 @@ describe("useMachineSessionView", () => {
     await user.click(screen.getByTestId("all-m-1"));
 
     expect(screen.getByTestId("view-m-1").textContent).toBe("activity/all");
-    expect(persisted().machineSessionViews).toEqual({ "m-1": { sort: "activity", window: "all" } });
+    expect(persisted().machineSessionViews).toEqual({ "m-1": { sort: "activity", window: "all", groupBy: "project" } });
   });
 
   /**
@@ -118,9 +118,9 @@ describe("useMachineSessionView", () => {
     render(<Probe store={store} machineId="m-1" />);
 
     await user.click(screen.getByTestId("all-m-1"));
-    expect(persisted().machineSessionViews).toEqual({ "m-1": { sort: "activity", window: "all" } });
+    expect(persisted().machineSessionViews).toEqual({ "m-1": { sort: "activity", window: "all", groupBy: "project" } });
 
-    act(() => store.getState().setMachineSessionView("m-1", { sort: "activity", window: "7d" }));
+    act(() => store.getState().setMachineSessionView("m-1", { sort: "activity", window: "7d", groupBy: "project" }));
 
     expect(screen.getByTestId("view-m-1").textContent).toBe("activity/7d");
     expect(persisted().machineSessionViews).toEqual({});

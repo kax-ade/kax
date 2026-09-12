@@ -338,7 +338,20 @@ export function AppShell() {
       .then((api) => {
         if (cancelled) return;
         disposable = api.onDidChangeActiveSession((sessionId) => {
-          if (!sessionId) return;
+          /*
+            No session editor is active: the reader is on a plugin tab, Settings, the Plugin Store or
+            Members. The active project is *derived* from the focused tab, so there is now no active
+            project, and the sidebar clears it.
+
+            `activeSessionId` is deliberately left where it was. It is what reopens the chat when the
+            plugin tab closes, and the early return this branch replaced is why the two facts had to
+            become separate fields -- see `SessionState.sessionEditorActive`.
+          */
+          if (!sessionId) {
+            store.getState().setSessionEditorActive(false);
+            return;
+          }
+          store.getState().setSessionEditorActive(true);
           /*
             A draft tab is not a session and `Controller.openSession` refuses it, so before this
             branch existed activating one moved nothing: the sidebar went on highlighting whichever
