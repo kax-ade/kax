@@ -320,10 +320,18 @@ export interface SessionState {
    * last session in place when a non-session tab takes focus, deliberately, because closing a
    * plugin tab should put the reader back on the chat they were in.
    *
+   * **Tri-state, and the third state is the one that matters.** `undefined` means *no editor has
+   * reported yet* -- the window has just opened and the editor part has not said what is in it.
+   * That is not the same as "something which is not a session is focused", and collapsing the two
+   * cost a regression: the sidebar cleared `activeProjectKey` on mount, before any tab existed, and
+   * `useRememberedSession` reads that key to find which session to restore -- so the session a
+   * reader left open was silently not restored. While it is `undefined` the derivation leaves the
+   * key alone and whatever the boot restored stands.
+   *
    * Not persisted. It describes the window right now, and a restored `true` would claim a session
    * tab is focused before any tab exists.
    */
-  sessionEditorActive: boolean;
+  sessionEditorActive?: boolean;
   /**
    * The last name each machine was seen under, by machine id.
    *
@@ -2236,7 +2244,7 @@ export function createSessionStore(options: {
     ...activeProjection,
     userThemes: [],
     activeSessionId: undefined,
-    sessionEditorActive: false,
+    sessionEditorActive: undefined,
     sendFailures: new Map<string, SendFailure>(),
     subagentsToOpen: [],
     machineDialFailures: new Map<string, MachineDialFailure>(),

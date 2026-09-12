@@ -62,7 +62,15 @@ export function SessionGroup({
   const Icon = group.kind === "folder" ? Folder : FolderGit2;
 
   return (
-    <div className="mb-1">
+    /*
+      A **named group**, not a bare `<div>`. The heading labels it for a sighted reader, but the
+      rows under it are a set and nothing said so: a screen reader met one long run of session
+      buttons with headings scattered through it, and had to remember which heading it had last
+      passed to know which project a row belonged to. `role="group"` with the project's name says
+      it once, on the container, which is also what lets a test address "the sessions under cadre"
+      rather than guessing at DOM adjacency.
+    */
+    <div className="mb-1" role="group" aria-label={group.name}>
       {/*
         `text-xs font-bold uppercase` — the weight the machine heading carried, inherited deliberately
         so the hierarchy reads the same way round: the thing that owns the block is louder than the
