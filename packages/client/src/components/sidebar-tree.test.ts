@@ -209,15 +209,33 @@ describe("entryKeyForSession", () => {
   });
 
   it("reads the project straight out of the model's own buckets", () => {
-    expect(entryKeyForSession(model(), "a")).toBe("p-cadre");
+    expect(entryKeyForSession(model(), "a", "m-1")).toBe("p-cadre");
     // The worktree session resolves to the *same* project, which is the whole point of the fold:
     // focusing it must not re-root the explorer at a look-alike project of its own.
-    expect(entryKeyForSession(model(), "b")).toBe("p-cadre");
+    expect(entryKeyForSession(model(), "b", "m-1")).toBe("p-cadre");
   });
 
   it("has no answer for no session, or one the model is not carrying", () => {
-    expect(entryKeyForSession(model(), undefined)).toBeUndefined();
-    expect(entryKeyForSession(model(), "nobody")).toBeUndefined();
+    expect(entryKeyForSession(model(), undefined, "m-1")).toBeUndefined();
+    expect(entryKeyForSession(model(), "nobody", "m-1")).toBeUndefined();
+    expect(entryKeyForSession(model(), "a", undefined)).toBeUndefined();
+  });
+
+  it("does not answer with another machine's session of the same id", () => {
+    // Session ids are minted per daemon, so two machines can carry the same one -- which is why
+    // `sessionPins` keys on the pair. Matching on the id alone derived the project of whichever
+    // machine was bucketed first and re-rooted the explorer at the wrong checkout.
+    const both = buildChatListModel({
+      machines: [machine("m-1", "Studio"), machine("m-2", "Laptop")],
+      projects: [project("p-cadre", "cadre", "C:/work/cadre"), project("p-arkive", "arkive", "D:/arkive", "m-2")],
+      sessions: [
+        session("s1", { machineId: "m-1", cwd: "C:/work/cadre" }),
+        session("s1", { machineId: "m-2", cwd: "D:/arkive" }),
+      ],
+      transcripts: new Map(),
+    });
+    expect(entryKeyForSession(both, "s1", "m-1")).toBe("p-cadre");
+    expect(entryKeyForSession(both, "s1", "m-2")).toBe("p-arkive");
   });
 });
 
@@ -237,6 +255,53 @@ describe("resolveActiveMachine", () => {
     expect(resolveActiveMachine(hosts, undefined)?.machineId).toBe("m-on");
     expect(resolveActiveMachine([host("m-off", "Attic", false)], undefined)?.machineId).toBe("m-off");
     expect(resolveActiveMachine([], undefined)).toBeUndefined();
+  });
+});
+
+describe("grouping by folder", () => {
+  it("files a session running under a checkout beneath that checkout", () => {
+    // A heading here is a *checkout*, not any directory somebody has `cd`-ed into: splitting one
+    // checkout into a heading per subdirectory is the flat list again with extra chrome on it.
+    const result = tree({
+      view: { groupBy: "folder" },
+      projects: [project("p-cadre", "cadre", "C:/work/cadre")],
+      sessions: [
+        session("root", { cwd: "C:/work/cadre" }),
+        session("deep", { cwd: "C:/work/cadre/packages/client" }),
+      ],
+    });
+    expect(names(result)).toEqual(["cadre"]);
+    expect(rows(result)).toEqual([["root", "deep"]]);
+  });
+
+  it("keeps two projects sharing one directory apart", () => {
+    // One folder can be registered under two projects -- there is no unique index on the claim --
+    // and a heading keyed on the path alone merged them, so every action on one addressed the other.
+    const result = tree({
+      view: { groupBy: "folder" },
+      projects: [project("p-a", "alpha", "C:/shared"), project("p-b", "beta", "C:/shared")],
+      sessions: [
+        session("x", { cwd: "C:/shared", projectId: "p-a" }),
+        session("y", { cwd: "C:/shared", projectId: "p-b" }),
+      ],
+    });
+    expect(result.groups).toHaveLength(2);
+    expect(result.groups.map((group) => group.entryKey).sort()).toEqual(["p-a", "p-b"]);
+  });
+
+  it("lists an idle worktree of a registered project", () => {
+    // The project branch lists an idle project because that is where the `+` starting its first
+    // chat lives. Reading the same machine by folder must not make the idle checkout vanish.
+    const result = tree({
+      view: { groupBy: "folder" },
+      projects: [project("p-cadre", "cadre", "C:/work/cadre")],
+      worktrees: new Map([["p-cadre", [worktree("p-cadre", "C:/work/cadre-sidebar", "feat/sidebar")]]]),
+      sessions: [session("only", { cwd: "C:/work/cadre" })],
+    });
+    expect(names(result).sort()).toEqual(["cadre", "cadre-sidebar"]);
+    const idle = result.groups.find((group) => group.name === "cadre-sidebar")!;
+    expect(idle.sessions).toEqual([]);
+    expect(idle.entryKey).toBe("p-cadre");
   });
 });
 

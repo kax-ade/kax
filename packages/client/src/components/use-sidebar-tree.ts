@@ -80,6 +80,16 @@ export function useSidebarTree(now: number): SidebarTreeModel {
   const transcripts = useSessionState((s) => s.transcripts);
   const liveEventAt = useSessionState((s) => s.liveEventAt);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
+  /*
+    The focused session's own machine, which is half of its identity.
+
+    Not `machineId` above: a session tab can be open on a machine the sidebar is not scoped to, and
+    which project the editor is in is a fact about the tab rather than about the list beside it.
+    A plain string selector, so this re-renders on the machine changing and not on the roster's map
+    identity moving.
+  */
+  const activeSessionMachineId = useSessionState((s) =>
+    (activeSessionId === undefined ? undefined : s.sessions.get(activeSessionId)?.machineId));
   const sessionEditorActive = useSessionState((s) => s.sessionEditorActive);
   const pinnedSessions = useSessionState((s) => s.pinnedSessions);
   const pinnedProjects = useSessionState((s) => s.pinnedProjects);
@@ -112,7 +122,9 @@ export function useSidebarTree(now: number): SidebarTreeModel {
     Computed from the model's own buckets (`entryKeyForSession`), so the project this reports and
     the heading the session is drawn under cannot disagree.
   */
-  const derivedProjectKey = sessionEditorActive ? entryKeyForSession(model, activeSessionId) : undefined;
+  const derivedProjectKey = sessionEditorActive
+    ? entryKeyForSession(model, activeSessionId, activeSessionMachineId)
+    : undefined;
   useEffect(() => {
     // `setDerivedProjectKey`, never `setActiveProjectKey`: the latter restores the session that
     // project was last left on, which would clear the very session this key was derived from. See

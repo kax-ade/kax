@@ -220,9 +220,25 @@ function orderGroups(groups: SidebarGroup[], input: SidebarTreeInput, activityOf
  * roster has not arrived yet. The caller treats that as "no active project", which is the same state
  * a plugin tab produces, so there is one empty case rather than two.
  */
-export function entryKeyForSession(model: ChatListModel, sessionId: string | undefined): string | undefined {
-  if (sessionId === undefined) return undefined;
+export function entryKeyForSession(
+  model: ChatListModel,
+  sessionId: string | undefined,
+  /**
+   * The machine that session is on — **half of its identity**, and not optional in practice.
+   *
+   * A session id is minted per daemon, so two machines can carry the same one; `sessionPins` keys on
+   * the pair for exactly this reason. Scanning on the id alone would derive the project of whichever
+   * machine's bucket happened to be built first, and re-root the explorer at the wrong checkout.
+   *
+   * Deliberately the *session's* machine rather than the sidebar's: a session tab can be open on a
+   * machine the sidebar is not currently scoped to, and the project the editor is in is a fact about
+   * the tab, not about the list beside it.
+   */
+  machineId: string | undefined,
+): string | undefined {
+  if (sessionId === undefined || machineId === undefined) return undefined;
   for (const bucket of model.buckets) {
+    if (bucket.machineId !== machineId) continue;
     if (bucket.sessions.some((session) => session.sessionId === sessionId)) return bucket.entryKey;
   }
   return undefined;
@@ -299,41 +315,91 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
       activityOf.set(key, 0);
     }
   } else {
-    for (const bucket of buckets) {
-      const entry = entries.get(bucket.entryKey);
-      for (const session of bucket.sessions) {
-        /*
-          The session's own directory, not the project's.
+    /**
+     * The folder roots each entry owns, resolved once per entry.
+     *
+     * A heading in this mode is a **checkout**, not a directory a session happened to run in. Those
+     * are different things: a session in `…/cadre/packages/client` is working in the `cadre`
+     * checkout, and giving it a heading of its own would split one checkout into as many headings as
+     * it has subdirectories somebody has ever `cd`-ed into.
+     */
+    const rootsByEntry = new Map<string, SidebarFolder[]>();
+    const rootsFor = (entryKey: string): SidebarFolder[] => {
+      const held = rootsByEntry.get(entryKey);
+      if (held) return held;
+      const entry = entries.get(entryKey);
+      const roots = entry ? foldersForEntry(entry, machineId, worktrees) : [];
+      rootsByEntry.set(entryKey, roots);
+      return roots;
+    };
+    /** The innermost checkout of this entry containing `cwd`, else the directory itself. */
+    const folderFor = (entryKey: string, cwd: string): SidebarFolder => {
+      const path = normalizePath(cwd);
+      let best: { folder: SidebarFolder; length: number } | undefined;
+      for (const folder of rootsFor(entryKey)) {
+        const root = normalizePath(folder.path);
+        // The boundary rule `projectIdForCwd` uses: a prefix must end at a separator.
+        if (!root || (path !== root && !path.startsWith(`${root}/`))) continue;
+        if (!best || root.length > best.length) best = { folder, length: root.length };
+      }
+      return best?.folder ?? toFolder(cwd);
+    };
+    /*
+      Keyed on the **entry and the folder**, JSON-encoded, not on the path alone.
 
-          Which is the whole of what "group by folder" means: a session running in a worktree is
-          filed under that worktree even though the project it belongs to owns several. `cwd` is
-          also the only directory a session actually states, so this reading needs no records beyond
-          the sessions themselves — it is the one that still works when the worktree listing has not
-          arrived.
-        */
-        const normalized = normalizePath(session.cwd);
-        const key = `folder:${normalized || bucket.entryKey}`;
-        let group = groups.get(key);
-        if (!group) {
-          group = {
-            key,
-            kind: "folder",
-            name: folderName(session.cwd) || entry?.name || bucket.entryKey,
-            folders: session.cwd ? [toFolder(session.cwd)] : [],
-            entry,
-            entryKey: bucket.entryKey,
-            sessions: [],
-            sessionCount: 0,
-            // A folder inherits its project's pin: the pin is on the project, and a reader who
-            // pinned one and then switched grouping should not find it unpinned.
-            pinned: projectPins[projectPinKey(bucket.entryKey)] === true,
-          };
-          groups.set(key, group);
-        }
+      One directory can be registered under two projects -- there is no unique index on a folder
+      claim -- and a path-only key merged those into one heading whose actions all addressed
+      whichever project was bucketed first, silently operating on the other project's sessions.
+    */
+    const folderKey = (entryKey: string, folder: SidebarFolder): string =>
+      `folder:${JSON.stringify([entryKey, normalizePath(folder.path)])}`;
+
+    const ensure = (entryKey: string, folder: SidebarFolder): SidebarGroup => {
+      const key = folderKey(entryKey, folder);
+      let group = groups.get(key);
+      if (!group) {
+        const entry = entries.get(entryKey);
+        group = {
+          key,
+          kind: "folder",
+          name: folder.name || entry?.name || entryKey,
+          folders: [folder],
+          entry,
+          entryKey,
+          sessions: [],
+          sessionCount: 0,
+          // A folder inherits its project's pin: the pin is on the project, and a reader who pinned
+          // one and then switched grouping should not find it unpinned.
+          pinned: projectPins[projectPinKey(entryKey)] === true,
+        };
+        groups.set(key, group);
+        activityOf.set(key, 0);
+      }
+      return group;
+    };
+
+    for (const bucket of buckets) {
+      for (const session of bucket.sessions) {
+        const group = ensure(bucket.entryKey, folderFor(bucket.entryKey, session.cwd));
         group.sessions.push(session);
         group.sessionCount += 1;
-        witness(key, [session]);
+        witness(group.key, [session]);
       }
+    }
+    /*
+      And every checkout of a registered project on this machine that is holding no sessions.
+
+      The project branch lists an idle *project* for the same reason -- it is where the `+` that
+      starts its first chat lives -- and reading the same machine by folder must not make an idle
+      worktree disappear. Without this, a project whose only sessions are in its primary checkout
+      showed no heading at all for the worktree beside it, so there was no way to start one there.
+    */
+    for (const entry of model.entries) {
+      if (entry.kind !== "registered") continue;
+      const here = entry.checkouts.some((held) => held.project.machineId === machineId)
+        || entry.orgProject?.checkouts.some((checkout) => checkout.machineId === machineId) === true;
+      if (!here) continue;
+      for (const folder of rootsFor(entry.key)) ensure(entry.key, folder);
     }
   }
 
