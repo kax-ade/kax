@@ -12789,13 +12789,56 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "sidebar-project-menu",
-    title: "Sidebar Project Menu",
-    description: "The project switcher open: a registered project, a directory inferred from cwds, and Not in project.",
+    id: "sidebar-group-by-folder",
+    title: "Sidebar Grouped By Folder",
+    description: "The same machine read the other way: every checkout its own heading, including the worktree cut from cadre.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
-      return renderComponent(store, controller, <AutoOpenMenu label="active workspace">{sidebarFrame()}</AutoOpenMenu>);
+      // A session living in the *worktree* rather than in the project root, which is the only thing
+      // that makes the two readings differ. Under `project` it folds into cadre; under `folder` it
+      // earns a heading of its own.
+      seedSession(store, claudeSession("chat-worktree", WORKTREE_CWD, {
+        machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-sidebar",
+        name: "Rework the pane splitter", startedAt: minutesAgo(6), lastSeq: 4,
+      }));
+      store.getState().setMachineSessionView("machine-studio", { sort: "activity", window: "7d", groupBy: "folder" });
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-project-card",
+    title: "Sidebar Project Card",
+    description: "The card on a project heading: its session count, every folder it owns, and the one action.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      seedSession(store, claudeSession("chat-worktree", WORKTREE_CWD, {
+        machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-sidebar",
+        name: "Rework the pane splitter", startedAt: minutesAgo(6), lastSeq: 4,
+      }));
+      return renderComponent(store, controller, <AutoOpenMenu label="details for cadre">{sidebarFrame()}</AutoOpenMenu>);
+    },
+  },
+  {
+    id: "sidebar-pinned-bands",
+    title: "Sidebar Pinned Bands",
+    description: "A pinned session hoisted above the groups, and still listed under the project it belongs to.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      store.getState().setSessionPinned("machine-studio", "chat-frames", true);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-machine-menu",
+    title: "Sidebar Machine Menu",
+    description: "The machine switcher open: the roster with its liveness, and this machine's grouping, sort and horizon.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      return renderComponent(store, controller, <AutoOpenMenu label="Switch machine">{sidebarFrame()}</AutoOpenMenu>);
     },
   },
   {
@@ -12820,13 +12863,13 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "sidebar-org-project-menu",
-    title: "Sidebar Org Project Menu",
-    description: "The switcher in a relay workspace: one entry per org project, none from other workspaces.",
+    id: "sidebar-org-machine-menu",
+    title: "Sidebar Org Machine Menu",
+    description: "The machine switcher in a relay workspace: every machine of the workspace, one of them selected.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedOrgSpannedProject(store);
-      return renderComponent(store, controller, <AutoOpenMenu label="active workspace">{sidebarFrame()}</AutoOpenMenu>);
+      return renderComponent(store, controller, <AutoOpenMenu label="Switch machine">{sidebarFrame()}</AutoOpenMenu>);
     },
   },
   {

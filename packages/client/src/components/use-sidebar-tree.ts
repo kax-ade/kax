@@ -43,9 +43,15 @@ export interface MachineRoster {
 export function useMachineRoster(): MachineRoster {
   const model = useChatListModel();
   const storedMachineId = useSessionState((s) => s.activeMachineId);
+  /*
+    `rosterHosts`, never `hosts`. The latter is scoped to the active project, and the active project
+    is *derived* now -- so with a plugin tab in front of you it is `undefined`, the model falls back
+    to its first entry, and a machine with no checkout of that entry would drop out of the switcher.
+    A control that lists machines has to list machines.
+  */
   return {
-    machine: resolveActiveMachine(model.hosts, storedMachineId),
-    machines: categorizeHosts(model.hosts),
+    machine: resolveActiveMachine(model.rosterHosts, storedMachineId),
+    machines: categorizeHosts(model.rosterHosts),
   };
 }
 
@@ -64,7 +70,7 @@ export function useSidebarTree(now: number): SidebarTreeModel {
   const store = useStoreApi();
   const model = useChatListModel();
   const storedMachineId = useSessionState((s) => s.activeMachineId);
-  const machine = resolveActiveMachine(model.hosts, storedMachineId);
+  const machine = resolveActiveMachine(model.rosterHosts, storedMachineId);
   const machineId = machine?.machineId;
   // Not `useMachineSessionView(machineId ?? "")`: the hook subscribes per machine, and `""` is a
   // real key nothing ever writes, so the empty case reads the defaults rather than another
@@ -114,5 +120,5 @@ export function useSidebarTree(now: number): SidebarTreeModel {
     store.getState().setDerivedProjectKey(derivedProjectKey);
   }, [store, derivedProjectKey]);
 
-  return { ...tree, machine, machines: categorizeHosts(model.hosts) };
+  return { ...tree, machine, machines: categorizeHosts(model.rosterHosts) };
 }
