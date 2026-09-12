@@ -11,7 +11,7 @@ import { PlatformProvider } from "../platform/context.js";
 import type { Platform } from "../platform/types.js";
 import { WorkspaceRail } from "./WorkspaceRail.js";
 import { ChatList } from "./ChatList.js";
-import { ProjectSwitcher } from "./ProjectSwitcher.js";
+import { MachineSwitcher } from "./MachineSwitcher.js";
 
 /**
  * The sidebar's contents, without the workbench.
@@ -23,6 +23,13 @@ import { ProjectSwitcher } from "./ProjectSwitcher.js";
  * `canToggleVisibility: false` (`workbench/views.tsx`), so there is no hidden
  * state left for a harness to reproduce.
  *
+ * Two components rather than one, and the split is the scope chain: the switcher
+ * picks the **machine**, the list draws that machine's sessions under the
+ * **projects** they run in. They are siblings in the real window too and neither
+ * can pass the other its answer - both read `useMachineRoster` - so a harness
+ * that rendered only one of them could not test the wiring between them, which
+ * is most of what this file is about.
+ *
  * What it deliberately does not test is the part machinery: the pane in its view
  * container, with a non-zero box and the right title. Those are pixel facts,
  * they live in `e2e/workbench.spec.ts`, and asserting them in jsdom would be
@@ -31,7 +38,7 @@ import { ProjectSwitcher } from "./ProjectSwitcher.js";
 function SidebarPanes({ onOpenSession }: { onOpenSession: (sessionId: string) => void }) {
   return (
     <div className="flex w-72 shrink-0 flex-col">
-      <ProjectSwitcher />
+      <MachineSwitcher />
       <div className="flex min-h-0 flex-1 flex-col">
         <ChatList onOpenSession={onOpenSession} />
       </div>
@@ -95,6 +102,19 @@ const cadreProject: ProjectInfo = {
   health: "ok",
 };
 
+/**
+ * Two machines, three sessions, and the sidebar pointed at the first of them.
+ *
+ * The selection is stated rather than left to the fallback, and that is new: since 2026-09-12 the
+ * list shows **one machine**, and `resolveActiveMachine` stands in the alphabetically first *online*
+ * box when nothing is stored -- which is `Laptop`, not the `Studio` every fixture below is written
+ * against. Saying so here keeps these cases about rows; which machine an unset client falls back to
+ * is `sidebar-tree.test.ts`'s question and it answers it directly.
+ *
+ * All three sessions run on `m-1` and two of them carry **different vendors**. That is what keeps
+ * "no vendor icon on a row" falsifiable now that one list is one machine: both vendors are drawn
+ * under one heading, so a badge that survived anywhere would be found.
+ */
 function seed(store: ReturnType<typeof createSessionStore>): void {
   store.getState().setMachines([
     { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
@@ -105,9 +125,39 @@ function seed(store: ReturnType<typeof createSessionStore>): void {
     type: "session.list.result",
     sessions: [
       session("s-1", { projectId: "p-1", name: "Fix the transport race" }),
-      session("s-2", { projectId: "p-1", machineId: "m-2", vendor: "codex", state: "occupied" as const }),
+      session("s-2", { projectId: "p-1", vendor: "codex", state: "occupied" as const }),
       session("s-3", { cwd: "D:/scratch/api" }),
     ],
+  });
+  store.getState().setActiveMachineId("m-1");
+}
+
+/**
+ * A four-machine roster, two of each liveness, for the switcher's own ordering.
+ *
+ * It outlived the ONLINE / OFFLINE headings it was written for: those categories were the chat
+ * list's structure until 2026-09-12, and the ordering they carried moved into the switcher's menu
+ * rather than being dropped. No machine is selected here, deliberately -- these cases read the
+ * roster, and pinning a selection would only decide which entry draws a tick.
+ */
+function seedLiveness(store: ReturnType<typeof createSessionStore>): void {
+  /* Any instant will do -- nothing under test reads it. */
+  const SEEN = "2026-06-15T09:00:00.000Z";
+  store.getState().setMachines([
+    // Deliberately not alphabetical, and deliberately not grouped: the input order is the build
+    // order, and reproducing it here is what makes the assertions about sorting rather than luck.
+    { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: SEEN },
+    { machineId: "m-2", name: "Zulu", online: false, capabilities: ["claude"], lastSeenAt: SEEN },
+    { machineId: "m-3", name: "Air", online: true, capabilities: ["claude"], lastSeenAt: SEEN },
+    { machineId: "m-4", name: "Bench", online: false, capabilities: ["claude"], lastSeenAt: SEEN },
+  ]);
+  store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+  // One session per machine, so no row is folded away by a list that has nothing to show for it.
+  store.getState().applyEvent({
+    type: "session.list.result",
+    sessions: ["m-1", "m-2", "m-3", "m-4"].map((machineId, i) =>
+      session(`s-${i + 1}`, { machineId, projectId: "p-1" }),
+    ),
   });
 }
 
@@ -137,13 +187,13 @@ function visibleText(element: HTMLElement): string {
     .join(" ");
 }
 
-// The project selection is persisted, so one test's choice would otherwise be the next test's
-// starting state.
+// The machine selection and the pins are both persisted, so one test's choice would otherwise be
+// the next test's starting state.
 beforeEach(() => localStorage.clear());
 
 describe("sidebar sections", () => {
-  // The Projects pane is retired: it browsed sessions the chat list already shows, projects the
-  // switcher already selects between, and worktrees the workspace roots are derived from.
+  // The Projects pane is retired: it browsed sessions the chat list already shows, projects that
+  // are now its own group headings, and worktrees the workspace roots are derived from.
   it("shows the chat list, and no projects tree", () => {
     const store = createSessionStore();
     seed(store);
@@ -197,63 +247,154 @@ describe("sidebar sections", () => {
 
 });
 
-describe("project switcher", () => {
-  it("offers registered projects, inferred directories and the sessions with no path", async () => {
-    const user = userEvent.setup();
+/**
+ * The top switcher box, which selects a **machine** now (design 2026-09-12).
+ *
+ * The project it used to select moved *down* into the list as a group heading, so half of what this
+ * block used to assert about a dropdown is asserted about `<h3>`s below - and the cases that were
+ * only ever about choosing a project are gone with the control that chose one. What stays the same
+ * is the shape of the claims: the box names exactly one scope, it says why it is empty rather than
+ * claiming emptiness it cannot verify, and the path is shown once in the sidebar and never per row.
+ */
+describe("machine switcher", () => {
+  /** Each roster entry in the open menu, top to bottom: the name, and the liveness word beside it. */
+  /**
+   * Read by `data-slot`, not by span position.
+   *
+   * The row grew an access mark in front of the name, and positional indexing reported the mark's
+   * empty wrapper as the machine's name -- a test that broke on a change it had no opinion about.
+   * The slots are the same convention the retired machine row used for its own cells.
+   */
+  function rosterEntries(): { name: string; liveness: string }[] {
+    return screen.getAllByLabelText(/^show /).map((item) => ({
+      name: item.querySelector("[data-slot='name']")?.textContent ?? "",
+      liveness: item.querySelector("[data-slot='liveness']")?.textContent ?? "",
+    }));
+  }
+
+  /*
+    Registered projects, inferred directories and the pathless bucket all still appear - as headings
+    in the list rather than as rows in a dropdown, which is the whole of the swap. Asserted as an
+    ordered array rather than three lookups, because the three kinds sharing one heading level is
+    exactly what could regress into a dropdown-era special case for one of them.
+
+    What is *not* asserted any more is the `unregistered` badge: it was a mark on a switcher row and
+    the switcher no longer lists projects. Nothing renders it today.
+  */
+  it("heads a group for every registered project, inferred directory and pathless session", () => {
     const store = createSessionStore();
     seed(store);
     store.getState().applyEvent({ type: "session.list.result", sessions: [session("s-4", { cwd: "" })] });
     renderSidebar(store);
 
-    await user.click(screen.getByLabelText("active workspace"));
-    expect(screen.getByLabelText("select project cadre")).toBeDefined();
-    const api = screen.getByLabelText("select project api");
-    expect(within(api).getByText("unregistered")).toBeDefined();
-    expect(screen.getByLabelText("select project Not in project")).toBeDefined();
-
-    /*
-      The path is no longer rendered as a second line, so the ways to it that do not need a pointer
-      have to be the ones that carry it. Raised in review, 2026-08-28: two projects can share a name
-      and differ only by checkout, and hover is not an answer for a keyboard or screen-reader user.
-
-      A description rather than part of the name, because that is what a path is - it qualifies the
-      project rather than naming the control - and because folding it into `aria-label` would rename
-      an element half this suite locates by.
-    */
-    const describedBy = api.getAttribute("aria-describedby");
-    expect(describedBy).toBeTruthy();
-    expect(document.getElementById(describedBy ?? "")?.textContent).toBe("D:/scratch/api");
-    // ...and Radix's type-to-find matches it, which it did for free while the path was rendered.
-    expect(api.textContent).toContain("D:/scratch/api");
-    // A pathless entry describes nothing rather than describing an empty string.
-    expect(screen.getByLabelText("select project Not in project").getAttribute("aria-describedby")).toBeNull();
+    const chats = screen.getByLabelText("chats");
+    expect(within(chats).getAllByRole("heading", { level: 3 }).map((h) => within(h).getByLabelText(/^details for /).textContent))
+      .toEqual(["api", "cadre", "Not in project"]);
   });
 
-  it("scopes the chat list to the selected project and persists the selection", async () => {
+  /**
+   * The path, said once, where a project's *several* paths can be said at all.
+   *
+   * `ProjectSwitcher` carried it as a description on a dropdown row, because a row per session was
+   * the wrong place for it - and it argued its own replacement: a project owns its checkout plus
+   * every worktree cut from it, so one line under one name was never going to be the whole answer.
+   * The card on the heading is that place, and this asserts both halves: the card has it, and no
+   * session row does.
+   */
+  it("says the path on the group's card, and on no session row", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     seed(store);
     renderSidebar(store);
 
     const chats = screen.getByLabelText("chats");
+    expect(within(chats).queryByText(/C:\/work\/cadre/)).toBeNull();
+
+    await user.click(screen.getByLabelText("details for cadre"));
+
+    // In the popover, which Radix portals outside the section above - hence `screen`, not `chats`.
+    expect(screen.getByTitle("C:/work/cadre")).toBeDefined();
+  });
+
+  /**
+   * Choosing a machine re-scopes the list, and is remembered.
+   *
+   * This is what the retired "scopes the chat list to the selected project" case became: the axis
+   * the switcher selects on is the machine now, so the same claim is made about the same control
+   * with the other scope in it. Both directions are asserted - the machine that left is gone, the
+   * machine that arrived is drawn - because a list that simply emptied would satisfy the first half.
+   */
+  it("scopes the chat list to the selected machine and persists the selection", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seed(store);
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [session("s-far", { machineId: "m-2", projectId: "p-1", name: "Port the shell subsystem" })],
+    });
+    renderSidebar(store);
+
+    const chats = screen.getByLabelText("chats");
     expect(within(chats).getByText("Fix the transport race")).toBeDefined();
+    expect(within(chats).queryByText("Port the shell subsystem")).toBeNull();
 
-    await user.click(screen.getByLabelText("active workspace"));
-    await user.click(screen.getByLabelText("select project api"));
+    await user.click(screen.getByLabelText("Switch machine"));
+    await user.click(screen.getByLabelText("show Laptop"));
 
-    expect(store.getState().activeProjectKey).toBe("cwd:d:/scratch/api");
-    // Persisted against the *scope* it was chosen in, not as a single ungrouped key: the key alone
+    expect(store.getState().activeMachineId).toBe("m-2");
+    // Persisted against the *scope* it was chosen in, not as a single ungrouped key: the id alone
     // could not say which workspace it belonged to, which is how a workspace switch used to carry
-    // the previous one's project into a chat list filtered to the new one.
-    expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").selectionMemory.projects)
-      .toEqual({ "local\n": "cwd:d:/scratch/api" });
+    // the previous one's selection into a sidebar showing the new one.
+    expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").selectionMemory.machines)
+      .toEqual({ "local\n": "m-2" });
+    expect(within(screen.getByLabelText("chats")).getByText("Port the shell subsystem")).toBeDefined();
     expect(within(screen.getByLabelText("chats")).queryByText("Fix the transport race")).toBeNull();
+  });
+
+  /**
+   * Liveness is a word per entry now, not a pair of headings over the list.
+   *
+   * The ONLINE / OFFLINE categories existed because the roster *was* the list; with the roster
+   * folded into a menu a reader opens to pick one box, eleven rows under two headings is a heavier
+   * structure than eleven rows that each say where they stand. The ordering survives the move -
+   * online first, alphabetical within each - and it is the half worth keeping, because "which of
+   * these can I act on" is still the question the menu is opened with.
+   */
+  it("orders the roster online first and alphabetically, marking each entry's liveness", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seedLiveness(store);
+    renderSidebar(store);
+
+    await user.click(screen.getByLabelText("Switch machine"));
+
+    expect(rosterEntries()).toEqual([
+      { name: "Air", liveness: "online" },
+      { name: "Studio", liveness: "online" },
+      { name: "Bench", liveness: "offline" },
+      { name: "Zulu", liveness: "offline" },
+    ]);
+  });
+
+  /** And the headings they replaced are gone from the list, rather than drawn empty over one group. */
+  it("stacks no ONLINE or OFFLINE headings over the chats", () => {
+    const store = createSessionStore();
+    seedLiveness(store);
+    renderSidebar(store);
+
+    const chats = screen.getByLabelText("chats");
+    expect(screen.queryByRole("group", { name: "online machines" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "offline machines" })).toBeNull();
+    expect(within(chats).queryByText("Online")).toBeNull();
+    expect(within(chats).queryByText("Offline")).toBeNull();
   });
 
   /**
    * Emptiness before the socket is open is not a fact about the daemon. Both panes used to report
    * one anyway - the chat list told a first-run user to add a project, and the switcher said
-   * "Nothing running yet" - from a client that had been told nothing at all.
+   * "Nothing running yet" - from a client that had been told nothing at all. The sentence the
+   * switcher would otherwise show is "No machines yet" now, and it is the same mistake in the new
+   * scope: a roster nobody has sent is not an empty roster.
    */
   it("says it is not connected rather than reporting an empty daemon", () => {
     const store = createSessionStore(); // never connected, nothing seeded
@@ -262,200 +403,103 @@ describe("project switcher", () => {
     const chats = screen.getByLabelText("chats");
     expect(within(chats).queryByText(/no projects yet/i)).toBeNull();
     expect(within(chats).getByLabelText(/chats unavailable/i).textContent).toMatch(/not connected/i);
-    expect(screen.getByLabelText("active workspace").textContent).toContain("Not connected");
-    expect(screen.getByLabelText("active workspace").textContent).not.toContain("Nothing running yet");
+    expect(screen.getByLabelText("Switch machine").textContent).toContain("Not connected");
+    expect(screen.getByLabelText("Switch machine").textContent).not.toContain("No machines yet");
   });
 
-  it("connected with nothing registered: points at the project menu", () => {
+  it("connected with nothing registered: points at the machine menu", () => {
     const store = createSessionStore();
     act(() => { store.getState().setConnection("connected"); });
     renderSidebar(store);
 
     expect(within(screen.getByLabelText("chats")).getByText(/no projects yet/i)).toBeDefined();
-    expect(screen.getByLabelText("active workspace").textContent).toContain("Nothing running yet");
+    expect(screen.getByLabelText("Switch machine").textContent).toContain("No machines yet");
   });
 
   /**
-   * The trigger names **one** scope: the project, which is the thing it selects.
+   * The trigger names **one** scope: the machine, which is the thing it selects.
    *
-   * It named two until 2026-08-28 - the workspace on the title line, the project under it - and the
+   * It named two until 2026-08-28 - the workspace on the title line, the scope under it - and the
    * workspace was the louder of the pair while being the one you change least. It is a rail's width
    * away, highlighted and named on hover, so repeating it here cost a row above a list that wants
-   * the height. Demoted into this trigger's own tooltip rather than dropped.
+   * the height. Demoted into this trigger's own tooltip rather than dropped, and the tooltip reads
+   * `workspace - machine` now that the machine is what the box selects.
    *
-   * The path stays in that tooltip too, so it is still shown exactly once in the sidebar - and still
-   * never per session row, which is the thing this test has always been guarding. A row that repeats
-   * the checkout path buries what differs between rows.
+   * The **path** is what left this trigger: a machine has none, and a project has as many as it has
+   * worktrees. It moved onto the group's card (above), which is the one surface that can say all of
+   * them - and it is still never on a session row, which is the thing this test has always been
+   * guarding. A row that repeats the checkout path buries what differs between rows.
    */
-  it("names the project, keeping the workspace and path in the tooltip and off every session row", () => {
+  it("names the machine, keeping the workspace in the tooltip and the path off every session row", () => {
     const store = createSessionStore();
     seed(store);
     renderSidebar(store);
 
-    const trigger = screen.getByLabelText("active workspace");
+    const trigger = screen.getByLabelText("Switch machine");
     /*
       Read the *visible* text specifically, not `textContent`. The trigger also carries an `sr-only`
       description (below), which is in `textContent` and on screen for nobody -- so asserting on the
       whole node would report the workspace as visible when the only thing that renders it is a
       screen reader.
     */
-    expect(visibleText(trigger)).toContain("cadre");
+    expect(visibleText(trigger)).toContain("Studio");
     // The workspace is no longer *read* here, only hovered for.
     expect(visibleText(trigger)).not.toContain("Local");
     expect(visibleText(trigger)).not.toContain("C:/work/cadre");
-    expect(trigger.getAttribute("title")).toBe("Local - C:/work/cadre");
+    expect(trigger.getAttribute("title")).toBe("Local - Studio");
     /*
       And the same sentence without a pointer. `aria-label` wins over descendant text, so a screen
-      reader hears the control's name and nothing of the workspace or the path; `aria-describedby`
-      adds it back after the name. Raised in review, 2026-08-28.
+      reader hears the control's name and nothing of the workspace; `aria-describedby` adds it back
+      after the name. Raised in review, 2026-08-28.
     */
     const describedBy = trigger.getAttribute("aria-describedby");
     expect(describedBy).toBeTruthy();
-    expect(document.getElementById(describedBy ?? "")?.textContent).toBe("Local - C:/work/cadre");
+    expect(document.getElementById(describedBy ?? "")?.textContent).toBe("Local - Studio");
     expect(within(screen.getByLabelText("chats")).queryByText(/C:\/work\/cadre/)).toBeNull();
   });
 
   /*
-    A project with no path at all - the bucket for sessions running outside any known directory.
+    Nothing to name on the right of the separator - the state a client in a workspace with no roster
+    is in, and the one the dangling separator would show up in.
 
-    This covers the `undefined` case only. Review also raised `path: ""`, which the type permits and
-    which would render a dangling separator; the guard for it is a truthiness check in
-    `ProjectSwitcher`, and it is **not falsifiable from here** because nothing in `session-list`
-    produces an empty string - every path is a `cwd`, a `project.path`, a checkout's path, or
-    absent. Written as a guard against a shape the type allows rather than a bug anyone has hit,
-    and recorded as such rather than fenced by a test that would pass either way.
+    It used to be reached through a project with no path; a machine has no path to be missing, so
+    the case that remains is the machine itself being absent. Which makes it *more* reachable than
+    before rather than less: an empty roster is the first thing a fresh install sees, where the
+    pathless project was a shape the type permitted and `session-list` never produced.
   */
-  it("names the workspace alone when the project has no path", async () => {
-    const user = userEvent.setup();
+  it("names the workspace alone when there is no machine to name", () => {
     const store = createSessionStore();
-    seed(store);
-    store.getState().applyEvent({ type: "session.list.result", sessions: [session("s-4", { cwd: "" })] });
+    act(() => { store.getState().setConnection("connected"); });
     renderSidebar(store);
 
-    await user.click(screen.getByLabelText("active workspace"));
-    await user.click(screen.getByLabelText("select project Not in project"));
-
-    expect(screen.getByLabelText("active workspace").getAttribute("title")).toBe("Local");
-  });
-});
-
-/*
-  **Reachability is position now, not a mark** (design 2026-09-02).
-
-  The machine row used to lead with a 6px `bg-ok` dot for *this box is reachable*, and the session
-  rows one indent below still draw the same 6px `bg-ok` dot for *this chat is running*. Two unrelated
-  questions answered by one identical picture, with nothing in the column to say which. So liveness
-  came off the row and became the group a row is drawn in, which leaves the dot below meaning exactly
-  one thing -- and that is what `chat list rows` right underneath is asserting about.
-
-  These live here rather than in `MachineSection.test.tsx` because the categories are the *list*'s
-  job: `MachineSection` renders one machine and is deliberately unable to say which group it is in.
-*/
-describe("machine categories", () => {
-  /* Any instant will do -- nothing under test reads it, and `MachineStatusDot`'s tooltip is gone. */
-  const SEEN = "2026-06-15T09:00:00.000Z";
-
-  function seedLiveness(store: ReturnType<typeof createSessionStore>): void {
-    store.getState().setMachines([
-      // Deliberately not alphabetical, and deliberately not grouped: the input order is the build
-      // order, and reproducing it here is what makes the assertions below about sorting rather than
-      // about luck.
-      { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: SEEN },
-      { machineId: "m-2", name: "Zulu", online: false, capabilities: ["claude"], lastSeenAt: SEEN },
-      { machineId: "m-3", name: "Air", online: true, capabilities: ["claude"], lastSeenAt: SEEN },
-      { machineId: "m-4", name: "Bench", online: false, capabilities: ["claude"], lastSeenAt: SEEN },
-    ]);
-    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
-    // One session per machine, so that no row is folded away by the list's own empty state and each
-    // category has something to draw.
-    store.getState().applyEvent({
-      type: "session.list.result",
-      sessions: ["m-1", "m-2", "m-3", "m-4"].map((machineId, i) =>
-        session(`s-${i + 1}`, { machineId, projectId: "p-1" }),
-      ),
-    });
-  }
-
-  /** The machine names inside one category, top to bottom. */
-  function rowsUnder(label: string): string[] {
-    const group = screen.getByRole("group", { name: label });
-    return within(group).getAllByRole("heading", { level: 3 }).map((h) => {
-      const name = within(h).queryByRole("button", { name: /^settings for / });
-      return name?.textContent ?? "";
-    });
-  }
-
-  it("stacks the roster under ONLINE and OFFLINE, alphabetical in each", () => {
-    const store = createSessionStore();
-    seedLiveness(store);
-    renderSidebar(store);
-
-    expect(rowsUnder("online machines")).toEqual(["Air", "Studio"]);
-    expect(rowsUnder("offline machines")).toEqual(["Bench", "Zulu"]);
-
-    // Online first, which is the half a reader can act on. Asserted as document position rather than
-    // as two separate queries, because both would pass whichever way round the groups were drawn.
-    const online = screen.getByRole("group", { name: "online machines" });
-    const offline = screen.getByRole("group", { name: "offline machines" });
-    expect(online.compareDocumentPosition(offline) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
-  /*
-    The label is drawn for sighted readers and hidden from assistive tech, which is why the visible
-    text and the group's accessible name are asserted separately. It cannot be a heading: the pane is
-    already an `h2` and every machine row an `h3`, so a level in between would push all of them to
-    `h4` -- a churn across the whole suite in exchange for nothing a labelled group does not give.
-  */
-  it("writes the category out for a sighted reader without repeating it to a screen reader", () => {
-    const store = createSessionStore();
-    seedLiveness(store);
-    renderSidebar(store);
-
-    const chats = screen.getByLabelText("chats");
-    // Both labels, because they are drawn by two separate call sites in `ChatList` and only one of
-    // them being `aria-hidden` would double-speak one category and not the other.
-    for (const label of ["Online", "Offline"]) {
-      expect(within(chats).getByText(label).getAttribute("aria-hidden")).toBe("true");
-      expect(within(chats).queryByRole("heading", { name: label })).toBeNull();
-    }
-  });
-
-  /*
-    An empty category draws nothing at all. The single-machine case is the common one, and a lone
-    `ONLINE` heading over one row already costs a line it barely earns; an `OFFLINE` heading with
-    nothing under it would spend a second line saying that nothing is wrong.
-  */
-  it("draws no heading for a category with nothing in it", () => {
-    const store = createSessionStore();
-    seed(store);
-    renderSidebar(store);
-
-    expect(screen.getByRole("group", { name: "online machines" })).toBeDefined();
-    expect(screen.queryByRole("group", { name: "offline machines" })).toBeNull();
-    expect(within(screen.getByLabelText("chats")).queryByText("Offline")).toBeNull();
+    expect(screen.getByLabelText("Switch machine").getAttribute("title")).toBe("Local");
   });
 });
 
 describe("chat list rows", () => {
-  it("groups by host, and draws no vendor icon on a session row", () => {
+  it("groups by project, and draws no vendor icon on a session row", () => {
     const store = createSessionStore();
     seed(store);
     renderSidebar(store);
 
     const chats = screen.getByLabelText("chats");
-    expect(within(chats).getByText("Studio")).toBeDefined();
-    expect(within(chats).getByText("Laptop")).toBeDefined();
+    // The headings are the projects the sessions run in, not the machines that run them: the
+    // machine is one scope up, in the switcher, and is named once there instead of once per group.
+    expect(within(chats).getByLabelText("details for cadre")).toBeDefined();
+    expect(within(chats).getByLabelText("details for api")).toBeDefined();
+    expect(within(chats).queryByText("Studio")).toBeNull();
+    expect(within(chats).queryByText("Laptop")).toBeNull();
     // The vendor badge is gone from the rows: repeated down every row of a single-vendor machine it
-    // said the same thing on all of them, and the machine heading above them already says whose
-    // sessions these are. The seed spans two vendors, so this would find one if either survived.
+    // said the same thing on all of them, and the session's own header already says which vendor it
+    // runs. The seed spans two vendors on this machine, so this would find one if either survived.
     expect(within(chats).queryByLabelText("codex session")).toBeNull();
     expect(within(chats).queryByLabelText("claude session")).toBeNull();
   });
 
   // The row is one line: status dot, title, time - in that order, and nothing else. The read-only
   // badge that used to sit on a second line is gone, and so is the vendor icon that used to lead the
-  // title; the machine heading above the row already says which vendor it runs, and a second line
-  // halved how many chats the sidebar shows.
+  // title; the vendor is read once on the session's own header rather than once per row, and a
+  // second line halved how many chats the sidebar shows.
   //
   // The dot **leads** rather than trails. Liveness is what somebody scans a conversation list for,
   // so it sits at the reader's entry point in a fixed column, and the timestamp - the one cell whose
@@ -535,6 +579,12 @@ describe("chat list rows", () => {
     expect(within(live).getByText("Fix the transport race").className).not.toContain("line-through");
   });
 
+  /*
+    `getAllByLabelText(...)[0]` on the way back, and the plural is the behaviour rather than a
+    workaround: a pinned session is **hoisted into the band above the groups and left in its group**
+    (see the case below), so from the second click onwards there are two rows carrying this menu.
+    The first is the band's, which is the one a reader who just pinned it is looking at.
+  */
   it("places Pin below Rename and toggles the saved preference", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
@@ -546,9 +596,42 @@ describe("chat list rows", () => {
     expect(items[1]!.textContent).toBe("Pin");
     await user.click(screen.getByLabelText("pin session Fix the transport race"));
     expect(Object.values(store.getState().pinnedSessions)).toEqual([true]);
-    await user.click(screen.getByLabelText("more actions for Fix the transport race"));
+    await user.click(screen.getAllByLabelText("more actions for Fix the transport race")[0]!);
     await user.click(screen.getByLabelText("unpin session Fix the transport race"));
     expect(store.getState().pinnedSessions).toEqual({});
+  });
+
+  /**
+   * Where a pinned session goes: up into a band of its own, **without leaving its group**.
+   *
+   * It used to sort to the top of its machine's list, which said "recent" in a list ordered by
+   * recency and so said nothing. A band says it in structure instead. Staying in the group as well
+   * is the deliberate half: a pin is a shortcut, not a move, and lifting the row out would also make
+   * the group's own count disagree with the rows under it.
+   *
+   * The band draws nothing at all when nothing is pinned, which is what keeps a fresh install
+   * looking exactly as it did before pinning existed - asserted first, so the absence is a state
+   * this case saw rather than an assumption it started from.
+   */
+  it("hoists a pinned session into a band of its own, and draws no band when nothing is pinned", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seed(store);
+    renderSidebar(store);
+
+    expect(screen.queryByLabelText("pinned sessions")).toBeNull();
+
+    await user.click(screen.getByLabelText("more actions for Fix the transport race"));
+    await user.click(screen.getByLabelText("pin session Fix the transport race"));
+
+    const band = screen.getByLabelText("pinned sessions");
+    expect(within(band).getByLabelText(/open session Fix the transport race/)).toBeDefined();
+    // Still under `cadre`, where it was. Two rows, one of them the band's.
+    expect(screen.getAllByLabelText(/open session Fix the transport race/)).toHaveLength(2);
+    // And the band is headed rather than left as an unexplained pair of rows. `Sessions` plus a pin
+    // glyph, not "Pinned sessions": the region's accessible name above carries the qualifier in
+    // words, so the heading is `aria-hidden` and says it in a picture instead.
+    expect(within(band).getByText("Sessions").getAttribute("aria-hidden")).toBe("true");
   });
 
   it("renames a session from the row's menu", async () => {
@@ -957,9 +1040,9 @@ describe("chat list highlighting", () => {
 
   /**
    * The marker is set the instant the editor says a draft tab became active, which is *before* the
-   * panel mounts and mints the draft -- and it names a machine this list may not be drawing at all
-   * under the current project. Neither case may put every light out: "nothing is selected" is a
-   * statement, and it would be a false one.
+   * panel mounts and mints the draft -- and it names a machine that is very likely not the one the
+   * switcher is pointed at, since the list draws exactly one. Neither case may put every light out:
+   * "nothing is selected" is a statement, and it would be a false one.
    */
   it("keeps the session lit when the marker names a draft with no row", () => {
     const store = createSessionStore();
@@ -975,22 +1058,26 @@ describe("chat list highlighting", () => {
     const store = createSessionStore();
     seed(store);
     store.getState().setActiveSession("s-1");
-    store.getState().setDraft("m-elsewhere", { text: "on a machine this project does not reach" });
+    store.getState().setDraft("m-elsewhere", { text: "on a machine the sidebar is not pointed at" });
     store.getState().setActiveDraft("m-elsewhere");
     renderSidebar(store);
 
-    expect(screen.queryByLabelText(/on a machine this project does not reach/)).toBeNull();
+    expect(screen.queryByLabelText(/on a machine the sidebar is not pointed at/)).toBeNull();
     expect(washOf(/open session Fix the transport race/)).toContain(ACTIVE);
   });
 });
 
 /**
- * The horizon, from the machine's second line down into the rows underneath it.
+ * The horizon, from the switcher's menu down into the rows underneath it.
  *
  * The hook, the persistence and the filter are covered where they live
  * (`useMachineSessionView.test.tsx`, `session-list.test.ts`); what is only true here is the wiring
- * -- that the menu on the header line reaches the list beneath it, and that a machine emptied by
- * its own default says so instead of looking like a machine with nothing on it.
+ * -- that the control reaches the list two components away, and that a machine emptied by its own
+ * default says so instead of looking like a machine with nothing on it.
+ *
+ * The control moved with the scope: the horizon is per machine, and the machine row it was
+ * right-clicked on no longer exists, so it now sits in the switcher's menu beside `Group by` and
+ * `Sort by`. The claim under test is unchanged.
  */
 describe("chat list horizon", () => {
   const OLD = new Date(Date.now() - 25 * 24 * 60 * 60 * 1000).toISOString();
@@ -1003,15 +1090,14 @@ describe("chat list horizon", () => {
   }
 
   /*
-    A right-click rather than a click, because the horizon lives in the machine's menu and that menu
-    is the row's **context menu** (design 2026-08-28): the `...` that used to open it gave its slot
-    back to the `+`. `menuitemradio` rather than `option` for the related reason -- it is a menu now,
-    not a `Select` -- and the options are drawn flat in it, so there is no third click and no hover.
+    Open the switcher, pick a span. `role="radio"` rather than `menuitemradio`: the spans are drawn
+    as a `radiogroup` inside the menu rather than as menu items, precisely so that picking one does
+    **not** dismiss it -- `Group by`, `Sort by` and `Show` sit together and a reader adjusting two of
+    them should not have to reopen the menu in between.
 
-    Then Escape, and it is not optional. Radix marks the rest of the document `aria-hidden` while a
-    menu is open, so without this every `getByLabelText` below looks into a hidden subtree and fails
-    for a reason that has nothing to do with the horizon. The wait is on the menu being gone rather
-    than on a timer -- there is no trigger left to ask.
+    Which is also why the Escape is not optional. Radix marks the rest of the document `aria-hidden`
+    while a menu is open, so without this every `getByLabelText` below looks into a hidden subtree
+    and fails for a reason that has nothing to do with the horizon.
   */
   async function chooseHorizon(
     store: ReturnType<typeof createSessionStore>,
@@ -1019,10 +1105,8 @@ describe("chat list horizon", () => {
     option: string,
     expected: string,
   ): Promise<void> {
-    const header = screen.getByLabelText("new chat on Studio").closest("h3");
-    if (header === null) throw new Error("the `+` is not on a header row");
-    fireEvent.contextMenu(header, { clientX: 40, clientY: 60 });
-    await user.click(await screen.findByRole("menuitemradio", { name: option }));
+    await user.click(screen.getByLabelText("Switch machine"));
+    await user.click(await screen.findByRole("radio", { name: option }));
     // Guard: the pick landed. Without it a menu that swallowed the click would leave the cases below
     // asserting the default horizon and calling it a pass.
     expect(store.getState().machineSessionViews["m-1"]?.window).toBe(expected);
@@ -1070,8 +1154,9 @@ describe("chat list horizon", () => {
 
   /**
    * Without this line a machine whose work is all older than a week reads as a machine with no
-   * sessions at all -- and the count beside its name is hidden while it is expanded, so nothing else
-   * on screen contradicts that.
+   * sessions at all -- and nothing else on screen contradicts that, now less than ever: the count
+   * that used to sit beside a machine heading went away with the heading, and the group headings
+   * that replaced it are drawn from the sessions the horizon just hid.
    */
   it("says why an emptied machine is empty, and widens in one click", async () => {
     const user = userEvent.setup();

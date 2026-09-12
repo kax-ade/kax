@@ -93,7 +93,7 @@ import { RelayOfflineBar } from "../components/RelayOfflineBar.js";
 import { UserProfile } from "../components/UserProfile.js";
 import { DiffSummary } from "../components/DiffSummary.js";
 import { MarkdownContent } from "../components/markdown/Markdown.js";
-import { ProjectSwitcher } from "../components/ProjectSwitcher.js";
+import { MachineSwitcher } from "../components/MachineSwitcher.js";
 import { DaemonStoppedNotice } from "../components/DaemonStoppedNotice.js";
 import { StaleEngineNotice } from "../components/StaleEngineNotice.js";
 import { AppProvider, useStoreApi } from "../react/context.js";
@@ -2708,8 +2708,16 @@ function workbenchScenario(
      * which is what puts the worktree's copy of the file in the fixture filesystem.
      */
     openDirtyFile?: boolean;
-    /** Which switcher entry the window is scoped to; the model's own default when absent. */
-    activeProjectKey?: string;
+    /**
+     * Scope the window by **focusing this session**, which is the only thing that scopes it now.
+     *
+     * It used to be `activeProjectKey`, set directly. That stopped working when the project became
+     * derived rather than chosen: the sidebar writes the key from whichever session tab has focus,
+     * so a seeded key survives only until the editor part reports what is in it and is then
+     * overwritten -- which showed up as a scenario whose roots were right in the first frame and
+     * wrong a moment later. Naming a session says the same thing in the terms the app now uses.
+     */
+    activeSession?: string;
     /**
      * Answer the project list **empty**, so the chat is one running in a directory nobody
      * registered.
@@ -2816,7 +2824,7 @@ function workbenchScenario(
   // name a project the list never carried. Each combination would otherwise produce a scenario that
   // renders but means nothing, which is how fixtures rot (found by an outside review).
   if (options.noProject) {
-    const conflicting = (["openFile", "openDirtyFile", "chooseFile", "extraPluginProject", "activeProjectKey"] as const)
+    const conflicting = (["openFile", "openDirtyFile", "chooseFile", "extraPluginProject", "activeSession"] as const)
       .filter((key) => options[key] !== undefined && options[key] !== false);
     if (conflicting.length > 0) {
       throw new Error(`workbenchScenario: noProject cannot be combined with ${conflicting.join(", ")}`);
@@ -2952,6 +2960,24 @@ function workbenchScenario(
       { userId: "user-cal", name: "Cal", role: "observer", verified: true },
     ]);
   }
+  /*
+    A conversation in the *second* project, whenever there is one -- and **outside** the `noSession`
+    guard, deliberately.
+
+    The window's project is derived from the focused conversation (design 2026-09-12 §2), so a
+    project holding none can never be the one the window is in: the isolation specs that switch
+    between two projects would have no gesture left to make. `noSession` is about the project the
+    plugin opens in -- "this opens without a chat" is a claim about *that* one -- so the second
+    project having a chat leaves that premise intact while making the switch expressible.
+  */
+  if (options.extraPluginProject) {
+    seedSession(
+      store,
+      claudeSession("session-other", "C:/work/other-game", {
+        machineId: "machine-studio", projectId: "project-other", name: "Other Game groundwork", lastSeq: 1,
+      }),
+    );
+  }
   if (options.secondSession) {
     seedSession(
       store,
@@ -3056,7 +3082,12 @@ function workbenchScenario(
       files: [{ path: "docs/BUDGETS.md", status: "untracked" }],
     });
   }
-  if (options.activeProjectKey !== undefined) store.getState().setActiveProjectKey(options.activeProjectKey);
+  if (options.activeSession !== undefined) {
+    // Both halves, because the derivation needs both: which conversation, and that a *session*
+    // editor is the thing holding focus. See `SessionState.sessionEditorActive`.
+    store.getState().setActiveSession(options.activeSession);
+    store.getState().setSessionEditorActive(true);
+  }
   /**
    * Re-scope the workspace roots when the store changes, the way `src/main.tsx` does.
    *
@@ -3200,6 +3231,54 @@ function AutoClickByLabel({ label, children }: { label: string | string[]; child
  * `HTMLElement.click()` never dispatches. Doing it from the scenario keeps the production
  * component free of an `open`/`defaultOpen` prop that would exist only for screenshots.
  */
+/**
+ * The same idea as {@link AutoOpenMenu}, for a **popover** rather than a menu.
+ *
+ * It has to be a separate helper because the two primitives open on different events: Radix's
+ * `DropdownMenu.Trigger` opens on `pointerdown`, and `Popover.Trigger` opens on `click`. Sending
+ * `pointerdown` at a popover trigger does nothing at all, which is exactly how the project card
+ * scenario came to render with the card shut, and the e2e test reading it to report an absent
+ * dialog rather than a closed one.
+ */
+function AutoOpenPopover({ label, children }: { label: string; children: ReactNode }) {
+  const [done, setDone] = useState(false);
+  const marker = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    let cancelled = false;
+    const alive = (): boolean => !cancelled;
+    const trigger = (): HTMLElement | null => document.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+
+    async function run(): Promise<void> {
+      if (!(await settleWhen(marker, () => unless(trigger() !== null, `the "${label}" popover trigger to mount`), alive))) {
+        return;
+      }
+      trigger()!.click();
+      // The open animation, waited out for the reason `AutoOpenMenu` gives.
+      await sleep(400);
+      if (!cancelled) setDone(true);
+    }
+
+    void run();
+    return () => { cancelled = true; };
+  }, [label]);
+
+  /*
+    The marker is **transient**, exactly as `AutoOpenMenu`'s is, and that is what makes the page
+    report itself ready. `settleWhen` writes `data-scenario-loading` onto whatever node the ref
+    holds and leaves the attribute there when it settles -- so a wrapper that survives the whole
+    scenario keeps an empty `data-scenario-loading` on screen for ever, and `gotoScenario` waits out
+    its full timeout on a page that finished rendering long before. Unmounting the marker is the
+    signal.
+  */
+  return (
+    <>
+      {!done ? <div ref={marker} data-scenario-loading className="sr-only" /> : null}
+      {children}
+    </>
+  );
+}
+
 function AutoOpenMenu({ label, children }: { label: string; children: ReactNode }) {
   const [done, setDone] = useState(false);
   const marker = useRef<HTMLDivElement>(null);
@@ -4424,7 +4503,7 @@ function sidebarFrame(): ReactNode {
 function SidebarPanes() {
   return (
     <div className="flex w-72 shrink-0 flex-col bg-card text-sm">
-      <ProjectSwitcher />
+      <MachineSwitcher />
       {/* Where `AppShell` puts it, and unconditional for the same reason: it renders null unless
           this machine's engine is genuinely older than the app (#451), so every other scenario is
           unaffected and the one that arranges it gets the real component in the real slot. */}
@@ -10182,11 +10261,17 @@ export const SCENARIOS: Scenario[] = [
         leaves behind is what this shot is about.
       */
       store.getState().markMachineReached(RELAY_USER.serverId, "machine-studio");
+      /*
+        The switcher is part of this shot now, and not for decoration: the "cached" mark and the
+        machine's liveness moved onto it when the machine row was retired, so a frame with only the
+        bar and the list shows an outage with the two facts about it missing.
+      */
       return renderComponent(
         store,
         controller,
         <>
           <RelayOfflineBar />
+          <MachineSwitcher />
           <ChatList onOpenSession={() => undefined} />
         </>,
       );
@@ -11196,6 +11281,26 @@ export const SCENARIOS: Scenario[] = [
         ],
       }, RELAY_USER.serverId);
       store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-north" });
+      /*
+        One conversation per project, which this scenario did not need until the inversion and now
+        cannot do without.
+
+        "Which project is this workspace in" used to be a value you set on a control, so a fixture
+        with four empty projects could exercise the memory. The project is derived from the focused
+        session now, so *being* in a project means having opened a conversation in it -- and a
+        workspace with no sessions is one the reader can never be anywhere in. Seeding them is
+        restoring the fixture's ability to pose its own question, not widening its subject.
+      */
+      for (const [projectId, path, title] of [
+        ["daemon-org-north-atlas", "C:/work/atlas", "Atlas groundwork"],
+        ["daemon-org-north-beacon", "C:/work/beacon", "Beacon groundwork"],
+        ["daemon-org-south-cinder", "C:/work/cinder", "Cinder groundwork"],
+        ["daemon-org-south-drift", "C:/work/drift", "Drift groundwork"],
+      ] as const) {
+        seedSession(store, claudeSession(`session-${projectId}`, path, {
+          machineId: "machine-studio", projectId, name: title,
+        }));
+      }
       const scenarioController: Controller = {
         ...controller,
         async switchContext(scope) {
@@ -11423,13 +11528,13 @@ export const SCENARIOS: Scenario[] = [
     id: "workbench-loose-session",
     title: "Workbench - unregistered directory selected",
     description:
-      "The same store with the unregistered directory selected in the switcher: the tree holds "
-      + "that one directory, and the project's worktrees are the ones now off screen.",
+      "The same store with the loose session in front: the tree holds that one directory, and the "
+      + "project's worktrees are the ones now off screen.",
     render() {
       return workbenchScenario({
         themeMode: "light",
         secondRoot: true,
-        activeProjectKey: `cwd:${SIDECAR_CWD.toLowerCase()}`,
+        activeSession: "session-sidecar",
       });
     },
   },
@@ -12789,13 +12894,76 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "sidebar-project-menu",
-    title: "Sidebar Project Menu",
-    description: "The project switcher open: a registered project, a directory inferred from cwds, and Not in project.",
+    id: "sidebar-group-by-folder",
+    title: "Sidebar Grouped By Folder",
+    description: "The same machine read the other way: every checkout its own heading, including the worktree cut from cadre.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
-      return renderComponent(store, controller, <AutoOpenMenu label="active workspace">{sidebarFrame()}</AutoOpenMenu>);
+      // A session living in the *worktree* rather than in the project root, which is the only thing
+      // that makes the two readings differ. Under `project` it folds into cadre; under `folder` it
+      // earns a heading of its own.
+      /*
+        **No `projectId`**, and that is the whole point of the fixture rather than an omission.
+
+        `byProject` honours a session's declared `projectId` before it looks at anything else, so a
+        session that names its project folds under it whether or not the worktree listing ever
+        arrived -- which makes a declared fixture green against the very defect this is here to
+        catch. A *mirrored* session, picked up from a transcript on disk, carries no project at all
+        and is the majority case on a working machine; the only thing that can file it under `cadre`
+        is `projectIdForCwd` being handed the worktree listing.
+      */
+      seedSession(store, claudeSession("chat-worktree", WORKTREE_CWD, {
+        machineId: "machine-studio", tracked: false,
+        name: "Rework the pane splitter", startedAt: minutesAgo(6), lastSeq: 4,
+      }));
+      store.getState().setMachineSessionView("machine-studio", { sort: "activity", window: "7d", groupBy: "folder" });
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-project-card",
+    title: "Sidebar Project Card",
+    description: "The card on a project heading: its session count, every folder it owns, and the one action.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      /*
+        **No `projectId`**, and that is the whole point of the fixture rather than an omission.
+
+        `byProject` honours a session's declared `projectId` before it looks at anything else, so a
+        session that names its project folds under it whether or not the worktree listing ever
+        arrived -- which makes a declared fixture green against the very defect this is here to
+        catch. A *mirrored* session, picked up from a transcript on disk, carries no project at all
+        and is the majority case on a working machine; the only thing that can file it under `cadre`
+        is `projectIdForCwd` being handed the worktree listing.
+      */
+      seedSession(store, claudeSession("chat-worktree", WORKTREE_CWD, {
+        machineId: "machine-studio", tracked: false,
+        name: "Rework the pane splitter", startedAt: minutesAgo(6), lastSeq: 4,
+      }));
+      return renderComponent(store, controller, <AutoOpenPopover label="details for cadre">{sidebarFrame()}</AutoOpenPopover>);
+    },
+  },
+  {
+    id: "sidebar-pinned-bands",
+    title: "Sidebar Pinned Bands",
+    description: "A pinned session hoisted above the groups, and still listed under the project it belongs to.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      store.getState().setSessionPinned("machine-studio", "chat-frames", true);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-machine-menu",
+    title: "Sidebar Machine Menu",
+    description: "The machine switcher open: the roster with its liveness, and this machine's grouping, sort and horizon.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      return renderComponent(store, controller, <AutoOpenMenu label="Switch machine">{sidebarFrame()}</AutoOpenMenu>);
     },
   },
   {
@@ -12820,13 +12988,13 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "sidebar-org-project-menu",
-    title: "Sidebar Org Project Menu",
-    description: "The switcher in a relay workspace: one entry per org project, none from other workspaces.",
+    id: "sidebar-org-machine-menu",
+    title: "Sidebar Org Machine Menu",
+    description: "The machine switcher in a relay workspace: every machine of the workspace, one of them selected.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedOrgSpannedProject(store);
-      return renderComponent(store, controller, <AutoOpenMenu label="active workspace">{sidebarFrame()}</AutoOpenMenu>);
+      return renderComponent(store, controller, <AutoOpenMenu label="Switch machine">{sidebarFrame()}</AutoOpenMenu>);
     },
   },
   {

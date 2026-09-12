@@ -460,8 +460,10 @@ for (const mode of MODES) {
     // A menu with several rows, so the crop shows the highlighted one *against its neighbours*
     // rather than alone - which is the only way a picture can distinguish "the row is tinted" from
     // "the whole menu is that colour", the exact confusion this token used to cause.
-    await gotoScenarioInMode(page, "sidebar-project-menu", mode);
-    const item = page.getByRole("menuitem", { name: "select project api" });
+    // The machine switcher's roster, which is the menu with several rows now that the project list
+    // is gone: the sample only has to be a menu row among neighbours, and any of them will do.
+    await gotoScenarioInMode(page, "sidebar-machine-menu", mode);
+    const item = page.getByRole("menuitem", { name: "show Travel Laptop" });
     await expect(item).toBeVisible();
     expect((await paintOf(item)).alpha, "an unhighlighted menu row paints nothing").toBe(0);
 
@@ -535,7 +537,15 @@ for (const mode of MODES) {
 
   test(`a destructive badge resolves its background (${mode})`, async ({ page }) => {
     await gotoScenarioInMode(page, "sidebar-project-unhealthy", mode);
-    // `ProjectActions.ProjectHealthAction` - `bg-destructive/10`, the badge that had no background.
+    /*
+      `ProjectActions.ProjectHealthAction` - `bg-destructive/10`, the badge that had no background.
+
+      It hung under the project switcher's trigger and was on screen unprompted; it lives in the
+      project heading's card now, so the card has to be opened before there is anything to measure.
+      The *paint* under test is unchanged, which is the point of re-pointing rather than deleting:
+      this token is the reason the badge is legible wherever it is drawn.
+    */
+    await page.getByLabel("details for cadre").click();
     const badge = page.locator("button[aria-label^='reconnect']").first();
     await expect(badge).toBeVisible();
     const paint = await paintOf(badge);
@@ -596,7 +606,7 @@ for (const mode of MODES) {
      * Escape closes the menu the click opened - which would otherwise sit over the editor in the
      * crop below - and Radix returns focus to the trigger, so focus stays out of the editor.
      */
-    await page.getByLabel("active workspace").click();
+    await page.getByLabel("Switch machine").click();
     await page.keyboard.press("Escape");
     await expect(page.locator(".monaco-editor.focused")).toHaveCount(0);
     await expect(selection).toBeVisible();

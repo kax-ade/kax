@@ -20,9 +20,27 @@ export type MachineSessionSort =
 /** How far back the list reaches, always measured on **last response**. See {@link machineSessionWindowSpan}. */
 export type MachineSessionWindow = "7d" | "1m" | "all";
 
+/**
+ * What a heading in this machine's list names.
+ *
+ * A daemon project is per-machine *and per-path*, so on its own it is indistinguishable from a
+ * folder -- which is why this switch needs the worktree and org-checkout records to mean anything.
+ * With them, one project can own several folders (its own checkout plus every worktree cut from it),
+ * and the two settings answer genuinely different questions:
+ *
+ * - `project` asks "what am I working on", and folds a repo's worktrees together under its name;
+ * - `folder` asks "where am I working", and gives every checkout its own heading.
+ *
+ * Per machine like the two above it, because the answer differs per box for the same reason: a
+ * development machine is full of worktrees of one repo, and a build box is full of unrelated
+ * checkouts that share nothing.
+ */
+export type MachineSessionGroupBy = "project" | "folder";
+
 export type MachineSessionView = {
   sort: MachineSessionSort;
   window: MachineSessionWindow;
+  groupBy: MachineSessionGroupBy;
 };
 
 /**
@@ -32,7 +50,16 @@ export type MachineSessionView = {
  * the feature exists to fix and an opt-in fix leaves it unfixed for everyone who never finds the
  * control.
  */
-export const DEFAULT_MACHINE_SESSION_VIEW: MachineSessionView = { sort: "activity", window: "7d" };
+export const DEFAULT_MACHINE_SESSION_VIEW: MachineSessionView = {
+  sort: "activity",
+  window: "7d",
+  /*
+    Project, not folder, because folding is the behaviour that has something to say. A machine whose
+    worktrees are listed separately is the flat list again with extra headings on it; one that folds
+    them shows the repo once and is the same list for anybody who cuts no worktrees at all.
+  */
+  groupBy: "project",
+};
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -59,6 +86,10 @@ function isWindow(value: unknown): value is MachineSessionWindow {
   return value === "7d" || value === "1m" || value === "all";
 }
 
+function isGroupBy(value: unknown): value is MachineSessionGroupBy {
+  return value === "project" || value === "folder";
+}
+
 /**
  * Validate a stored per-machine view record.
  *
@@ -75,10 +106,11 @@ export function loadMachineSessionViews(value: unknown): Record<string, MachineS
   const views: Record<string, MachineSessionView> = {};
   for (const [machineId, entry] of Object.entries(value as Record<string, unknown>)) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-    const { sort, window } = entry as { sort?: unknown; window?: unknown };
+    const { sort, window, groupBy } = entry as { sort?: unknown; window?: unknown; groupBy?: unknown };
     const view: MachineSessionView = {
       sort: isSort(sort) ? sort : DEFAULT_MACHINE_SESSION_VIEW.sort,
       window: isWindow(window) ? window : DEFAULT_MACHINE_SESSION_VIEW.window,
+      groupBy: isGroupBy(groupBy) ? groupBy : DEFAULT_MACHINE_SESSION_VIEW.groupBy,
     };
     // The default is what an absent entry already means, so storing one would only grow the
     // document. Same rule the setter applies on write; applied here too because a stored document
@@ -92,5 +124,6 @@ export function loadMachineSessionViews(value: unknown): Record<string, MachineS
 /** Whether this view is the one an unset machine already has. */
 export function isDefaultMachineSessionView(view: MachineSessionView): boolean {
   return view.sort === DEFAULT_MACHINE_SESSION_VIEW.sort
-    && view.window === DEFAULT_MACHINE_SESSION_VIEW.window;
+    && view.window === DEFAULT_MACHINE_SESSION_VIEW.window
+    && view.groupBy === DEFAULT_MACHINE_SESSION_VIEW.groupBy;
 }

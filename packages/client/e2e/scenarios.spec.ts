@@ -96,9 +96,14 @@ function connectionBar(page: Page): Locator {
  * the endpoint on screen is the one the active context would dial, and a context whose server is gone
  * says so. Driven through the dropdown rather than by rendering the page directly, because "can a user
  * get to it" is half of what moving it risked.
+ *
+ * The dropdown it is driven through is the **machine** switcher since 2026-09-12 — the top box selects
+ * a machine, not a project — and `Workspace settings…` is one of the rows that came with it when
+ * `ProjectSwitcher` was retired. Which control carries the row is not what these tests are about; that
+ * a user can still reach the page from the sidebar is.
  */
 async function openConnectionPage(page: Page): Promise<Locator> {
-  await page.getByLabel("active workspace").click();
+  await page.getByLabel("Switch machine").click();
   await page.getByRole("menuitem", { name: "workspace settings" }).click();
   await expect(page.getByRole("status", { name: "connection state" })).toBeVisible();
   return connectionBar(page);
@@ -126,7 +131,7 @@ test("a refused spawn is reported in the shell, under the switcher that raised i
 
   // Above the chat list and below the switcher: the answer belongs beside the Spawn button that
   // asked the question, not in a corner of the editor.
-  const switcher = page.getByLabel("active workspace");
+  const switcher = page.getByLabel("Switch machine");
   const [noticeBox, switcherBox] = [await notice.boundingBox(), await switcher.boundingBox()];
   expect(noticeBox!.y).toBeGreaterThan(switcherBox!.y);
 
@@ -135,7 +140,19 @@ test("a refused spawn is reported in the shell, under the switcher that raised i
 });
 
 
-test("sidebar chat list groups by host, dates rows and keeps paths off them", async ({ page }) => {
+/**
+ * The list's shape, inverted (design 2026-09-12): it groups by **project**, not by host.
+ *
+ * The scope chain above it is workspace → machine → project → session, so one machine's sessions are
+ * what this list holds and the headings are free to be the axis a reader navigates by. The host
+ * headings this test was named for are gone, and so is the second machine's row: `Travel Laptop` is
+ * something you *switch to*, which is asserted in the org case below rather than here.
+ *
+ * Everything after the headings is unchanged and is the larger half of the test: a row is one line
+ * carrying a dot, a title and a time, the dot leads, the title is the cell that gives way, and no
+ * path is on any row.
+ */
+test("sidebar chat list groups by project, dates rows and keeps paths off them", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
 
   const chats = page.getByRole("region", { name: "chats" });
@@ -144,9 +161,18 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
   // actions moved rather than being dropped.
   await expect(page.getByRole("region", { name: "projects" })).toHaveCount(0);
 
-  // Host headings, and most-recent-first inside the busy one.
-  await expect(chats.getByText("Studio Workstation")).toBeVisible();
-  await expect(chats.getByText("Travel Laptop")).toBeVisible();
+  // Project headings, and most-recent-first inside the busy one. `<h3>` rather than a text match:
+  // the machine switcher above the list also carries the word `cadre` in its tooltip, and a bare
+  // `getByText` would be satisfied by a project name appearing anywhere at all.
+  const headings = chats.getByRole("heading", { level: 3 });
+  await expect(headings.filter({ hasText: /^cadre$/ })).toHaveCount(1);
+  await expect(headings.filter({ hasText: /^api$/ })).toHaveCount(1);
+  // ...and the machine is no longer one of them. It is the selector above, not a heading below.
+  await expect(headings.filter({ hasText: "Studio Workstation" })).toHaveCount(0);
+  await expect(headings.filter({ hasText: "Travel Laptop" })).toHaveCount(0);
+  // One machine at a time, which is the cost the inversion pays: the laptop's session is not listed.
+  await expect(chats.getByRole("button", { name: /^open session .*Port the CLI smoke test/ })).toHaveCount(0);
+
   const rows = chats.locator("li button[aria-label^='open session']");
   const titles = await rows.allInnerTexts();
   expect(titles[0]).toContain("Fix the transport race");
@@ -185,12 +211,15 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
   const longTitle = chats.getByText("Why does the relay drop frames after a reconnect?");
   expect(await longTitle.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
 
-  // The complaint this redesign fixes: the checkout path belongs to the switcher and to nothing
-  // else. The switcher is one line naming the project, so the path rides along in that line's own
-  // tooltip - still the one place it is available, one level quieter.
-  const switcher = page.getByLabel("active workspace");
-  await expect(switcher).toContainText("cadre");
-  await expect(switcher).toHaveAttribute("title", /C:\/work\/cadre$/);
+  // The complaint this redesign fixes: no checkout path on any row. It is said once, on the project
+  // heading's card (`e2e/sidebar-grouping.spec.ts` reads it there), which is the only surface that can
+  // say *every* folder a project owns rather than the one field the switcher used to carry.
+  //
+  // The switcher's own line moved with the scope chain: it names the **machine** now, and its tooltip
+  // is the workspace and that machine rather than a path.
+  const switcher = page.getByLabel("Switch machine");
+  await expect(switcher).toContainText("Studio Workstation");
+  await expect(switcher).toHaveAttribute("title", /Studio Workstation$/);
   await expect(chats.getByText("C:/work/cadre")).toHaveCount(0);
 
   // A session with neither a name nor a user message still reads.
@@ -208,7 +237,7 @@ test("the rail carries no section toggles", async ({ page }) => {
   await expect(page.getByRole("button", { name: "toggle projects" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "toggle explorer" })).toHaveCount(0);
   // The switcher is not one of the panes; it sits above them and stays.
-  await expect(page.getByLabel("active workspace")).toBeVisible();
+  await expect(page.getByLabel("Switch machine")).toBeVisible();
 });
 
 // One entry point for adding a project, plus a pointer to it. An empty sidebar that says nothing
@@ -223,8 +252,10 @@ test("an empty sidebar points at the project menu rather than offering a second 
   await expect(chats).toContainText("project menu");
   await expect(chats.getByRole("button", { name: /add project/i })).toHaveCount(0);
 
-  // The entry point it names is really there.
-  await page.getByLabel("active workspace").click();
+  // The entry point it names is really there. It is the machine switcher's menu now - a project is
+  // added *to a machine*, so the action came here when `ProjectSwitcher` was retired - and the
+  // sentence above still has to lead somewhere, which is the whole of this assertion.
+  await page.getByLabel("Switch machine").click();
   await expect(page.getByRole("menuitem", { name: "add project" })).toBeVisible();
 });
 
@@ -233,80 +264,148 @@ test("an empty sidebar points at the project menu rather than offering a second 
  * landed on the sidebar. Merge and discard are the other half; they are on
  * `SessionHeader`, on the session that holds a worktree.
  *
- * Spawn moved twice more. A project is a name now, so the `+` sits on each machine row under it
- * rather than beside the project - the first surface on screen that can say where a session should
- * run - and it opens a **draft chat** rather than a dialog (design 2026-08-21 §3.6). The row it puts
- * under the machine is what this asserts: the editor tab it also opens is `interactions.spec.ts`'s.
+ * Spawn moved three times. A project is a name, so the `+` cannot sit on it; it went to the machine
+ * rows, and with the 2026-09-12 inversion the machine rows became the switcher - so the machine-level
+ * `+` is now the one beside the switcher trigger, still naming the machine it starts on and still
+ * opening a **draft chat** rather than a dialog (design 2026-08-21 §3.6). The row it puts in the list
+ * is what this asserts: the editor tab it also opens is `interactions.spec.ts`'s.
+ *
+ * The health half moved the other way, down onto the project heading that now exists to hold it. It
+ * is asserted in both halves deliberately: the **mark** is what a reader sees without doing anything,
+ * and the **button** is the fix — which now lives in the heading's card, and was briefly reachable
+ * from nowhere at all when `ProjectSwitcher`, its previous home, was retired.
  */
 test("the sidebar carries a new chat per machine, and marks a project whose VCS cannot be reached", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
 
-  // One click from the machine row, and a placeholder row appears under that machine for the draft.
+  // One click beside the switcher, and a placeholder row appears in that machine's list for the draft.
   await newChatOnMachine(page, "Studio Workstation");
   await expect(page.getByRole("button", { name: /open the new chat on Studio Workstation/ })).toBeVisible();
 
   await gotoScenario(page, "sidebar-project-unhealthy");
+  // Marked while the card is shut: "why is nothing working in this project" must be answerable
+  // without hovering a heading you had no reason to hover.
+  const heading = page.getByRole("region", { name: "chats" })
+    .getByRole("heading", { level: 3 })
+    .filter({ hasText: /^cadre/ });
+  await expect(heading).toContainText("offline");
+  // And the fix is one hover away, on the card the heading opens.
+  await heading.getByRole("button", { name: "details for cadre" }).click();
   await expect(page.getByRole("button", { name: "reconnect cadre" })).toBeVisible();
-  await page.getByLabel("active workspace").click();
-  await expect(page.getByRole("menuitem", { name: "select project cadre" })).toContainText("offline");
 });
 
-test("the switcher carries permissions and new workspace in a relay workspace", async ({ page }) => {
-  await gotoScenario(page, "sidebar-org-project-menu");
+/**
+ * The switcher's own menu in a relay workspace, after the inversion.
+ *
+ * `permissions for …` is no longer here — it is a *project*-scoped action, so it went down onto the
+ * project heading's `⋯` with `Share…` and health, and is asserted in the test below. What is left
+ * here is what belongs to a machine or to the workspace, which is the half this scenario opens on.
+ */
+test("the machine switcher carries the roster and new workspace in a relay workspace", async ({ page }) => {
+  await gotoScenario(page, "sidebar-org-machine-menu");
 
-  // One org project checked out on two machines, so the item names the machine rather than
-  // guessing. Each opens machine settings on its Permissions page.
-  await expect(page.getByRole("menuitem", { name: "permissions for Studio Workstation" })).toBeVisible();
-  await expect(page.getByRole("menuitem", { name: "permissions for Travel Laptop" })).toBeVisible();
+  // The roster, one row per machine, each stating its liveness in a word. The ONLINE / OFFLINE
+  // headings the chat list used to stack are gone: eleven rows under two headings is a heavier
+  // structure than eleven rows that each say where they stand.
+  const studio = page.getByRole("menuitem", { name: "show Studio Workstation" });
+  await expect(studio).toBeVisible();
+  await expect(studio).toContainText("online");
+  await expect(page.getByRole("menuitem", { name: "show Travel Laptop" })).toBeVisible();
+
   await expect(page.getByRole("menuitem", { name: "new workspace" })).toBeVisible();
   // "Add checkout..." is gone: the path is chosen per session now, so a checkout with no session to
   // run in it is a registration nobody asked for. See `OrgDialogs.tsx`.
   await expect(page.getByRole("menuitem", { name: "add checkout" })).toHaveCount(0);
 });
 
-test("project switcher offers registered, inferred and pathless projects", async ({ page }) => {
-  await gotoScenario(page, "sidebar-project-menu");
-
-  await expect(page.getByRole("menuitem", { name: "select project cadre" })).toBeVisible();
-  const api = page.getByRole("menuitem", { name: "select project api" });
-  // One line per row since 2026-08-28: you pick a project by name, and a path under every row
-  // doubled the menu's height to disambiguate a case most workspaces do not have. Still on the row,
-  // as its tooltip - which is what makes two same-named projects tellable apart when it matters.
-  await expect(api).toHaveAttribute("title", "D:/scratch/api");
-  await expect(api).toContainText("unregistered");
-  await expect(page.getByRole("menuitem", { name: "select project Not in project" })).toBeVisible();
-});
-
-test("one org project spanning two machines is one entry with both hosts under it", async ({ page }) => {
+/**
+ * Permissions, at their new address.
+ *
+ * The claim is unchanged and is still the one worth keeping: one org project checked out on two
+ * machines yields **one item per machine**, named after the machine rather than guessing which
+ * checkout was meant. Only the surface moved — from the retired project switcher onto the heading
+ * that is now the project — and the item is still reachable from the sidebar in one gesture.
+ *
+ * Read on the heading rather than in the machine menu because it is a fact about the project: both
+ * items are there while the list is scoped to Studio, because the *project* spans both boxes even
+ * though the list shows one of them.
+ */
+test("a project's menu reaches the permissions of every machine it is checked out on", async ({ page }) => {
   await gotoScenario(page, "sidebar-org-project");
 
-  // One entry, not one per checkout - and the sessions of both checkouts under it.
-  await expect(page.getByLabel("active workspace")).toContainText("cadre");
+  await page.getByRole("button", { name: "actions for cadre" }).click();
+  await expect(page.getByRole("menuitem", { name: "permissions for Studio Workstation" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "permissions for Travel Laptop" })).toBeVisible();
+});
+
+/**
+ * The three kinds of entry, each with a heading of its own.
+ *
+ * This used to read them off the project switcher's menu, which is where they were *chosen*. Nothing
+ * chooses a project now — `activeProjectKey` is derived from the focused tab — so the surface that
+ * has to distinguish a registered project from a directory nobody registered from the pathless
+ * catch-all is the list itself, and that is where the claim moves rather than being dropped.
+ *
+ * The inferred one's path comes with it, onto the card. That is the one fact the old menu row carried
+ * that a name alone cannot: two same-named directories are told apart by where they are.
+ */
+test("the chat list gives registered, inferred and pathless entries their own headings", async ({ page }) => {
+  await gotoScenario(page, "sidebar-default");
+
+  const headings = page.getByRole("region", { name: "chats" }).getByRole("heading", { level: 3 });
+  await expect(headings.filter({ hasText: /^cadre$/ })).toHaveCount(1);
+  await expect(headings.filter({ hasText: /^api$/ })).toHaveCount(1);
+  await expect(headings.filter({ hasText: "Not in project" })).toHaveCount(1);
+
+  // The directory nobody registered says where it is, on the card - the one place a path is shown.
+  await headings.filter({ hasText: /^api$/ }).getByRole("button", { name: "details for api" }).click();
+  await expect(page.getByRole("dialog")).toContainText("D:/scratch/api");
+});
+
+/**
+ * One org project on two machines, read the way the new scope chain reads it.
+ *
+ * The old claim was "one entry with both hosts under it" - both machines' sessions listed at once,
+ * under host headings inside the project. That is exactly what the inversion trades away: the machine
+ * is single-select, so a project spanning two boxes is seen **one box at a time**. The entry is still
+ * one entry, which is the half worth keeping, and this asserts it by switching: the same heading holds
+ * a different machine's sessions rather than a second heading appearing beside it.
+ */
+test("one org project spanning two machines is one heading, one machine at a time", async ({ page }) => {
+  await gotoScenario(page, "sidebar-org-project");
+
   const chats = page.getByRole("region", { name: "chats" });
-  await expect(chats.getByText("Studio Workstation")).toBeVisible();
-  await expect(chats.getByText("Travel Laptop")).toBeVisible();
-  await expect(chats.getByText("Fix the transport race")).toBeVisible();
-  await expect(chats.getByText("Port the CLI smoke test")).toBeVisible();
-  // The other workspace's project is out of scope entirely.
+  const cadre = chats.getByRole("heading", { level: 3 }).filter({ hasText: /^cadre$/ });
+  await expect(cadre).toHaveCount(1);
+  await expect(chats.getByRole("button", { name: /^open session .*Fix the transport race/ })).toBeVisible();
+  // The laptop's checkout of the same project is not on screen: it is a machine away, not a heading away.
+  await expect(chats.getByRole("button", { name: /^open session .*Port the CLI smoke test/ })).toHaveCount(0);
+  // The other workspace's project is out of scope entirely - and that has nothing to do with the
+  // machine, so it must stay out of scope after the switch below as well.
   await expect(chats.getByText("Side quest")).toHaveCount(0);
 
-  await gotoScenario(page, "sidebar-org-project-menu");
-  await expect(page.getByRole("menuitem", { name: "select project cadre" })).toHaveCount(1);
-  await expect(page.getByRole("menuitem", { name: "select project side-quest" })).toHaveCount(0);
+  await page.getByLabel("Switch machine").click();
+  await page.getByRole("menuitem", { name: "show Travel Laptop" }).click();
+
+  // Still one heading, still called `cadre` - and now holding the other checkout's session.
+  await expect(cadre).toHaveCount(1);
+  await expect(chats.getByRole("button", { name: /^open session .*Port the CLI smoke test/ })).toBeVisible();
+  await expect(chats.getByRole("button", { name: /^open session .*Fix the transport race/ })).toHaveCount(0);
+  await expect(chats.getByText("Side quest")).toHaveCount(0);
 });
 
-test("an unregistered directory scopes the window like a project", async ({ page }) => {
-  await gotoScenario(page, "sidebar-unregistered-project");
+/*
+  `an unregistered directory scopes the window like a project` is **deleted**, not re-pointed.
 
-  // Scoped to the directory even though no project registers it: the switcher's one line names it,
-  // and its path is that line's tooltip.
-  const trigger = page.getByLabel("active workspace");
-  await expect(trigger).toContainText("api");
-  await expect(trigger).toHaveAttribute("title", /D:\/scratch\/api$/);
-  const chats = page.getByRole("region", { name: "chats" });
-  await expect(chats.getByText("Sketch the ingest endpoint")).toBeVisible();
-  await expect(chats.getByText("Fix the transport race")).toHaveCount(0);
-});
+  Its subject was the mechanism this design removes: choosing an entry in the top switcher narrowed
+  the chat list to it, and an unregistered directory did that as well as a registered project did.
+  Nothing selects a project any more - `activeProjectKey` is derived from the focused editor tab -
+  so there is no window for a directory to scope, and any rewrite of the assertions would have been a
+  new test wearing the old name.
+
+  What survived of it is the half that was never about scoping: an unregistered directory is named
+  after its folder and its path is reachable. That is asserted above, on the heading and the card.
+*/
 
 test("transport p2p scenario shows privacy indicator", async ({ page }) => {
   await gotoScenario(page, "transport-p2p");
@@ -665,9 +764,17 @@ test("switching servers swaps the rail to that server's workspaces", async ({ pa
 
   await expect(rail.getByRole("button", { name: "Side" })).toHaveAttribute("aria-current", "true");
   await expect(rail.getByRole("button", { name: "Acme" })).toHaveCount(0);
-  // The window went with it: switching server lands on that membership's own pinned workspace, so
-  // the scope the rest of the shell reads has moved too.
-  await expect(page.getByLabel("active workspace")).toContainText("Side Project");
+  /*
+    The window went with it: switching server lands on that membership's own pinned workspace, so the
+    scope the rest of the shell reads has moved too.
+
+    Read off the switcher's tooltip. This used to read `Side Project` - the *project* name - off the
+    project switcher's trigger, and there is no project in that box any more; the workspace it is
+    scoped to is the first half of the tooltip the line has always carried, and the workspace is the
+    thing "landed on that membership's own pinned workspace" was ever about. `^Side\b` rather than a
+    substring, because `Side` also names a rail button and a server row on this page.
+  */
+  await expect(page.getByLabel("Switch machine")).toHaveAttribute("title", /^Side\b/);
 });
 
 /**
@@ -1053,10 +1160,12 @@ test("local boot is usable with no server joined and no login gate", async ({ pa
   await expect(page.getByLabel("daemon unavailable")).toHaveCount(0);
   await expect(page.locator("[data-workbench-part='editor'] .part")).toBeVisible();
 
-  // One synthesized host, the local session grouped under it, no "Unknown machine".
+  // One synthesized host, named in the switcher that scopes the list to it, and the local session
+  // listed under the project it runs in - no "Unknown machine" anywhere.
   const chats = page.getByLabel("chats", { exact: true });
   await expect(chats).toBeVisible();
-  await expect(chats.getByText("This machine")).toBeVisible();
+  await expect(page.getByLabel("Switch machine")).toContainText("This machine");
+  await expect(chats.getByRole("heading", { level: 3 }).filter({ hasText: /^cadre$/ })).toHaveCount(1);
   await expect(chats.getByRole("button", { name: /open session/i }).first()).toBeVisible();
   await expect(chats.getByText("Unknown machine")).toHaveCount(0);
   // The complaint this redesign fixes: a row shows a title, never the working directory.
