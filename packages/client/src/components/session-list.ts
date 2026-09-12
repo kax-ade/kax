@@ -8,6 +8,7 @@ import type {
   SessionEventMsg,
   SessionSummary,
   VcsHealth,
+  WorktreeInfo,
 } from "@cadre/protocol";
 import {
   NO_DIRECTORY_KEY,
@@ -229,6 +230,26 @@ export interface DiscoveredFolder {
   lastActiveAt: string;
 }
 
+/**
+ * One machine's sessions for one project entry — the walk's own working set, published.
+ *
+ * {@link ChatListModel.hosts} answers "where does the *active* project run", which is the question a
+ * project-scoped sidebar asks. A machine-scoped one asks the transpose: given this machine, what is
+ * on it and which project does each piece belong to. The pass below already computes exactly that on
+ * its way to `entry.sessionCount` and then throws away every triple but the active entry's, so this
+ * reports what was already derived rather than deriving it a second way.
+ *
+ * Independent of `activeKey`, deliberately — which is what lets the `activeKey` fallback at the
+ * bottom of {@link buildChatListModel} reuse the outer pass's buckets instead of taking the re-run's.
+ */
+export interface SessionBucket {
+  machineId: string;
+  /** The {@link ProjectEntry.key} these sessions belong to. */
+  entryKey: string;
+  /** In the order the grouping emitted them; the display tree applies its own sort. */
+  sessions: SessionSummary[];
+}
+
 export interface ChatListModel {
   /**
    * Projects first - the active workspace's, when an org tree names them, else the daemon's
@@ -258,6 +279,12 @@ export interface ChatListModel {
    * directory, where there is no project to start anything in.
    */
   hosts: HostGroup[];
+  /**
+   * Every `(machine, entry)` pair that holds sessions, for the machine-scoped sidebar.
+   *
+   * Additive: no existing field changes meaning because this one exists. See {@link SessionBucket}.
+   */
+  buckets: SessionBucket[];
 }
 
 export interface ChatListInput {
@@ -278,6 +305,14 @@ export interface ChatListInput {
   seededMachines?: ReadonlySet<string>;
   sessions: SessionSummary[];
   projects: ProjectInfo[];
+  /**
+   * The daemon's worktree listing, keyed by project id — what folds a **sibling** checkout into the
+   * project it was cut from instead of listing it as a look-alike of its own.
+   *
+   * Optional and empty by default: with no listing every project keeps only its own directory, which
+   * is exactly what this module did before the field existed. See {@link projectIdForCwd}.
+   */
+  worktrees?: ReadonlyMap<string, WorktreeInfo[]>;
   /** Titles, and dating a session the daemon sent no `modifiedAt` for. */
   transcripts: Map<string, SessionEventMsg[]>;
   /**
@@ -424,7 +459,15 @@ function time(iso: string): number {
  */
 export function applyMachineSessionView(
   sessions: SessionSummary[],
-  view: MachineSessionView,
+  /*
+    The two fields it actually reads, not the whole view.
+
+    `groupBy` decides what the *headings* are and cannot change what is in a list or what order it
+    is in, so accepting it here would be claiming an input this function does not have. Narrowing
+    says so in the type, and keeps every caller that only has a sort and a window — which is most of
+    them — able to call it without inventing a grouping to satisfy the signature.
+  */
+  view: Pick<MachineSessionView, "sort" | "window">,
   transcripts: Map<string, SessionEventMsg[]>,
   liveEventAt: Map<string, string> | undefined,
   now: number,
@@ -797,12 +840,12 @@ function orgMatchForGroup(index: OrgIndex, group: ProjectGroup, machineId: strin
 export function buildChatListModel(input: ChatListInput): ChatListModel {
   const {
     machines, machineNames = {}, projects, transcripts, liveEventAt, activeKey, org, workspaceId,
-    contextKind = "local", seededMachines = new Set<string>(),
+    contextKind = "local", seededMachines = new Set<string>(), worktrees = new Map<string, WorktreeInfo[]>(),
   } = input;
   // A subagent is listed under the chat that started it (`SubagentStrip`, the previewer's empty
   // page), not beside it - see `topLevelSessions` for the one case that still lists a child here.
   const sessions = topLevelSessions(input.sessions);
-  const groups = groupSessionsByMachine(machines, sessions, projects);
+  const groups = groupSessionsByMachine(machines, sessions, projects, worktrees);
 
   /** Every daemon project, so an org checkout can resolve to the record its actions address. */
   const daemonProjects = new Map<string, ProjectInfo>();
@@ -888,6 +931,14 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
 
   /** sessions of the active entry, per machine, in machine order. */
   const hosts: HostGroup[] = [];
+  /**
+   * Every entry's sessions, per machine — the same triples, none discarded.
+   *
+   * JSON-keyed rather than separator-joined, for the reason `pins.ts` spells out: an entry key is
+   * `cwd:/work/cadre` and already contains a colon, so any single-character join is ambiguous and
+   * two different pairs could collide into one heading.
+   */
+  const buckets = new Map<string, SessionBucket>();
 
   for (const group of groups) {
     const matched: SessionSummary[] = [];
@@ -964,6 +1015,20 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
       */
       const listable = contextKind !== "relay" || entry.kind !== "inferred";
       if (entry.key === activeKey && listable) matched.push(...project.sessions);
+      /*
+        The same triple, kept for every entry rather than only the active one.
+
+        Merged rather than pushed, because two `ProjectGroup`s on one machine can resolve to one
+        entry — the `byPath` arm folds a second machine's checkout of a registered path into the
+        project it belongs to, and a session naming a project id whose path also matches takes the
+        same route. Two buckets for one heading would draw that heading twice.
+      */
+      if (listable && project.sessions.length > 0) {
+        const key = JSON.stringify([group.machine.machineId, entry.key]);
+        const held = buckets.get(key);
+        if (held) held.sessions.push(...project.sessions);
+        else buckets.set(key, { machineId: group.machine.machineId, entryKey: entry.key, sessions: [...project.sessions] });
+      }
     }
     const paths = candidates.get(group.machine.machineId) ?? [];
     /*
@@ -1108,13 +1173,19 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
   // from the re-run: `entries` and `discovered` do not depend on `activeKey`, and a relay context
   // makes that load-bearing rather than merely tidy - the re-run's own fallback would otherwise be
   // resolved against a list whose inferred entries were never in it.
+  //
+  // `buckets` joins that list for the same reason and with a stronger guarantee: it is computed for
+  // every entry, so `activeKey` cannot influence it at all. Taking the re-run's would be a wasted
+  // recomputation of an identical value.
+  const collected = [...buckets.values()];
   if (active && active.key !== activeKey) {
     return {
       entries,
       active,
       discovered: found,
       hosts: buildChatListModel({ ...input, activeKey: active.key }).hosts,
+      buckets: collected,
     };
   }
-  return { entries, active, discovered: found, hosts };
+  return { entries, active, discovered: found, hosts, buckets: collected };
 }
