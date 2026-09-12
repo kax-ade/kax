@@ -49,6 +49,7 @@ import {
 import { LocalHomePage } from "./LocalHomePage.js";
 import { MachineSettingsPage } from "./MachineSettingsPage.js";
 import { MembersPage } from "./MembersPage.js";
+import { ArchivedPage } from "./ArchivedPage.js";
 import { PluginStorePage } from "./PluginStorePage.js";
 import { SearchPage } from "./SearchPage.js";
 import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage.js";
@@ -59,6 +60,7 @@ const TITLES: Record<PlainWorkspacePageId | "home", MessageKey> = {
   plugins: "workspace.page.pluginsTitle",
   settings: "workspace.page.settingsTitle",
   members: "workspace.page.membersTitle",
+  archived: "workspace.page.archivedTitle",
 };
 
 export function WorkspacePageHost({
@@ -202,6 +204,7 @@ export function WorkspacePageHost({
           <WorkspaceSettingsPage anchor={route.anchor} nonce={route.nonce} fetchImpl={fetchImpl} />
         ) : null}
         {route.page === "members" ? <MembersPage fetchImpl={fetchImpl} /> : null}
+        {route.page === "archived" ? <ArchivedPage /> : null}
         {/*
           Keyed on the machine and *only* the machine. Opening a second machine's settings must not
           inherit the first's rail position, so the id remounts. The section and the vendor must not,

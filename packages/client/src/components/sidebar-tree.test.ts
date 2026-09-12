@@ -151,6 +151,37 @@ describe("buildSidebarTree", () => {
     expect(idle.sessionCount).toBe(0);
   });
 
+  /**
+   * **Archived conversations leave the list**, which is the whole of what filing one is for.
+   *
+   * `done` used to be a sink: the row stayed where its own recency put it, greyed and struck
+   * through, so the list was exactly as long afterwards. The count is what replaces it -- the only
+   * thing on screen saying the archive is not empty.
+   */
+  it("takes archived sessions out of the groups and counts them instead", () => {
+    const result = tree({
+      projects: [project("p-cadre", "cadre", "C:/work/cadre")],
+      sessions: [session("live"), session("filed", { done: true })],
+    });
+    expect(rows(result)).toEqual([["live"]]);
+    expect(result.archivedCount).toBe(1);
+    // Not counted against the horizon's "the window is hiding everything" case either: an archived
+    // conversation is not being hidden by a window, and offering to widen one would not bring it back.
+    expect(result.heldCount).toBe(1);
+  });
+
+  it("keeps an archived session out of the pinned band, pin or no pin", () => {
+    // Archiving wins over pinning, and the pin is deliberately *not* cleared: unarchiving puts the
+    // row back where its owner left it rather than quietly dropping a preference they set.
+    const result = tree({
+      projects: [project("p-cadre", "cadre", "C:/work/cadre")],
+      sessions: [session("live"), session("filed", { done: true })],
+      pinnedSessions: { [sessionPinKey("m-1", "filed")]: true },
+    });
+    expect(result.pinnedSessions).toEqual([]);
+    expect(result.archivedCount).toBe(1);
+  });
+
   it("hoists pinned sessions without removing them from their group", () => {
     const result = tree({
       projects: [project("p-cadre", "cadre", "C:/work/cadre")],
@@ -195,7 +226,8 @@ describe("buildSidebarTree", () => {
     };
     expect(rows(tree({ ...over, machineId: "m-1" }))).toEqual([["a"]]);
     expect(rows(tree({ ...over, machineId: "m-2" }))).toEqual([["b"]]);
-    expect(tree({ ...over, machineId: undefined })).toEqual({ pinnedSessions: [], groups: [], naming: false, heldCount: 0 });
+    expect(tree({ ...over, machineId: undefined }))
+      .toEqual({ pinnedSessions: [], groups: [], naming: false, heldCount: 0, archivedCount: 0 });
   });
 });
 
