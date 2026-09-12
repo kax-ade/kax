@@ -233,6 +233,257 @@ fn params() -> Value {
 }
 
 #[tokio::test]
+async fn assistance_upload_builds_local_edits_and_keeps_a_matching_completion_base() {
+    for has_config in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let (sync, cloud) = fixture(
+            temp.path(),
+            &[
+                ("index.html", b"old cloud game"),
+                ("removed.js", b"cloud only"),
+            ],
+            false,
+            false,
+        );
+        cloud.assistance.store(true, Ordering::SeqCst);
+        let router = sync.help_router();
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("index.html"), b"local mint game").unwrap();
+        std::fs::write(root.join("added.js"), b"local addition").unwrap();
+        if has_config {
+            std::fs::write(
+                root.join(project::CONFIG),
+                b"{\"kind\":\"static\",\"outputDir\":\"missing\"}\n",
+            )
+            .unwrap();
+        }
+        let mut state = State::new(&root, SERVER.into());
+        state.action = "upload".into();
+        state.operation = Some("aa".into());
+        state.ignore_supported = true;
+        state.binding = Some(json!({"gameId":"game_native","helpRequestId":"help_1"}));
+        state.head = cloud.snapshot["head"].as_str().map(str::to_owned);
+        state.build = project::Build {
+            kind: "static".into(),
+            output_dir: if has_config { "." } else { "missing" }.into(),
+        };
+        state.source_paths.insert("removed.js".into());
+        let dir = router.dir(&root, SERVER);
+        // Stop at a deliberately missing Web output. This exercises the real
+        // bound upload preparation without capturing or publishing a fixture.
+        let error = router
+            .workflow(&root, &dir, &mut state, false)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PLAYABLE_MISSING");
+        assert!(error.message.contains("取消本轮并重新上传"));
+        assert_eq!(
+            state.build.output_dir, "missing",
+            "local config is authoritative"
+        );
+        let op = operation_dir(&dir, &state).unwrap();
+        let rules = ignore::Rules::read_for(&root, &state.build, &state.source_paths).unwrap();
+        let scan = |path: &Path| {
+            project::scan_scoped(path, &state.build, false, &state.source_paths, &rules).unwrap()
+        };
+        let expected = scan(&root);
+        assert_eq!(
+            scan(&op.join("merged")),
+            expected,
+            "upload must use the local tree, including additions and deletions"
+        );
+        assert_eq!(
+            scan(&op.join("build-work")),
+            expected,
+            "build must use the same source without inventing or rewriting config"
+        );
+        state.server_job = Some("import_1".into());
+        workflow::writeback_upload(&root, &dir, &op, &mut state, "new-head").unwrap();
+        assert!(!state.source_paths.contains("removed.js"));
+        assert_eq!(state.cloud_head, state.head);
+        let base = dir.join(state.base_snapshot.as_ref().unwrap());
+        assert_eq!(
+            project::scan_scoped(&base, &state.build, false, &state.source_paths, &rules).unwrap(),
+            expected
+        );
+        std::fs::write(root.join("added.js"), b"not delivered yet").unwrap();
+        assert_ne!(
+            project::scan_scoped(&root, &state.build, false, &state.source_paths, &rules).unwrap(),
+            expected,
+            "edits after the snapshot must still block completion"
+        );
+    }
+}
+
+#[tokio::test]
+async fn assistance_upload_rejects_stale_heads_and_invalid_config_before_building() {
+    for issue in ["stale", "json", "path"] {
+        let bad_config = issue != "stale";
+        let temp = tempfile::tempdir().unwrap();
+        let (sync, cloud) = fixture(
+            temp.path(),
+            &[("index.html", b"new cloud edit")],
+            false,
+            false,
+        );
+        cloud.assistance.store(true, Ordering::SeqCst);
+        let router = sync.help_router();
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("index.html"), b"local edit").unwrap();
+        if bad_config {
+            std::fs::write(
+                root.join(project::CONFIG),
+                if issue == "json" {
+                    &b"not json"[..]
+                } else {
+                    &b"{\"kind\":\"static\",\"outputDir\":\"../escape\"}"[..]
+                },
+            )
+            .unwrap();
+        }
+        let mut state = State::new(&root, SERVER.into());
+        state.action = "upload".into();
+        state.operation = Some("aa".into());
+        state.ignore_supported = true;
+        state.binding = Some(json!({"gameId":"game_native","helpRequestId":"help_1"}));
+        state.head = Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into());
+        let dir = router.dir(&root, SERVER);
+        let error = router
+            .workflow(&root, &dir, &mut state, false)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.code,
+            if bad_config {
+                "BUILD_CONFIG"
+            } else {
+                "SOURCE_CHANGED"
+            }
+        );
+        assert!(!operation_dir(&dir, &state)
+            .unwrap()
+            .join("build-work")
+            .exists());
+        assert_eq!(
+            std::fs::read(root.join("index.html")).unwrap(),
+            b"local edit"
+        );
+        if bad_config {
+            assert!(cloud.calls.lock().unwrap().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn assistance_upload_rejects_confirmed_rules_that_are_not_saved_locally() {
+    let temp = tempfile::tempdir().unwrap();
+    let (sync, cloud) = fixture(
+        temp.path(),
+        &[("index.html", b"cloud"), (".gitignore", b"*.tmp\n")],
+        false,
+        false,
+    );
+    cloud.assistance.store(true, Ordering::SeqCst);
+    let router = sync.help_router();
+    let root = temp.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("index.html"), b"local edit").unwrap();
+    let mut state = State::new(&root, SERVER.into());
+    state.action = "upload".into();
+    state.operation = Some("aa".into());
+    state.ignore_supported = true;
+    state.binding = Some(json!({"gameId":"game_native","helpRequestId":"help_1"}));
+    state.head = cloud.snapshot["head"].as_str().map(str::to_owned);
+    let dir = router.dir(&root, SERVER);
+    router
+        .workflow(&root, &dir, &mut state, false)
+        .await
+        .unwrap();
+    assert_eq!(state.phase, "scope");
+    let revision = state.scope.as_ref().unwrap().revision.clone();
+    router
+        .confirm_scope(&root, &dir, &mut state, &json!({"revision": revision}))
+        .await
+        .unwrap();
+    let error = router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "IGNORE_CHANGED");
+    std::fs::write(
+        root.join(project::CONFIG),
+        b"{\"kind\":\"static\",\"outputDir\":\"missing\"}",
+    )
+    .unwrap();
+    let error = router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.code, "BUILD_CONFIG",
+        "config edits during scope review require a new review"
+    );
+    assert!(!root.join(".gitignore").exists());
+    assert!(!operation_dir(&dir, &state)
+        .unwrap()
+        .join("build-work")
+        .exists());
+}
+
+#[tokio::test]
+async fn assistance_upload_accepts_inactive_pinned_local_rules() {
+    let temp = tempfile::tempdir().unwrap();
+    let (sync, cloud) = fixture(
+        temp.path(),
+        &[("index.html", b"cloud"), (".gitignore", b"ignored/\n")],
+        false,
+        false,
+    );
+    cloud.assistance.store(true, Ordering::SeqCst);
+    let router = sync.help_router();
+    let root = temp.path().join("project");
+    std::fs::create_dir_all(root.join("ignored")).unwrap();
+    std::fs::write(root.join("index.html"), b"local edit").unwrap();
+    std::fs::write(root.join(".gitignore"), b"ignored/\n").unwrap();
+    std::fs::write(root.join("ignored/.gitignore"), b"*.tmp\n").unwrap();
+    let mut state = State::new(&root, SERVER.into());
+    state.action = "upload".into();
+    state.operation = Some("aa".into());
+    state.ignore_supported = true;
+    state.binding = Some(json!({"gameId":"game_native","helpRequestId":"help_1"}));
+    state.head = cloud.snapshot["head"].as_str().map(str::to_owned);
+    state.build = project::Build {
+        kind: "static".into(),
+        output_dir: "missing".into(),
+    };
+    let dir = router.dir(&root, SERVER);
+    std::fs::create_dir_all(dir.join("base")).unwrap();
+    std::fs::write(dir.join("base/.gitignore"), b"ignored/\n").unwrap();
+    assert!(router.prepare_scope(&root, &dir, &mut state).await.unwrap());
+    state
+        .scope
+        .as_mut()
+        .unwrap()
+        .local
+        .files
+        .insert("ignored/.gitignore".into(), "*.tmp\n".into());
+    let error = router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.code, "PLAYABLE_MISSING",
+        "inactive pinned rules must not block the upload"
+    );
+    assert_eq!(
+        std::fs::read(root.join("ignored/.gitignore")).unwrap(),
+        b"*.tmp\n"
+    );
+}
+
+#[tokio::test]
 async fn ignored_download_retries_with_fixed_rules_and_never_requests_recordings() {
     let temp = tempfile::tempdir().unwrap();
     let (router, cloud) = fixture(
