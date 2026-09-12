@@ -36,7 +36,7 @@ import { useSyncExternalStore } from "react";
 import type { Vendor } from "@cadre/protocol";
 import type { MachineSettingsSection } from "../machine/sections.js";
 
-export type WorkspacePageId = "search" | "plugins" | "settings" | "members" | "machine" | "home";
+export type WorkspacePageId = "search" | "plugins" | "settings" | "members" | "machine" | "home" | "archived";
 
 /**
  * The four that are opened by name alone, which is every page the workspace nav lists.
@@ -98,6 +98,12 @@ export type WorkspaceRoute =
   | (RouteCommon & { readonly page: "search" })
   | (RouteCommon & { readonly page: "plugins"; readonly machineId?: string })
   | (RouteCommon & { readonly page: "members" })
+  /*
+    The archive, scoped to nothing. It lists what the *selected machine* has filed, which the page
+    reads from the store like the chat list does -- a machine in the route would let the page outlive
+    the switcher's answer and show one box's archive under another's name.
+  */
+  | (RouteCommon & { readonly page: "archived" })
   | (RouteCommon & {
       readonly page: "settings";
       /** Where to land on the settings page. `undefined` means the top. */

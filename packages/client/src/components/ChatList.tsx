@@ -1,7 +1,7 @@
 import { sessionPinKey } from "../store/sessionPins.js";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Archive, ArchiveRestore, MessageSquarePlus, MoreHorizontal, Pencil, Pin, PinOff, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Folder, MessageSquarePlus, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff, Trash2 } from "lucide-react";
 import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
@@ -10,6 +10,8 @@ import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24_POSITIONED } from "./ui/hit-target.js";
 import { useChatListModel } from "./use-chat-list.js";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu.js";
+import { Popover, PopoverAnchor, PopoverContent } from "./ui/popover.js";
+import { folderName } from "./machine-overview.js";
 import { setDoneReason, useIsSessionObserver } from "./session-done.js";
 import { AddThisMachineCallout } from "./AddThisMachine.js";
 import { openDraftPane } from "../workbench/openDraft.js";
@@ -19,6 +21,7 @@ import { useMachineSessionView } from "./useMachineSessionView.js";
 import { useSidebarTree } from "./use-sidebar-tree.js";
 import { SessionGroup } from "./SessionGroup.js";
 import { PinnedPluginBand } from "./PinnedPluginBand.js";
+import { openWorkspacePage } from "./workspacePages/route.js";
 import { badgeLabel, pendingFor } from "./transcript/mentions.js";
 
 const STATUS: Record<string, string> = {
@@ -87,7 +90,7 @@ export function ChatList({
   */
   const enrolment = useEnrolThisMachine({ label: t("session.chatList.thisMachine") });
   const now = useClock();
-  const { machine, groups, pinnedSessions: pinnedRows, naming, heldCount } = useSidebarTree(now);
+  const { machine, groups, pinnedSessions: pinnedRows, naming, heldCount, archivedCount } = useSidebarTree(now);
   // For the first-run advice below, which asks about *projects* rather than about this machine.
   const { entries } = useChatListModel();
   const view = useMachineSessionView(machine?.machineId ?? "");
@@ -254,6 +257,34 @@ export function ChatList({
         ) : null}
         {groups.length === 0 && heldCount === 0 && !naming && connection === "connected" && machine !== undefined ? (
           <p className="px-2 py-2 text-xs text-muted-foreground">{t("session.chatList.noSessions")}</p>
+        ) : null}
+        {/*
+          Where the rows that left went.
+
+          Archiving takes a conversation *out* of this list, which is the whole of what it is for --
+          and that is exactly why the count has to be here. Without it the row simply vanishes, and
+          the reader has no way to tell filing from losing. It sits at the foot rather than the head
+          because it is a destination, not a section: nothing here needs reading before the chats.
+
+          Drawn only when there is something in it. An always-present "0 archived" would be a row of
+          chrome asserting the absence of a thing nobody had thought about.
+        */}
+        {archivedCount > 0 ? (
+          <button
+            type="button"
+            className={cn(
+              "mt-1 flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground",
+              FOCUS_RING,
+            )}
+            onClick={() => openWorkspacePage("archived")}
+          >
+            <Archive className="h-3 w-3 shrink-0" aria-hidden />
+            <span className="min-w-0 truncate">
+              {archivedCount === 1
+                ? t("session.chatList.archivedCount_one", { count: 1 })
+                : t("session.chatList.archivedCount_other", { count: archivedCount })}
+            </span>
+          </button>
         ) : null}
       </div>
     </section>
@@ -636,6 +667,41 @@ const SessionRow = memo(function SessionRow({
   const shell = cn("group relative rounded-md", active ? "bg-foreground/[0.16]" : "hover:bg-foreground/[0.08]");
 
   /*
+    The two row actions, and the one refusal either of them can carry.
+
+    `setDoneReason` is the *prediction of the daemon's answer* the `⋯` menu already states, read here
+    too so the row and the menu cannot disagree about whether Archive will act -- a second prediction
+    is a second chance to predict differently.
+  */
+  const setSessionPinned = useSessionState((s) => s.setSessionPinned);
+  const isObserver = useIsSessionObserver(session.sessionId);
+  const done = session.done === true;
+  const archiveReason = setDoneReason(session.state, isObserver, done);
+
+  /*
+    Whether the card is up, and **ours to own** rather than Radix's.
+
+    A `PopoverTrigger` would claim the row's click, and the row's click has to keep opening the
+    session. So the open state is driven from the pointer entering the row and from focus reaching
+    it -- which is also what makes the card reachable without a pointer at all.
+
+    The delay is what stops a card chasing the pointer down a list of twenty rows: it opens only if
+    you stayed. Cancelled on the way out, and on unmount, or a row scrolled out from under a pending
+    timer would open a card belonging to nothing.
+  */
+  const [cardOpen, setCardOpen] = useState(false);
+  const cardTimer = useRef<ReturnType<typeof setTimeout>>();
+  const openCardSoon = () => {
+    clearTimeout(cardTimer.current);
+    cardTimer.current = setTimeout(() => setCardOpen(true), CARD_DELAY_MS);
+  };
+  const closeCard = () => {
+    clearTimeout(cardTimer.current);
+    setCardOpen(false);
+  };
+  useEffect(() => () => clearTimeout(cardTimer.current), []);
+
+  /*
     Renaming in place, inside the row's own shape rather than instead of it.
 
     The editor used to replace the whole `<li>` with a full-width input in different padding, so the
@@ -672,7 +738,15 @@ const SessionRow = memo(function SessionRow({
   }
 
   return (
-    <li className={shell}>
+    <Popover open={cardOpen}>
+      <PopoverAnchor asChild>
+    <li
+      className={shell}
+      onPointerEnter={openCardSoon}
+      onPointerLeave={closeCard}
+      onFocusCapture={openCardSoon}
+      onBlurCapture={closeCard}
+    >
       <button
         ref={openRef}
         aria-describedby={pinned ? pinDescriptionId : undefined}
@@ -781,10 +855,178 @@ const SessionRow = memo(function SessionRow({
             {badge}
           </span>
         ) : null}
-        <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">{when}</span>
+        {/*
+          The clock **yields to the actions**, rather than the row reserving room for both.
+
+          Three hover controls need ~72px, and a sidebar is 287px wide: reserving that permanently
+          would take it from the title, which is the one cell on the row that is actually read. The
+          time is the least urgent thing here the moment a pointer is on the row -- you are about to
+          *do* something to it -- so it fades and the actions take its place.
+
+          `group-focus-within` as well as `group-hover`, or the same collision returns for a reader
+          using a keyboard: the actions appear on focus, and without this they would be drawn on top
+          of a timestamp that never moved.
+        */}
+        <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground opacity-100 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
+          {when}
+        </span>
       </button>
       {pinned && <span id={pinDescriptionId} className="sr-only">{t("session.chatList.pinned")}</span>}
+      {/*
+        Pin and Archive are **on the row**, not only in the menu.
+
+        Both are one-click, reversible and used often enough that a menu in front of them is most of
+        the cost of doing them; the reference this came from puts exactly these two on the row. They
+        stay in the `⋯` menu as well, which is not duplication for its own sake -- the menu is where
+        a keyboard reader finds every verb in one place, and where the words are, since a glyph alone
+        does not say "archive" to somebody who has not met it.
+      */}
+      <RowAction
+        offset="right-14"
+        label={t(pinned ? "session.chatList.unpinSessionAria" : "session.chatList.pinSessionAria", { title })}
+        onClick={() => setSessionPinned(session.machineId, session.sessionId, !pinned)}
+      >
+        {pinned ? <PinOff className="h-3 w-3" aria-hidden /> : <Pin className="h-3 w-3" aria-hidden />}
+      </RowAction>
+      <RowAction
+        offset="right-[1.875rem]"
+        label={t(done ? "session.chatList.unarchiveSessionAria" : "session.chatList.archiveSessionAria", { title })}
+        reason={archiveReason}
+        onClick={() => controller.setSessionDone(session.sessionId, !done)}
+      >
+        {done ? <ArchiveRestore className="h-3 w-3" aria-hidden /> : <Archive className="h-3 w-3" aria-hidden />}
+      </RowAction>
       <SessionRowMenu session={session} title={title} onRename={() => setDraft(session.name)} />
     </li>
+      </PopoverAnchor>
+      {/*
+        `side="right"`, because the sidebar is on the left and a card over the list would cover the
+        rows a reader is scanning. `pointer-events-none` so the card cannot take the pointer that
+        opened it: it is something to read, and a card that swallowed a click would make the row
+        under it unclickable at exactly the moment somebody reached for it.
+      */}
+      <PopoverContent
+        side="right"
+        align="start"
+        sideOffset={8}
+        aria-label={t("session.chatList.sessionCardAria", { title })}
+        className="pointer-events-none w-64 p-0"
+        onOpenAutoFocus={(event) => event.preventDefault()}
+      >
+        <SessionCard session={session} title={title} when={when} />
+      </PopoverContent>
+    </Popover>
   );
 });
+
+/**
+ * How long a pointer must rest on a row before its card opens.
+ *
+ * Long enough that running down a list of twenty rows opens nothing, short enough that stopping on
+ * one feels like an answer rather than a wait. Matched to the delay Radix's own `HoverCard` defaults
+ * to, so this behaves like the primitive it stands in for.
+ */
+const CARD_DELAY_MS = 700;
+
+/**
+ * One hover-revealed control on a session row.
+ *
+ * Absolutely positioned like the `⋯` trigger it sits beside, and for the same reason: the row's
+ * button fills the whole width so that clicking anywhere on it opens the session, and a control in
+ * that flow would be a hole in the target.
+ *
+ * **`aria-disabled`, never `disabled`.** A refused Archive has a reason, and a `disabled` button
+ * leaves the focus order -- which puts that reason out of reach of exactly the reader who cannot see
+ * the greyed ink. The click is guarded below, since `aria-disabled` stops nothing on its own. This
+ * is the same rule `RowMenuItem` applies to the menu's copy of the same verb.
+ */
+function RowAction({
+  offset,
+  label,
+  reason,
+  onClick,
+  children,
+}: {
+  /** A Tailwind `right-*` class. The three controls are 24px apart, right to left. */
+  offset: string;
+  label: string;
+  /** Why this will not act, if it will not. Announced as a description, not folded into the label. */
+  reason?: string;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  const reasonId = useId();
+  const blocked = reason !== undefined;
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={reason ?? label}
+      {...(blocked ? { "aria-disabled": true, "aria-describedby": reasonId } : {})}
+      className={cn(
+        "absolute top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 focus:opacity-100 group-hover:opacity-100",
+        blocked ? "cursor-default" : "hover:bg-accent hover:text-foreground",
+        offset,
+        HIT_TARGET_24_POSITIONED,
+      )}
+      onClick={(event) => {
+        // The row underneath opens the session; without this, pinning one also opened it.
+        event.stopPropagation();
+        if (blocked) return;
+        onClick();
+      }}
+    >
+      {children}
+      {blocked ? <span id={reasonId} className="sr-only">{reason}</span> : null}
+    </button>
+  );
+}
+
+/**
+ * The card on a session row: what it is about, where it runs, and when it last moved.
+ *
+ * The same argument as the project card, one level down. A session row is one line and carries no
+ * path, because within a group every row shares a checkout and a path per row is a column of
+ * identical text -- so the folder is said here, once, on demand. The machine is here for the case
+ * the group heading cannot cover: a reader who has switched machines and is looking at a title they
+ * remember from the other one.
+ *
+ * # Why this is a hover-driven Popover rather than a HoverCard
+ *
+ * Radix ships a `HoverCard` for exactly this and the repo does not depend on it. Adding a primitive
+ * for one surface is a poor trade against `Popover` plus an anchor, which is already here -- and the
+ * open state has to be ours anyway, because the trigger is a row whose click must keep opening the
+ * session. A `PopoverTrigger` would have claimed that click.
+ */
+function SessionCard({
+  session,
+  title,
+  when,
+}: {
+  session: SessionSummary;
+  title: string;
+  when: string;
+}) {
+  const t = useT();
+  const machineName = useSessionState((s) => s.machines.get(session.machineId)?.name);
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5 p-3 text-xs">
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>
+        <span className="shrink-0 tabular-nums text-muted-foreground">{when}</span>
+      </div>
+      <p className="flex min-w-0 items-center gap-2 text-muted-foreground">
+        <MonitorSmartphone className="h-3.5 w-3.5 shrink-0" aria-hidden />
+        {/* The id when the roster has no name for it, which is what every other surface falls back
+            to: a reader with no access to a machine can still say *which* machine. */}
+        <span className="min-w-0 truncate">{machineName ?? session.machineId}</span>
+      </p>
+      <p className="flex min-w-0 items-center gap-2 text-muted-foreground">
+        <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden />
+        {/* The folder's own name, with the whole path one hover away -- the rule the project card
+            follows, for the reason the row follows it. */}
+        <span className="min-w-0 truncate" title={session.cwd}>{folderName(session.cwd)}</span>
+      </p>
+    </div>
+  );
+}
