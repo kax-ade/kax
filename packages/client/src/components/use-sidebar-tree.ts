@@ -127,14 +127,26 @@ export function useSidebarTree(now: number): SidebarTreeModel {
     : undefined;
   useEffect(() => {
     /*
-      **Nothing at all until an editor has reported.** `sessionEditorActive === undefined` is the
-      state a freshly opened window is in, and it is not the same claim as "a tab which is not a
-      session is focused" -- writing `undefined` there clears the key the boot restored, and
-      `useRememberedSession` reads that key to decide which session to put the reader back in. So
-      the conversation they left open was silently not restored, and a scenario that seeds a scope
-      had it wiped the moment the list mounted.
+      **Only a definite answer is written.** Three states, and two of them are silence:
+
+      - `sessionEditorActive === undefined` -- a freshly opened window, before the editor part has
+        said what is in it. Not the same claim as "a tab which is not a session is focused":
+        writing `undefined` here clears the key the boot restored, and `useRememberedSession` reads
+        that key to decide which conversation to put the reader back in.
+      - `true` with **no key yet** -- a session editor is focused and the model cannot place it. The
+        roster, the sessions and the buckets all arrive over the socket, so this is the ordinary
+        state for the first frames after a boot or a workspace switch, and it means "not resolved
+        yet", not "no project". Clearing here wrote `undefined` and then wrote the real key a beat
+        later: two contradictory writes, with `useRememberedSession` racing between them. Raised by
+        an independent review.
+
+      A session that is genuinely in no project the model carries therefore leaves the last key
+      standing rather than clearing it. That is the safer of the two errors by a distance: a stale
+      scope re-points the explorer, where a spurious clear loses the reader's place *and* their
+      restored conversation.
     */
     if (sessionEditorActive === undefined) return;
+    if (sessionEditorActive && derivedProjectKey === undefined) return;
     // `setDerivedProjectKey`, never `setActiveProjectKey`: the latter restores the session that
     // project was last left on, which would clear the very session this key was derived from. See
     // its doc comment in the store.
