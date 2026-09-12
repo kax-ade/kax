@@ -17,11 +17,7 @@ import { MachineNewChatButton } from "./MachineNewChatButton.js";
 import { useMachineSessionView } from "./useMachineSessionView.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import type { HostGroup } from "./session-list.js";
-import {
-  MACHINE_SESSION_PAGE_SIZES,
-  type MachineSessionPageSize,
-  type MachineSessionWindow,
-} from "../store/machineSessionView.js";
+import { MACHINE_SESSION_PAGE_SIZES, type MachineSessionWindow } from "../store/machineSessionView.js";
 import { useMachineRoster } from "./use-sidebar-tree.js";
 
 /**
@@ -238,7 +234,7 @@ export function MachineSwitcherView({
                   labelledBy={`${scopeId}-batch`}
                   value={String(view.pageSize)}
                   options={MACHINE_SESSION_PAGE_SIZES.map((size) => ({ value: String(size), label: String(size) }))}
-                  onChange={(next) => view.setPageSize(Number(next) as MachineSessionPageSize)}
+                  onChange={(next) => view.setPageSize(Number(next))}
                 />
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={() => openMachineSettings({ machineId: active.machineId, machineName: active.name, section: "general" })}>

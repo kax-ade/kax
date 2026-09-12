@@ -49,7 +49,7 @@ export type MachineSessionGroupBy = "project" | "folder";
  * nothing is hidden that a click does not reveal -- so the only thing being chosen is how big a
  * first bite to take.
  */
-export type MachineSessionPageSize = 10 | 25 | 50;
+export type MachineSessionPageSize = number;
 
 export type MachineSessionView = {
   sort: MachineSessionSort;
@@ -111,17 +111,30 @@ function isGroupBy(value: unknown): value is MachineSessionGroupBy {
   return value === "project" || value === "folder";
 }
 
+/** What the switcher's menu offers. The *vocabulary* of the control, not the range of the field. */
+export const MACHINE_SESSION_PAGE_SIZES: readonly number[] = [10, 25, 50];
+
 /**
- * Validated against the offered set rather than against a range.
+ * The bound a stored batch size is validated against.
  *
- * A stored `1` or `10000` is not a batch size somebody chose -- it is a hand-edited or older
- * document -- and clamping it would silently honour a number no control can produce. The menu is
- * the vocabulary, so anything outside it falls back to the default like every other field here.
+ * A **range**, not the three values the menu offers, and the difference is not pedantry: tying the
+ * type to the control's vocabulary made the field unwritable by anything but the control, and the
+ * first thing that needed to write one was a *test fixture* -- `chats-bulk-roster` paints hundreds
+ * of rows to measure what one costs, and a ceiling of fifty silently destroyed the measurement by
+ * making both of its sample sizes draw the same number of rows. A menu that offers three numbers
+ * and a field that accepts a range is the ordinary arrangement, and it leaves room for the next
+ * caller that has a reason.
+ *
+ * Still bounded, which is what the validation is for: the document is hand-editable, and a `0` or a
+ * `-1` would draw an empty group with a "load more" under it that never finishes.
  */
-export const MACHINE_SESSION_PAGE_SIZES: readonly MachineSessionPageSize[] = [10, 25, 50];
+export const MAX_MACHINE_SESSION_PAGE_SIZE = 1000;
 
 function isPageSize(value: unknown): value is MachineSessionPageSize {
-  return MACHINE_SESSION_PAGE_SIZES.includes(value as MachineSessionPageSize);
+  return typeof value === "number"
+    && Number.isInteger(value)
+    && value >= 1
+    && value <= MAX_MACHINE_SESSION_PAGE_SIZE;
 }
 
 /**
