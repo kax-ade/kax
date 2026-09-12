@@ -272,10 +272,19 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
     Filtered here, ahead of every bucket, so nothing downstream has to remember: the groups, the
     counts, the pinned band and the horizon's own empty state all see a machine without them.
   */
-  const buckets = machineBuckets.map((bucket) => ({
-    ...bucket,
-    sessions: bucket.sessions.filter((session) => session.done !== true),
-  }));
+  const buckets = machineBuckets
+    .map((bucket) => ({ ...bucket, sessions: bucket.sessions.filter((session) => session.done !== true) }))
+    /*
+      **A bucket emptied by archiving is dropped, not kept as an empty heading.**
+
+      `buildChatListModel` only mints a bucket for an entry that holds sessions, so one that filters
+      down to nothing is a project whose every conversation is now filed -- and a heading with no
+      rows under it is the archive leaking back into the list it was meant to leave. A *registered*
+      project still draws an empty group, from the pass below and for its own reason: that is where
+      the `+` starting its first chat lives. An inferred directory has no such claim; it is only
+      ever the sessions that were in it.
+    */
+    .filter((bucket) => bucket.sessions.length > 0);
   const projectPins = input.pinnedProjects ?? {};
   const everySession = buckets.flatMap((bucket) => bucket.sessions);
   const archivedCount = machineBuckets.reduce(

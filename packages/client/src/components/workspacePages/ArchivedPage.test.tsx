@@ -99,6 +99,45 @@ describe("the archive page", () => {
       });
   });
 
+  /**
+   * The page predicts the daemon's refusal, from the same `setDoneReason` the sidebar's Archive uses.
+   *
+   * Two surfaces offering opposite halves of one verb is two chances to disagree about whether it
+   * will act. Without this an observer got an enabled Unarchive that bounced off the daemon with
+   * nothing on screen saying why.
+   */
+  it("refuses an observer's Unarchive, reachably and with the reason", () => {
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
+    ]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [PROJECT] });
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [session("s-filed", { name: "Bump the bundle budget", done: true })],
+    });
+    store.getState().setActiveMachineId("m-1");
+    store.getState().setUserId("u-me");
+    store.getState().applyEvent({
+      type: "presence",
+      sessionId: "s-filed",
+      viewers: [{ userId: "u-me", name: "Me", role: "observer", verified: true }],
+    });
+    const controller = stubController();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <ArchivedPage />
+      </AppProvider>,
+    );
+
+    const back = screen.getByRole("button", { name: "unarchive session Bump the bundle budget" });
+    // `aria-disabled`, never `disabled`: the reason has to stay reachable by the reader who cannot
+    // see the greyed ink, and a disabled button leaves the focus order entirely.
+    expect(back.getAttribute("aria-disabled")).toBe("true");
+    expect(back.hasAttribute("disabled")).toBe(false);
+    expect(back.getAttribute("title")).toBeTruthy();
+  });
+
   it("says an empty archive is empty, rather than looking broken", () => {
     mount([session("s-live", { name: "Fix the transport race" })]);
 

@@ -170,6 +170,34 @@ describe("buildSidebarTree", () => {
     expect(result.heldCount).toBe(1);
   });
 
+  /**
+   * A project whose every conversation is filed **draws no heading**, unless it is registered.
+   *
+   * The buckets come from the chat-list model, which mints one only for an entry that holds
+   * sessions -- so a bucket that filters down to nothing is exactly this case, and keeping it left a
+   * heading with no rows under it: the archive leaking back into the list it was meant to leave. A
+   * registered project keeps its empty group for its own reason, which is that the `+` starting its
+   * first chat lives there.
+   */
+  it("draws no heading for an inferred folder whose sessions are all archived", () => {
+    const result = tree({
+      sessions: [session("filed", { cwd: "D:/scratch/loose", done: true })],
+    });
+    expect(result.groups).toEqual([]);
+    expect(result.archivedCount).toBe(1);
+  });
+
+  it("still lists a registered project whose sessions are all archived", () => {
+    // It has a `+` on it, so it is where the next conversation starts -- which is a claim about the
+    // project rather than about what happens to be in it.
+    const result = tree({
+      projects: [project("p-cadre", "cadre", "C:/work/cadre")],
+      sessions: [session("filed", { cwd: "C:/work/cadre", done: true })],
+    });
+    expect(names(result)).toEqual(["cadre"]);
+    expect(rows(result)).toEqual([[]]);
+  });
+
   it("keeps an archived session out of the pinned band, pin or no pin", () => {
     // Archiving wins over pinning, and the pin is deliberately *not* cleared: unarchiving puts the
     // row back where its owner left it rather than quietly dropping a preference they set.

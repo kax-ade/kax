@@ -24,7 +24,9 @@ test('pins a session into a band of its own, and puts it back when unpinned', as
 
   await chats.getByLabel(`more actions for ${title}`, { exact: true }).click();
   await expect(page.getByRole('menuitem').nth(1)).toHaveText('Pin');
-  await page.getByLabel(`pin session ${title}`, { exact: true }).click();
+  // `menuitem`, because Pin is now *also* a button on the row -- one click, no menu -- and both
+  // carry the same name by design: the glyph needs the words a screen reader would not get from it.
+  await page.getByRole('menuitem', { name: `pin session ${title}` }).click();
 
   // The band appears, holds it, and is above everything -- so it is also the first row in the list.
   await expect(band).toBeVisible();
@@ -38,7 +40,7 @@ test('pins a session into a band of its own, and puts it back when unpinned', as
   // Unpin from the band's copy, which is the one a reader has in front of them.
   await band.getByLabel(`more actions for ${title}`, { exact: true }).click();
   await expect(page.getByRole('menuitem').nth(1)).toHaveText('Unpin');
-  await page.getByLabel(`unpin session ${title}`, { exact: true }).click();
+  await page.getByRole('menuitem', { name: `unpin session ${title}` }).click();
 
   await expect(band).toHaveCount(0);
   await expect(rows.first()).toHaveAccessibleName(/Fix the transport race/);

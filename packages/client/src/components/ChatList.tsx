@@ -22,6 +22,7 @@ import { useSidebarTree } from "./use-sidebar-tree.js";
 import { SessionGroup } from "./SessionGroup.js";
 import { PinnedPluginBand } from "./PinnedPluginBand.js";
 import { openWorkspacePage } from "./workspacePages/route.js";
+import { useClock } from "../hooks/useClock.js";
 import { badgeLabel, pendingFor } from "./transcript/mentions.js";
 
 const STATUS: Record<string, string> = {
@@ -29,30 +30,6 @@ const STATUS: Record<string, string> = {
   ended: "bg-muted-foreground",
   error: "bg-destructive",
 };
-
-/**
- * How often the rows re-date themselves. Half a minute, so "just now" is never more than ~30s stale
- * at the one boundary a person is watching; every coarser boundary (m -> h -> d) is far enough away
- * that the same tick lands well inside it.
- */
-const CLOCK_INTERVAL_MS = 30_000;
-
-/**
- * A wall clock that ticks while it is mounted.
- *
- * `relativeTime` is computed during render, so with nothing subscribed changing - the idle sidebar,
- * which is most of the time - a row that said "just now" still said it hours later. One timer for
- * the whole list, not one per row, and it is bound to the mounted list: the sidebar unmounts this
- * section when the rail hides it, so a hidden chat section runs no timer at all.
- */
-function useClock(intervalMs: number = CLOCK_INTERVAL_MS): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(timer);
-  }, [intervalMs]);
-  return now;
-}
 
 /**
  * **The conversation list: one machine's sessions, under the projects or folders they belong to.**
@@ -255,7 +232,11 @@ export function ChatList({
             </button>
           </p>
         ) : null}
-        {groups.length === 0 && heldCount === 0 && !naming && connection === "connected" && machine !== undefined ? (
+        {/* `archivedCount === 0` as well, or a machine whose only conversations are filed says "no
+            sessions" immediately above "1 archived" -- two sentences contradicting each other about
+            the same machine. The count below is the honest answer for that state and says where
+            they went. Raised by an independent review. */}
+        {groups.length === 0 && heldCount === 0 && archivedCount === 0 && !naming && connection === "connected" && machine !== undefined ? (
           <p className="px-2 py-2 text-xs text-muted-foreground">{t("session.chatList.noSessions")}</p>
         ) : null}
         {/*
@@ -689,8 +670,10 @@ const SessionRow = memo(function SessionRow({
     you stayed. Cancelled on the way out, and on unmount, or a row scrolled out from under a pending
     timer would open a card belonging to nothing.
   */
+  const cardId = useId();
   const [cardOpen, setCardOpen] = useState(false);
   const cardTimer = useRef<ReturnType<typeof setTimeout>>();
+  const rowRef = useRef<HTMLLIElement>(null);
   const openCardSoon = () => {
     clearTimeout(cardTimer.current);
     cardTimer.current = setTimeout(() => setCardOpen(true), CARD_DELAY_MS);
@@ -699,6 +682,16 @@ const SessionRow = memo(function SessionRow({
     clearTimeout(cardTimer.current);
     setCardOpen(false);
   };
+  /**
+   * Focus **leaving the row**, as opposed to moving about inside it.
+   *
+   * `onBlurCapture` fires for every move between descendants, so tabbing from the row's button to
+   * its Pin closed the card and started a fresh 700ms timer -- the card flashed, or never returned,
+   * while focus had not left the row at all. `relatedTarget` is where focus is going; `null` means
+   * it left the document, which is a leave. Raised by an independent review.
+   */
+  const focusLeftRow = (next: EventTarget | null): boolean =>
+    !(next instanceof Node) || rowRef.current?.contains(next) !== true;
   useEffect(() => () => clearTimeout(cardTimer.current), []);
 
   /*
@@ -738,18 +731,41 @@ const SessionRow = memo(function SessionRow({
   }
 
   return (
-    <Popover open={cardOpen}>
+    /*
+      `onOpenChange` is what makes Escape work. A controlled `Popover` given no handler *requests*
+      closure and is refused by its own state, so the card sat there until the pointer moved -- and
+      supplementary content that cannot be dismissed is a trap for a reader who cannot move it out
+      of the way. Raised by an independent review.
+    */
+    <Popover open={cardOpen} onOpenChange={(open) => { if (!open) closeCard(); }}>
       <PopoverAnchor asChild>
     <li
+      ref={rowRef}
       className={shell}
       onPointerEnter={openCardSoon}
       onPointerLeave={closeCard}
-      onFocusCapture={openCardSoon}
-      onBlurCapture={closeCard}
+      onFocusCapture={(event) => {
+        // Only the arrival that came from outside the row: a move between its own controls is not a
+        // new visit, and restarting the timer on one is what made the card flash.
+        if (focusLeftRow(event.relatedTarget)) openCardSoon();
+      }}
+      onBlurCapture={(event) => {
+        if (focusLeftRow(event.relatedTarget)) closeCard();
+      }}
     >
       <button
         ref={openRef}
-        aria-describedby={pinned ? pinDescriptionId : undefined}
+        /*
+          The card is **described by** this row while it is up.
+
+          It opens on focus, and `onOpenAutoFocus` is prevented so the keyboard stays on the row --
+          which left the card as portalled content associated with nothing, announced by nothing. A
+          description is what it is: it qualifies the row rather than naming it, so it is announced
+          after the row's own sentence and does not replace it. Space-joined with the pin note, since
+          both can be true at once. Raised by an independent review.
+        */
+        aria-describedby={[pinned ? pinDescriptionId : undefined, cardOpen ? cardId : undefined]
+          .filter(Boolean).join(" ") || undefined}
         /*
           Which conversation the editor is showing, **said** rather than only painted.
           `bg-foreground/[0.16]` was the whole of the claim, so a reader who cannot see the wash had
@@ -906,6 +922,7 @@ const SessionRow = memo(function SessionRow({
         under it unclickable at exactly the moment somebody reached for it.
       */}
       <PopoverContent
+        id={cardId}
         side="right"
         align="start"
         sideOffset={8}
@@ -972,7 +989,17 @@ function RowAction({
           hid the clock and put nothing where it had been -- the row simply lost its right-hand cell.
           Both halves key on the same condition now, so they swap rather than one of them vanishing.
         */
-        "absolute top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 group-focus-within:opacity-100 group-hover:opacity-100",
+        /*
+          **`pointer-events-none` while hidden**, because `opacity-0` hides paint and nothing else.
+
+          A mouse cannot reach these without hovering the row first, so the hazard is a *touch*
+          device, where there is no hover at all: a tap on the right of a row landed on an invisible
+          Pin or Archive instead of opening the conversation -- and Archive made the row it was
+          aimed at vanish. Raised by an independent review.
+        */
+        "absolute top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 pointer-events-none",
+        "group-focus-within:pointer-events-auto group-focus-within:opacity-100",
+        "group-hover:pointer-events-auto group-hover:opacity-100",
         blocked ? "cursor-default" : "hover:bg-accent hover:text-foreground",
         offset,
         HIT_TARGET_24_POSITIONED,
