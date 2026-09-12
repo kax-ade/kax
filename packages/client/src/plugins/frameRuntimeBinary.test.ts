@@ -14,6 +14,22 @@ async function connected() {
 }
 
 describe("atomic plugin snapshots", () => {
+  it("lets a native save dialog wait longer without extending ordinary calls", async () => {
+    vi.useFakeTimers();
+    const { bridge, port } = await connected();
+    try {
+      const ordinary = bridge.call("status").catch(error => error.message);
+      let finished = false;
+      const saving = bridge.call("help.attachment.save", {}, { timeoutMs: 600_000 }).then(value => { finished = true; return value; }, error => { finished = true; return error; });
+      await vi.advanceTimersByTimeAsync(130_001);
+      expect(await ordinary).toBe("test call timed out.");
+      expect(finished).toBe(false);
+      const message = port.postMessage.mock.calls.find(([message]) => message.method === "help.attachment.save")![0];
+      port.onmessage!({ data: { nonce: message.nonce, type: "cadre-plugin-bridge.result", result: { saved: true } } });
+      await expect(saving).resolves.toEqual({ saved: true });
+    } finally { bridge.dispose(); vi.useRealTimers(); }
+  });
+
   it("posts the complete owned slice before awaiting a host reply", async () => {
     const { bridge, port } = await connected();
     try {
