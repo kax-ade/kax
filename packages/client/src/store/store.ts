@@ -721,8 +721,16 @@ export interface SessionState {
    * a session, derive its project, clear the session because that project has none remembered,
    * derive nothing), and the memory write would save settings on every tab switch.
    *
-   * So this sets the key and nothing else, and persists nothing: the key is a projection of what
-   * the editor is showing, which is re-derived the moment the window opens again.
+   * So this sets the key without touching the session, and **remembers a real project without
+   * forgetting one**: `undefined` is the state a plugin tab puts the window in, and erasing the
+   * memory there would make opening Settings cost you the project you were in.
+   *
+   * It does write selection memory, which the first version did not -- and that was a regression
+   * with a long fuse. The session slot is keyed `(scope, projectKey)`, so a restart recalls the
+   * project first and the session in it second; with nothing ever written to the project half,
+   * `recallProject` returned nothing for every user who had never used the *old* switcher, and the
+   * conversation they left open was not restored. Remembering the derived key restores exactly the
+   * behaviour the chosen key used to provide.
    */
   setDerivedProjectKey(key: string | undefined): void;
   /** Record (or, with no `failure`, clear) this session's undelivered command. */
@@ -2482,8 +2490,19 @@ export function createSessionStore(options: {
       set({ sessionEditorActive: active });
     },
     setDerivedProjectKey: (key) => {
-      if (get().activeProjectKey === key) return;
-      set({ activeProjectKey: key });
+      const s = get();
+      if (s.activeProjectKey === key) return;
+      /*
+        A cleared scope is not a forgotten one. Focusing a plugin tab means "no project right now",
+        which is a fact about the window; which project this workspace was last in is a fact about
+        the reader, and it has to survive them opening Settings.
+      */
+      if (key === undefined) {
+        set({ activeProjectKey: key });
+        return;
+      }
+      set({ activeProjectKey: key, selectionMemory: rememberProject(s.selectionMemory, s.active, key) });
+      saveSettings(currentSettings(get));
     },
     setActiveSession: (sessionId) => {
       const s = get();

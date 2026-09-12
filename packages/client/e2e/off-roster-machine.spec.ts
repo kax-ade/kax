@@ -69,31 +69,27 @@ test.describe("a machine only a session names", () => {
   });
 
   /*
-    A machine the roster never described has never reported liveness *either way*, and the switcher
-    has two words and no third. It says `offline` -- "we have not heard from it" is nearer to
-    unreachable than to reachable, and `online` is the half a reader acts on, so a box that might not
-    answer must not be offered there.
+    A machine the roster never described has never reported liveness *either way*, and the menu says
+    so in as many words.
 
-    This used to be a hollow dot on the row, whose emptiness was the whole claim: no fill, against the
-    filled grey of a genuinely offline machine and the filled green beside it. The dot went when
-    reachability became the heading (design 2026-09-02) and the heading went when the roster became a
-    menu (design 2026-09-12).
+    This used to be a hollow dot on the row, whose emptiness was the whole claim: no fill, against
+    the filled grey of a genuinely offline machine and the filled green beside it. The dot went when
+    reachability became the heading (design 2026-09-02), and the heading went when the roster became
+    a menu (design 2026-09-12) -- and for a short while in between the menu printed `online`/`offline`
+    straight off `HostGroup.online`, which is a required boolean. That reported a box as *down* on no
+    evidence at all: `online: false` on such a row means "nobody told us", which `known` is the field
+    for.
 
-    **What the dot carried has now gone with it.** Between those two designs the row still said
-    "liveness unknown" as its `title`, because a heading reading OFFLINE over a machine nobody
-    reported on is a claim the row has to walk back. The switcher's menu prints `online`/`offline`
-    from a boolean and carries no third state, so the sidebar no longer distinguishes "reported down"
-    from "never heard of". That is a real loss and it is written here rather than asserted away; the
-    three-way mark still exists on the surface that has no categories to group by
-    (`workspace/MachinesSection.tsx`). What this case holds down is the half that still has teeth:
-    the switcher must not claim such a machine is up.
+    A word can carry the third state where the colour it replaced could not, so the menu now has one.
+    What this case holds down is both halves: the third state is said, and -- the part with teeth --
+    the switcher still must not claim such a machine is up.
   */
-  test("files a machine of unknown liveness under offline rather than claiming it is up", async ({ page }) => {
+  test("says the liveness of a machine nobody reported is unknown, never that it is up", async ({ page }) => {
     await gotoScenario(page, "machine-off-roster-session");
 
     await openMenu(page);
     const entry = page.getByRole("menuitem", { name: "show DESKTOP-2ULEA0L", exact: true });
-    await expect(entry).toContainText("offline");
+    await expect(entry).toContainText("liveness unknown");
     await expect(entry).not.toContainText("online");
     // Against the machine that *did* report, so "offline" is the fixture's answer rather than the
     // only word the menu can print.

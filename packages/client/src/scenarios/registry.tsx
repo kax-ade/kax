@@ -10243,11 +10243,17 @@ export const SCENARIOS: Scenario[] = [
         leaves behind is what this shot is about.
       */
       store.getState().markMachineReached(RELAY_USER.serverId, "machine-studio");
+      /*
+        The switcher is part of this shot now, and not for decoration: the "cached" mark and the
+        machine's liveness moved onto it when the machine row was retired, so a frame with only the
+        bar and the list shows an outage with the two facts about it missing.
+      */
       return renderComponent(
         store,
         controller,
         <>
           <RelayOfflineBar />
+          <MachineSwitcher />
           <ChatList onOpenSession={() => undefined} />
         </>,
       );
@@ -11257,6 +11263,26 @@ export const SCENARIOS: Scenario[] = [
         ],
       }, RELAY_USER.serverId);
       store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-north" });
+      /*
+        One conversation per project, which this scenario did not need until the inversion and now
+        cannot do without.
+
+        "Which project is this workspace in" used to be a value you set on a control, so a fixture
+        with four empty projects could exercise the memory. The project is derived from the focused
+        session now, so *being* in a project means having opened a conversation in it -- and a
+        workspace with no sessions is one the reader can never be anywhere in. Seeding them is
+        restoring the fixture's ability to pose its own question, not widening its subject.
+      */
+      for (const [projectId, path, title] of [
+        ["daemon-org-north-atlas", "C:/work/atlas", "Atlas groundwork"],
+        ["daemon-org-north-beacon", "C:/work/beacon", "Beacon groundwork"],
+        ["daemon-org-south-cinder", "C:/work/cinder", "Cinder groundwork"],
+        ["daemon-org-south-drift", "C:/work/drift", "Drift groundwork"],
+      ] as const) {
+        seedSession(store, claudeSession(`session-${projectId}`, path, {
+          machineId: "machine-studio", projectId, name: title,
+        }));
+      }
       const scenarioController: Controller = {
         ...controller,
         async switchContext(scope) {

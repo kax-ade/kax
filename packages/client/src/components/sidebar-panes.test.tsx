@@ -258,11 +258,18 @@ describe("sidebar sections", () => {
  */
 describe("machine switcher", () => {
   /** Each roster entry in the open menu, top to bottom: the name, and the liveness word beside it. */
+  /**
+   * Read by `data-slot`, not by span position.
+   *
+   * The row grew an access mark in front of the name, and positional indexing reported the mark's
+   * empty wrapper as the machine's name -- a test that broke on a change it had no opinion about.
+   * The slots are the same convention the retired machine row used for its own cells.
+   */
   function rosterEntries(): { name: string; liveness: string }[] {
-    return screen.getAllByLabelText(/^show /).map((item) => {
-      const spans = [...item.querySelectorAll("span")];
-      return { name: spans[0]?.textContent ?? "", liveness: spans[1]?.textContent ?? "" };
-    });
+    return screen.getAllByLabelText(/^show /).map((item) => ({
+      name: item.querySelector("[data-slot='name']")?.textContent ?? "",
+      liveness: item.querySelector("[data-slot='liveness']")?.textContent ?? "",
+    }));
   }
 
   /*
