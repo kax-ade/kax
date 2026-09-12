@@ -11,8 +11,11 @@ import { openDraftPane } from "../workbench/openDraft.js";
  * caller that no longer exists (design 2026-08-28). This module stays a module because the machine
  * row's `+` is not the only caller: enrolment opens a draft the moment the relay mints an id.
  *
- * What it does not own is *the folder*. `DraftPanel` already reopens on `lastFolders[machineId]`,
- * the last folder used on that machine, so a target is all any caller has to supply.
+ * The folder is **optional** and stays that way. `DraftPanel` reopens on `lastFolders[machineId]`,
+ * the last folder used on that machine, so a machine is all a caller has to supply -- which is what
+ * the `+` beside the machine switcher does. A caller that knows better may say so: the `+` on a
+ * project heading means "a chat *here*", and passing the folder is what makes it mean that rather
+ * than reopening wherever the reader happened to be last.
  */
 
 /**
@@ -27,15 +30,20 @@ import { openDraftPane } from "../workbench/openDraft.js";
  * unrelated draft changes, and it cannot act on a `drafts` map that went stale between render and
  * click -- which here would mean resetting a draft somebody had just started typing into.
  */
-export function useOpenNewChat(): (machineId: string) => void {
+export function useOpenNewChat(): (machineId: string, path?: string) => void {
   const store = useStoreApi();
   return useCallback(
-    (machineId: string) => {
+    (machineId: string, path?: string) => {
       const state = store.getState();
       // Only when there is none. `setDraft` with an empty patch would merge nothing but still
       // rewrite the settings document, and - more to the point - "create or focus" has to be
       // *visibly* idempotent, which a store write on every click is not.
-      if (state.drafts[machineId] === undefined) state.setDraft(machineId, {});
+      //
+      // **The folder is only ever seeded on creation.** A machine that already has a draft is
+      // focused rather than reset, and overwriting its path from a heading the reader happened to
+      // press would move a half-written message into another folder behind their back -- the same
+      // reason this never resets the text.
+      if (state.drafts[machineId] === undefined) state.setDraft(machineId, path === undefined ? {} : { path });
       void openDraftPane(machineId);
     },
     [store],

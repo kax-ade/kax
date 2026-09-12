@@ -16,6 +16,16 @@ import type { ActiveScope, ContextId } from "./context.js";
 export interface SelectionMemory {
   /** {@link scopeKey} -> the `ProjectEntry.key` that workspace was last left on. */
   projects: Record<string, string>;
+  /**
+   * {@link scopeKey} -> the `machineId` that workspace was last left on.
+   *
+   * Beside `projects` rather than replacing it, because the two are still different questions
+   * even though only one of them is now a control: the sidebar *selects* a machine, and the
+   * active project is derived from whichever tab has focus. Both are per workspace for the same
+   * reason -- a machine of one relay workspace names nothing in the next, so carrying the
+   * selection across a switch would land on an id the new roster does not have.
+   */
+  machines: Record<string, string>;
   /** {@link sessionSlot} -> the `sessionId` that project was last left on. */
   sessions: Record<string, string>;
 }
@@ -27,6 +37,8 @@ export interface SelectionMemory {
  * prunes.
  */
 export const MAX_REMEMBERED_PROJECTS = 64;
+/** Rosters are small; the cap is here so one unbounded record cannot appear by omission. */
+export const MAX_REMEMBERED_MACHINES = 64;
 export const MAX_REMEMBERED_SESSIONS = 256;
 
 /**
@@ -40,7 +52,7 @@ export const MAX_REMEMBERED_SESSIONS = 256;
 const SEPARATOR = "\n";
 
 export function emptySelectionMemory(): SelectionMemory {
-  return { projects: {}, sessions: {} };
+  return { projects: {}, machines: {}, sessions: {} };
 }
 
 /**
@@ -115,6 +127,18 @@ export function recallProject(memory: SelectionMemory, scope: ActiveScope): stri
   return memory.projects[scopeKey(scope)];
 }
 
+export function rememberMachine(
+  memory: SelectionMemory,
+  scope: ActiveScope,
+  machineId: string | undefined,
+): SelectionMemory {
+  return { ...memory, machines: write(memory.machines, scopeKey(scope), machineId, MAX_REMEMBERED_MACHINES) };
+}
+
+export function recallMachine(memory: SelectionMemory, scope: ActiveScope): string | undefined {
+  return memory.machines[scopeKey(scope)];
+}
+
 export function rememberSession(
   memory: SelectionMemory,
   scope: ActiveScope,
@@ -148,10 +172,11 @@ export function recallSession(
 export function forgetContext(memory: SelectionMemory, contextId: ContextId): SelectionMemory {
   const prefix = `${contextId}${SEPARATOR}`;
   const projects = withoutPrefix(memory.projects, prefix);
+  const machines = withoutPrefix(memory.machines, prefix);
   const sessions = withoutPrefix(memory.sessions, prefix);
   // Identity when nothing matched, so a caller that publishes on change can skip the notification.
-  if (projects === memory.projects && sessions === memory.sessions) return memory;
-  return { projects, sessions };
+  if (projects === memory.projects && machines === memory.machines && sessions === memory.sessions) return memory;
+  return { projects, machines, sessions };
 }
 
 function withoutPrefix(entries: Record<string, string>, prefix: string): Record<string, string> {
@@ -172,9 +197,10 @@ function withoutPrefix(entries: Record<string, string>, prefix: string): Record<
  */
 export function loadSelectionMemory(value: unknown): SelectionMemory {
   if (!value || typeof value !== "object" || Array.isArray(value)) return emptySelectionMemory();
-  const candidate = value as { projects?: unknown; sessions?: unknown };
+  const candidate = value as { projects?: unknown; machines?: unknown; sessions?: unknown };
   return {
     projects: stringRecord(candidate.projects, MAX_REMEMBERED_PROJECTS),
+    machines: stringRecord(candidate.machines, MAX_REMEMBERED_MACHINES),
     sessions: stringRecord(candidate.sessions, MAX_REMEMBERED_SESSIONS),
   };
 }

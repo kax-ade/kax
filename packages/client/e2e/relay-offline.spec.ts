@@ -1,6 +1,6 @@
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
-import { machineNewChat } from "./_newChat.js";
+import { machineNewChat, selectMachine } from "./_newChat.js";
 
 /**
  * **A relay workspace whose relay is unreachable.**
@@ -28,31 +28,40 @@ test.describe("a relay workspace with an unreachable relay", () => {
     await expect(bar.getByRole("button", { name: "retry connecting to the relay network" })).toBeVisible();
   });
 
+  /*
+    The mark moved with the machine. There is no machine row to carry it; the switcher names the box
+    the window is scoped to, so that is where "what you are looking at is a snapshot" has to be said.
+
+    A snapshot taken while the relay was answering records `online: true`, and that is exactly the
+    claim that has stopped being checkable -- so a cached row reports **no** liveness rather than the
+    stale one it holds. `seeded` also clears `known`, which is what makes the menu say so in as many
+    words. Both halves, or the sidebar is confidently wrong about the one machine it is showing.
+  */
   test("marks the machine it can no longer reach, and dates the mark", async ({ page }) => {
     await gotoScenario(page, "relay-offline");
-    const chats = page.getByLabel("chats", { exact: true });
 
-    const cached = chats.getByRole("heading", { name: /Travel Laptop/ });
-    await expect(cached).toBeVisible();
-    await expect(chats.getByText("cached")).toBeVisible();
     /*
-      Under OFFLINE, and the row walks the heading back.
-
-      A snapshot taken while the relay was answering records `online: true`, and that is exactly the
-      claim that has stopped being checkable - so the row reports no liveness at all rather than
-      carrying the stale one, which is what puts it here. Both halves, or the pane is confidently
-      wrong about one machine in it.
+      One opening, read then clicked. Radix closes on select and restores focus asynchronously, and
+      its dismiss layer swallows a `pointerdown` that lands in that window -- so opening the menu
+      again immediately after a selection reliably opens nothing.
     */
-    await expect(
-      chats.getByRole("group", { name: "offline machines" }).getByRole("heading", { name: /Travel Laptop/ }),
-    ).toBeVisible();
-    await expect(cached).toHaveAttribute("title", "liveness unknown");
+    await page.getByLabel("Switch machine").click();
+    const entry = page.getByRole("menuitem", { name: "show Travel Laptop", exact: true });
+    await expect(entry).toContainText("liveness unknown");
+    await expect(entry).not.toContainText("online");
+    await entry.click();
+
+    const trigger = page.getByLabel("Switch machine");
+    await expect(trigger).toContainText("Travel Laptop");
+    await expect(trigger.getByText("cached")).toBeVisible();
   });
 
   test("keeps its sessions listed, because they are what the reader came back for", async ({ page }) => {
     await gotoScenario(page, "relay-offline");
+    // Scoped to the cached machine, which is where that conversation is: an outage is exactly when a
+    // reader goes looking at the box they cannot reach, and finding it empty is what this rejects.
+    await selectMachine(page, "Travel Laptop");
     const chats = page.getByLabel("chats", { exact: true });
-    // An emptied sidebar is what an outage used to amount to. The rows stay, dated.
     await expect(chats.getByRole("button", { name: /^open session Reviewed on the laptop/ })).toBeVisible();
   });
 
@@ -67,9 +76,13 @@ test.describe("a relay workspace with an unreachable relay", () => {
       `aria-disabled` rather than the native attribute, so the button keeps its place in the focus
       order and the sentence explaining the refusal can actually be read.
     */
+    await selectMachine(page, "Studio Workstation");
     const here = machineNewChat(page, "Studio Workstation");
     await expect(here).not.toHaveAttribute("aria-disabled", "true");
 
+    // One `+` exists at a time -- the one for the machine in scope -- so the pair is read by
+    // switching rather than by looking at two rows.
+    await selectMachine(page, "Travel Laptop");
     const there = machineNewChat(page, "Travel Laptop");
     await expect(there).toHaveAttribute("aria-disabled", "true");
     expect(await there.evaluate((el: HTMLButtonElement) => el.disabled)).toBe(false);

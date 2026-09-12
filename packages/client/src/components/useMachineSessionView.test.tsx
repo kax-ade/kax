@@ -78,6 +78,24 @@ describe("useMachineSessionView", () => {
     expect(screen.getByTestId("view-m-1").textContent).toBe("activity/7d");
   });
 
+  /**
+   * The grouping is a third field beside the sort and the horizon, and it reaches the document.
+   *
+   * Regression test. `setMachineSessionView` short-circuits an idempotent write, and that guard was
+   * written when a view was exactly `{ sort, window }` -- so a `groupBy`-only change from a machine
+   * still at its defaults compared equal on both fields it knew about and was dropped before it was
+   * ever written. A fresh machine is *by definition* at both defaults, which is the state every
+   * reader is in the first time they open the menu, so folder grouping was unreachable for everyone
+   * who had not already changed a sort or a horizon.
+   */
+  it("writes a grouping chosen on an otherwise-default machine", () => {
+    const store = createSessionStore();
+    const folder = { sort: "activity" as const, window: "7d" as const, groupBy: "folder" as const };
+    act(() => store.getState().setMachineSessionView("m-1", folder));
+    expect(store.getState().machineSessionViews["m-1"]).toEqual(folder);
+    expect(persisted().machineSessionViews).toEqual({ "m-1": folder });
+  });
+
   it("writes a chosen horizon to settings, and leaves the sort beside it alone", async () => {
     const user = userEvent.setup();
     render(<Probe store={createSessionStore()} machineId="m-1" />);
@@ -85,7 +103,7 @@ describe("useMachineSessionView", () => {
     await user.click(screen.getByTestId("all-m-1"));
 
     expect(screen.getByTestId("view-m-1").textContent).toBe("activity/all");
-    expect(persisted().machineSessionViews).toEqual({ "m-1": { sort: "activity", window: "all" } });
+    expect(persisted().machineSessionViews).toEqual({ "m-1": { sort: "activity", window: "all", groupBy: "project" } });
   });
 
   /**
@@ -118,9 +136,9 @@ describe("useMachineSessionView", () => {
     render(<Probe store={store} machineId="m-1" />);
 
     await user.click(screen.getByTestId("all-m-1"));
-    expect(persisted().machineSessionViews).toEqual({ "m-1": { sort: "activity", window: "all" } });
+    expect(persisted().machineSessionViews).toEqual({ "m-1": { sort: "activity", window: "all", groupBy: "project" } });
 
-    act(() => store.getState().setMachineSessionView("m-1", { sort: "activity", window: "7d" }));
+    act(() => store.getState().setMachineSessionView("m-1", { sort: "activity", window: "7d", groupBy: "project" }));
 
     expect(screen.getByTestId("view-m-1").textContent).toBe("activity/7d");
     expect(persisted().machineSessionViews).toEqual({});

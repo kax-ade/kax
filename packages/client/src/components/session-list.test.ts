@@ -1493,7 +1493,8 @@ describe("applyMachineSessionView", () => {
   const NOW = Date.parse("2026-08-27T12:00:00.000Z");
   const DAY = 24 * 60 * 60 * 1000;
   const at = (daysAgo: number): string => new Date(NOW - daysAgo * DAY).toISOString();
-  const view = (over: Partial<MachineSessionView> = {}): MachineSessionView =>
+  // The two fields `applyMachineSessionView` reads; `groupBy` decides headings, not contents.
+  const view = (over: Partial<MachineSessionView> = {}): Pick<MachineSessionView, "sort" | "window"> =>
     ({ sort: "activity", window: "7d", ...over });
   const noTranscripts = new Map<string, SessionEventMsg[]>();
   const ids = (result: SessionSummary[]): string[] => result.map((s) => s.sessionId);

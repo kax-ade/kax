@@ -3,6 +3,20 @@ import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 import { EDITOR_FILE_PATH } from "../src/scenarios/seed.js";
 
+/**
+ * Put the window in a project, the only way a reader now can: open a conversation in it.
+ *
+ * There is no project selector. The scope chain is machine-then-project and the active project is
+ * derived from the focused session tab, so "switch project" is a consequence of opening a chat
+ * somewhere else rather than a control you press. The group carries the project's name, so this
+ * addresses the rows under one heading rather than guessing at DOM adjacency.
+ */
+async function enterProject(page: import("@playwright/test").Page, project: string): Promise<void> {
+  await page.getByRole("group", { name: project, exact: true })
+    .getByRole("button", { name: /^open session / }).first().click();
+}
+
+
 test("Godot Play runs and restarts through the real sandboxed frame and clips native bounds", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -38,7 +52,8 @@ test("Godot's native layer hides behind host menus and a closing frame stops its
   const frame = iframe.contentFrame();
   await frame.getByRole("button", { name: "▶ 运行", exact: true }).click();
   await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.filter(call => call.method === "viewport").at(-1)?.rect?.visible)).toBe(true);
-  await page.getByRole("button", { name: "active workspace", exact: true }).click();
+  // Any menu will do: the subject is the native layer going behind host chrome, not which menu.
+  await page.getByRole("button", { name: "Switch machine", exact: true }).click();
   await expect(page.getByRole("menu")).toBeVisible();
   await expect.poll(async () => page.evaluate(() => window.__cadreGodotPlayFixture!.nativeCalls.filter(call => call.method === "viewport").at(-1)?.rect?.visible)).toBe(false);
   await page.keyboard.press("Escape");
@@ -115,14 +130,23 @@ for (const scope of ["session", "project"] as const) test(`${scope}: switching t
 test("project sidebar keeps different checkouts and their native runs isolated, then revokes on connection change", async ({ page }) => {
   await gotoScenario(page, "buddy-godot-play-project");
 
-  await expect(page.getByRole("region", { name: "chats", exact: true }).getByRole("button", { name: /open session/ })).toHaveCount(0);
+  /*
+    No conversation in the project the plugin opens in, which is what "without a chat" means here.
+
+    It used to be no conversation *anywhere*. The second project has one now, and must: the window's
+    project is derived from the focused conversation, so a project holding none can never be the one
+    the window is in -- and the switch this test makes below would have nothing to make it with.
+    Scoped to `cadre` rather than relaxed, so the premise is still asserted where it applies.
+  */
+  await expect(
+    page.getByRole("group", { name: "cadre", exact: true }).getByRole("button", { name: /^open session / }),
+  ).toHaveCount(0);
   const open = () => openPluginEditor(page, "Godot Play");
   await open();
   const original = page.locator('iframe[title="Godot Play"]').first();
   await original.contentFrame().getByRole("button", { name: "▶ 运行", exact: true }).click();
   await expect(original.contentFrame().locator("main")).toHaveAttribute("data-state", "running");
-  await page.getByRole("button", { name: "active workspace", exact: true }).click();
-  await page.getByRole("menuitem", { name: /Other Game/ }).click();
+  await enterProject(page, "Other Game");
   await open();
   await expect(page.locator('iframe[title="Godot Play"]')).toHaveCount(2);
   const other = page.locator('iframe[title="Godot Play"]').nth(1);

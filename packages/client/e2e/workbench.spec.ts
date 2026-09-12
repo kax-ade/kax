@@ -682,14 +682,21 @@ test.describe("project roots in the workspace", () => {
  * design. Radix opens its menu on `pointerdown`, which Playwright's `click`
  * dispatches.
  */
+/**
+ * Put the window in a project, **the only way a user now can**: focus a session that belongs to it.
+ *
+ * There is no project selector any more. The scope chain is machine-then-project, and the active
+ * project is derived from whichever session tab has focus -- so "switch project" is not a control
+ * you press, it is a consequence of opening a conversation somewhere else. Driving it through the
+ * row is therefore not a workaround for a missing button; it *is* the gesture, and a test that
+ * poked the store instead would no longer be testing what a reader can do.
+ *
+ * The group carries the project's name (`role="group"`), so this addresses the rows under one
+ * heading rather than relying on DOM adjacency between an `h3` and the list after it.
+ */
 async function selectProject(page: Page, name: string): Promise<void> {
-  // Only once the previous menu has actually gone. Radix closes on `onSelect` and restores focus
-  // to the trigger asynchronously, and its dismiss layer swallows a `pointerdown` that lands
-  // during that window - so a second switch in one test silently opens nothing and the item wait
-  // times out with the menu closed.
-  await expect(page.locator("[role='menu']")).toHaveCount(0);
-  await page.getByLabel("active workspace").click();
-  await page.getByLabel(`select project ${name}`).click();
+  await page.getByRole("group", { name, exact: true })
+    .getByRole("button", { name: /^open session / }).first().click();
 }
 
 test.describe("behaviour parity with the deleted dock", () => {

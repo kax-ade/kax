@@ -15,7 +15,7 @@ import { gotoScenario } from "./_ready";
 
 /** The one door onto all of this: the sidebar dropdown, which now names the workspace. */
 async function openMenu(page: import("@playwright/test").Page): Promise<void> {
-  await page.getByLabel("active workspace").click();
+  await page.getByLabel("Switch machine").click();
   await expect(page.getByRole("menuitem", { name: "workspace settings" })).toBeVisible();
 }
 
@@ -33,7 +33,7 @@ const settingsPage = (page: import("@playwright/test").Page) =>
  */
 test("the window has no connection header left", async ({ page }) => {
   await gotoScenario(page, "relay-disconnected");
-  await expect(page.getByLabel("active workspace")).toBeVisible();
+  await expect(page.getByLabel("Switch machine")).toBeVisible();
 
   await expect(page.getByText("Gear Cadre")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Disconnect" })).toHaveCount(0);

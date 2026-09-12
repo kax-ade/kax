@@ -9,26 +9,17 @@ import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24_POSITIONED } from "./ui/hit-target.js";
 import { useChatListModel } from "./use-chat-list.js";
-import { MachineSection } from "./MachineSection.js";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu.js";
 import { setDoneReason, useIsSessionObserver } from "./session-done.js";
 import { AddThisMachineCallout } from "./AddThisMachine.js";
 import { openDraftPane } from "../workbench/openDraft.js";
 import { useEnrolThisMachine } from "../daemon/useEnrolThisMachine.js";
-import { applyMachineSessionView, categorizeHosts, lastActivityAt, relativeTime, sessionTitle } from "./session-list.js";
+import { lastActivityAt, relativeTime, sessionTitle } from "./session-list.js";
 import { useMachineSessionView } from "./useMachineSessionView.js";
-import type { HostGroup } from "./session-list.js";
+import { useSidebarTree } from "./use-sidebar-tree.js";
+import { SessionGroup } from "./SessionGroup.js";
+import { PinnedPluginBand } from "./PinnedPluginBand.js";
 import { badgeLabel, pendingFor } from "./transcript/mentions.js";
-
-/**
- * The ONLINE / OFFLINE headings over the machine roster.
- *
- * Quieter than the machines under it and louder than nothing, which is the whole job: it is the CHATS
- * heading's own type (`text-[10px] uppercase tracking-wider text-muted-foreground`) one level in, so
- * the sidebar has two sizes of label rather than three. `px-2` lines the word up with the machine
- * names below it instead of with the section title above, because the group it opens is the rows.
- */
-const CATEGORY_HEADING = "px-2 pt-1 text-[10px] uppercase tracking-wider text-muted-foreground";
 
 const STATUS: Record<string, string> = {
   running: "bg-ok",
@@ -61,13 +52,19 @@ function useClock(intervalMs: number = CLOCK_INTERVAL_MS): number {
 }
 
 /**
- * The conversation list, scoped to the project the switcher above it selects and grouped by the
- * machine each session runs on.
+ * **The conversation list: one machine's sessions, under the projects or folders they belong to.**
  *
- * Deliberately one line and no path: within one project every session shares the checkout, so a
- * path on the row is a column of identical text. What differs is what the session is about and when
- * it last moved, and both fit on one line - which doubles how many conversations the sidebar shows
- * without scrolling.
+ * The scope chain above it is workspace (the rail) then machine (`MachineSwitcher`), so everything
+ * here belongs to one box and the headings are free to be projects. That is the 2026-09-12 exchange:
+ * the machine used to be the heading and the project used to be the filter, which meant a
+ * single-machine user -- the normal case -- got one heading over an undifferentiated list.
+ *
+ * Rows are deliberately one line and carry no path. Within a group every session shares a checkout,
+ * so a path per row is a column of identical text; the path is said once, on the group's card, which
+ * is also the only place it can say *all* of them for a project that spans several folders.
+ *
+ * The ONLINE / OFFLINE headings are gone with the roster that needed them -- liveness is now a word
+ * per row inside the switcher's menu, which is where a reader chooses between machines.
  */
 export function ChatList({
   onOpenSession,
@@ -76,22 +73,24 @@ export function ChatList({
   onOpenSession: (sessionId: string) => void;
   /**
    * False when the list is a VS Code view pane: the pane already draws a
-   * collapsible "CHATS" header, so ours would be the same word twice.
+   * collapsible "CHATS" header, so ours would be the same word twice. That is the production path,
+   * so the `<h2>` below renders only in the scenario frames and component tests, where there is no
+   * pane to name the region.
    */
   heading?: boolean;
 }) {
   const t = useT();
   /*
-    The offer to add *this* machine, and the click that fulfils it (#51). Held here rather than inside
-    `useChatListModel` because the switcher reads that model too, and a second copy of this hook would
-    give the two surfaces two `busy` latches and two error slots for one act.
+    The offer to add *this* machine, and the click that fulfils it (#51). Held here rather than
+    inside the tree hook because the switcher reads the roster too, and a second copy of this hook
+    would give the two surfaces two `busy` latches and two error slots for one act.
   */
   const enrolment = useEnrolThisMachine({ label: t("session.chatList.thisMachine") });
-  const { active, entries, hosts } = useChatListModel();
-  /*
-    Unsent chats, one per machine. Read here rather than inside `SessionRow` so a successful
-    enrollment and the draft it opens are decided in the same render from the same value.
-  */
+  const now = useClock();
+  const { machine, groups, pinnedSessions: pinnedRows, naming, heldCount } = useSidebarTree(now);
+  // For the first-run advice below, which asks about *projects* rather than about this machine.
+  const { entries } = useChatListModel();
+  const view = useMachineSessionView(machine?.machineId ?? "");
   const drafts = useSessionState((s) => s.drafts);
   const setDraft = useSessionState((s) => s.setDraft);
   const transcripts = useSessionState((s) => s.transcripts);
@@ -99,95 +98,68 @@ export function ChatList({
   // the session was in when it arrived, which only the store saw. See `lastActivityAt`.
   const liveEventAt = useSessionState((s) => s.liveEventAt);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
-  /*
-    The editor area shows one thing, so the sidebar highlights one row. When that thing is a draft
-    the session marker is deliberately left alone -- clearing it would delete this project's
-    selection memory, and coming back from a new chat would land nowhere -- so the two are resolved
-    here instead: a live draft marker wins, and the session rows go quiet behind it.
-  */
   const activeDraftMachineId = useSessionState((s) => s.activeDraftMachineId);
   /*
-    ...but only when that draft has a row here to take the highlight. The marker is set the moment
-    the editor says a draft tab became active, which is *before* the panel mounts and mints the
-    draft, and it names a machine this list may not even be drawing under the current project. Both
-    cases would otherwise read as "nothing is selected" while something plainly is.
+    The @-mention badges, and *this reader's* own id to filter them by. `mention.state` carries a map
+    for everybody in the session rather than an addressed count, because the daemon broadcasts it;
+    picking your own row out of it is the client's job and this is where it happens.
   */
-  const draftIsListed =
-    activeDraftMachineId !== undefined &&
-    drafts[activeDraftMachineId] !== undefined &&
-    hosts.some((host) => host.machineId === activeDraftMachineId);
+  const mentions = useSessionState((s) => s.mentions);
+  const viewerUserId = useSessionState((s) => s.userId);
   /**
    * Whether the emptiness below is a fact or an absence of facts.
    *
    * The projects and the sessions both arrive over the socket, so before it is open the entry count
    * is zero for a reason that has nothing to do with what exists - and the advice keyed on it told a
-   * first-run user to add a project they may well already have. A disconnected sidebar knows nothing
-   * and has to say that instead.
+   * first-run user to add a project they may well already have.
    */
   const connection = useSessionState((s) => s.connection);
-  const now = useClock();
+
   /*
-    Display order, computed from `hosts` rather than baked into it. `hosts` keeps its build order for
-    the consumers that read it positionally; how a sidebar chooses to stack rows is this file's
-    business. The enrollment callout is deliberately not part of these machine categories.
+    The editor area shows one thing, so the sidebar highlights one row. When that thing is a draft
+    the session marker is deliberately left alone -- clearing it would delete this machine's
+    selection memory -- so the two are resolved here instead: a live draft marker wins, and the
+    session rows go quiet behind it.
   */
-  const machines = useMemo(() => categorizeHosts(hosts), [hosts]);
+  const draftIsListed =
+    machine !== undefined
+    && activeDraftMachineId === machine.machineId
+    && drafts[machine.machineId] !== undefined;
+  const highlight = draftIsListed ? undefined : activeSessionId;
+
   /**
-   * One machine, wherever its category put it.
+   * One row, wherever it is drawn.
    *
-   * A function rather than a component because everything it closes over -- the drafts, the clock,
-   * and the active markers -- belongs to this render and would otherwise be threaded through a
-   * wrapper that adds nothing. It is called from the online and offline groups, so one rendering
-   * keeps their rows in step.
-   *
-   * No hooks in here, and there must not be: it runs a variable number of times per render.
-   * `MachineSection` and `MachineSessions` are real components, so the hooks they need are their own.
+   * A function rather than a component because everything it closes over -- the clock, the
+   * transcripts and the active marker -- belongs to this render. Shared by the pinned band and the
+   * groups so a session cannot look different in the two places it appears.
    */
-  const renderHost = (host: HostGroup) => (
-    <MachineSection
-      key={host.machineId}
-      host={host}
-    >
-      <MachineSessions
-        host={host}
-        transcripts={transcripts}
-        liveEventAt={liveEventAt}
-        now={now}
-        activeSessionId={draftIsListed ? undefined : activeSessionId}
-        hasDraft={drafts[host.machineId] !== undefined}
-        draftActive={activeDraftMachineId === host.machineId}
-        onOpenSession={onOpenSession}
-      />
-    </MachineSection>
+  const row = (session: SessionSummary) => (
+    <SessionRow
+      key={session.sessionId}
+      session={session}
+      title={sessionTitle(session, transcripts)}
+      when={relativeTime(lastActivityAt(session, transcripts, liveEventAt), now)}
+      active={session.sessionId === highlight}
+      mentions={pendingFor(mentions.get(session.sessionId), viewerUserId)}
+      onOpenSession={onOpenSession}
+    />
   );
+
+  const shown = groups.reduce((total, group) => total + group.sessions.length, 0);
 
   return (
     /**
      * `min-w-0`, and it is what makes every `truncate` below work at all.
      *
      * In the scenario frame this section is a child of a fixed-width column, so its width was
-     * decided for it and the rows truncated. In the *real* sidebar it is portaled into VS Code's
-     * `.view-pane-content`, which the pane sets to `display: flex; align-items: stretch` in a **row**
-     * direction - so this becomes a flex item, and a flex item's default `min-width: auto` refuses to
-     * shrink below its own min-content width. Its min-content width is the longest chat title, since
-     * `truncate`'s `white-space: nowrap` makes a title unbreakable. Measured in Chromium: a 287px
-     * pane held a 799px section, so the title ran under the editor and the time and the row's action
-     * menu were pushed clean off the pane. Nothing inside could fix it - `truncate` can only
-     * ellipsize against a width, and there was no width to ellipsize against.
-     *
-     * `min-w-0` restores the width: the section shrinks to the pane's 287px, the rows are handed a
-     * bound, and the elastic title cell gives way while everything `shrink-0` to its right stays put.
-     * A no-op in the block and column-flex parents this component has elsewhere.
+     * decided for it. In the *real* sidebar it is portaled into VS Code's `.view-pane-content`,
+     * which the pane sets to `display: flex` in a **row** direction -- so this becomes a flex item,
+     * and a flex item's default `min-width: auto` refuses to shrink below its own min-content width.
+     * That width is the longest chat title, since `truncate`'s `white-space: nowrap` makes a title
+     * unbreakable. Measured in Chromium: a 287px pane held a 799px section.
      */
     <section aria-label={t("session.chatList.sectionAria")} className="flex min-h-0 min-w-0 flex-auto flex-col">
-      {/*
-        A word, and no control beside it.
-
-        This row carried a `+` that started a chat on a machine it *inferred*, because the CHATS row
-        names none. That inference is gone: a chat runs somewhere, so the control that starts one
-        lives on the machine row that says where (design 2026-08-28). The workbench's own pane title
-        no longer contributes one either -- see the deleted `chatsViewActions`.
-      */}
       {heading ? (
         <h2 className="truncate px-3 pb-1 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">
           {t("session.chatList.heading")}
@@ -207,14 +179,30 @@ export function ChatList({
             }}
           />
         ) : null}
-        {/* Guidance, not a second control. "Add project" has exactly one home - the project menu -
+        {/* The two curated bands, plugins over sessions. Each draws nothing at all when empty, so a
+            fresh install sees exactly the list it saw before pinning existed. */}
+        <PinnedPluginBand machineId={machine?.machineId} />
+        {pinnedRows.length > 0 ? (
+          <section aria-label={t("session.chatList.pinnedSessionsAria")} className="mb-1">
+            <BandHeading label={t("session.chatList.pinnedSessionsHeading")} />
+            <ul>{pinnedRows.map(row)}</ul>
+          </section>
+        ) : null}
+        {/* The unsent chat, above the groups and never sorted among them: it is the newest thing on
+            this machine by construction and it is not a conversation yet, so it does not compete for
+            a position in an activity-ordered list. It belongs to the machine rather than to any one
+            project, which is why it is not inside a group. */}
+        {machine !== undefined && drafts[machine.machineId] !== undefined ? (
+          <ul>
+            <DraftRow machineId={machine.machineId} machineName={machine.name} active={draftIsListed} />
+          </ul>
+        ) : null}
+        {/* Guidance, not a second control. "Add project" has exactly one home - the machine menu -
             and a sidebar that says nothing at all leaves a first-run user with no way to guess it.
-            It moved here from the retired Projects pane, which was the only surface that said it.
 
             Keyed on "nothing is *registered*", not "there are no entries", because the case that
             needs the advice most is the one where entries exist anyway: a machine whose sessions
-            were all discovered on disk shows an inferred directory per cwd, and testing the entry
-            count would hide the pointer from precisely the user who has never added a project. */}
+            were all discovered on disk shows an inferred directory per cwd. */}
         {connection !== "connected" && entries.length === 0 ? (
           <p aria-label={t("session.chatList.unavailableAria")} className="px-2 py-3 text-xs text-muted-foreground">
             {connection === "connecting" || connection === "reconnecting"
@@ -225,58 +213,74 @@ export function ChatList({
           <p className="px-2 py-3 text-xs text-muted-foreground">
             {t("session.chatList.noProjects")}
           </p>
-        ) : hosts.every((host) => host.sessions.length === 0) ? (
-          /* Keyed on the sessions rather than on `hosts`, which is no longer the same question: a
-             host is listed for a machine the project *could* run on, so an untouched project draws a
-             row and a `+` per machine and would otherwise say nothing about being empty. */
+        ) : null}
+        {groups.map((group) => (
+          <SessionGroup key={group.key} group={group} machine={machine}>
+            {group.sessions.map(row)}
+          </SessionGroup>
+        ))}
+        {/*
+          Being read, not empty. Ahead of the horizon's message below and outranking it, because a
+          row held back for naming is hidden by *this* and not by the window -- offering to widen the
+          window would be an explanation that is simply untrue, attached to a button that would not
+          help. Says nothing once anything is on screen.
+        */}
+        {shown === 0 && naming ? (
+          <p role="status" className="flex items-center gap-1.5 px-2 py-1.5 text-[11px] text-muted-foreground">
+            <span aria-hidden className="animate-pulse motion-reduce:animate-none">{"✻"}</span>
+            <span className="min-w-0 truncate">{t("session.chatList.naming")}</span>
+          </p>
+        ) : null}
+        {/*
+          The horizon hid everything it had. Only when the machine *has* sessions and the window is
+          what is hiding them - a machine with nothing at all gets the sentence below instead, and
+          saying both would be two explanations for one empty space. The button is the fix rather
+          than a hint at where the fix lives, because pointing at a control four pixels away would be
+          worse than doing it.
+        */}
+        {shown === 0 && !naming && heldCount > 0 && view.window !== "all" ? (
+          <p className="flex items-center gap-1.5 px-2 py-1.5 text-[11px] text-muted-foreground">
+            <span className="min-w-0 truncate">
+              {t(view.window === "7d" ? "session.chatList.windowEmpty7d" : "session.chatList.windowEmpty1m")}
+            </span>
+            <button
+              type="button"
+              className={`shrink-0 rounded px-1 py-0.5 underline underline-offset-2 hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
+              onClick={() => view.setWindow("all")}
+            >
+              {t("session.chatList.windowShowAll")}
+            </button>
+          </p>
+        ) : null}
+        {groups.length === 0 && heldCount === 0 && !naming && connection === "connected" && machine !== undefined ? (
           <p className="px-2 py-2 text-xs text-muted-foreground">{t("session.chatList.noSessions")}</p>
-        ) : null}
-        {/* **The roster, stacked by liveness rather than dotted with it** (design 2026-09-02).
-
-            The headings are emitted here rather than inside `MachineSection` for a structural reason,
-            not a stylistic one: that component owns a `<div>` holding its `<h3>` and its `<ul>`, and
-            two of its tests assert that nothing else is in there. A heading rendered as a sibling of
-            the row it labels would live in the block belonging to *one* machine while naming a group
-            of them, which is wrong in the DOM before it is wrong in a test.
-
-            `role="group"` rather than a heading level. The pane above is an `<h2>` and every machine
-            is an `<h3>`; slotting a third level between them would push every row to `<h4>` and
-            rewrite every `getByRole("heading", { level: 3 })` in the suite to buy an announcement a
-            labelled group already makes. The visible word is `aria-hidden` beside it so the group is
-            named once rather than twice.
-
-            **Only non-empty categories draw.** A single-machine local user has no offline machines
-            and an OFFLINE heading over nothing would be a question with no answer under it; the
-            surviving ONLINE heading still earns its place, because it is what says the other category
-            exists at all.
-
-            **A machine that changes liveness remounts**, and that is a cost of grouping rather than
-            an oversight. Its `key` is stable, but its DOM *parent* is not: React reconciles by key
-            within a parent, so crossing from one wrapper to the other unmounts `MachineSection` and
-            mounts a fresh one. It loses that row local state -- an open context menu, and focus if it
-            was inside the row -- on an event the reader did not cause. Before the split a flip only
-            repainted a dot.
-
-            Kept anyway, because the alternatives are worse than the symptom. One flat parent with
-            the headings as siblings would reconcile, but then the group has no element to be, and
-            `aria-owns` buys the announcement back by hand-maintaining an id list -- a much larger
-            thing to get wrong. And the row is *moving between two places on screen* by design: a
-            reader watching a machine drop off sees it jump regardless, so the menu closing with it
-            is nearer to right than to surprising. Revisit if liveness ever flaps. */}
-        {machines.online.length > 0 ? (
-          <div role="group" aria-label={t("session.chatList.categoryOnlineAria")}>
-            <p aria-hidden className={CATEGORY_HEADING}>{t("session.chatList.categoryOnline")}</p>
-            {machines.online.map(renderHost)}
-          </div>
-        ) : null}
-        {machines.offline.length > 0 ? (
-          <div role="group" aria-label={t("session.chatList.categoryOfflineAria")}>
-            <p aria-hidden className={CATEGORY_HEADING}>{t("session.chatList.categoryOffline")}</p>
-            {machines.offline.map(renderHost)}
-          </div>
         ) : null}
       </div>
     </section>
+  );
+}
+
+/**
+ * The word over a pinned band, with the pin that says the band is curated.
+ *
+ * The heading reads `Plugins` / `Sessions` rather than `Pinned plugins` / `Pinned sessions`: the
+ * bands name what is in them, and the glyph carries the qualifier once instead of twice in words.
+ * It is `aria-hidden` because the `<section>` around it is already labelled "pinned plugins" /
+ * "pinned sessions", so a screen reader hears the qualifier in the name of the region.
+ */
+function BandHeading({ label }: { label: string }) {
+  const t = useT();
+  return (
+    // `title` on the paragraph rather than on the glyph: lucide icons render an `<svg>` and take no
+    // `title` prop, and the tooltip belongs to the whole heading anyway.
+    <p
+      aria-hidden
+      title={t("session.chatList.pinnedBandTitle")}
+      className="flex items-center gap-1 px-2 pt-1 text-[10px] uppercase tracking-wider text-muted-foreground"
+    >
+      <Pin className="h-2.5 w-2.5" />
+      {label}
+    </p>
   );
 }
 
@@ -293,138 +297,6 @@ export function ChatList({
  * has not happened yet, and inventing "just now" for a draft would put it in the same visual class as
  * a conversation that is actually moving.
  */
-/**
- * One machine's rows: its draft, then the sessions its own view lets through.
- *
- * A component rather than the body of a `map`, because the per-machine order and horizon come from
- * a hook and a hook cannot be called in a loop. Which is the right shape anyway: the list under a
- * machine now depends on that machine's own state, so a change to one machine's window re-renders
- * one of these rather than the whole sidebar.
- */
-function MachineSessions({
-  host,
-  transcripts,
-  liveEventAt,
-  now,
-  activeSessionId,
-  hasDraft,
-  draftActive,
-  onOpenSession,
-}: {
-  host: HostGroup;
-  transcripts: Map<string, SessionEventMsg[]>;
-  liveEventAt: Map<string, string>;
-  now: number;
-  /** The open session, or `undefined` when a draft holds the highlight instead. */
-  activeSessionId: string | undefined;
-  hasDraft: boolean;
-  draftActive: boolean;
-  onOpenSession: (sessionId: string) => void;
-}) {
-  const t = useT();
-  const { sort, window, setWindow } = useMachineSessionView(host.machineId);
-  const pinnedSessions = useSessionState((s) => s.pinnedSessions);
-  /*
-    The @-mention badges, and *this reader's* own id to filter them by.
-
-    `mention.state` carries a map for everybody in the session rather than an addressed count, because
-    the daemon broadcasts it (see the protocol's `MentionState`); picking your own row out of it is
-    the client's job and this is where it happens.
-  */
-  const mentions = useSessionState((s) => s.mentions);
-  const viewerUserId = useSessionState((s) => s.userId);
-  /*
-    `activeSessionId` is passed as the session to keep regardless of the horizon - see
-    `applyMachineSessionView`. Note this is the *open* session rather than the highlighted one: when
-    a draft holds the highlight the caller sends `undefined`, so a month-old session that happens to
-    still be open elsewhere is not pinned into a list that has stopped pointing at it.
-  */
-  const sessions = applyMachineSessionView(
-    host.sessions, { sort, window }, transcripts, liveEventAt, now, activeSessionId, pinnedSessions,
-  );
-  /*
-    Rows the daemon has not yet named, which `applyMachineSessionView` is holding back so that none
-    of them appears as its folder and renames itself a moment later.
-
-    Needed here because the horizon's own empty state below would otherwise explain their absence
-    wrongly: "no sessions in the last 7 days", beside a button offering to widen a window that is
-    not what hid them. A machine whose conversations are merely being read is a machine that is
-    busy, not one that is empty.
-  */
-  const naming = host.sessions.some((session) => session.titlePending === true);
-
-  return (
-    <>
-      {/*
-        The draft, above the sessions and never sorted among them.
-
-        It is the newest thing under this machine by construction and it is not a conversation
-        yet, so it does not compete for a position in an activity-ordered list. When the spawn
-        lands the controller retires the draft and the roster already holds the real session, so
-        this row is *replaced in place* by that session's own - which is why the two are
-        deliberately drawn at the same indent and the same height.
-
-        Above the horizon as well as above the sort: a draft has no last response to measure, and a
-        new chat vanishing the moment it is created would be the filter contradicting the button
-        that made it.
-      */}
-      {hasDraft ? (
-        <DraftRow machineId={host.machineId} machineName={host.name} active={draftActive} />
-      ) : null}
-      {sessions.map((session) => (
-        <SessionRow
-          key={session.sessionId}
-          session={session}
-          title={sessionTitle(session, transcripts)}
-          when={relativeTime(lastActivityAt(session, transcripts, liveEventAt), now)}
-          active={session.sessionId === activeSessionId}
-          mentions={pendingFor(mentions.get(session.sessionId), viewerUserId)}
-          onOpenSession={onOpenSession}
-        />
-      ))}
-      {/*
-        The horizon hid everything it had.
-
-        Only when the machine *has* sessions and the window is what is hiding them - a machine with
-        nothing at all is the list's own `noSessions` sentence, one level up, and saying both would
-        be two different explanations for one empty space. The button is the fix rather than a hint
-        at where the fix lives, because the control that caused this is four pixels above it and
-        pointing at it would be worse than doing it.
-      */}
-      {/*
-        Being read, not empty. Ahead of the horizon's message below and outranking it, because a row
-        held back for naming is hidden by *this* and not by the window — offering to widen the
-        window would be an explanation that is simply untrue, attached to a button that would not
-        help. Says nothing once anything is on screen: a machine listing nine conversations while a
-        tenth is read does not need a note about the tenth.
-      */}
-      {sessions.length === 0 && naming ? (
-        <li
-          role="status"
-          className="flex items-center gap-1.5 px-2 py-1.5 pl-9 text-[11px] text-muted-foreground"
-        >
-          <span aria-hidden className="animate-pulse motion-reduce:animate-none">{"✻"}</span>
-          <span className="min-w-0 truncate">{t("session.chatList.naming")}</span>
-        </li>
-      ) : null}
-      {sessions.length === 0 && !naming && host.sessions.length > 0 && window !== "all" ? (
-        <li className="flex items-center gap-1.5 px-2 py-1.5 pl-9 text-[11px] text-muted-foreground">
-          <span className="min-w-0 truncate">
-            {t(window === "7d" ? "session.chatList.windowEmpty7d" : "session.chatList.windowEmpty1m")}
-          </span>
-          <button
-            type="button"
-            className={`shrink-0 rounded px-1 py-0.5 underline underline-offset-2 hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
-            onClick={() => setWindow("all")}
-          >
-            {t("session.chatList.windowShowAll")}
-          </button>
-        </li>
-      ) : null}
-    </>
-  );
-}
-
 function DraftRow({
   machineId,
   machineName,
@@ -804,6 +676,15 @@ const SessionRow = memo(function SessionRow({
       <button
         ref={openRef}
         aria-describedby={pinned ? pinDescriptionId : undefined}
+        /*
+          Which conversation the editor is showing, **said** rather than only painted.
+          `bg-foreground/[0.16]` was the whole of the claim, so a reader who cannot see the wash had
+          no way to tell the open row from its neighbours -- in a list whose entire job is to say
+          where you are. `aria-current="page"` is the same word `SessionViewSwitch` uses for the
+          view you are on, and it is not `disabled`: the open row must stay clickable, because
+          clicking it is how you get back to it from a plugin tab.
+        */
+        aria-current={active ? "page" : undefined}
         type="button"
         /* The label carries what the row shows. A flat `open session ${title}` **replaces** the
            button's children, so the timestamp and the status dot inside it - the two facts that

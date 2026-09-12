@@ -126,7 +126,7 @@ test("the next Tab continues from the opener rather than the top of the app", as
 test.describe("a dialog opened from a menu item that unmounts", () => {
   test("returns focus to the menu's trigger rather than to the body", async ({ page }) => {
     await gotoScenario(page, "local-boot");
-    await page.getByRole("button", { name: "active workspace" }).click();
+    await page.getByRole("button", { name: "Switch machine" }).click();
     await page.getByRole("menuitem", { name: "add project" }).click();
     await expect(page.getByRole("dialog")).toBeVisible();
 
@@ -134,6 +134,6 @@ test.describe("a dialog opened from a menu item that unmounts", () => {
     const focused = await focusAfterClose(page);
 
     expect(focused.tag, `focus landed on <${focused.tag}>`).not.toBe("BODY");
-    expect(focused.label).toBe("active workspace");
+    expect(focused.label).toBe("Switch machine");
   });
 });

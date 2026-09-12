@@ -2,15 +2,16 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
 /**
- * **The machine's name opens its settings, and the settings carry the view controls.**
+ * **The machine switcher opens the machine's settings, and the settings carry the view controls.**
  *
- * Those two sentences are one claim, and it is the claim that makes removing the row's `⋯`
- * defensible. The order and horizon used to live only behind a control that appeared on hover and
- * a `contextmenu` event that touch devices do not produce -- #529's finding, and the reason the `⋯`
- * came back. Design 2026-08-30 removes it again on the grounds that the name is a plain button and
- * the page behind it holds everything the menu held. If either half of that stopped being true, the
- * controls would be mouse-only again and nothing in the unit suites would say so: they can assert
- * that a click *asks* for a route, but not that a route lands somewhere with the controls on it.
+ * Those two sentences are one claim, and it is the claim that keeps the order and the horizon from
+ * being mouse-only trivia buried in a popover. They used to live only behind a control that appeared
+ * on hover and a `contextmenu` event that touch devices do not produce -- #529's finding. Design
+ * 2026-08-30 answered that by making the machine's *name* on its row a button; design 2026-09-12
+ * deleted the row outright, so the route in is the switcher's own `Machine settings…`. If either
+ * half of that stopped being true, the controls would be reachable only from a dropdown again and
+ * nothing in the unit suites would say so: they can assert that a click *asks* for a route, but not
+ * that a route lands somewhere with the controls on it.
  *
  * Driven through the real sidebar rather than by rendering the page directly, which is exactly what
  * the `machine-settings-*` scenarios do and why they cannot make this claim.
@@ -18,20 +19,26 @@ import { gotoScenario } from "./_ready";
  * Its own file, small on purpose: CI shards `e2e/` by file. Nothing here is stored, so it stays
  * `fullyParallel`.
  */
-test("the machine name opens settings, and View carries the order and horizon", async ({ page }) => {
+test("the switcher opens machine settings, and View carries the order and horizon", async ({ page }) => {
   // The **whole app**, not `sidebarFrame()`: `WorkspacePageHost` is mounted in `AppShell`, so a
   // sidebar-only scenario would set the route and paint nothing, and this test would be asserting
   // against the scenario's frame rather than against the product.
   await gotoScenario(page, "machine-settings-from-row");
 
-  const header = page.getByRole("heading", { level: 3, name: /STUDIO WORKSTATION/i });
-  await expect(header).toBeVisible();
+  const trigger = page.getByLabel("Switch machine");
+  await expect(trigger).toContainText("Studio Workstation");
+  /*
+    And the machine is *only* the switcher. A `<h3>` naming it would mean the old machine heading had
+    survived the inversion beside its replacement -- two surfaces claiming the same scope, with the
+    settings route ambiguous between them. Paired with the positive assertion above so the absence
+    cannot pass by the sidebar having failed to render at all.
+  */
+  await expect(page.getByRole("heading", { level: 3, name: /STUDIO WORKSTATION/i })).toHaveCount(0);
 
-  // Nothing on the row opens a menu any more. Scoped past the 0x0 `aria-hidden` anchor the context
-  // menu positions against, which carries `aria-haspopup` and is not a control.
-  await expect(header.getByRole("button", { name: /^more actions for/ })).toHaveCount(0);
-
-  await header.getByRole("button", { name: "settings for Studio Workstation" }).click();
+  await trigger.click();
+  await expect(page.getByRole("menu").first()).toBeVisible();
+  await page.getByRole("menuitem", { name: "Machine settings…" }).click();
+  await expect(page.getByRole("menu")).toHaveCount(0);
 
   // The page, by the stable handle `WorkspacePageHost` puts on every one of them, rather than by a
   // translated title.
@@ -41,7 +48,7 @@ test("the machine name opens settings, and View carries the order and horizon", 
   // defect the rail heading used to answer, and the header answers now.
   await expect(settings).toContainText("Studio Workstation");
 
-  // Landing section is General, not View: pressing a machine's name means "show me this machine",
+  // Landing section is General, not View: opening a machine's settings means "show me this machine",
   // and General carries both its name and its folders (design 2026-09-02). The rail runs General,
   // Permissions, the three agents under Providers, Node.js, then View -- asserted whole, because the
   // order is the design and a spec that only found each entry would pass with them shuffled.
@@ -57,9 +64,13 @@ test("the machine name opens settings, and View carries the order and horizon", 
   await settings.getByRole("button", { name: "View", exact: true }).click();
 
   /*
-    The two groups, by the accessible names they have carried across all three of their homes -- the
-    second line, the `...` menu, and now this page. Reusing the names is what lets
-    `machine-session-horizon.spec.ts` keep testing the menu with the same vocabulary.
+    The two groups, by the accessible names they have carried across all four of their homes -- the
+    second line, the `...` menu, the row's context menu, and now this page.
+
+    This is the **only** surface left that names them. The switcher's menu draws the same two choices
+    under visible `Sort by` / `Show` labels rather than labelled `radiogroup`s, so the sentence a
+    screen reader hears for either group exists here and nowhere else --
+    `machine-session-horizon.spec.ts` covers the menu by its visible text instead.
   */
   const sort = settings.getByRole("radiogroup", { name: "sort Studio Workstation's sessions" });
   const horizon = settings.getByRole("radiogroup", { name: "how far back Studio Workstation's sessions go" });

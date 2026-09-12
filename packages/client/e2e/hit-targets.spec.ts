@@ -19,6 +19,10 @@ import { gotoScenario } from "./_ready";
  * 3. **The header row did not grow.** `ChatList`'s doc calls the one-line row load-bearing for how
  *    many conversations fit without scrolling, so this is the constraint the pseudo-element approach
  *    was chosen to satisfy, asserted as a number instead of trusted.
+ *
+ * The first case's heading is a **project** now rather than a machine (design 2026-09-12). Nothing
+ * about the three claims changed with it -- `SessionGroup` reuses `HIT_TARGET_24` at the same size
+ * inside the same `py-1` -- so the case moved rather than being rewritten.
  */
 
 /** The floor the issue names, and the common guidance behind it. */
@@ -30,6 +34,11 @@ const MIN_TARGET = 24;
  * A ceiling rather than an equality, because the risk this change carries runs in exactly one
  * direction - padding the controls out to 24px would have grown the row, and the `::before` was
  * chosen so it does not. The half pixel tolerates a font metric that rounds.
+ *
+ * The number survived the heading becoming a **project** rather than a machine (design 2026-09-12),
+ * which is not a coincidence: `SessionGroup` inherited `py-1` around a 20px cluster from the row it
+ * replaced, and the density argument is a fact about the list rather than about what the heading
+ * names.
  */
 const MAX_HEADER_HEIGHT = 28.5;
 
@@ -108,23 +117,31 @@ function overlaps(a: Box, b: Box): boolean {
   );
 }
 
-test("the machine header's two controls are each a 24px target, and they do not overlap", async ({ page }) => {
+test("the group heading's two controls are each a 24px target, and they do not overlap", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
 
   /*
-    Two controls, one at each end: the fold beside the name and the `+` at the edge. It was a fold and
-    a `...` for one release, when the gear and the `+` were folded into a menu to buy the single-line
-    header; the menu became the row's *context* menu and the `+` came back (design 2026-08-28), so the
-    count is unchanged and the row is now located by the `+`. The density constraint below is the one
-    that carried over unchanged: the row must still fit in 28.5px, and it has to do so with the
-    permission glyph and the this-machine glyph on it as well.
+    Two controls at the edge: the `+` that starts a chat in this group and the `⋯` that acts on it.
+
+    The heading they sit on is a **project** now rather than a machine (design 2026-09-12), and the
+    claim moved with the controls rather than being re-invented for them: `SessionGroup` composes its
+    trailing pair out of the same `HIT_TARGET_24` the machine row used, at the same `h-5 w-5`, inside
+    the same `py-1`. What changed is the pairing -- it was a fold and a `+` at opposite ends of the
+    row, and is two adjacent glyphs in one corner -- which makes the *non-overlap* half of this file
+    more load-bearing than it was, not less: the two squares now meet at the midpoint of a 4px gap
+    instead of sitting a whole row apart.
+
+    The density constraint carried over unchanged: the row must still fit in 28.5px.
   */
-  const header = page.locator("h3:has([aria-label^='new chat on '])").first();
+  const header = page.locator("h3:has(button[aria-label='details for cadre'])").first();
   await expect(header).toBeVisible();
+  // Both are revealed on hover. Their boxes exist either way -- `opacity: 0` is laid out and is still
+  // hit-testable - but measuring them while they are on screen is measuring what a reader aims at.
+  await header.hover();
 
   const controls: Record<string, Locator> = {
-    fold: header.locator("button[aria-label^='collapse '], button[aria-label^='expand ']"),
-    plus: header.locator("button[aria-label^='new chat on ']"),
+    plus: header.locator("button[aria-label^='New chat in ']"),
+    menu: header.locator("button[aria-label^='actions for ']"),
   };
 
   const boxes: Record<string, Box> = {};
@@ -161,7 +178,7 @@ test("the machine header's two controls are each a 24px target, and they do not 
 
   // The density constraint. The targets grew; the row did not.
   const headerBox = (await header.boundingBox())!;
-  expect(headerBox.height, `machine header row is ${headerBox.height}px tall`).toBeLessThanOrEqual(
+  expect(headerBox.height, `group heading row is ${headerBox.height}px tall`).toBeLessThanOrEqual(
     MAX_HEADER_HEIGHT,
   );
 
@@ -183,26 +200,24 @@ test("the machine header's two controls are each a 24px target, and they do not 
   }
 
   /*
-    The machine's **name** is a control too (design 2026-08-30) and is deliberately **not** in the
-    loop above, because `MIN_TARGET` is a floor on both dimensions and the name has no business
-    having a minimum *width*: it is as wide as the machine is called, and padding it to 24px would
-    push a short name into the spacer that holds the row's two ends apart.
+    The project's **name** is a control too -- it opens the card carrying the group's folders -- and is
+    deliberately **not** in the loop above, because `MIN_TARGET` is a floor on both dimensions and the
+    name has no business having a minimum *width*: it is as wide as the project is called, and padding
+    it to 24px would push a short name into the spacer that holds the row's two ends apart.
 
     Its height is another matter, and is the half that decides whether a finger lands on it. So the
-    claim here is the one that applies: tall enough to hit, actually hit-testable at its centre
-    rather than covered by the row's own `contextmenu` surface, and not overlapping the fold beside
-    it -- which is the mis-hit this whole file exists to catch, and the likeliest one to reappear
-    since the two are adjacent and the name is the elastic one.
+    claim here is the one that applies: tall enough to hit, actually hit-testable at its centre rather
+    than covered by the heading around it, and not overlapping the `+`.
   */
-  const nameControl = header.locator("button[aria-label^='settings for ']");
-  await expect(nameControl, "the machine name is a button").toHaveCount(1);
+  const nameControl = header.locator("button[aria-label^='details for ']");
+  await expect(nameControl, "the project name is a button").toHaveCount(1);
   const nameBox = await hitBox(nameControl);
   expect(nameBox.height, `name target is ${nameBox.width}x${nameBox.height}`).toBeGreaterThanOrEqual(MIN_TARGET);
   expect(
     await hits(nameControl, { x: nameBox.x + nameBox.width / 2, y: nameBox.y + nameBox.height / 2 }),
-    "a click at the centre of the machine name reaches the name",
+    "a click at the centre of the project name reaches the name",
   ).toBe(true);
-  expect(overlaps(nameBox, boxes.fold!), `name ${JSON.stringify(nameBox)} overlaps the fold`).toBe(false);
+  expect(overlaps(nameBox, boxes.plus!), `name ${JSON.stringify(nameBox)} overlaps the +`).toBe(false);
 });
 
 test("the row's action menu is a 24px target and stays in its corner", async ({ page }) => {

@@ -199,31 +199,54 @@ describe("App mount", () => {
    * actually filled is asserted in `e2e/workbench.spec.ts`, which is the only
    * place that can see pixels.
    */
-  it("renders the shell with the workspace switcher and both workbench part slots", () => {
+  it("renders the shell with the machine switcher and both workbench part slots", () => {
     const { container } = render(
       <AppProvider value={{ store: createSessionStore(), controller: noopController() }}><App /></AppProvider>,
     );
     // The switcher, not a Connect button: the header that carried one was deleted, and connecting is
     // a section of `WorkspaceSettingsPage` now. This asserts the shell still has chrome of its own.
-    expect(screen.getByLabelText("active workspace")).toBeDefined();
+    // It is the *machine* switcher since 2026-09-12 - `ProjectSwitcher` stood here until the scope
+    // chain was inverted - and an empty store is deliberate: the trigger exists before any roster
+    // lands, saying so on its one line rather than being absent until there is something to name.
+    expect(screen.getByLabelText("Switch machine")).toBeDefined();
     expect(container.querySelector("[data-workbench-part='sidebar']")).not.toBeNull();
     expect(container.querySelector("[data-workbench-part='editor']")).not.toBeNull();
   });
 
-  it("shows the active session's project in the switcher above the sidebar", () => {
+  /**
+   * The switcher above the sidebar names the **machine**, and names it from live store data.
+   *
+   * It used to name the active session's *project*, and that is the 2026-09-12 inversion rather than
+   * a rename: the machine is the axis a reader switches between, the project is the axis they
+   * navigate by, so a project is a group heading in the chat list now and this one line says which
+   * box those headings belong to. The project name is asserted **absent** for that reason - it is
+   * the half of the exchange this case is the only witness to, and a switcher that quietly went back
+   * to naming a project would otherwise still pass on the positive assertion alone.
+   *
+   * The headings themselves are unreadable from here and always were: `isWorkbenchStarted()` is
+   * false in jsdom, so the sidebar part is an empty box and the groups belong to `e2e/`. What stays
+   * assertable at this level is that the shell's own chrome sits above that part and reflects the
+   * store rather than a placeholder.
+   *
+   * The tooltip still carries what the one line cannot, but that is now the **workspace** alone. The
+   * path left the switcher with the project: it is on the project card, said once per project
+   * instead of once per row.
+   */
+  it("names the machine in scope in the switcher above the sidebar", () => {
     const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-09T10:00:00Z" },
+    ]);
     store.getState().applyEvent({
-      type: "session.lifecycle", sessionId: "m-1", change: "created",
-      summary: { sessionId: "m-1", machineId: "local", vendor: "claude", cwd: "/proj", name: "proj", status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "occupied" as const },
+      type: "session.lifecycle", sessionId: "s-1", change: "created",
+      summary: { sessionId: "s-1", machineId: "m-1", vendor: "claude", cwd: "/proj", name: "proj", status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "occupied" as const },
     });
-    store.getState().setActiveSession("m-1");
+    store.getState().setActiveSession("s-1");
     render(<AppProvider value={{ store, controller: noopController() }}><App /></AppProvider>);
-    // The switcher stays ours and stays above the sidebar part. The project name is the whole of its
-    // one line; the workspace and the path share its tooltip, and the switcher is still the only
-    // place any of the three is shown at all.
-    const trigger = screen.getByLabelText("active workspace");
-    expect(trigger.textContent).toContain("proj");
-    expect(trigger.getAttribute("title")).toContain("/proj");
+    const trigger = screen.getByLabelText("Switch machine");
+    expect(trigger.textContent).toContain("Studio");
+    expect(trigger.textContent).not.toContain("proj");
+    expect(trigger.getAttribute("title")).toContain("Local");
   });
 
   /**

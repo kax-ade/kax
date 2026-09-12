@@ -1,4 +1,5 @@
 import { loadSessionPins, sessionPinKey } from "./sessionPins.js";
+import { loadPluginPins, loadProjectPins, pluginPinKey, projectPinKey } from "./pins.js";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { MachineDialFailure, TransportInfo } from "@cadre/transport/client";
 import type {
@@ -54,8 +55,10 @@ import {
   emptySelectionMemory,
   forgetContext,
   loadSelectionMemory,
+  recallMachine,
   recallProject,
   recallSession,
+  rememberMachine,
   rememberProject,
   rememberSession,
   scopeKey,
@@ -294,6 +297,41 @@ export interface SessionState {
    */
   machineSessionViews: Record<string, MachineSessionView>;
   pinnedSessions: Record<string, true>;
+  /**
+   * Projects the reader keeps at the top of the list, by `ProjectEntry.key`. See `store/pins.ts`.
+   */
+  pinnedProjects: Record<string, true>;
+  /** Plugin contributions the reader keeps above the chats, keyed per machine. */
+  pinnedPlugins: Record<string, true>;
+  /**
+   * The machine the sidebar is scoped to -- the window's top-level selection.
+   *
+   * Projected from {@link selectionMemory} per workspace rather than stored flat, exactly as
+   * `activeProjectKey` is: a machine of one relay workspace names nothing in the next.
+   * `undefined` before a roster has arrived, which the sidebar reports rather than guessing at.
+   */
+  activeMachineId?: string;
+  /**
+   * Whether the focused editor tab is a **session** at all.
+   *
+   * The active project is derived from the focused tab, and a plugin tab, Settings or the Plugin
+   * Store has none -- so the sidebar needs to tell "this session, in this project" apart from
+   * "something that is not a session". `activeSessionId` cannot answer it: the mirror leaves the
+   * last session in place when a non-session tab takes focus, deliberately, because closing a
+   * plugin tab should put the reader back on the chat they were in.
+   *
+   * **Tri-state, and the third state is the one that matters.** `undefined` means *no editor has
+   * reported yet* -- the window has just opened and the editor part has not said what is in it.
+   * That is not the same as "something which is not a session is focused", and collapsing the two
+   * cost a regression: the sidebar cleared `activeProjectKey` on mount, before any tab existed, and
+   * `useRememberedSession` reads that key to find which session to restore -- so the session a
+   * reader left open was silently not restored. While it is `undefined` the derivation leaves the
+   * key alone and whatever the boot restored stands.
+   *
+   * Not persisted. It describes the window right now, and a restored `true` would claim a session
+   * tab is focused before any tab exists.
+   */
+  sessionEditorActive?: boolean;
   /**
    * The last name each machine was seen under, by machine id.
    *
@@ -672,6 +710,29 @@ export interface SessionState {
   markMachineReached(contextId: ContextId, machineId: string, name?: string): void;
   setTransportMode(info?: TransportInfo, contextId?: ContextId): void;
   setActiveSession(sessionId: string | undefined): void;
+  /** Report whether a session editor holds focus. See {@link SessionState.sessionEditorActive}. */
+  setSessionEditorActive(active: boolean): void;
+  /**
+   * Point `activeProjectKey` at the project the focused tab belongs to.
+   *
+   * **Not `setActiveProjectKey`**, and the difference is not cosmetic. That one is a *choice*: it
+   * writes selection memory and restores the session that project was last left on. Both are
+   * wrong for a derived value -- the session restore would fight the derivation in a loop (focus
+   * a session, derive its project, clear the session because that project has none remembered,
+   * derive nothing), and the memory write would save settings on every tab switch.
+   *
+   * So this sets the key without touching the session, and **remembers a real project without
+   * forgetting one**: `undefined` is the state a plugin tab puts the window in, and erasing the
+   * memory there would make opening Settings cost you the project you were in.
+   *
+   * It does write selection memory, which the first version did not -- and that was a regression
+   * with a long fuse. The session slot is keyed `(scope, projectKey)`, so a restart recalls the
+   * project first and the session in it second; with nothing ever written to the project half,
+   * `recallProject` returned nothing for every user who had never used the *old* switcher, and the
+   * conversation they left open was not restored. Remembering the derived key restores exactly the
+   * behaviour the chosen key used to provide.
+   */
+  setDerivedProjectKey(key: string | undefined): void;
   /** Record (or, with no `failure`, clear) this session's undelivered command. */
   setSendFailure(sessionId: string, failure?: SendFailure): void;
   /** Drop every recorded failure - what a deliberate disconnect and a fresh connection do. */
@@ -908,6 +969,12 @@ export interface SessionState {
   setRoundExpanded(slot: string, choice: boolean | undefined): void;
   /** Set one machine's session-list order and horizon. See {@link SessionState.machineSessionViews}. */
   setSessionPinned(machineId: string, sessionId: string, pinned: boolean): void;
+  /** Pin a project to the top of the chat list. See {@link SessionState.pinnedProjects}. */
+  setProjectPinned(entryKey: string, pinned: boolean): void;
+  /** Pin one plugin contribution above the chats. See {@link SessionState.pinnedPlugins}. */
+  setPluginPinned(machineId: string, contributionRef: string, pinned: boolean): void;
+  /** Scope the sidebar to one machine. See {@link SessionState.activeMachineId}. */
+  setActiveMachineId(machineId: string | undefined): void;
   setMachineSessionView(machineId: string, view: MachineSessionView): void;
   /**
    * Forget every machine's session-list choice.
@@ -994,6 +1061,8 @@ interface PersistedSettings {
   machineNames: Record<string, string>;
   machineSessionViews: Record<string, MachineSessionView>;
   pinnedSessions: Record<string, true>;
+  pinnedProjects: Record<string, true>;
+  pinnedPlugins: Record<string, true>;
   lastFolders: Record<string, string>;
   drafts: DraftMap;
   /** Past search queries, newest first. See {@link SessionState.recentSearches}. */
@@ -1078,6 +1147,8 @@ function defaultSettings(): PersistedSettings {
     machineNames: {},
     machineSessionViews: {},
     pinnedSessions: {},
+    pinnedProjects: {},
+    pinnedPlugins: {},
     lastFolders: {},
     drafts: emptyDrafts(),
     recentSearches: [],
@@ -1450,6 +1521,8 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       machineNames: loadMachineNames(parsed.machineNames),
       machineSessionViews: loadMachineSessionViews(parsed.machineSessionViews),
       pinnedSessions: loadSessionPins(parsed.pinnedSessions),
+      pinnedProjects: loadProjectPins(parsed.pinnedProjects),
+      pinnedPlugins: loadPluginPins(parsed.pinnedPlugins),
       lastFolders: loadLastFolders(parsed.lastFolders),
       // Same rule again, and for these two the *reason* is a member this build added: see
       // `loadKeybindings` on why a spread leaves an older document one chord short.
@@ -1829,6 +1902,8 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     machineNames: s.machineNames,
     machineSessionViews: s.machineSessionViews,
     pinnedSessions: s.pinnedSessions,
+    pinnedProjects: s.pinnedProjects,
+    pinnedPlugins: s.pinnedPlugins,
     lastFolders: s.lastFolders,
     /*
       `persistableDrafts` rather than `durableDrafts`, which is the only asymmetry between this and
@@ -2165,15 +2240,19 @@ export function createSessionStore(options: {
     machineNames: initial.machineNames,
     machineSessionViews: initial.machineSessionViews,
     pinnedSessions: initial.pinnedSessions,
+    pinnedProjects: initial.pinnedProjects,
+    pinnedPlugins: initial.pinnedPlugins,
     lastFolders: initial.lastFolders,
     drafts: initial.drafts,
     // Projected, not stored. The store is always constructed on the local context - `boot.ts`
     // switches to the restored one afterwards, which restores that scope's own entry - so this is
     // the local scope's project and nothing else's.
     activeProjectKey: recallProject(initial.selectionMemory, active),
+    activeMachineId: recallMachine(initial.selectionMemory, active),
     ...activeProjection,
     userThemes: [],
     activeSessionId: undefined,
+    sessionEditorActive: undefined,
     sendFailures: new Map<string, SendFailure>(),
     subagentsToOpen: [],
     machineDialFailures: new Map<string, MachineDialFailure>(),
@@ -2405,6 +2484,26 @@ export function createSessionStore(options: {
      * otherwise `useRememberedSession` would put back the session the user just closed, which is the
      * one way that hook could fight its user (see the spec, §5).
      */
+    setSessionEditorActive: (active) => {
+      // Not persisted, so no `saveSettings`: this is a fact about the live window.
+      if (get().sessionEditorActive === active) return;
+      set({ sessionEditorActive: active });
+    },
+    setDerivedProjectKey: (key) => {
+      const s = get();
+      if (s.activeProjectKey === key) return;
+      /*
+        A cleared scope is not a forgotten one. Focusing a plugin tab means "no project right now",
+        which is a fact about the window; which project this workspace was last in is a fact about
+        the reader, and it has to survive them opening Settings.
+      */
+      if (key === undefined) {
+        set({ activeProjectKey: key });
+        return;
+      }
+      set({ activeProjectKey: key, selectionMemory: rememberProject(s.selectionMemory, s.active, key) });
+      saveSettings(currentSettings(get));
+    },
     setActiveSession: (sessionId) => {
       const s = get();
       /*
@@ -2867,11 +2966,13 @@ export function createSessionStore(options: {
         return;
       }
       const activeProjectKey = recallProject(current.selectionMemory, active);
+      const activeMachineId = recallMachine(current.selectionMemory, active);
       set({
         active,
         lastContextId: active.contextId,
         lastServerId,
         activeProjectKey,
+        activeMachineId,
         activeSessionId: undefined,
         activeDraftMachineId: undefined,
         /*
@@ -2884,7 +2985,11 @@ export function createSessionStore(options: {
           A no-op when the recall came back empty: `rememberProject(..., undefined)` deletes, and
           there was nothing there to delete.
         */
-        selectionMemory: rememberProject(current.selectionMemory, active, activeProjectKey),
+        selectionMemory: rememberMachine(
+          rememberProject(current.selectionMemory, active, activeProjectKey),
+          active,
+          activeMachineId,
+        ),
         ...projection,
       });
       saveSettings(currentSettings(get));
@@ -3225,10 +3330,56 @@ export function createSessionStore(options: {
       set({ pinnedSessions: next });
       saveSettings(currentSettings(get));
     },
+    /*
+      The two below are the same shape as the one above, deliberately: an unpin *deletes* rather
+      than storing `false`, so "never pinned" and "pinned then unpinned" are one state and the
+      document does not grow an entry per thing anybody ever right-clicked.
+    */
+    setProjectPinned: (entryKey, pinned) => {
+      const key = projectPinKey(entryKey);
+      const next = { ...get().pinnedProjects };
+      if (pinned) next[key] = true;
+      else delete next[key];
+      set({ pinnedProjects: next });
+      saveSettings(currentSettings(get));
+    },
+    setPluginPinned: (machineId, contributionRef, pinned) => {
+      const key = pluginPinKey(machineId, contributionRef);
+      const next = { ...get().pinnedPlugins };
+      if (pinned) next[key] = true;
+      else delete next[key];
+      set({ pinnedPlugins: next });
+      saveSettings(currentSettings(get));
+    },
+    /**
+     * Scope the sidebar to a machine, and remember it for this workspace.
+     *
+     * No session restore rides along, unlike `setActiveProjectKey`: the active project is derived
+     * from the focused tab now, so re-pointing the sidebar at another machine is not a statement
+     * about which conversation the editor should show. The open tab stays open, and a reader who
+     * switches machines to look at something and switches back finds their work where they left it.
+     */
+    setActiveMachineId: (machineId) => {
+      const s = get();
+      if (s.activeMachineId === machineId) return;
+      set({
+        activeMachineId: machineId,
+        selectionMemory: rememberMachine(s.selectionMemory, s.active, machineId),
+      });
+      saveSettings(currentSettings(get));
+    },
     setMachineSessionView: (machineId, view) => {
       const current = get().machineSessionViews;
       const held = current[machineId] ?? DEFAULT_MACHINE_SESSION_VIEW;
-      if (held.sort === view.sort && held.window === view.window) return;
+      /*
+        Every field, not two of them. The guard exists to keep an idempotent write off the
+        settings document, and it was written when the view held exactly `sort` and `window` --
+        so adding `groupBy` beside them silently made the guard swallow a groupBy-only change.
+        A fresh machine is at the default sort and the default window, which is precisely the
+        state every reader is in the first time they reach for `Group by`, so folder grouping
+        was unreachable except on a machine whose sort or horizon had already been changed.
+      */
+      if (held.sort === view.sort && held.window === view.window && held.groupBy === view.groupBy) return;
       const next = { ...current };
       if (isDefaultMachineSessionView(view)) delete next[machineId];
       else next[machineId] = view;

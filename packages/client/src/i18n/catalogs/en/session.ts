@@ -261,7 +261,54 @@ export const session = {
 
   chatList: {
     sectionAria: "chats",
+    /**
+     * Kept for the VS Code pane title, which still needs a word, and **not** rendered above the list
+     * any more. It labelled an undifferentiated machine roster; now that every group carries a
+     * project name it would be a row of pixels saying nothing, and it collided with the `Sessions`
+     * band that sits directly above it.
+     */
     heading: "Chats",
+    /**
+     * The two pinned bands, plugins over sessions.
+     *
+     * `Sessions` rather than `Pinned`, which is what the reader asked for and is the better word
+     * anyway: the band holds sessions, and the pin glyph beside the heading is what says they are
+     * the curated ones. Two headings rather than one because the rows are structurally different --
+     * a session carries a clock and a status dot, a plugin carries neither -- and interleaving them
+     * would need an ordering rule between two things that have no natural one.
+     */
+    pinnedPluginsHeading: "Plugins",
+    pinnedPluginsAria: "pinned plugins",
+    pinnedSessionsHeading: "Sessions",
+    pinnedSessionsAria: "pinned sessions",
+    /** The pin glyph beside both headings, which is what marks the bands as curated. */
+    pinnedBandTitle: "Pinned",
+    pinPlugin: "Pin plugin",
+    unpinPlugin: "Unpin plugin",
+    pinProject: "Pin project",
+    unpinProject: "Unpin project",
+    /** The project heading's own controls. */
+    projectMenuAria: "actions for {{name}}",
+    projectCardAria: "details for {{name}}",
+    editProject: "Edit project",
+    /**
+     * The mark on a heading whose checkout cannot be driven.
+     *
+     * Two words rather than one, because the two states need different fixes: `unreachable` wants a
+     * reconnect, `unauthenticated` wants a sign-in, and a single "broken" would send half of the
+     * readers who saw it to the wrong button.
+     */
+    healthOffline: "offline",
+    healthSignIn: "sign in",
+    newChatIn: "New chat in {{name}}",
+    /**
+     * Pluralised as a whole sentence, the convention this file's `queue` block explains: a bare
+     * count plus a fragment cannot be translated into a language whose plural rules differ.
+     */
+    sessionCount_one: "1 session",
+    sessionCount_other: "{{count}} sessions",
+    /** Said on a folder heading, where the project is not the heading's own name. */
+    inProject: "in {{name}}",
     /**
      * The two headings the machine roster is stacked under, and the groups they name.
      *
