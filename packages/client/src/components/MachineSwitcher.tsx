@@ -148,15 +148,34 @@ export function MachineSwitcherView({
                 onSelect={() => onSelect(host.machineId)}
               >
                 <Check className={cn("h-3.5 w-3.5 shrink-0", host.machineId !== active?.machineId && "opacity-0")} aria-hidden />
+                {/*
+                  Whether you may *use* this machine, on every row rather than only on the one in
+                  scope. The list this replaced marked every refused machine at once; a mark only on
+                  the selection would make "which of these can I actually work on" a question you
+                  answer by selecting them one at a time.
+                */}
+                <span className="flex h-3 w-3 shrink-0 items-center justify-center">
+                  <MachineAccessMark machineId={host.machineId} />
+                </span>
                 <span className="min-w-0 flex-1 truncate text-sm">{host.name}</span>
                 {/*
                   Liveness as a word per row rather than as the ONLINE/OFFLINE headings the chat list
                   used to stack. The headings existed because the roster was the list; here the
                   roster is a menu a reader opens to pick one thing, and eleven rows under two
                   headings is a heavier structure than eleven rows that each say where they stand.
+
+                  **Three states, not two.** `online` is a required boolean, so a machine the roster
+                  never described carries `false` and there is no value meaning "nobody told us" --
+                  which is what `known` is for. Printing the boolean alone reported a box as down on
+                  no evidence at all, the very claim the chat list's old headings were careful to
+                  walk back with a `title`. A word can carry the third state; a colour could not.
                 */}
                 <span className="shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">
-                  {host.online ? t("project.machineSwitcher.online") : t("project.machineSwitcher.offline")}
+                  {!host.known
+                    ? t("session.chatList.machineLivenessUnknown")
+                    : host.online
+                      ? t("project.machineSwitcher.online")
+                      : t("project.machineSwitcher.offline")}
                 </span>
               </DropdownMenuItem>
             ))}
@@ -168,10 +187,11 @@ export function MachineSwitcherView({
                   Segmented rows rather than nested submenus: there are two or three choices each,
                   and a submenu would hide a two-way switch behind a hover.
                 */}
-                <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                <DropdownMenuLabel id={`${scopeId}-groupby`} className="text-[10px] uppercase tracking-wider text-muted-foreground">
                   {t("project.machineSwitcher.groupBy")}
                 </DropdownMenuLabel>
                 <Segmented
+                  labelledBy={`${scopeId}-groupby`}
                   value={view.groupBy}
                   options={[
                     { value: "project", label: t("project.machineSwitcher.groupByProject") },
@@ -182,10 +202,11 @@ export function MachineSwitcherView({
                 <p className="px-2 pb-1 text-[10px] text-muted-foreground">
                   {t("project.machineSwitcher.groupByHint")}
                 </p>
-                <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                <DropdownMenuLabel id={`${scopeId}-sortby`} className="text-[10px] uppercase tracking-wider text-muted-foreground">
                   {t("project.machineSwitcher.sortBy")}
                 </DropdownMenuLabel>
                 <Segmented
+                  labelledBy={`${scopeId}-sortby`}
                   value={view.sort}
                   options={[
                     { value: "activity", label: t("project.machineSwitcher.sortActivity") },
@@ -193,10 +214,11 @@ export function MachineSwitcherView({
                   ]}
                   onChange={(next) => view.setSort(next as "activity" | "created")}
                 />
-                <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                <DropdownMenuLabel id={`${scopeId}-show`} className="text-[10px] uppercase tracking-wider text-muted-foreground">
                   {t("project.machineSwitcher.show")}
                 </DropdownMenuLabel>
                 <Segmented
+                  labelledBy={`${scopeId}-show`}
                   value={view.window}
                   options={[
                     { value: "7d", label: t("session.chatList.window7d") },
@@ -281,13 +303,23 @@ function Segmented({
   value,
   options,
   onChange,
+  labelledBy,
 }: {
   value: string;
   options: { value: string; label: string }[];
   onChange: (value: string) => void;
+  /**
+   * The id of the label directly above this group — **not optional in spirit**.
+   *
+   * Three of these sit in one menu and their options are three unrelated vocabularies. Unnamed, a
+   * screen reader announces "radio group" three times and gives a reader no way to tell the sort
+   * from the horizon; the word is already on screen a row above, and this is what connects them.
+   * The machine settings page's equivalent controls have always been named.
+   */
+  labelledBy: string;
 }) {
   return (
-    <div role="radiogroup" className="flex gap-0.5 px-2 pb-1">
+    <div role="radiogroup" aria-labelledby={labelledBy} className="flex gap-0.5 px-2 pb-1">
       {options.map((option) => (
         <button
           key={option.value}
