@@ -291,6 +291,15 @@ export const session = {
     projectMenuAria: "actions for {{name}}",
     projectCardAria: "details for {{name}}",
     editProject: "Edit project",
+    /**
+     * The mark on a heading whose checkout cannot be driven.
+     *
+     * Two words rather than one, because the two states need different fixes: `unreachable` wants a
+     * reconnect, `unauthenticated` wants a sign-in, and a single "broken" would send half of the
+     * readers who saw it to the wrong button.
+     */
+    healthOffline: "offline",
+    healthSignIn: "sign in",
     newChatIn: "New chat in {{name}}",
     /**
      * Pluralised as a whole sentence, the convention this file's `queue` block explains: a bare

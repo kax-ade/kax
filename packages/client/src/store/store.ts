@@ -3344,7 +3344,15 @@ export function createSessionStore(options: {
     setMachineSessionView: (machineId, view) => {
       const current = get().machineSessionViews;
       const held = current[machineId] ?? DEFAULT_MACHINE_SESSION_VIEW;
-      if (held.sort === view.sort && held.window === view.window) return;
+      /*
+        Every field, not two of them. The guard exists to keep an idempotent write off the
+        settings document, and it was written when the view held exactly `sort` and `window` --
+        so adding `groupBy` beside them silently made the guard swallow a groupBy-only change.
+        A fresh machine is at the default sort and the default window, which is precisely the
+        state every reader is in the first time they reach for `Group by`, so folder grouping
+        was unreachable except on a machine whose sort or horizon had already been changed.
+      */
+      if (held.sort === view.sort && held.window === view.window && held.groupBy === view.groupBy) return;
       const next = { ...current };
       if (isDefaultMachineSessionView(view)) delete next[machineId];
       else next[machineId] = view;
