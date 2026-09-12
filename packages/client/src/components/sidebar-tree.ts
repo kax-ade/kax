@@ -192,6 +192,26 @@ function orderGroups(groups: SidebarGroup[], input: SidebarTreeInput, activityOf
   });
 }
 
+/**
+ * Which project entry a session belongs to — **the derivation behind the active project.**
+ *
+ * Read straight out of {@link ChatListModel.buckets} rather than re-resolved from the cwd, which is
+ * what makes it exact: the buckets are the model's own assignment, so this cannot disagree with the
+ * heading the session is drawn under. Re-running `projectIdForCwd` here would be a second
+ * implementation of org-checkout resolution and would differ from the first the moment either moved.
+ *
+ * `undefined` when nothing holds the session: it is on a machine the model is not carrying, or the
+ * roster has not arrived yet. The caller treats that as "no active project", which is the same state
+ * a plugin tab produces, so there is one empty case rather than two.
+ */
+export function entryKeyForSession(model: ChatListModel, sessionId: string | undefined): string | undefined {
+  if (sessionId === undefined) return undefined;
+  for (const bucket of model.buckets) {
+    if (bucket.sessions.some((session) => session.sessionId === sessionId)) return bucket.entryKey;
+  }
+  return undefined;
+}
+
 export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
   const { model, machineId, view, worktrees, transcripts, liveEventAt, now, keepSessionId } = input;
   if (machineId === undefined) return { pinnedSessions: [], groups: [] };

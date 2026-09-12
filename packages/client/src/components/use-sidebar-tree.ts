@@ -1,0 +1,99 @@
+import { useEffect, useMemo } from "react";
+import { useSessionState, useStoreApi } from "../react/context.js";
+import { useChatListModel } from "./use-chat-list.js";
+import { buildSidebarTree, entryKeyForSession, type SidebarTree } from "./sidebar-tree.js";
+import { categorizeHosts, type HostGroup } from "./session-list.js";
+import { DEFAULT_MACHINE_SESSION_VIEW } from "../store/machineSessionView.js";
+import { useMachineSessionView } from "./useMachineSessionView.js";
+
+/**
+ * The machine the sidebar is scoped to, resolved.
+ *
+ * The stored selection wins whenever the roster still has it. Otherwise the **first online machine**
+ * stands in, then the first of any -- the same shape of fallback `buildChatListModel` applies when a
+ * persisted project key names nothing, and for the same reason: a selection that has gone away
+ * should cost the selection, not the list.
+ *
+ * Deliberately **not** written back to the store. A fallback is what the window shows *because*
+ * nothing valid was chosen, and persisting it would silently convert "I have not chosen" into a
+ * choice -- so a machine that was merely offline when the app started would lose its place for good.
+ */
+export function resolveActiveMachine(hosts: HostGroup[], stored: string | undefined): HostGroup | undefined {
+  const held = stored === undefined ? undefined : hosts.find((host) => host.machineId === stored);
+  if (held) return held;
+  const { online, offline } = categorizeHosts(hosts);
+  return online[0] ?? offline[0];
+}
+
+export interface SidebarTreeModel extends SidebarTree {
+  /** The machine the tree is for, after the fallback above. `undefined` before any roster lands. */
+  machine?: HostGroup;
+  /** Every machine the switcher may pick between, online first then offline, each sorted by name. */
+  machines: ReturnType<typeof categorizeHosts>;
+}
+
+/**
+ * The sidebar's whole model: the machine in scope, the roster to switch between, and the display
+ * tree for the one that is selected.
+ *
+ * It also owns the **derived active project** (§2 of the design). `activeProjectKey` is no longer
+ * something a control sets; it is read from whichever session tab has focus, and cleared when the
+ * focused tab is not a session at all. That sync is an effect here rather than in the store because
+ * the derivation needs the chat-list model, and the store has no business building one.
+ */
+export function useSidebarTree(now: number): SidebarTreeModel {
+  const store = useStoreApi();
+  const model = useChatListModel();
+  const storedMachineId = useSessionState((s) => s.activeMachineId);
+  const machine = resolveActiveMachine(model.hosts, storedMachineId);
+  const machineId = machine?.machineId;
+  // Not `useMachineSessionView(machineId ?? "")`: the hook subscribes per machine, and `""` is a
+  // real key nothing ever writes, so the empty case reads the defaults rather than another
+  // machine's answer.
+  const view = useMachineSessionView(machineId ?? "");
+  const worktrees = useSessionState((s) => s.worktrees);
+  const transcripts = useSessionState((s) => s.transcripts);
+  const liveEventAt = useSessionState((s) => s.liveEventAt);
+  const activeSessionId = useSessionState((s) => s.activeSessionId);
+  const sessionEditorActive = useSessionState((s) => s.sessionEditorActive);
+  const pinnedSessions = useSessionState((s) => s.pinnedSessions);
+  const pinnedProjects = useSessionState((s) => s.pinnedProjects);
+
+  const tree = useMemo(
+    () => buildSidebarTree({
+      model,
+      machineId,
+      view: machineId === undefined
+        ? DEFAULT_MACHINE_SESSION_VIEW
+        : { sort: view.sort, window: view.window, groupBy: view.groupBy },
+      worktrees,
+      transcripts,
+      liveEventAt,
+      now,
+      keepSessionId: activeSessionId,
+      pinnedSessions,
+      pinnedProjects,
+    }),
+    [model, machineId, view.sort, view.window, view.groupBy, worktrees, transcripts, liveEventAt,
+      now, activeSessionId, pinnedSessions, pinnedProjects],
+  );
+
+  /*
+    The derived active project, pushed into the store so everything downstream keeps working
+    untouched: the explorer roots (`workbench/roots.ts`), the project-scoped plugin resolver, and
+    the session selection memory all read `activeProjectKey` and none of them needs to learn that it
+    is now derived rather than chosen.
+
+    Computed from the model's own buckets (`entryKeyForSession`), so the project this reports and
+    the heading the session is drawn under cannot disagree.
+  */
+  const derivedProjectKey = sessionEditorActive ? entryKeyForSession(model, activeSessionId) : undefined;
+  useEffect(() => {
+    // `setDerivedProjectKey`, never `setActiveProjectKey`: the latter restores the session that
+    // project was last left on, which would clear the very session this key was derived from. See
+    // its doc comment in the store.
+    store.getState().setDerivedProjectKey(derivedProjectKey);
+  }, [store, derivedProjectKey]);
+
+  return { ...tree, machine, machines: categorizeHosts(model.hosts) };
+}
