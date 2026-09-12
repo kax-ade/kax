@@ -82,7 +82,7 @@ test("the shell's own chrome is present, not just some DOM", async ({ page }) =>
    * down the side, and the switcher naming the workspace the window is scoped to.
    */
   await expect(page.getByRole("navigation", { name: "workspaces" })).toBeVisible();
-  await expect(page.getByLabel("active workspace")).toBeVisible();
+  await expect(page.getByLabel("Switch machine")).toBeVisible();
 });
 
 // ---------------------------------------------------------------------------

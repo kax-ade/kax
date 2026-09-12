@@ -2708,8 +2708,16 @@ function workbenchScenario(
      * which is what puts the worktree's copy of the file in the fixture filesystem.
      */
     openDirtyFile?: boolean;
-    /** Which switcher entry the window is scoped to; the model's own default when absent. */
-    activeProjectKey?: string;
+    /**
+     * Scope the window by **focusing this session**, which is the only thing that scopes it now.
+     *
+     * It used to be `activeProjectKey`, set directly. That stopped working when the project became
+     * derived rather than chosen: the sidebar writes the key from whichever session tab has focus,
+     * so a seeded key survives only until the editor part reports what is in it and is then
+     * overwritten -- which showed up as a scenario whose roots were right in the first frame and
+     * wrong a moment later. Naming a session says the same thing in the terms the app now uses.
+     */
+    activeSession?: string;
     /**
      * Answer the project list **empty**, so the chat is one running in a directory nobody
      * registered.
@@ -2816,7 +2824,7 @@ function workbenchScenario(
   // name a project the list never carried. Each combination would otherwise produce a scenario that
   // renders but means nothing, which is how fixtures rot (found by an outside review).
   if (options.noProject) {
-    const conflicting = (["openFile", "openDirtyFile", "chooseFile", "extraPluginProject", "activeProjectKey"] as const)
+    const conflicting = (["openFile", "openDirtyFile", "chooseFile", "extraPluginProject", "activeSession"] as const)
       .filter((key) => options[key] !== undefined && options[key] !== false);
     if (conflicting.length > 0) {
       throw new Error(`workbenchScenario: noProject cannot be combined with ${conflicting.join(", ")}`);
@@ -3056,7 +3064,12 @@ function workbenchScenario(
       files: [{ path: "docs/BUDGETS.md", status: "untracked" }],
     });
   }
-  if (options.activeProjectKey !== undefined) store.getState().setActiveProjectKey(options.activeProjectKey);
+  if (options.activeSession !== undefined) {
+    // Both halves, because the derivation needs both: which conversation, and that a *session*
+    // editor is the thing holding focus. See `SessionState.sessionEditorActive`.
+    store.getState().setActiveSession(options.activeSession);
+    store.getState().setSessionEditorActive(true);
+  }
   /**
    * Re-scope the workspace roots when the store changes, the way `src/main.tsx` does.
    *
@@ -11471,13 +11484,13 @@ export const SCENARIOS: Scenario[] = [
     id: "workbench-loose-session",
     title: "Workbench - unregistered directory selected",
     description:
-      "The same store with the unregistered directory selected in the switcher: the tree holds "
-      + "that one directory, and the project's worktrees are the ones now off screen.",
+      "The same store with the loose session in front: the tree holds that one directory, and the "
+      + "project's worktrees are the ones now off screen.",
     render() {
       return workbenchScenario({
         themeMode: "light",
         secondRoot: true,
-        activeProjectKey: `cwd:${SIDECAR_CWD.toLowerCase()}`,
+        activeSession: "session-sidecar",
       });
     },
   },

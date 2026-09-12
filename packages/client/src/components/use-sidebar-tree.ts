@@ -122,15 +122,24 @@ export function useSidebarTree(now: number): SidebarTreeModel {
     Computed from the model's own buckets (`entryKeyForSession`), so the project this reports and
     the heading the session is drawn under cannot disagree.
   */
-  const derivedProjectKey = sessionEditorActive
+  const derivedProjectKey = sessionEditorActive === true
     ? entryKeyForSession(model, activeSessionId, activeSessionMachineId)
     : undefined;
   useEffect(() => {
+    /*
+      **Nothing at all until an editor has reported.** `sessionEditorActive === undefined` is the
+      state a freshly opened window is in, and it is not the same claim as "a tab which is not a
+      session is focused" -- writing `undefined` there clears the key the boot restored, and
+      `useRememberedSession` reads that key to decide which session to put the reader back in. So
+      the conversation they left open was silently not restored, and a scenario that seeds a scope
+      had it wiped the moment the list mounted.
+    */
+    if (sessionEditorActive === undefined) return;
     // `setDerivedProjectKey`, never `setActiveProjectKey`: the latter restores the session that
     // project was last left on, which would clear the very session this key was derived from. See
     // its doc comment in the store.
     store.getState().setDerivedProjectKey(derivedProjectKey);
-  }, [store, derivedProjectKey]);
+  }, [store, sessionEditorActive, derivedProjectKey]);
 
   return { ...tree, machine, machines: categorizeHosts(model.rosterHosts) };
 }
