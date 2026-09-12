@@ -210,26 +210,42 @@ test("Retry re-probes the daemon as well as re-dialling it", async ({ page }) =>
   the toggle used to move between ever having only one destination.
 */
 
-test("choosing a project re-scopes the chat list and persists the selection", async ({ page }) => {
+/**
+ * The selector at the top of the sidebar, doing the one thing it is for.
+ *
+ * This was `choosing a project re-scopes the chat list`, and the subject has **swapped axes** rather
+ * than gone away (design 2026-09-12): the box selects a machine now, a project is a group heading
+ * below it, and `selectionMemory` gained a per-workspace `machines` record beside the `projects` one
+ * it is modelled on. Every claim the original made still has something to say - the list re-scopes,
+ * the trigger names what it moved to, the choice survives a reload - so all three are kept and
+ * re-pointed at the axis that now carries them.
+ *
+ * `^open session ` anchors on the row itself: every row also carries a "more actions for ..." menu
+ * trigger whose name contains the same title, so a bare title regex matches twice per row.
+ */
+test("choosing a machine re-scopes the chat list and persists the selection", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
-  await expect(page.getByRole("region", { name: "chats" }).getByText("Fix the transport race")).toBeVisible();
+  const chats = page.getByRole("region", { name: "chats" });
+  const studioRow = /^open session .*Fix the transport race/;
+  const laptopRow = /^open session .*Port the CLI smoke test/;
+  await expect(chats.getByRole("button", { name: studioRow })).toBeVisible();
+  await expect(chats.getByRole("button", { name: laptopRow })).toHaveCount(0);
 
-  await page.getByLabel("active workspace").click();
-  await page.getByRole("menuitem", { name: "select project api" }).click();
+  await page.getByLabel("Switch machine").click();
+  await page.getByRole("menuitem", { name: "show Travel Laptop" }).click();
 
-  // The switcher is one line and it is the project it moved to. The workspace and the path share
-  // that line's own tooltip - still the only place either is shown.
-  const trigger = page.getByLabel("active workspace");
-  await expect(trigger).toContainText("api");
-  await expect(trigger).toHaveAttribute("title", /D:\/scratch\/api$/);
-  await expect(page.getByRole("region", { name: "chats" }).getByText("Sketch the ingest endpoint")).toBeVisible();
-  await expect(page.getByRole("region", { name: "chats" }).getByText("Fix the transport race")).toHaveCount(0);
+  // The switcher is one line and it is the machine it moved to. The workspace shares that line's own
+  // tooltip, which is the only place it is shown.
+  const trigger = page.getByLabel("Switch machine");
+  await expect(trigger).toContainText("Travel Laptop");
+  await expect(chats.getByRole("button", { name: laptopRow })).toBeVisible();
+  await expect(chats.getByRole("button", { name: studioRow })).toHaveCount(0);
   // Persisted against the scope it was chosen in - `"local\n"` here, a context id and a workspace
   // id joined - rather than as one ungrouped key that could not say which workspace it belonged to.
   const persisted = await page.evaluate(
-    () => JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").selectionMemory?.projects,
+    () => JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").selectionMemory?.machines,
   );
-  expect(persisted).toEqual({ "local\n": "cwd:d:/scratch/api" });
+  expect(persisted).toEqual({ "local\n": "machine-laptop" });
 });
 
 // Radix restores focus as the dropdown closes, and the item it would restore to is unmounted in
@@ -238,7 +254,8 @@ test("choosing a project re-scopes the chat list and persists the selection", as
 // nothing here can pass because the test itself clicked into the right place.
 test("Add project in the switcher opens a usable dialog and sends project.add", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
-  const trigger = page.getByLabel("active workspace");
+  // The machine switcher: a project is added *to a machine*, so this is the control that names one.
+  const trigger = page.getByLabel("Switch machine");
 
   await trigger.click();
   await page.getByRole("menuitem", { name: "add project" }).click();
@@ -295,9 +312,10 @@ test("Add project in the switcher opens a usable dialog and sends project.add", 
 test("Connect in a relay workspace builds the relay transport, not a local socket", async ({ page }) => {
   await gotoScenario(page, "relay-disconnected");
   // The pair lives in the Connection section of the workspace settings page now, reached the way a
-  // user reaches it: through the sidebar dropdown that names the workspace. No section nav to press
-  // on the way - the page stacks all of its sections at once.
-  await page.getByLabel("active workspace").click();
+  // user reaches it: through the sidebar dropdown at the top of the list - which names the machine
+  // since 2026-09-12 and carries the workspace rows that had nowhere else to go. No section nav to
+  // press on the way - the page stacks all of its sections at once.
+  await page.getByLabel("Switch machine").click();
   await page.getByRole("menuitem", { name: "workspace settings" }).click();
   await expect(page.getByRole("status", { name: "connection state" })).toHaveText("Disconnected");
 

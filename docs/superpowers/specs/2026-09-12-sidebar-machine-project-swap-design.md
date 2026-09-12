@@ -37,6 +37,18 @@ time — accepted, and the reason the switcher marks each entry's online state.
 | a session | the project that session's `cwd` resolves to |
 | a plugin tab, Settings, Plugin Store, Members | **`undefined`** |
 
+**There is a third state, and it is not `undefined`-the-answer.** `sessionEditorActive` is
+tri-state: `undefined` means *no editor has reported yet*, which is where a freshly opened window
+sits. The derivation does nothing at all while it holds, and whatever the boot restored stands.
+Collapsing that into `false` cost a regression — the sidebar cleared `activeProjectKey` on mount,
+before any tab existed, and `useRememberedSession` reads that key to decide which conversation to
+put the reader back in, so the session they left open was silently not restored.
+
+The same collapse made seeding a scope impossible from outside: the sidebar owns the key now, so a
+caller that set `activeProjectKey` had it overwritten the moment the list mounted. Scenarios name a
+**session** instead (`workbenchScenario`'s `activeSession`), which says the same thing in the terms
+the app uses.
+
 `undefined` is a real state, not a fallback to the last value. Consequences, both accepted:
 
 - The workbench explorer roots (`main.tsx:270-290` → `workbench/roots.ts`) **empty** on a
@@ -117,6 +129,15 @@ card says it once, per project, on demand — and with multi-folder projects it 
 
 Pinned projects sort above unpinned ones. This is the third pin axis (plugins, sessions, projects);
 all three are client-local preferences in the settings document, none touches the protocol.
+
+The health affordance lives here too, which the first implementation missed: `ProjectHealthAction`
+hung under `ProjectSwitcher` and nothing replaced it, so a reader whose checkout could not be reached
+had no surface anywhere that said so. The button is in the card, beside the folders those checkouts
+are, with a mark on the closed heading so a broken project is discoverable without a hover.
+
+Each group is a `role="group"` named after its project. The rows under a heading are a set and
+nothing declared it — a screen reader met one long run of session buttons with headings scattered
+through them, and had to remember which heading it last passed to know which project a row was in.
 
 ### 6. Controls that move
 
