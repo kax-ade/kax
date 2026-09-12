@@ -103,6 +103,8 @@ export const session = {
     projectMenuAria: "{{name}} 的操作",
     projectCardAria: "{{name}} 的详情",
     editProject: "编辑项目",
+    healthOffline: "离线",
+    healthSignIn: "请登录",
     newChatIn: "在 {{name}} 中新建对话",
     sessionCount_one: "{{count}} 个会话",
     sessionCount_other: "{{count}} 个会话",

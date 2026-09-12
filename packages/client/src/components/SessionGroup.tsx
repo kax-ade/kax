@@ -9,7 +9,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "./ui/dropdown-menu.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
-import { ProjectActions } from "./ProjectActions.js";
+import { ProjectActions, ProjectHealthAction } from "./ProjectActions.js";
 import { ProjectSettingsModal } from "./project/ProjectSettingsModal.js";
 import { useOpenNewChat } from "./newChat.js";
 import { projectPinKey } from "../store/pins.js";
@@ -79,6 +79,20 @@ export function SessionGroup({
             {/* The pin is on the heading as well as in the card, because a pinned group needs to
                 say so while the card is closed — otherwise the order looks arbitrary. */}
             {pinned ? <Pin className="h-2.5 w-2.5 shrink-0" aria-hidden /> : null}
+            {/*
+              A checkout that cannot be driven, marked while the card is shut.
+
+              The *fix* lives in the card (`ProjectHealthAction`); a mark is what makes anybody open
+              the card to find it. Without this, "why is nothing working in this project" has an
+              answer reachable only by hovering a heading you had no reason to hover -- which is how
+              the health affordance came to be unreachable altogether when `ProjectSwitcher`, its
+              previous home, was retired.
+            */}
+            {group.entry && group.entry.health !== "ok" ? (
+              <span className="shrink-0 rounded bg-destructive/10 px-1 text-[9px] normal-case tracking-normal text-destructive">
+                {t(group.entry.health === "unauthenticated" ? "session.chatList.healthSignIn" : "session.chatList.healthOffline")}
+              </span>
+            ) : null}
           </PopoverTrigger>
           <PopoverContent align="start" className="w-72 p-0 text-xs">
             <ProjectCard group={group} pinned={pinned} onTogglePin={() => setProjectPinned(group.entryKey, !pinned)} onEdit={() => setSettingsOpen(true)} />
@@ -206,6 +220,19 @@ function ProjectCard({
               <span dir="rtl" className="min-w-0 flex-1 truncate text-left" title={folder.path}>{folder.path}</span>
             </p>
           ))}
+        </div>
+      ) : null}
+      {/*
+        "This checkout cannot be driven right now, and here is the button that might fix it."
+
+        It hung under `ProjectSwitcher`'s trigger and had no home after the inversion -- the design
+        said health moves onto the project heading and only half of that landed, leaving a reader
+        with an unreachable checkout no surface anywhere that said so. The card is where it belongs:
+        one button per broken checkout, beside the folders those checkouts are.
+      */}
+      {group.entry ? (
+        <div className="px-3 pb-2 empty:hidden">
+          <ProjectHealthAction entry={group.entry} />
         </div>
       ) : null}
       {group.entry ? (

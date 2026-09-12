@@ -3200,6 +3200,54 @@ function AutoClickByLabel({ label, children }: { label: string | string[]; child
  * `HTMLElement.click()` never dispatches. Doing it from the scenario keeps the production
  * component free of an `open`/`defaultOpen` prop that would exist only for screenshots.
  */
+/**
+ * The same idea as {@link AutoOpenMenu}, for a **popover** rather than a menu.
+ *
+ * It has to be a separate helper because the two primitives open on different events: Radix's
+ * `DropdownMenu.Trigger` opens on `pointerdown`, and `Popover.Trigger` opens on `click`. Sending
+ * `pointerdown` at a popover trigger does nothing at all, which is exactly how the project card
+ * scenario came to render with the card shut, and the e2e test reading it to report an absent
+ * dialog rather than a closed one.
+ */
+function AutoOpenPopover({ label, children }: { label: string; children: ReactNode }) {
+  const [done, setDone] = useState(false);
+  const marker = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    let cancelled = false;
+    const alive = (): boolean => !cancelled;
+    const trigger = (): HTMLElement | null => document.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+
+    async function run(): Promise<void> {
+      if (!(await settleWhen(marker, () => unless(trigger() !== null, `the "${label}" popover trigger to mount`), alive))) {
+        return;
+      }
+      trigger()!.click();
+      // The open animation, waited out for the reason `AutoOpenMenu` gives.
+      await sleep(400);
+      if (!cancelled) setDone(true);
+    }
+
+    void run();
+    return () => { cancelled = true; };
+  }, [label]);
+
+  /*
+    The marker is **transient**, exactly as `AutoOpenMenu`'s is, and that is what makes the page
+    report itself ready. `settleWhen` writes `data-scenario-loading` onto whatever node the ref
+    holds and leaves the attribute there when it settles -- so a wrapper that survives the whole
+    scenario keeps an empty `data-scenario-loading` on screen for ever, and `gotoScenario` waits out
+    its full timeout on a page that finished rendering long before. Unmounting the marker is the
+    signal.
+  */
+  return (
+    <>
+      {!done ? <div ref={marker} data-scenario-loading className="sr-only" /> : null}
+      {children}
+    </>
+  );
+}
+
 function AutoOpenMenu({ label, children }: { label: string; children: ReactNode }) {
   const [done, setDone] = useState(false);
   const marker = useRef<HTMLDivElement>(null);
@@ -12798,8 +12846,18 @@ export const SCENARIOS: Scenario[] = [
       // A session living in the *worktree* rather than in the project root, which is the only thing
       // that makes the two readings differ. Under `project` it folds into cadre; under `folder` it
       // earns a heading of its own.
+      /*
+        **No `projectId`**, and that is the whole point of the fixture rather than an omission.
+
+        `byProject` honours a session's declared `projectId` before it looks at anything else, so a
+        session that names its project folds under it whether or not the worktree listing ever
+        arrived -- which makes a declared fixture green against the very defect this is here to
+        catch. A *mirrored* session, picked up from a transcript on disk, carries no project at all
+        and is the majority case on a working machine; the only thing that can file it under `cadre`
+        is `projectIdForCwd` being handed the worktree listing.
+      */
       seedSession(store, claudeSession("chat-worktree", WORKTREE_CWD, {
-        machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-sidebar",
+        machineId: "machine-studio", tracked: false,
         name: "Rework the pane splitter", startedAt: minutesAgo(6), lastSeq: 4,
       }));
       store.getState().setMachineSessionView("machine-studio", { sort: "activity", window: "7d", groupBy: "folder" });
@@ -12813,11 +12871,21 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
+      /*
+        **No `projectId`**, and that is the whole point of the fixture rather than an omission.
+
+        `byProject` honours a session's declared `projectId` before it looks at anything else, so a
+        session that names its project folds under it whether or not the worktree listing ever
+        arrived -- which makes a declared fixture green against the very defect this is here to
+        catch. A *mirrored* session, picked up from a transcript on disk, carries no project at all
+        and is the majority case on a working machine; the only thing that can file it under `cadre`
+        is `projectIdForCwd` being handed the worktree listing.
+      */
       seedSession(store, claudeSession("chat-worktree", WORKTREE_CWD, {
-        machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-sidebar",
+        machineId: "machine-studio", tracked: false,
         name: "Rework the pane splitter", startedAt: minutesAgo(6), lastSeq: 4,
       }));
-      return renderComponent(store, controller, <AutoOpenMenu label="details for cadre">{sidebarFrame()}</AutoOpenMenu>);
+      return renderComponent(store, controller, <AutoOpenPopover label="details for cadre">{sidebarFrame()}</AutoOpenPopover>);
     },
   },
   {

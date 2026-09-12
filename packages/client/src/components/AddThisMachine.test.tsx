@@ -13,6 +13,7 @@ import { LocalDaemonContext } from "../daemon/context.js";
 import type { LocalDaemonControls } from "../daemon/useLocalDaemon.js";
 import type { DaemonStatus, MachineAdded } from "../platform/localDaemon.js";
 import { ChatList } from "./ChatList.js";
+import { MachineSwitcher } from "./MachineSwitcher.js";
 
 /**
  * The click the whole of #51 exists for: join a server, join a workspace, add your own box, work.
@@ -20,6 +21,11 @@ import { ChatList } from "./ChatList.js";
  * These render the real `ChatList` rather than the button alone, because the interesting part is not
  * the button - it is that enrollment is offered without pretending the unregistered box is a machine
  * in the roster, and that one click both enrols it and opens a draft.
+ *
+ * The `MachineSwitcher` is rendered beside it because **the roster is its menu** since the
+ * 2026-09-12 inversion. The ONLINE / OFFLINE groups the negative half of these cases used to read
+ * are gone with the machine headings, so "not in the roster" is now a claim about what that menu
+ * offers, and a tree holding only the list could no longer make it either way.
  */
 
 const RELAY_URL = "http://relay.test";
@@ -168,6 +174,7 @@ function renderChats(
     <PlatformProvider value={desktopPlatform}>
       <AppProvider value={{ store, controller }}>
         <LocalDaemonContext.Provider value={daemon}>
+          <MachineSwitcher />
           <ChatList onOpenSession={vi.fn()} />
         </LocalDaemonContext.Provider>
       </AppProvider>
@@ -179,46 +186,52 @@ function renderChats(
 beforeEach(() => localStorage.clear());
 
 describe("the add-this-machine callout", () => {
-  it("offers enrollment without adding a machine row to an empty roster", () => {
+  /*
+    The offer, and the roster it must not have joined.
+
+    Not "offline", which is how the original bug was reported: "my machine showed up but it's
+    offline". Saying that about a pending machine sends the reader off to go look at the box, when the
+    truth is that nothing has added it yet and the fix is the button immediately beside it.
+
+    It used to be said by a row's own dot -- a hollow ring labelled "not on this server yet", drawn
+    deliberately unlike the filled `bg-muted-foreground` of a genuinely unreachable machine, because
+    at that point the colour *was* the message. Then by position, under neither the ONLINE nor the
+    OFFLINE heading. Both surfaces are gone with the machine headings, so the claim is made where the
+    roster now lives: this box is somewhere you can **enrol**, not somewhere you can already switch
+    to, and the switcher's menu is what says which of the two it is.
+  */
+  it("offers enrollment without adding this box to an empty roster", async () => {
+    const user = userEvent.setup();
     renderChats();
 
     expect(screen.getByText("Work from this machine")).toBeDefined();
     expect(screen.getByLabelText("add this machine to the workspace")).toBeDefined();
-    expect(screen.queryByRole("heading", { level: 3, name: "This machine" })).toBeNull();
+
+    expect(screen.getByLabelText("Switch machine").textContent).not.toContain("dee-laptop");
+    await user.click(screen.getByLabelText("Switch machine"));
+    expect(screen.queryByLabelText("show dee-laptop")).toBeNull();
   });
 
   /*
-    Not "offline", which is how the original bug was reported: "my machine showed up but it's offline".
-    Saying that about a pending row sends the reader off to go look at the box, when the truth is that
-    nothing has added it yet and the fix is the button immediately beside it.
+    The same claim with something else already on the roster, which is the case the first one cannot
+    make: an empty menu offers nothing by definition, so only a populated one can show that this box
+    was left out of a list that was otherwise being filled.
 
-    It used to be said by the row's own dot -- a hollow ring labelled "not on this server yet", drawn
-    deliberately unlike the filled `bg-muted-foreground` of a genuinely unreachable machine, because at
-    that point the colour *was* the message. Reachability is the ONLINE/OFFLINE heading now (design
-    2026-09-02), so the claim is made by position instead: the offer sits under neither, and there is no
-    dot left to contradict it.
-
-    Absence of the groups rather than document position, because with nothing else on the roster there
-    is no group to be positioned after -- and that is the state this row exists for.
+    The callout is asserted present rather than positioned. It used to be checked for *not being
+    inside* the online-machines group, because the group and the callout were both drawn by the chat
+    list and folding one into the other was a reachable mistake; the roster is a different component
+    in a different part of the window now, so containment would be true by construction and would
+    fence nothing.
   */
-  it("keeps the enrollment flow outside both machine categories", () => {
-    renderChats();
-
-    for (const group of ["online machines", "offline machines"]) {
-      expect(screen.queryByRole("group", { name: group })).toBeNull();
-    }
-    expect(screen.queryByLabelText("machine offline")).toBeNull();
-    expect(screen.queryByLabelText("not on this server yet")).toBeNull();
-  });
-
-  it("keeps the callout outside a populated machine roster", () => {
+  it("keeps the callout outside a populated machine roster", async () => {
+    const user = userEvent.setup();
     renderChats(controls(), relayStore({ machineIds: ["m-other"] }));
 
-    const callout = screen.getByRole("complementary", { name: "Work from this machine" });
-    const online = screen.getByRole("group", { name: "online machines" });
-    expect(online.contains(callout)).toBe(false);
-    expect(screen.getByText("Studio")).toBeDefined();
-    expect(screen.queryByRole("heading", { level: 3, name: "This machine" })).toBeNull();
+    expect(screen.getByRole("complementary", { name: "Work from this machine" })).toBeDefined();
+
+    await user.click(screen.getByLabelText("Switch machine"));
+    expect(screen.getByLabelText("show Studio")).toBeDefined();
+    expect(screen.queryByLabelText("show dee-laptop")).toBeNull();
   });
 
   it("offers nothing on a machine the relay already lists for this box", () => {

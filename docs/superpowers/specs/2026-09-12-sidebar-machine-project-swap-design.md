@@ -88,9 +88,12 @@ curated rather than complete. Pinned *plugins* are a new persisted map; pinned *
 exist (`store/sessionPins.ts`) and keep their key and their behaviour, but are now **hoisted into
 their own band** instead of sorting to the top within a machine's list.
 
-The `CHATS` heading is **removed**. It existed to label an undifferentiated roster; with every group
-carrying a project name it is a row of pixels saying nothing, and it collided with the new
-`Sessions` band.
+The `CHATS` heading stays, with its meaning unchanged and its reach smaller than the design first
+assumed. The production path already passes `heading={false}` (`workbench/views.tsx:191`) because the
+VS Code pane draws its own title — so our `<h2>` renders only in scenario frames and component tests,
+where nothing else names the region. Removing it would have churned ten call sites to delete
+something the app never shows, and would have left those frames unlabelled. The collision with the
+`Sessions` band it was meant to avoid does not arise, because the two never render together.
 
 ### 5. Project header card
 
@@ -149,11 +152,24 @@ session-list.ts            machine-overview.ts
                   PinnedBands.tsx
 ```
 
-**`session-list.ts` changes by exactly one additive field.** Its walk at `:892-1052` already visits
-every `(machine, entry, sessions)` triple to accumulate `entry.sessionCount`, then discards all but
-the active entry. It gains `buckets: SessionBucket[]` recording those triples. Every existing field
-keeps its meaning, so `session-list.test.ts` (1,689 lines) stays green and any red in it is a real
+**`session-list.ts` changes by two additive fields.** Its walk at `:892-1052` already visits every
+`(machine, entry, sessions)` triple to accumulate `entry.sessionCount`, then discards all but the
+active entry. It gains `buckets: SessionBucket[]` recording those triples. Every existing field keeps
+its meaning, so `session-list.test.ts` (1,689 lines) stays green and any red in it is a real
 regression rather than churn.
+
+It also gains **`rosterHosts`**, which was not in the original design and was added after
+implementation review found the defect it fixes. `hosts` is scoped to the active project — harmless
+while a control chose that project, wrong once it is derived: with a plugin tab focused there is no
+active project, the model falls back to its first entry, and a relay machine holding sessions only in
+another project would drop out of the machine switcher. Which machines vanished would then depend on
+a fallback the reader never chose. `rosterHosts` is every machine, with the same naming and the same
+`known`/`seeded` rules; only the listing test differs.
+
+The same review found that **`useChatListModel` was not passing `worktrees`**, leaving the entire
+fold inert in the running app while every unit test stayed green — those tests call
+`buildChatListModel` directly and supply the listing themselves. Only an e2e test holds that wiring
+down, which is why one is listed below.
 
 `ChatList.tsx` (909 lines) splits: `ChatList` (bands + iteration), `PinnedBands`, `SessionGroup`
 (header, `⋯`, `+`, card trigger), `ProjectCard`. `MachineSection.tsx` is retired into
