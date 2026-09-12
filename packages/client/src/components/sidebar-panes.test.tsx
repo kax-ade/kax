@@ -577,6 +577,39 @@ describe("chat list rows", () => {
   });
 
   /**
+   * Pressing for more **lands the keyboard on the first row that arrived**.
+   *
+   * The button unmounts when it reveals the last batch, so a reader who pressed Enter on it lost
+   * their place on `<body>` at the exact moment they acted. Moving focus into the new rows fixes
+   * that and is the better answer anyway: it is what they asked to see, and focus arriving on a row
+   * is what *announces* that the rows appeared -- a button quietly relabelling itself does not.
+   */
+  it("puts the keyboard on the first chat of the batch it just revealed", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
+    ]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    // Fifteen, so the press reveals the *last* batch and the button it was pressed from goes away.
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: Array.from({ length: 15 }, (_, i) =>
+        session(`s-${i}`, { projectId: "p-1", name: `Chat number ${i}`, startedAt: RECENT })),
+    });
+    store.getState().setActiveMachineId("m-1");
+    renderSidebar(store);
+
+    await user.click(screen.getByRole("button", { name: "show 5 more chats in cadre" }));
+
+    expect(screen.queryByRole("button", { name: /more chats in/ })).toBeNull();
+    const rows = screen.getAllByLabelText(/^open session /);
+    expect(rows).toHaveLength(15);
+    // The eleventh row: the first of the batch that just arrived, counting from the ten already up.
+    expect(document.activeElement).toBe(rows[10]);
+  });
+
+  /**
    * The batch size is the machine's, and changing it **re-scales what is already shown**.
    *
    * Counted in batches rather than in rows for exactly this: a reader who has pressed Load more

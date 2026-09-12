@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { SessionSummary } from "@cadre/protocol";
 import { ChevronDown, Folder, FolderGit2, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings } from "lucide-react";
@@ -51,6 +51,13 @@ import type { HostGroup } from "./session-list.js";
  * survive a reload -- and the key is `group.key`, so a heading that becomes a different project
  * remounts and starts at one batch again rather than inheriting the last one's scroll.
  *
+ * It counts **batches, not rows**, and that has a consequence worth stating rather than discovering:
+ * a batch you have already asked for stays asked for as the list changes under it. Expand a project
+ * of eleven at ten a batch and you have asked for two batches; if ten more conversations then
+ * arrive, all twenty-one draw without another press, because the second batch had nine unused slots
+ * in it. The alternative -- counting rows revealed -- makes the batch size unable to re-scale what is
+ * already open, which is the more surprising of the two. Raised by an independent review.
+ *
  * # The `+` is per heading
  *
  * It starts a chat *in this project*, which is what the reader is pointing at. The machine-level `+`
@@ -88,6 +95,36 @@ export function SessionGroup({
   */
   const shown = Math.min(pageSize * batches, group.sessions.length);
   const remaining = group.sessions.length - shown;
+  /**
+   * Where the keyboard goes when a batch arrives: **the first row of it**.
+   *
+   * The button unmounts when it reveals the last batch, and a focused control that disappears drops
+   * the keyboard on `<body>` -- so a reader who pressed Enter on "5 more chats" lost their place at
+   * the exact moment they acted. Sending focus into the first new row fixes that and is the better
+   * answer anyway: it is what they asked to see, and moving focus onto it is what *announces* that
+   * ten rows appeared, which a button quietly relabelling itself does not. Raised by an independent
+   * review.
+   *
+   * A ref rather than a `key` trick because the rows are the caller's to render: this holds the
+   * index to reach for, and the effect below claims it once the row exists.
+   */
+  const focusFrom = useRef<number>();
+  const listRef = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    const index = focusFrom.current;
+    if (index === undefined) return;
+    focusFrom.current = undefined;
+    /*
+      The **first** button of the nth row, not the nth button in the list.
+
+      A row is an `<li>` holding four buttons -- open, pin, archive, and its menu -- so a flat
+      `li > button` query indexes into a list four times too long and lands on some other row's pin.
+      The row's own control is always the first one inside it, and that is what a reader arriving at
+      a new conversation wants: `<li>` itself takes no focus, and the actions are not the point.
+    */
+    const row = listRef.current?.querySelectorAll("li")[index];
+    row?.querySelector("button")?.focus();
+  }, [shown]);
   const pinned = useSessionState((s) => s.pinnedProjects[projectPinKey(group.entryKey)] === true);
   const setProjectPinned = useSessionState((s) => s.setProjectPinned);
   const openNewChat = useOpenNewChat();
@@ -188,7 +225,7 @@ export function SessionGroup({
           </DropdownMenuContent>
         </DropdownMenu>
       </h3>
-      <ul>{group.sessions.slice(0, shown).map(renderRow)}</ul>
+      <ul ref={listRef}>{group.sessions.slice(0, shown).map(renderRow)}</ul>
       {/*
         The rest, and how much of it there is.
 
@@ -205,7 +242,10 @@ export function SessionGroup({
             "flex w-full items-center gap-1.5 rounded-md py-1.5 pl-2 pr-2 text-left text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground",
             FOCUS_RING,
           )}
-          onClick={() => setBatches((held) => held + 1)}
+          onClick={() => {
+            focusFrom.current = shown;
+            setBatches((held) => held + 1);
+          }}
         >
           <ChevronDown className="h-3 w-3 shrink-0" aria-hidden />
           <span className="min-w-0 truncate">{t("session.chatList.loadMore", { count: remaining })}</span>
