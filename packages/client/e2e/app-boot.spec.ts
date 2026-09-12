@@ -300,8 +300,15 @@ test("the real entry shows the daemon's conversations, and opens one", async ({ 
     timeout: 30_000,
   });
 
-  // 2. The list populates from the daemon's roster.
-  await expect(chats.getByText("This machine")).toBeVisible({ timeout: 15_000 });
+  /*
+    2. The list populates from the daemon's roster.
+
+    Read off the *switcher*, not the list: the machine is the window's scope now, so "This machine"
+    is the name on the control above the chats rather than a heading inside them. The claim is
+    unchanged -- a roster arrived and the window is pointed at it -- and stating it here is what
+    tells a genuinely empty list apart from one whose daemon never answered.
+  */
+  await expect(page.getByLabel("Switch machine")).toContainText("This machine", { timeout: 15_000 });
   const row = chats.getByRole("button", { name: /^open session Fix the boot ordering/ });
   await expect(row, "the daemon's session never reached the chat list").toBeVisible();
 
