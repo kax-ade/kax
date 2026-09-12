@@ -2960,6 +2960,24 @@ function workbenchScenario(
       { userId: "user-cal", name: "Cal", role: "observer", verified: true },
     ]);
   }
+  /*
+    A conversation in the *second* project, whenever there is one -- and **outside** the `noSession`
+    guard, deliberately.
+
+    The window's project is derived from the focused conversation (design 2026-09-12 §2), so a
+    project holding none can never be the one the window is in: the isolation specs that switch
+    between two projects would have no gesture left to make. `noSession` is about the project the
+    plugin opens in -- "this opens without a chat" is a claim about *that* one -- so the second
+    project having a chat leaves that premise intact while making the switch expressible.
+  */
+  if (options.extraPluginProject) {
+    seedSession(
+      store,
+      claudeSession("session-other", "C:/work/other-game", {
+        machineId: "machine-studio", projectId: "project-other", name: "Other Game groundwork", lastSeq: 1,
+      }),
+    );
+  }
   if (options.secondSession) {
     seedSession(
       store,
