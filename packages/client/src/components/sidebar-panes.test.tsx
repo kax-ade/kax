@@ -11,7 +11,7 @@ import { PlatformProvider } from "../platform/context.js";
 import type { Platform } from "../platform/types.js";
 import { WorkspaceRail } from "./WorkspaceRail.js";
 import { ChatList } from "./ChatList.js";
-import { ProjectSwitcher } from "./ProjectSwitcher.js";
+import { MachineSwitcher } from "./MachineSwitcher.js";
 
 /**
  * The sidebar's contents, without the workbench.
@@ -31,7 +31,7 @@ import { ProjectSwitcher } from "./ProjectSwitcher.js";
 function SidebarPanes({ onOpenSession }: { onOpenSession: (sessionId: string) => void }) {
   return (
     <div className="flex w-72 shrink-0 flex-col">
-      <ProjectSwitcher />
+      <MachineSwitcher />
       <div className="flex min-h-0 flex-1 flex-col">
         <ChatList onOpenSession={onOpenSession} />
       </div>

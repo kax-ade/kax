@@ -173,7 +173,9 @@ describe("upgrading from the single global activeProjectKey", () => {
     createSessionStore();
     const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
     expect(persisted.activeProjectKey).toBeUndefined();
-    expect(persisted.selectionMemory).toEqual({ projects: { "local\n": "cwd:d:/repo" }, sessions: {} });
+    // `machines` rides beside `projects` now — the sidebar remembers which machine each workspace
+    // was left on, the way it already remembered the project.
+    expect(persisted.selectionMemory).toEqual({ projects: { "local\n": "cwd:d:/repo" }, machines: {}, sessions: {} });
   });
 
   it("lets live memory win over a stale key left by a downgrade", () => {

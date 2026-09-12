@@ -25,12 +25,31 @@ export function resolveActiveMachine(hosts: HostGroup[], stored: string | undefi
   return online[0] ?? offline[0];
 }
 
-export interface SidebarTreeModel extends SidebarTree {
-  /** The machine the tree is for, after the fallback above. `undefined` before any roster lands. */
+export interface MachineRoster {
+  /** The machine in scope, after the fallback above. `undefined` before any roster lands. */
   machine?: HostGroup;
   /** Every machine the switcher may pick between, online first then offline, each sorted by name. */
   machines: ReturnType<typeof categorizeHosts>;
 }
+
+/**
+ * The roster and the machine in scope, and **nothing else** — no tree, and no derivation effect.
+ *
+ * `MachineSwitcher` and `ChatList` live in different parts of the window (the switcher is in the
+ * sidebar column, the list is portaled into the workbench's sidebar part), so both need this answer
+ * and neither can pass it to the other. Two calls to {@link useSidebarTree} would work but would run
+ * the active-project effect twice for one window, which is a write nobody asked for.
+ */
+export function useMachineRoster(): MachineRoster {
+  const model = useChatListModel();
+  const storedMachineId = useSessionState((s) => s.activeMachineId);
+  return {
+    machine: resolveActiveMachine(model.hosts, storedMachineId),
+    machines: categorizeHosts(model.hosts),
+  };
+}
+
+export interface SidebarTreeModel extends SidebarTree, MachineRoster {}
 
 /**
  * The sidebar's whole model: the machine in scope, the roster to switch between, and the display
