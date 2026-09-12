@@ -885,7 +885,13 @@ pub(super) fn writeback_upload(
         &state.source_paths,
         &rules,
     )?);
+    state.source_paths =
+        project::scan_scoped(&merged, &state.build, false, &state.source_paths, &rules)?
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
     state.head = Some(head.into());
+    state.cloud_head = Some(head.into());
     state.server_job = None;
     state.local_apply_status = Some("applied".into());
     state.recovery_required = false;
@@ -926,6 +932,32 @@ impl Router {
         }
         if state.action == "upload" {
             ignore::require_upload(root)?;
+            if (!resume || !op.join("prepared.json").exists())
+                && root.join(project::CONFIG).exists()
+            {
+                let config = project::contained(root, project::CONFIG)?;
+                let build = load::<Build>(&config)
+                    .and_then(|build| {
+                        project::check_build(&build)?;
+                        Ok(build)
+                    })
+                    .map_err(|error| {
+                        fail(
+                            "BUILD_CONFIG",
+                            &format!(
+                                "本地 gear-zero.build.json 无效：{} 请修复后重新上传。",
+                                error.message
+                            ),
+                        )
+                    })?;
+                if state.scope.is_some() && build != state.build {
+                    return Err(fail(
+                        "BUILD_CONFIG",
+                        "构建配置在确认范围后变化，请取消本轮并重新检查。",
+                    ));
+                }
+                state.build = build;
+            }
         }
         let local = op.join("local");
         let cloud = op.join("cloud");
@@ -962,6 +994,14 @@ impl Router {
             .as_ref()
             .map(|s| s.local.clone())
             .unwrap_or_else(|| rules.clone());
+        if state.action == "upload"
+            && rules != ignore::Rules::read_for(root, &state.build, &state.source_paths)?
+        {
+            return Err(fail(
+                "IGNORE_CHANGED",
+                "确认的排除规则与本地不同，请先将规则保存到本地，再取消本轮并重新上传。",
+            ));
+        }
         if !resume || !op.join("prepared.json").exists() {
             // An interrupted download is not a complete merge input. Restart
             // preparation using only disposable operation-owned directories.
@@ -987,8 +1027,6 @@ impl Router {
             // Preserve original rule inputs in the disposable local side even
             // when the agreed scope excludes one of their parent directories.
             local_rules.write(&local)?;
-            // Explicit build configuration travels with the version and is read
-            // by the cloud Host. Original scripts/presets are never rewritten.
             if let Some(binding) = state.binding.as_ref() {
                 let game = text(binding, "gameId")?.to_owned();
                 let source_route = assistance::route(binding, &format!("/games/{game}/source"));
@@ -1047,6 +1085,12 @@ impl Router {
                     value
                 };
                 state.cloud_head = snapshot["head"].as_str().map(str::to_owned);
+                if state.action == "upload" && state.cloud_head != state.head {
+                    return Err(fail(
+                        "SOURCE_CHANGED",
+                        "云端版本已变化。请先备份本地修改，再拉取或重新下载云端源码后交付；拉取会覆盖本地受管理文件。",
+                    ));
+                }
                 state.source_paths.extend(
                     super::download::validate_snapshot(&snapshot)?
                         .into_iter()
@@ -1074,18 +1118,27 @@ impl Router {
                         ));
                     }
                 }
-                phase(dir, state, "applying", "使用云端源码覆盖本地受管理文件")?;
+                let source = if state.action == "upload" {
+                    phase(dir, state, "snapshot", "使用本地源码准备交付快照")?;
+                    &local
+                } else {
+                    phase(dir, state, "applying", "使用云端源码覆盖本地受管理文件")?;
+                    &cloud
+                };
                 project::copy_snapshot(
-                    &cloud,
+                    source,
                     &merged,
                     &project::scan_scoped(
-                        &cloud,
+                        source,
                         &state.build,
                         false,
                         &state.source_paths,
                         &rules,
                     )?,
                 )?;
+                if state.action == "upload" {
+                    rules.write(&merged)?;
+                }
                 state.conflicts.clear();
                 save(&dir.join("state.json"), state)?;
                 save(&op.join("prepared.json"), &true)?;
@@ -1105,7 +1158,6 @@ impl Router {
                     )?,
                 )?;
                 rules.write(&merged)?;
-                save(&merged.join(project::CONFIG), &state.build)?;
                 save(&op.join("prepared.json"), &true)?;
             }
         }
@@ -1209,8 +1261,17 @@ impl Router {
         let manifest: Value = if manifest_path.exists() {
             load(&manifest_path)?
         } else {
-            save(&merged.join(project::CONFIG), &state.build)?;
-            let playable = self.build_playable(dir, state, &op).await?;
+            // Build settings travel in the manifest. Keep the source snapshot
+            // identical to the reviewed local files, including any config file.
+            let playable = self
+                .build_playable(dir, state, &op)
+                .await
+                .map_err(|mut error| {
+                    error
+                        .message
+                        .push_str(" 本轮已固定源码；修复构建环境后可重试当前快照，修改项目文件后请取消本轮并重新上传。");
+                    error
+                })?;
             let source =
                 project::scan_scoped(&merged, &state.build, false, &state.source_paths, &rules)?;
             let mut files:Vec<Value>=source.iter().map(|f|json!({"kind":"source","path":f.path,"sha256":f.sha256,"size":f.size,"mode":f.mode}))
