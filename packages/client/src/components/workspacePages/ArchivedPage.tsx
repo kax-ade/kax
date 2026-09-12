@@ -9,6 +9,8 @@ import { useChatListModel } from "../use-chat-list.js";
 import { useMachineRoster } from "../use-sidebar-tree.js";
 import { lastActivityAt, relativeTime, sessionTitle } from "../session-list.js";
 import { folderName } from "../machine-overview.js";
+import { setDoneReason, useIsSessionObserver } from "../session-done.js";
+import { useClock } from "../../hooks/useClock.js";
 
 /**
  * **Where archived conversations went.**
@@ -100,7 +102,25 @@ function ArchivedRow({ session, project }: { session: SessionSummary; project: s
   const transcripts = useSessionState((s) => s.transcripts);
   const liveEventAt = useSessionState((s) => s.liveEventAt);
   const title = sessionTitle(session, transcripts);
-  const when = relativeTime(lastActivityAt(session, transcripts, liveEventAt));
+  /*
+    The same wall clock the chat list runs. Without it these times were computed once and stayed
+    there: a row that said "59s ago" when the page opened went on saying it until some unrelated
+    store value happened to change. Raised by an independent review.
+  */
+  const now = useClock();
+  const when = relativeTime(lastActivityAt(session, transcripts, liveEventAt), now);
+  /*
+    **The same refusal the row's menu predicts**, from the same function.
+
+    `setDoneReason` is what the sidebar's Archive consults, and this page offering the opposite verb
+    without it was the two surfaces disagreeing about whether the daemon will act: an observer got an
+    enabled Unarchive that bounced, with nothing on screen saying why. Clearing `done` is allowed
+    whatever the conversation is doing -- it is the recovery path when a filed one wakes up -- so on
+    this page the liveness arm never fires and the role arm is the whole of it. Raised by an
+    independent review.
+  */
+  const isObserver = useIsSessionObserver(session.sessionId);
+  const reason = setDoneReason(session.state, isObserver, true);
 
   return (
     <li className="flex min-w-0 items-center gap-3 rounded-md border border-border px-3 py-2">
@@ -116,17 +136,27 @@ function ArchivedRow({ session, project }: { session: SessionSummary; project: s
         </span>
       </div>
       <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{when}</span>
+      {/* `aria-disabled`, never `disabled`: a refused control has a reason, and a disabled button
+          leaves the focus order -- which puts that reason out of reach of the reader who cannot see
+          the greyed ink. The same rule the row's own Archive follows. */}
       <button
         type="button"
         aria-label={t("session.chatList.unarchiveSessionAria", { title })}
+        title={reason}
+        {...(reason === undefined ? {} : { "aria-disabled": true, "aria-describedby": `${session.sessionId}-why` })}
         className={cn(
-          "flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs hover:bg-accent hover:text-accent-foreground",
+          "flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs",
+          reason === undefined ? "hover:bg-accent hover:text-accent-foreground" : "cursor-default opacity-50",
           FOCUS_RING,
         )}
-        onClick={() => controller.setSessionDone(session.sessionId, false)}
+        onClick={() => {
+          if (reason !== undefined) return;
+          controller.setSessionDone(session.sessionId, false);
+        }}
       >
         <ArchiveRestore className="h-3.5 w-3.5" aria-hidden />
         {t("session.chatList.unarchive")}
+        {reason === undefined ? null : <span id={`${session.sessionId}-why`} className="sr-only">{reason}</span>}
       </button>
     </li>
   );

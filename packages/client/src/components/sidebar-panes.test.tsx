@@ -547,6 +547,40 @@ describe("chat list rows", () => {
    * without a word in the label, a screen reader could not tell this row from a live one.
    */
   /**
+   * A machine whose only conversations are filed says **where they went**, not that it has none.
+   *
+   * `noSessions` and `1 archived` are two sentences about the same machine, and one of them is
+   * false: the emptiness key predates archiving and means "this machine holds nothing". The count
+   * is the honest answer for this state, and it is the one that tells the reader what to do next.
+   */
+  it("does not call a machine empty when everything on it is archived", () => {
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
+    ]);
+    /*
+      **No registered project**, and the filed conversation in a folder nobody claimed.
+
+      That combination is what makes the contradiction reachable at all: a registered project draws
+      an empty group whether or not anything is running in it -- that is where the `+` for its first
+      chat lives -- so `groups.length === 0` is only true for a machine whose work is all inferred
+      from cwds. Which is the ordinary state of a machine nobody has set up, and exactly the reader
+      most likely to meet the wrong sentence.
+    */
+    store.getState().applyEvent({ type: "project.list.result", projects: [] });
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [session("s-filed", { cwd: "D:/scratch/loose", name: "Bump the bundle budget", done: true })],
+    });
+    store.getState().setActiveMachineId("m-1");
+    store.getState().setConnection("connected");
+    renderSidebar(store);
+
+    expect(screen.getByText("1 archived")).toBeTruthy();
+    expect(screen.queryByText("No sessions in this project")).toBeNull();
+  });
+
+  /**
    * **An archived conversation is not in the list at all**, which is what filing one now means.
    *
    * This case used to assert the opposite and was right to: `done` was a *sink*, so the row stayed
