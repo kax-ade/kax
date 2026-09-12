@@ -19,6 +19,16 @@ export function useChatListModel(): ChatListModel {
   const seededMachines = useSessionState((s) => s.seededMachines);
   const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
   const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
+  /*
+    The worktree listing, which is what folds a **sibling** checkout into the project it was cut
+    from rather than listing it as a look-alike of its own (`projectIdForCwd`).
+
+    Easy to leave out and impossible to notice from a unit test: every test of the fold calls
+    `buildChatListModel` directly and passes the listing itself, so omitting it here is green
+    everywhere and inert in the running app. `e2e/sidebar-grouping.spec.ts` is what actually holds
+    this line down.
+  */
+  const worktrees = useSessionState((s) => s.worktrees);
   const transcripts = useSessionState((s) => s.transcripts);
   // Which held events are witnesses to activity, which is what the row order is sorted on; see
   // `lastActivityAt`.
@@ -50,6 +60,7 @@ export function useChatListModel(): ChatListModel {
       seededMachines,
       sessions,
       projects,
+      worktrees,
       transcripts,
       liveEventAt,
       activeKey,
@@ -57,6 +68,6 @@ export function useChatListModel(): ChatListModel {
       workspaceId,
       contextKind,
     }),
-    [machines, machineNames, seededMachines, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId, contextKind],
+    [machines, machineNames, seededMachines, sessions, projects, worktrees, transcripts, liveEventAt, activeKey, org, workspaceId, contextKind],
   );
 }

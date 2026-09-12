@@ -285,6 +285,22 @@ export interface ChatListModel {
    * Additive: no existing field changes meaning because this one exists. See {@link SessionBucket}.
    */
   buckets: SessionBucket[];
+  /**
+   * **Every machine this client knows of, unfiltered by any project** — what the machine switcher
+   * lists.
+   *
+   * Not `hosts`, and the difference is load-bearing now that the active project is *derived* rather
+   * than chosen. `hosts` answers "where does the active project run", so it is scoped to one entry:
+   * in a relay context a machine holding sessions in some *other* project, with no checkout of the
+   * active one, is correctly absent from it. Selecting a machine from that list would therefore have
+   * made such a machine unreachable — and with nothing selected, "the active one" is whichever entry
+   * the fallback happened to pick, so which machines vanished would have depended on something the
+   * reader never chose.
+   *
+   * Same naming and the same `known`/`seeded` rules as `hosts`; only the listing test differs, and
+   * `sessions` is every session on the machine rather than one project's.
+   */
+  rosterHosts: HostGroup[];
 }
 
 export interface ChatListInput {
@@ -939,6 +955,8 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
    * two different pairs could collide into one heading.
    */
   const buckets = new Map<string, SessionBucket>();
+  /** Every machine, project-independent. See {@link ChatListModel.rosterHosts}. */
+  const rosterHosts: HostGroup[] = [];
 
   for (const group of groups) {
     const matched: SessionSummary[] = [];
@@ -1029,6 +1047,22 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
         if (held) held.sessions.push(...project.sessions);
         else buckets.set(key, { machineId: group.machine.machineId, entryKey: entry.key, sessions: [...project.sessions] });
       }
+    }
+    /*
+      The roster row, emitted before the listing test below rather than inside it: this list is
+      "every machine", so the only reason to leave one out would be not knowing about it.
+    */
+    {
+      const seeded = seededMachines.has(group.machine.machineId);
+      rosterHosts.push({
+        machineId: group.machine.machineId,
+        name: nameFor(group.machine.machineId, group.machine.name),
+        online: seeded ? false : group.machine.online,
+        known: group.known && !seeded,
+        seeded,
+        sessions: group.sessions,
+        paths: candidates.get(group.machine.machineId) ?? [],
+      });
     }
     const paths = candidates.get(group.machine.machineId) ?? [];
     /*
@@ -1134,6 +1168,17 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
     and there is no roster row here making one.
   */
   for (const [machineId, paths] of candidates) {
+    if (!rosterHosts.some((host) => host.machineId === machineId)) {
+      rosterHosts.push({
+        machineId,
+        name: nameFor(machineId, machineId),
+        online: false,
+        known: roster.has(machineId) && !seededMachines.has(machineId),
+        seeded: seededMachines.has(machineId),
+        sessions: [],
+        paths,
+      });
+    }
     if (hosts.some((host) => host.machineId === machineId)) continue;
     hosts.push({
       machineId,
@@ -1185,7 +1230,8 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
       discovered: found,
       hosts: buildChatListModel({ ...input, activeKey: active.key }).hosts,
       buckets: collected,
+      rosterHosts,
     };
   }
-  return { entries, active, discovered: found, hosts, buckets: collected };
+  return { entries, active, discovered: found, hosts, buckets: collected, rosterHosts };
 }

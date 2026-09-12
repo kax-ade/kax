@@ -21,16 +21,6 @@ import { SessionGroup } from "./SessionGroup.js";
 import { PinnedPluginBand } from "./PinnedPluginBand.js";
 import { badgeLabel, pendingFor } from "./transcript/mentions.js";
 
-/**
- * The ONLINE / OFFLINE headings over the machine roster.
- *
- * Quieter than the machines under it and louder than nothing, which is the whole job: it is the CHATS
- * heading's own type (`text-[10px] uppercase tracking-wider text-muted-foreground`) one level in, so
- * the sidebar has two sizes of label rather than three. `px-2` lines the word up with the machine
- * names below it instead of with the section title above, because the group it opens is the rows.
- */
-const CATEGORY_HEADING = "px-2 pt-1 text-[10px] uppercase tracking-wider text-muted-foreground";
-
 const STATUS: Record<string, string> = {
   running: "bg-ok",
   ended: "bg-muted-foreground",
