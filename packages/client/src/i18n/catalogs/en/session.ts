@@ -289,6 +289,14 @@ export const session = {
     unpinProject: "Unpin project",
     /** The project heading's own controls. */
     projectMenuAria: "actions for {{name}}",
+    /**
+     * The card on a session row: what it is about, where it runs, and when it last moved.
+     *
+     * The row itself is one line and carries no path, for the reason the project card exists -- a
+     * path on every row is a column of identical text. This is where the row's own folder is said,
+     * once, on demand, beside the machine it is on.
+     */
+    sessionCardAria: "details for {{title}}",
     projectCardAria: "details for {{name}}",
     editProject: "Edit project",
     /**
@@ -487,6 +495,16 @@ export const session = {
      */
     archive: "Archive",
     unarchive: "Unarchive",
+    /**
+     * The archive is a **place**, not a sink, so the row leaves the list when it is filed there.
+     *
+     * That is what the gesture had been missing: `done` used to grey the row and strike it through
+     * where it stood, which files nothing -- the list was exactly as long afterwards. The count is
+     * the only thing on screen saying the archive is not empty, and the only way a reader learns
+     * where the conversation they just filed went.
+     */
+    archivedCount_one: "1 archived",
+    archivedCount_other: "{{count}} archived",
     archiveSessionAria: "archive session {{title}}",
     unarchiveSessionAria: "unarchive session {{title}}",
     /**

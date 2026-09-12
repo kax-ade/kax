@@ -151,6 +151,65 @@ describe("buildSidebarTree", () => {
     expect(idle.sessionCount).toBe(0);
   });
 
+  /**
+   * **Archived conversations leave the list**, which is the whole of what filing one is for.
+   *
+   * `done` used to be a sink: the row stayed where its own recency put it, greyed and struck
+   * through, so the list was exactly as long afterwards. The count is what replaces it -- the only
+   * thing on screen saying the archive is not empty.
+   */
+  it("takes archived sessions out of the groups and counts them instead", () => {
+    const result = tree({
+      projects: [project("p-cadre", "cadre", "C:/work/cadre")],
+      sessions: [session("live"), session("filed", { done: true })],
+    });
+    expect(rows(result)).toEqual([["live"]]);
+    expect(result.archivedCount).toBe(1);
+    // Not counted against the horizon's "the window is hiding everything" case either: an archived
+    // conversation is not being hidden by a window, and offering to widen one would not bring it back.
+    expect(result.heldCount).toBe(1);
+  });
+
+  /**
+   * A project whose every conversation is filed **draws no heading**, unless it is registered.
+   *
+   * The buckets come from the chat-list model, which mints one only for an entry that holds
+   * sessions -- so a bucket that filters down to nothing is exactly this case, and keeping it left a
+   * heading with no rows under it: the archive leaking back into the list it was meant to leave. A
+   * registered project keeps its empty group for its own reason, which is that the `+` starting its
+   * first chat lives there.
+   */
+  it("draws no heading for an inferred folder whose sessions are all archived", () => {
+    const result = tree({
+      sessions: [session("filed", { cwd: "D:/scratch/loose", done: true })],
+    });
+    expect(result.groups).toEqual([]);
+    expect(result.archivedCount).toBe(1);
+  });
+
+  it("still lists a registered project whose sessions are all archived", () => {
+    // It has a `+` on it, so it is where the next conversation starts -- which is a claim about the
+    // project rather than about what happens to be in it.
+    const result = tree({
+      projects: [project("p-cadre", "cadre", "C:/work/cadre")],
+      sessions: [session("filed", { cwd: "C:/work/cadre", done: true })],
+    });
+    expect(names(result)).toEqual(["cadre"]);
+    expect(rows(result)).toEqual([[]]);
+  });
+
+  it("keeps an archived session out of the pinned band, pin or no pin", () => {
+    // Archiving wins over pinning, and the pin is deliberately *not* cleared: unarchiving puts the
+    // row back where its owner left it rather than quietly dropping a preference they set.
+    const result = tree({
+      projects: [project("p-cadre", "cadre", "C:/work/cadre")],
+      sessions: [session("live"), session("filed", { done: true })],
+      pinnedSessions: { [sessionPinKey("m-1", "filed")]: true },
+    });
+    expect(result.pinnedSessions).toEqual([]);
+    expect(result.archivedCount).toBe(1);
+  });
+
   it("hoists pinned sessions without removing them from their group", () => {
     const result = tree({
       projects: [project("p-cadre", "cadre", "C:/work/cadre")],
@@ -195,7 +254,8 @@ describe("buildSidebarTree", () => {
     };
     expect(rows(tree({ ...over, machineId: "m-1" }))).toEqual([["a"]]);
     expect(rows(tree({ ...over, machineId: "m-2" }))).toEqual([["b"]]);
-    expect(tree({ ...over, machineId: undefined })).toEqual({ pinnedSessions: [], groups: [], naming: false, heldCount: 0 });
+    expect(tree({ ...over, machineId: undefined }))
+      .toEqual({ pinnedSessions: [], groups: [], naming: false, heldCount: 0, archivedCount: 0 });
   });
 });
 

@@ -92,6 +92,15 @@ export interface SidebarTree {
    */
   naming: boolean;
   /**
+   * How many of this machine's conversations are **archived**, and therefore in none of the groups.
+   *
+   * Archiving takes a session out of the list rather than sinking it to the bottom, which is the
+   * whole of what the gesture is for -- a list a reader can finish. That makes this count the only
+   * thing on screen saying the archive is not empty, and the only way somebody learns where the
+   * conversation they just filed went.
+   */
+  archivedCount: number;
+  /**
    * How many sessions this machine holds **before** the horizon, across every group.
    *
    * What tells "this machine is empty" apart from "the window is hiding everything": the first
@@ -246,12 +255,42 @@ export function entryKeyForSession(
 
 export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
   const { model, machineId, view, worktrees, transcripts, liveEventAt, now, keepSessionId } = input;
-  if (machineId === undefined) return { pinnedSessions: [], groups: [], naming: false, heldCount: 0 };
+  if (machineId === undefined) {
+    return { pinnedSessions: [], groups: [], naming: false, heldCount: 0, archivedCount: 0 };
+  }
 
   const entries = new Map(model.entries.map((entry) => [entry.key, entry]));
-  const buckets = model.buckets.filter((bucket) => bucket.machineId === machineId);
+  const machineBuckets = model.buckets.filter((bucket) => bucket.machineId === machineId);
+  /*
+    **Archived conversations leave the list**, rather than sorting to the bottom of it.
+
+    `done` used to be a sink: the row stayed, greyed and struck through, at whatever place its own
+    recency gave it among its peers. That is a fair treatment of "finished" while a list is short,
+    and it is why the sort in `applyMachineSessionView` still knows about it -- but it never made
+    the list *finishable*, which is the whole of what a reader filing a conversation is asking for.
+
+    Filtered here, ahead of every bucket, so nothing downstream has to remember: the groups, the
+    counts, the pinned band and the horizon's own empty state all see a machine without them.
+  */
+  const buckets = machineBuckets
+    .map((bucket) => ({ ...bucket, sessions: bucket.sessions.filter((session) => session.done !== true) }))
+    /*
+      **A bucket emptied by archiving is dropped, not kept as an empty heading.**
+
+      `buildChatListModel` only mints a bucket for an entry that holds sessions, so one that filters
+      down to nothing is a project whose every conversation is now filed -- and a heading with no
+      rows under it is the archive leaking back into the list it was meant to leave. A *registered*
+      project still draws an empty group, from the pass below and for its own reason: that is where
+      the `+` starting its first chat lives. An inferred directory has no such claim; it is only
+      ever the sessions that were in it.
+    */
+    .filter((bucket) => bucket.sessions.length > 0);
   const projectPins = input.pinnedProjects ?? {};
   const everySession = buckets.flatMap((bucket) => bucket.sessions);
+  const archivedCount = machineBuckets.reduce(
+    (total, bucket) => total + bucket.sessions.filter((session) => session.done === true).length,
+    0,
+  );
 
   /** Newest activity per group key, taken before the horizon filters anything. See `orderGroups`. */
   const activityOf = new Map<string, number>();
@@ -414,5 +453,6 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
     groups: orderGroups([...groups.values()], input, activityOf),
     naming: everySession.some((session) => session.titlePending === true),
     heldCount: everySession.length,
+    archivedCount,
   };
 }
