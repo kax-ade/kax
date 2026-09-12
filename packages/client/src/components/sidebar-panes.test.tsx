@@ -752,9 +752,14 @@ describe("chat list rows", () => {
   /**
    * Pin and Archive are **on the row**, one click each, and neither opens the session under them.
    *
-   * That last half is the one worth a test rather than a glance: the row's own button fills the
-   * width so that clicking anywhere on it opens the conversation, and the two actions sit on top of
-   * it. Without `stopPropagation` every pin was also an open.
+   * The second half is a *structural* guard, and is honest about being one: the actions are siblings
+   * of the row's button rather than children of it, so today no click can reach both and this
+   * assertion cannot fail. It is kept because that is a property of the markup somebody could
+   * plausibly change -- nesting the controls inside the row button is the obvious way to write this
+   * -- and the failure it would cause is silent: every pin would also open the conversation.
+   *
+   * Verified by falsification the other way round: adding a `stopPropagation` guard changes nothing
+   * here, which is what says the guard would be dead code rather than what makes this pass.
    */
   it("pins and archives from the row itself, without opening the session", async () => {
     const user = userEvent.setup();
