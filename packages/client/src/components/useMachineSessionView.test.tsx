@@ -5,7 +5,12 @@ import type { StoreApi } from "zustand/vanilla";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore, type SessionState } from "../store/store.js";
-import type { MachineSessionSort, MachineSessionWindow } from "../store/machineSessionView.js";
+import {
+  DEFAULT_MACHINE_SESSION_VIEW,
+  type MachineSessionSort,
+  type MachineSessionView,
+  type MachineSessionWindow,
+} from "../store/machineSessionView.js";
 import { MachineSection } from "./MachineSection.js";
 import type { HostGroup } from "./session-list.js";
 import { useMachineSessionView } from "./useMachineSessionView.js";
@@ -88,9 +93,46 @@ describe("useMachineSessionView", () => {
    * reader is in the first time they open the menu, so folder grouping was unreachable for everyone
    * who had not already changed a sort or a horizon.
    */
+  /**
+   * **Every field reaches the document on its own**, without this test naming any of them.
+   *
+   * The idempotence guard in `setMachineSessionView` has swallowed a real change twice, the same way
+   * both times: it compared a hand-written list of fields, and each field added to the view since --
+   * `groupBy`, then `pageSize` -- was forgotten in it. The symptom is silent and identical, and it
+   * lands on the worst case: a change to only the new field compares equal to what is held, the
+   * write is skipped as a no-op, and the control does nothing on a machine still at its defaults,
+   * which is every machine the first time anybody reaches for it.
+   *
+   * So this walks the default view's own keys and pushes each one to a value that is not its
+   * default. A field added later is covered the moment it appears in `DEFAULT_MACHINE_SESSION_VIEW`,
+   * which is what stops this rotting a third time -- the only upkeep is a value to change it to.
+   */
+  it("persists a change to any single field of the view", () => {
+    const OTHER: { [K in keyof MachineSessionView]: MachineSessionView[K] } = {
+      sort: "created",
+      window: "all",
+      groupBy: "folder",
+      pageSize: 25,
+    };
+    for (const key of Object.keys(DEFAULT_MACHINE_SESSION_VIEW) as (keyof MachineSessionView)[]) {
+      localStorage.clear();
+      const store = createSessionStore();
+      const next = { ...DEFAULT_MACHINE_SESSION_VIEW, [key]: OTHER[key] };
+      expect(next[key], `${key} needs a value that differs from its default`)
+        .not.toEqual(DEFAULT_MACHINE_SESSION_VIEW[key]);
+
+      act(() => store.getState().setMachineSessionView("m-1", next));
+
+      expect(store.getState().machineSessionViews["m-1"], `${key} was swallowed by the guard`)
+        .toEqual(next);
+      expect(persisted().machineSessionViews, `${key} never reached the document`)
+        .toEqual({ "m-1": next });
+    }
+  });
+
   it("writes a grouping chosen on an otherwise-default machine", () => {
     const store = createSessionStore();
-    const folder = { sort: "activity" as const, window: "7d" as const, groupBy: "folder" as const };
+    const folder = { sort: "activity" as const, window: "7d" as const, groupBy: "folder" as const, pageSize: 10 as const };
     act(() => store.getState().setMachineSessionView("m-1", folder));
     expect(store.getState().machineSessionViews["m-1"]).toEqual(folder);
     expect(persisted().machineSessionViews).toEqual({ "m-1": folder });
@@ -103,7 +145,7 @@ describe("useMachineSessionView", () => {
     await user.click(screen.getByTestId("all-m-1"));
 
     expect(screen.getByTestId("view-m-1").textContent).toBe("activity/all");
-    expect(persisted().machineSessionViews).toEqual({ "m-1": { sort: "activity", window: "all", groupBy: "project" } });
+    expect(persisted().machineSessionViews).toEqual({ "m-1": { sort: "activity", window: "all", groupBy: "project", pageSize: 10 } });
   });
 
   /**
@@ -136,9 +178,9 @@ describe("useMachineSessionView", () => {
     render(<Probe store={store} machineId="m-1" />);
 
     await user.click(screen.getByTestId("all-m-1"));
-    expect(persisted().machineSessionViews).toEqual({ "m-1": { sort: "activity", window: "all", groupBy: "project" } });
+    expect(persisted().machineSessionViews).toEqual({ "m-1": { sort: "activity", window: "all", groupBy: "project", pageSize: 10 } });
 
-    act(() => store.getState().setMachineSessionView("m-1", { sort: "activity", window: "7d", groupBy: "project" }));
+    act(() => store.getState().setMachineSessionView("m-1", { sort: "activity", window: "7d", groupBy: "project", pageSize: 10 }));
 
     expect(screen.getByTestId("view-m-1").textContent).toBe("activity/7d");
     expect(persisted().machineSessionViews).toEqual({});

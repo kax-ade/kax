@@ -90,6 +90,7 @@ import { SettingsModal } from "../components/SettingsModal.js";
 import { WorkspaceRail } from "../components/WorkspaceRail.js";
 import { ChatList } from "../components/ChatList.js";
 import { ArchivedPage } from "../components/workspacePages/ArchivedPage.js";
+import { DEFAULT_MACHINE_SESSION_VIEW, MAX_MACHINE_SESSION_PAGE_SIZE } from "../store/machineSessionView.js";
 import { RelayOfflineBar } from "../components/RelayOfflineBar.js";
 import { UserProfile } from "../components/UserProfile.js";
 import { DiffSummary } from "../components/DiffSummary.js";
@@ -3604,6 +3605,15 @@ function seedTitleTiers(store: StoreApi<SessionState>): void {
 function seedSessionHorizon(store: StoreApi<SessionState>): void {
   seedMachines(store, [MACHINES[0], MACHINES[1]]);
   store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+  /*
+    A batch big enough to hold every row, because this fixture is about the **horizon**.
+
+    Eleven conversations spread across four months is one more than a default batch, so at "all time"
+    the oldest sat behind a "1 more chat" -- and a test asking whether widening the window *reaches*
+    a conversation would have been answering whether batching *drew* it. Two controls narrow this
+    list and a fixture for one of them should not be filtered by the other.
+  */
+  store.getState().setMachineSessionView("machine-studio", { ...DEFAULT_MACHINE_SESSION_VIEW, pageSize: 25 });
 
   const DAY = 24 * 60;
   const rows: [string, string, number][] = [
@@ -12959,7 +12969,7 @@ export const SCENARIOS: Scenario[] = [
         machineId: "machine-studio", tracked: false,
         name: "Rework the pane splitter", startedAt: minutesAgo(6), lastSeq: 4,
       }));
-      store.getState().setMachineSessionView("machine-studio", { sort: "activity", window: "7d", groupBy: "folder" });
+      store.getState().setMachineSessionView("machine-studio", { sort: "activity", window: "7d", groupBy: "folder", pageSize: 10 });
       return renderComponent(store, controller, sidebarFrame());
     },
   },
@@ -13017,6 +13027,29 @@ export const SCENARIOS: Scenario[] = [
         });
       }
       return renderComponent(store, controller, <ArchivedPage />);
+    },
+  },
+  {
+    id: "sidebar-load-more",
+    title: "Sidebar Load More",
+    description:
+      "A project with more chats than one batch: ten rows and an offer of the rest, with how many "
+      + "the rest is.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      /*
+        Enough to overflow a batch and no more. The point of the shot is the *offer* -- the row that
+        says how much is left -- so a fixture with two hundred would only make the screenshot slower
+        to produce without making the claim any clearer.
+      */
+      for (let i = 0; i < 18; i += 1) {
+        seedSession(store, claudeSession(`chat-bulk-${i}`, "C:/work/cadre", {
+          machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main",
+          name: `Trace the retry budget, run ${i + 1}`, startedAt: minutesAgo(40 + i),
+        }));
+      }
+      return renderComponent(store, controller, sidebarFrame());
     },
   },
   {
@@ -13445,6 +13478,19 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]]);
       const size = bulkRosterSize();
       for (const summary of bulkRoster(size)) seedSession(store, summary);
+      /*
+        **Every row drawn, because the cost of a row is what this measures.**
+
+        The sidebar batches at ten by default, which would make both of this test's sample sizes
+        paint the same ten rows -- the difference between them is where the per-row cost comes from,
+        so batching does not weaken the measurement, it deletes it. A fixture that stresses the list
+        has to ask for the whole list, and `pageSize` is a range rather than the menu's three values
+        so that it can.
+      */
+      store.getState().setMachineSessionView(MACHINES[0].machineId, {
+        ...DEFAULT_MACHINE_SESSION_VIEW,
+        pageSize: MAX_MACHINE_SESSION_PAGE_SIZE,
+      });
       return renderComponent(
         store,
         controller,
@@ -13467,6 +13513,19 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]]);
       const size = bulkRosterSize();
       for (const summary of bulkRoster(size)) seedSession(store, summary);
+      /*
+        **Every row drawn, because the cost of a row is what this measures.**
+
+        The sidebar batches at ten by default, which would make both of this test's sample sizes
+        paint the same ten rows -- the difference between them is where the per-row cost comes from,
+        so batching does not weaken the measurement, it deletes it. A fixture that stresses the list
+        has to ask for the whole list, and `pageSize` is a range rather than the menu's three values
+        so that it can.
+      */
+      store.getState().setMachineSessionView(MACHINES[0].machineId, {
+        ...DEFAULT_MACHINE_SESSION_VIEW,
+        pageSize: MAX_MACHINE_SESSION_PAGE_SIZE,
+      });
       return renderComponent(
         store,
         controller,
