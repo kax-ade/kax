@@ -154,10 +154,10 @@ export function MachineSwitcherView({
                   the selection would make "which of these can I actually work on" a question you
                   answer by selecting them one at a time.
                 */}
-                <span className="flex h-3 w-3 shrink-0 items-center justify-center">
+                <span data-slot="access" className="flex h-3 w-3 shrink-0 items-center justify-center">
                   <MachineAccessMark machineId={host.machineId} />
                 </span>
-                <span className="min-w-0 flex-1 truncate text-sm">{host.name}</span>
+                <span data-slot="name" className="min-w-0 flex-1 truncate text-sm">{host.name}</span>
                 {/*
                   Liveness as a word per row rather than as the ONLINE/OFFLINE headings the chat list
                   used to stack. The headings existed because the roster was the list; here the
@@ -170,7 +170,7 @@ export function MachineSwitcherView({
                   no evidence at all, the very claim the chat list's old headings were careful to
                   walk back with a `title`. A word can carry the third state; a colour could not.
                 */}
-                <span className="shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">
+                <span data-slot="liveness" className="shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">
                   {!host.known
                     ? t("session.chatList.machineLivenessUnknown")
                     : host.online

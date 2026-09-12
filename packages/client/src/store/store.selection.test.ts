@@ -120,6 +120,43 @@ describe("per-workspace project memory", () => {
     const second = createSessionStore();
     expect(recallProject(second.getState().selectionMemory, ONE)).toBe("org:p-1");
   });
+
+  /**
+   * The project is **derived** from the focused tab since 2026-09-12, so `setActiveProjectKey` is no
+   * longer on any path a user can take. `setDerivedProjectKey` is, and it has to remember.
+   *
+   * This is the regression these cases exist to catch, and it is not cosmetic: the session slot is
+   * keyed `(scope, projectKey)`, so a restart recalls the project first and the conversation in it
+   * second. With nothing ever written to the project half, `recallProject` answered nothing for
+   * every reader who had never used the retired switcher -- and the chat they left open did not
+   * come back.
+   */
+  it("remembers the project the focused tab derived, and restores it on the next launch", () => {
+    const first = storeOnServer();
+    first.getState().setActiveScope(ONE);
+    first.getState().setDerivedProjectKey("org:p-1");
+
+    expect(recallProject(first.getState().selectionMemory, ONE)).toBe("org:p-1");
+    expect(recallProject(createSessionStore().getState().selectionMemory, ONE)).toBe("org:p-1");
+  });
+
+  /**
+   * A cleared scope is not a forgotten one.
+   *
+   * Focusing a plugin tab, Settings or the Plugin Store means "no project *right now*" -- a fact
+   * about the window. Which project this workspace was last in is a fact about the reader, and
+   * erasing it here would make opening Settings cost them their place.
+   */
+  it("keeps the remembered project when the focused tab has none", () => {
+    const store = storeOnServer();
+    store.getState().setActiveScope(ONE);
+    store.getState().setDerivedProjectKey("org:p-1");
+
+    store.getState().setDerivedProjectKey(undefined);
+
+    expect(store.getState().activeProjectKey).toBeUndefined();
+    expect(recallProject(store.getState().selectionMemory, ONE)).toBe("org:p-1");
+  });
 });
 
 describe("upgrading from the single global activeProjectKey", () => {

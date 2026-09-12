@@ -676,6 +676,15 @@ const SessionRow = memo(function SessionRow({
       <button
         ref={openRef}
         aria-describedby={pinned ? pinDescriptionId : undefined}
+        /*
+          Which conversation the editor is showing, **said** rather than only painted.
+          `bg-foreground/[0.16]` was the whole of the claim, so a reader who cannot see the wash had
+          no way to tell the open row from its neighbours -- in a list whose entire job is to say
+          where you are. `aria-current="page"` is the same word `SessionViewSwitch` uses for the
+          view you are on, and it is not `disabled`: the open row must stay clickable, because
+          clicking it is how you get back to it from a plugin tab.
+        */
+        aria-current={active ? "page" : undefined}
         type="button"
         /* The label carries what the row shows. A flat `open session ${title}` **replaces** the
            button's children, so the timestamp and the status dot inside it - the two facts that

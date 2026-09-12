@@ -1,58 +1,67 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 /**
- * Starting a chat on a named machine, and opening that machine's menu, from a spec's point of view.
+ * Starting a chat on a named machine, and putting a named machine in scope, from a spec's point of
+ * view.
  *
- * Both are one line here because both moved twice. The `+` sat on each machine's row, went up to the
- * CHATS heading when the row was cut to one line, and is back on the row for good -- the heading
- * version had to *infer* which machine it meant, and a chat only ever runs somewhere (design
- * 2026-08-28). The machine's own menu made the opposite trip: it was a `...` on the row, and is now
- * the row's **context menu**, which is what gave the `+` its slot back.
+ * The `+` has moved three times. It sat on each machine's row, went up to the CHATS heading when the
+ * row was cut to one line, came back to the row because the heading version had to *infer* which
+ * machine it meant (design 2026-08-28), and is now beside the machine switcher -- because the
+ * machine is the switcher, and there are no machine rows left (design 2026-09-12).
  *
- * Shared rather than repeated eight times, because the next change to either should be one edit.
+ * That last move changes what these helpers can promise. There is exactly **one** machine `+` on
+ * screen at a time: the one for the machine in scope. So a spec that wants to compare two machines
+ * has to switch between them rather than reach for two rows, which is what {@link selectMachine} is
+ * for and why {@link machineNewChat} scopes itself to the switcher's own cluster.
  *
- * There is no CHATS-row `+` to route around any more: it is deleted, along with the view-title action
- * that carried it in the real workbench frame. Naming the machine was always what these specs were
- * about, and now it is the only way in.
+ * `machineRow` and `openMachineMenu` are gone with the row and the context menu they addressed. The
+ * sort and horizon they reached live in the switcher's menu now; `machine-session-horizon.spec.ts`
+ * drives them there.
  */
 
-/** One machine's header row, found by the one control on it that carries the machine's name. */
-export function machineRow(page: Page, machine: string): Locator {
-  return page.locator(`h3:has([aria-label="new chat on ${machine}"])`).first();
+/**
+ * Put a machine in scope, and wait until the switcher says so.
+ *
+ * The wait is not politeness: the menu closes asynchronously and the list re-renders behind it, so a
+ * spec that switched and immediately asserted could read the previous machine's rows.
+ */
+export async function selectMachine(page: Page, machine: string): Promise<void> {
+  await expect(page.locator("[role='menu']")).toHaveCount(0);
+  await page.getByLabel("Switch machine").click();
+  await page.getByRole("menuitem", { name: `show ${machine}`, exact: true }).click();
+  await expect(page.getByLabel("Switch machine")).toContainText(machine);
 }
 
-/** The `+` on one machine's header row: start a chat here. */
+/**
+ * The `+` beside the machine switcher: start a chat on the machine in scope.
+ *
+ * Named after the machine because its `aria-label` still is -- which is what keeps a spec honest
+ * about *which* box it thinks it is starting on, and makes a missed {@link selectMachine} fail as a
+ * missing locator rather than as a chat quietly started somewhere else.
+ */
 export function machineNewChat(page: Page, machine: string): Locator {
   return page.getByLabel(`new chat on ${machine}`).first();
 }
 
 /**
- * Open one machine's menu by **right-clicking its row**, and wait for it to be on screen.
- *
- * `click({button: "right"})` rather than a dispatched event, because the point of driving this in a
- * browser is that the real `contextmenu` path works -- including the `preventDefault` that keeps the
- * webview's own Reload/Inspect menu from appearing beside ours.
- */
-export async function openMachineMenu(page: Page, machine: string): Promise<void> {
-  await machineRow(page, machine).click({ button: "right" });
-  await expect(page.getByRole("menu").first()).toBeVisible();
-}
-
-/**
  * Open a draft on one machine, by name.
  *
- * One click now: the `+` is on the row. Kept as a helper anyway -- it is the seam that absorbed the
- * last two moves without touching a caller, which is the whole argument for it.
+ * Two steps now rather than one: the machine has to be in scope before its `+` exists. Kept as a
+ * helper for the reason it has always been one -- it is the seam that has absorbed three moves of
+ * this control without touching a caller.
  */
 export async function newChatOnMachine(page: Page, machine: string): Promise<void> {
+  await selectMachine(page, machine);
   await machineNewChat(page, machine).click();
 }
 
 /**
- * Open a draft on **whichever** machine the sidebar picks, for a spec that only needs *a* draft.
+ * Open a draft on **whichever** machine the sidebar is scoped to, for a spec that only needs *a*
+ * draft.
  *
- * Used where the fixture has one machine whose name the spec does not care about, and where naming it
- * would be a second thing to keep in sync with the seed for no gain.
+ * Used where the fixture has one machine whose name the spec does not care about, and where naming
+ * it would be a second thing to keep in sync with the seed for no gain. Unchanged by the inversion:
+ * there is exactly one machine `+` on screen, which is precisely what this always meant.
  */
 export async function newChatOnAnyMachine(page: Page): Promise<void> {
   await page.getByLabel(/^new chat on /).first().click();
