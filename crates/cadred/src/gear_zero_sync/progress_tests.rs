@@ -1197,3 +1197,98 @@ async fn playable_push_requires_version_before_recording_success() {
     assert!(state.last_push.is_none());
     assert!(state.binding.as_ref().unwrap()["versionId"].is_null());
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn empty_download_capability_and_cloud_name_settings_are_personal_only() {
+    use crate::plugins::ServicePlugin;
+    struct Local;
+    impl ReplyContext for Local {
+        fn connection_id(&self) -> &str {
+            "fixture-local"
+        }
+        fn reply(&self, _: cadre_protocol::generated::DaemonEvent) {}
+    }
+    for help in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().canonicalize().unwrap();
+        let root = workspace.join("game");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("index.html"), b"game").unwrap();
+        let (sync, _, _) = fixture(&workspace, vec![(200, json!({"id":"owner"}))]);
+        let router = if help { sync.help_router() } else { sync };
+        router.set_enabled(true);
+        let server = router.server().unwrap();
+        router
+            .put_secret(&server, "token", Some("fixture-token".into()))
+            .unwrap();
+        let mut state = State::new(&root, server.clone());
+        state.title = "Original title".into();
+        state
+            .presentation
+            .as_mut()
+            .unwrap()
+            .rename(state.title.clone());
+        state.binding = Some(if help {
+            json!({"gameId":"game","helpRequestId":"help","roomPath":"/coop/game"})
+        } else {
+            json!({"gameId":"game","roomPath":"/coop/game"})
+        });
+        save(&router.dir(&root, &server).join("state.json"), &state).unwrap();
+        let mut call = PluginCall {
+            r#type: PluginCall::TYPE.into(),
+            plugin_id: router.0.plugin_id.into(),
+            contribution_id: if help {
+                "gear-zero-help.delivery"
+            } else {
+                "gear-zero-sync.editor"
+            }
+            .into(),
+            instance_id: None,
+            request_id: None,
+            method: "status".into(),
+            context: cadre_protocol::generated::PluginContextRef {
+                machine_id: "local".into(),
+                session_id: None,
+                workspace_path: Some(workspace.to_string_lossy().into()),
+            },
+            params: Some(
+                json!({"project":"game","title":"Changed title","build":{"kind":"static","outputDir":"."}}),
+            ),
+        };
+        assert_eq!(
+            router
+                .answer(&call, &Local, router.generation())
+                .await
+                .unwrap()["emptyDirectoryDownload"],
+            !help
+        );
+        call.method = "project.configure".into();
+        let result = router
+            .answer(&call, &Local, router.generation())
+            .await
+            .unwrap();
+        assert_eq!(
+            result["state"]["title"],
+            if help {
+                "Changed title"
+            } else {
+                "Original title"
+            }
+        );
+        assert_eq!(
+            result["state"]["presentation"]["title"],
+            result["state"]["title"]
+        );
+        let mut legacy = serde_json::to_value(&state).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("emptyDirectoryDownload");
+        assert!(
+            !serde_json::from_value::<State>(legacy)
+                .unwrap()
+                .empty_directory_download
+        );
+    }
+}

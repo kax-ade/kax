@@ -17,6 +17,9 @@ struct Cloud {
     corrupt: bool,
     supports_ignore: AtomicBool,
     pause_detail: AtomicBool,
+    pause_file: AtomicBool,
+    file_started: tokio::sync::Notify,
+    file_release: tokio::sync::Notify,
     detail_started: tokio::sync::Notify,
     detail_release: tokio::sync::Notify,
     assistance: AtomicBool,
@@ -31,6 +34,10 @@ impl HttpTransport for Cloud {
             "download must never upload or publish"
         );
         self.calls.lock().unwrap().push(request.url.clone());
+        if request.url.contains("/files/") && self.pause_file.swap(false, Ordering::SeqCst) {
+            self.file_started.notify_one();
+            self.file_release.notified().await;
+        }
         let scoped_path = request
             .url
             .strip_prefix(&format!("{SERVER}/api/desktop"))
@@ -198,6 +205,9 @@ fn fixture(
         corrupt,
         supports_ignore: AtomicBool::new(false),
         pause_detail: AtomicBool::new(false),
+        pause_file: AtomicBool::new(false),
+        file_started: tokio::sync::Notify::new(),
+        file_release: tokio::sync::Notify::new(),
         detail_started: tokio::sync::Notify::new(),
         detail_release: tokio::sync::Notify::new(),
         assistance: AtomicBool::new(false),
@@ -1698,5 +1708,247 @@ fn preview_configuration_accepts_only_our_tagged_https_service() {
         )
         .unwrap();
         assert_eq!(router.server().is_ok(), allowed, "{url}");
+    }
+}
+
+#[tokio::test]
+async fn existing_download_requires_a_truly_empty_directory() {
+    for entry in ["index.html", ".hidden", ".git", "empty-child"] {
+        let temp = tempfile::tempdir().unwrap();
+        let (router, cloud) = fixture(temp.path(), &[("index.html", b"cloud")], false, false);
+        let root = temp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        if matches!(entry, ".git" | "empty-child") {
+            std::fs::create_dir(root.join(entry)).unwrap();
+        } else {
+            std::fs::write(root.join(entry), b"user file").unwrap();
+        }
+        let mut input = params();
+        input["project"] = json!("project");
+        input["existing"] = json!(true);
+        let error = router
+            .start_download(temp.path(), SERVER, &input, router.generation())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "DIRECTORY_NOT_EMPTY", "{entry}");
+        assert!(root.join(entry).exists());
+        assert!(cloud.calls.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn empty_download_supports_workspace_root_and_selected_directory() {
+    for relative in [".", "selected"] {
+        let temp = tempfile::tempdir().unwrap();
+        let (router, _) = fixture(temp.path(), &[("index.html", b"cloud")], false, false);
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let root = if relative == "." {
+            workspace.clone()
+        } else {
+            let root = workspace.join(relative);
+            std::fs::create_dir(&root).unwrap();
+            root
+        };
+        let mut input = params();
+        input["project"] = json!(relative);
+        input["existing"] = json!(true);
+        router
+            .start_download(&workspace, SERVER, &input, router.generation())
+            .await
+            .unwrap();
+        let state = finished(&router, &root.canonicalize().unwrap()).await;
+        assert_eq!(state.phase, "ready", "{:?}", state.error);
+        assert_eq!(
+            serde_json::to_value(&state).unwrap()["emptyDirectoryDownload"],
+            true
+        );
+        assert_eq!(std::fs::read(root.join("index.html")).unwrap(), b"cloud");
+        assert_eq!(
+            state.local_sync_result.unwrap().changes.added,
+            ["index.html"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn empty_download_rechecks_after_authorization() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, cloud) = fixture(temp.path(), &[("index.html", b"cloud")], false, false);
+    let root = temp.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    cloud.pause_detail.store(true, Ordering::SeqCst);
+    let mut input = params();
+    input["project"] = json!("project");
+    input["existing"] = json!(true);
+    let worker = router.clone();
+    let workspace = temp.path().to_owned();
+    let task = tokio::spawn(async move {
+        worker
+            .start_download(&workspace, SERVER, &input, worker.generation())
+            .await
+    });
+    cloud.detail_started.notified().await;
+    std::fs::write(root.join("index.html"), b"user during authorization").unwrap();
+    cloud.detail_release.notify_one();
+    assert_eq!(task.await.unwrap().unwrap_err().code, "DIRECTORY_NOT_EMPTY");
+    assert_eq!(
+        std::fs::read(root.join("index.html")).unwrap(),
+        b"user during authorization"
+    );
+}
+
+#[tokio::test]
+async fn empty_download_does_not_overwrite_files_created_during_transfer_or_cancelled_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, cloud) = fixture(temp.path(), &[("index.html", b"cloud")], false, false);
+    let root = temp.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    cloud.pause_file.store(true, Ordering::SeqCst);
+    let mut input = params();
+    input["project"] = json!("project");
+    input["existing"] = json!(true);
+    router
+        .start_download(temp.path(), SERVER, &input, router.generation())
+        .await
+        .unwrap();
+    cloud.file_started.notified().await;
+    std::fs::write(root.join("index.html"), b"user during download").unwrap();
+    cloud.file_release.notify_one();
+    let root = root.canonicalize().unwrap();
+    let mut state = finished(&router, &root).await;
+    assert_eq!(state.phase, "interrupted");
+    assert!(state.error.as_ref().unwrap().contains("下载目录已变化"));
+    state.phase = "cancelled".into();
+    let dir = router.dir(&root, SERVER);
+    save(&dir.join("state.json"), &state).unwrap();
+    // A fresh daemon must retain the empty baseline, even after cancellation.
+    let (restarted, _) = fixture(temp.path(), &[("index.html", b"cloud")], false, false);
+    let mut state: State = load(&dir.join("state.json")).unwrap();
+    assert!(restarted
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .is_err());
+    assert_eq!(
+        std::fs::read(root.join("index.html")).unwrap(),
+        b"user during download"
+    );
+    std::fs::rename(root.join("index.html"), temp.path().join("saved-user.html")).unwrap();
+    restarted
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap();
+    assert_eq!(state.phase, "ready");
+    assert_eq!(std::fs::read(root.join("index.html")).unwrap(), b"cloud");
+    assert_eq!(
+        std::fs::read(temp.path().join("saved-user.html")).unwrap(),
+        b"user during download"
+    );
+}
+
+#[tokio::test]
+async fn existing_download_refuses_bound_and_unfinished_directories_but_accepts_idle_settings() {
+    for phase in ["idle", "ready", "interrupted", "cancelled"] {
+        let temp = tempfile::tempdir().unwrap();
+        let (router, _) = fixture(temp.path(), &[("index.html", b"cloud")], false, false);
+        let root = temp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let dir = router.dir(&root, SERVER);
+        let mut state = State::new(&root, SERVER.into());
+        state.phase = phase.into();
+        if phase != "idle" {
+            state.binding = Some(json!({"gameId":"game_native"}));
+            state.operation = Some("aabb".into());
+        }
+        save(&dir.join("state.json"), &state).unwrap();
+        let mut input = params();
+        input["project"] = json!("project");
+        input["existing"] = json!(true);
+        let result = router
+            .start_download(temp.path(), SERVER, &input, router.generation())
+            .await;
+        if phase == "idle" {
+            result.unwrap();
+            assert_eq!(finished(&router, &root).await.phase, "ready");
+        } else {
+            assert_eq!(
+                result.unwrap_err().code,
+                if phase == "ready" {
+                    "ALREADY_BOUND"
+                } else {
+                    "TASK_PENDING"
+                }
+            );
+            assert_eq!(load::<State>(&dir.join("state.json")).unwrap().phase, phase);
+            assert!(std::fs::read_dir(&root).unwrap().next().is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn empty_download_refuses_other_environment_pending_or_bound_state() {
+    for phase in ["interrupted", "ready"] {
+        let temp = tempfile::tempdir().unwrap();
+        let (router, _) = fixture(temp.path(), &[("index.html", b"cloud")], false, false);
+        let root = temp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let other = "https://zero.alayalab.ai";
+        let mut state = State::new(&root, other.into());
+        state.phase = phase.into();
+        state.binding = Some(json!({"gameId":"game_other"}));
+        state.operation = Some("aabb".into());
+        save(&router.dir(&root, other).join("state.json"), &state).unwrap();
+        let mut input = params();
+        input["project"] = json!("project");
+        input["existing"] = json!(true);
+        let error = router
+            .start_download(temp.path(), SERVER, &input, router.generation())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.code,
+            if phase == "ready" {
+                "ALREADY_BOUND"
+            } else {
+                "TASK_PENDING"
+            }
+        );
+        assert!(std::fs::read_dir(root).unwrap().next().is_none());
+    }
+}
+
+#[tokio::test]
+async fn empty_download_ignores_unrelated_corrupt_state_but_rejects_its_own() {
+    for (corrupt_current, content) in [
+        (false, "broken json"),
+        (false, "{}"),
+        (false, "[]"),
+        (true, "broken json"),
+        (true, "{}"),
+        (true, "[]"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (router, _) = fixture(temp.path(), &[("index.html", b"cloud")], false, false);
+        let root = temp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let corrupt = router.dir(if corrupt_current { &root } else { temp.path() }, SERVER);
+        std::fs::create_dir_all(&corrupt).unwrap();
+        std::fs::write(corrupt.join("state.json"), content).unwrap();
+        let mut input = params();
+        input["project"] = json!("project");
+        input["existing"] = json!(true);
+        let result = router
+            .start_download(temp.path(), SERVER, &input, router.generation())
+            .await;
+        if corrupt_current {
+            assert_eq!(result.unwrap_err().code, "STATE_READ");
+            assert!(std::fs::read_dir(root).unwrap().next().is_none());
+        } else {
+            result.unwrap();
+            assert_eq!(finished(&router, &root).await.phase, "ready");
+        }
     }
 }
