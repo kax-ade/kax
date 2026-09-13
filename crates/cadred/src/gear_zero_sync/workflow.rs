@@ -2,6 +2,26 @@ use super::*;
 use project::{io, Build};
 use std::time::Duration;
 
+const CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
+async fn gzip_chunk(data: &[u8], supported: bool) -> Result<Option<Vec<u8>>> {
+    use std::io::Write;
+    if !supported || data.len() < 1024 {
+        return Ok(None);
+    }
+    let data = data.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
+        encoder.write_all(&data).map_err(io)?;
+        let compressed = encoder.finish().map_err(io)?;
+        // Strictly shorter also keeps an old server from accepting encoded bytes
+        // as an identity chunk during a rolling deployment.
+        Ok((compressed.len() < data.len()).then_some(compressed))
+    })
+    .await
+    .map_err(|_| fail("COMPRESSION_FAILED", "压缩任务中断，请重试上传。"))?
+}
+
 pub(super) fn phase(dir: &Path, state: &mut State, name: &str, message: &str) -> Result<()> {
     if state.phase != name || state.phase_started_at.is_none() {
         state.phase_started_at = Some(progress::now_ms());
@@ -1470,7 +1490,25 @@ impl Router {
                         true,
                     )
                     .await?;
-                if destination["mode"] == "signed" && data.len() <= 4 * 1024 * 1024 {
+                let mut gzip = destination["chunkEncodings"]
+                    .as_array()
+                    .is_some_and(|encodings| encodings.iter().any(|encoding| encoding == "gzip"));
+                let small_signed = destination["mode"] == "signed" && data.len() <= CHUNK_BYTES;
+                let first_received = current["uploaded"][index.to_string()]["0"].is_object();
+                let mut first_compressed =
+                    if small_signed && !first_received && data.len() > 64 * 1024 {
+                        gzip_chunk(&data, gzip).await?
+                    } else {
+                        None
+                    };
+                // Keep direct storage PUTs for small savings: chunk receipts add
+                // a database write and an API/storage hop for each file.
+                if small_signed
+                    && !first_received
+                    && first_compressed
+                        .as_ref()
+                        .is_none_or(|c| data.len() - c.len() < 64 * 1024)
+                {
                     let url = text(&destination, "url")?;
                     if !url.starts_with("https://storage.googleapis.com/") {
                         return Err(fail("UPLOAD_URL", "上传地址不是受支持的对象存储。"));
@@ -1516,19 +1554,47 @@ impl Router {
                 }
                 // Chunk receipts are durable and overwrite only this operation's
                 // same indexed chunk. Lost HTTP replies are safe to retry.
-                for (chunk, offset) in (0..data.len().max(1)).step_by(4 * 1024 * 1024).enumerate() {
+                for (chunk, offset) in (0..data.len().max(1)).step_by(CHUNK_BYTES).enumerate() {
                     if current["uploaded"][index.to_string()][chunk.to_string()].is_object() {
                         continue;
                     }
-                    self.bytes(
-                        &server,
-                        "PUT",
-                        &format!("/imports/{job}/files/{index}/chunks/{chunk}"),
-                        Some(data[offset..(offset + 4 * 1024 * 1024).min(data.len())].to_vec()),
-                        false,
-                        true,
-                    )
-                    .await?;
+                    let raw = &data[offset..(offset + CHUNK_BYTES).min(data.len())];
+                    let compressed = if chunk == 0 && small_signed {
+                        first_compressed.take()
+                    } else {
+                        gzip_chunk(raw, gzip).await?
+                    };
+                    let encoded = compressed.is_some();
+                    let result = self
+                        .client()
+                        .upload_chunk(
+                            &server,
+                            &format!("/imports/{job}/files/{index}/chunks/{chunk}"),
+                            compressed.unwrap_or_else(|| raw.to_vec()),
+                            encoded,
+                        )
+                        .await;
+                    if encoded
+                        && result.as_ref().is_err_and(|error| {
+                            matches!(
+                                error.code.as_str(),
+                                "invalid_chunk" | "unsupported_encoding"
+                            )
+                        })
+                    {
+                        // The destination response and PUT may reach different server revisions.
+                        gzip = false;
+                        self.client()
+                            .upload_chunk(
+                                &server,
+                                &format!("/imports/{job}/files/{index}/chunks/{chunk}"),
+                                raw.to_vec(),
+                                false,
+                            )
+                            .await?;
+                    } else {
+                        result?;
+                    }
                 }
                 if let Some(progress) = state.upload_progress.as_mut() {
                     progress.completed_files += 1;
