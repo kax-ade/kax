@@ -10,9 +10,10 @@ for (const width of [1280, 720, 390]) {
     const iframe = page.locator(`iframe[title="${delivery ? "Gear Zero Assistant · Delivery" : "Gear Zero Sync"}"]`);
     const view = iframe.contentFrame();
     await iframe.evaluate((el, width) => { el.style.setProperty("width", `${width}px`, "important"); }, width);
+    if (!delivery) await view.locator("#upload-open").click();
     await expect(view.locator("html")).toHaveAttribute("lang", "en");
     await expect(view.locator("#upload")).toBeEnabled();
-    await expect(view.locator("#upload")).toHaveText(delivery ? "Deliver source and playable version" : "Build & upload (replace cloud)");
+    await expect(view.locator("#upload")).toHaveText(delivery ? "Deliver source and playable version" : "Review and upload");
     await expect(view.locator("#binding-name")).toHaveText("鱼塘小馆 · 云端游戏");
     await view.locator("#upload").click();
     await expect(view.locator("#overwrite-title")).toHaveText("Confirm local → cloud");
@@ -54,7 +55,7 @@ for (const width of [1280, 720]) test(`English download destination at ${width}p
   await iframe.evaluate((el, width) => { el.style.setProperty("width", `${width}px`, "important"); }, width);
   await view.locator("#cloud-open").click();
   await view.locator("#cloud-games").selectOption("game_cloud_pond");
-  await expect(view.getByLabel("Cloud game name", { exact: true })).toHaveValue("鱼塘小馆 · 云端游戏");
+  await expect(view.locator("#configuration")).toBeHidden();
   await expect(view.locator("#cloud-new")).toBeChecked();
   await view.getByLabel("Subfolder name", { exact: true }).fill("local-game");
   await expect(view.locator("#cloud-target")).toContainText("local-game");

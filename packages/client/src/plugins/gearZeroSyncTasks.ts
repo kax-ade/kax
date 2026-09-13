@@ -1,24 +1,50 @@
 import type { Reply, State } from "@cadre/gear-zero-sync-plugin/contract";
 import type { PluginIdentity } from "./pluginClient.js";
 
-export type SyncNotice = { key: string; identity: PluginIdentity; project: string; accountId?: string; server?: string; title: string; message: string; messageValues?: number[]; expiresAt?: number };
+export type SyncNotice = { key: string; identity: PluginIdentity; project: string; flow?: "upload" | "download"; operation?: string; accountId?: string; server?: string; title: string; message: string; messageValues?: number[]; expiresAt?: number };
 let notices: SyncNotice[] = [];
 const listeners = new Set<() => void>();
 const focusedProjects = new Map<string, string>();
+let nextFlowRequest = 0;
+const selectedFlows = new Map<string, { flow: "upload" | "download"; request: number; environment?: string; resultOperation?: string; project: string; previousProject?: string; previousFocused?: string }>();
+export function clearSyncFocus(identity: PluginIdentity, request: number) {
+  const scope = syncScope(identity);
+  if (selectedFlows.get(scope)?.request !== request) return;
+  const selection = selectedFlows.get(scope)!;
+  selectedFlows.delete(scope);
+  if (selection.previousProject === undefined) selectedProjects.delete(scope); else selectedProjects.set(scope, selection.previousProject);
+  if (focusedProjects.get(scope) === selection.project) {
+    if (selection.previousFocused === undefined) focusedProjects.delete(scope); else focusedProjects.set(scope, selection.previousFocused);
+  }
+}
+export function ackSyncFocus(identity: PluginIdentity, request: unknown) {
+  const scope = syncScope(identity);
+  if (request === selectedFlows.get(scope)?.request) selectedFlows.delete(scope);
+}
+/** Keep the folder the user picked when project registration resolves to a repository root. */
+export function syncFolderProject(root: string, folder: string) {
+  const base = root.replace(/\\/g, "/").replace(/\/$/, ""), path = folder.replace(/\\/g, "/").replace(/\/$/, "");
+  if (path === base) return ".";
+  if (!path.startsWith(`${base}/`)) throw new Error("所选目录与注册目录不一致，请重新选择。");
+  return path.slice(base.length + 1);
+}
 const selectedProjects = new Map<string, string>();
 const selectedEnvironments = new Map<string, string>();
 export function focusSyncEnvironment(identity: PluginIdentity, environment?: string) {
   if (environment) selectedEnvironments.set(syncScope(identity), environment);
 }
-export const syncEnvironment = (identity: PluginIdentity) => selectedEnvironments.get(syncScope(identity));
+export const syncEnvironment = (identity: PluginIdentity) => selectedFlows.get(syncScope(identity))?.environment ?? selectedEnvironments.get(syncScope(identity));
 export const syncScope = (identity: PluginIdentity) => JSON.stringify([identity.contextId, identity.machineId, identity.workspacePath, identity.sessionId, identity.pluginId]);
 export const getSyncNotices = () => notices;
 export const subscribeSyncNotices = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 const changed = () => listeners.forEach(listener => listener());
 export function dismissSyncNotice(key: string) { notices = notices.filter(n => n.key !== key); changed(); }
-export function focusSyncProject(identity: PluginIdentity, project: string) {
+export function focusSyncProject(identity: PluginIdentity, project: string, flow: "upload" | "download" = "upload", resultOperation?: string) {
+  const request = ++nextFlowRequest;
+  selectedFlows.set(syncScope(identity), { flow, request, environment: selectedEnvironments.get(syncScope(identity)), resultOperation, project, previousProject: selectedProjects.get(syncScope(identity)), previousFocused: focusedProjects.get(syncScope(identity)) });
   focusedProjects.set(syncScope(identity), project);
   selectedProjects.set(syncScope(identity), project);
+  return request;
 }
 
 type Tracked = { identity: PluginIdentity; project: string; state: State; timer?: ReturnType<typeof setTimeout>; failures: number };
@@ -62,10 +88,16 @@ export class GearZeroSyncTasks {
       notices = notices.filter(n => !sameAccount(n.identity) || n.server !== environment || !obsolete(n.accountId)); changed();
       if (method === "auth.logout") return envelope;
     }
-    if (method === "status") return { ...response, value: { ...value, selectedProject: selectedProjects.get(scope) } };
+    if (method === "status") {
+      const selection = selectedFlows.get(scope);
+      return { ...response, value: { ...value, selectedProject: selectedProjects.get(scope), selectedFlow: selection?.flow, flowRequest: selection?.request, resultOperation: selection?.resultOperation, focusEnvironment: selection?.environment } };
+    }
     const state = value.state;
     if (state?.accountId && this.accounts.has(accountScope) && this.accounts.get(accountScope) !== state.accountId) return envelope;
-    if (state && ["project.inspect", "task.start"].includes(method)) selectedProjects.set(scope, project);
+    if (state && ["project.inspect", "task.start"].includes(method)) {
+      selectedProjects.set(scope, project);
+      const selection = selectedFlows.get(scope); if (selection) selection.previousProject = project;
+    }
     if (state?.operation && ["upload", "push", "pull", "download"].includes(state.action ?? "upload")) {
       const stoppedLocally = !value.active && (["binding", "snapshot", "downloading", "merging", "building", "capturing", "uploading", "applying"].includes(state.phase) || (!state.serverJob && !["idle", "ready"].includes(state.phase)) || (state.phase === "finalizing" && state.serverStatus === "uploading"));
       const key = JSON.stringify([identity.contextId, identity.machineId, identity.pluginId, state.projectId, state.server, state.accountId, state.operation]);
@@ -94,7 +126,7 @@ export class GearZeroSyncTasks {
             : state.phase === "cancelled" ? "同步已取消" : "同步需要处理";
           const outcome = `${key}:${message}`;
           if (method !== "task.cancel" && !this.delivered.has(outcome)) {
-            notices = [...notices.filter(n => n.key !== key), { key, identity: task.identity, project: task.project, accountId: state.accountId, server: state.server, title: state.title, message, ...(localReady && counts ? { messageValues: [counts.added.length, counts.modified.length, counts.deleted.length] } : {}), ...(localReady ? { expiresAt: Date.now() + 8000 } : {}) }];
+            notices = [...notices.filter(n => n.key !== key), { key, identity: task.identity, project: task.project, flow: local ? "download" : "upload", operation: state.operation || undefined, accountId: state.accountId, server: state.server, title: state.title, message, ...(localReady && counts ? { messageValues: [counts.added.length, counts.modified.length, counts.deleted.length] } : {}), ...(localReady ? { expiresAt: Date.now() + 8000 } : {}) }];
             this.delivered.add(outcome); changed();
           }
           clearTimeout(task.timer); this.tasks.delete(key);
@@ -133,6 +165,6 @@ export class GearZeroSyncTasks {
     this.disposed = true;
     for (const task of this.tasks.values()) clearTimeout(task.timer);
     this.tasks.clear(); this.delivered.clear(); this.accounts.clear(); this.generations.clear();
-    notices = []; selectedEnvironments.clear(); selectedProjects.clear(); focusedProjects.clear(); changed();
+    notices = []; selectedFlows.clear(); selectedEnvironments.clear(); selectedProjects.clear(); focusedProjects.clear(); changed();
   }
 }

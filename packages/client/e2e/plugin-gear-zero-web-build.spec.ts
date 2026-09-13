@@ -9,8 +9,9 @@ for (const width of [1280, 720, 390]) for (const status of ["building", "failed"
     await gotoScenario(page, "buddy-gear-zero-sync");
     const iframe = page.locator('iframe[title="Gear Zero Sync"]'), view = iframe.contentFrame();
     await iframe.evaluate((el, width) => el.style.setProperty("width", `${width}px`, "important"), width);
+  await view.locator("#upload-open").click();
     await expect(view.locator("#upload-preview")).toContainText("先构建 Web，再上传源码与私有试玩");
-    await expect(view.locator("#upload")).toHaveText("构建并上传（本地覆盖云端）");
+    await expect(view.locator("#upload")).toHaveText("确认并上传");
     await page.evaluate(status => window.__gearZeroSyncFixture?.({
       action: "push", phase: status === "failed" ? "interrupted" : status,
       operation: "web-build", phaseStartedAt: Date.now() - 65000,

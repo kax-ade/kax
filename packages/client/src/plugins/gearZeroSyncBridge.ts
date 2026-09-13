@@ -2,7 +2,7 @@ import { PLUGIN_ID, EDITOR_ID, METHODS } from "@cadre/gear-zero-sync-plugin/cont
 import { PLUGIN_ID as HELP_PLUGIN_ID, EDITOR_ID as HELP_EDITOR_ID, DELIVERY_EDITOR_ID, METHODS as HELP_METHODS, DELIVERY_METHODS } from "@cadre/gear-zero-help-plugin/contract";
 import { pluginBridgeBinaryResult, registerMachinePluginBridgeMethod, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import { requirePluginHostRuntime } from "./hostRuntime.js";
-import { GearZeroSyncTasks, focusSyncEnvironment, syncEnvironment } from "./gearZeroSyncTasks.js";
+import { GearZeroSyncTasks, ackSyncFocus, focusSyncEnvironment, syncEnvironment } from "./gearZeroSyncTasks.js";
 import type { State } from "@cadre/gear-zero-sync-plugin/contract";
 import { saveStudioExport } from "../platform/studio-export.js";
 
@@ -19,10 +19,10 @@ export function registerGearZeroSyncBridge(options: { isLocal(identity: PluginMa
   });
   const disposers: (() => void)[] = [];
   let savingAttachment = false;
-  for (const [pluginId, editorId, methods] of [[PLUGIN_ID, EDITOR_ID, [...METHODS, "open.help"]], [HELP_PLUGIN_ID, DELIVERY_EDITOR_ID, [...DELIVERY_METHODS, "help.lobby"]]] as const) {
+  for (const [pluginId, editorId, methods] of [[PLUGIN_ID, EDITOR_ID, [...METHODS, "open.help", "workspace.choose", "flow.ack"]], [HELP_PLUGIN_ID, DELIVERY_EDITOR_ID, [...DELIVERY_METHODS, "help.lobby", "flow.ack"]]] as const) {
     for (const method of methods) disposers.push(registerMachinePluginBridgeMethod(pluginId, editorId, method, {
       requiresWrite: true,
-      handler: async (params, identity) => {
+      handler: async (params, identity, context) => {
         if (!options.isLocal(identity)) throw new Error("Gear Zero 需要本机桌面工作区。");
         if (!params || typeof params !== "object" || Array.isArray(params) || JSON.stringify(params).length > 1_100_000) throw new Error("同步参数无效。");
         const values = { environment: syncEnvironment(identity), ...params as Record<string, unknown> }, runtime = requirePluginHostRuntime();
@@ -31,6 +31,21 @@ export function registerGearZeroSyncBridge(options: { isLocal(identity: PluginMa
           if (!runtime.openHelpLobby) throw new Error("当前客户端不支持接单大厅，请升级。");
           await runtime.openHelpLobby(identity, typeof values.environment === "string" ? values.environment : undefined);
           return binary({ ok: true, value: { opened: true } });
+        }
+        if (method === "flow.ack") { ackSyncFocus(identity, (values as Record<string, unknown>).flowRequest); return binary({ ok: true, value: {} }); }
+        if (method === "workspace.choose") {
+          const flow = (values as Record<string, unknown>).flow;
+          if (!runtime.chooseSyncFolder || (flow !== "upload" && flow !== "download")) return binary({ ok: false, error: { message: "无法选择本地目录，请重试。" } });
+          const abort = new AbortController();
+          const cleanup = context.registerCleanup(() => abort.abort());
+          try { await runtime.chooseSyncFolder(identity, flow, typeof values.environment === "string" ? values.environment : undefined, abort.signal); }
+          catch (error) {
+            const safe = ["请切回本机工作区。", "此目录已属于其他项目。", "所选目录与注册目录不一致，请重新选择。", "请从项目列表打开 Gear Zero Sync。"];
+            const message = error instanceof Error && safe.includes(error.message) ? error.message : "无法选择本地目录，请重试。";
+            return binary({ ok: false, error: { message } });
+          }
+          finally { cleanup(); }
+          return binary({ ok: true, value: {} });
         }
         const generation = tasks.generation(identity, values.environment);
         const result = await runtime.call(identity, method === "open.help" ? "task.poll" : method, values);
@@ -42,7 +57,9 @@ export function registerGearZeroSyncBridge(options: { isLocal(identity: PluginMa
           await runtime.openHelpProject(identity, response.value.path, response.value.state.server);
           return binary({ ok: true, value: { opened: true } });
         }
-        return binary(tasks.observe(identity, method, values, result, generation));
+        const observed = tasks.observe(identity, method, values, result, generation) as { ok?: boolean; value?: Record<string, unknown> };
+        if (method === "status" && observed.ok && observed.value) observed.value.workspacePath = identity.workspacePath;
+        return binary(observed);
       },
     }));
   }

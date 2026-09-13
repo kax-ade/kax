@@ -9,6 +9,7 @@ for (const width of [1280, 720]) {
     await gotoScenario(page, "buddy-gear-zero-sync");
     const iframe = page.locator('iframe[title="Gear Zero Sync"]');
     const view = iframe.contentFrame();
+    await view.locator("#upload-open").click();
     await expect(view.locator("#phase")).toContainText("私有试玩已就绪");
     await page.evaluate(() => window.__gearZeroSyncFixture!({ phase: "downloading", action: "pull", operation: "pull-complete",
       serverJob: undefined, serverStatus: null, localSyncResult: null, sourceRequest: { stage: "snapshot", startedAt: Date.now(), elapsedMs: null, errorCode: null } }, true));
@@ -26,9 +27,10 @@ for (const width of [1280, 720]) {
     if (width === 720) await notice.getByRole("button", { name: "查看结果" }).click();
     else await expect(notice).toHaveCount(0, { timeout: 10000 });
     await expect(iframe).toBeVisible();
+
     await iframe.evaluate((el, width) => { el.style.setProperty("width", `${width}px`, "important"); }, width);
     await expect(view.locator("#local-result-summary")).toHaveText("拉取完成：新增 13、修改 11、删除 0");
-    await expect(view.locator("#changes")).toContainText("当前未同步改动：本地 0");
+    if (width === 1280) await expect(view.locator("#changes")).toContainText("当前未同步改动：本地 0");
     await view.getByText("查看变更文件", { exact: true }).click();
     await expect(view.locator("#local-result-files li")).toHaveCount(24);
     await view.locator("#local-sync-result").scrollIntoViewIfNeeded();

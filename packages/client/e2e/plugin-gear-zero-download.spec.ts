@@ -10,15 +10,15 @@ for (const width of [1280, 720]) {
     const iframe = page.locator('iframe[title="Gear Zero Sync"]');
     const view = iframe.contentFrame();
     await iframe.evaluate((el, width) => { el.style.setProperty("width", `${width}px`, "important"); }, width);
-    await view.getByRole("button", { name: /从 Gear Zero 下载/ }).click();
+    await view.getByRole("button", { name: /下载到本地/ }).click();
     await expect(view.getByText("3 个游戏 · 请选择要下载的游戏")).toBeVisible();
     await view.getByLabel("搜索游戏").fill("鱼塘");
     await view.getByLabel("云端游戏", { exact: true }).selectOption("game_cloud_pond");
-    await expect(view.getByRole("button", { name: "下载并关联" })).toBeEnabled();
+    await expect(view.getByRole("button", { name: "下载游戏源码" })).toBeEnabled();
     await expect(view.getByLabel("在此目录新建子目录", { exact: false })).toBeChecked();
     await view.locator("#cloud-current").check();
     await expect(view.locator("#cloud-name-wrap")).toBeHidden();
-    await expect(view.locator("#cloud-target")).toContainText("工作区根目录");
+    await expect(view.locator("#cloud-target")).toContainText("C:/work/cadre");
     await view.locator("#cloud-target").scrollIntoViewIfNeeded();
     await iframe.screenshot({ path: `screenshots/gear-zero-direct-picker-${width}.png` });
     await view.locator("#cloud-new").check();
@@ -26,7 +26,7 @@ for (const width of [1280, 720]) {
     expect(await view.locator("main").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     await iframe.screenshot({ path: `screenshots/gear-zero-cloud-picker-${width}.png` });
     await view.getByLabel("子目录名称").fill("cloud-pond");
-    await view.getByRole("button", { name: "下载并关联" }).click();
+    await view.getByRole("button", { name: "下载游戏源码" }).click();
     await expect(view.locator("#binding-name")).toHaveText("鱼塘小馆 · 云端原作");
     await expect(view.locator("#upload")).toBeDisabled();
     await expect(view.locator("#pull")).toBeEnabled();
