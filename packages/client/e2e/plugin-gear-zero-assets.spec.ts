@@ -12,8 +12,17 @@ for (const theme of ["dark","light"]) test(`assets: browse, render animation, im
   await view.getByRole("button",{name:/星环引擎/}).click();
   await expect(view.locator('[data-rendered="true"] canvas').first()).toBeVisible({timeout:45000});
   await expect(view.locator(".model-stage")).toHaveAttribute("data-pbr-animated","true");
-  await expect(view.locator(".model-stage")).toContainText("Orbital Waltz");
+  await expect(view.locator(".pbr-render-modes")).toBeHidden();
+  await expect(view.locator(".pbr-render-envs")).toBeHidden();
+  for (const label of ["Auto rotate", "Exposure", "Playback speed", "Animation position", "Animation time"])
+    await expect(view.getByLabel(label,{exact:true})).toBeHidden();
+  await expect(view.getByRole("button",{name:"重置视角",exact:true})).toBeVisible();
+  await expect(view.getByRole("button",{name:"Fullscreen",exact:true})).toBeVisible();
+  await expect(view.locator(".asset-metadata")).not.toHaveAttribute("open");
+  await expect(view.locator(".details dl")).toBeHidden();
+  await expect(view.getByLabel("Animation clip",{exact:true}).locator("option")).toHaveText(["1 · Orbital Waltz", "2 · Gyroscope Drive"]);
   await view.getByLabel("Animation clip",{exact:true}).selectOption("1");
+  await expect(view.getByLabel("Animation clip",{exact:true})).toHaveAttribute("title","Gyroscope Drive");
   await view.getByRole("button",{name:"Pause animation",exact:true}).click();
   const clock=view.getByLabel("Animation time",{exact:true});
   const paused=await clock.textContent();
@@ -21,11 +30,24 @@ for (const theme of ["dark","light"]) test(`assets: browse, render animation, im
   await expect.poll(()=>clock.textContent()).not.toBe(paused);
   const canvas=view.locator('[data-rendered="true"] canvas').first();
   const bounds=await canvas.boundingBox();
-  expect(bounds!.height).toBeGreaterThan(150);
+  expect(bounds!.height).toBeGreaterThan(280);
   await page.mouse.move(bounds!.x+bounds!.width/2,bounds!.y+bounds!.height/2);
   await page.mouse.down();await page.mouse.move(bounds!.x+bounds!.width*.65,bounds!.y+bounds!.height*.6,{steps:8});await page.mouse.up();
   await view.getByRole("button",{name:"Pause animation",exact:true}).click();
   await iframe.screenshot({path:`screenshots/gear-zero-assets-${theme}.png`});
+  await view.getByRole("button",{name:"Fullscreen",exact:true}).click();
+  await expect(view.getByRole("button",{name:"Fullscreen",exact:true})).toHaveAttribute("aria-pressed","true");
+  await expect.poll(async ()=>(await canvas.boundingBox())!.height).toBeGreaterThan(bounds!.height);
+  await expect(view.locator(".pbr-render-modes")).toBeHidden();
+  await view.getByRole("button",{name:"重置视角",exact:true}).click();
+  await view.getByRole("button",{name:"Fullscreen",exact:true}).click();
+  await expect(view.getByRole("button",{name:"Fullscreen",exact:true})).toHaveAttribute("aria-pressed","false");
+  await expect.poll(async ()=>Math.abs((await canvas.boundingBox())!.height-bounds!.height)).toBeLessThan(2);
+  await expect.poll(async ()=>(await canvas.boundingBox())!.height).toBeGreaterThan(280);
+  await view.getByText("提示词与更多信息",{exact:true}).click();
+  await expect(view.locator(".details dl")).toContainText("genasset_model");
+  await expect(view.locator(".details .prompt")).toBeVisible();
+  await view.getByText("提示词与更多信息",{exact:true}).click();
   await view.getByRole("button",{name:"↓ 导入当前项目"}).click();
   await expect(view.locator(".receipt")).toContainText("导入完成");
   await view.getByRole("button",{name:"定位文件",exact:true}).click();
@@ -67,6 +89,11 @@ test("search states, paused imports and narrow layout",async({page})=>{
   await expect(view.locator(".image-zoom img")).toBeVisible();
   expect(await view.locator("main").evaluate(el=>el.scrollWidth <= el.clientWidth)).toBe(true);
   await iframe.screenshot({path:"screenshots/gear-zero-assets-narrow.png"});
+  await view.getByRole("button",{name:/星环引擎/}).click();
+  await expect(view.locator('[data-rendered="true"] canvas').first()).toBeVisible({timeout:45000});
+  await view.getByRole("button",{name:"Pause animation",exact:true}).click();
+  expect(await view.locator(".model-stage").evaluate(el=>el.scrollWidth <= el.clientWidth)).toBe(true);
+  await view.locator(".inspector").screenshot({path:"screenshots/gear-zero-assets-model-narrow.png"});
   for (const mode of ["loading","empty","error","paused"]) {
     await page.evaluate(mode=>{window.__gearZeroAssetsFixture!.mode=mode;},mode);
     await view.getByRole("button",{name:"搜索",exact:true}).click();
