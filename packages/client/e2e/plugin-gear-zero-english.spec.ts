@@ -46,3 +46,21 @@ for (const width of [1280, 720, 390]) {
     await expect(view.locator("#status")).toContainText("Completed and returned");
   });
 }
+
+for (const width of [1280, 720]) test(`English download destination at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width: Math.max(1100, width + 440), height: 1000 });
+  await gotoScenario(page, "buddy-gear-zero-sync");
+  const iframe = page.locator('iframe[title="Gear Zero Sync"]'), view = iframe.contentFrame();
+  await iframe.evaluate((el, width) => { el.style.setProperty("width", `${width}px`, "important"); }, width);
+  await view.locator("#cloud-open").click();
+  await view.locator("#cloud-games").selectOption("game_cloud_pond");
+  await expect(view.getByLabel("Cloud game name", { exact: true })).toHaveValue("鱼塘小馆 · 云端游戏");
+  await expect(view.locator("#cloud-new")).toBeChecked();
+  await view.getByLabel("Subfolder name", { exact: true }).fill("local-game");
+  await expect(view.locator("#cloud-target")).toContainText("local-game");
+  await view.locator("#cloud-current").check();
+  await expect(view.locator("#cloud-name-wrap")).toBeHidden();
+  expect(await view.locator("main").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await view.locator("#cloud-target").scrollIntoViewIfNeeded();
+  await iframe.screenshot({ path: `screenshots/gear-zero-direct-picker-en-${width}.png` });
+});

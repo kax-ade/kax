@@ -563,3 +563,179 @@ fn structural_recovery_can_resume_after_all_files_are_restored() {
     assert_eq!(std::fs::read(after.join("a")).unwrap(), b"uploaded");
     assert!(!dir.path().join("apply.json").exists());
 }
+
+#[test]
+fn empty_download_completed_retry_preserves_later_user_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("user");
+    let cloud = temp.path().join("cloud");
+    let op = temp.path().join("op");
+    std::fs::create_dir(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    put(&cloud, "nested/index.html", b"cloud");
+    let rules = ignore::Rules::default();
+    let paths = Default::default();
+    let changes = apply_empty_download(&root, &cloud, &op, &config(), &paths, &rules).unwrap();
+    assert_eq!(changes.added, ["nested/index.html"]);
+    assert_eq!(
+        apply_empty_download(&root, &cloud, &op, &config(), &paths, &rules).unwrap(),
+        changes
+    );
+    put(&root, ".hidden", b"late hidden file");
+    assert!(apply_empty_download(&root, &cloud, &op, &config(), &paths, &rules).is_ok());
+    assert_eq!(
+        std::fs::read(root.join(".hidden")).unwrap(),
+        b"late hidden file"
+    );
+    std::fs::remove_file(root.join(".hidden")).unwrap();
+    put(&root, "nested/index.html", b"edited cloud file");
+    assert!(apply_empty_download(&root, &cloud, &op, &config(), &paths, &rules).is_ok());
+    assert_eq!(
+        std::fs::read(root.join("nested/index.html")).unwrap(),
+        b"edited cloud file"
+    );
+}
+
+#[test]
+fn empty_download_recovery_preserves_user_edits_and_recognizes_only_its_journal_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("user");
+    let cloud = temp.path().join("cloud");
+    let op = temp.path().join("op");
+    std::fs::create_dir(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    put(&cloud, "nested/index.html", b"cloud");
+    check_empty_download(&root, &op).unwrap();
+    let files = scan(&cloud, &config(), false, &Default::default()).unwrap();
+    put(&root, "nested/index.html", b"user edit");
+    save(
+        &op.join("apply.json"),
+        &json!({"before":[],"after":files,"applied":["nested/index.html"]}),
+    )
+    .unwrap();
+    assert!(recover(&root, &op.join("local"), &op).is_err());
+    assert_eq!(
+        std::fs::read(root.join("nested/index.html")).unwrap(),
+        b"user edit"
+    );
+    // Simulate the user retaining their edit outside the download before recovery.
+    std::fs::rename(
+        root.join("nested/index.html"),
+        temp.path().join("saved.html"),
+    )
+    .unwrap();
+    put(&root, "nested/index.html", b"cloud");
+    recover(&root, &op.join("local"), &op).unwrap();
+    check_empty_download(&root, &op).unwrap();
+    assert!(!root.join("nested/index.html").exists());
+    put(
+        &root,
+        ".gear-zero/sync-recovery/not-this-task",
+        b"user backup",
+    );
+    assert!(check_empty_download(&root, &op).is_err());
+    std::fs::rename(
+        root.join(".gear-zero/sync-recovery/not-this-task"),
+        temp.path().join("saved-backup"),
+    )
+    .unwrap();
+    let result = apply_empty_download(
+        &root,
+        &cloud,
+        &op,
+        &config(),
+        &Default::default(),
+        &ignore::Rules::default(),
+    )
+    .unwrap();
+    assert_eq!(result.added, ["nested/index.html"]);
+    assert_eq!(
+        std::fs::read(temp.path().join("saved.html")).unwrap(),
+        b"user edit"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn empty_download_refuses_a_replaced_parent_even_when_its_target_is_empty() {
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().canonicalize().unwrap().join("parent");
+    let root = parent.join("game");
+    std::fs::create_dir_all(&root).unwrap();
+    let op = temp.path().join("op");
+    check_empty_download(&root, &op).unwrap();
+    let outside = temp.path().join("outside");
+    std::fs::create_dir_all(outside.join("game")).unwrap();
+    std::fs::rename(&parent, temp.path().join("original-parent")).unwrap();
+    std::os::unix::fs::symlink(&outside, &parent).unwrap();
+    assert!(check_empty_download(&root, &op).is_err());
+    assert!(std::fs::read_dir(outside.join("game"))
+        .unwrap()
+        .next()
+        .is_none());
+}
+
+#[test]
+fn empty_download_retries_after_recovery_directory_creation_without_a_journal() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("user");
+    let cloud = temp.path().join("cloud");
+    let op = temp.path().join("op");
+    std::fs::create_dir(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    put(&cloud, "index.html", b"cloud");
+    check_empty_download(&root, &op).unwrap();
+    // Make the first journal save fail after recovery_path has created its directories.
+    std::fs::create_dir(op.join("apply.json")).unwrap();
+    assert!(apply_empty_download(
+        &root,
+        &cloud,
+        &op,
+        &config(),
+        &Default::default(),
+        &ignore::Rules::default()
+    )
+    .is_err());
+    std::fs::remove_dir(op.join("apply.json")).unwrap();
+    assert!(root.join(".gear-zero/sync-recovery").is_dir());
+    apply_empty_download(
+        &root,
+        &cloud,
+        &op,
+        &config(),
+        &Default::default(),
+        &ignore::Rules::default(),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(root.join("index.html")).unwrap(), b"cloud");
+}
+
+#[test]
+fn empty_download_write_keeps_an_empty_directory_created_at_a_file_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("user");
+    let cloud = temp.path().join("cloud");
+    let op = temp.path().join("op");
+    put(&cloud, "index.html", b"cloud");
+    std::fs::create_dir(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    check_empty_download(&root, &op).unwrap();
+    std::fs::create_dir(op.join("local")).unwrap();
+    // Race the final empty check with an empty directory at a cloud file path.
+    std::fs::create_dir(root.join("index.html")).unwrap();
+    assert!(apply_scoped(
+        &root,
+        &op.join("local"),
+        &cloud,
+        &op,
+        &config(),
+        &Default::default(),
+        &ignore::Rules::default()
+    )
+    .is_err());
+    assert!(root.join("index.html").is_dir());
+    assert!(std::fs::read_dir(root.join(".gear-zero/sync-recovery"))
+        .unwrap()
+        .next()
+        .is_none());
+}
