@@ -30,6 +30,7 @@
     "@cadre/crypto": "workspace:*",
     "@cadre/desktop-pet-plugin": "workspace:*",
     "@cadre/godot-play-plugin": "workspace:*",
+    "@cadre/gear-zero-assets-plugin": "workspace:*",
     "@cadre/gear-zero-sync-plugin": "workspace:*",
     "@cadre/3d-previewer-plugin": "workspace:*",
     "@cadre/ui-studio-plugin": "workspace:*",

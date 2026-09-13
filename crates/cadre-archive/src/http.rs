@@ -77,6 +77,15 @@ pub trait HttpTransport: Send + Sync {
     /// decision it must not retry, a transport failure is a blip it must.
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse>;
 
+    /// Bound a file response. The production transport enforces this while reading.
+    async fn send_bounded(&self, request: HttpRequest, max_bytes: usize) -> Result<HttpResponse> {
+        let response = self.send(request).await?;
+        if response.body.len() > max_bytes {
+            return Err(crate::error::ArchiveError::ResponseTooLarge);
+        }
+        Ok(response)
+    }
+
     /// Override the complete-request deadline. Concrete transports must override
     /// this when `send` applies a shorter internal deadline.
     async fn send_with_timeout(

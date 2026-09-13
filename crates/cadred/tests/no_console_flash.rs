@@ -29,6 +29,14 @@ use std::path::{Path, PathBuf};
 /// Files that spawn without hiding a console, and why each is allowed to.
 const ALLOWED: &[(&str, &str)] = &[
     (
+        "cadred/src/gear_zero_assets.rs",
+        "Assets rejects non-local and non-macOS callers before revealing a project file in Finder",
+    ),
+    (
+        "cadred/src/gear_zero_api.rs",
+        "Shared Gear Zero device login opens the system browser only after the local macOS gate",
+    ),
+    (
         "cadred/src/gear_zero_sync/mod.rs",
         "Gear Zero Sync rejects non-macOS callers before opening the system browser",
     ),

@@ -47,6 +47,7 @@ import godotPlayManifest from "../../../../plugins/godot-play/manifest.json" wit
 import zeroThemeManifest from "../../../../plugins/zero-theme/manifest.json" with { type: "json" };
 import gearZeroHelpManifest from "../../../../plugins/gear-zero-help/manifest.json" with { type: "json" };
 import gearZeroSyncManifest from "../../../../plugins/gear-zero-sync/manifest.json" with { type: "json" };
+import gearZeroAssetsManifest from "../../../../plugins/gear-zero-assets/manifest.json" with { type: "json" };
 
 /**
  * The bundled Asset Studio editor document.
@@ -68,8 +69,10 @@ export const GODOT_PLAY_BUNDLE_URL = "/plugin-frames/godot-play.html";
 export const GEAR_ZERO_SYNC_BUNDLE_URL = "/plugin-frames/gear-zero-sync.html";
 export const GEAR_ZERO_DELIVERY_BUNDLE_URL = "/plugin-frames/gear-zero-delivery.html";
 export const GEAR_ZERO_HELP_BUNDLE_URL = "/plugin-frames/gear-zero-help.html";
+export const GEAR_ZERO_ASSETS_BUNDLE_URL = "/plugin-frames/gear-zero-assets.html";
 /** Every frame document this build ships; `pluginAssetOrigin.ts` fetches each once at boot. */
 export const PLUGIN_BUNDLE_URLS: readonly string[] = [
+  GEAR_ZERO_ASSETS_BUNDLE_URL,
   GEAR_ZERO_SYNC_BUNDLE_URL,
   GEAR_ZERO_HELP_BUNDLE_URL,
   GEAR_ZERO_DELIVERY_BUNDLE_URL,
@@ -81,6 +84,7 @@ export const PLUGIN_BUNDLE_URLS: readonly string[] = [
  * values: nothing is computed, so there is no input to this table at all.
  */
 const BUNDLES = new Map<string, string>([
+  ["gear-zero-assets gear-zero-assets.editor", GEAR_ZERO_ASSETS_BUNDLE_URL],
   ["gear-zero-sync gear-zero-sync.editor", GEAR_ZERO_SYNC_BUNDLE_URL],
   ["gear-zero-help gear-zero-help.editor", GEAR_ZERO_HELP_BUNDLE_URL],
   ["gear-zero-help gear-zero-help.delivery", GEAR_ZERO_DELIVERY_BUNDLE_URL],
@@ -100,7 +104,7 @@ const BUNDLES = new Map<string, string>([
  * here rather than from a hand-written table keyed on id.
  */
 const MANIFESTS: ReadonlyMap<string, PluginManifestMsg> = new Map(
-  [assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest]
+  [assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest]
     .map((manifest) => [manifest.id, manifest as PluginManifestMsg] as const),
 );
 

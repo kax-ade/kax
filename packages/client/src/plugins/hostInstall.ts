@@ -16,6 +16,7 @@ import { registerThreeDPreviewerBridge } from "./threeDPreviewerBridge.js";
 import { registerUiStudioBridge } from "./uiStudioBridge.js";
 import { registerGodotPlayBridge } from "./godotPlayBridge.js";
 import { registerGearZeroSyncBridge } from "./gearZeroSyncBridge.js";
+import { registerGearZeroAssetsBridge } from "./gearZeroAssetsBridge.js";
 import { createStagingAttachmentAdapter, placeable, type AttachmentStagingDeps } from "../components/transcript/attachmentAdapter.js";
 import {
   AssetStudioTransfers,
@@ -294,7 +295,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     // only when it changed, so a listener per open tab is cheap.
     onAnchorStateChanged: (listener) => store.subscribe?.(listener) ?? (() => {}),
     async call(identity: PluginIdentity, method: string, params?: unknown): Promise<unknown> {
-      return await client.call(identity, method, params, PLUGIN_HOST_CALL_TIMEOUT_MS);
+      return await client.call(identity, method, params, identity.pluginId === "gear-zero-assets" ? 315_000 : PLUGIN_HOST_CALL_TIMEOUT_MS);
     },
     stage: (identity, bytes, signal) => transfers.stage(identity, bytes, signal),
     async upload(identity: PluginIdentity, request: AssetStudioUploadRequest, bytes: Uint8Array): Promise<unknown> {
@@ -353,6 +354,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     },
   });
   const unregister = () => {
+    unregisterGearZeroAssets();
     unregisterGearZeroSync();
     unregisterStudio();
     unregisterUiStudio();
@@ -365,6 +367,18 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
       return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
         && (identity.contextId === undefined || identity.contextId === state.active.contextId)
         && (identity.pluginId === "gear-zero-help" && identity.contributionId === "gear-zero-help.editor" || pluginWorkspace(state, identity) !== undefined);
+    },
+  });
+  const unregisterGearZeroAssets = registerGearZeroAssetsBridge({
+    isLocal(identity) {
+      const state = store.getState();
+      return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
+        && (identity.contextId === undefined || identity.contextId === "local");
+    },
+    workspaceFor(identity) { return pluginWorkspace(store.getState(), identity); },
+    async refreshFiles(identity, path) {
+      const { notifyImportedFile } = await import("../workbench/services.js");
+      await notifyImportedFile(identity.machineId, path);
     },
   });
   let disposed = false;

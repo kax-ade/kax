@@ -486,6 +486,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         state_dir.clone(),
     );
     let gear_zero_help = gear_zero_sync.help_router();
+    let gear_zero_assets = gear_zero_sync.assets_router();
     // The plugin system's shared half, handed to the local host **and** every binding's relay host:
     // one roster revision, one settlement per service plugin, one Node runtime. Built here, before
     // either host, so neither builds a private one -- and holding both routers, so a `plugin.call`
@@ -502,6 +503,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             )
             .with_service(crate::godot_play::PLUGIN_ID, Arc::new(godot_play))
             .with_service(crate::gear_zero_sync::PLUGIN_ID, Arc::new(gear_zero_sync))
+            .with_service(crate::gear_zero_assets::PLUGIN_ID, Arc::new(gear_zero_assets))
             .with_service(
                 crate::gear_zero_sync::HELP_PLUGIN_ID,
                 Arc::new(gear_zero_help),
