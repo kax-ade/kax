@@ -96,11 +96,29 @@ pub(super) struct Cloud {
     lose_reply: AtomicBool,
     advance_before_complete: AtomicBool,
     reject_import_once: AtomicBool,
+    encodings: Mutex<Value>,
+    first_wasm_received: AtomicBool,
+    reject_gzip: Mutex<Option<&'static str>>,
+    signed: AtomicBool,
+    uploads: Mutex<Vec<HttpRequest>>,
     edit: PathBuf,
 }
 #[async_trait::async_trait]
 impl HttpTransport for Cloud {
     async fn send(&self, r: HttpRequest) -> std::result::Result<HttpResponse, ArchiveError> {
+        if r.method == "PUT" {
+            self.uploads.lock().unwrap().push(r.clone());
+        }
+        if r.url.starts_with("https://storage.googleapis.com/") {
+            assert!(!r
+                .headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("authorization")));
+            return Ok(HttpResponse {
+                status: 200,
+                body: vec![],
+            });
+        }
         let path = r
             .url
             .strip_prefix(&format!("{SERVER}/api/desktop"))
@@ -147,11 +165,55 @@ impl HttpTransport for Cloud {
                 if self.ready.load(Ordering::SeqCst) {
                     json!({"status":"ready","head":HEAD,"versionId":if self.manifest.lock().unwrap()["mode"] == "playable" { json!("version_web") } else { Value::Null }})
                 } else {
-                    json!({"status":"uploading","uploaded":{}})
+                    let mut uploaded = json!({});
+                    if self.first_wasm_received.load(Ordering::SeqCst) {
+                        for (i, file) in self.manifest.lock().unwrap()["files"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .enumerate()
+                        {
+                            if matches!(
+                                file["path"].as_str(),
+                                Some("game.wasm" | "game.js" | "small.js")
+                            ) {
+                                uploaded[i.to_string()] = json!({"0":{"sha256":"received"}});
+                            }
+                        }
+                    }
+                    json!({"status":"uploading","uploaded":uploaded})
                 }
             }
-            ("POST", p) if p.ends_with("/url") => json!({"mode":"chunk"}),
+            ("POST", p) if p.ends_with("/url") => {
+                let mut value = if self.signed.load(Ordering::SeqCst) {
+                    json!({"mode":"signed","url":"https://storage.googleapis.com/test"})
+                } else {
+                    json!({"mode":"chunks"})
+                };
+                if !self.encodings.lock().unwrap().is_null() {
+                    value["chunkEncodings"] = self.encodings.lock().unwrap().clone();
+                }
+                value
+            }
             ("PUT", _) => {
+                if r.headers
+                    .iter()
+                    .any(|(k, v)| k.eq_ignore_ascii_case("content-encoding") && v == "gzip")
+                {
+                    if let Some(code) = self.reject_gzip.lock().unwrap().take() {
+                        return Ok(HttpResponse {
+                            status: if code == "unsupported_encoding" {
+                                415
+                            } else {
+                                400
+                            },
+                            body: serde_json::to_vec(
+                                &json!({"error":{"code":code,"message":"rejected"}}),
+                            )
+                            .unwrap(),
+                        });
+                    }
+                }
                 std::fs::write(&self.edit, b"edited during push").unwrap();
                 json!({})
             }
@@ -195,6 +257,11 @@ pub(super) fn fixture(temp: &Path) -> (Router, Arc<Cloud>, PathBuf, PathBuf, Sta
         lose_reply: AtomicBool::new(false),
         advance_before_complete: AtomicBool::new(false),
         reject_import_once: AtomicBool::new(false),
+        encodings: Mutex::new(Value::Null),
+        first_wasm_received: AtomicBool::new(false),
+        reject_gzip: Mutex::new(None),
+        signed: AtomicBool::new(false),
+        uploads: Mutex::new(vec![]),
         edit: root.join("index.html"),
     });
     let auth = StudioAuthorizer::new(
@@ -226,6 +293,200 @@ async fn confirm_upload(router: &Router, root: &Path, dir: &Path, state: &mut St
         .confirm_scope(root, dir, state, &json!({"revision":revision}))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn upload_gzip_negotiates_each_destination_and_preserves_snapshot_bytes() {
+    use std::io::Read;
+    for (encodings, signed, resumed) in [
+        (Value::Null, false, false),
+        (Value::Null, true, false),
+        (json!(["br"]), false, false),
+        (json!(["gzip"]), false, false),
+        (json!(["gzip"]), true, false),
+        (json!(["br", "gzip"]), false, true),
+        (json!(["gzip"]), true, true),
+    ] {
+        let supported = !encodings.is_null() && encodings != json!(["br"]);
+        let temp = tempfile::tempdir().unwrap();
+        let (router, cloud, root, dir, mut state) = fixture(temp.path());
+        *cloud.encodings.lock().unwrap() = encodings;
+        cloud.first_wasm_received.store(resumed, Ordering::SeqCst);
+        cloud.signed.store(signed, Ordering::SeqCst);
+        let wasm = [b"\0asm".as_slice(), &vec![42; 4 * 1024 * 1024 + 2000]].concat();
+        std::fs::write(root.join("game.wasm"), &wasm).unwrap();
+        let script = b"const value = 123;\n".repeat(10000);
+        std::fs::write(root.join("game.js"), &script).unwrap();
+        let small = b"const x = 1;\n".repeat(1000);
+        std::fs::write(root.join("small.js"), &small).unwrap();
+        // Random bytes are already incompressible; preserve the signed route when available.
+        use sha2::{Digest, Sha256};
+        let packed: Vec<u8> = (0..256_u32)
+            .flat_map(|i| Sha256::digest(i.to_le_bytes()))
+            .collect();
+        std::fs::write(root.join("packed.bin"), &packed).unwrap();
+        confirm_upload(&router, &root, &dir, &mut state).await;
+        router
+            .workflow(&root, &dir, &mut state, true)
+            .await
+            .unwrap();
+        assert_eq!(state.phase, "ready");
+        assert_eq!(std::fs::read(root.join("game.wasm")).unwrap(), wasm);
+        let manifest = cloud.manifest.lock().unwrap();
+        let uploads = cloud.uploads.lock().unwrap();
+        let encoded: Vec<_> = uploads
+            .iter()
+            .filter(|r| {
+                r.headers
+                    .iter()
+                    .any(|(k, v)| k.eq_ignore_ascii_case("content-encoding") && v == "gzip")
+            })
+            .collect();
+        assert_eq!(
+            encoded.len(),
+            if supported {
+                if resumed {
+                    2
+                } else {
+                    6 + if signed { 0 } else { 2 }
+                }
+            } else {
+                0
+            }
+        );
+        for request in &encoded {
+            assert!(request.url.starts_with(SERVER));
+            assert!(request
+                .headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("authorization") && v == "Bearer test-token"));
+            let parts: Vec<_> = request.url.split('/').collect();
+            let index: usize = parts[parts.len() - 3].parse().unwrap();
+            let chunk: usize = parts.last().unwrap().parse().unwrap();
+            let file = &manifest["files"][index];
+            let original = if file["path"] == "game.wasm" {
+                &wasm
+            } else if file["path"] == "small.js" {
+                &small
+            } else {
+                &script
+            };
+            let offset = chunk * 4 * 1024 * 1024;
+            let raw = &original[offset..original.len().min(offset + 4 * 1024 * 1024)];
+            let body = request.body.as_ref().unwrap();
+            let mut decoded = Vec::new();
+            flate2::read::GzDecoder::new(body.as_slice())
+                .read_to_end(&mut decoded)
+                .unwrap();
+            assert_eq!(decoded, raw);
+            assert!(body.len() < raw.len() / 10);
+            assert_eq!(file["sha256"], project::digest(original));
+        }
+        if signed {
+            assert_eq!(
+                uploads
+                    .iter()
+                    .any(|r| r.url.starts_with("https://storage.googleapis.com/")
+                        && r.body.as_ref() == Some(&small)),
+                !resumed
+            );
+            assert!(uploads
+                .iter()
+                .any(|r| r.url.starts_with("https://storage.googleapis.com/")
+                    && r.body.as_ref() == Some(&packed)));
+        }
+        assert!(uploads
+            .iter()
+            .filter(|r| r.body.as_ref() == Some(&packed))
+            .all(|r| !r
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-encoding"))));
+        if resumed {
+            for (index, file) in manifest["files"].as_array().unwrap().iter().enumerate() {
+                if matches!(file["path"].as_str(), Some("game.js" | "small.js")) {
+                    assert!(!uploads
+                        .iter()
+                        .any(|r| r.url.contains(&format!("/files/{index}/chunks/"))));
+                }
+            }
+            assert!(!uploads.iter().any(|r| r.body.as_ref() == Some(&script)));
+        }
+    }
+}
+
+#[tokio::test]
+async fn upload_gzip_retries_identity_only_for_unsupported_encoding_or_old_chunk_validation() {
+    for code in ["invalid_chunk", "unsupported_encoding", "invalid_gzip"] {
+        for signed in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let (router, cloud, root, dir, mut state) = fixture(temp.path());
+            *cloud.encodings.lock().unwrap() = json!(["gzip"]);
+            *cloud.reject_gzip.lock().unwrap() = Some(code);
+            cloud.signed.store(signed, Ordering::SeqCst);
+            let raw = vec![
+                42;
+                if signed {
+                    180_000
+                } else {
+                    4 * 1024 * 1024 + 5000
+                }
+            ];
+            std::fs::write(root.join("game.js"), &raw).unwrap();
+            std::fs::write(root.join("later.js"), b"x".repeat(180_000)).unwrap();
+            confirm_upload(&router, &root, &dir, &mut state).await;
+            let result = router.workflow(&root, &dir, &mut state, true).await;
+            let uploads = cloud.uploads.lock().unwrap();
+            let index = uploads
+                .iter()
+                .position(|r| {
+                    r.headers
+                        .iter()
+                        .any(|(k, _)| k.eq_ignore_ascii_case("content-encoding"))
+                })
+                .unwrap();
+            if code == "invalid_gzip" {
+                assert_eq!(result.unwrap_err().code, code);
+                assert_eq!(uploads.len(), index + 1);
+            } else {
+                result.unwrap();
+                assert_eq!(state.phase, "ready");
+                assert_eq!(uploads[index].url, uploads[index + 1].url);
+                assert_eq!(
+                    uploads[index + 1].body.as_ref().unwrap(),
+                    &raw[..raw.len().min(4 * 1024 * 1024)]
+                );
+                assert!(!uploads[index + 1]
+                    .headers
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case("content-encoding")));
+                if !signed {
+                    assert!(uploads[index + 2].url.ends_with("/chunks/1"));
+                    assert_eq!(
+                        uploads[index + 2].body.as_ref().unwrap(),
+                        &raw[4 * 1024 * 1024..]
+                    );
+                    assert!(!uploads[index + 2]
+                        .headers
+                        .iter()
+                        .any(|(k, _)| k.eq_ignore_ascii_case("content-encoding")));
+                }
+                let manifest = cloud.manifest.lock().unwrap();
+                let later = manifest["files"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .position(|f| f["kind"] == "source" && f["path"] == "later.js")
+                    .unwrap();
+                assert!(uploads.iter().any(|r| r
+                    .url
+                    .ends_with(&format!("/files/{later}/chunks/0"))
+                    && r.headers
+                        .iter()
+                        .any(|(k, _)| k.eq_ignore_ascii_case("content-encoding"))));
+            }
+        }
+    }
 }
 
 #[tokio::test]
