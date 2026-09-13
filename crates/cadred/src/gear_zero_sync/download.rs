@@ -16,6 +16,18 @@ pub(super) fn new_target(workspace: &Path, relative: &str) -> Result<PathBuf> {
     }
 }
 
+pub(super) fn require_empty(root: &Path) -> Result<()> {
+    let mut entries = std::fs::read_dir(root).map_err(project::io)?;
+    if let Some(entry) = entries.next() {
+        entry.map_err(project::io)?;
+        return Err(fail(
+            "DIRECTORY_NOT_EMPTY",
+            "此目录不是空目录，请选择空目录或新建子目录。",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn identifier(value: &str) -> Result<()> {
     if value.is_empty()
         || !value
@@ -107,6 +119,60 @@ impl Router {
                 "该目录有同步记录，请使用新目录或继续原任务。",
             ));
         }
+        let root_lock = self.lock(&root);
+        let _root_guard = root_lock.try_lock().map_err(|_| {
+            fail(
+                "TASK_PENDING",
+                "该目录有未完成的同步或恢复记录，请先继续或恢复原任务。",
+            )
+        })?;
+        if existing {
+            // Sync and Help share this bucket. Match the root against each saved
+            // server, including interrupted tasks from a different environment.
+            if let Some(bucket) = dir.parent().filter(|path| path.exists()) {
+                for entry in std::fs::read_dir(bucket).map_err(project::io)? {
+                    let saved = entry.map_err(project::io)?.path();
+                    let file = saved.join("state.json");
+                    if !file.is_file() {
+                        continue;
+                    }
+                    let value: Value = match super::load(&file) {
+                        Ok(value) => value,
+                        Err(error) if saved == dir => return Err(error),
+                        Err(_) => continue, // An unrelated unreadable record cannot identify this root.
+                    };
+                    if value["server"]
+                        .as_str()
+                        .is_none_or(|server| self.dir(&root, server) != saved)
+                    {
+                        if saved == dir {
+                            return Err(fail("STATE_READ", "同步记录无效。"));
+                        }
+                        continue;
+                    }
+                    let state: State = serde_json::from_value(value)
+                        .map_err(|_| fail("STATE_READ", "同步记录无效。"))?;
+                    if state.operation.is_some()
+                        && !matches!(state.phase.as_str(), "ready" | "idle")
+                        || state.recovery_required
+                        || state.operation.is_some()
+                            && operation_dir(&saved, &state)?.join("apply.json").exists()
+                    {
+                        return Err(fail(
+                            "TASK_PENDING",
+                            "该目录有未完成的同步或恢复记录，请先继续或恢复原任务。",
+                        ));
+                    }
+                    if state.binding.is_some() {
+                        return Err(fail(
+                            "ALREADY_BOUND",
+                            "当前目录已经关联 Gear Zero 游戏，请使用现有同步入口。",
+                        ));
+                    }
+                }
+            }
+            require_empty(&root)?;
+        }
         let _auth = self.0.auth_lock.lock().await;
         let account = self.api(server, "GET", "/me", None, true).await?;
         let account_id = text(&account, "id")?;
@@ -153,7 +219,9 @@ impl Router {
         if checked_root != root {
             return Err(fail("INVALID_PATH", "目标父目录已变化，请重新选择。"));
         }
-        if !existing {
+        if existing {
+            require_empty(&root)?;
+        } else {
             std::fs::create_dir(&root).map_err(|error| {
                 if error.kind() == std::io::ErrorKind::AlreadyExists {
                     fail("DIRECTORY_EXISTS", "目标目录已存在，请换一个新目录名称。")
@@ -162,22 +230,8 @@ impl Router {
                 }
             })?;
         }
-        let mut state = if existing && dir.join("state.json").exists() {
-            super::load(&dir.join("state.json"))?
-        } else {
-            State::new(&root, server.into())
-        };
-        if existing
-            && state
-                .binding
-                .as_ref()
-                .is_some_and(|old| old["gameId"] != game)
-        {
-            return Err(fail(
-                "ALREADY_BOUND",
-                "当前目录已经关联另一个 Gear Zero 游戏，请先解除绑定。",
-            ));
-        }
+        let mut state = State::new(&root, server.into());
+        state.empty_directory_download = existing;
         state.title = title;
         state.presentation = None;
         state.binding = Some(binding);
