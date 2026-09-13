@@ -174,6 +174,8 @@ pub struct State {
     #[serde(default)]
     pub ignore_supported: bool,
     #[serde(default)]
+    pub empty_directory_download: bool,
+    #[serde(default)]
     pub scope: Option<scope::Scope>,
 }
 impl State {
@@ -241,6 +243,7 @@ impl State {
             local_apply_status: None,
             recovery_required: false,
             ignore_supported: false,
+            empty_directory_download: false,
             scope: None,
         }
     }
@@ -548,7 +551,7 @@ impl Router {
                 };
                 return Ok(
                     json!({"server":server,"connected":!account.is_null(),"name":account["name"],"accountId":account["id"],
-                           "canAssistRooms":account["canAssistRooms"],"capabilities":account["capabilities"],"sourcePush":account["capabilities"]["sourcePush"],"playableUpload":account["capabilities"]["sourcePush"] == true,"environmentSelection":true}),
+                           "canAssistRooms":account["canAssistRooms"],"capabilities":account["capabilities"],"sourcePush":account["capabilities"]["sourcePush"],"playableUpload":account["capabilities"]["sourcePush"] == true,"environmentSelection":true,"emptyDirectoryDownload":self.0.plugin_id == PLUGIN_ID}),
                 );
             }
             "games.list" => {
@@ -818,32 +821,35 @@ impl Router {
                     .map_err(|_| fail("BUILD_CONFIG", "构建配置无效。"))?;
                 project::check_build(&state.build)?;
             }
-            state.title = text(&params, "title")?.chars().take(40).collect();
-            if !params["presentation"].is_null() {
-                let mut value: presentation::Presentation =
-                    serde_json::from_value(params["presentation"].clone())
-                        .map_err(|_| fail("PRESENTATION", "游戏介绍配置无效。"))?;
-                value.validate()?;
-                if let Some(previous) = &state.presentation {
-                    value.supported_languages = previous.supported_languages.clone();
-                    value.detected_from = if value.title == previous.title {
-                        previous.detected_from.clone()
-                    } else {
-                        None
-                    };
+            // A linked personal game's name is owned by the cloud, not these settings.
+            if self.0.plugin_id != PLUGIN_ID || state.binding.is_none() {
+                state.title = text(&params, "title")?.chars().take(40).collect();
+                if !params["presentation"].is_null() {
+                    let mut value: presentation::Presentation =
+                        serde_json::from_value(params["presentation"].clone())
+                            .map_err(|_| fail("PRESENTATION", "游戏介绍配置无效。"))?;
+                    value.validate()?;
+                    if let Some(previous) = &state.presentation {
+                        value.supported_languages = previous.supported_languages.clone();
+                        value.detected_from = if value.title == previous.title {
+                            previous.detected_from.clone()
+                        } else {
+                            None
+                        };
+                    }
+                    state.title = value.title.clone();
+                    state.presentation = Some(value);
+                } else {
+                    let mut value = state
+                        .presentation
+                        .clone()
+                        .unwrap_or_else(|| presentation::detect(&root));
+                    if value.title != state.title {
+                        value.rename(state.title.clone());
+                    }
+                    value.validate()?;
+                    state.presentation = Some(value);
                 }
-                state.title = value.title.clone();
-                state.presentation = Some(value);
-            } else {
-                let mut value = state
-                    .presentation
-                    .clone()
-                    .unwrap_or_else(|| presentation::detect(&root));
-                if value.title != state.title {
-                    value.rename(state.title.clone());
-                }
-                value.validate()?;
-                state.presentation = Some(value);
             }
             state.configured = true;
             save(&dir.join("state.json"), &state)?;

@@ -16,6 +16,13 @@ for (const width of [1280, 900, 720, 390]) test(`personal source sync and settin
   await iframe.screenshot({ path: `screenshots/gear-zero-sync-${width}.png` });
   await expect(view.locator("#title")).toBeVisible();
   await expect(view.locator("#menu-open")).toHaveAttribute("aria-expanded", "false");
+  await expect(view.locator("#title")).toHaveAttribute("readonly", "");
+  await expect(view.locator("#title")).toHaveValue("鱼塘小馆 · 云端游戏");
+  await view.locator("#configure").click();
+  await expect(view.locator("#title")).toHaveValue("鱼塘小馆 · 云端游戏");
+  await expect(view.locator("#side-project-name")).toHaveText("鱼塘小馆 · 云端游戏");
+  await view.locator("#unbind").click();
+  await expect(view.locator("#title")).toBeEditable();
   await view.locator("#title").fill("我的代码项目");
   await view.locator("#configure").click();
   await expect(view.locator("#notice")).toContainText("清单已确认");

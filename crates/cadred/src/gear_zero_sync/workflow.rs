@@ -917,6 +917,10 @@ impl Router {
                 "上次写回中断，请先恢复本地文件。",
             ));
         }
+        let empty_download = state.action == "download" && state.empty_directory_download;
+        if empty_download {
+            project::check_empty_download(root, &op)?;
+        }
         if state.action == "upload"
             && (self.0.plugin_id == PLUGIN_ID || op.join("manifest.json").exists())
         {
@@ -1178,7 +1182,12 @@ impl Router {
                 state.build = build.clone();
             }
             phase(dir, state, "applying", "安全写回本地文件")?;
-            let changes = match project::overwrite_scoped(
+            let apply = if empty_download {
+                project::apply_empty_download
+            } else {
+                project::overwrite_scoped
+            };
+            let changes = match apply(
                 root,
                 &merged,
                 &op,
@@ -1188,7 +1197,10 @@ impl Router {
             ) {
                 Ok(changes) => changes,
                 Err(error) => {
-                    if state.action == "download" && !op.join("apply.json").exists() {
+                    if state.action == "download"
+                        && !empty_download
+                        && !op.join("apply.json").exists()
+                    {
                         // Re-snapshot new local edits on retry, retaining the pinned cloud snapshot.
                         std::fs::remove_file(op.join("prepared.json")).map_err(io)?;
                     }
