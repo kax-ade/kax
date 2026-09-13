@@ -103,7 +103,7 @@ impl Client {
         json_body: bool,
         auth: bool,
     ) -> Result<Vec<u8>> {
-        let mut headers = vec![(
+        let headers = vec![(
             "content-type".into(),
             if json_body {
                 "application/json"
@@ -112,6 +112,34 @@ impl Client {
             }
             .into(),
         )];
+        self.request(server, method, path, body, headers, auth)
+            .await
+    }
+
+    pub(crate) async fn upload_chunk(
+        &self,
+        server: &str,
+        path: &str,
+        body: Vec<u8>,
+        gzip: bool,
+    ) -> Result<Vec<u8>> {
+        let mut headers = vec![("content-type".into(), "application/octet-stream".into())];
+        if gzip {
+            headers.push(("content-encoding".into(), "gzip".into()));
+        }
+        self.request(server, "PUT", path, Some(body), headers, true)
+            .await
+    }
+
+    async fn request(
+        &self,
+        server: &str,
+        method: &'static str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        mut headers: Vec<(String, String)>,
+        auth: bool,
+    ) -> Result<Vec<u8>> {
         if auth {
             headers.push((
                 "authorization".into(),
