@@ -5597,6 +5597,8 @@ pub enum PluginIconGlyph {
     Sync,
     #[serde(rename = "help")]
     Help,
+    #[serde(rename = "library")]
+    Library,
 }
 
 /// `#/$defs/PluginIconTone`

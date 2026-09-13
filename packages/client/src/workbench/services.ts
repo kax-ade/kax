@@ -643,9 +643,10 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
     // checkServicesNotInitialized() and throws afterwards - which is also why this is a step: a
     // retry that reached this line again would throw for a reason that has nothing to do with what
     // actually failed.
-    await workbenchStartStep("fs-provider", () => registerCadreFileSystemProvider(
-      new CadreFileSystemProvider({ resolve: resolveMachine }),
-    ));
+    await workbenchStartStep("fs-provider", () => {
+      fileProvider = new CadreFileSystemProvider({ resolve: resolveMachine });
+      return registerCadreFileSystemProvider(fileProvider);
+    });
 
     /**
      * The workspace: **multi-root from the first frame**, whether or not there is
@@ -876,6 +877,14 @@ async function persistWorkbenchStateOnHide(): Promise<void> {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") flush();
   });
+}
+
+let fileProvider: CadreFileSystemProvider | undefined;
+/** Publish daemon writes through the same event stream as editor writes. */
+export async function notifyImportedFile(machineId: string, path: string): Promise<void> {
+  await workbenchReady();
+  if (!fileProvider) throw new Error("File provider is not available");
+  await fileProvider.notifyCreated(toCadreUri(machineId, path, { windows: machineWindows(machineId, path) }));
 }
 
 /**

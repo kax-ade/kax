@@ -626,6 +626,21 @@ describe("installPluginHost", () => {
     }
   });
 
+  it("lets an Assets import finish within its daemon budget within the host bridge timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fake, host } = install();
+      const pending = host.runtime.call({ ...IDENTITY, pluginId: "gear-zero-assets" }, "assets.import", {});
+      let settled = false;
+      void pending.then(() => { settled = true; }, () => { settled = true; });
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(settled).toBe(false);
+      fake.emit(resultFor(fake.calls()[0]!, { imported: true }));
+      await expect(pending).resolves.toEqual({ imported: true });
+      host.dispose();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("does give up on a forwarded call the daemon never answers, before the frame does", async () => {
     vi.useFakeTimers();
     try {

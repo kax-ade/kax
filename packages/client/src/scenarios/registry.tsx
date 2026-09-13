@@ -39,6 +39,8 @@ import { installAssetStudioFixture } from "./assetStudioFixture.js";
 import { installUiStudioFixture } from "./uiStudioFixture.js";
 import { installGodotPlayFixture } from "./godotPlayFixture.js";
 import { installGearZeroSyncFixture } from "./gearZeroSyncFixture.js";
+import { installGearZeroAssetsFixture } from "./gearZeroAssetsFixture.js";
+import gearZeroAssetsManifest from "../../../../plugins/gear-zero-assets/manifest.json" with { type: "json" };
 import gearZeroHelpManifest from "../../../../plugins/gear-zero-help/manifest.json" with { type: "json" };
 import gearZeroSyncManifest from "../../../../plugins/gear-zero-sync/manifest.json" with { type: "json" };
 import godotPlayManifest from "../../../../plugins/godot-play/manifest.json" with { type: "json" };
@@ -2256,7 +2258,11 @@ function WorkbenchBoot({
       }
       if (openPlugin) {
         const target = PLUGIN_OPEN_TARGETS[openPlugin === true ? "asset-studio" : openPlugin];
-        if (openPlugin === "gear-zero-delivery") {
+        if (openPlugin === "gear-zero-assets") {
+          const { openPlugin: openAssets } = await import("../components/openPlugin.js");
+          await openAssets({ store }, { pluginId: "gear-zero-assets", contributionId: "gear-zero-assets.editor", title: target.title },
+            { machineId: WORKBENCH_PROJECT.machineId, ...(store.getState().projects.size ? { workspacePath: WORKBENCH_PROJECT.path } : {}) });
+        } else if (openPlugin === "gear-zero-delivery") {
           // Delivery is reached from a downloaded task, not offered in the store.
           const { openPlugin: openDelivery } = await import("../components/openPlugin.js");
           const outcome = await openDelivery({ store }, {
@@ -2806,6 +2812,7 @@ function workbenchScenario(
     godotPlayEnabled?: boolean;
     gearZeroSyncEnabled?: boolean;
     gearZeroHelpEnabled?: boolean;
+    gearZeroAssetsEnabled?: boolean;
     godotPlayUnsupported?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
@@ -2857,7 +2864,8 @@ function workbenchScenario(
         || (options.pbrEnabled === true && plugin.manifest.id === "3d-previewer")
         || (options.godotPlayEnabled === true && plugin.manifest.id === "godot-play")
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "gear-zero-sync")
-        || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "gear-zero-help"),
+        || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "gear-zero-help")
+        || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "gear-zero-assets"),
     }));
     seedPluginRoster(store, "machine-studio", enabled, { supportsProjectContext: true, supportedLevels: ["machine", "project", "session"] });
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
@@ -2875,6 +2883,7 @@ function workbenchScenario(
     if (options.pbrEnabled) installThreeDPreviewerFixture(store);
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported);
     if (options.gearZeroSyncEnabled || options.gearZeroHelpEnabled) installGearZeroSyncFixture();
+    if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
     // The fixtures' seam, bound to this scenario's store for what only the store knows: the active
     // connection, and whether a tab's machine and chat are here (the pane's placeholder reads these).
     setPluginHostRuntime({
@@ -3836,6 +3845,7 @@ function seedPluginRoster(store: StoreApi<SessionState>, machineId: string, plug
 }
 
 const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
+  { manifest: gearZeroAssetsManifest as MachinePluginStateMsg["manifest"], enabled: false },
   { manifest: godotPlayManifest as MachinePluginStateMsg["manifest"], enabled: false },
   { manifest: gearZeroSyncManifest as MachinePluginStateMsg["manifest"], enabled: false },
   { manifest: gearZeroHelpManifest as MachinePluginStateMsg["manifest"], enabled: false },
@@ -3933,6 +3943,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
 
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
+  "gear-zero-assets": { action: "gear-zero-assets:gear-zero-assets.editor", title: "资产库" },
   "godot-play": { action: "godot-play:godot-play.editor", title: "Godot Play" },
   "gear-zero-sync": { action: "gear-zero-sync:gear-zero-sync.editor", title: "Gear Zero Sync", openTitle: "Gear Zero Sync" },
   "gear-zero-help": { action: "gear-zero-help:gear-zero-help.editor", title: "Gear Zero Assistant" },
@@ -11954,6 +11965,14 @@ export const SCENARIOS: Scenario[] = [
     title: "Zero room assistance lobby",
     description: "Real machine-scoped plugin with explicit cloud and import doubles.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroHelpEnabled: true, noSession: true, openPlugin: "gear-zero-help" }); },
+  },
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `buddy-gear-zero-assets-${themeMode}`, title: `Gear Zero Assets ${themeMode}`, description: "Real library frame, bridge and animated renderer with explicit cloud/file doubles.",
+    render() { return workbenchScenario({themeMode,layoutMode:"buddy",pluginEnabled:true,gearZeroAssetsEnabled:true,noSession:true,openPlugin:"gear-zero-assets"}); },
+  })),
+  {
+    id: "buddy-gear-zero-assets-machine", title: "Gear Zero Assets without a project", description: "Browse without a target project; imports are unavailable.",
+    render() { return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,gearZeroAssetsEnabled:true,noSession:true,noProject:true,openPlugin:"gear-zero-assets"}); },
   },
   {
     id: "buddy-gear-zero-delivery", title: "Gear Zero 接单交付", description: "Independent delivery frame with explicit daemon double.",

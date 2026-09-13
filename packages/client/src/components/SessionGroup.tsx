@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { SessionSummary } from "@cadre/protocol";
 import { ChevronDown, Folder, FolderGit2, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings } from "lucide-react";
-import { useSessionState } from "../react/context.js";
+import { useSessionState, useStoreApi } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
@@ -17,6 +17,10 @@ import { useOpenNewChat } from "./newChat.js";
 import { projectPinKey } from "../store/pins.js";
 import type { SidebarGroup } from "./sidebar-tree.js";
 import type { HostGroup } from "./session-list.js";
+import { pluginHeaderActions } from "./pluginHeaderActions.js";
+import { selectLocalMachineId } from "../store/context.js";
+import { contributionAvailability, openPlugin } from "./openPlugin.js";
+import { closeWorkspacePage } from "./workspacePages/route.js";
 
 /**
  * **One heading in the chat list, and everything that acts on what is under it.**
@@ -128,6 +132,21 @@ export function SessionGroup({
   const pinned = useSessionState((s) => s.pinnedProjects[projectPinKey(group.entryKey)] === true);
   const setProjectPinned = useSessionState((s) => s.setProjectPinned);
   const openNewChat = useOpenNewChat();
+  const store = useStoreApi();
+  const installed = useSessionState(s => s.installedPlugins);
+  const pluginMachine = useSessionState(s => machine ? s.machines.get(machine.machineId) : undefined);
+  const isLocal = useSessionState(s => s.active.contextId === "local" && selectLocalMachineId(s) === machine?.machineId);
+  const assets = pluginHeaderActions(pluginMachine?.plugins, "project", installed).find(action => action.pluginId === "gear-zero-assets");
+  const [pluginError, setPluginError] = useState<string>();
+  async function openAssets(workspacePath: string) {
+    if (!assets || !machine) return;
+    setPluginError(undefined);
+    try {
+      const result = await openPlugin({ store }, assets, { machineId: machine.machineId, workspacePath });
+      if (result === "opened") closeWorkspacePage();
+      else if (typeof result === "object") setPluginError(t("workspace.pluginSidebar.openFailed"));
+    } catch { setPluginError(t("workspace.pluginSidebar.openFailed")); }
+  }
   const [settingsOpen, setSettingsOpen] = useState(false);
   const Icon = group.kind === "folder" ? Folder : FolderGit2;
 
@@ -210,6 +229,12 @@ export function SessionGroup({
               {pinned ? <PinOff className="h-3.5 w-3.5 shrink-0" aria-hidden /> : <Pin className="h-3.5 w-3.5 shrink-0" aria-hidden />}
               <span className="text-sm">{t(pinned ? "session.chatList.unpinProject" : "session.chatList.pinProject")}</span>
             </DropdownMenuItem>
+            {assets && machine && isLocal ? group.folders.map(folder => <DropdownMenuItem
+              key={`assets:${folder.path}`}
+              disabled={contributionAvailability(store.getState(), assets, { machineId: machine.machineId, workspacePath: folder.path }) !== undefined}
+              onSelect={() => { void openAssets(folder.path); }}>
+              <span className="truncate text-sm" title={folder.path}>{assets.title}{group.folders.length > 1 ? ` · ${folder.path}` : ""}</span>
+            </DropdownMenuItem>) : null}
             {/* `Share…`, the health action and anything else a project affords. It reads the same
                 entry the heading was built from, so it cannot offer an action for another project. */}
             {group.entry ? <ProjectActions entry={group.entry} /> : null}
@@ -225,6 +250,7 @@ export function SessionGroup({
           </DropdownMenuContent>
         </DropdownMenu>
       </h3>
+      {pluginError ? <p role="alert" className="px-2 text-xs text-destructive">{pluginError} <button onClick={() => setPluginError(undefined)} aria-label={t("misc.dialog.close")}>×</button></p> : null}
       <ul ref={listRef}>{group.sessions.slice(0, shown).map(renderRow)}</ul>
       {/*
         The rest, and how much of it there is.

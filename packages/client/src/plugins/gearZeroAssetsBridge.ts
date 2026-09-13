@@ -1,0 +1,68 @@
+import { EDITOR_ID, METHODS, PLUGIN_ID } from "@cadre/gear-zero-assets-plugin/contract";
+import { isPbrEnvironment } from "@cadre/3d-previewer-plugin/contract";
+import { DownloadToken } from "./assetStudioContract.js";
+import { requirePluginHostRuntime } from "./hostRuntime.js";
+import { pluginBridgeBinaryResult, registerMachinePluginBridgeMethod, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
+
+type Options = {
+  isLocal(identity: PluginMachineBridgeIdentity): boolean;
+  workspaceFor(identity: PluginMachineBridgeIdentity): string | undefined;
+  refreshFiles?(identity: PluginMachineBridgeIdentity, path: string): Promise<void>;
+};
+export function registerGearZeroAssetsBridge(options: Options): () => void {
+  const imported = new Map<string, { path: string; relative: string; generation: number }>();
+  const disposers: (() => void)[] = [];
+  for (const method of [...METHODS, "host.appearance", "host.environment", "host.reveal", "host.copyPath"] as const) {
+    disposers.push(registerMachinePluginBridgeMethod(PLUGIN_ID, EDITOR_ID, method, {
+      requiresWrite: method === "assets.import" || method.startsWith("auth."),
+      handler: async (raw, identity, context) => {
+        if (!options.isLocal(identity)) return { ok: false, error: { message: "资产库需要本机 macOS 桌面连接。", code: "LOCAL_MAC_REQUIRED" } };
+        if (!raw || typeof raw !== "object" || Array.isArray(raw) || JSON.stringify(raw).length > 24_000) throw new Error("资产库参数无效。");
+        const params = raw as Record<string, unknown>, runtime = requirePluginHostRuntime();
+        const key = JSON.stringify(identity);
+        if (method === "host.appearance") return { dark: document.documentElement.classList.contains("dark"), hasProject: options.workspaceFor(identity) !== undefined };
+        if (method === "host.environment") {
+          if (!isPbrEnvironment(params.name)) throw new Error("无效的光照环境。");
+          const { PBR_ENV_ASSET_URLS } = await import("@cadre/3d-previewer-plugin/assets");
+          const response = await fetch(PBR_ENV_ASSET_URLS[params.name]);
+          if (!response.ok) throw new Error("无法读取内置光照环境。");
+          return pluginBridgeBinaryResult(new Uint8Array(await response.arrayBuffer()), { mime: "image/vnd.radiance" });
+        }
+        if (method === "host.reveal" || method === "host.copyPath") {
+          const receipt = imported.get(key), root = options.workspaceFor(identity);
+          if (!receipt || receipt.generation !== params.viewGeneration || !root || receipt.path !== `${root.replace(/\/$/, "")}/${receipt.relative}`) throw new Error("请先在当前项目导入资产。");
+          if (method === "host.copyPath") await navigator.clipboard.writeText(receipt.relative);
+          else {
+            return runtime.call(identity, "assets.reveal", { ...params, path: receipt.relative });
+          }
+          return { ok: true, value: { done: true } };
+        }
+        if (!Number.isSafeInteger(params.viewGeneration) || Number(params.viewGeneration) < 0) throw new Error("视图版本无效。");
+        if (method === "view.open" || method === "view.reset" || method.startsWith("auth.")) imported.delete(key);
+        const off = context.registerCleanup(() => {
+          imported.delete(key);
+          void runtime.call(identity, "view.reset", { viewGeneration: params.viewGeneration }).catch(() => undefined);
+        });
+        try {
+          const result = await runtime.call(identity, method, params) as { ok?: boolean; value?: Record<string, unknown> };
+          if (method === "assets.read" && result.ok) {
+            const token = DownloadToken.parse(result.value);
+            if (token.byteLength > 32 * 1024 * 1024) throw new Error("预览超过 32 MiB 上限。");
+            const file = await runtime.download(identity, token);
+            return pluginBridgeBinaryResult(file.bytes, { mime: file.mime });
+          }
+          if (method === "assets.import" && result.ok) {
+            const root = options.workspaceFor(identity), relative = result.value?.path;
+            if (root && typeof relative === "string" && relative.split("/").every(p => p && p !== "." && p !== "..") && !relative.includes("\\")) {
+              imported.set(key, { path: `${root.replace(/\/$/, "")}/${relative}`, relative, generation: Number(params.viewGeneration) });
+              // The filesystem provider has no external watcher. Refresh its tree after a daemon write.
+              void options.refreshFiles?.(identity, `${root.replace(/\/$/, "")}/${relative}`).catch(error => console.warn("Asset imported; explorer refresh failed", error));
+            }
+          }
+          return pluginBridgeBinaryResult(new TextEncoder().encode(JSON.stringify(result)), { encoding: "json" });
+        } finally { off(); }
+      },
+    }));
+  }
+  return () => { imported.clear(); disposers.forEach(dispose => dispose()); };
+}

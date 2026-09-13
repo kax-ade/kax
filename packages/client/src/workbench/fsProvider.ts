@@ -662,6 +662,12 @@ export class CadreFileSystemProvider implements IFileSystemProviderWithFileReadW
     this._onDidChangeFile.fire(changes);
   }
 
+  /** A plugin created a file through the daemon; notify the registered filesystem. */
+  async notifyCreated(resource: URI): Promise<void> {
+    const { uri } = await this.locate(resource);
+    this.fire({ type: FileChangeType.ADDED, resource: uri });
+  }
+
   // -- reads -----------------------------------------------------------------
 
   async stat(resource: URI): Promise<IStat> {
