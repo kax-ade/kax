@@ -1,6 +1,7 @@
+import { choosePluginTarget } from "./components/pluginTarget.js";
 import React from "react";
 import { addFolder } from "./components/addFolder.js";
-import { focusSyncEnvironment } from "./plugins/gearZeroSyncTasks.js";
+import { focusSyncEnvironment, focusSyncProject, clearSyncFocus, syncFolderProject } from "./plugins/gearZeroSyncTasks.js";
 import { openPlugin } from "./components/openPlugin.js";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
@@ -225,6 +226,28 @@ async function main(): Promise<void> {
     fileSystemFor: machineFileSystem,
     makeDir: (machineId, path) => controller.makeDir(machineId, path),
     writeFile: (machineId, path, bytes, opts) => controller.writeFile(machineId, path, bytes, opts),
+    async chooseSyncFolder(identity, flow, environment, signal) {
+      if (!identity.machineId || identity.contextId !== "local" || store.getState().active.contextId !== "local") throw new Error("请切回本机工作区。");
+      const current = () => !signal.aborted && store.getState().active.contextId === identity.contextId;
+      const path = await choosePluginTarget({ link: "project", pluginTitle: "Gear Zero Sync", options: [],
+        contextId: identity.contextId, directory: { machineId: identity.machineId, initialPath: identity.workspacePath } }, signal);
+      if (!path || !current()) return;
+      const state = store.getState();
+      const outcome = await addFolder({ machineId: identity.machineId, path },
+        { projects: [...state.projects.values()], org: state.org, workspaceId: state.active.workspaceId }, controller, async () => false);
+      if (outcome.kind === "cancelled") throw new Error("此目录已属于其他项目。");
+      if (!current()) return;
+      const folder = outcome.kind === "added" ? outcome.path : path;
+      const target = { ...identity, workspacePath: folder, sessionId: undefined };
+      const project = syncFolderProject(folder, path);
+      focusSyncEnvironment(target, environment);
+      const request = focusSyncProject(target, project, flow);
+      let opened;
+      try { opened = await openPlugin({ store }, { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.editor", title: "Gear Zero Sync" },
+        { machineId: identity.machineId, workspacePath: folder }, { contextId: identity.contextId, stillWanted: current }); }
+      finally { if (opened !== "opened") clearSyncFocus(target, request); }
+      if (opened !== "opened" && current()) throw new Error("请从项目列表打开 Gear Zero Sync。");
+    },
     helpProjectRoots: (identity) => [...store.getState().projects.values()].filter(p => p.machineId === identity.machineId).map(p => p.path),
     async openHelpProject(identity, path, environment) {
       if (store.getState().active.contextId !== "local") throw new Error("请切回本机工作区。");

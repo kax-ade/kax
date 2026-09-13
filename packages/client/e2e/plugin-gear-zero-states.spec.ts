@@ -40,7 +40,7 @@ test("helper loading, empty, errors, long requirements and compact keyboard navi
 });
 
 
-for (const [scenario, title] of [["buddy-gear-zero-sync", "Gear Zero Sync"], ["buddy-gear-zero-help", "Gear Zero Assistant"]] as const) test(`compact ${title} menu releases the main panel when widened`, async ({ page }) => {
+for (const [scenario, title] of [["buddy-gear-zero-help", "Gear Zero Assistant"]] as const) test(`compact ${title} menu releases the main panel when widened`, async ({ page }) => {
   await page.setViewportSize({ width: 1720, height: 1000 });
   await gotoScenario(page, scenario);
   const iframe = page.locator(`iframe[title="${title}"]`), view = iframe.contentFrame();

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { GearZeroSyncTasks, dismissSyncNotice, focusSyncProject, getSyncNotices } from "./gearZeroSyncTasks.js";
+import { GearZeroSyncTasks, dismissSyncNotice, focusSyncProject, getSyncNotices, clearSyncFocus, syncFolderProject, focusSyncEnvironment, syncEnvironment, ackSyncFocus } from "./gearZeroSyncTasks.js";
 import type { State } from "@cadre/gear-zero-sync-plugin/contract";
 
 const identity = { contextId: "local", machineId: "machine", workspacePath: "/games", pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.editor", instanceId: "closed-frame" };
@@ -293,4 +293,51 @@ it("logout clears both packages only in that environment", () => {
   monitor.observe(help, "auth.logout", { environment: state.server }, { ok: true, value: { connected: false } });
   expect(getSyncNotices()).toHaveLength(1);
   expect(getSyncNotices()[0]!.server).toBe("https://prod");
+});
+
+
+it("retains a folder selection across status readers and clears only a failed open", () => {
+  monitor = new GearZeroSyncTasks(vi.fn(), () => true);
+  expect(syncFolderProject("/repo", "/repo/games/pond")).toBe("games/pond");
+  expect(syncFolderProject("/repo/", "/repo/")).toBe(".");
+  expect(() => syncFolderProject("/repo", "/another/pond")).toThrow();
+  const request = focusSyncProject(identity, syncFolderProject("/repo", "/repo/games/pond"), "download");
+  const status = () => monitor.observe(identity, "status", {}, { ok: true, value: {} }) as { value: Record<string, unknown> };
+  expect(status().value).toMatchObject({ selectedProject: "games/pond", selectedFlow: "download", flowRequest: request });
+  expect(status().value.flowRequest).toBe(request);
+  const newer = focusSyncProject(identity, "games/cube", "upload");
+  clearSyncFocus(identity, request);
+  expect(status().value.flowRequest).toBe(newer);
+  clearSyncFocus(identity, newer);
+  expect(status().value.selectedFlow).toBeUndefined();
+});
+
+
+it("keeps a notice environment until its flow is acknowledged and then retires navigation", () => {
+  monitor = new GearZeroSyncTasks(vi.fn(), () => true);
+  focusSyncEnvironment(identity, "production");
+  const request = focusSyncProject(identity, "pond", "download");
+  focusSyncEnvironment(identity, "staging"); // an older open frame polls its own environment
+  expect(syncEnvironment(identity)).toBe("production");
+  const first = monitor.observe(identity, "status", {}, { ok: true, value: {} }) as { value: Record<string, unknown> };
+  expect(first.value).toMatchObject({ focusEnvironment: "production", flowRequest: request });
+  ackSyncFocus(identity, request);
+  const ack = monitor.observe(identity, "status", {}, { ok: true, value: {} }) as { value: Record<string, unknown> };
+  expect(ack.value.selectedFlow).toBeUndefined();
+  expect(ack.value.selectedProject).toBe("pond");
+});
+
+
+it("a failed open keeps the last project inspected by another frame", () => {
+  monitor = new GearZeroSyncTasks(vi.fn(), () => true);
+  const idle = { ...state, operation: null, phase: "idle", serverJob: undefined };
+  monitor.observe(identity, "project.inspect", { project: "original" }, envelope(idle, false));
+  let request = focusSyncProject(identity, "requested", "download");
+  clearSyncFocus(identity, request);
+  const selected = () => (monitor.observe(identity, "status", {}, { ok: true, value: {} }) as { value: Record<string, unknown> }).value.selectedProject;
+  expect(selected()).toBe("original");
+  request = focusSyncProject(identity, "requested", "download");
+  monitor.observe(identity, "project.inspect", { project: "newer-choice" }, envelope(idle, false));
+  clearSyncFocus(identity, request);
+  expect(selected()).toBe("newer-choice");
 });

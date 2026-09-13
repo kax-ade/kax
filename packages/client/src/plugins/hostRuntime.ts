@@ -52,6 +52,7 @@ export interface PluginAnchorState {
  * store, the live controller, the one `PluginClient` and the one `AssetStudioTransfers`.
  */
 export interface PluginHostRuntime {
+  chooseSyncFolder?(identity: PluginIdentity, flow: "upload" | "download", environment: string | undefined, signal: AbortSignal): Promise<void>;
   helpProjectRoots?(identity: PluginIdentity): string[];
   openHelpProject?(identity: PluginIdentity, path: string, environment?: string): Promise<void>;
   openHelpLobby?(identity: PluginIdentity, environment?: string): Promise<void>;

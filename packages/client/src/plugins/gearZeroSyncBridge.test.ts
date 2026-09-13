@@ -146,3 +146,36 @@ it("opens ready, reviewable or previously imported daemon-mapped assistance proj
   expect(openHelpProject).toHaveBeenCalledTimes(4);
   session.dispose();
 });
+
+it("opens a host-owned folder picker without reading the stale project and cancels it when the frame closes", async () => {
+  let receivedSignal: AbortSignal | undefined;
+  const chooseSyncFolder = vi.fn(async (_identity, _flow, _environment, signal: AbortSignal) => {
+    receivedSignal = signal;
+    await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+  });
+  const call = vi.fn();
+  setPluginHostRuntime({ canWrite: () => true, call, chooseSyncFolder, upload: async () => null,
+    download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
+  dispose = registerGearZeroSyncBridge({ isLocal: () => true });
+  const identity = { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.editor", instanceId: "folder", machineId: "local", contextId: "local", workspacePath: "/missing" };
+  const session = new PluginBridgeSession(identity, () => true);
+  const result = session.handle({ type: "cadre-plugin-bridge.call", ...identity, nonce: "choose", ts: Date.now(), method: "workspace.choose", params: { flow: "download", environment: "staging" } });
+  await vi.waitFor(() => expect(chooseSyncFolder).toHaveBeenCalledOnce());
+  expect(chooseSyncFolder.mock.calls[0]![1]).toBe("download");
+  expect(call).not.toHaveBeenCalled();
+  session.dispose(); await result;
+  expect(receivedSignal?.aborted).toBe(true);
+});
+
+
+it.each([["gear-zero-sync", "gear-zero-sync.editor"], ["gear-zero-help", "gear-zero-help.delivery"]])("acknowledges %s navigation in the host without a daemon request", async (pluginId, contributionId) => {
+  const call = vi.fn();
+  setPluginHostRuntime({ canWrite: () => true, call, upload: async () => null, download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
+  dispose = registerGearZeroSyncBridge({ isLocal: () => true });
+  const identity = { pluginId, contributionId, instanceId: "ack", machineId: "local", contextId: "local", workspacePath: "/games" };
+  const session = new PluginBridgeSession(identity, () => true);
+  const result = await session.handle({ type: "cadre-plugin-bridge.call", ...identity, nonce: "ack", ts: Date.now(), method: "flow.ack", params: { flowRequest: 1 } });
+  expect(result?.type).toBe("cadre-plugin-bridge.result");
+  expect(call).not.toHaveBeenCalled();
+  session.dispose();
+});
