@@ -18,6 +18,8 @@ export interface PluginTargetRequest {
   /** The plugin being opened, for the dialog's description. */
   pluginTitle: string;
   options: PluginTargetOption[];
+  /** Explicit host-owned folder selection, using the standard machine path picker. */
+  directory?: { machineId: string; initialPath?: string };
   /** The connection the request was made in; the dialog cancels it when that changes. */
   contextId: string;
   finish(key?: string): void;
@@ -40,7 +42,7 @@ export function choosePluginTarget(
   if (pending || signal?.aborted) return Promise.resolve(undefined);
   return new Promise((resolve) => {
     const cancel = () => current.finish();
-    const timer = setTimeout(cancel, 120_000);
+    const timer = setTimeout(cancel, request.directory ? 600_000 : 120_000);
     const current: PluginTargetRequest = {
       ...request,
       finish(key) {

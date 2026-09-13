@@ -8,7 +8,8 @@ for (const width of [1280, 720, 390]) test(`source identity, destination and pri
   await gotoScenario(page, "buddy-gear-zero-sync");
   const iframe = page.locator('iframe[title="Gear Zero Sync"]'), view = iframe.contentFrame();
   await iframe.evaluate((el, width) => el.style.setProperty("width", `${width}px`, "important"), width);
-  await expect(view.locator("#binding-name")).toBeVisible();
+  await view.locator("#upload-open").click();
+  await expect(view.locator("#target-summary")).toBeVisible();
   await page.evaluate(() => window.__gearZeroSyncFixture!({ projectId: "graveyard-preview", title: "GRAVEYARD SHIFT", titleHint: "graveyard-shift", configured: false,
     presentation: { title: "GRAVEYARD SHIFT", language: "en", description: "Protect the graveyard.", localizedTitles: {}, detectedFrom: "project.godot", supportedLanguages: ["zh", "en", "zh-Hant", "es", "ja", "ko"] },
     phase: "idle", binding: undefined, head: undefined, build: { kind: "godot", outputDir: "build" },
@@ -26,7 +27,7 @@ for (const width of [1280, 720, 390]) test(`source identity, destination and pri
   await expect(view.locator("#preview-files")).toHaveText("5 个源码文件 · 5.0 KiB");
   await expect(view.locator("#preview-excluded")).toContainText("38 个文件");
   await expect(view.locator("#upload-preview")).toContainText("先构建 Web，再上传源码与私有试玩；构建失败不会上传，不发布公开游戏。");
-  await expect(view.locator("#upload")).toBeDisabled();
+  await expect(view.locator("#upload")).toBeEnabled();
   for (const id of ["cancel", "resume", "diagnostics"]) await expect(view.locator(`#${id}`)).toBeHidden();
   await view.locator("#configuration").evaluate(el => el.scrollIntoView({ block: "start" }));
   await iframe.screenshot({ path: `screenshots/zero-sync-root-${width}.png` });
@@ -35,7 +36,7 @@ for (const width of [1280, 720, 390]) test(`source identity, destination and pri
   await expect(view.locator("#directory-list button")).toHaveCount(3);
   await iframe.screenshot({ path: `screenshots/zero-sync-directories-${width}.png` });
   await view.locator("#directory-cancel").click();
-  await view.locator("#configure").click();
+
   await expect(view.locator("#upload")).toBeEnabled();
   await view.locator("#sync-operations").evaluate(el => el.scrollIntoView({ block: "start" }));
   await iframe.screenshot({ path: `screenshots/zero-sync-preview-${width}.png` });
@@ -49,11 +50,12 @@ for (const width of [1280, 720, 390]) test(`source identity, destination and pri
   await expect(view.locator("#existing-game option")).toHaveCount(3);
   await view.locator("#existing-game").selectOption("game_cloud_cube");
   await expect(view.locator("#preview-target")).toContainText("Color Cube · game_cloud_cube · Staging");
-  await view.locator("#configure").click();
+  await view.locator("#upload").click();
+  await view.locator("#overwrite-confirm").click();
   await expect(view.locator("#binding-name")).toHaveText("Color Cube");
   await expect(view.locator("#project-mode")).toBeHidden();
   await expect(view.locator("#binding-detail")).toContainText("game_cloud_cube · 环境：Staging");
-  await view.locator(".binding").scrollIntoViewIfNeeded();
+  await view.locator("#target-summary").scrollIntoViewIfNeeded();
   await iframe.screenshot({ path: `screenshots/zero-sync-bound-${width}.png` });
   await page.evaluate(() => window.__gearZeroSyncFixture!({ phase: "ready", action: "push", serverStatus: "ready", head: "new-source-head",
     binding: { gameId: "game_cloud_cube", title: "Color Cube", roomPath: "/coop/cube", versionId: "v12" },

@@ -10,6 +10,7 @@ for (const width of [1280, 720]) {
     const iframe = page.locator('iframe[title="Gear Zero Sync"]');
     const view = iframe.contentFrame();
     await iframe.evaluate((el, width) => { el.style.setProperty("width", `${width}px`, "important"); }, width);
+  await view.locator("#upload-open").click();
     await expect(view.locator("#phase")).toContainText("私有试玩已就绪");
     await page.evaluate(() => window.__gearZeroSyncFixture!({ phase: "scope", action: "push", operation: "scope-review", serverStatus: undefined,
       scope: { revision: "scope-one", rules: { files: { ".gitignore": "# 本地验收记录\nartifacts/\n" } }, local: { files: { ".gitignore": "artifacts/\n" } }, cloud: { files: {} }, conflict: false, ruleConflicts: [], confirmed: false,

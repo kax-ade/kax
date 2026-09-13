@@ -1,3 +1,4 @@
+import { PathPicker } from "./PathPicker.js";
 import { useEffect, useSyncExternalStore } from "react";
 import { useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
@@ -19,6 +20,7 @@ export function PluginTargetDialog() {
   // than opening a plugin in a context the reader has left.
   useEffect(() => { if (request && request.contextId !== contextId) request.finish(); }, [request, contextId]);
   useEffect(() => () => request?.finish(), [request]);
+  if (request?.directory) return <PathPicker {...request.directory} select="directory" onSelect={path => request.finish(path)} onCancel={() => request.finish()} />;
   return <Dialog open={request !== undefined} onOpenChange={(open) => { if (!open) request?.finish(); }}>
     <DialogContent>
       <DialogHeader>
