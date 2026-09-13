@@ -926,6 +926,7 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
 
               {selected.enabled
                 && editorOf(selected) !== undefined
+                && editorOf(selected)?.scope.min !== "machine"
                 && activeSession?.machineId !== machineId ? (
                   <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.openHint", { machine: machineName })}</p>
                 ) : null}

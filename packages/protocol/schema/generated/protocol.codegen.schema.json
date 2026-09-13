@@ -5782,7 +5782,8 @@
         "companion",
         "theme",
         "sync",
-        "help"
+        "help",
+        "library"
       ]
     },
     "PluginIconTone": {

@@ -44,6 +44,7 @@ use crate::host::VCS_SESSION_ID;
 #[must_use]
 pub fn bundled_manifests() -> Vec<PluginManifest> {
     vec![
+        serde_json::from_str(include_str!("../../../plugins/gear-zero-assets/manifest.json")).expect("gear-zero-assets manifest"),
         asset_studio_manifest(),
         desktop_pet_manifest(),
         zero_theme_manifest(),
@@ -1455,7 +1456,7 @@ mod tests {
     #[test]
     fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
         let manifests = bundled_manifests();
-        assert_eq!(manifests.len(), 8, "asset-studio, desktop-pet, zero-theme, ui-studio, 3d-previewer, godot-play, gear-zero-sync and gear-zero-help");
+        assert_eq!(manifests.len(), 9, "eight existing plugins plus gear-zero-assets");
         let store = PluginsStore::new(temp_dir("zero-theme-bundled"));
         let zero = store
             .list()

@@ -53,7 +53,7 @@ const PATCHES = {
  * @param {string} source the upstream client script, verbatim
  */
 export function patchUpstream(frame, source) {
-  const patches = PATCHES[frame];
+  const patches = PATCHES[frame === "gear-zero-assets" ? "3d-previewer" : frame];
   if (patches === undefined) throw new Error(`plugin frame: no upstream patch table for ${frame}`);
   let out = source;
   for (const { from, to, count } of patches) {

@@ -16,7 +16,7 @@ mod push;
 #[cfg(test)]
 mod push_tests;
 mod scope;
-mod source;
+pub(crate) mod source;
 #[cfg(test)]
 mod source_tests;
 #[cfg(test)]
@@ -264,6 +264,15 @@ struct Inner {
 }
 
 impl Router {
+    pub fn assets_router(&self) -> crate::gear_zero_assets::Router {
+        let mut client = self.client();
+        client.plugin_id = crate::gear_zero_assets::PLUGIN_ID;
+        crate::gear_zero_assets::Router::new(
+            self.0.authorizer.clone(),
+            client,
+            self.0.auth_lock.clone(),
+        )
+    }
     fn check_generation(&self, generation: u64) -> Result<()> {
         if !self.0.enabled.load(Ordering::SeqCst)
             || self.0.generation.load(Ordering::SeqCst) != generation
@@ -294,72 +303,26 @@ impl Router {
             .or_default()
             .clone()
     }
+    fn client(&self) -> crate::gear_zero_api::Client {
+        let router = self.clone();
+        crate::gear_zero_api::Client {
+            state_dir: self.0.state_dir.clone(),
+            plugin_id: self.0.plugin_id,
+            http: self.0.http.clone(),
+            account_change_allowed: Arc::new(move |server| router.ensure_account_idle(server)),
+        }
+    }
     fn server_for(&self, params: &Value) -> Result<String> {
-        let config = crate::paths::read_plugin_config(&self.0.state_dir, self.0.plugin_id);
-        let selected = params
-            .get("environment")
-            .and_then(Value::as_str)
-            .or_else(|| config.get("server").and_then(Value::as_str))
-            .unwrap_or("https://zero-staging.alayalab.ai");
-        let server = if selected == "preview" {
-            config
-                .get("previewUrl")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-        } else {
-            selected
-        }
-        .trim()
-        .trim_end_matches('/');
-        // Only tagged revisions of our actual Preview service, never arbitrary run.app hosts.
-        let preview = server
-            .strip_prefix("https://pv-")
-            .and_then(|value| {
-                value.strip_suffix("---gear-zero-frontend-preview-pdmzyriria-an.a.run.app")
-            })
-            .is_some_and(|tag| {
-                !tag.is_empty()
-                    && tag.len() <= 60
-                    && tag.as_bytes()[0].is_ascii_alphanumeric()
-                    && tag.as_bytes()[tag.len() - 1].is_ascii_alphanumeric()
-                    && tag
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            });
-        if !matches!(
-            server,
-            "https://zero-staging.alayalab.ai"
-                | "https://zero.alayalab.ai"
-                | "http://127.0.0.1:8082"
-        ) && !preview
-        {
-            return Err(fail(
-                "SERVER_INVALID",
-                "请选择 Staging、Production、本地测试环境，或填写当前 PR 的 Gear Zero Preview 地址。",
-            ));
-        }
-        Ok(server.into())
+        self.client().server_for(params)
     }
     fn server(&self) -> Result<String> {
-        self.server_for(&Value::Null)
-    }
-    fn secret_key(server: &str, kind: &str) -> String {
-        format!("{kind}-{}", project::digest(server.as_bytes()))
+        self.client().server()
     }
     fn secret(&self, server: &str, kind: &str) -> Option<String> {
-        crate::paths::plugin_secret(
-            &self.0.state_dir,
-            PLUGIN_ID,
-            &Self::secret_key(server, kind),
-        )
+        self.client().secret(server, kind)
     }
     fn put_secret(&self, server: &str, kind: &str, value: Option<String>) -> Result<()> {
-        crate::paths::write_plugin_secrets(
-            &self.0.state_dir,
-            PLUGIN_ID,
-            &BTreeMap::from([(Self::secret_key(server, kind), value)]),
-        )
-        .map_err(project::io)
+        self.client().put_secret(server, kind, value)
     }
     async fn bytes(
         &self,
@@ -370,85 +333,9 @@ impl Router {
         json_body: bool,
         auth: bool,
     ) -> Result<Vec<u8>> {
-        let mut headers = vec![(
-            "content-type".into(),
-            if json_body {
-                "application/json"
-            } else {
-                "application/octet-stream"
-            }
-            .into(),
-        )];
-        if auth {
-            headers.push((
-                "authorization".into(),
-                format!(
-                    "Bearer {}",
-                    self.secret(server, "token")
-                        .ok_or_else(|| fail("LOGIN_REQUIRED", "请先连接 Gear Zero。"))?
-                ),
-            ));
-        }
-        let request = HttpRequest {
-            method,
-            url: format!("{server}/api/desktop{path}"),
-            headers,
-            body,
-        };
-        let source = source::is_snapshot_request(method, path);
-        let response = if source {
-            self.0
-                .http
-                .send_with_timeout(request, source::TIMEOUT)
-                .await
-        } else {
-            self.0.http.send(request).await
-        }
-        .map_err(|error| {
-            if source && matches!(error, cadre_archive::ArchiveError::Timeout) {
-                return fail(
-                    "SOURCE_TIMEOUT",
-                    &format!(
-                        "读取云端源码超过 {} 秒，可继续重试。",
-                        source::TIMEOUT.as_secs()
-                    ),
-                );
-            }
-            fail(
-                "NETWORK",
-                "无法连接 Gear Zero；可以重试，已上传的版本不会重复创建。",
-            )
-        })?;
-        if !response.ok() {
-            let value: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
-            if response.status == 429 || response.status >= 500 {
-                return Err(fail(
-                    "NETWORK",
-                    value["error"]["message"]
-                        .as_str()
-                        .unwrap_or("云端暂时无法响应，请稍后重试。"),
-                ));
-            }
-            if path == "/presentation/localize" && response.status == 404 {
-                return Err(fail(
-                    "SERVER_UPDATE_REQUIRED",
-                    "当前 Gear Zero 环境尚未支持名称生成，请更新服务端后重试。",
-                ));
-            }
-            if path == "/games" && response.status == 404 {
-                return Err(fail(
-                    "SERVER_UPDATE_REQUIRED",
-                    "当前 Gear Zero 环境尚未支持游戏列表，请更新服务端后重试。",
-                ));
-            }
-            return Err(fail(
-                value["error"]["code"].as_str().unwrap_or("GEAR_ZERO_ERROR"),
-                value["error"]["message"]
-                    .as_str()
-                    .unwrap_or("Gear Zero 请求失败。"),
-            ));
-        }
-        Ok(response.body)
+        self.client()
+            .bytes(server, method, path, body, json_body, auth)
+            .await
     }
     async fn api(
         &self,
@@ -458,18 +345,7 @@ impl Router {
         body: Option<Value>,
         auth: bool,
     ) -> Result<Value> {
-        let bytes = self
-            .bytes(
-                server,
-                method,
-                path,
-                body.map(|v| serde_json::to_vec(&v).unwrap()),
-                true,
-                auth,
-            )
-            .await?;
-        serde_json::from_slice(&bytes)
-            .map_err(|_| fail("SERVER_RESPONSE", "Gear Zero 返回了无效响应。"))
+        self.client().api(server, method, path, body, auth).await
     }
     fn active(&self, dir: &Path) -> bool {
         self.0
@@ -485,6 +361,10 @@ impl Router {
             .auth_lock
             .try_lock()
             .map_err(|_| fail("TASK_ACTIVE", "同步任务正在启动，请稍后重试。"))?;
+        self.ensure_account_idle(server)?;
+        Ok(guard)
+    }
+    fn ensure_account_idle(&self, server: &str) -> Result<()> {
         if self.0.tasks.lock().unwrap().iter().any(|(dir, (_, h, _))| {
             !h.is_finished()
                 && load::<State>(&dir.join("state.json"))
@@ -492,7 +372,7 @@ impl Router {
         }) {
             return Err(fail("TASK_ACTIVE", "请先停止同步任务，再切换账号。"));
         }
-        Ok(guard)
+        Ok(())
     }
     fn dir(&self, root: &Path, server: &str) -> PathBuf {
         self.0.state_dir.join(PLUGIN_ID).join(project::digest(
@@ -562,44 +442,17 @@ impl Router {
                 );
             }
             "auth.start" => {
-                let verifier = format!(
-                    "{}{}",
-                    uuid::Uuid::new_v4().simple(),
-                    uuid::Uuid::new_v4().simple()
-                );
-                let result=self.api(&server,"POST","/devices",Some(json!({"name":"Gear Cadre on Mac","challenge":project::digest(verifier.as_bytes())})),false).await?;
+                let client = self.client();
+                let result = client.start_login(&server).await?;
                 self.check_generation(generation)?;
-                self.put_secret(
-                    &server,
-                    "device",
-                    Some(
-                        json!({"deviceCode":result["deviceCode"],"verifier":verifier}).to_string(),
-                    ),
-                )?;
-                open(&format!("{server}/desktop/connect"))?;
-                return Ok(json!({"userCode":result["userCode"],"expiresIn":result["expiresIn"]}));
+                return client.save_login(&server, &result);
             }
             "auth.poll" => {
-                let pending = self
-                    .secret(&server, "device")
-                    .ok_or_else(|| fail("LOGIN_REQUIRED", "请重新开始连接。"))?;
-                let result = self
-                    .api(
-                        &server,
-                        "POST",
-                        "/devices/poll",
-                        Some(
-                            serde_json::from_str(&pending)
-                                .map_err(|_| fail("LOGIN_REQUIRED", "请重新开始连接。"))?,
-                        ),
-                        false,
-                    )
-                    .await?;
+                let result = self.client().poll_login(&server).await?;
                 self.check_generation(generation)?;
                 if result["status"] == "approved" {
                     let _auth = self.changing_account(&server)?;
-                    self.put_secret(&server, "token", Some(text(&result, "token")?.into()))?;
-                    self.put_secret(&server, "device", None)?;
+                    self.client().accept_login(&server, &result)?;
                     return self.api(&server, "GET", "/me", None, true).await;
                 }
                 return Ok(json!({"status":"pending"}));

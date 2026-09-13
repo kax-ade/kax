@@ -2,7 +2,7 @@
 use super::*;
 use std::time::Duration;
 
-pub(super) const TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -13,7 +13,7 @@ pub struct SourceRequest {
     pub error_code: Option<String>,
 }
 
-pub(super) fn is_snapshot_request(method: &str, path: &str) -> bool {
+pub(crate) fn is_snapshot_request(method: &str, path: &str) -> bool {
     let path = path.split('?').next().unwrap_or(path);
     matches!(method, "GET" | "POST")
         && path

@@ -1,0 +1,773 @@
+//! Read the shared Gear Zero shelf; only an explicit import writes a project file.
+use crate::{
+    asset_studio::{router::DownloadStream, StudioAuthorizer, StudioError},
+    gear_zero_api::{digest, Client},
+    plugins::ServicePlugin,
+};
+use cadre_fs::{is_relay_connection, requester_of, FsAccess, ReplyContext};
+use cadre_protocol::generated::{PluginCall, Role};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+pub const PLUGIN_ID: &str = "gear-zero-assets";
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+const CALL_TIMEOUT: Duration = Duration::from_secs(300);
+type Result<T> = std::result::Result<T, StudioError>;
+fn fail(code: &str, message: &str) -> StudioError {
+    StudioError::new(code, message)
+}
+fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
+    value[key]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 4096)
+        .ok_or_else(|| fail("INVALID_PARAMS", "请求参数无效。"))
+}
+
+#[derive(Default, PartialEq)]
+enum ImportPhase {
+    #[default]
+    Running,
+    Committing,
+    TimedOut,
+}
+// A timeout may cancel preparation, but must await an atomic write that has started.
+async fn await_call<T>(
+    future: impl std::future::Future<Output = Result<T>>,
+    phase: Arc<Mutex<ImportPhase>>,
+    duration: Duration,
+) -> Result<T> {
+    tokio::pin!(future);
+    match tokio::time::timeout(duration, &mut future).await {
+        Ok(result) => result,
+        Err(_) => {
+            let committing = {
+                let mut phase = phase.lock().unwrap();
+                if *phase == ImportPhase::Committing {
+                    true
+                } else {
+                    *phase = ImportPhase::TimedOut;
+                    false
+                }
+            };
+            if committing {
+                future.await
+            } else {
+                Err(fail(
+                    "DOWNLOAD_TIMEOUT",
+                    "资产操作超过 300 秒，请检查网络后重试。",
+                ))
+            }
+        }
+    }
+}
+fn begin_commit(phase: &Mutex<ImportPhase>) -> Result<()> {
+    let mut phase = phase.lock().unwrap();
+    if *phase == ImportPhase::TimedOut {
+        return Err(fail("DOWNLOAD_TIMEOUT", "导入超时，请重试。"));
+    }
+    *phase = ImportPhase::Committing;
+    Ok(())
+}
+
+fn reveal_target(root: &Path, relative: &str) -> Result<std::path::PathBuf> {
+    validate_path(relative)?;
+    let root = root
+        .canonicalize()
+        .map_err(|e| fail("PROJECT_IO", &e.to_string()))?;
+    let path = root
+        .join(relative)
+        .canonicalize()
+        .map_err(|e| fail("REVEAL_FAILED", &e.to_string()))?;
+    if !path.starts_with(&root) || !path.is_file() {
+        return Err(fail("INVALID_PATH", "只能定位当前项目内的文件。"));
+    }
+    Ok(path)
+}
+
+struct Pending {
+    owner: String,
+    server: String,
+    credential: String,
+    view: u64,
+    bytes: Vec<u8>,
+    filename: String,
+    mime: String,
+    expires: Instant,
+}
+struct Inner {
+    authorizer: Arc<StudioAuthorizer>,
+    client: Client,
+    auth_lock: Arc<tokio::sync::Mutex<()>>,
+    enabled: AtomicBool,
+    generation: AtomicU64,
+    views: Mutex<HashMap<String, u64>>,
+    next_view: AtomicU64,
+    pending: Mutex<HashMap<String, Pending>>,
+}
+#[derive(Clone)]
+pub struct Router(Arc<Inner>);
+impl Router {
+    pub(crate) fn new(
+        authorizer: Arc<StudioAuthorizer>,
+        client: Client,
+        auth_lock: Arc<tokio::sync::Mutex<()>>,
+    ) -> Self {
+        Self(Arc::new(Inner {
+            authorizer,
+            client,
+            auth_lock,
+            enabled: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            views: Mutex::new(HashMap::new()),
+            next_view: AtomicU64::new(0),
+            pending: Mutex::new(HashMap::new()),
+        }))
+    }
+    fn check(&self, generation: u64, owner: &str, view: u64) -> Result<()> {
+        if !self.0.enabled.load(Ordering::SeqCst) || self.generation() != generation {
+            return Err(fail("PLUGIN_DISABLED", "插件已停用。"));
+        }
+        if self.0.views.lock().unwrap().get(owner) != Some(&view) {
+            return Err(fail("REQUEST_CHANGED", "环境或账号已切换，请重试。"));
+        }
+        Ok(())
+    }
+    async fn admin(&self, server: &str) -> Result<Value> {
+        let account = self.0.client.api(server, "GET", "/me", None, true).await?;
+        if account["capabilities"]["generatedAssets"]
+            .as_u64()
+            .unwrap_or(0)
+            < 1
+        {
+            return Err(fail(
+                "SERVER_UPDATE_REQUIRED",
+                "当前 Gear Zero 环境尚未支持资产库，请更新服务端。",
+            ));
+        }
+        if account["canBrowseGeneratedAssets"] != true {
+            return Err(fail("ADMIN_REQUIRED", "资产库首版仅向站点管理员开放。"));
+        }
+        Ok(account)
+    }
+    fn same_credential(&self, server: &str, credential: &str) -> Result<()> {
+        if self.0.client.secret(server, "token").as_deref() != Some(credential) {
+            return Err(fail("ACCOUNT_CHANGED", "账号已切换，请重新加载资产库。"));
+        }
+        Ok(())
+    }
+    async fn answer_with_phase(
+        &self,
+        call: &PluginCall,
+        ctx: &dyn ReplyContext,
+        generation: u64,
+        phase: Arc<Mutex<ImportPhase>>,
+    ) -> Result<Value> {
+        if is_relay_connection(ctx.connection_id()) || !cfg!(target_os = "macos") {
+            return Err(fail(
+                "LOCAL_MAC_REQUIRED",
+                "首版仅支持本机 macOS 桌面连接。",
+            ));
+        }
+        if self.0.authorizer.role_of(&requester_of(ctx)) != Some(Role::Owner) {
+            return Err(fail("OWNER_REQUIRED", "只有本机 owner 可以使用资产库。"));
+        }
+        if call.plugin_id != PLUGIN_ID
+            || !matches!(
+                call.contribution_id.as_str(),
+                "gear-zero-assets.editor" | "gear-zero-assets.service"
+            )
+        {
+            return Err(fail("UNKNOWN_METHOD", "当前插件不支持此操作。"));
+        }
+        let owner = format!(
+            "{}:{}:{}:{}",
+            ctx.connection_id(),
+            call.context.machine_id,
+            serde_json::to_string(&call.context).unwrap(),
+            call.instance_id.as_deref().unwrap_or("service")
+        );
+        let params = call.params.clone().unwrap_or_else(|| json!({}));
+        if call.method == "download" {
+            return self.download(call, ctx, generation, &owner, &params).await;
+        }
+        if call.method == "view.open" {
+            if !self.0.enabled.load(Ordering::SeqCst) || generation != self.generation() {
+                return Err(fail("PLUGIN_DISABLED", "插件已停用。"));
+            }
+            let mut views = self.0.views.lock().unwrap();
+            let view = self
+                .0
+                .next_view
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1))
+                .map_err(|_| fail("REQUEST_CHANGED", "请重新连接本机。"))?
+                + 1;
+            views.insert(owner.clone(), view);
+            self.0
+                .pending
+                .lock()
+                .unwrap()
+                .retain(|_, p| p.owner != owner);
+            return Ok(json!({"viewGeneration":view}));
+        }
+        let view = params["viewGeneration"]
+            .as_u64()
+            .ok_or_else(|| fail("INVALID_PARAMS", "缺少视图版本。"))?;
+        self.check(generation, &owner, view)?;
+        if call.method == "view.reset" {
+            let mut views = self.0.views.lock().unwrap();
+            if views.get(&owner) != Some(&view) {
+                return Err(fail("REQUEST_CHANGED", "此视图已关闭。"));
+            }
+            views.remove(&owner);
+            self.0
+                .pending
+                .lock()
+                .unwrap()
+                .retain(|_, p| p.owner != owner);
+            return Ok(json!({"reset":true}));
+        }
+        let server = self.0.client.server_for(&params)?;
+        if call.method == "status" {
+            let account = if self.0.client.secret(&server, "token").is_some() {
+                self.0.client.api(&server, "GET", "/me", None, true).await?
+            } else {
+                Value::Null
+            };
+            self.check(generation, &owner, view)?;
+            return Ok(
+                json!({"server":server,"connected":!account.is_null(),"accountId":account["id"],"name":account["name"],"canBrowseGeneratedAssets":account["canBrowseGeneratedAssets"],"capabilities":account["capabilities"]}),
+            );
+        }
+        if call.method.starts_with("auth.") {
+            let result = match call.method.as_str() {
+                "auth.start" => {
+                    (self.0.client.account_change_allowed)(&server)?;
+                    let result = self.0.client.start_login(&server).await?;
+                    self.check(generation, &owner, view)?;
+                    self.0.client.save_login(&server, &result)?
+                }
+                "auth.poll" => {
+                    let result = self.0.client.poll_login(&server).await?;
+                    self.check(generation, &owner, view)?;
+                    if result["status"] == "approved" {
+                        let _auth = self.0.auth_lock.lock().await;
+                        self.check(generation, &owner, view)?;
+                        (self.0.client.account_change_allowed)(&server)?;
+                        self.0.client.accept_login(&server, &result)?;
+                    }
+                    json!({"status":result["status"]})
+                }
+                "auth.logout" => {
+                    let _auth = self
+                        .0
+                        .auth_lock
+                        .try_lock()
+                        .map_err(|_| fail("BUSY", "请等待账号操作完成。"))?;
+                    (self.0.client.account_change_allowed)(&server)?;
+                    self.0
+                        .client
+                        .api(&server, "DELETE", "/me", None, true)
+                        .await?;
+                    self.0.client.put_secret(&server, "token", None)?;
+                    json!({"connected":false})
+                }
+                _ => return Err(fail("UNKNOWN_METHOD", "未知操作。")),
+            };
+            self.0
+                .pending
+                .lock()
+                .unwrap()
+                .retain(|_, p| p.server != server);
+            return Ok(result);
+        }
+        let credential = self
+            .0
+            .client
+            .secret(&server, "token")
+            .ok_or_else(|| fail("LOGIN_REQUIRED", "请先连接 Gear Zero。"))?;
+        self.admin(&server).await?;
+        self.check(generation, &owner, view)?;
+        let prefix = "/generated-assets";
+        let value = match call.method.as_str() {
+            "assets.list" | "assets.search" => {
+                let path = list_path(&params, call.method == "assets.search")?;
+                self.0.client.api(&server, "GET", &path, None, true).await?
+            }
+            "assets.detail" => {
+                let id = asset_id(&params)?;
+                self.0
+                    .client
+                    .api(&server, "GET", &format!("{prefix}/{id}"), None, true)
+                    .await?
+            }
+            "assets.read" => {
+                let id = asset_id(&params)?;
+                let thumbnail = params["thumbnail"] == true;
+                let meta = if thumbnail {
+                    Value::Null
+                } else {
+                    self.0
+                        .client
+                        .api(&server, "GET", &format!("{prefix}/{id}"), None, true)
+                        .await?
+                };
+                if !thumbnail && meta["sizeBytes"].as_u64().unwrap_or(u64::MAX) > MAX_BYTES as u64 {
+                    return Err(fail("TOO_LARGE", "资产超过 32 MiB 上限。"));
+                }
+                let suffix = if thumbnail { "thumbnail" } else { "content" };
+                let bytes = self
+                    .0
+                    .client
+                    .bytes(
+                        &server,
+                        "GET",
+                        &format!("{prefix}/{id}/{suffix}"),
+                        None,
+                        false,
+                        true,
+                    )
+                    .await?;
+                if bytes.len() > MAX_BYTES {
+                    return Err(fail("TOO_LARGE", "资产超过预览上限。"));
+                }
+                if !thumbnail {
+                    verify(&meta, &bytes)?;
+                }
+                self.check(generation, &owner, view)?;
+                self.same_credential(&server, &credential)?;
+                let token = uuid::Uuid::new_v4().simple().to_string();
+                let filename = if thumbnail {
+                    format!("{id}.webp")
+                } else {
+                    string(&meta, "filename")?.into()
+                };
+                let mime = if thumbnail {
+                    "image/webp".into()
+                } else {
+                    string(&meta, "mime")?.into()
+                };
+                let value = json!({"token":token,"filename":filename,"mime":mime,"byteLength":bytes.len(),"expiresAt":(chrono::Utc::now()+chrono::Duration::seconds(60)).to_rfc3339()});
+                let mut pending = self.0.pending.lock().unwrap();
+                pending.retain(|_, p| p.expires > Instant::now());
+                if pending.values().map(|p| p.bytes.len()).sum::<usize>() + bytes.len()
+                    > 64 * 1024 * 1024
+                {
+                    return Err(fail("BUSY", "预览正忙，请重试。"));
+                }
+                pending.insert(
+                    token.clone(),
+                    Pending {
+                        owner: owner.clone(),
+                        server: server.clone(),
+                        credential: credential.clone(),
+                        view,
+                        bytes,
+                        filename,
+                        mime,
+                        expires: Instant::now() + Duration::from_secs(60),
+                    },
+                );
+                let weak = Arc::downgrade(&self.0);
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    if let Some(inner) = weak.upgrade() {
+                        inner.pending.lock().unwrap().remove(&token);
+                    }
+                });
+                value
+            }
+            "assets.reveal" => {
+                let workspace = self
+                    .0
+                    .authorizer
+                    .resolve_context(&call.context, &requester_of(ctx), FsAccess::Read)
+                    .await?;
+                let path = reveal_target(Path::new(&workspace.root), string(&params, "path")?)?;
+                self.check(generation, &owner, view)?;
+                self.same_credential(&server, &credential)?;
+                let status = tokio::process::Command::new("/usr/bin/open")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .arg("-R")
+                    .arg(path)
+                    .status()
+                    .await
+                    .map_err(|e| fail("REVEAL_FAILED", &e.to_string()))?;
+                if !status.success() {
+                    return Err(fail("REVEAL_FAILED", "无法在 Finder 中定位文件。"));
+                }
+                json!({"done":true})
+            }
+            "assets.import" => {
+                let workspace = self
+                    .0
+                    .authorizer
+                    .resolve_context(&call.context, &requester_of(ctx), FsAccess::Write)
+                    .await?;
+                let id = asset_id(&params)?;
+                let path = string(&params, "path")?;
+                validate_path(path)?;
+                let meta = self
+                    .0
+                    .client
+                    .api(&server, "GET", &format!("{prefix}/{id}"), None, true)
+                    .await?;
+                if meta["sizeBytes"].as_u64().unwrap_or(u64::MAX) > MAX_BYTES as u64 {
+                    return Err(fail("TOO_LARGE", "资产超过 32 MiB 上限。"));
+                }
+                let bytes = self
+                    .0
+                    .client
+                    .bytes(
+                        &server,
+                        "GET",
+                        &format!("{prefix}/{id}/download"),
+                        None,
+                        false,
+                        true,
+                    )
+                    .await?;
+                verify(&meta, &bytes)?;
+                self.admin(&server).await?;
+                let latest = self
+                    .0
+                    .client
+                    .api(&server, "GET", &format!("{prefix}/{id}"), None, true)
+                    .await?;
+                if latest["reuseEnabled"] != true {
+                    return Err(fail("REUSE_PAUSED", "资产复用已暂停。"));
+                }
+                let current = self
+                    .0
+                    .authorizer
+                    .resolve_context(&call.context, &requester_of(ctx), FsAccess::Write)
+                    .await?;
+                if current.root != workspace.root {
+                    return Err(fail("WORKSPACE_CHANGED", "目标项目已更改。"));
+                }
+                verify(&latest, &bytes)?;
+                let worker = self.clone();
+                let path_owned = path.to_owned();
+                let imported = tokio::task::spawn_blocking(move || {
+                    worker.check(generation, &owner, view)?;
+                    worker.same_credential(&server, &credential)?;
+                    write_asset_checked(Path::new(&workspace.root), &path_owned, &bytes, || {
+                        let guard = worker.0.auth_lock.blocking_lock();
+                        worker.check(generation, &owner, view)?;
+                        worker.same_credential(&server, &credential)?;
+                        begin_commit(&phase)?;
+                        Ok(guard)
+                    })
+                })
+                .await
+                .map_err(|_| fail("IMPORT_IO", "项目写入任务中断。"))??;
+                // A completed atomic write remains successful if the panel closes afterwards.
+                return Ok(
+                    json!({"path":path,"assetId":id,"sha256":meta["sha256"],"alreadyImported":!imported}),
+                );
+            }
+            _ => return Err(fail("UNKNOWN_METHOD", "未知操作。")),
+        };
+        self.check(generation, &owner, view)?;
+        self.same_credential(&server, &credential)?;
+        Ok(value)
+    }
+    async fn download(
+        &self,
+        call: &PluginCall,
+        ctx: &dyn ReplyContext,
+        generation: u64,
+        owner: &str,
+        params: &Value,
+    ) -> Result<Value> {
+        if !ctx.supports_binary() {
+            return Err(fail("BINARY_REQUIRED", "连接不支持预览文件。"));
+        }
+        let token = string(params, "token")?;
+        let pending = {
+            let mut map = self.0.pending.lock().unwrap();
+            if !map
+                .get(token)
+                .is_some_and(|p| p.owner == owner && p.expires > Instant::now())
+            {
+                return Err(fail("DOWNLOAD_INVALID", "预览已过期，请重新选择。"));
+            }
+            map.remove(token).unwrap()
+        };
+        self.admin(&pending.server).await?;
+        self.check(generation, owner, pending.view)?;
+        self.same_credential(&pending.server, &pending.credential)?;
+        let mut stream = DownloadStream::new(ctx, call);
+        for chunk in pending.bytes.chunks(256 * 1024) {
+            stream.push(chunk);
+        }
+        let (chunks, byte_length) = stream.finish();
+        Ok(
+            json!({"filename":pending.filename,"mime":pending.mime,"chunks":chunks,"byteLength":byte_length}),
+        )
+    }
+}
+fn asset_id(params: &Value) -> Result<&str> {
+    let id = string(params, "assetId")?;
+    if !id.starts_with("genasset_") || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return Err(fail("INVALID_PARAMS", "资产标识无效。"));
+    }
+    Ok(id)
+}
+fn list_path(params: &Value, search: bool) -> Result<String> {
+    let mut parts = Vec::new();
+    for key in [
+        "q",
+        "assetType",
+        "provider",
+        "gameRole",
+        "animated",
+        "cursor",
+    ] {
+        if let Some(value) = params.get(key) {
+            if value.is_null() || value == "" {
+                continue;
+            }
+            let value = if let Some(v) = value.as_str() {
+                v.to_owned()
+            } else if let Some(v) = value.as_bool() {
+                v.to_string()
+            } else {
+                return Err(fail("INVALID_PARAMS", "筛选参数无效。"));
+            };
+            if value.len() > 2048 {
+                return Err(fail("INVALID_PARAMS", "筛选条件过长。"));
+            }
+            let encoded: String = value
+                .bytes()
+                .map(|b| {
+                    if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                        (b as char).to_string()
+                    } else {
+                        format!("%{b:02X}")
+                    }
+                })
+                .collect();
+            parts.push(format!("{key}={encoded}"));
+        }
+    }
+    Ok(format!(
+        "/generated-assets{}?{}",
+        if search { "/search" } else { "" },
+        parts.join("&")
+    ))
+}
+fn verify(meta: &Value, bytes: &[u8]) -> Result<()> {
+    if bytes.len() > MAX_BYTES
+        || meta["sizeBytes"].as_u64() != Some(bytes.len() as u64)
+        || meta["sha256"].as_str() != Some(digest(bytes).as_str())
+    {
+        return Err(fail("CHECKSUM", "资产文件校验失败，请重试。"));
+    }
+    Ok(())
+}
+fn validate_path(path: &str) -> Result<()> {
+    if path.is_empty()
+        || path.len() > 4096
+        || path.contains(['\\', '\0', ':'])
+        || path
+            .split('/')
+            .any(|p| p.is_empty() || p == "." || p == ".." || p.starts_with('.'))
+    {
+        return Err(fail("INVALID_PATH", "请选择项目内的普通文件路径。"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn write_asset_checked<G>(
+    root: &Path,
+    path: &str,
+    bytes: &[u8],
+    before_commit: impl Fn() -> Result<G>,
+) -> Result<bool> {
+    use rustix::fs::{
+        mkdirat, open, openat, renameat_with, unlinkat, AtFlags, Mode, OFlags, RenameFlags,
+    };
+    use std::io::{Read, Write};
+    struct CreatedDirectories(Vec<(std::os::fd::OwnedFd, String)>);
+    impl Drop for CreatedDirectories {
+        fn drop(&mut self) {
+            for (parent, name) in self.0.iter().rev() {
+                let _ = unlinkat(parent, name.as_str(), AtFlags::REMOVEDIR);
+            }
+        }
+    }
+    let mut created = CreatedDirectories(Vec::new());
+    validate_path(path)?;
+    let io = |e: rustix::io::Errno| fail("IMPORT_IO", &format!("无法写入项目：{e}"));
+    let mut parent = open(
+        root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )
+    .map_err(io)?;
+    let components: Vec<_> = path.split('/').collect();
+    for component in &components[..components.len() - 1] {
+        match mkdirat(&parent, *component, Mode::from_raw_mode(0o755)) {
+            Ok(()) => {
+                created.0.push((
+                    rustix::io::dup(&parent).map_err(io)?,
+                    (*component).to_owned(),
+                ));
+            }
+            Err(rustix::io::Errno::EXIST) => {}
+            Err(e) => return Err(io(e)),
+        }
+        parent = openat(
+            &parent,
+            *component,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(io)?;
+    }
+    let name = *components.last().unwrap();
+    match openat(
+        &parent,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    ) {
+        Ok(fd) => {
+            let file = std::fs::File::from(fd);
+            if !file
+                .metadata()
+                .map_err(|e| fail("IMPORT_IO", &e.to_string()))?
+                .is_file()
+            {
+                return Err(fail("PATH_EXISTS", "目标不是普通文件，请改名。"));
+            }
+            let mut existing = Vec::new();
+            file.take(MAX_BYTES as u64 + 1)
+                .read_to_end(&mut existing)
+                .map_err(|e| fail("IMPORT_IO", &e.to_string()))?;
+            if existing == bytes {
+                return Ok(false);
+            }
+            return Err(fail("PATH_EXISTS", "同名文件内容不同，请选择新文件名。"));
+        }
+        Err(rustix::io::Errno::NOENT) => {}
+        Err(e) => return Err(io(e)),
+    }
+    let temp = format!(".asset-{}.tmp", uuid::Uuid::new_v4().simple());
+    let fd = openat(
+        &parent,
+        temp.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW,
+        Mode::from_raw_mode(0o644),
+    )
+    .map_err(io)?;
+    let result = (|| {
+        let mut file = std::fs::File::from(fd);
+        file.write_all(bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|e| fail("IMPORT_IO", &e.to_string()))?;
+        let _guard = before_commit()?;
+        renameat_with(
+            &parent,
+            temp.as_str(),
+            &parent,
+            name,
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(|e| {
+            if e == rustix::io::Errno::EXIST {
+                fail("PATH_EXISTS", "目标文件刚被创建，请改名或重试。")
+            } else {
+                io(e)
+            }
+        })?;
+        drop(_guard);
+        // The rename already committed. Report success even if directory durability is unavailable.
+        if let Err(error) = rustix::fs::fsync(&parent) {
+            eprintln!("[cadre] asset imported; directory fsync unavailable: {error}");
+        }
+        Ok(true)
+    })();
+    let _ = unlinkat(&parent, temp.as_str(), AtFlags::empty());
+    result
+}
+#[cfg(not(target_os = "macos"))]
+fn write_asset_checked<G>(
+    _root: &Path,
+    _path: &str,
+    _bytes: &[u8],
+    _before_commit: impl Fn() -> Result<G>,
+) -> Result<bool> {
+    Err(fail("LOCAL_MAC_REQUIRED", "仅支持本机 macOS。"))
+}
+
+impl ServicePlugin for Router {
+    fn on_disconnect(&self, connection_id: &str) {
+        let prefix = format!("{connection_id}:");
+        self.0
+            .views
+            .lock()
+            .unwrap()
+            .retain(|owner, _| !owner.starts_with(&prefix));
+        self.0
+            .pending
+            .lock()
+            .unwrap()
+            .retain(|_, pending| !pending.owner.starts_with(&prefix));
+    }
+    fn generation(&self) -> u64 {
+        self.0.generation.load(Ordering::SeqCst)
+    }
+    fn set_enabled(&self, enabled: bool) {
+        if self.0.enabled.swap(enabled, Ordering::SeqCst) != enabled {
+            self.0.generation.fetch_add(1, Ordering::SeqCst);
+        }
+        if !enabled {
+            self.0.pending.lock().unwrap().clear();
+            self.0.views.lock().unwrap().clear();
+        }
+    }
+    fn handle_authorized(
+        &self,
+        call: PluginCall,
+        ctx: Arc<dyn ReplyContext>,
+        generation: u64,
+    ) -> futures::future::BoxFuture<'static, ()> {
+        let router = self.clone();
+        Box::pin(async move {
+            let phase = Arc::new(Mutex::new(ImportPhase::default()));
+            let mut result = await_call(
+                router.answer_with_phase(&call, ctx.as_ref(), generation, phase.clone()),
+                phase,
+                CALL_TIMEOUT,
+            )
+            .await;
+            if call.method.starts_with("auth.") {
+                if let Err(error) = &mut result {
+                    if error.code == "DOWNLOAD_TIMEOUT" {
+                        *error = fail("LOGIN_TIMEOUT", "账号操作超时，请重新连接账号。");
+                    }
+                }
+            }
+            crate::asset_studio::router::reply(ctx.as_ref(), &call, result);
+        })
+    }
+    fn refuse(&self, ctx: &dyn ReplyContext, call: &PluginCall, message: &str) {
+        crate::asset_studio::router::reply_unroutable(ctx, call, message);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "gear_zero_assets_tests.rs"]
+mod tests;

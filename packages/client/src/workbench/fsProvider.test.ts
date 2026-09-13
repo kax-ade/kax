@@ -164,6 +164,18 @@ const DEL = { recursive: false, useTrash: false, atomic: false as const };
 
 // ---------------------------------------------------------------------------
 
+it("announces newly imported files only within authorized roots", async () => {
+  const fs = new FakeFs([POSIX_ROOT]);
+  const provider = new CadreFileSystemProvider({resolve:()=>({fs, roots:[POSIX_ROOT]}),windows:false});
+  const changes: { path:string; type:number }[] = [];
+  const listener = provider.onDidChangeFile(events=>changes.push(...events.map(e=>({path:e.resource.path,type:e.type}))));
+  await provider.notifyCreated(toCadreUri("m-1", `${POSIX_ROOT}/assets/gear-zero/model.glb`));
+  expect(changes).toEqual([{path:`${POSIX_ROOT}/assets/gear-zero/model.glb`,type:FileChangeType.ADDED}]);
+  await expect(provider.notifyCreated(toCadreUri("m-1", "/outside"))).rejects.toThrow();
+  expect(changes).toHaveLength(1);
+  listener.dispose(); provider.dispose();
+});
+
 describe("cadre:// URI encoding", () => {
   it("round-trips a POSIX path", () => {
     const uri = toCadreUri("m-1", "/home/u/proj/src/a.ts", { windows: false });
