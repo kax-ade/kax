@@ -13,8 +13,13 @@ for (const width of [1280, 900, 720, 390]) test(`personal source sync and settin
   await expect(view.locator("#binding-name")).toHaveText("鱼塘小馆 · 云端游戏");
   await expect(view.locator("#upload")).toBeEnabled();
   await expect(view.locator("#upload")).toHaveText("确认并上传");
+  await page.evaluate(() => window.__gearZeroSyncFixture?.({ action: "push", operation: "lang-fixture", languageCheck: { operationId: "lang-fixture", read: true, error: null } }, false));
+  await view.locator("#inspect").click();
+  await expect(view.locator("#lang-check")).toHaveText("lang 参数：启动入口已读取（不验证翻译内容）。");
   await expect(view.locator("#publish, #localize, #play, #kind, #output")).toHaveCount(0);
   await iframe.screenshot({ path: `screenshots/gear-zero-sync-${width}.png` });
+  await view.locator("#lang-check").scrollIntoViewIfNeeded();
+  await iframe.screenshot({ path: `screenshots/gear-zero-sync-lang-${width}.png` });
   await expect(view.locator("#title")).toBeHidden();
   await expect(view.locator("#menu-open")).toHaveAttribute("aria-expanded", "false");
   await expect(view.locator("#title")).toHaveAttribute("readonly", "");

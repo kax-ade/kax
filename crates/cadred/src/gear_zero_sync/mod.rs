@@ -117,6 +117,8 @@ pub struct LocalSyncResult {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct State {
+    #[serde(default)]
+    pub language_check: Option<LanguageCheck>,
     pub project_id: String,
     pub build: project::Build,
     pub title: String,
@@ -178,6 +180,13 @@ pub struct State {
     #[serde(default)]
     pub scope: Option<scope::Scope>,
 }
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanguageCheck {
+    pub operation_id: String,
+    pub read: bool,
+    pub error: Option<String>,
+}
 impl State {
     fn new(root: &Path, server: String) -> Self {
         let kind = if root.join("project.godot").is_file() {
@@ -219,6 +228,7 @@ impl State {
             head: None,
             last_push: None,
             local_sync_result: None,
+            language_check: None,
             phase: "idle".into(),
             error: None,
             log: vec![],
@@ -252,6 +262,8 @@ impl State {
 #[derive(Clone)]
 pub struct Router(Arc<Inner>);
 struct Inner {
+    #[cfg(test)]
+    fail_language_probe: bool,
     plugin_id: &'static str,
     authorizer: Arc<StudioAuthorizer>,
     state_dir: PathBuf,
@@ -283,6 +295,8 @@ impl Router {
     }
     pub fn new(authorizer: StudioAuthorizer, state_dir: PathBuf) -> Self {
         Self(Arc::new(Inner {
+            #[cfg(test)]
+            fail_language_probe: false,
             plugin_id: PLUGIN_ID,
             authorizer: Arc::new(authorizer),
             state_dir,
@@ -1010,6 +1024,7 @@ impl Router {
                 state.operation = Some(uuid::Uuid::new_v4().simple().to_string());
                 state.action = action.into();
                 state.local_sync_result = None;
+                state.language_check = None;
                 state.server_job = None;
                 state.cloud_head = None;
                 state.conflicts.clear();
