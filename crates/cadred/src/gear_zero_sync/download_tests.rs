@@ -170,7 +170,9 @@ impl HttpTransport for Cloud {
                     .split('?')
                     .next()
                     .unwrap();
-                let mut bytes = self.files[id].clone();
+                let offset: usize = path.split("offset=").nth(1).unwrap().parse().unwrap();
+                let file = &self.files[id];
+                let mut bytes = file[offset..(offset + 4 * 1024 * 1024).min(file.len())].to_vec();
                 if self.corrupt && !bytes.is_empty() {
                     bytes[0] ^= 1;
                 }
@@ -240,6 +242,84 @@ async fn finished(router: &Router, root: &Path) -> State {
 }
 fn params() -> Value {
     json!({"action":"download","project":"downloaded","gameId":"game_native","server":SERVER,"accountId":"owner"})
+}
+
+#[tokio::test]
+async fn download_progress_is_pollable_between_chunks_and_verified_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = vec![7; 8 * 1024 * 1024];
+    let (router, cloud) = fixture(
+        temp.path(),
+        &[("large.bin", &data), ("empty.txt", b"")],
+        false,
+        false,
+    );
+    cloud.pause_file.store(true, Ordering::SeqCst);
+    router
+        .start_download(temp.path(), SERVER, &params(), router.generation())
+        .await
+        .unwrap();
+    let root = temp.path().join("downloaded").canonicalize().unwrap();
+    let dir = router.dir(&root, SERVER);
+    for (index, received) in [0, 4 * 1024 * 1024, 0, 4 * 1024 * 1024]
+        .into_iter()
+        .enumerate()
+    {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            cloud.file_started.notified(),
+        )
+        .await
+        .unwrap();
+        // Read the persisted state, exactly as a poll or a reopened panel does.
+        let state = router.state(&root, &dir, SERVER).unwrap();
+        let progress = state.download_progress.unwrap();
+        assert_eq!(state.phase, "downloading");
+        assert_eq!(progress.total_files, 2);
+        assert_eq!(progress.total_bytes, data.len() as u64);
+        assert_eq!(progress.completed_bytes, received);
+        assert_eq!(progress.completed_files, 0);
+        assert!(state.download_updated_at.is_some());
+        assert!(state.local_sync_result.is_none());
+        if index == 1 {
+            let state = router.cancel_sync_task(&root, &dir, SERVER).await.unwrap();
+            assert_eq!(state.phase, "cancelled");
+            assert_eq!(
+                state.download_progress.as_ref().unwrap().completed_bytes,
+                received
+            );
+            cloud.pause_file.store(true, Ordering::SeqCst);
+            router
+                .spawn_workflow(root.clone(), dir.clone(), state, true, router.generation())
+                .unwrap();
+            continue;
+        }
+        cloud.pause_file.store(received == 0, Ordering::SeqCst);
+        cloud.file_release.notify_one();
+    }
+    let state = finished(&router, &root).await;
+    assert_eq!(state.phase, "ready", "{:?}", state.error);
+    let progress = state.download_progress.unwrap();
+    assert_eq!(progress.completed_files, 2);
+    assert_eq!(progress.completed_bytes, data.len() as u64);
+    assert_eq!(std::fs::read(root.join("large.bin")).unwrap(), data);
+    assert_eq!(state.local_sync_result.unwrap().changes.added.len(), 2);
+}
+
+#[tokio::test]
+async fn corrupt_download_does_not_count_a_verified_file_or_complete() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, _) = fixture(temp.path(), &[("index.html", b"cloud")], false, true);
+    router
+        .start_download(temp.path(), SERVER, &params(), router.generation())
+        .await
+        .unwrap();
+    let root = temp.path().join("downloaded").canonicalize().unwrap();
+    let state = finished(&router, &root).await;
+    assert_eq!(state.phase, "interrupted");
+    assert_eq!(state.download_progress.unwrap().completed_files, 0);
+    assert!(state.local_sync_result.is_none());
+    assert!(!root.join("index.html").exists());
 }
 
 #[tokio::test]
