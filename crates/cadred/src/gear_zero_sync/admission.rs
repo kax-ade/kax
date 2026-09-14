@@ -4,6 +4,8 @@ use super::*;
 impl Router {
     pub fn help_router(&self) -> Self {
         Self(Arc::new(Inner {
+            #[cfg(test)]
+            fail_language_probe: self.0.fail_language_probe,
             plugin_id: HELP_PLUGIN_ID,
             authorizer: self.0.authorizer.clone(),
             state_dir: self.0.state_dir.clone(),
