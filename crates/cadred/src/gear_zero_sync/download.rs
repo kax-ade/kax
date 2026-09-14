@@ -251,25 +251,33 @@ impl Router {
 
     pub(super) async fn download_source(
         &self,
-        server: &str,
+        dir: &Path,
+        state: &mut State,
         game: &str,
         snapshot: &Value,
         cloud: &Path,
-        binding: &Value,
     ) -> Result<()> {
         identifier(game)?;
         let files = validate_snapshot(snapshot)?;
         std::fs::create_dir_all(cloud).map_err(project::io)?;
+        // Retries rebuild the disposable cloud snapshot, so restart its counters too.
+        state.download_progress = Some(progress::FileProgress {
+            total_files: files.len() as u64,
+            total_bytes: files.iter().map(|file| file.size).sum(),
+            ..Default::default()
+        });
+        state.download_updated_at = Some(progress::now_ms());
+        save(&dir.join("state.json"), state)?;
         for (file, item) in files.iter().zip(snapshot["files"].as_array().unwrap()) {
             let id = text(item, "fileId")?;
             let mut data = Vec::new();
             for offset in (0..file.size.max(1)).step_by(4 * 1024 * 1024) {
                 let chunk = self
                     .bytes(
-                        server,
+                        &state.server,
                         "GET",
                         &assistance::route(
-                            binding,
+                            state.binding.as_ref().unwrap(),
                             &format!("/games/{game}/files/{id}?offset={offset}"),
                         ),
                         None,
@@ -279,6 +287,12 @@ impl Router {
                     .await?;
                 if chunk.len() as u64 != (file.size - offset).min(4 * 1024 * 1024) {
                     return Err(fail("SOURCE_SIZE", "下载文件大小不符。"));
+                }
+                state.download_progress.as_mut().unwrap().completed_bytes += chunk.len() as u64;
+                state.download_updated_at = Some(progress::now_ms());
+                // The last chunk is persisted with the verified file (or the task error).
+                if offset + (chunk.len() as u64) < file.size {
+                    save(&dir.join("state.json"), state)?;
                 }
                 data.extend(chunk);
             }
@@ -296,6 +310,9 @@ impl Router {
                 .map_err(project::io)?;
             output.write_all(&data).map_err(project::io)?;
             project::set_mode(&target, &file.mode)?;
+            state.download_progress.as_mut().unwrap().completed_files += 1;
+            state.download_updated_at = Some(progress::now_ms());
+            save(&dir.join("state.json"), state)?;
         }
         Ok(())
     }

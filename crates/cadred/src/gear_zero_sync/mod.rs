@@ -154,6 +154,10 @@ pub struct State {
     #[serde(default)]
     pub upload_updated_at: Option<u64>,
     #[serde(default)]
+    pub download_progress: Option<progress::FileProgress>,
+    #[serde(default)]
+    pub download_updated_at: Option<u64>,
+    #[serde(default)]
     pub server_status: Option<String>,
     #[serde(default)]
     pub last_checked_at: Option<u64>,
@@ -243,6 +247,8 @@ impl State {
             progress: None,
             upload_progress: None,
             upload_updated_at: None,
+            download_progress: None,
+            download_updated_at: None,
             server_status: None,
             last_checked_at: None,
             phase_started_at: None,
@@ -1031,6 +1037,8 @@ impl Router {
                 state.progress = None;
                 state.upload_progress = None;
                 state.upload_updated_at = None;
+                state.download_progress = None;
+                state.download_updated_at = None;
                 state.server_status = None;
                 state.last_checked_at = None;
                 state.query_failures = 0;

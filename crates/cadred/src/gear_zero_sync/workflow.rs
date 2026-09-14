@@ -1069,6 +1069,8 @@ impl Router {
             ));
         }
         if !resume || !op.join("prepared.json").exists() {
+            state.download_progress = None;
+            state.download_updated_at = None;
             // An interrupted download is not a complete merge input. Restart
             // preparation using only disposable operation-owned directories.
             for path in [&local, &cloud, &merged] {
@@ -1162,14 +1164,8 @@ impl Router {
                         .into_iter()
                         .map(|file| file.path),
                 );
-                self.download_source(
-                    &server,
-                    &game,
-                    &snapshot,
-                    &cloud,
-                    state.binding.as_ref().unwrap(),
-                )
-                .await?;
+                self.download_source(dir, state, &game, &snapshot, &cloud)
+                    .await?;
                 if let Some(scope) = &state.scope {
                     if ignore::Rules::read_fixed(
                         &cloud,
