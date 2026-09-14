@@ -86,6 +86,7 @@ impl Router {
         }
         // A failed or missing Web build must stop before even creating a cloud project.
         let playable = self.build_playable(dir, state, &op).await?;
+        self.check_upload_language(dir, state, &op).await?;
         let files: Vec<Value> = files.iter().map(|f| json!({"kind":"source","path":f.path,"sha256":f.sha256,"size":f.size,"mode":f.mode}))
             .chain(playable.iter().map(|f| json!({"kind":"playable","path":f.path,"sha256":f.sha256,"size":f.size,"mode":f.mode}))).collect();
         let mut manifest = json!({"mode":"playable","operationId":state.operation,"expectedHead":state.head,"build":state.build,"presentation":state.presentation.as_ref().map(presentation::Presentation::cloud_value),"files":files});

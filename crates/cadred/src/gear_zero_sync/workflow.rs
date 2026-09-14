@@ -85,7 +85,12 @@ pub(super) fn require_playable_upload(state: &State, manifest: &Value, op: &Path
     Ok(())
 }
 
-async fn capture(state_dir: &Path, op: &Path, godot: bool) -> Result<Vec<u8>> {
+async fn capture(
+    state_dir: &Path,
+    op: &Path,
+    godot: bool,
+    language_check: bool,
+) -> Result<Vec<u8>> {
     let node = crate::node_runtime::NodeRuntimeStore::new(
         state_dir,
         Arc::new(crate::http::DaemonHttpTransport::default()),
@@ -99,7 +104,11 @@ async fn capture(state_dir: &Path, op: &Path, godot: bool) -> Result<Vec<u8>> {
         )
     })?;
     let service = crate::asset_studio::supervisor::configured_service(HELP_PLUGIN_ID);
-    let reference = op.join("reference/promo/screenshot.png");
+    let reference = op.join(if language_check {
+        "lang-read.json"
+    } else {
+        "reference/promo/screenshot.png"
+    });
     std::fs::create_dir_all(reference.parent().unwrap()).map_err(io)?;
     let home = op.join("capture-home");
     std::fs::create_dir_all(&home).map_err(io)?;
@@ -158,6 +167,11 @@ async fn capture(state_dir: &Path, op: &Path, godot: bool) -> Result<Vec<u8>> {
         .arg(&reference)
         .arg(format!("http://127.0.0.1:{port}"))
         .arg(if godot { "godot" } else { "web" })
+        .arg(if language_check {
+            "language-check"
+        } else {
+            "capture"
+        })
         .current_dir(op)
         .env_clear()
         .envs(crate::asset_studio::filtered_service_env(std::env::vars()))
@@ -170,15 +184,18 @@ async fn capture(state_dir: &Path, op: &Path, godot: bool) -> Result<Vec<u8>> {
     command.process_group(0);
     let mut child =
         crate::godot_play::runtime::OwnedChild::new(command.spawn().map_err(io)?).map_err(io)?;
-    let status = tokio::time::timeout(Duration::from_secs(120), child.wait())
-        .await
-        .map_err(|_| {
-            fail(
-                "SCREENSHOT_TIMEOUT",
-                "实机截图超时；请确认游戏可以加载后重新上传。",
-            )
-        })?
-        .map_err(io)?;
+    let status = tokio::time::timeout(
+        Duration::from_secs(if language_check { 75 } else { 120 }),
+        child.wait(),
+    )
+    .await
+    .map_err(|_| {
+        fail(
+            "SCREENSHOT_TIMEOUT",
+            "实机截图超时；请确认游戏可以加载后重新上传。",
+        )
+    })?
+    .map_err(io)?;
     if !status.success() {
         return Err(fail(
             "SCREENSHOT_FAILED",
@@ -193,6 +210,12 @@ async fn capture(state_dir: &Path, op: &Path, godot: bool) -> Result<Vec<u8>> {
         ));
     }
     let bytes = std::fs::read(reference).map_err(io)?;
+    if language_check {
+        if bytes.len() > 64 * 1024 {
+            return Err(fail("LANGUAGE_REPORT", "语言报告超过大小限制。"));
+        }
+        return Ok(bytes);
+    }
     if bytes.len() > 8 * 1024 * 1024 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err(fail(
             "SCREENSHOT_INVALID",
@@ -732,10 +755,29 @@ esac
 
     #[tokio::test]
     #[ignore = "Requires macOS Chrome and Node; runs the real packaged capture worker"]
+    async fn chrome_observes_lang_read_without_certifying_loader_content() {
+        let dir = tempfile::tempdir().unwrap();
+        web_capture_fixture(dir.path());
+        std::fs::write(dir.path().join("playable/index.html"), r#"<html lang="en"><h1>English loading page</h1><script>window.unused = () => new URLSearchParams(location.search).get('lang'); setTimeout(() => window.unused(), 20);</script>"#).unwrap();
+        let bytes = capture(dir.path(), dir.path(), false, true).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({"read":true})
+        );
+        std::fs::write(dir.path().join("playable/index.html"), r#"<html lang="en"><h1>English loading page</h1><script>window.unused = () => new URLSearchParams(location.search).get('lang');</script>"#).unwrap();
+        let bytes = capture(dir.path(), dir.path(), false, true).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({"read":false})
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires macOS Chrome and Node; runs the real packaged capture worker"]
     async fn chrome_capture_accepts_a_permanent_web_status_hud() {
         let dir = tempfile::tempdir().unwrap();
         web_capture_fixture(dir.path());
-        let bytes = capture(dir.path(), dir.path(), false).await.unwrap();
+        let bytes = capture(dir.path(), dir.path(), false, false).await.unwrap();
         assert!(bytes.len() > 30000);
         assert_eq!(&bytes[16..24], &[0, 0, 5, 0, 0, 0, 2, 208]);
     }
@@ -746,7 +788,7 @@ esac
         let dir = tempfile::tempdir().unwrap();
         web_capture_fixture(dir.path());
         let op = dir.path().to_owned();
-        let task = tokio::spawn(async move { capture(&op, &op, false).await });
+        let task = tokio::spawn(async move { capture(&op, &op, false, false).await });
         tokio::time::timeout(Duration::from_secs(25), async {
             while !dir
                 .path()
@@ -1309,7 +1351,7 @@ impl Router {
             let mut files:Vec<Value>=source.iter().map(|f|json!({"kind":"source","path":f.path,"sha256":f.sha256,"size":f.size,"mode":f.mode}))
                 .chain(playable.iter().map(|f|json!({"kind":"playable","path":f.path,"sha256":f.sha256,"size":f.size}))).collect();
             phase(dir, state, "capturing", "正在截取 1280 × 720 实机参考画面")?;
-            match capture(&self.0.state_dir, &op, state.build.kind == "godot").await {
+            match capture(&self.0.state_dir, &op, state.build.kind == "godot", false).await {
                 Ok(bytes) => files.push(json!({"kind":"reference","path":"promo/screenshot.png","sha256":project::digest(&bytes),"size":bytes.len()})),
                 Err(error) => { state.log.push(format!("{} 上传和试玩将继续；封面暂停生成。可重新上传以重试截图。", error.message)); }
             }
@@ -1330,6 +1372,72 @@ impl Router {
         };
         self.transfer_manifest(root, dir, state, &op, manifest)
             .await
+    }
+
+    pub(super) async fn check_upload_language(
+        &self,
+        dir: &Path,
+        state: &mut State,
+        op: &Path,
+    ) -> Result<()> {
+        phase(
+            dir,
+            state,
+            "language-check",
+            "正在检查游戏启动时是否读取 lang 参数",
+        )?;
+        let mut check = LanguageCheck {
+            operation_id: state.operation.clone().unwrap_or_default(),
+            read: false,
+            error: None,
+        };
+        let result = async {
+            #[cfg(test)]
+            if self.0.fail_language_probe {
+                return Err(fail("SCREENSHOT_CHROME", "test probe unavailable"));
+            }
+            if !cfg!(target_os = "macos") {
+                return Err(fail(
+                    "LANGUAGE_PLATFORM",
+                    "当前平台暂不支持 lang 参数自动检查。",
+                ));
+            }
+            capture(&self.0.state_dir, op, state.build.kind == "godot", true).await
+        }
+        .await;
+        match result {
+            Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                Ok(report) if report["read"].is_boolean() => check.read = report["read"] == true,
+                _ => check.error = Some("检查工具未返回有效结果。".into()),
+            },
+            Err(error) => {
+                check.error = Some(match error.code.as_str() {
+                    "SCREENSHOT_NODE" => "缺少 Node.js，未运行 lang 参数检查。".into(),
+                    "SCREENSHOT_CHROME" => "Chrome 无法启动，未运行 lang 参数检查。".into(),
+                    "SCREENSHOT_TIMEOUT" => "lang 参数检查超时。".into(),
+                    "SCREENSHOT_FAILED" => format!(
+                        "lang 参数检查进程失败，详情见 {}。",
+                        op.join("capture.log").display()
+                    ),
+                    _ => error.message,
+                })
+            }
+        }
+        state.log.push(
+            if check.error.is_some() {
+                "lang 参数：无法判断。"
+            } else if check.read {
+                "lang 参数：启动入口已读取；不验证翻译内容。"
+            } else {
+                "lang 参数：未检测到读取，可能使用其他解析方式。"
+            }
+            .into(),
+        );
+        if let Some(error) = &check.error {
+            state.log.push(error.clone());
+        }
+        state.language_check = Some(check);
+        save(&dir.join("state.json"), state)
     }
 
     pub(super) async fn build_playable(
