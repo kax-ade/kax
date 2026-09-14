@@ -3943,7 +3943,7 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
 
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
-  "gear-zero-assets": { action: "gear-zero-assets:gear-zero-assets.editor", title: "资产库" },
+  "gear-zero-assets": { action: "gear-zero-assets:gear-zero-assets.editor", title: "Asset Library" },
   "godot-play": { action: "godot-play:godot-play.editor", title: "Godot Play" },
   "gear-zero-sync": { action: "gear-zero-sync:gear-zero-sync.editor", title: "Gear Zero Sync", openTitle: "Gear Zero Sync" },
   "gear-zero-help": { action: "gear-zero-help:gear-zero-help.editor", title: "Gear Zero Assistant" },

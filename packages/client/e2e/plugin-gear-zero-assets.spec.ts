@@ -1,13 +1,16 @@
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
+// Keep the browser Chinese to prove the plugin and renderer stay English.
 test.use({locale:"zh-CN"});
 test.setTimeout(90_000);
 
 for (const theme of ["dark","light"]) test(`assets: browse, render animation, import and locate (${theme})`, async ({page}) => {
   await page.setViewportSize({width:1700,height:1100});
   await gotoScenario(page,`buddy-gear-zero-assets-${theme}`);
-  const iframe=page.locator('iframe[title="资产库"]'), view=iframe.contentFrame();
+  const iframe=page.locator('iframe[title="Asset Library"]'), view=iframe.contentFrame();
   await expect(view.locator(".asset-card")).toHaveCount(5);
+  await expect(view.locator("html")).toHaveAttribute("lang", "en");
+  await expect(view.getByRole("heading", {name:"Give great assets a new life."})).toBeVisible();
   expect(await page.evaluate(()=>window.__gearZeroAssetsFixture!.calls.filter(c=>c.startsWith("assets.detail")))).toHaveLength(0);
   await view.getByRole("button",{name:/星环引擎/}).click();
   await expect(view.locator('[data-rendered="true"] canvas').first()).toBeVisible({timeout:45000});
@@ -16,7 +19,7 @@ for (const theme of ["dark","light"]) test(`assets: browse, render animation, im
   await expect(view.locator(".pbr-render-envs")).toBeHidden();
   for (const label of ["Auto rotate", "Exposure", "Playback speed", "Animation position", "Animation time"])
     await expect(view.getByLabel(label,{exact:true})).toBeHidden();
-  await expect(view.getByRole("button",{name:"重置视角",exact:true})).toBeVisible();
+  await expect(view.getByRole("button",{name:"Reset view",exact:true})).toBeVisible();
   await expect(view.getByRole("button",{name:"Fullscreen",exact:true})).toBeVisible();
   await expect(view.locator(".asset-metadata")).not.toHaveAttribute("open");
   await expect(view.locator(".details dl")).toBeHidden();
@@ -39,52 +42,53 @@ for (const theme of ["dark","light"]) test(`assets: browse, render animation, im
   await expect(view.getByRole("button",{name:"Fullscreen",exact:true})).toHaveAttribute("aria-pressed","true");
   await expect.poll(async ()=>(await canvas.boundingBox())!.height).toBeGreaterThan(bounds!.height);
   await expect(view.locator(".pbr-render-modes")).toBeHidden();
-  await view.getByRole("button",{name:"重置视角",exact:true}).click();
+  await view.getByRole("button",{name:"Reset view",exact:true}).click();
   await view.getByRole("button",{name:"Fullscreen",exact:true}).click();
   await expect(view.getByRole("button",{name:"Fullscreen",exact:true})).toHaveAttribute("aria-pressed","false");
   await expect.poll(async ()=>Math.abs((await canvas.boundingBox())!.height-bounds!.height)).toBeLessThan(2);
   await expect.poll(async ()=>(await canvas.boundingBox())!.height).toBeGreaterThan(280);
-  await view.getByText("提示词与更多信息",{exact:true}).click();
+  await view.getByText("Prompt and details",{exact:true}).click();
   await expect(view.locator(".details dl")).toContainText("genasset_model");
   await expect(view.locator(".details .prompt")).toBeVisible();
-  await view.getByText("提示词与更多信息",{exact:true}).click();
-  await view.getByRole("button",{name:"↓ 导入当前项目"}).click();
-  await expect(view.locator(".receipt")).toContainText("导入完成");
-  await view.getByRole("button",{name:"定位文件",exact:true}).click();
+  await view.locator(".inspector").screenshot({path:`screenshots/gear-zero-assets-metadata-${theme}.png`});
+  await view.getByText("Prompt and details",{exact:true}).click();
+  await view.getByRole("button",{name:"↓ Import into project"}).click();
+  await expect(view.locator(".receipt")).toContainText("Import complete");
+  await view.getByRole("button",{name:"Reveal file",exact:true}).click();
   await expect.poll(()=>page.evaluate(()=>window.__gearZeroAssetsFixture!.revealed)).toContain("assets/gear-zero/genasset_model.glb");
-  await view.getByRole("button",{name:"↓ 导入当前项目"}).click();
-  await expect(view.locator(".receipt")).toContainText("已在项目中");
+  await view.getByRole("button",{name:"↓ Import into project"}).click();
+  await expect(view.locator(".receipt")).toContainText("Already in project");
   await page.evaluate(()=>{window.__gearZeroAssetsFixture!.mode="reveal-error";});
-  await view.getByRole("button",{name:"定位文件",exact:true}).click();
-  await expect(view.getByRole("alert")).toContainText("文件已移动或删除");
-  await view.getByRole("button",{name:"关闭提示",exact:true}).click();
-  await expect(view.locator(".receipt")).toContainText("已在项目中");
+  await view.getByRole("button",{name:"Reveal file",exact:true}).click();
+  await expect(view.getByRole("alert")).toContainText("The file was moved or deleted");
+  await view.getByRole("button",{name:"Dismiss",exact:true}).click();
+  await expect(view.locator(".receipt")).toContainText("Already in project");
 });
 
 test("images zoom, audio plays, missing model resources retain import", async ({page})=>{
   await page.setViewportSize({width:1600,height:1100});await gotoScenario(page,"buddy-gear-zero-assets-dark");
-  const view=page.frameLocator('iframe[title="资产库"]');
+  const view=page.frameLocator('iframe[title="Asset Library"]');
   await view.getByRole("button",{name:/林间精灵/}).click();
   const image=view.locator(".image-zoom img");
   await expect.poll(()=>image.evaluate(img=>(img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
-  await view.getByRole("button",{name:"放大图片"}).click();await expect(view.locator(".preview")).toHaveClass(/zoom/);
+  await view.getByRole("button",{name:"Zoom in"}).click();await expect(view.locator(".preview")).toHaveClass(/zoom/);
   await view.getByRole("button",{name:/清脆提示音/}).click();
   const audio=view.locator("audio");await expect(audio).toBeVisible();
   await audio.evaluate(async el=>{await (el as HTMLAudioElement).play();});
   await expect.poll(()=>audio.evaluate(el=>(el as HTMLAudioElement).currentTime)).toBeGreaterThan(0);
   await view.getByRole("button",{name:/缺少外部资源/}).click();
   await expect(audio).toHaveCount(0);
-  await expect(view.locator(".preview-fallback")).toContainText(/外部|资源/);
-  await expect(view.getByRole("button",{name:"↓ 导入当前项目"})).toBeEnabled();
+  await expect(view.locator(".preview-fallback")).toContainText(/external/);
+  await expect(view.getByRole("button",{name:"↓ Import into project"})).toBeEnabled();
 });
 
 test("search states, paused imports and narrow layout",async({page})=>{
   await page.setViewportSize({width:1100,height:1000});await gotoScenario(page,"buddy-gear-zero-assets-light");
-  const iframe=page.locator('iframe[title="资产库"]'),view=iframe.contentFrame();
+  const iframe=page.locator('iframe[title="Asset Library"]'),view=iframe.contentFrame();
   await iframe.evaluate(el=>{el.style.setProperty("width","390px","important");});
-  await view.getByRole("textbox",{name:"搜索资产",exact:true}).fill("森林");
-  await view.getByRole("button",{name:"搜索",exact:true}).click();
-  await expect(view.locator(".results-heading")).toContainText("最多 20 条相关结果");
+  await view.getByRole("textbox",{name:"Search assets",exact:true}).fill("森林");
+  await view.getByRole("button",{name:"Search",exact:true}).click();
+  await expect(view.locator(".results-heading")).toContainText("Up to 20 matches");
   await view.getByRole("button",{name:/林间精灵/}).click();
   await expect(view.locator(".image-zoom img")).toBeVisible();
   expect(await view.locator("main").evaluate(el=>el.scrollWidth <= el.clientWidth)).toBe(true);
@@ -96,35 +100,35 @@ test("search states, paused imports and narrow layout",async({page})=>{
   await view.locator(".inspector").screenshot({path:"screenshots/gear-zero-assets-model-narrow.png"});
   for (const mode of ["loading","empty","error","paused"]) {
     await page.evaluate(mode=>{window.__gearZeroAssetsFixture!.mode=mode;},mode);
-    await view.getByRole("button",{name:"搜索",exact:true}).click();
-    if(mode==="loading") {await expect(view.getByText("正在查找素材…",{exact:true})).toBeVisible();await iframe.screenshot({path:"screenshots/gear-zero-assets-loading.png"});await expect(view.getByRole("button",{name:"搜索",exact:true})).toBeEnabled();}
-    if(mode==="empty") await expect(view.getByText("没有找到合适的素材")).toBeVisible();
-    if(mode==="error") await expect(view.getByRole("alert")).toContainText("连接中断");
+    await view.getByRole("button",{name:"Search",exact:true}).click();
+    if(mode==="loading") {await expect(view.getByText("Finding assets…",{exact:true})).toBeVisible();await iframe.screenshot({path:"screenshots/gear-zero-assets-loading.png"});await expect(view.getByRole("button",{name:"Search",exact:true})).toBeEnabled();}
+    if(mode==="empty") await expect(view.getByText("No matching assets")).toBeVisible();
+    if(mode==="error") await expect(view.getByRole("alert")).toContainText("Unable to connect to Gear Zero");
     if(mode!=="loading") await iframe.screenshot({path:`screenshots/gear-zero-assets-${mode}.png`});
   }
   await view.getByRole("button",{name:/林间精灵/}).click();
-  await expect(view.getByRole("button",{name:"↓ 导入当前项目"})).toBeDisabled();
+  await expect(view.getByRole("button",{name:"↓ Import into project"})).toBeDisabled();
 });
 
 test("machine browsing explains project requirement",async({page})=>{
-  await gotoScenario(page,"buddy-gear-zero-assets-machine");const view=page.frameLocator('iframe[title="资产库"]');
+  await gotoScenario(page,"buddy-gear-zero-assets-machine");const view=page.frameLocator('iframe[title="Asset Library"]');
   await view.getByRole("button",{name:/林间精灵/}).click();
-  await expect(view.getByText("请从目标项目打开资产库后导入。")).toBeVisible();
-  await expect(view.getByRole("button",{name:"↓ 导入当前项目"})).toBeDisabled();
+  await expect(view.getByText("Open the asset library from your target project to import.")).toBeVisible();
+  await expect(view.getByRole("button",{name:"↓ Import into project"})).toBeDisabled();
 });
 
 
 test("pagination retains thumbnails; transient status preserves preview; revocation clears it", async ({page}) => {
   await page.clock.install();
   await gotoScenario(page,"buddy-gear-zero-assets-light");
-  const view=page.frameLocator('iframe[title="资产库"]');
+  const view=page.frameLocator('iframe[title="Asset Library"]');
   await expect(view.locator(".asset-card")).toHaveCount(5);
   await page.evaluate(()=>{window.__gearZeroAssetsFixture!.mode="paged";window.__gearZeroAssetsFixture!.calls=[];});
-  await view.getByRole("button",{name:"重置",exact:true}).click();
+  await view.getByRole("button",{name:"Reset",exact:true}).click();
   await expect(view.locator(".asset-card")).toHaveCount(2);
   await expect(view.locator(".card-art img")).toHaveCount(2);
   const before=await page.evaluate(()=>window.__gearZeroAssetsFixture!.calls.filter(c=>c.startsWith("assets.read:genasset_model:")).length);
-  await view.getByRole("button",{name:"加载更多",exact:true}).click();
+  await view.getByRole("button",{name:"Load more",exact:true}).click();
   await expect(view.locator(".asset-card")).toHaveCount(5);
   await expect(view.locator(".card-art img")).toHaveCount(4);
   expect(await page.evaluate(()=>window.__gearZeroAssetsFixture!.calls.filter(c=>c.startsWith("assets.read:genasset_model:")).length)).toBe(before);
@@ -132,7 +136,7 @@ test("pagination retains thumbnails; transient status preserves preview; revocat
   await expect(view.locator(".image-zoom img")).toBeVisible();
   await page.evaluate(()=>{window.__gearZeroAssetsFixture!.mode="status-error";});
   await page.clock.fastForward(16_000);
-  await expect(view.getByRole("alert")).toContainText("连接暂时中断");
+  await expect(view.getByRole("alert")).toContainText("Unable to connect to Gear Zero");
   await expect(view.locator(".image-zoom img")).toBeVisible();
   await page.evaluate(()=>{window.__gearZeroAssetsFixture!.mode="normal";});
   await page.clock.fastForward(16_000);
@@ -140,25 +144,25 @@ test("pagination retains thumbnails; transient status preserves preview; revocat
   await page.evaluate(()=>{window.__gearZeroAssetsFixture!.mode="revoked";});
   await page.clock.fastForward(16_000);
   await expect(view.locator(".inspector")).toHaveCount(0);
-  await expect(view.getByRole("button",{name:"连接账号",exact:true})).toBeEnabled();
+  await expect(view.getByRole("button",{name:"Connect account",exact:true})).toBeEnabled();
   const opened = await page.evaluate(()=>window.__gearZeroAssetsFixture!.calls.filter(c=>c.startsWith("view.open")).length);
   await page.clock.fastForward(31_000);
   expect(await page.evaluate(()=>window.__gearZeroAssetsFixture!.calls.filter(c=>c.startsWith("view.open")).length)).toBe(opened);
-  await view.getByRole("button",{name:"连接账号",exact:true}).click();
-  await expect(view.getByRole("button",{name:"取消连接",exact:true})).toBeVisible();
-  await view.getByRole("button",{name:"取消连接",exact:true}).click();
-  await expect(view.getByRole("button",{name:"连接账号",exact:true})).toBeEnabled();
-  await expect(view.getByRole("button",{name:"取消连接",exact:true})).toHaveCount(0);
+  await view.getByRole("button",{name:"Connect account",exact:true}).click();
+  await expect(view.getByRole("button",{name:"Cancel connection",exact:true})).toBeVisible();
+  await view.getByRole("button",{name:"Cancel connection",exact:true}).click();
+  await expect(view.getByRole("button",{name:"Connect account",exact:true})).toBeEnabled();
+  await expect(view.getByRole("button",{name:"Cancel connection",exact:true})).toHaveCount(0);
 });
 
 test("old environment detail cannot replace the newly selected asset", async ({page}) => {
   await gotoScenario(page,"buddy-gear-zero-assets-light");
-  const view=page.frameLocator('iframe[title="资产库"]');
+  const view=page.frameLocator('iframe[title="Asset Library"]');
   await expect(view.locator(".asset-card")).toHaveCount(5);
   await page.evaluate(()=>{window.__gearZeroAssetsFixture!.holdDetail=true;});
   await view.getByRole("button",{name:/林间精灵/}).click();
   await expect.poll(()=>page.evaluate(()=>!!window.__gearZeroAssetsFixture!.releaseDetail)).toBe(true);
-  await view.getByLabel("环境",{exact:true}).selectOption("https://zero.alayalab.ai");
+  await view.getByLabel("Environment",{exact:true}).selectOption("https://zero.alayalab.ai");
   await expect(view.locator(".asset-card")).toHaveCount(5);
   await page.evaluate(()=>{window.__gearZeroAssetsFixture!.holdDetail=false;});
   await view.getByRole("button",{name:/清脆提示音/}).click();
@@ -172,27 +176,31 @@ test("old environment detail cannot replace the newly selected asset", async ({p
 test("failed view opening and a lost daemon view recover without closing the panel", async ({page}) => {
   await page.clock.install();
   await gotoScenario(page,"buddy-gear-zero-assets-light");
-  const view=page.frameLocator('iframe[title="资产库"]');
+  const view=page.frameLocator('iframe[title="Asset Library"]');
   await expect(view.locator(".asset-card")).toHaveCount(5);
   await page.evaluate(()=>{window.__gearZeroAssetsFixture!.mode="open-error";});
-  await view.getByLabel("环境",{exact:true}).selectOption("https://zero.alayalab.ai");
-  await expect(view.getByRole("alert")).toContainText("本机连接暂不可用");
+  await view.getByLabel("Environment",{exact:true}).selectOption("https://zero.alayalab.ai");
+  await expect(view.getByRole("alert")).toContainText("local connection unavailable");
   await page.evaluate(()=>{window.__gearZeroAssetsFixture!.mode="normal";});
-  await view.getByRole("button",{name:"重试连接",exact:true}).click();
+  await view.getByRole("button",{name:"Retry connection",exact:true}).click();
   await expect(view.locator(".asset-card")).toHaveCount(5);
   await page.evaluate(()=>{window.__gearZeroAssetsFixture!.mode="view-lost";});
-  await view.getByRole("button",{name:"重置",exact:true}).click();
-  await expect(view.getByRole("alert")).toContainText("视图已关闭");
-  await view.getByRole("button",{name:"重试连接",exact:true}).click();
+  await view.getByRole("button",{name:"Reset",exact:true}).click();
+  await expect(view.getByRole("alert")).toContainText("View is closed");
+  await view.getByRole("button",{name:"Retry connection",exact:true}).click();
   await expect(view.locator(".asset-card")).toHaveCount(5);
   await expect(view.getByRole("alert")).toHaveCount(0);
   const opened = await page.evaluate(()=>window.__gearZeroAssetsFixture!.calls.filter(call=>call.startsWith("view.open")).length);
   await view.locator(".filters select").first().selectOption("audio");
-  await view.getByRole("button",{name:"搜索",exact:true}).click();
+  await view.getByRole("button",{name:"Search",exact:true}).click();
   await expect(view.locator(".asset-card")).toHaveCount(1);
+  await expect(view.locator(".results-heading")).toContainText("1 asset");
+  await expect(view.locator(".results-heading")).not.toContainText("1 assets");
   await page.evaluate(()=>{window.__gearZeroAssetsFixture!.mode="view-lost";});
   await page.clock.fastForward(16_000);
   await expect.poll(()=>page.evaluate(()=>window.__gearZeroAssetsFixture!.calls.filter(call=>call.startsWith("view.open")).length)).toBeGreaterThan(opened);
   await expect(view.locator(".asset-card")).toHaveCount(1);
+  await expect(view.locator(".results-heading")).toContainText("1 asset");
+  await expect(view.locator(".results-heading")).not.toContainText("1 assets");
   await expect(view.getByRole("alert")).toHaveCount(0);
 });
