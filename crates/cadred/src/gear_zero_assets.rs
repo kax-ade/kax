@@ -28,7 +28,7 @@ fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
     value[key]
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 4096)
-        .ok_or_else(|| fail("INVALID_PARAMS", "请求参数无效。"))
+        .ok_or_else(|| fail("INVALID_PARAMS", "Invalid request parameters."))
 }
 
 #[derive(Default, PartialEq)]
@@ -62,7 +62,7 @@ async fn await_call<T>(
             } else {
                 Err(fail(
                     "DOWNLOAD_TIMEOUT",
-                    "资产操作超过 300 秒，请检查网络后重试。",
+                    "The asset operation exceeded 300 seconds. Check your connection and retry.",
                 ))
             }
         }
@@ -71,7 +71,7 @@ async fn await_call<T>(
 fn begin_commit(phase: &Mutex<ImportPhase>) -> Result<()> {
     let mut phase = phase.lock().unwrap();
     if *phase == ImportPhase::TimedOut {
-        return Err(fail("DOWNLOAD_TIMEOUT", "导入超时，请重试。"));
+        return Err(fail("DOWNLOAD_TIMEOUT", "Import timed out. Please retry."));
     }
     *phase = ImportPhase::Committing;
     Ok(())
@@ -87,7 +87,7 @@ fn reveal_target(root: &Path, relative: &str) -> Result<std::path::PathBuf> {
         .canonicalize()
         .map_err(|e| fail("REVEAL_FAILED", &e.to_string()))?;
     if !path.starts_with(&root) || !path.is_file() {
-        return Err(fail("INVALID_PATH", "只能定位当前项目内的文件。"));
+        return Err(fail("INVALID_PATH", "Only files in the current project can be revealed."));
     }
     Ok(path)
 }
@@ -133,10 +133,10 @@ impl Router {
     }
     fn check(&self, generation: u64, owner: &str, view: u64) -> Result<()> {
         if !self.0.enabled.load(Ordering::SeqCst) || self.generation() != generation {
-            return Err(fail("PLUGIN_DISABLED", "插件已停用。"));
+            return Err(fail("PLUGIN_DISABLED", "The plugin is disabled."));
         }
         if self.0.views.lock().unwrap().get(owner) != Some(&view) {
-            return Err(fail("REQUEST_CHANGED", "环境或账号已切换，请重试。"));
+            return Err(fail("REQUEST_CHANGED", "The environment or account changed. Please retry."));
         }
         Ok(())
     }
@@ -149,17 +149,17 @@ impl Router {
         {
             return Err(fail(
                 "SERVER_UPDATE_REQUIRED",
-                "当前 Gear Zero 环境尚未支持资产库，请更新服务端。",
+                "This Gear Zero environment does not support the asset library yet. Update the server.",
             ));
         }
         if account["canBrowseGeneratedAssets"] != true {
-            return Err(fail("ADMIN_REQUIRED", "资产库首版仅向站点管理员开放。"));
+            return Err(fail("ADMIN_REQUIRED", "The asset library is currently available to site administrators only."));
         }
         Ok(account)
     }
     fn same_credential(&self, server: &str, credential: &str) -> Result<()> {
         if self.0.client.secret(server, "token").as_deref() != Some(credential) {
-            return Err(fail("ACCOUNT_CHANGED", "账号已切换，请重新加载资产库。"));
+            return Err(fail("ACCOUNT_CHANGED", "The account changed. Reload the asset library."));
         }
         Ok(())
     }
@@ -173,11 +173,11 @@ impl Router {
         if is_relay_connection(ctx.connection_id()) || !cfg!(target_os = "macos") {
             return Err(fail(
                 "LOCAL_MAC_REQUIRED",
-                "首版仅支持本机 macOS 桌面连接。",
+                "A local macOS desktop connection is currently required.",
             ));
         }
         if self.0.authorizer.role_of(&requester_of(ctx)) != Some(Role::Owner) {
-            return Err(fail("OWNER_REQUIRED", "只有本机 owner 可以使用资产库。"));
+            return Err(fail("OWNER_REQUIRED", "Only the local machine owner can use the asset library."));
         }
         if call.plugin_id != PLUGIN_ID
             || !matches!(
@@ -185,7 +185,7 @@ impl Router {
                 "gear-zero-assets.editor" | "gear-zero-assets.service"
             )
         {
-            return Err(fail("UNKNOWN_METHOD", "当前插件不支持此操作。"));
+            return Err(fail("UNKNOWN_METHOD", "This plugin does not support this operation."));
         }
         let owner = format!(
             "{}:{}:{}:{}",
@@ -200,14 +200,14 @@ impl Router {
         }
         if call.method == "view.open" {
             if !self.0.enabled.load(Ordering::SeqCst) || generation != self.generation() {
-                return Err(fail("PLUGIN_DISABLED", "插件已停用。"));
+                return Err(fail("PLUGIN_DISABLED", "The plugin is disabled."));
             }
             let mut views = self.0.views.lock().unwrap();
             let view = self
                 .0
                 .next_view
                 .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1))
-                .map_err(|_| fail("REQUEST_CHANGED", "请重新连接本机。"))?
+                .map_err(|_| fail("REQUEST_CHANGED", "Reconnect to this machine."))?
                 + 1;
             views.insert(owner.clone(), view);
             self.0
@@ -219,12 +219,12 @@ impl Router {
         }
         let view = params["viewGeneration"]
             .as_u64()
-            .ok_or_else(|| fail("INVALID_PARAMS", "缺少视图版本。"))?;
+            .ok_or_else(|| fail("INVALID_PARAMS", "Missing view generation."))?;
         self.check(generation, &owner, view)?;
         if call.method == "view.reset" {
             let mut views = self.0.views.lock().unwrap();
             if views.get(&owner) != Some(&view) {
-                return Err(fail("REQUEST_CHANGED", "此视图已关闭。"));
+                return Err(fail("REQUEST_CHANGED", "This view is closed."));
             }
             views.remove(&owner);
             self.0
@@ -270,7 +270,7 @@ impl Router {
                         .0
                         .auth_lock
                         .try_lock()
-                        .map_err(|_| fail("BUSY", "请等待账号操作完成。"))?;
+                        .map_err(|_| fail("BUSY", "Wait for the account operation to finish."))?;
                     (self.0.client.account_change_allowed)(&server)?;
                     self.0
                         .client
@@ -279,7 +279,7 @@ impl Router {
                     self.0.client.put_secret(&server, "token", None)?;
                     json!({"connected":false})
                 }
-                _ => return Err(fail("UNKNOWN_METHOD", "未知操作。")),
+                _ => return Err(fail("UNKNOWN_METHOD", "Unknown operation.")),
             };
             self.0
                 .pending
@@ -292,7 +292,7 @@ impl Router {
             .0
             .client
             .secret(&server, "token")
-            .ok_or_else(|| fail("LOGIN_REQUIRED", "请先连接 Gear Zero。"))?;
+            .ok_or_else(|| fail("LOGIN_REQUIRED", "Connect to Gear Zero first."))?;
         self.admin(&server).await?;
         self.check(generation, &owner, view)?;
         let prefix = "/generated-assets";
@@ -320,7 +320,7 @@ impl Router {
                         .await?
                 };
                 if !thumbnail && meta["sizeBytes"].as_u64().unwrap_or(u64::MAX) > MAX_BYTES as u64 {
-                    return Err(fail("TOO_LARGE", "资产超过 32 MiB 上限。"));
+                    return Err(fail("TOO_LARGE", "Asset exceeds the 32 MiB limit."));
                 }
                 let suffix = if thumbnail { "thumbnail" } else { "content" };
                 let bytes = self
@@ -336,7 +336,7 @@ impl Router {
                     )
                     .await?;
                 if bytes.len() > MAX_BYTES {
-                    return Err(fail("TOO_LARGE", "资产超过预览上限。"));
+                    return Err(fail("TOO_LARGE", "Asset exceeds the preview size limit."));
                 }
                 if !thumbnail {
                     verify(&meta, &bytes)?;
@@ -360,7 +360,7 @@ impl Router {
                 if pending.values().map(|p| p.bytes.len()).sum::<usize>() + bytes.len()
                     > 64 * 1024 * 1024
                 {
-                    return Err(fail("BUSY", "预览正忙，请重试。"));
+                    return Err(fail("BUSY", "Preview is busy. Please retry."));
                 }
                 pending.insert(
                     token.clone(),
@@ -403,7 +403,7 @@ impl Router {
                     .await
                     .map_err(|e| fail("REVEAL_FAILED", &e.to_string()))?;
                 if !status.success() {
-                    return Err(fail("REVEAL_FAILED", "无法在 Finder 中定位文件。"));
+                    return Err(fail("REVEAL_FAILED", "Unable to reveal the file in Finder."));
                 }
                 json!({"done":true})
             }
@@ -422,7 +422,7 @@ impl Router {
                     .api(&server, "GET", &format!("{prefix}/{id}"), None, true)
                     .await?;
                 if meta["sizeBytes"].as_u64().unwrap_or(u64::MAX) > MAX_BYTES as u64 {
-                    return Err(fail("TOO_LARGE", "资产超过 32 MiB 上限。"));
+                    return Err(fail("TOO_LARGE", "Asset exceeds the 32 MiB limit."));
                 }
                 let bytes = self
                     .0
@@ -444,7 +444,7 @@ impl Router {
                     .api(&server, "GET", &format!("{prefix}/{id}"), None, true)
                     .await?;
                 if latest["reuseEnabled"] != true {
-                    return Err(fail("REUSE_PAUSED", "资产复用已暂停。"));
+                    return Err(fail("REUSE_PAUSED", "Asset reuse is paused."));
                 }
                 let current = self
                     .0
@@ -452,7 +452,7 @@ impl Router {
                     .resolve_context(&call.context, &requester_of(ctx), FsAccess::Write)
                     .await?;
                 if current.root != workspace.root {
-                    return Err(fail("WORKSPACE_CHANGED", "目标项目已更改。"));
+                    return Err(fail("WORKSPACE_CHANGED", "The target project changed."));
                 }
                 verify(&latest, &bytes)?;
                 let worker = self.clone();
@@ -469,13 +469,13 @@ impl Router {
                     })
                 })
                 .await
-                .map_err(|_| fail("IMPORT_IO", "项目写入任务中断。"))??;
+                .map_err(|_| fail("IMPORT_IO", "The project write operation was interrupted."))??;
                 // A completed atomic write remains successful if the panel closes afterwards.
                 return Ok(
                     json!({"path":path,"assetId":id,"sha256":meta["sha256"],"alreadyImported":!imported}),
                 );
             }
-            _ => return Err(fail("UNKNOWN_METHOD", "未知操作。")),
+            _ => return Err(fail("UNKNOWN_METHOD", "Unknown operation.")),
         };
         self.check(generation, &owner, view)?;
         self.same_credential(&server, &credential)?;
@@ -490,7 +490,7 @@ impl Router {
         params: &Value,
     ) -> Result<Value> {
         if !ctx.supports_binary() {
-            return Err(fail("BINARY_REQUIRED", "连接不支持预览文件。"));
+            return Err(fail("BINARY_REQUIRED", "This connection does not support preview files."));
         }
         let token = string(params, "token")?;
         let pending = {
@@ -499,7 +499,7 @@ impl Router {
                 .get(token)
                 .is_some_and(|p| p.owner == owner && p.expires > Instant::now())
             {
-                return Err(fail("DOWNLOAD_INVALID", "预览已过期，请重新选择。"));
+                return Err(fail("DOWNLOAD_INVALID", "Preview expired. Select the asset again."));
             }
             map.remove(token).unwrap()
         };
@@ -519,7 +519,7 @@ impl Router {
 fn asset_id(params: &Value) -> Result<&str> {
     let id = string(params, "assetId")?;
     if !id.starts_with("genasset_") || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-        return Err(fail("INVALID_PARAMS", "资产标识无效。"));
+        return Err(fail("INVALID_PARAMS", "Invalid asset ID."));
     }
     Ok(id)
 }
@@ -542,10 +542,10 @@ fn list_path(params: &Value, search: bool) -> Result<String> {
             } else if let Some(v) = value.as_bool() {
                 v.to_string()
             } else {
-                return Err(fail("INVALID_PARAMS", "筛选参数无效。"));
+                return Err(fail("INVALID_PARAMS", "Invalid filter parameters."));
             };
             if value.len() > 2048 {
-                return Err(fail("INVALID_PARAMS", "筛选条件过长。"));
+                return Err(fail("INVALID_PARAMS", "Filter value is too long."));
             }
             let encoded: String = value
                 .bytes()
@@ -571,7 +571,7 @@ fn verify(meta: &Value, bytes: &[u8]) -> Result<()> {
         || meta["sizeBytes"].as_u64() != Some(bytes.len() as u64)
         || meta["sha256"].as_str() != Some(digest(bytes).as_str())
     {
-        return Err(fail("CHECKSUM", "资产文件校验失败，请重试。"));
+        return Err(fail("CHECKSUM", "Asset verification failed. Please retry."));
     }
     Ok(())
 }
@@ -583,7 +583,7 @@ fn validate_path(path: &str) -> Result<()> {
             .split('/')
             .any(|p| p.is_empty() || p == "." || p == ".." || p.starts_with('.'))
     {
-        return Err(fail("INVALID_PATH", "请选择项目内的普通文件路径。"));
+        return Err(fail("INVALID_PATH", "Choose a regular file path within the project."));
     }
     Ok(())
 }
@@ -609,7 +609,7 @@ fn write_asset_checked<G>(
     }
     let mut created = CreatedDirectories(Vec::new());
     validate_path(path)?;
-    let io = |e: rustix::io::Errno| fail("IMPORT_IO", &format!("无法写入项目：{e}"));
+    let io = |e: rustix::io::Errno| fail("IMPORT_IO", &format!("Unable to write to the project: {e}"));
     let mut parent = open(
         root,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW,
@@ -650,7 +650,7 @@ fn write_asset_checked<G>(
                 .map_err(|e| fail("IMPORT_IO", &e.to_string()))?
                 .is_file()
             {
-                return Err(fail("PATH_EXISTS", "目标不是普通文件，请改名。"));
+                return Err(fail("PATH_EXISTS", "The destination is not a regular file. Choose another name."));
             }
             let mut existing = Vec::new();
             file.take(MAX_BYTES as u64 + 1)
@@ -659,7 +659,7 @@ fn write_asset_checked<G>(
             if existing == bytes {
                 return Ok(false);
             }
-            return Err(fail("PATH_EXISTS", "同名文件内容不同，请选择新文件名。"));
+            return Err(fail("PATH_EXISTS", "A file with different content already exists. Choose another filename."));
         }
         Err(rustix::io::Errno::NOENT) => {}
         Err(e) => return Err(io(e)),
@@ -687,7 +687,7 @@ fn write_asset_checked<G>(
         )
         .map_err(|e| {
             if e == rustix::io::Errno::EXIST {
-                fail("PATH_EXISTS", "目标文件刚被创建，请改名或重试。")
+                fail("PATH_EXISTS", "The destination file was just created. Rename it or retry.")
             } else {
                 io(e)
             }
@@ -709,7 +709,7 @@ fn write_asset_checked<G>(
     _bytes: &[u8],
     _before_commit: impl Fn() -> Result<G>,
 ) -> Result<bool> {
-    Err(fail("LOCAL_MAC_REQUIRED", "仅支持本机 macOS。"))
+    Err(fail("LOCAL_MAC_REQUIRED", "Only local macOS connections are supported."))
 }
 
 impl ServicePlugin for Router {
@@ -756,7 +756,7 @@ impl ServicePlugin for Router {
             if call.method.starts_with("auth.") {
                 if let Err(error) = &mut result {
                     if error.code == "DOWNLOAD_TIMEOUT" {
-                        *error = fail("LOGIN_TIMEOUT", "账号操作超时，请重新连接账号。");
+                        *error = fail("LOGIN_TIMEOUT", "The account operation timed out. Connect your account again.");
                     }
                 }
             }

@@ -42,24 +42,24 @@ export function installGearZeroAssetsFixture() {
       fixture.calls.push(`${method}:${String(params.assetId ?? "")}:${String(params.environment ?? "")}`);
       const ok = (value: unknown) => ({ok:true,value});
       const owner = JSON.stringify(identity);
-      if (method === "view.open") { if (fixture.mode === "open-error") return {ok:false,error:{code:"LOCAL_MAC_REQUIRED",message:"测试：本机连接暂不可用"}};
+      if (method === "view.open") { if (fixture.mode === "open-error") return {ok:false,error:{code:"LOCAL_MAC_REQUIRED",message:"Test: local connection unavailable"}};
         const view = ++nextView; views.set(owner, view); tokens.forEach((file, token) => { if(file.owner === owner) tokens.delete(token); }); return ok({viewGeneration:view}); }
       if (fixture.mode === "view-lost") { views.delete(owner); fixture.mode = "normal"; }
-      if (params.viewGeneration !== views.get(owner)) return {ok:false,error:{code:"REQUEST_CHANGED",message:"视图已关闭。"}};
-      if (method === "status" && ["status-error","revoked"].includes(fixture.mode)) return {ok:false,error:{code:fixture.mode === "revoked" ? "desktop_login_required" : "NETWORK",message:"测试：连接暂时中断"}};
+      if (params.viewGeneration !== views.get(owner)) return {ok:false,error:{code:"REQUEST_CHANGED",message:"View is closed."}};
+      if (method === "status" && ["status-error","revoked"].includes(fixture.mode)) return {ok:false,error:{code:fixture.mode === "revoked" ? "desktop_login_required" : "NETWORK",message:"Test: connection temporarily interrupted"}};
       if (method === "status") return ok({connected:fixture.mode !== "logged-out",accountId:"admin",name:"Staging Admin",server:params.environment || "https://zero-staging.alayalab.ai",canBrowseGeneratedAssets:fixture.mode !== "denied",capabilities:fixture.mode === "old-server" ? {} : {generatedAssets:1}});
       if (method === "auth.start") return ok({userCode:"GEAR-ZERO",expiresIn:600});
       if (method === "auth.poll") { fixture.mode = "normal"; return ok({status:"approved"}); }
       if (method === "auth.logout") { fixture.mode = "logged-out"; return ok({connected:false}); }
       if (method === "view.reset") { views.delete(owner); tokens.forEach((file, token) => { if(file.owner === owner) tokens.delete(token); }); return ok({reset:true}); }
       if (method === "assets.list" || method === "assets.search") {
-        if (fixture.mode === "error") return {ok:false,error:{code:"NETWORK",message:"连接中断，请稍后重试。"}};
+        if (fixture.mode === "error") return {ok:false,error:{code:"NETWORK",message:"Connection interrupted. Please try again later."}};
         if (fixture.mode === "loading") await new Promise(resolve => setTimeout(resolve, 3000));
         const visible = fixture.mode === "paged" ? (params.cursor ? assets.slice(2) : assets.slice(0,2)) : assets;
         return ok({assets:fixture.mode === "empty" ? [] : visible.filter(a => !params.assetType || a.assetType === params.assetType),nextCursor:fixture.mode === "paged" && !params.cursor ? "2" : null,reuseEnabled:fixture.mode !== "paused",...(method === "assets.search" ? {searchMode:"keyword",limit:20} : {})});
       }
       if (method === "assets.reveal") {
-        if (fixture.mode === "reveal-error") return {ok:false,error:{code:"REVEAL_FAILED",message:"文件已移动或删除，请重新导入。"}};
+        if (fixture.mode === "reveal-error") return {ok:false,error:{code:"REVEAL_FAILED",message:"The file was moved or deleted. Import it again."}};
         fixture.revealed = `${identity.workspacePath}/${params.path}`; return ok({done:true});
       }
       const asset = assets.find(a => a.assetId === params.assetId)!;
