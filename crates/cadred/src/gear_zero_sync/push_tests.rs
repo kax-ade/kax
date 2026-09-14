@@ -272,6 +272,8 @@ pub(super) fn fixture(temp: &Path) -> (Router, Arc<Cloud>, PathBuf, PathBuf, Sta
         )),
     );
     let mut router = Router::new(auth, temp.join("daemon"));
+    // Test advisory failure without launching Node or Chrome on any platform.
+    Arc::get_mut(&mut router.0).unwrap().fail_language_probe = true;
     Arc::get_mut(&mut router.0).unwrap().http = cloud.clone();
     router
         .put_secret(SERVER, "token", Some("test-token".into()))
@@ -331,6 +333,15 @@ async fn upload_gzip_negotiates_each_destination_and_preserves_snapshot_bytes() 
             .await
             .unwrap();
         assert_eq!(state.phase, "ready");
+        let check = state
+            .language_check
+            .as_ref()
+            .expect("upload keeps the advisory result");
+        assert_eq!(Some(&check.operation_id), state.operation.as_ref());
+        assert!(
+            check.error.is_some(),
+            "a failed probe must not prevent upload"
+        );
         assert_eq!(std::fs::read(root.join("game.wasm")).unwrap(), wasm);
         let manifest = cloud.manifest.lock().unwrap();
         let uploads = cloud.uploads.lock().unwrap();
@@ -593,12 +604,17 @@ async fn uncertain_completion_reconciles_original_job_after_restart_without_resu
     let (router, cloud, root, dir, mut state) = fixture(temp.path());
     confirm_upload(&router, &root, &dir, &mut state).await;
     cloud.lose_reply.store(true, Ordering::SeqCst);
-    assert!(tokio::time::timeout(
-        std::time::Duration::from_millis(100),
-        router.workflow(&root, &dir, &mut state, true)
-    )
-    .await
-    .is_err());
+    // Interrupt after the server receives completion, independent of preparation time.
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::select! {
+            result = router.workflow(&root, &dir, &mut state, true) => panic!("expected pending completion, got {result:?}"),
+            _ = async {
+                while !cloud.ready.load(Ordering::SeqCst) {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            } => {}
+        }
+    }).await.unwrap();
     assert_eq!(state.server_status.as_deref(), Some("uploading"));
     let mut restarted: State = load(&dir.join("state.json")).unwrap();
     router
