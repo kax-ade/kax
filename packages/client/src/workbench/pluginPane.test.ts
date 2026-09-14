@@ -97,6 +97,7 @@ describe("plugin editor serializer", () => {
 
   it.each([
     ["gear-zero-sync", "gear-zero-sync.editor", "Gear Zero Sync"],
+    ["gear-zero-assets", "gear-zero-assets.editor", "Asset Library"],
     ["gear-zero-help", "gear-zero-help.editor", "Gear Zero Assistant"],
     ["gear-zero-help", "gear-zero-help.delivery", "Gear Zero Assistant · Delivery"],
   ])("refreshes the restored %s / %s title without changing its binding", (pluginId, contributionId, title) => {

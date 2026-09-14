@@ -16,28 +16,28 @@ export function registerGearZeroAssetsBridge(options: Options): () => void {
     disposers.push(registerMachinePluginBridgeMethod(PLUGIN_ID, EDITOR_ID, method, {
       requiresWrite: method === "assets.import" || method.startsWith("auth."),
       handler: async (raw, identity, context) => {
-        if (!options.isLocal(identity)) return { ok: false, error: { message: "资产库需要本机 macOS 桌面连接。", code: "LOCAL_MAC_REQUIRED" } };
-        if (!raw || typeof raw !== "object" || Array.isArray(raw) || JSON.stringify(raw).length > 24_000) throw new Error("资产库参数无效。");
+        if (!options.isLocal(identity)) return { ok: false, error: { message: "The asset library requires a local macOS desktop connection.", code: "LOCAL_MAC_REQUIRED" } };
+        if (!raw || typeof raw !== "object" || Array.isArray(raw) || JSON.stringify(raw).length > 24_000) throw new Error("Invalid asset library parameters.");
         const params = raw as Record<string, unknown>, runtime = requirePluginHostRuntime();
         const key = JSON.stringify(identity);
         if (method === "host.appearance") return { dark: document.documentElement.classList.contains("dark"), hasProject: options.workspaceFor(identity) !== undefined };
         if (method === "host.environment") {
-          if (!isPbrEnvironment(params.name)) throw new Error("无效的光照环境。");
+          if (!isPbrEnvironment(params.name)) throw new Error("Invalid lighting environment.");
           const { PBR_ENV_ASSET_URLS } = await import("@cadre/3d-previewer-plugin/assets");
           const response = await fetch(PBR_ENV_ASSET_URLS[params.name]);
-          if (!response.ok) throw new Error("无法读取内置光照环境。");
+          if (!response.ok) throw new Error("Unable to load the built-in lighting environment.");
           return pluginBridgeBinaryResult(new Uint8Array(await response.arrayBuffer()), { mime: "image/vnd.radiance" });
         }
         if (method === "host.reveal" || method === "host.copyPath") {
           const receipt = imported.get(key), root = options.workspaceFor(identity);
-          if (!receipt || receipt.generation !== params.viewGeneration || !root || receipt.path !== `${root.replace(/\/$/, "")}/${receipt.relative}`) throw new Error("请先在当前项目导入资产。");
+          if (!receipt || receipt.generation !== params.viewGeneration || !root || receipt.path !== `${root.replace(/\/$/, "")}/${receipt.relative}`) throw new Error("Import an asset into this project first.");
           if (method === "host.copyPath") await navigator.clipboard.writeText(receipt.relative);
           else {
             return runtime.call(identity, "assets.reveal", { ...params, path: receipt.relative });
           }
           return { ok: true, value: { done: true } };
         }
-        if (!Number.isSafeInteger(params.viewGeneration) || Number(params.viewGeneration) < 0) throw new Error("视图版本无效。");
+        if (!Number.isSafeInteger(params.viewGeneration) || Number(params.viewGeneration) < 0) throw new Error("Invalid view generation.");
         if (method === "view.open" || method === "view.reset" || method.startsWith("auth.")) imported.delete(key);
         const off = context.registerCleanup(() => {
           imported.delete(key);
@@ -47,7 +47,7 @@ export function registerGearZeroAssetsBridge(options: Options): () => void {
           const result = await runtime.call(identity, method, params) as { ok?: boolean; value?: Record<string, unknown> };
           if (method === "assets.read" && result.ok) {
             const token = DownloadToken.parse(result.value);
-            if (token.byteLength > 32 * 1024 * 1024) throw new Error("预览超过 32 MiB 上限。");
+            if (token.byteLength > 32 * 1024 * 1024) throw new Error("Preview exceeds the 32 MiB limit.");
             const file = await runtime.download(identity, token);
             return pluginBridgeBinaryResult(file.bytes, { mime: file.mime });
           }

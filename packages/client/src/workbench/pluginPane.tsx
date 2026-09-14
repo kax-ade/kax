@@ -123,7 +123,7 @@ export function deserializePluginEditor(raw: string): PluginEditorRef | undefine
     return { pluginId: "gear-zero-help", contributionId: "gear-zero-help.editor", machineId,
       contextId: out.contextId, title: "Gear Zero Assistant" };
   }
-  if (pluginId === "gear-zero-sync" || pluginId === "gear-zero-help") {
+  if (pluginId === "gear-zero-sync" || pluginId === "gear-zero-help" || pluginId === "gear-zero-assets") {
     const contribution = bundledPluginManifest(pluginId)?.contributions.find(c => c.id === contributionId);
     if (contribution?.kind === "editor") out.title = contribution.title;
   }
