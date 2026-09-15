@@ -4,7 +4,7 @@ import { pluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.
 import { pbrAnimationExampleFiles } from "./pbrAnimationExamples.js";
 import { fixturePng } from "./threeDPreviewerFixture.js";
 
-declare global { interface Window { __gearZeroAssetsFixture?: { mode: string; calls: string[]; imported?: string; revealed?: string; holdDetail?: boolean; releaseDetail?: () => void } } }
+declare global { interface Window { __gearZeroAssetsFixture?: { mode: string; calls: string[]; imported?: string; revealed?: string; holdDetail?: boolean; releaseDetail?: () => void; holdRead?: boolean; releaseRead?: () => void } } }
 let installed = false;
 /** Real plugin, bridge and renderer. Only desktop HTTP/file operations are doubled. */
 export function installGearZeroAssetsFixture() {
@@ -30,7 +30,7 @@ export function installGearZeroAssetsFixture() {
     ["genasset_missing", "3d_model", "gltf", "model/gltf+json", "缺少外部资源的模型"],
   ];
   const assets: Asset[] = rows.map(([assetId,assetType,format,mime,prompt]) => ({assetId,assetType,format,mime,prompt,filename:`${assetId}.${format}`,
-    tags:["forest", "game-ready"],provider:"tripo",gameRole:"prop",sizeBytes:files[assetId].length,sha256:"a".repeat(64),createdAt:"2026-09-13T08:30:00Z",animated:assetId === "genasset_model",clipCount:assetId === "genasset_model" ? 2 : 0,rigType:null,hasThumbnail:assetType !== "audio",hasPreview:assetType !== "audio"}));
+    tags:["forest", "game-ready"],provider:"tripo",gameRole:"prop",sizeBytes:files[assetId].length,sha256:"a".repeat(64),createdAt:"2026-09-13T08:30:00Z",animated:assetId === "genasset_model",clipCount:assetId === "genasset_model" ? 2 : 0,rigType:null,hasThumbnail:assetType === "2d_image" || assetType === "pbr_material",hasPreview:assetType === "2d_image" || assetType === "pbr_material"}));
   let nextView = 0;
   const views = new Map<string, number>();
   const tokens = new Map<string, { bytes: Uint8Array; mime: string; filename: string; owner: string }>();
@@ -55,7 +55,7 @@ export function installGearZeroAssetsFixture() {
       if (method === "assets.list" || method === "assets.search") {
         if (fixture.mode === "error") return {ok:false,error:{code:"NETWORK",message:"Connection interrupted. Please try again later."}};
         if (fixture.mode === "loading") await new Promise(resolve => setTimeout(resolve, 3000));
-        const visible = fixture.mode === "paged" ? (params.cursor ? assets.slice(2) : assets.slice(0,2)) : assets;
+        const visible = fixture.mode === "paged" ? (params.cursor ? assets.slice(2) : assets.slice(0,2)) : fixture.mode === "cloud-model" ? assets.map(a => a.assetId === "genasset_model" ? {...a,hasThumbnail:true} : a) : assets;
         return ok({assets:fixture.mode === "empty" ? [] : visible.filter(a => !params.assetType || a.assetType === params.assetType),nextCursor:fixture.mode === "paged" && !params.cursor ? "2" : null,reuseEnabled:fixture.mode !== "paused",...(method === "assets.search" ? {searchMode:"keyword",limit:20} : {})});
       }
       if (method === "assets.reveal") {
@@ -68,6 +68,9 @@ export function installGearZeroAssetsFixture() {
         return ok({...asset,reuseEnabled:fixture.mode !== "paused"});
       }
       if (method === "assets.read") {
+        if (fixture.mode === "read-error" && asset.assetId === "genasset_model" && !params.thumbnail) return {ok:false,error:{code:"NETWORK",message:"Connection interrupted."}};
+        if (params.thumbnail) fixture.calls.push(`thumbnail:${asset.assetId}`);
+        if (fixture.holdRead && asset.assetId === "genasset_model" && !params.thumbnail) await new Promise<void>(resolve => {fixture.releaseRead = resolve;});
         const token = crypto.randomUUID().replaceAll("-", ""), bytes = params.thumbnail ? png : files[asset.assetId];
         const file = {bytes,owner,mime:params.thumbnail ? "image/png" : asset.mime,filename:params.thumbnail ? "thumbnail.png" : asset.filename};
         tokens.set(token,file);return ok({token,filename:file.filename,mime:file.mime,byteLength:bytes.length,expiresAt:new Date(Date.now()+60000).toISOString()});
