@@ -44,7 +44,7 @@ impl Router {
         );
         let allowed = match (self.0.plugin_id, call.contribution_id.as_str()) {
             (PLUGIN_ID, "gear-zero-sync.editor" | "gear-zero-sync.service") => {
-                common || project || matches!(method, "games.list" | "project.unbind")
+                common || project || matches!(method, "games.list" | "games.get" | "project.unbind")
             }
             (HELP_PLUGIN_ID, "gear-zero-help.editor") => common || method.starts_with("help."),
             (HELP_PLUGIN_ID, "gear-zero-help.delivery") => common || project,
