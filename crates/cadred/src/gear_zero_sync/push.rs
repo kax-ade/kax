@@ -20,6 +20,9 @@ impl Router {
                 .transfer_manifest(root, dir, state, &op, manifest)
                 .await;
         }
+        if op.join("frozen-source.json").exists() {
+            return self.finish_personal_build(root, dir, state, &op).await;
+        }
         ignore::require_upload(root)?;
         if state.scope.is_none() {
             state.build = load::<project::Build>(&root.join(project::CONFIG))
@@ -84,7 +87,28 @@ impl Router {
         if files.is_empty() {
             return Err(fail("SOURCE_EMPTY", "项目没有可上传的源码文件。"));
         }
-        // A failed or missing Web build must stop before even creating a cloud project.
+        save(&op.join("frozen-source.json"), &files)?;
+        self.finish_personal_build(root, dir, state, &op).await
+    }
+
+    async fn finish_personal_build(
+        &self,
+        root: &Path,
+        dir: &Path,
+        state: &mut State,
+        op: &Path,
+    ) -> Result<()> {
+        let files: Vec<project::File> = load(&op.join("frozen-source.json"))?;
+        for file in &files {
+            let bytes = std::fs::read(project::contained(&op.join("merged"), &file.path)?)
+                .map_err(project::io)?;
+            if project::digest(&bytes) != file.sha256 || bytes.len() as u64 != file.size {
+                return Err(fail(
+                    "SNAPSHOT_CHANGED",
+                    "冻结源码已变化，请恢复原快照或取消后重新上传。",
+                ));
+            }
+        }
         let playable = self.build_playable(dir, state, &op).await?;
         self.check_upload_language(dir, state, &op).await?;
         let files: Vec<Value> = files.iter().map(|f| json!({"kind":"source","path":f.path,"sha256":f.sha256,"size":f.size,"mode":f.mode}))
@@ -93,7 +117,8 @@ impl Router {
         if let Some(scope) = &state.scope {
             manifest["sourceIgnore"] = scope.manifest();
         }
-        save(&manifest_path, &manifest)?;
+        save(&op.join("screenshot-required.json"), &true)?;
+        save(&op.join("manifest.json"), &manifest)?;
         self.transfer_manifest(root, dir, state, &op, manifest)
             .await
     }

@@ -131,9 +131,23 @@ async fn complete_rechecks_ordinary_frozen_source_before_cloud_commit() {
         manifest["mode"] = json!("playable");
         std::fs::create_dir_all(op.join("playable")).unwrap();
         std::fs::write(op.join("playable/index.html"), b"<h1>Game</h1>").unwrap();
-        manifest["files"].as_array_mut().unwrap().push(json!({"kind":"playable","path":"index.html","sha256":project::digest(b"<h1>Game</h1>"),"size":13}));
+
         manifest["files"].as_array_mut().unwrap().push(json!({"kind":"source","path":"main.ts","sha256":project::digest(b"original"),"size":8}));
         save(&op.join("manifest.json"), &manifest).unwrap();
+        std::fs::write(op.join("merged/main.ts"), b"original").unwrap();
+        let mut receipt: Value = load(&op.join("screenshot.json")).unwrap();
+        receipt["fingerprint"] = json!(screenshot::fingerprint(&manifest).unwrap());
+        save(&op.join("screenshot.json"), &receipt).unwrap();
+        workflow::require_playable_upload(&state, &manifest, &op).unwrap();
+        screenshot::validate_receipt(&state, &op, &manifest).unwrap();
+        ignore::validate_upload(
+            &op.join("merged"),
+            &state.build,
+            &state.source_paths,
+            &manifest,
+            state.scope.as_ref(),
+        )
+        .unwrap();
         std::fs::write(op.join("merged/main.ts"), b"changed").unwrap();
         state.upload_progress = Some(progress::FileProgress {
             completed_files: 2,
@@ -141,7 +155,7 @@ async fn complete_rechecks_ordinary_frozen_source_before_cloud_commit() {
             ..Default::default()
         });
         let error = router
-            .workflow(temp.path(), temp.path(), &mut state, true)
+            .finish_import(temp.path(), &mut state)
             .await
             .unwrap_err();
         assert_eq!(error.code, "SNAPSHOT_CHANGED");
@@ -279,8 +293,12 @@ fn frozen_upload(dir: &Path, state: &State) -> Value {
     std::fs::create_dir_all(&root).unwrap();
     let content = "artifacts/\n";
     std::fs::write(root.join(ignore::FILE), content).unwrap();
-    let manifest = json!({"sourceIgnore":{"version":1,"gitignores":{".gitignore":content},"excludedPaths":[]},
+    let mut manifest = json!({"mode":"playable","sourceIgnore":{"version":1,"gitignores":{".gitignore":content},"excludedPaths":[]},
         "files":[{"kind":"source","path":ignore::FILE,"size":content.len(),"sha256":project::digest(content.as_bytes())}]});
+    std::fs::create_dir_all(op.join("playable")).unwrap();
+    std::fs::write(op.join("playable/index.html"), b"<h1>Game</h1>").unwrap();
+    manifest["files"].as_array_mut().unwrap().push(json!({"kind":"playable","path":"index.html","size":13,"sha256":project::digest(b"<h1>Game</h1>")}));
+    screenshot_tests::certify(state, &op, &mut manifest);
     save(&op.join("manifest.json"), &manifest).unwrap();
     manifest
 }
@@ -418,6 +436,39 @@ async fn terminal_imports_do_not_keep_querying_the_cloud() {
         state.server_status = Some(status.into());
         router.poll_import(dir.path(), &mut state).await.unwrap();
         assert!(cloud.calls.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn sync_and_help_do_not_show_an_old_version_when_ready_omits_the_new_version_id() {
+    for action in ["push", "upload"] {
+        for version in [Value::Null, json!("")] {
+            let dir = tempfile::tempdir().unwrap();
+            let (router, mut state, _) = fixture(
+                dir.path(),
+                vec![(
+                    200,
+                    json!({"status":"ready","head":"1234567890123456789012345678901234567890","versionId":version}),
+                )],
+            );
+            state.action = action.into();
+            state.binding = Some(json!({"gameId":"game","versionId":"old-version"}));
+            save(
+                &operation_dir(dir.path(), &state)
+                    .unwrap()
+                    .join("manifest.json"),
+                &json!({"mode":"playable","files":[]}),
+            )
+            .unwrap();
+            let error = router
+                .check_import(dir.path(), &mut state)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "PLAYABLE_RESPONSE");
+            assert_ne!(state.server_status.as_deref(), Some("ready"));
+            assert_eq!(state.binding.as_ref().unwrap()["versionId"], "old-version");
+            assert!(state.last_push.is_none());
+        }
     }
 }
 
@@ -745,7 +796,7 @@ async fn resume_preserves_the_operations_protocol_after_a_server_upgrade() {
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
-async fn terminal_uploads_allow_config_changes_and_journal_recovery_has_an_honest_next_step() {
+async fn frozen_uploads_keep_config_while_unfrozen_terminal_tasks_allow_changes() {
     use crate::plugins::ServicePlugin;
     struct Local;
     impl ReplyContext for Local {
@@ -806,6 +857,102 @@ async fn terminal_uploads_allow_config_changes_and_journal_recovery_has_an_hones
         );
     }
     state.phase = "interrupted".into();
+    let original_action = state.action.clone();
+    for marker in ["frozen-source.json", "manifest.json", "prepared.json"] {
+        state.action = "upload".into();
+        let frozen = operation_dir(&state_dir, &state).unwrap().join(marker);
+        assert!(!frozen.exists(), "the test must only remove its own marker");
+        save(&frozen, &true).unwrap();
+        for status in ["uploading", "failed", "cancelled", "ready"] {
+            state.server_status = Some(status.into());
+            save(&state_dir.join("state.json"), &state).unwrap();
+            assert!(
+                router
+                    .state(&workspace, &state_dir, &state.server)
+                    .unwrap()
+                    .frozen_upload
+            );
+            for method in ["project.configure", "project.unbind", "project.bind"] {
+                assert_eq!(
+                    router
+                        .answer(&call(method), &Local, router.generation())
+                        .await
+                        .unwrap_err()
+                        .code,
+                    "TASK_PENDING"
+                );
+            }
+            for action in ["upload", "push", "pull"] {
+                let mut start = call("task.start");
+                start.params.as_mut().unwrap()["action"] = json!(action);
+                assert_eq!(
+                    router
+                        .answer(&start, &Local, router.generation())
+                        .await
+                        .unwrap_err()
+                        .code,
+                    "TASK_PENDING"
+                );
+            }
+        }
+        std::fs::remove_file(frozen).unwrap();
+    }
+    let before_resume = state.clone();
+    cloud.replies.lock().unwrap().extend([
+        (
+            200,
+            json!({"id":"owner","capabilities":{"sourcePush":true}}),
+        ),
+        (
+            200,
+            json!({"id":"owner","capabilities":{"sourcePush":true}}),
+        ),
+    ]);
+    let pending_manifest = operation_dir(&state_dir, &state)
+        .unwrap()
+        .join("manifest.json");
+    save(&pending_manifest, &json!({"mode":"playable","files":[]})).unwrap();
+    for action in ["resume", "recapture"] {
+        state.action = "push".into();
+        state.configured = true;
+        state.server_job = None;
+        state.server_status = None;
+        save(&state_dir.join("state.json"), &state).unwrap();
+        let mut start = call("task.start");
+        start.params.as_mut().unwrap()["action"] = json!(action);
+        let result = router
+            .answer(&start, &Local, router.generation())
+            .await
+            .unwrap();
+        assert_eq!(result["active"], true);
+        assert_eq!(result["state"]["operation"], json!(state.operation));
+        assert_eq!(result["state"]["frozenUpload"], true);
+        router.set_enabled(false);
+        tokio::task::yield_now().await;
+        router.set_enabled(true);
+    }
+    std::fs::remove_file(pending_manifest).unwrap();
+    state = before_resume;
+    let legacy = operation_dir(&state_dir, &state)
+        .unwrap()
+        .join("manifest.json");
+    assert!(!legacy.exists());
+    save(&legacy, &json!({"mode":"source","files":[]})).unwrap();
+    state.action = "push".into();
+    state.server_status = Some("failed".into());
+    save(&state_dir.join("state.json"), &state).unwrap();
+    assert!(
+        !router
+            .state(&workspace, &state_dir, &state.server)
+            .unwrap()
+            .frozen_upload
+    );
+    router
+        .answer(&call("project.configure"), &Local, router.generation())
+        .await
+        .unwrap();
+    std::fs::remove_file(legacy).unwrap();
+    state.action = original_action;
     for status in ["failed", "cancelled", "ready"] {
         state.server_status = Some(status.into());
         for method in ["project.configure", "project.unbind"] {
@@ -872,7 +1019,7 @@ async fn terminal_uploads_allow_config_changes_and_journal_recovery_has_an_hones
         assert_eq!(result["state"]["recoveryRequired"], false);
     }
     let calls = cloud.calls.lock().unwrap();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 4);
     assert!(calls
         .iter()
         .all(|(request, _)| request == &format!("GET {}/api/desktop/me", state.server)));
@@ -1291,4 +1438,444 @@ async fn empty_download_capability_and_cloud_name_settings_are_personal_only() {
                 .empty_directory_download
         );
     }
+}
+
+#[tokio::test]
+async fn rejected_registration_after_lost_reply_can_cancel_without_discarding_snapshot() {
+    for code in ["source_changed", "game_busy", "too_many_imports"] {
+        let dir = tempfile::tempdir().unwrap();
+        let rejection = (
+            if code == "too_many_imports" { 429 } else { 409 },
+            json!({"error":{"code":code,"message":"rejected"}}),
+        );
+        let (router, mut state, cloud) =
+            fixture(dir.path(), vec![(503, json!({})), rejection.clone()]);
+        state.server_job = None;
+        state.binding = Some(json!({"gameId":"game"}));
+        let original = frozen_upload(dir.path(), &state);
+        let op = operation_dir(dir.path(), &state).unwrap();
+        save(&op.join("registered.json"), &original).unwrap();
+        assert_eq!(
+            router
+                .reconcile_registration(dir.path(), &mut state, &original, true)
+                .await
+                .unwrap_err()
+                .code,
+            "NETWORK"
+        );
+        assert!(op.join("registered.json").exists());
+        assert_eq!(
+            router
+                .reconcile_registration(dir.path(), &mut state, &original, false)
+                .await
+                .unwrap_err()
+                .code,
+            code
+        );
+        assert!(!op.join("registered.json").exists());
+        assert_eq!(state.upload_conflict, code == "source_changed");
+        save(&dir.path().join("state.json"), &state).unwrap();
+        let cancelled = router
+            .cancel_sync_task(dir.path(), dir.path(), &state.server)
+            .await
+            .unwrap();
+        assert_eq!(cancelled.phase, "cancelled");
+        assert!(!cancelled.upload_conflict);
+        assert_eq!(load::<Value>(&op.join("manifest.json")).unwrap(), original);
+        assert_eq!(cloud.calls.lock().unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn registration_permissions_only_clear_a_known_first_attempt() {
+    for first in [true, false] {
+        for code in ["game_not_found", "forbidden", "operation_reused"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (router, mut state, _) =
+                fixture(dir.path(), vec![(403, json!({"error":{"code":code}}))]);
+            state.server_job = None;
+            state.binding = Some(json!({"gameId":"game"}));
+            let original = frozen_upload(dir.path(), &state);
+            let op = operation_dir(dir.path(), &state).unwrap();
+            save(&op.join("registered.json"), &original).unwrap();
+            assert!(router
+                .reconcile_registration(dir.path(), &mut state, &original, first)
+                .await
+                .is_err());
+            assert_eq!(
+                op.join("registered.json").exists(),
+                !first || code == "operation_reused"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn lost_create_cancel_refusal_preserves_the_original_watcher() {
+    let dir = tempfile::tempdir().unwrap();
+    let (router, mut state, cloud) = fixture(
+        dir.path(),
+        vec![
+            (200, json!({"id":"same_job","status":"committing"})),
+            (409, json!({"error":{"code":"import_committing"}})),
+        ],
+    );
+    state.server_job = None;
+    state.binding = Some(json!({"gameId":"game"}));
+    let original = frozen_upload(dir.path(), &state);
+    save(
+        &operation_dir(dir.path(), &state)
+            .unwrap()
+            .join("registered.json"),
+        &original,
+    )
+    .unwrap();
+    save(&dir.path().join("state.json"), &state).unwrap();
+    let watcher = tokio::spawn(std::future::pending::<()>());
+    router.0.tasks.lock().unwrap().insert(
+        dir.path().to_owned(),
+        ("aa".into(), watcher.abort_handle(), PLUGIN_ID),
+    );
+    assert_eq!(
+        router
+            .cancel_sync_task(dir.path(), dir.path(), &state.server)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        "FINALIZING"
+    );
+    tokio::task::yield_now().await;
+    assert!(!watcher.is_finished());
+    assert!(router.active(dir.path()));
+    assert_eq!(cloud.calls.lock().unwrap().len(), 2);
+    watcher.abort();
+}
+
+#[tokio::test]
+async fn legacy_replacement_records_absent_import_and_keeps_recaptured_receipt_on_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (router, mut state, cloud) = fixture(
+        dir.path(),
+        vec![(409, json!({"error":{"code":"game_busy"}}))],
+    );
+    state.server_job = None;
+    state.server_status = None;
+    let op = operation_dir(dir.path(), &state).unwrap();
+    let mut original = frozen_upload(dir.path(), &state);
+    original["operationId"] = json!("legacy-operation");
+    original["files"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|f| f["kind"] != "reference");
+    save(&op.join("manifest.json"), &original).unwrap();
+    std::fs::remove_file(op.join("screenshot.json")).unwrap();
+    *router.0.capture_result.lock().unwrap() = Some(Ok(screenshot_tests::frame()));
+    let replacement = router
+        .ensure_screenshot(dir.path(), &mut state, &op, original.clone(), false)
+        .await
+        .unwrap();
+    assert_ne!(replacement["operationId"], original["operationId"]);
+    assert!(state.server_job.is_none());
+    assert!(!op.join("replace-import.json").exists());
+    screenshot::validate_receipt(&state, &op, &replacement).unwrap();
+    let mut restarted: State = load(&dir.path().join("state.json")).unwrap();
+    *router.0.capture_result.lock().unwrap() = Some(Err("must reuse receipt".into()));
+    assert_eq!(
+        router
+            .ensure_screenshot(dir.path(), &mut restarted, &op, replacement.clone(), false)
+            .await
+            .unwrap(),
+        replacement
+    );
+    assert_eq!(cloud.calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn retake_racing_submission_preserves_the_original_image_receipt_and_manifest() {
+    for delete_race in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut replies = vec![
+            (200, json!({"status":"uploading"})),
+            (
+                200,
+                json!({"status":if delete_race {"uploading"} else {"queued"}}),
+            ),
+        ];
+        if delete_race {
+            replies.push((409, json!({"error":{"code":"import_committing"}})));
+        }
+        let (router, mut state, cloud) = fixture(dir.path(), replies);
+        let op = operation_dir(dir.path(), &state).unwrap();
+        let original = frozen_upload(dir.path(), &state);
+        let bytes = std::fs::read(op.join("reference/promo/screenshot.png")).unwrap();
+        let receipt: Value = load(&op.join("screenshot.json")).unwrap();
+        let next = screenshot_tests::frame_with_seed(1);
+        assert_ne!(project::digest(&next), receipt["sha256"]);
+        *router.0.capture_result.lock().unwrap() = Some(Ok(next));
+        assert_eq!(
+            router
+                .ensure_screenshot(dir.path(), &mut state, &op, original.clone(), true)
+                .await
+                .unwrap(),
+            original
+        );
+        assert_eq!(
+            std::fs::read(op.join("reference/promo/screenshot.png")).unwrap(),
+            bytes
+        );
+        assert_eq!(load::<Value>(&op.join("screenshot.json")).unwrap(), receipt);
+        assert_eq!(load::<Value>(&op.join("manifest.json")).unwrap(), original);
+        assert_eq!(
+            json!(state.screenshot.as_ref().unwrap().sha256),
+            receipt["sha256"]
+        );
+        assert_eq!(
+            state.server_status.as_deref(),
+            Some(if delete_race { "committing" } else { "queued" })
+        );
+        assert!(!op.join("replace-import.json").exists());
+        assert_eq!(
+            cloud.calls.lock().unwrap().len(),
+            if delete_race { 3 } else { 2 }
+        );
+    }
+}
+
+#[tokio::test]
+async fn lost_create_cancel_after_restart_automatically_restarts_reconciliation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut replies = vec![
+        (200, json!({"id":"same_job","status":"committing"})),
+        (409, json!({"error":{"code":"import_committing"}})),
+    ];
+    replies.extend(vec![(200, json!({"status":"queued"})); 6]);
+    let (router, mut state, cloud) = fixture(dir.path(), replies);
+    router.0.enabled.store(true, Ordering::SeqCst);
+    let root = dir.path().join("game");
+    std::fs::create_dir_all(&root).unwrap();
+    state.server_job = None;
+    let original = frozen_upload(dir.path(), &state);
+    save(
+        &operation_dir(dir.path(), &state)
+            .unwrap()
+            .join("registered.json"),
+        &original,
+    )
+    .unwrap();
+    save(&dir.path().join("state.json"), &state).unwrap();
+    assert!(!router.active(dir.path()));
+    assert_eq!(
+        router
+            .cancel_sync_task(&root, dir.path(), &state.server)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        "FINALIZING"
+    );
+    let saved: State = load(&dir.path().join("state.json")).unwrap();
+    assert_eq!(saved.server_job.as_deref(), Some("same_job"));
+    assert_eq!(saved.phase, "finalizing");
+    assert!(router.active(dir.path()));
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !cloud
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(call, _)| call.starts_with("GET"))
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(cloud
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(call, _)| call.starts_with("GET")));
+    assert!(router.active(dir.path()));
+    router
+        .0
+        .tasks
+        .lock()
+        .unwrap()
+        .remove(dir.path())
+        .unwrap()
+        .1
+        .abort();
+}
+
+#[tokio::test]
+async fn lost_create_successful_cancel_does_not_register_or_delete_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let (router, mut state, cloud) = fixture(
+        dir.path(),
+        vec![
+            (200, json!({"id":"same_job","status":"uploading"})),
+            (200, json!({"status":"cancelled"})),
+        ],
+    );
+    state.server_job = None;
+    let original = frozen_upload(dir.path(), &state);
+    save(
+        &operation_dir(dir.path(), &state)
+            .unwrap()
+            .join("registered.json"),
+        &original,
+    )
+    .unwrap();
+    save(&dir.path().join("state.json"), &state).unwrap();
+    assert_eq!(
+        router
+            .cancel_sync_task(dir.path(), dir.path(), &state.server)
+            .await
+            .unwrap()
+            .phase,
+        "cancelled"
+    );
+    assert_eq!(cloud.calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn absent_import_cancel_without_a_worker_only_reconciles_once() {
+    for code in ["game_busy", "source_changed", "too_many_imports"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (router, mut state, cloud) = fixture(
+            dir.path(),
+            vec![(
+                if code == "too_many_imports" { 429 } else { 409 },
+                json!({"error":{"code":code}}),
+            )],
+        );
+        state.server_job = None;
+        let original = frozen_upload(dir.path(), &state);
+        save(
+            &operation_dir(dir.path(), &state)
+                .unwrap()
+                .join("registered.json"),
+            &original,
+        )
+        .unwrap();
+        save(&dir.path().join("state.json"), &state).unwrap();
+        assert_eq!(
+            router
+                .cancel_sync_task(dir.path(), dir.path(), &state.server)
+                .await
+                .unwrap()
+                .phase,
+            "cancelled"
+        );
+        assert_eq!(cloud.calls.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn retake_continues_after_lookup_proves_the_original_import_absent() {
+    for code in ["game_busy", "too_many_imports"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (router, mut state, cloud) = fixture(
+            dir.path(),
+            vec![(
+                if code == "too_many_imports" { 429 } else { 409 },
+                json!({"error":{"code":code}}),
+            )],
+        );
+        state.server_job = None;
+        state.server_status = None;
+        let original = frozen_upload(dir.path(), &state);
+        let op = operation_dir(dir.path(), &state).unwrap();
+        save(&op.join("registered.json"), &original).unwrap();
+        save(&op.join("screenshot-required.json"), &true).unwrap();
+        let next = screenshot_tests::frame_with_seed(1);
+        *router.0.capture_result.lock().unwrap() = Some(Ok(next.clone()));
+        router.recapture(dir.path(), &mut state).await.unwrap();
+        assert_eq!(state.phase, "screenshot-ready");
+        assert_eq!(
+            state.screenshot.as_ref().unwrap().sha256.as_deref(),
+            Some(project::digest(&next).as_str())
+        );
+        assert!(state.server_job.is_none());
+        assert_eq!(cloud.calls.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn late_cancel_network_failure_keeps_recovery_and_shows_interrupted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (router, mut state, cloud) = fixture(
+        dir.path(),
+        vec![(200, json!({"status":"cancelled"})), (503, json!({}))],
+    );
+    save(&dir.path().join("state.json"), &state).unwrap();
+    let old = tokio::spawn(std::future::pending::<()>());
+    router.0.tasks.lock().unwrap().insert(
+        dir.path().to_owned(),
+        ("aa".into(), old.abort_handle(), PLUGIN_ID),
+    );
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *cloud.delete_gate.lock().unwrap() = Some(gate.clone());
+    let worker = router.clone();
+    let path = dir.path().to_owned();
+    let server = state.server.clone();
+    let cancel = tokio::spawn(async move { worker.cancel_sync_task(&path, &path, &server).await });
+    cloud.delete_entered.notified().await;
+    state.server_job = Some("late_job".into());
+    save(&dir.path().join("state.json"), &state).unwrap();
+    *cloud.delete_gate.lock().unwrap() = None;
+    gate.notify_one();
+    assert_eq!(cancel.await.unwrap().err().unwrap().code, "NETWORK");
+    let saved: State = load(&dir.path().join("state.json")).unwrap();
+    assert_eq!(saved.server_job.as_deref(), Some("late_job"));
+    assert_eq!(saved.phase, "interrupted");
+    assert!(saved.error.is_some());
+    assert!(!router.active(dir.path()));
+}
+
+#[tokio::test]
+async fn finished_worker_record_still_reconciles_a_create_that_lost_its_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let (router, mut state, cloud) = fixture(
+        dir.path(),
+        vec![
+            (409, json!({"error":{"code":"game_busy"}})),
+            (200, json!({"id":"late_job","status":"uploading"})),
+            (200, json!({"status":"cancelled"})),
+        ],
+    );
+    state.server_job = None;
+    let original = frozen_upload(dir.path(), &state);
+    save(
+        &operation_dir(dir.path(), &state)
+            .unwrap()
+            .join("registered.json"),
+        &original,
+    )
+    .unwrap();
+    save(&dir.path().join("state.json"), &state).unwrap();
+    let worker = tokio::spawn(async {});
+    let handle = worker.abort_handle();
+    worker.await.unwrap();
+    assert!(handle.is_finished());
+    router
+        .0
+        .tasks
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_owned(), ("aa".into(), handle, PLUGIN_ID));
+    assert_eq!(
+        router
+            .cancel_sync_task(dir.path(), dir.path(), &state.server)
+            .await
+            .unwrap()
+            .phase,
+        "cancelled"
+    );
+    let calls = cloud.calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(calls.last().unwrap().0.ends_with("/imports/late_job"));
+    assert!(calls.last().unwrap().0.starts_with("DELETE"));
 }

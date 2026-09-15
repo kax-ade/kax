@@ -16,6 +16,9 @@ mod push;
 #[cfg(test)]
 mod push_tests;
 mod scope;
+mod screenshot;
+#[cfg(test)]
+mod screenshot_tests;
 pub(crate) mod source;
 #[cfg(test)]
 mod source_tests;
@@ -119,6 +122,12 @@ pub struct LocalSyncResult {
 pub struct State {
     #[serde(default)]
     pub language_check: Option<LanguageCheck>,
+    #[serde(default)]
+    pub screenshot: Option<screenshot::ScreenshotState>,
+    #[serde(default)]
+    pub frozen_upload: bool,
+    #[serde(default)]
+    pub upload_conflict: bool,
     pub project_id: String,
     pub build: project::Build,
     pub title: String,
@@ -233,6 +242,9 @@ impl State {
             last_push: None,
             local_sync_result: None,
             language_check: None,
+            screenshot: None,
+            frozen_upload: false,
+            upload_conflict: false,
             phase: "idle".into(),
             error: None,
             log: vec![],
@@ -270,6 +282,8 @@ pub struct Router(Arc<Inner>);
 struct Inner {
     #[cfg(test)]
     fail_language_probe: bool,
+    #[cfg(test)]
+    capture_result: Arc<Mutex<Option<std::result::Result<Vec<u8>, String>>>>,
     plugin_id: &'static str,
     authorizer: Arc<StudioAuthorizer>,
     state_dir: PathBuf,
@@ -303,6 +317,8 @@ impl Router {
         Self(Arc::new(Inner {
             #[cfg(test)]
             fail_language_probe: false,
+            #[cfg(test)]
+            capture_result: Arc::new(Mutex::new(None)),
             plugin_id: PLUGIN_ID,
             authorizer: Arc::new(authorizer),
             state_dir,
@@ -402,7 +418,24 @@ impl Router {
     fn state(&self, root: &Path, dir: &Path, server: &str) -> Result<State> {
         let path = dir.join("state.json");
         if path.exists() {
-            load(&path)
+            let mut state: State = load(&path)?;
+            state.frozen_upload = matches!(state.action.as_str(), "push" | "upload")
+                && !matches!(
+                    state.phase.as_str(),
+                    "idle" | "ready" | "cancelled" | "conflicts"
+                )
+                && operation_dir(dir, &state).is_ok_and(|op| {
+                    if matches!(state.server_status.as_deref(), Some("failed" | "cancelled"))
+                        && load::<Value>(&op.join("manifest.json"))
+                            .is_ok_and(|m| m["mode"] == "source")
+                    {
+                        return false;
+                    }
+                    op.join("manifest.json").exists()
+                        || op.join("frozen-source.json").exists()
+                        || state.action == "upload" && op.join("prepared.json").exists()
+                });
+            Ok(state)
         } else {
             let state = State::new(root, server.into());
             save(&path, &state)?;
@@ -579,6 +612,15 @@ impl Router {
                 "SCOPE_PENDING",
                 "请先确认当前范围，或取消本轮同步后再修改项目配置。",
             ));
+        }
+        if (matches!(
+            call.method.as_str(),
+            "project.configure" | "project.unbind" | "project.bind"
+        ) || call.method == "task.start"
+            && matches!(params["action"].as_str(), Some("upload" | "push" | "pull")))
+            && state.frozen_upload
+        {
+            return Err(fail("TASK_PENDING", "本轮已固定源码、构建和上传配置。请重试当前任务；上传新修改或更改配置前，请先取消本轮任务。"));
         }
         if call.method == "scope.confirm" {
             if !params["choice"].is_null() {
@@ -947,6 +989,15 @@ impl Router {
                 ));
             }
             let action = text(&params, "action")?;
+            if action == "recapture" {
+                if !matches!(state.action.as_str(), "push" | "upload")
+                    || matches!(state.phase.as_str(), "ready" | "idle" | "cancelled")
+                {
+                    return Err(fail("SCREENSHOT_TASK", "没有可重新截图的上传任务。"));
+                }
+                return self.spawn_task(root, dir, state, generation, SyncTask::Recapture);
+            }
+
             if state.phase == "scope" && action != "resume" {
                 return Err(fail(
                     "SCOPE_PENDING",
@@ -969,7 +1020,8 @@ impl Router {
             if matches!(action, "upload" | "push") {
                 ignore::require_upload(&root)?;
             }
-            if (action == "push" || action == "resume" && state.action == "push")
+            if (matches!(action, "upload" | "push") && self.0.plugin_id == PLUGIN_ID
+                || action == "resume" && state.action == "push")
                 && account["capabilities"]["sourcePush"] != true
             {
                 return Err(fail(
@@ -1028,9 +1080,18 @@ impl Router {
                 // operation. A service upgrade must not reinterpret an old manifest.
                 state.ignore_supported = account["capabilities"]["sourceIgnoreVersion"] == 1;
                 state.operation = Some(uuid::Uuid::new_v4().simple().to_string());
-                state.action = action.into();
+                // Preserve the personal no-writeback workflow and legacy task identity.
+                state.action = if action == "upload" && self.0.plugin_id == PLUGIN_ID {
+                    "push"
+                } else {
+                    action
+                }
+                .into();
                 state.local_sync_result = None;
                 state.language_check = None;
+                state.screenshot = None;
+                state.frozen_upload = false;
+                state.upload_conflict = false;
                 state.server_job = None;
                 state.cloud_head = None;
                 state.conflicts.clear();
@@ -1101,6 +1162,7 @@ impl Router {
             }
             let scope_review = matches!(work, SyncTask::ScopeReview(_));
             let result = match work {
+                SyncTask::Recapture => router.recapture(&workdir, &mut state).await,
                 SyncTask::Workflow { resumed } => {
                     router.workflow(&root, &workdir, &mut state, resumed).await
                 }
@@ -1181,6 +1243,7 @@ impl crate::plugins::ServicePlugin for Router {
 // Rule choices can reveal additional cloud .gitignore files. They use the same
 // cancellable task lifetime as synchronization; the final confirm stays local.
 enum SyncTask {
+    Recapture,
     Workflow { resumed: bool },
     ScopeReview(Value),
 }
