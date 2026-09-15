@@ -45,7 +45,7 @@ test.afterEach(async () => {
   for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
 });
 
-async function boot(page: Page, projectOnly: boolean): Promise<void> {
+async function boot(page: Page, projectOnly: boolean, ended = false): Promise<void> {
   test.setTimeout(300_000);
   const cwd = mkdtempSync(join(tmpdir(), "cadre-asset-ui-workspace-"));
   const stateDir = mkdtempSync(join(tmpdir(), "cadre-asset-ui-state-"));
@@ -62,7 +62,7 @@ async function boot(page: Page, projectOnly: boolean): Promise<void> {
 
   daemon = await startDaemon({
     stateDir,
-    fake: { keepOpen: true },
+    fake: { keepOpen: !ended },
   });
   ctl = await control(daemon.url);
   if (projectOnly) {
@@ -78,6 +78,7 @@ async function boot(page: Page, projectOnly: boolean): Promise<void> {
       async () => (await ctl!.sessions()).find((session) => session.sessionId === sessionId)?.name,
       { timeout: 20_000 },
     ).toBe(SESSION_NAME);
+    if (ended) await expect.poll(async () => (await ctl!.sessions()).find((session) => session.sessionId === sessionId)?.status).toBe("ended");
   }
 
   const settings = {
@@ -97,11 +98,11 @@ async function boot(page: Page, projectOnly: boolean): Promise<void> {
 
   const chats = page.getByRole("region", { name: "chats" });
   await expect(chats).toBeVisible({ timeout: 30_000 });
-  if (!projectOnly) await chats.getByRole("button", { name: `open session ${SESSION_NAME}, running,`, exact: false }).click();
+  if (!projectOnly) await chats.getByRole("button", { name: `open session ${SESSION_NAME},`, exact: false }).click();
 }
 
-for (const projectOnly of [false, true]) test(`${projectOnly ? "project without chats" : "session"}: edits and generates 2D resources through the real supervised service`, async ({ page }) => {
-  await boot(page, projectOnly);
+for (const mode of ["session", "project without chats", "ended chat"]) test(`${mode}: edits and generates 2D resources through the real supervised service`, async ({ page }) => {
+  await boot(page, mode === "project without chats", mode === "ended chat");
   await page.getByRole("button", { name: "Plugin Store" }).click();
   const store = page.getByRole("region", { name: "Plugin Store" });
   await store.getByRole("button", { name: "Install 2D Asset Studio" }).click();

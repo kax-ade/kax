@@ -47,15 +47,8 @@ test.describe.serial("plugin tab restore", () => {
    * chat's and correctly outlives it, so this case was asserting the opposite of the product's
    * decision. An empty project list is what leaves this plugin a chat anchor to open.
    *
-   * **Ends at the placeholder, and the reopen half is gone on purpose (#682).** Clicking
-   * "Reopen for …" cannot succeed from here: the affordance is offered whenever the *manifest*
-   * allows project scope (`PluginTabPlaceholder`'s `canReopenForProject`), but the open it performs
-   * is refused unless the directory is a **registered** project (`openPlugin`'s
-   * `projectStillRegistered`) -- and registering this plugin's directory on this machine is what
-   * would have made the Store project-anchor instead, so the two halves cannot both hold. The button is
-   * therefore dead in the one state that reaches it; that is a product defect, reported rather than
-   * asserted either way here. What is left is the part that matters and is real: the tab is not
-   * silently dropped when its chat ends (spec §6, D3).
+   * The directory remains known through the ended chat, so the explicit Reopen action must work
+   * even when nobody registered it as a project. The daemon still authorizes access to the folder.
    */
   test("a chat's tab says the chat ended rather than vanishing with it", async ({ page }) => {
     await gotoScenario(page, "buddy-plugin-pane-chat-anchored");
@@ -89,5 +82,24 @@ test.describe.serial("plugin tab restore", () => {
     expect(after.flatMap((group) => group.typeIds).filter((id) => id === "cadre.pluginEditor")).toHaveLength(1);
     expect(groupOf(after)).toBe(groupOf(before));
     expect(after[groupOf(after)]!.typeIds).toEqual(before[groupOf(before)]!.typeIds);
+
+    await gone.getByRole("button", { name: "Reopen for C:/work/cadre", exact: true }).click();
+    await expect(frame).toBeVisible();
+    await expect(page.locator("[data-cadre-plugin-placeholder]")).toHaveCount(0);
+    await expect(page.locator("[data-cadre-plugin-context]:visible")).toHaveText("Studio Workstation · C:/work/cadre");
+    await expect(frame.contentFrame().locator(".studio2d-footer")).toContainText(/Workspace ready|Source loaded/);
+    await page.screenshot({ path: "screenshots/plugin-ended-chat-reopened.png" });
+  });
+
+  test("the store opens a project-capable plugin after the active chat has ended", async ({ page }) => {
+    await gotoScenario(page, "buddy-plugin-pane-chat-anchored");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__cadreWorkbench!.endSession("session-editor"));
+    await openAssetStudio(page);
+    await expect(page.locator('[data-cadre-plugin-pane] iframe[title="2D Asset Studio"]')).toBeVisible();
+    await expect(page.locator("[data-cadre-plugin-placeholder]")).toHaveCount(0);
+    await expect(page.locator("[data-cadre-plugin-context]:visible")).toHaveText("Studio Workstation · C:/work/cadre");
+    await expect(page.locator('[data-cadre-plugin-pane] iframe').contentFrame().locator(".studio2d-footer")).toContainText(/Workspace ready|Source loaded/);
+    await page.screenshot({ path: "screenshots/plugin-store-ended-chat.png" });
   });
 });
