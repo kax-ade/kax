@@ -729,6 +729,24 @@ describe("PluginStorePage", () => {
     expect(getWorkspaceRoute()?.page).toBe("members");
   });
 
+  it("uses the project when the chat ends while the plugin pane is registering", async () => {
+    const store = seed({ plugins: [enabled(true)], session: true });
+    store.getState().setMachinePlugins("m-1", [enabled(true)], true);
+    let finish!: (api: { open: typeof pluginEditor.open }) => void;
+    pluginEditor.register.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    openPluginStore("m-1");
+    mount(store);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Open Asset Studio" }));
+    act(() => {
+      store.getState().applyEvent({ type: "session.lifecycle", sessionId: SESSION.sessionId, change: "ended",
+        summary: { ...SESSION, status: "ended", state: "dead" } });
+      finish({ open: pluginEditor.open });
+    });
+    await waitFor(() => expect(pluginEditor.open).toHaveBeenCalledTimes(1));
+    expect(pluginEditor.open).toHaveBeenCalledWith(expect.objectContaining({ machineId: "m-1", workspacePath: "/work/game" }), "m-1", "Asset Studio");
+    expect(pluginEditor.open).not.toHaveBeenCalledWith(expect.objectContaining({ sessionId: SESSION.sessionId }), "m-1", "Asset Studio");
+  });
+
   it("serializes editor opening against uninstall for the same plugin", async () => {
     const store = seed({ plugins: [enabled(true)], session: true });
     let finish!: (api: { open: typeof pluginEditor.open }) => void;
