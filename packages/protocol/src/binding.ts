@@ -1653,21 +1653,17 @@ export function reservedCliFlagRefusal(flag: string, vendor: Vendor): string {
  *   changeable by rebind, so a rule keyed on the mode a session happens to start in is a rule that
  *   stops holding the moment somebody switches.
  *
- * Codex is empty, and again as a finding rather than an omission: none of the `args` keys the only
- * codex driver reads — `codex-app-server`, since `codex-sdk` was retired — can switch persistence
- * off. It reads `resumeThreadId` and nothing else, and starts a thread from `cwd`,
- * `approvalPolicy` and an optional `model`, so there is no key here to reserve. What a user's own
- * `~/.codex/config.toml` does is outside this table's reach either way.
+ * Codex also reserves `persistSession: false`: the adapter maps this internal probe option to
+ * `thread/start.ephemeral`. Ordinary sessions must keep their transcript for resume and archive.
  *
- * Gemini is empty for a *third* reason, which is worth separating from Codex's. There is no option
- * intake to smuggle into at all: the ACP client adapter does not spread unmodelled `args` keys into
+ * Gemini has no option intake to smuggle into: the ACP client adapter does not spread args into
  * anything — it builds a `session/new` request out of `cwd` and `mcpServers` and drops the rest —
  * so the second escape hatch this table guards does not exist for it. If that ever changes, this
  * row is where the change has to be answered.
  */
 const RESERVED_ARG_VALUES: Record<Vendor, Readonly<Record<string, (value: unknown) => boolean>>> = {
   claude: { persistSession: (value) => value === false },
-  codex: {},
+  codex: { persistSession: (value) => value === false },
   gemini: {},
 };
 

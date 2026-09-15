@@ -277,6 +277,67 @@ impl MirrorAdapter<TestTail> for CountingAdapter {
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────────────────────
 
+#[tokio::test]
+async fn provider_probes_are_excluded_from_cold_and_cached_discovery() {
+    for vendor in [Vendor::Claude, Vendor::Codex] {
+        for cached in [false, true] {
+            let root = TempDir::new("cadre-probe-mirror-test");
+            let cwd = std::env::temp_dir().join("cadre-probe-Ab12Cd").display().to_string();
+            let path = root.path().join("probe.jsonl");
+            let value = match vendor {
+                Vendor::Claude => serde_json::json!({"cwd": cwd}),
+                _ => serde_json::json!({"payload": {"id": "probe", "cwd": cwd}}),
+            };
+            std::fs::write(&path, value.to_string()).unwrap();
+            let ordinary_path = root.path().join("ordinary.jsonl");
+            let ordinary = match vendor {
+                Vendor::Claude => serde_json::json!({"cwd": "/workspace/cadre-probe-Ab12Cd"}),
+                _ => serde_json::json!({"payload": {"id": "ordinary", "cwd": "/workspace/cadre-probe-Ab12Cd"}}),
+            };
+            std::fs::write(&ordinary_path, ordinary.to_string()).unwrap();
+            let f = build(
+                |adapter| vec![match vendor {
+                    Vendor::Claude => claude_source(&[root.path()], adapter),
+                    _ => codex_source(&[root.path()], adapter),
+                }],
+                Some("relay-binding"), MirrorTuning::default(), None,
+            );
+            if cached {
+                let stat = std::fs::metadata(&path).unwrap();
+                let modified_ms = stat.modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+                f.manager.remember_entry(&path, vendor, stat.len(), modified_ms, Some(&MirrorLocation {
+                    vendor, session_id: "probe".into(), resume_id: "probe".into(), cwd,
+                    parent_session_id: None, parent_tool_call_id: None,
+                })).await;
+            }
+            f.discovery.adopt_recent(64).await;
+            f.discovery.scan_paths([path.clone()]).await;
+            assert_eq!(f.manager.registered_ids(), vec!["ordinary"], "{vendor:?}, cached={cached}");
+            let stat = std::fs::metadata(&path).unwrap();
+            let modified_ms = stat.modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+            assert!(matches!(f.manager.cached_entry(&path, vendor, stat.len(), modified_ms),
+                Some(CachedLocate::Located(_))), "filtering must not erase located metadata");
+            assert_eq!(f.adapter.starts.load(Ordering::SeqCst), 0);
+        }
+    }
+}
+
+#[test]
+fn provider_probes_match_only_scratch_directories_and_accept_temp_root_aliases() {
+    let temp = std::env::temp_dir();
+    assert!(is_provider_probe_cwd(&temp.join("cadre-probe-Ab12Cd").display().to_string()));
+    assert!(is_provider_probe_cwd(&temp.canonicalize().unwrap().join("cadre-probe-Ab12Cd").display().to_string()));
+    for path in [
+        temp.join("cadre-probe-my-project"),
+        temp.join("cadre-probe-"),
+        temp.join("cadre-probe-Ab12Cd/src"),
+        temp.join("projects/cadre-probe-Ab12Cd"),
+        PathBuf::from("/workspace/cadre-probe-Ab12Cd"),
+    ] {
+        assert!(!is_provider_probe_cwd(&path.display().to_string()), "{path:?}");
+    }
+}
+
 fn claude_source(
     roots: &[&Path],
     adapter: Arc<CountingAdapter>,

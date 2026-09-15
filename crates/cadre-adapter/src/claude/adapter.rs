@@ -1078,6 +1078,9 @@ fn claude_options(
     ambient: &serde_json::Map<String, serde_json::Value>,
 ) -> cadre_claude_sdk::ClaudeOptions {
     let mut options = cadre_claude_sdk::ClaudeOptions::new(executable).cwd(&opts.cwd);
+    if opts.args.get("persistSession") == Some(&json!(false)) {
+        options = options.extra_arg("--no-session-persistence");
+    }
     // **Which conversation this is**, and the three daemon-owned args that say so. Read here rather
     // than left to `cliArgs`, because they are refused *in* `cliArgs`
     // (`cadre_protocol::binding::reserved_cli_flags`): the daemon mints the id and derives the
@@ -1145,6 +1148,18 @@ fn claude_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_probes_disable_persistence_but_ordinary_sessions_keep_it() {
+        for persist in [None, Some(true), Some(false)] {
+            let mut opts = SpawnOptions::new(".");
+            if let Some(value) = persist {
+                opts.args.insert("persistSession".into(), json!(value));
+            }
+            let args = claude_options("claude".into(), &opts, &Default::default()).build_args();
+            assert_eq!(args.iter().any(|arg| arg == "--no-session-persistence"), persist == Some(false));
+        }
+    }
 
     /// `SpawnOptions` carrying exactly the daemon-supplied `args` under test. Same helper, same
     /// name, as `crate::pty::adapter`'s — the two argv builders are the two halves of one mapping

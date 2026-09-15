@@ -350,6 +350,7 @@ pub const CONTRACT: &[MethodSpec] = &[
         claims: &[
             Claim::writes(At::Params, "cwd", Shape::Text, "adapter.rs::init"),
             Claim::writes(At::Params, "approvalPolicy", Shape::Text, "adapter.rs::init"),
+            Claim::writes(At::Params, "ephemeral", Shape::Boolean, "adapter.rs::init (provider probes only)"),
             Claim::writes(At::Params, "model", Shape::Text, "adapter.rs::init"),
             Claim::writes(At::Params, "config", Shape::Object, "adapter.rs::init"),
             Claim::reads(At::Result, "thread.id", Shape::Text, "adapter.rs::init"),
