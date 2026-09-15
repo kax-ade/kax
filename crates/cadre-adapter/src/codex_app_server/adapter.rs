@@ -708,6 +708,11 @@ impl CodexAppServerSession {
         let mut params = serde_json::Map::new();
         params.insert("cwd".into(), json!(opts.cwd));
         params.insert("approvalPolicy".into(), json!("on-request"));
+        // Provider probes bypass the session manager; saving their rollouts would cause mirror
+        // discovery (and the vendor's own history UI) to display internal health checks as chats.
+        if opts.args.get("persistSession") == Some(&json!(false)) {
+            params.insert("ephemeral".into(), json!(true));
+        }
         // Omitted entirely when the binding names no model, so a thread started without one is the
         // byte-identical request that shipped before.
         if let Some(model) = &opts.model {
@@ -1464,6 +1469,20 @@ mod tests {
         let mut opts = SpawnOptions::new("/repo");
         opts.mcp_servers = serde_json::from_value(servers).unwrap();
         opts
+    }
+
+    #[tokio::test]
+    async fn provider_probes_are_ephemeral_but_ordinary_threads_keep_the_default() {
+        for persist in [None, Some(true), Some(false)] {
+            let mut opts = SpawnOptions::new("/repo");
+            if let Some(value) = persist {
+                opts.args.insert("persistSession".into(), json!(value));
+            }
+            let (transport, _session, _events) = started(opts, "probe-thread").await;
+            let sent = transport.sent();
+            let start = sent.iter().find(|m| m["method"] == "thread/start").unwrap();
+            assert_eq!(start["params"].get("ephemeral"), (persist == Some(false)).then_some(&json!(true)));
+        }
     }
 
     /// Drain events until one of `kind` arrives, or give up.

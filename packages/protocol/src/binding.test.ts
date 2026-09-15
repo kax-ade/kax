@@ -445,9 +445,10 @@ describe("reservedSpawnArg", () => {
     expect(reservedSpawnArg("claude", inherited)).toBeUndefined();
   });
 
-  it("is per vendor: codex has no persistence toggle to reserve", () => {
-    expect(RESERVED_ARG_KEYS.codex).toEqual([]);
-    expect(reservedSpawnArg("codex", { persistSession: false })).toBeUndefined();
+  it("reserves the internal probe persistence toggle for codex", () => {
+    expect(RESERVED_ARG_KEYS.codex).toEqual(["persistSession"]);
+    expect(reservedSpawnArg("codex", { persistSession: false })).toBe("persistSession");
+    expect(reservedSpawnArg("codex", { persistSession: true })).toBeUndefined();
   });
 
   it("explains that the refusal is about durability, not about the flag being unknown", () => {

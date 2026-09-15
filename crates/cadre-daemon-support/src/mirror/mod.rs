@@ -1494,6 +1494,15 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 loc
             }
         };
+        // Also inspect cached locations: older daemons already indexed these internal transcripts.
+        // Keep the vendor file and located metadata. This heuristic refusal is process-local so
+        // changing the filter later cannot leave a legitimate conversation permanently hidden.
+        if is_provider_probe_cwd(&loc.cwd) {
+            self.state.lock().expect("mirror state")
+                .rejected
+                .insert(path.to_path_buf(), (modified_ms, size));
+            return;
+        }
         {
             let mut state = self.state.lock().expect("mirror state");
             // Re-checked after the `await`, exactly as the TypeScript re-checks after `locate()`:
@@ -2020,6 +2029,28 @@ async fn collect_shards(
         }
     }
     out
+}
+
+/// Legacy provider probes used a tempfile directory with this prefix and six random characters.
+/// Match only immediate children of this machine's temp root, so a similarly named user project
+/// elsewhere remains visible. Canonicalize the parent because macOS vendors record `/private/var`
+/// while `temp_dir()` may use `/var`. The scratch directory itself has already been removed.
+/// Old probes from a different custom temp root are deliberately left alone.
+fn is_provider_probe_cwd(cwd: &str) -> bool {
+    let path = Path::new(cwd);
+    let Some(suffix) = path.file_name().and_then(|s| s.to_str())
+        .and_then(|s| s.strip_prefix("cadre-probe-"))
+    else { return false };
+    if suffix.len() != 6 || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return false;
+    }
+    let Some(parent) = path.parent() else { return false };
+    let temp = std::env::temp_dir();
+    parent == temp
+        || match (parent.canonicalize(), temp.canonicalize()) {
+            (Ok(parent), Ok(temp)) => parent == temp,
+            _ => false,
+        }
 }
 
 /// A `SystemTime` as whole milliseconds since the epoch.
