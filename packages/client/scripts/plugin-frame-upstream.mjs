@@ -53,8 +53,23 @@ const PATCHES = {
  * @param {string} source the upstream client script, verbatim
  */
 export function patchUpstream(frame, source) {
-  const patches = PATCHES[frame === "gear-zero-assets" ? "3d-previewer" : frame];
+  const patches = PATCHES[frame === "gear-zero-assets" ? "3d-previewer" : frame]?.slice();
   if (patches === undefined) throw new Error(`plugin frame: no upstream patch table for ${frame}`);
+  if (frame === "gear-zero-assets") patches.push({
+    // FBXLoader resolves the model before embedded textures finish decoding.
+    from: /          const fbx = await new FBXLoader\(\)\.loadAsync\(url\);\n          root = fbx;/g,
+    to: `          const manager = new THREE.LoadingManager();
+          const texturesReady = new Promise(resolve => { manager.onLoad = resolve; cleanupTasks.push(resolve); });
+          manager.onError = resource => failedResources.add(/^(blob:|data:)/.test(resource) ? "embedded image" : resource.split("/").pop() || resource);
+          const fbx = await new FBXLoader(manager).loadAsync(url);
+          root = fbx;
+          await texturesReady;`,
+    count: 1,
+  }, {
+    from: /      onResize\(\);\n\n      } catch/g,
+    to: "      onResize();\n      container._pbrSnapshot = () => { renderer.setPixelRatio(1); renderer.setSize(320, 240, false); camera.aspect = 4 / 3; frameScene(THREE, camera, controls, root); renderer.render(scene, camera); return renderer.domElement.toDataURL(\"image/png\"); };\n      cleanupTasks.push(() => { delete container._pbrSnapshot; renderer.forceContextLoss(); });\n\n      } catch",
+    count: 1,
+  });
   let out = source;
   for (const { from, to, count } of patches) {
     const seen = [...out.matchAll(from)].length;
