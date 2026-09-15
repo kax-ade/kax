@@ -3,6 +3,58 @@ use std::io::Read;
 
 pub const LANGUAGES: &[&str] = &["zh", "en", "zh-Hant", "es", "ja", "ko"];
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Content {
+    pub language: String,
+    #[serde(default)]
+    pub supported_languages: Vec<String>,
+    pub english_entry: String,
+}
+impl Content {
+    pub fn validate(&self) -> Result<()> {
+        if !LANGUAGES.contains(&self.language.as_str())
+            || self.supported_languages.len() > LANGUAGES.len()
+            || self
+                .supported_languages
+                .iter()
+                .any(|l| !LANGUAGES.contains(&l.as_str()))
+            || !["auto", "none", "index.html", "en/index.html"]
+                .contains(&self.english_entry.as_str())
+        {
+            return Err(fail("LANGUAGE", "内容语言或英文入口配置无效。"));
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Cover {
+    pub mode: String,
+    pub language: Option<String>,
+}
+impl Default for Cover {
+    fn default() -> Self {
+        Self {
+            mode: "preserve".into(),
+            language: None,
+        }
+    }
+}
+impl Cover {
+    pub fn validate(&self) -> Result<()> {
+        if !["preserve", "generate", "screenshot"].contains(&self.mode.as_str())
+            || self
+                .language
+                .as_ref()
+                .is_some_and(|l| !LANGUAGES.contains(&l.as_str()))
+        {
+            return Err(fail("COVER", "封面选项无效。"));
+        }
+        Ok(())
+    }
+}
+
 impl Router {
     pub(super) async fn localize_presentation(
         &self,
