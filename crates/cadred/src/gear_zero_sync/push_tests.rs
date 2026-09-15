@@ -682,6 +682,32 @@ async fn personal_upload_builds_frozen_web_snapshot_without_writing_back() {
 }
 
 #[tokio::test]
+async fn completed_build_is_reused_and_tampering_is_rejected() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, _, root, dir, mut state) = fixture(temp.path());
+    confirm_upload(&router, &root, &dir, &mut state).await;
+    router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap();
+    let op = operation_dir(&dir, &state).unwrap();
+    // A retry after an English check or screenshot error must not run a build
+    // again. Removing its inputs makes accidental rebuilding fail this test.
+    std::fs::remove_dir_all(op.join("merged")).unwrap();
+    let files = router.build_playable(&dir, &mut state, &op).await.unwrap();
+    assert!(files.iter().any(|file| file.path == "index.html"));
+    std::fs::write(op.join("playable/index.html"), "tampered").unwrap();
+    assert_eq!(
+        router
+            .build_playable(&dir, &mut state, &op)
+            .await
+            .unwrap_err()
+            .code,
+        "SNAPSHOT_CHANGED"
+    );
+}
+
+#[tokio::test]
 async fn retry_legacy_validation_failure_reuses_project_and_frozen_source() {
     let temp = tempfile::tempdir().unwrap();
     let (router, cloud, root, dir, mut state) = fixture(temp.path());

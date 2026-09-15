@@ -30,7 +30,7 @@ impl Cloud {
         tokio::time::timeout(timeout, async {
             tokio::time::sleep(Duration::from_secs(delay)).await;
             Ok(HttpResponse {
-                status: 200,
+                status: value["status"].as_u64().unwrap_or(200) as u16,
                 body: serde_json::to_vec(&value).unwrap(),
             })
         })
@@ -156,7 +156,7 @@ async fn scope_metadata_review_can_cancel_or_timeout_without_losing_its_scope() 
         let dir = temp.path().join("sync");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join(".gitignore"), "assets/\n").unwrap();
-        let (router, mut state, cloud) = fixture(temp.path(), vec![(125, json!({}))]);
+        let (router, mut state, cloud) = fixture(temp.path(), vec![(125, json!({})); 3]);
         state.build = project::Build {
             kind: "static".into(),
             output_dir: ".".into(),
@@ -184,6 +184,7 @@ async fn scope_metadata_review_can_cancel_or_timeout_without_losing_its_scope() 
             started_at: 1,
             elapsed_ms: None,
             error_code: None,
+            attempt: 1,
         });
         save(
             &dir.join("aa/source-metadata.json"),
@@ -249,6 +250,7 @@ async fn scope_metadata_review_can_cancel_or_timeout_without_losing_its_scope() 
         } else {
             tokio::time::advance(Duration::from_secs(121)).await;
             while router.active(&dir) {
+                tokio::time::advance(Duration::from_secs(121)).await;
                 tokio::task::yield_now().await;
             }
             let failed: State = load(&dir.join("state.json")).unwrap();
@@ -264,6 +266,64 @@ async fn scope_metadata_review_can_cancel_or_timeout_without_losing_its_scope() 
         assert_eq!(
             std::fs::read_to_string(root.join(".gitignore")).unwrap(),
             "assets/\n"
+        );
+        assert_eq!(
+            cloud.calls.lock().unwrap().len(),
+            if cancel { 1 } else { 3 }
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn transient_source_retry_keeps_the_operation_body_and_frozen_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let body = json!({"commitId":"pinned", "metadataOnly":true, "rulePaths":[".gitignore"]});
+    let (router, mut state, cloud) = fixture(
+        temp.path(),
+        vec![(125, json!({})), (1, json!({"head":"pinned"}))],
+    );
+    state.operation = Some("same-operation".into());
+    let frozen = temp.path().join("same-operation/playable/index.html");
+    std::fs::create_dir_all(frozen.parent().unwrap()).unwrap();
+    std::fs::write(&frozen, "frozen game").unwrap();
+    let result = router
+        .source_api(
+            temp.path(),
+            &mut state,
+            "POST",
+            "/games/game/source",
+            Some(body.clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["head"], "pinned");
+    assert_eq!(state.operation.as_deref(), Some("same-operation"));
+    assert_eq!(state.source_request.unwrap().attempt, 2);
+    assert_eq!(std::fs::read_to_string(frozen).unwrap(), "frozen game");
+    let calls = cloud.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0.body, calls[1].0.body);
+    assert_eq!(calls[0].0.url, calls[1].0.url);
+}
+
+#[tokio::test(start_paused = true)]
+async fn access_and_conflict_errors_are_not_automatically_retried() {
+    for code in ["forbidden", "source_changed"] {
+        let temp = tempfile::tempdir().unwrap();
+        let (router, mut state, cloud) = fixture(
+            temp.path(),
+            vec![(
+                0,
+                json!({"status":409,"error":{"code":code,"message":"stop"}}),
+            )],
+        );
+        assert_eq!(
+            router
+                .source_api(temp.path(), &mut state, "GET", "/games/game/source", None)
+                .await
+                .unwrap_err()
+                .code,
+            code
         );
         assert_eq!(cloud.calls.lock().unwrap().len(), 1);
     }

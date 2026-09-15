@@ -221,7 +221,7 @@ pub(super) async fn capture(
         crate::godot_play::runtime::OwnedChild::new(command.spawn().map_err(io)?).map_err(io)?;
     let status = tokio::time::timeout_at(
         if language_check {
-            tokio::time::Instant::now() + Duration::from_secs(75)
+            tokio::time::Instant::now() + Duration::from_secs(110)
         } else {
             deadline
         },
@@ -1412,17 +1412,19 @@ impl Router {
         state: &mut State,
         op: &Path,
     ) -> Result<()> {
-        phase(
-            dir,
-            state,
-            "language-check",
-            "正在检查游戏启动时是否读取 lang 参数",
-        )?;
+        phase(dir, state, "language-check", "正在检查英文入口与游戏启动")?;
         let mut check = LanguageCheck {
             operation_id: state.operation.clone().unwrap_or_default(),
             read: false,
             error: None,
+            entry: None,
+            ready: false,
+            extra_entry_exists: false,
+            rendition: false,
         };
+        if let Some(content) = &state.content {
+            save(&op.join("language-input.json"), content)?;
+        }
         let result = async {
             #[cfg(test)]
             if self.0.fail_language_probe {
@@ -1446,7 +1448,14 @@ impl Router {
         .await;
         match result {
             Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-                Ok(report) if report["read"].is_boolean() => check.read = report["read"] == true,
+                Ok(report) if report["read"].is_boolean() => {
+                    check.read = report["read"] == true;
+                    check.entry = report["entry"].as_str().map(str::to_owned);
+                    check.ready = report["ready"] == true;
+                    check.extra_entry_exists = report["extraEntryExists"] == true;
+                    check.rendition = report["rendition"] == true;
+                    check.error = report["error"].as_str().map(str::to_owned);
+                }
                 _ => check.error = Some("检查工具未返回有效结果。".into()),
             },
             Err(error) => {
@@ -1463,7 +1472,15 @@ impl Router {
             }
         }
         state.log.push(
-            if check.error.is_some() {
+            if state.content.is_some() {
+                if check.error.is_some() {
+                    "英文入口：加载未通过。"
+                } else if check.ready {
+                    "英文入口：加载通过；请在试玩中确认翻译内容。"
+                } else {
+                    "英文入口：未声明。"
+                }
+            } else if check.error.is_some() {
                 "lang 参数：无法判断。"
             } else if check.read {
                 "lang 参数：启动入口已读取；不验证翻译内容。"
@@ -1475,8 +1492,16 @@ impl Router {
         if let Some(error) = &check.error {
             state.log.push(error.clone());
         }
+        let error = state.content.as_ref().and(check.error.clone());
         state.language_check = Some(check);
-        save(&dir.join("state.json"), state)
+        save(&dir.join("state.json"), state)?;
+        if let Some(error) = error {
+            return Err(fail(
+                "ENGLISH_ENTRY",
+                &format!("英文入口检查未通过：{error}；尚未上传。"),
+            ));
+        }
+        Ok(())
     }
 
     pub(super) async fn build_playable(
@@ -1485,6 +1510,21 @@ impl Router {
         state: &mut State,
         op: &Path,
     ) -> Result<Vec<project::File>> {
+        let frozen = op.join("frozen-playable.json");
+        if frozen.exists() {
+            let files: Vec<project::File> = load(&frozen)?;
+            for file in &files {
+                let bytes = std::fs::read(project::contained(&op.join("playable"), &file.path)?)
+                    .map_err(io)?;
+                if project::digest(&bytes) != file.sha256 || bytes.len() as u64 != file.size {
+                    return Err(fail(
+                        "SNAPSHOT_CHANGED",
+                        "冻结试玩文件已变化，请取消后重新上传。",
+                    ));
+                }
+            }
+            return Ok(files);
+        }
         let merged = op.join("merged");
         let rules = state
             .scope
@@ -1537,6 +1577,7 @@ impl Router {
                 "Web 构建缺少有效的 index.html，尚未上传。",
             ));
         }
+        save(&frozen, &playable)?;
         Ok(playable)
     }
 

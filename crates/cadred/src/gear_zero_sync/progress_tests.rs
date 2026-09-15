@@ -1315,6 +1315,44 @@ async fn source_settings_survive_inspection_and_push_requires_server_capability(
         "HELP_PLUGIN_REQUIRED"
     );
     assert_eq!(cloud.calls.lock().unwrap().len(), 1);
+
+    let path = router.dir(&root, server).join("state.json");
+    let mut state: State = load(&path).unwrap();
+    state.binding = Some(json!({"gameId":"game","title":"Unchanged title"}));
+    state.last_push = Some(json!({"versionId":"v1"}));
+    save(&path, &state).unwrap();
+    let publication = json!({"uploadedVersion":{"id":"v1","number":1},"publishedVersion":null});
+    cloud.replies.lock().unwrap().push_back((
+        200,
+        json!({
+            "title":"Unchanged title", "versionId":"v2", "publication":publication
+        }),
+    ));
+    call.method = "project.inspect".into();
+    call.params = Some(json!({"project":"."}));
+    let reply = router
+        .answer(&call, &Local, router.generation())
+        .await
+        .unwrap();
+    assert_eq!(reply["state"]["publication"], publication);
+    assert!(cloud
+        .calls
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .0
+        .ends_with("/games/game?versionId=v1"));
+    assert_eq!(
+        load::<State>(&path).unwrap().publication,
+        Some(publication.clone())
+    );
+    call.method = "task.poll".into();
+    let polled = router
+        .answer(&call, &Local, router.generation())
+        .await
+        .unwrap();
+    assert_eq!(polled["state"]["publication"], publication);
 }
 
 #[tokio::test]

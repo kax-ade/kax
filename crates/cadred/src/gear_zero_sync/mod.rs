@@ -63,6 +63,7 @@ pub const METHODS: &[&str] = &[
     "help.recover",
     "status",
     "games.list",
+    "games.get",
     "presentation.localize",
     "auth.start",
     "auth.poll",
@@ -122,6 +123,14 @@ pub struct LocalSyncResult {
 pub struct State {
     #[serde(default)]
     pub language_check: Option<LanguageCheck>,
+    #[serde(default)]
+    pub content: Option<presentation::Content>,
+    #[serde(default)]
+    pub cover: presentation::Cover,
+    #[serde(default)]
+    pub publication: Option<Value>,
+    #[serde(default)]
+    pub publication_choices: bool,
     #[serde(default)]
     pub screenshot: Option<screenshot::ScreenshotState>,
     #[serde(default)]
@@ -199,6 +208,14 @@ pub struct LanguageCheck {
     pub operation_id: String,
     pub read: bool,
     pub error: Option<String>,
+    #[serde(default)]
+    pub entry: Option<String>,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub extra_entry_exists: bool,
+    #[serde(default)]
+    pub rendition: bool,
 }
 impl State {
     fn new(root: &Path, server: String) -> Self {
@@ -234,6 +251,10 @@ impl State {
                 .take(40)
                 .collect(),
             presentation: Some(presentation),
+            content: None,
+            cover: Default::default(),
+            publication: None,
+            publication_choices: false,
             configured: false,
             server,
             account_id: None,
@@ -471,6 +492,24 @@ impl Router {
                 .await;
         }
         match call.method.as_str() {
+            "games.get" => {
+                let game = text(&params, "gameId")?;
+                if game.is_empty() || !game.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                {
+                    return Err(fail("GAME_ID", "无效的云端游戏。"));
+                }
+                let mut path = format!("/games/{game}?coverPreview=true");
+                if let Some(version) = params["versionId"].as_str() {
+                    if !version
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                    {
+                        return Err(fail("VERSION_ID", "无效的云端版本。"));
+                    }
+                    path.push_str(&format!("&versionId={version}"));
+                }
+                return self.api(&server, "GET", &path, None, true).await;
+            }
             "presentation.localize" => {
                 return self
                     .localize_presentation(&server, &params, generation)
@@ -692,23 +731,34 @@ impl Router {
                     .filter(|f| !files.iter().any(|n| n.path == f.path))
                     .count();
             let cloud = if let Some(binding) = &state.binding {
-                self.api(
-                    &server,
-                    "GET",
-                    &assistance::route(binding, &format!("/games/{}", text(binding, "gameId")?)),
-                    None,
-                    true,
-                )
-                .await?
+                let mut route =
+                    assistance::route(binding, &format!("/games/{}", text(binding, "gameId")?));
+                if !binding["helpRequestId"].is_string() {
+                    if let Some(version) = state
+                        .last_push
+                        .as_ref()
+                        .and_then(|receipt| receipt["versionId"].as_str())
+                    {
+                        if !version.is_empty()
+                            && version
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                        {
+                            route.push_str(&format!("?versionId={version}"));
+                        }
+                    }
+                }
+                self.api(&server, "GET", &route, None, true).await?
             } else {
                 Value::Null
             };
+            state.publication = cloud.get("publication").cloned();
             if let Some(binding) = state.binding.as_mut() {
                 if cloud["title"].is_string() && binding["title"] != cloud["title"] {
                     binding["title"] = cloud["title"].clone();
-                    save(&dir.join("state.json"), &state)?;
                 }
             }
+            save(&dir.join("state.json"), &state)?;
             return Ok(
                 json!({"state":state,"path":root,"workspaceName":Path::new(&workspace.root).file_name().map(|s| s.to_string_lossy()),"files":files,"gitignores":rules.files,"uploadBlocker":null,"localChanges":changed,"cloudChanged":cloud["head"].as_str()!=state.head.as_deref()}),
             );
@@ -765,6 +815,18 @@ impl Router {
                     value.validate()?;
                     state.presentation = Some(value);
                 }
+            }
+            if let Some(value) = params.get("cover") {
+                let cover: presentation::Cover = serde_json::from_value(value.clone())
+                    .map_err(|_| fail("COVER", "封面选项无效。"))?;
+                cover.validate()?;
+                state.cover = cover;
+            }
+            if let Some(value) = params.get("content") {
+                let content: presentation::Content = serde_json::from_value(value.clone())
+                    .map_err(|_| fail("LANGUAGE", "内容语言配置无效。"))?;
+                content.validate()?;
+                state.content = Some(content);
             }
             state.configured = true;
             save(&dir.join("state.json"), &state)?;
@@ -968,7 +1030,31 @@ impl Router {
                 .binding
                 .as_ref()
                 .ok_or_else(|| fail("UPLOAD_FIRST", "请先上传游戏。"))?;
-            let path = if call.method == "open.room" {
+            let publication;
+            let path = if matches!(params["target"].as_str(), Some("preview" | "public"))
+                && self.0.plugin_id == PLUGIN_ID
+            {
+                let mut route = format!("/games/{}", text(binding, "gameId")?);
+                if let Some(version) = params["versionId"].as_str() {
+                    if version.is_empty()
+                        || !version
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                    {
+                        return Err(fail("VERSION_ID", "无效的云端版本。"));
+                    }
+                    route.push_str(&format!("?versionId={version}"));
+                }
+                publication = self.api(&server, "GET", &route, None, true).await?;
+                text(
+                    &publication["publication"],
+                    if params["target"] == "public" {
+                        "pageUrl"
+                    } else {
+                        "previewUrl"
+                    },
+                )?
+            } else if call.method == "open.room" {
                 text(binding, "roomPath")?
             } else {
                 text(binding, "pageUrl")?
@@ -1079,6 +1165,7 @@ impl Router {
                 // The protocol, like the scope and cloud head, belongs to this
                 // operation. A service upgrade must not reinterpret an old manifest.
                 state.ignore_supported = account["capabilities"]["sourceIgnoreVersion"] == 1;
+                state.publication_choices = account["capabilities"]["publicationChoices"] == 1;
                 state.operation = Some(uuid::Uuid::new_v4().simple().to_string());
                 // Preserve the personal no-writeback workflow and legacy task identity.
                 state.action = if action == "upload" && self.0.plugin_id == PLUGIN_ID {
