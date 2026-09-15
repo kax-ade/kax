@@ -206,6 +206,21 @@ impl Client {
                 ));
             }
             let value: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
+            // This import limit is checked after idempotent operation lookup;
+            // callers must distinguish proven absence from an uncertain timeout.
+            if response.status == 429
+                && method == "POST"
+                && path.starts_with("/games/")
+                && path.ends_with("/imports")
+                && value["error"]["code"] == "too_many_imports"
+            {
+                return Err(fail(
+                    "too_many_imports",
+                    value["error"]["message"]
+                        .as_str()
+                        .unwrap_or("请先取消或完成其他待上传任务。"),
+                ));
+            }
             if response.status == 429 || response.status >= 500 {
                 return Err(fail(
                     "NETWORK",

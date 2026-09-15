@@ -6,6 +6,8 @@ impl Router {
         Self(Arc::new(Inner {
             #[cfg(test)]
             fail_language_probe: self.0.fail_language_probe,
+            #[cfg(test)]
+            capture_result: self.0.capture_result.clone(),
             plugin_id: HELP_PLUGIN_ID,
             authorizer: self.0.authorizer.clone(),
             state_dir: self.0.state_dir.clone(),
@@ -84,15 +86,6 @@ impl Router {
         } else {
             action
         };
-        if self.0.plugin_id == PLUGIN_ID && effective == "upload" {
-            // Resume only the original operation; workflow requires its frozen playable manifest.
-            if action != "resume" || state.operation.is_none() {
-                return Err(fail(
-                    "SOURCE_ONLY",
-                    "请使用构建并上传游戏；旧打包任务仅可按原快照恢复。",
-                ));
-            }
-        }
         if self.0.plugin_id == HELP_PLUGIN_ID && effective == "push" {
             return Err(fail(
                 "HELP_PLAYABLE_REQUIRED",
