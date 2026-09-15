@@ -114,6 +114,15 @@ impl Router {
         let files: Vec<Value> = files.iter().map(|f| json!({"kind":"source","path":f.path,"sha256":f.sha256,"size":f.size,"mode":f.mode}))
             .chain(playable.iter().map(|f| json!({"kind":"playable","path":f.path,"sha256":f.sha256,"size":f.size,"mode":f.mode}))).collect();
         let mut manifest = json!({"mode":"playable","operationId":state.operation,"expectedHead":state.head,"build":state.build,"presentation":state.presentation.as_ref().map(presentation::Presentation::cloud_value),"files":files});
+        if state.publication_choices {
+            manifest["cover"] = json!(state.cover);
+            manifest["content"] = json!(state.content);
+        } else if state.cover.mode != "preserve" {
+            return Err(fail(
+                "SERVER_UPDATE_REQUIRED",
+                "当前云端不支持封面选择，请更新服务端后重试。",
+            ));
+        }
         if let Some(scope) = &state.scope {
             manifest["sourceIgnore"] = scope.manifest();
         }
@@ -183,6 +192,7 @@ impl Router {
         state.source_paths = files.into_iter().map(|f| f.path).collect();
         state.server_job = None;
         state.local_apply_status = None;
+        state.cover = Default::default();
         state.error = None;
         phase(
             dir,

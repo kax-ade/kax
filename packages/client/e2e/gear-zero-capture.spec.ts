@@ -1,7 +1,8 @@
 import { test, expect } from "@playwright/test";
 import { createRequire } from "node:module";
-import { readFile } from "node:fs/promises";
-import { captureGamePage, validateFrame } from "../../../plugins/gear-zero-shared/capture-page.mjs";
+import { readFile, mkdir, writeFile } from "node:fs/promises";
+import { runCapture } from "../../../plugins/gear-zero-shared/capture.mjs";
+import { captureGamePage, observeGame, validateFrame } from "../../../plugins/gear-zero-shared/capture-page.mjs";
 
 const { PNG } = createRequire(new URL("../../../plugins/gear-zero-sync/service.mjs", import.meta.url))("pngjs");
 const canvas = '<style>body{margin:0}</style><canvas width="1280" height="720"></canvas>';
@@ -46,4 +47,44 @@ for (const [name, html, failure] of [
 
 test("screenshot rejects corrupt PNG despite a valid signature", () => {
   expect(() => validateFrame(Buffer.from("89504e470d0a1a0a", "hex"), PNG)).toThrow();
+});
+
+for (const variant of ["native-en", "multilingual-root", "rendition", "missing-script", "missing-wasm", "missing-pck", "loop"] as const) {
+  test(`English frozen entry: ${variant}`, async ({ browser }, info) => {
+    const root = info.outputPath("playable"), report = info.outputPath("language.json");
+    await mkdir(root + "/en", { recursive: true });
+    const native = variant === "native-en", multilingual = variant === "multilingual-root";
+    await writeFile(info.outputPath("language-input.json"), JSON.stringify({ language: native ? "en" : "zh", supportedLanguages: ["zh", "en"], englishEntry: "auto" }));
+    await writeFile(root + "/index.html", `${canvas}<script src="game.js"></script>`);
+    await writeFile(root + "/game.js", paint);
+    if (!native && !multilingual) await writeFile(root + "/en/index.html", variant === "loop" ? '<script>location.replace(location.href)</script>' : `${canvas}<base href="../"><script src="${variant === "missing-script" ? "missing.js" : "game.js"}"></script>${["missing-wasm", "missing-pck"].includes(variant) ? `<script>fetch('missing.${variant.split('-')[1]}')</script>` : ""}`);
+    const contexts: Awaited<ReturnType<typeof browser.newContext>>[] = [];
+    const connection = { connectOverCDP: async () => ({ newContext: async (options: any) => { const context = await browser.newContext(options); contexts.push(context); return context; }, close: async () => { for (const context of contexts) await context.close(); } }) };
+    await runCapture(connection, PNG, root, report, "test-endpoint", "web", true);
+    const result = JSON.parse(await readFile(report, "utf8"));
+    expect(result.entry).toBe(native || multilingual ? "index.html" : "en/index.html");
+    expect(result.rendition).toBe(!native && !multilingual);
+    expect(result.ready).toBe(["native-en", "multilingual-root", "rendition"].includes(variant));
+    if (!result.ready) expect(result.error).toMatch(/HTTP 404|Navigation|navigation|timeout|Timeout|ERR_/);
+  });
+}
+
+test("Godot WebGL2 framebuffer copies count only when presented on the canvas", async ({ page }) => {
+  await page.setContent(canvas);
+  await page.evaluate(observeGame);
+  const result = await page.evaluate(() => {
+    const gl = document.querySelector("canvas")!.getContext("webgl2")!;
+    const framebuffer = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, framebuffer);
+    const returned = gl.blitFramebuffer(0, 0, 1280, 720, 0, 0, 1280, 720, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    const state = (window as any).__cadreFrame;
+    const offscreen = state.draws;
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    gl.blitFramebuffer(0, 0, 1280, 720, 0, 0, 1280, 720, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    const visible = state.draws;
+    (gl.canvas as HTMLCanvasElement).remove();
+    gl.blitFramebuffer(0, 0, 1280, 720, 0, 0, 1280, 720, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    return { offscreen, visible, detached: state.draws, returned };
+  });
+  expect(result).toEqual({ offscreen: 0, visible: 1, detached: 1, returned: undefined });
 });

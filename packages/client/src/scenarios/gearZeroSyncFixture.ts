@@ -41,7 +41,8 @@ export function installGearZeroSyncFixture() {
       if (identity.contributionId === "gear-zero-help.delivery" && state.binding) state.binding.helpRequestId = "help_fixture";
       if (["project.inspect", "task.poll"].includes(method) && project !== (params as { project: string }).project) { project = String((params as { project: string }).project); state.projectId = project; }
       if (method === "task.cancel") { active = false; state.phase = "cancelled"; }
-      if (method === "status") return { ok: true, value: { connected: true, name: "Staging Tester", accountId: "fixture-owner", server: state.server, canAssistRooms: true, sourcePush: true, playableUpload: true, emptyDirectoryDownload: true, environmentSelection: true, capabilities: { roomAssistance: true } } };
+      if (method === "status") return { ok: true, value: { connected: true, name: "Staging Tester", accountId: "fixture-owner", server: state.server, canAssistRooms: true, sourcePush: true, playableUpload: true, emptyDirectoryDownload: true, environmentSelection: true, capabilities: { roomAssistance: true, publicationChoices: 1 } } };
+      if (method === "games.get") return { ok: true, value: { publication: structuredClone(state.publication) } };
       if (method === "help.list") {
         if (helpMode === "error") return { ok: false, error: { code: "NETWORK", message: "测试连接中断，请稍后重试。" } };
         if (helpMode === "loading") await new Promise(resolve => setTimeout(resolve, 2500));
@@ -72,7 +73,7 @@ export function installGearZeroSyncFixture() {
       });
       if (method === "project.excludedStats") return { ok: true, value: { excludedFiles: 38, bytes: 1048576, truncated: false } };
       if (method === "project.bind") state.binding = { gameId: (params as { gameId: string }).gameId, title: "Color Cube", roomPath: "/coop/cube", head: "cloud-head" };
-      if (method === "project.configure") Object.assign(state, { configured: true, title: (params as { title: string }).title, presentation: (params as { presentation: State["presentation"] }).presentation });
+      if (method === "project.configure") Object.assign(state, { configured: true, title: (params as { title: string }).title, presentation: (params as { presentation: State["presentation"] }).presentation, content: (params as State).content, cover: (params as State).cover });
       if (method === "project.unbind") { state.binding = undefined; state.head = undefined; }
       if (method === "task.start") state.phase = "ready";
       if ((method === "project.inspect" || method === "project.configure") && uploadBlocker) return { ok: true, value: { state: structuredClone(state), uploadBlocker } };
