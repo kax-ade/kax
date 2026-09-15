@@ -4,6 +4,71 @@ import { gotoScenario } from "./_ready.js";
 test.use({locale:"zh-CN"});
 test.setTimeout(90_000);
 
+test("models without cloud previews get cached card thumbnails before selection", async ({page}) => {
+  await gotoScenario(page,"buddy-gear-zero-assets-light");
+  const view = page.frameLocator('iframe[title="Asset Library"]');
+  const model = view.getByRole("button",{name:/星环引擎/});
+  await expect.poll(() => model.locator("img").evaluateAll(images => images.some(img => (img as HTMLImageElement).naturalWidth > 0)), {timeout:45000}).toBe(true);
+  expect(await model.locator("img").evaluate(img => [(img as HTMLImageElement).naturalWidth, (img as HTMLImageElement).naturalHeight])).toEqual([320,240]);
+  await expect(view.getByRole("button",{name:/缺少外部资源/})).toContainText("Preview unavailable");
+  await expect(view.locator(".thumbnail-stage")).toHaveCount(0);
+  await model.screenshot({path:"screenshots/gear-zero-assets-generated-thumbnail.png"});
+  const reads = () => page.evaluate(() => window.__gearZeroAssetsFixture!.calls.filter(c => c.startsWith("assets.read:genasset_model:")).length);
+  expect(await reads()).toBe(1);
+  await view.getByRole("button",{name:"Search",exact:true}).click();
+  await expect(model.locator("img")).toBeVisible();
+  expect(await reads()).toBe(1);
+  expect(await page.evaluate(() => window.__gearZeroAssetsFixture!.calls.filter(c => c.startsWith("assets.read:genasset_missing:")).length)).toBe(1);
+  await model.click();
+  await expect(view.locator('[data-rendered="true"] canvas').first()).toBeVisible({timeout:45000});
+});
+
+test("cloud model thumbnails are reused and local generation pauses for the inspector", async ({page}) => {
+  await gotoScenario(page,"buddy-gear-zero-assets-light");
+  const view = page.frameLocator('iframe[title="Asset Library"]');
+  const reset = async (mode: string) => {
+    await page.evaluate(mode => { window.__gearZeroAssetsFixture!.mode = mode; }, mode);
+    await view.getByRole("button",{name:"Reset",exact:true}).click();
+    await expect(view.getByRole("button",{name:"Search",exact:true})).toBeEnabled();
+  };
+  await reset("empty");
+  await expect(view.locator(".asset-card")).toHaveCount(0);
+  await page.evaluate(() => { window.__gearZeroAssetsFixture!.calls = []; });
+  await reset("cloud-model");
+  await expect(view.getByRole("button",{name:/星环引擎/}).locator("img")).toBeVisible();
+  await expect(view.getByRole("button",{name:/缺少外部资源/})).toContainText("Preview unavailable");
+  const calls = await page.evaluate(() => window.__gearZeroAssetsFixture!.calls);
+  expect(calls.filter(c => c.startsWith("assets.read:genasset_model:"))).toHaveLength(1);
+  expect(calls).toContain("thumbnail:genasset_model");
+  await reset("empty");
+  await expect(view.locator(".asset-card")).toHaveCount(0);
+  await page.evaluate(() => { window.__gearZeroAssetsFixture!.holdRead = true; });
+  await reset("normal");
+  await expect.poll(() => page.evaluate(() => !!window.__gearZeroAssetsFixture!.releaseRead)).toBe(true);
+  await view.getByRole("button",{name:/林间精灵/}).click();
+  await expect(view.locator(".image-zoom img")).toBeVisible();
+  await view.locator("body").evaluate(body => {
+    new MutationObserver(records => {
+      if (records.some(r => [...r.addedNodes].some(n => n instanceof Element && n.matches(".thumbnail-stage")))) body.dataset.unexpectedThumbnail = "true";
+    }).observe(body, {childList:true});
+  });
+  await page.evaluate(() => { const f = window.__gearZeroAssetsFixture!; f.holdRead = false; f.releaseRead!(); });
+  // A later preview round-trip on the same bridge lets the released response settle.
+  await view.getByRole("button",{name:/清脆提示音/}).click();
+  await expect(view.locator("audio")).toHaveAttribute("src", /^blob:/);
+  await expect(view.locator("body")).not.toHaveAttribute("data-unexpected-thumbnail", "true");
+  await expect(view.locator(".thumbnail-stage")).toHaveCount(0);
+  await expect(view.getByRole("button",{name:/星环引擎/}).locator("img")).toHaveCount(0);
+  await view.getByRole("button",{name:"Close details",exact:true}).click();
+  await expect(view.getByRole("button",{name:/星环引擎/}).locator("img")).toBeVisible({timeout:45000});
+  await reset("empty");
+  await expect(view.locator(".asset-card")).toHaveCount(0);
+  await reset("read-error");
+  await expect(view.getByRole("button",{name:/星环引擎/})).toContainText("Preview unavailable");
+  await reset("normal");
+  await expect(view.getByRole("button",{name:/星环引擎/}).locator("img")).toBeVisible({timeout:45000});
+});
+
 for (const theme of ["dark","light"]) test(`assets: browse, render animation, import and locate (${theme})`, async ({page}) => {
   await page.setViewportSize({width:1700,height:1100});
   await gotoScenario(page,`buddy-gear-zero-assets-${theme}`);
@@ -130,7 +195,7 @@ test("pagination retains thumbnails; transient status preserves preview; revocat
   const before=await page.evaluate(()=>window.__gearZeroAssetsFixture!.calls.filter(c=>c.startsWith("assets.read:genasset_model:")).length);
   await view.getByRole("button",{name:"Load more",exact:true}).click();
   await expect(view.locator(".asset-card")).toHaveCount(5);
-  await expect(view.locator(".card-art img")).toHaveCount(4);
+  await expect(view.locator(".card-art img")).toHaveCount(3);
   expect(await page.evaluate(()=>window.__gearZeroAssetsFixture!.calls.filter(c=>c.startsWith("assets.read:genasset_model:")).length)).toBe(before);
   await view.getByRole("button",{name:/林间精灵/}).click();
   await expect(view.locator(".image-zoom img")).toBeVisible();
