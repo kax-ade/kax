@@ -3,6 +3,39 @@ import { gotoScenario } from "./_ready.js";
 
 test.use({ locale: "zh-CN" });
 
+for (const width of [1280, 390]) test(`screenshot failure and retry at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width: Math.max(1100, width + 440), height: 1000 });
+  await gotoScenario(page, "buddy-gear-zero-sync");
+  const iframe = page.locator('iframe[title="Gear Zero Sync"]'), view = iframe.contentFrame();
+  await iframe.evaluate((el, width) => { el.style.setProperty("width", `${width}px`, "important"); }, width);
+  await view.locator("#upload-open").click();
+  await page.evaluate(() => window.__gearZeroSyncFixture?.({ action: "push", phase: "interrupted", operation: "screenshot-fixture", serverJob: undefined, serverStatus: null, error: "Loading layer is still visible: Loading…", screenshot: { status: "failed", error: "Loading layer is still visible", sha256: null } }, false));
+  await view.locator("#inspect").click();
+  await expect(view.locator("#task-error")).toContainText("Loading layer");
+  await expect(view.getByRole("button", { name: "重新截图", exact: true })).toBeEnabled();
+  await expect(view.getByRole("button", { name: "重试上传", exact: true })).toBeEnabled();
+  expect(await view.locator("main").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await view.locator("#recapture").scrollIntoViewIfNeeded();
+  await iframe.screenshot({ path: `screenshots/gear-zero-sync-screenshot-failed-${width}.png` });
+  await page.evaluate(() => window.__gearZeroSyncFixture?.({ phase: "capturing", screenshot: { status: "capturing", error: null, sha256: null } }, true));
+  await expect(view.locator("#progress-detail")).toContainText("截取实机画面", { timeout: 10000 });
+  await view.locator("#progress-detail").scrollIntoViewIfNeeded();
+  await iframe.screenshot({ path: `screenshots/gear-zero-sync-capturing-${width}.png` });
+  await page.evaluate(() => window.__gearZeroSyncFixture?.({ phase: "screenshot-ready", error: undefined, screenshot: { status: "ready", error: null, sha256: "same-frozen-frame" } }, false));
+  await expect(view.locator("#phase")).toHaveText("截图就绪 · 等待上传");
+  await expect(view.locator("#cancel")).toBeEnabled();
+  await expect(view.locator("#upload")).toBeHidden();
+  await expect(view.locator("#resume")).toBeEnabled();
+  await expect(view.locator("#recapture")).toBeEnabled();
+  expect(await view.locator("main").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await view.locator("#recapture").scrollIntoViewIfNeeded();
+  await iframe.screenshot({ path: `screenshots/gear-zero-sync-screenshot-ready-${width}.png` });
+  await page.evaluate(() => window.__gearZeroSyncFixture?.({ phase: "interrupted", frozenUpload: true, serverJob: "legacy-job", serverStatus: "failed", screenshot: null }, false));
+  await expect(view.locator("#recapture")).toBeHidden();
+  await expect(view.locator("#resume")).toBeEnabled();
+  await expect(view.locator("#upload")).toBeHidden();
+});
+
 for (const width of [1280, 900, 720, 390]) test(`personal source sync and settings at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width: Math.max(1100, width + 440), height: 1000 });
   await gotoScenario(page, "buddy-gear-zero-sync");

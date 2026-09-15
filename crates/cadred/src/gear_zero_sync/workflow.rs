@@ -4,6 +4,34 @@ use std::time::Duration;
 
 const CHUNK_BYTES: usize = 4 * 1024 * 1024;
 
+fn capture_chrome() -> Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    let candidates = vec![PathBuf::from(
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    )];
+    #[cfg(target_os = "windows")]
+    let candidates: Vec<PathBuf> = ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(|p| PathBuf::from(p).join("Google/Chrome/Application/chrome.exe"))
+        .collect();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let candidates = [
+        "/usr/bin/google-chrome",
+        "/usr/bin/google-chrome-stable",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+    ]
+    .map(PathBuf::from)
+    .to_vec();
+    candidates.into_iter().find(|p| p.is_file()).ok_or_else(|| {
+        fail(
+            "SCREENSHOT_CHROME",
+            "未找到 Chrome，请安装后重新截图；本轮源码与上传配置已保留。",
+        )
+    })
+}
+
 async fn gzip_chunk(data: &[u8], supported: bool) -> Result<Option<Vec<u8>>> {
     use std::io::Write;
     if !supported || data.len() < 1024 {
@@ -35,22 +63,24 @@ pub(super) fn phase(dir: &Path, state: &mut State, name: &str, message: &str) ->
 }
 
 pub(super) fn require_playable_upload(state: &State, manifest: &Value, op: &Path) -> Result<()> {
-    if state.action == "push"
-        && (manifest["mode"] != "playable"
-            || !manifest["files"].as_array().is_some_and(|files| {
-                files.iter().any(|f| {
-                    f["kind"] == "playable"
-                        && f["path"] == "index.html"
-                        && f["size"].as_u64().is_some_and(|n| n > 0)
-                })
-            }))
+    if manifest["mode"] == "source" {
+        return Ok(());
+    }
+    if manifest["mode"] != "playable" && !manifest["mode"].is_null()
+        || !manifest["files"].as_array().is_some_and(|files| {
+            files.iter().any(|f| {
+                f["kind"] == "playable"
+                    && f["path"] == "index.html"
+                    && f["size"].as_u64().is_some_and(|n| n > 0)
+            })
+        })
     {
         return Err(fail(
             "WEB_BUILD_REQUIRED",
             "上传必须包含 Web 构建。请取消旧任务后重新构建并上传游戏。",
         ));
     }
-    if state.action == "push" {
+    {
         let expected: Vec<&Value> = manifest["files"]
             .as_array()
             .unwrap()
@@ -85,12 +115,14 @@ pub(super) fn require_playable_upload(state: &State, manifest: &Value, op: &Path
     Ok(())
 }
 
-async fn capture(
+pub(super) async fn capture(
+    plugin_id: &str,
     state_dir: &Path,
     op: &Path,
     godot: bool,
     language_check: bool,
 ) -> Result<Vec<u8>> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     let node = crate::node_runtime::NodeRuntimeStore::new(
         state_dir,
         Arc::new(crate::http::DaemonHttpTransport::default()),
@@ -103,13 +135,16 @@ async fn capture(
             "请在设置中配置 Node.js 后重新上传以补拍截图。",
         )
     })?;
-    let service = crate::asset_studio::supervisor::configured_service(HELP_PLUGIN_ID);
+    let service = crate::asset_studio::supervisor::configured_service(plugin_id);
     let reference = op.join(if language_check {
         "lang-read.json"
     } else {
-        "reference/promo/screenshot.png"
+        "reference-next/promo/screenshot.png"
     });
     std::fs::create_dir_all(reference.parent().unwrap()).map_err(io)?;
+    if reference.exists() {
+        std::fs::remove_file(&reference).map_err(io)?;
+    }
     let home = op.join("capture-home");
     std::fs::create_dir_all(&home).map_err(io)?;
     let log_path = op.join("capture.log");
@@ -117,7 +152,7 @@ async fn capture(
     let browser_log = std::fs::File::create(op.join("capture-chrome.log")).map_err(io)?;
     // Playwright launches Chrome in a detached process group. Launch it here
     // instead, so dropping this task owns and kills both process groups.
-    let chrome = Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+    let chrome = capture_chrome()?;
     let profile = op.join("capture-profile");
     if profile.exists() {
         std::fs::remove_dir_all(&profile).map_err(io)?;
@@ -184,8 +219,12 @@ async fn capture(
     command.process_group(0);
     let mut child =
         crate::godot_play::runtime::OwnedChild::new(command.spawn().map_err(io)?).map_err(io)?;
-    let status = tokio::time::timeout(
-        Duration::from_secs(if language_check { 75 } else { 120 }),
+    let status = tokio::time::timeout_at(
+        if language_check {
+            tokio::time::Instant::now() + Duration::from_secs(75)
+        } else {
+            deadline
+        },
         child.wait(),
     )
     .await
@@ -200,7 +239,7 @@ async fn capture(
         return Err(fail(
             "SCREENSHOT_FAILED",
             &format!(
-                "实机截图失败，请确认本机已安装 Chrome 后重新上传。{}",
+                "实机截图失败，上传已阻止：{}",
                 std::fs::read_to_string(log_path)
                     .unwrap_or_default()
                     .chars()
@@ -216,12 +255,7 @@ async fn capture(
         }
         return Ok(bytes);
     }
-    if bytes.len() > 8 * 1024 * 1024 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err(fail(
-            "SCREENSHOT_INVALID",
-            "实机截图无效或超过 8 MiB；请重新上传。",
-        ));
-    }
+    screenshot::validate_png(&bytes)?;
     Ok(bytes)
 }
 async fn command(
@@ -759,13 +793,17 @@ esac
         let dir = tempfile::tempdir().unwrap();
         web_capture_fixture(dir.path());
         std::fs::write(dir.path().join("playable/index.html"), r#"<html lang="en"><h1>English loading page</h1><script>window.unused = () => new URLSearchParams(location.search).get('lang'); setTimeout(() => window.unused(), 20);</script>"#).unwrap();
-        let bytes = capture(dir.path(), dir.path(), false, true).await.unwrap();
+        let bytes = capture(PLUGIN_ID, dir.path(), dir.path(), false, true)
+            .await
+            .unwrap();
         assert_eq!(
             serde_json::from_slice::<Value>(&bytes).unwrap(),
             json!({"read":true})
         );
         std::fs::write(dir.path().join("playable/index.html"), r#"<html lang="en"><h1>English loading page</h1><script>window.unused = () => new URLSearchParams(location.search).get('lang');</script>"#).unwrap();
-        let bytes = capture(dir.path(), dir.path(), false, true).await.unwrap();
+        let bytes = capture(PLUGIN_ID, dir.path(), dir.path(), false, true)
+            .await
+            .unwrap();
         assert_eq!(
             serde_json::from_slice::<Value>(&bytes).unwrap(),
             json!({"read":false})
@@ -777,7 +815,9 @@ esac
     async fn chrome_capture_accepts_a_permanent_web_status_hud() {
         let dir = tempfile::tempdir().unwrap();
         web_capture_fixture(dir.path());
-        let bytes = capture(dir.path(), dir.path(), false, false).await.unwrap();
+        let bytes = capture(PLUGIN_ID, dir.path(), dir.path(), false, false)
+            .await
+            .unwrap();
         assert!(bytes.len() > 30000);
         assert_eq!(&bytes[16..24], &[0, 0, 5, 0, 0, 0, 2, 208]);
     }
@@ -788,7 +828,7 @@ esac
         let dir = tempfile::tempdir().unwrap();
         web_capture_fixture(dir.path());
         let op = dir.path().to_owned();
-        let task = tokio::spawn(async move { capture(&op, &op, false, false).await });
+        let task = tokio::spawn(async move { capture(PLUGIN_ID, &op, &op, false, false).await });
         tokio::time::timeout(Duration::from_secs(25), async {
             while !dir
                 .path()
@@ -1344,18 +1384,13 @@ impl Router {
                 })?;
             let source =
                 project::scan_scoped(&merged, &state.build, false, &state.source_paths, &rules)?;
-            let mut files:Vec<Value>=source.iter().map(|f|json!({"kind":"source","path":f.path,"sha256":f.sha256,"size":f.size,"mode":f.mode}))
+            let files:Vec<Value>=source.iter().map(|f|json!({"kind":"source","path":f.path,"sha256":f.sha256,"size":f.size,"mode":f.mode}))
                 .chain(playable.iter().map(|f|json!({"kind":"playable","path":f.path,"sha256":f.sha256,"size":f.size}))).collect();
-            phase(dir, state, "capturing", "正在截取 1280 × 720 实机参考画面")?;
-            match capture(&self.0.state_dir, &op, state.build.kind == "godot", false).await {
-                Ok(bytes) => files.push(json!({"kind":"reference","path":"promo/screenshot.png","sha256":project::digest(&bytes),"size":bytes.len()})),
-                Err(error) => { state.log.push(format!("{} 上传和试玩将继续；封面暂停生成。可重新上传以重试截图。", error.message)); }
-            }
             let help_id = state
                 .binding
                 .as_ref()
                 .and_then(|b| b["helpRequestId"].as_str());
-            let mut value = json!({"operationId":state.operation,"expectedHead":state.cloud_head.as_ref().or(state.head.as_ref()),"build":state.build,
+            let mut value = json!({"mode":"playable","operationId":state.operation,"expectedHead":state.cloud_head.as_ref().or(state.head.as_ref()),"build":state.build,
                 "presentation":if help_id.is_some() { None } else { state.presentation.as_ref().map(presentation::Presentation::cloud_value) },"files":files});
             if let Some(id) = help_id {
                 value["helpRequestId"] = json!(id);
@@ -1363,6 +1398,7 @@ impl Router {
             if let Some(scope) = &state.scope {
                 value["sourceIgnore"] = scope.manifest();
             }
+            save(&op.join("screenshot-required.json"), &true)?;
             save(&manifest_path, &value)?;
             value
         };
@@ -1398,7 +1434,14 @@ impl Router {
                     "当前平台暂不支持 lang 参数自动检查。",
                 ));
             }
-            capture(&self.0.state_dir, op, state.build.kind == "godot", true).await
+            capture(
+                self.0.plugin_id,
+                &self.0.state_dir,
+                op,
+                state.build.kind == "godot",
+                true,
+            )
+            .await
         }
         .await;
         match result {
@@ -1474,7 +1517,12 @@ impl Router {
             config.get("godotPath").and_then(Value::as_str),
         )
         .await?;
-        let playable = project::scan(&output, &state.build, true, &state.source_paths)?;
+        // A source-controlled promo image must not compete with the fresh
+        // reference at the same version asset path. Capture the final tree.
+        let playable: Vec<_> = project::scan(&output, &state.build, true, &state.source_paths)?
+            .into_iter()
+            .filter(|f| !f.path.eq_ignore_ascii_case("promo/screenshot.png"))
+            .collect();
         let destination = op.join("playable");
         if destination.exists() {
             std::fs::remove_dir_all(&destination).map_err(io)?;
@@ -1500,10 +1548,14 @@ impl Router {
         op: &Path,
         manifest: Value,
     ) -> Result<()> {
+        let manifest = self
+            .ensure_screenshot(dir, state, op, manifest, false)
+            .await?;
         let server = state.server.clone();
         let merged = op.join("merged");
         if state.binding.is_none() || state.server_job.is_none() {
             require_playable_upload(state, &manifest, op)?;
+            screenshot::validate_receipt(state, op, &manifest)?;
             ignore::validate_upload(
                 &merged,
                 &state.build,
@@ -1517,7 +1569,6 @@ impl Router {
             state.binding=Some(self.api(&server,"POST","/projects",Some(json!({"localProjectId":state.project_id,"title":state.title,"build":state.build,"presentation":manifest["presentation"]})),true).await?);
             save(&dir.join("state.json"), state)?;
         }
-        let game = text(state.binding.as_ref().unwrap(), "gameId")?.to_owned();
         if state.server_job.is_none() {
             // Imports already replace the source tree. Older frozen manifests
             // contain this unsupported flag; omit it without changing the snapshot.
@@ -1525,17 +1576,9 @@ impl Router {
             if let Some(fields) = request.as_object_mut() {
                 fields.remove("replaceSource");
             }
-            let answer = self
-                .api(
-                    &server,
-                    "POST",
-                    &format!("/games/{game}/imports"),
-                    Some(request),
-                    true,
-                )
+            save(&op.join("registered.json"), &request)?;
+            self.reconcile_registration(dir, state, &request, true)
                 .await?;
-            state.server_job = Some(text(&answer, "id")?.into());
-            save(&dir.join("state.json"), state)?;
         }
         let job = state.server_job.as_ref().unwrap().clone();
         let files_done = state
@@ -1550,6 +1593,7 @@ impl Router {
         };
         if current["status"] == "uploading" {
             require_playable_upload(state, &manifest, op)?;
+            screenshot::validate_receipt(state, op, &manifest)?;
             ignore::validate_upload(
                 &merged,
                 &state.build,

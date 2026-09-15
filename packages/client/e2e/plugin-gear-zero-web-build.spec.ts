@@ -21,7 +21,7 @@ for (const width of [1280, 720, 390]) for (const status of ["building", "failed"
     }, status === "building"), status);
     if (status === "building") {
       await expect(view.locator("#progress-card")).toBeVisible();
-      await expect(view.locator("#upload-summary")).toHaveText("Web 构建通过后才会上传源码与试玩文件");
+      await expect(view.locator("#upload-summary")).toHaveText("Web 构建和实机截图通过后才会上传文件");
       await expect(view.locator("#progress-timing")).toContainText("已用时 1 分");
       await expect(view.locator("#cancel")).toBeVisible();
     } else if (status === "failed") {

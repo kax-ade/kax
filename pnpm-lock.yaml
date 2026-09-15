@@ -527,6 +527,9 @@ importers:
       playwright-core:
         specifier: 1.62.1
         version: 1.62.1
+      pngjs:
+        specifier: 7.0.0
+        version: 7.0.0
     devDependencies:
       jsdom:
         specifier: ^24.0.0
@@ -537,6 +540,12 @@ importers:
       '@cadre/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
+      playwright-core:
+        specifier: 1.62.1
+        version: 1.62.1
+      pngjs:
+        specifier: 7.0.0
+        version: 7.0.0
     devDependencies:
       jsdom:
         specifier: ^24.0.0

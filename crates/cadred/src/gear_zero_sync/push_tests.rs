@@ -147,17 +147,22 @@ impl HttpTransport for Cloud {
                         }})).unwrap(),
                     });
                 }
-                assert_eq!(manifest["mode"], "playable");
+                assert!(matches!(
+                    manifest["mode"].as_str(),
+                    Some("source" | "playable")
+                ));
                 assert!(manifest["files"]
                     .as_array()
                     .unwrap()
                     .iter()
                     .any(|f| f["kind"] == "source" && f["path"] == "index.html"));
-                assert!(manifest["files"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|f| f["kind"] == "playable" && f["path"] == "index.html"));
+                if manifest["mode"] == "playable" {
+                    assert!(manifest["files"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|f| f["kind"] == "playable" && f["path"] == "index.html"));
+                }
                 *self.manifest.lock().unwrap() = manifest;
                 json!({"id":"job_source","status":"uploading"})
             }
@@ -274,6 +279,7 @@ pub(super) fn fixture(temp: &Path) -> (Router, Arc<Cloud>, PathBuf, PathBuf, Sta
     let mut router = Router::new(auth, temp.join("daemon"));
     // Test advisory failure without launching Node or Chrome on any platform.
     Arc::get_mut(&mut router.0).unwrap().fail_language_probe = true;
+    *router.0.capture_result.lock().unwrap() = Some(Ok(screenshot_tests::frame()));
     Arc::get_mut(&mut router.0).unwrap().http = cloud.clone();
     router
         .put_secret(SERVER, "token", Some("test-token".into()))
@@ -295,6 +301,138 @@ async fn confirm_upload(router: &Router, root: &Path, dir: &Path, state: &mut St
         .confirm_scope(root, dir, state, &json!({"revision":revision}))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn screenshot_failure_blocks_every_upload_then_recapture_and_restart_keep_frozen_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, cloud, root, dir, mut state) = fixture(temp.path());
+    confirm_upload(&router, &root, &dir, &mut state).await;
+    *router.0.capture_result.lock().unwrap() = Some(Err("Loading layer is still visible".into()));
+    cloud.calls.lock().unwrap().clear();
+    let error = router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "SCREENSHOT_FAILED");
+    assert!(cloud.calls.lock().unwrap().is_empty());
+    assert!(state.server_job.is_none());
+    assert!(state.binding.is_none());
+    let operation = state.operation.clone();
+    let op = operation_dir(&dir, &state).unwrap();
+    let frozen = std::fs::read(op.join("playable/index.html")).unwrap();
+    std::fs::write(root.join("index.html"), "new local changes").unwrap();
+    state.phase = "interrupted".into();
+    save(&dir.join("state.json"), &state).unwrap();
+    let mut restarted: State = load(&dir.join("state.json")).unwrap();
+    *router.0.capture_result.lock().unwrap() = Some(Ok(screenshot_tests::frame()));
+    router.recapture(&dir, &mut restarted).await.unwrap();
+    assert_eq!(restarted.phase, "screenshot-ready");
+    assert!(
+        cloud.calls.lock().unwrap().is_empty(),
+        "recapture must wait for upload"
+    );
+    assert_eq!(
+        std::fs::read(op.join("playable/index.html")).unwrap(),
+        frozen
+    );
+    assert_eq!(
+        std::fs::read(root.join("index.html")).unwrap(),
+        b"new local changes"
+    );
+    // A successful retry must use the existing receipt, not run another capture.
+    *router.0.capture_result.lock().unwrap() = Some(Err("should not capture again".into()));
+    router
+        .workflow(&root, &dir, &mut restarted, true)
+        .await
+        .unwrap();
+    assert_eq!(restarted.phase, "ready");
+    assert_eq!(restarted.operation, operation);
+    let manifest = cloud.manifest.lock().unwrap();
+    let references: Vec<_> = manifest["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["kind"] == "reference")
+        .collect();
+    assert_eq!(references.len(), 1);
+    assert_eq!(references[0]["path"], "promo/screenshot.png");
+    let bytes = std::fs::read(op.join("reference/promo/screenshot.png")).unwrap();
+    assert_eq!(references[0]["sha256"], project::digest(&bytes));
+    assert_eq!(
+        restarted.last_push.as_ref().unwrap()["versionId"],
+        "version_web"
+    );
+}
+
+#[tokio::test]
+async fn stale_screenshot_and_changed_snapshot_cannot_reach_import_creation() {
+    for corruption in ["old-operation", "png", "source", "playable"] {
+        let temp = tempfile::tempdir().unwrap();
+        let (router, cloud, root, dir, mut state) = fixture(temp.path());
+        confirm_upload(&router, &root, &dir, &mut state).await;
+        *router.0.capture_result.lock().unwrap() = Some(Err("not yet".into()));
+        assert!(router
+            .workflow(&root, &dir, &mut state, true)
+            .await
+            .is_err());
+        let op = operation_dir(&dir, &state).unwrap();
+        *router.0.capture_result.lock().unwrap() = Some(Ok(screenshot_tests::frame()));
+        router.recapture(&dir, &mut state).await.unwrap();
+        match corruption {
+            "old-operation" => {
+                let mut receipt: Value = load(&op.join("screenshot.json")).unwrap();
+                receipt["operationId"] = json!("old-version");
+                save(&op.join("screenshot.json"), &receipt).unwrap();
+            }
+            "png" => std::fs::write(
+                op.join("reference/promo/screenshot.png"),
+                b"\x89PNG\r\n\x1a\n",
+            )
+            .unwrap(),
+            "source" => std::fs::write(op.join("merged/index.html"), b"changed").unwrap(),
+            _ => std::fs::write(op.join("playable/index.html"), b"changed").unwrap(),
+        }
+        *router.0.capture_result.lock().unwrap() = Some(Err("capture unavailable".into()));
+        cloud.calls.lock().unwrap().clear();
+        assert!(
+            router
+                .workflow(&root, &dir, &mut state, true)
+                .await
+                .is_err(),
+            "{corruption}"
+        );
+        assert!(cloud.calls.lock().unwrap().is_empty(), "{corruption}");
+    }
+}
+
+#[tokio::test]
+async fn a_source_promo_image_cannot_replace_the_new_playable_reference() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, cloud, root, dir, mut state) = fixture(temp.path());
+    std::fs::create_dir_all(root.join("promo")).unwrap();
+    std::fs::write(root.join("promo/screenshot.png"), b"old version screenshot").unwrap();
+    confirm_upload(&router, &root, &dir, &mut state).await;
+    router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap();
+    let manifest = cloud.manifest.lock().unwrap();
+    let files = manifest["files"].as_array().unwrap();
+    assert!(files
+        .iter()
+        .any(|f| f["kind"] == "source" && f["path"] == "promo/screenshot.png"));
+    assert!(!files
+        .iter()
+        .any(|f| f["kind"] == "playable" && f["path"] == "promo/screenshot.png"));
+    assert!(files
+        .iter()
+        .any(|f| f["kind"] == "reference"
+            && f["sha256"] == project::digest(&screenshot_tests::frame())));
+    assert_eq!(
+        std::fs::read(root.join("promo/screenshot.png")).unwrap(),
+        b"old version screenshot"
+    );
 }
 
 #[tokio::test]
@@ -357,14 +495,15 @@ async fn upload_gzip_negotiates_each_destination_and_preserves_snapshot_bytes() 
             encoded.len(),
             if supported {
                 if resumed {
-                    2
+                    3
                 } else {
-                    6 + if signed { 0 } else { 2 }
+                    7 + if signed { 0 } else { 2 }
                 }
             } else {
                 0
             }
         );
+        let screenshot = screenshot_tests::frame();
         for request in &encoded {
             assert!(request.url.starts_with(SERVER));
             assert!(request
@@ -375,7 +514,9 @@ async fn upload_gzip_negotiates_each_destination_and_preserves_snapshot_bytes() 
             let index: usize = parts[parts.len() - 3].parse().unwrap();
             let chunk: usize = parts.last().unwrap().parse().unwrap();
             let file = &manifest["files"][index];
-            let original = if file["path"] == "game.wasm" {
+            let original = if file["kind"] == "reference" {
+                &screenshot
+            } else if file["path"] == "game.wasm" {
                 &wasm
             } else if file["path"] == "small.js" {
                 &small
@@ -530,7 +671,7 @@ async fn personal_upload_builds_frozen_web_snapshot_without_writing_back() {
             .as_array()
             .unwrap()
             .len(),
-        4
+        5
     );
     assert_eq!(state.binding.as_ref().unwrap()["versionId"], "version_web");
     assert!(operation_dir(&dir, &state)
@@ -749,6 +890,20 @@ async fn source_change_at_complete_releases_rejected_job_and_preserves_local_edi
     );
     assert!(state.server_job.is_none());
     assert_eq!(state.server_status.as_deref(), Some("failed"));
+    assert!(state.upload_conflict);
+    cloud.calls.lock().unwrap().clear();
+    assert_eq!(
+        router
+            .workflow(&root, &dir, &mut state, true)
+            .await
+            .unwrap_err()
+            .code,
+        "SOURCE_CHANGED"
+    );
+    assert!(
+        cloud.calls.lock().unwrap().is_empty(),
+        "a stale base must not create another import"
+    );
     assert!(state.last_push.is_none());
     assert_eq!(
         std::fs::read(root.join("index.html")).unwrap(),
@@ -789,54 +944,51 @@ async fn invalid_godot_web_config_blocks_sync_before_remote_mutation() {
 }
 
 #[tokio::test]
-async fn old_source_only_operations_cannot_upload_but_ready_jobs_can_reconcile() {
-    let temp = tempfile::tempdir().unwrap();
-    let (router, cloud, root, dir, mut state) = fixture(temp.path());
-    confirm_upload(&router, &root, &dir, &mut state).await;
-    cloud.reject_import_once.store(true, Ordering::SeqCst);
-    assert!(router
-        .workflow(&root, &dir, &mut state, true)
-        .await
-        .is_err());
-    let path = operation_dir(&dir, &state).unwrap().join("manifest.json");
-    let mut manifest: Value = load(&path).unwrap();
-    manifest["mode"] = json!("source");
-    manifest["files"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|f| f["kind"] == "source");
-    save(&path, &manifest).unwrap();
-    let original = std::fs::read(&path).unwrap();
-    for job in [None, Some("job_source".into())] {
-        state.server_job = job;
-        cloud.calls.lock().unwrap().clear();
-        let error = router
+async fn old_source_only_operations_resume_the_original_manifest_without_screenshot() {
+    for existing_job in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let (router, cloud, root, dir, mut state) = fixture(temp.path());
+        confirm_upload(&router, &root, &dir, &mut state).await;
+        *router.0.capture_result.lock().unwrap() = Some(Err("capture unavailable".into()));
+        assert!(router
             .workflow(&root, &dir, &mut state, true)
             .await
-            .unwrap_err();
-        assert_eq!(error.code, "WEB_BUILD_REQUIRED");
-        assert!(cloud
-            .calls
-            .lock()
+            .is_err());
+        let path = operation_dir(&dir, &state).unwrap().join("manifest.json");
+        let mut manifest: Value = load(&path).unwrap();
+        manifest["mode"] = json!("source");
+        manifest.as_object_mut().unwrap().remove("sourceIgnore");
+        state.scope = None;
+        state.ignore_supported = false;
+        manifest["files"]
+            .as_array_mut()
             .unwrap()
-            .iter()
-            .all(|c| c.starts_with("GET")));
+            .retain(|f| f["kind"] == "source");
+        save(&path, &manifest).unwrap();
+        let op = path.parent().unwrap();
+        for marker in ["screenshot-required.json", "frozen-source.json"] {
+            std::fs::remove_file(op.join(marker)).unwrap();
+        }
+        std::fs::remove_dir_all(op.join("playable")).unwrap();
+        state.screenshot = None;
+        state.phase = "interrupted".into();
+        if existing_job {
+            state.binding = Some(json!({"gameId":"game_source"}));
+            state.server_job = Some("job_source".into());
+            *cloud.manifest.lock().unwrap() = manifest.clone();
+        }
+        save(&dir.join("state.json"), &state).unwrap();
+        let mut state: State = load(&dir.join("state.json")).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        router
+            .workflow(&root, &dir, &mut state, true)
+            .await
+            .unwrap();
+        assert_eq!(state.phase, "ready");
         assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(*cloud.manifest.lock().unwrap(), manifest);
+        assert!(state.last_push.as_ref().unwrap()["versionId"].is_null());
     }
-    cloud.ready.store(true, Ordering::SeqCst);
-    router
-        .workflow(&root, &dir, &mut state, true)
-        .await
-        .unwrap();
-    assert_eq!(state.phase, "ready");
-    assert!(state.binding.as_ref().unwrap()["versionId"].is_null());
-    assert!(state.log.last().unwrap().contains("尚未构建试玩"));
-    assert!(cloud
-        .calls
-        .lock()
-        .unwrap()
-        .iter()
-        .all(|c| c.starts_with("GET")));
 }
 
 #[tokio::test]
@@ -891,4 +1043,47 @@ async fn successful_build_command_cannot_reuse_tracked_old_web_output() {
         std::fs::read_to_string(root.join("dist/index.html")).unwrap(),
         "<h1>Old output</h1>"
     );
+}
+
+#[tokio::test]
+async fn fresh_bound_upload_marks_capture_before_import_and_never_replaces_a_legacy_job() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, cloud, root, dir, mut state) = fixture(temp.path());
+    confirm_upload(&router, &root, &dir, &mut state).await;
+    state.binding = Some(json!({"gameId":"game_source"}));
+    *router.0.capture_result.lock().unwrap() = Some(Err("must capture before import".into()));
+    cloud.calls.lock().unwrap().clear();
+    assert_eq!(
+        router
+            .workflow(&root, &dir, &mut state, true)
+            .await
+            .unwrap_err()
+            .code,
+        "SCREENSHOT_FAILED"
+    );
+    let op = operation_dir(&dir, &state).unwrap();
+    assert!(op.join("screenshot-required.json").exists());
+    assert!(cloud
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|call| call.starts_with("GET")));
+    *router.0.capture_result.lock().unwrap() = Some(Ok(screenshot_tests::frame()));
+    router
+        .workflow(&root, &dir, &mut state, true)
+        .await
+        .unwrap();
+    assert_eq!(state.phase, "ready");
+    let calls = cloud.calls.lock().unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| *call == "POST /games/game_source/imports")
+            .count(),
+        1
+    );
+    assert!(!calls
+        .iter()
+        .any(|call| call.starts_with("DELETE") || call == "POST /projects"));
 }

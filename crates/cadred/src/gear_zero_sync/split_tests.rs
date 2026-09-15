@@ -128,7 +128,7 @@ fn native_admission_checks_package_contribution_and_assistance_binding() {
     assert!(help.authorize_project(&state, "task.start").is_ok());
     assert!(sync.authorize_project(&state, "task.start").is_err());
     assert!(sync.authorize_project(&state, "task.poll").is_ok());
-    assert!(sync.authorize_action(&state, "upload").is_err());
+    assert!(sync.authorize_action(&state, "upload").is_ok()); // Project admission rejects the help binding above.
     assert!(help.authorize_action(&state, "push").is_err());
     state.action = "upload".into();
     state.server_job = Some("legacy".into());

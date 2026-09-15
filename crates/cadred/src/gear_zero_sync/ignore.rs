@@ -223,6 +223,28 @@ pub fn validate_upload(
     manifest: &serde_json::Value,
     scope: Option<&super::scope::Scope>,
 ) -> Result<()> {
+    if manifest["mode"] == "source" && manifest["sourceIgnore"].is_null() {
+        // Old source-only imports keep the protocol they were created with.
+        // Verify the frozen files without introducing today's ignore contract.
+        let files = manifest["files"]
+            .as_array()
+            .ok_or_else(|| fail("MANIFEST", "源码清单损坏。"))?;
+        let mut expected: Vec<project::File> = files
+            .iter()
+            .filter(|f| f["kind"] == "source")
+            .map(|f| {
+                serde_json::from_value(f.clone()).map_err(|_| fail("MANIFEST", "源码清单损坏。"))
+            })
+            .collect::<Result<_>>()?;
+        expected.sort_by(|a, b| a.path.cmp(&b.path));
+        if expected != project::scan_scoped(root, build, false, tracked, &Rules::default())? {
+            return Err(fail(
+                "SNAPSHOT_CHANGED",
+                "旧源码任务的冻结文件已变化，请恢复原快照后重试。",
+            ));
+        }
+        return Ok(());
+    }
     let check = || {
         require_upload(root)?;
         let rules = Rules::read_for(root, build, tracked)?;
