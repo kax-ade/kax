@@ -67,7 +67,7 @@ export function patchUpstream(frame, source) {
     count: 1,
   }, {
     from: /      onResize\(\);\n\n      } catch/g,
-    to: "      onResize();\n      container._pbrSnapshot = () => { renderer.setPixelRatio(1); renderer.setSize(320, 240, false); camera.aspect = 4 / 3; frameScene(THREE, camera, controls, root); renderer.render(scene, camera); return renderer.domElement.toDataURL(\"image/png\"); };\n      cleanupTasks.push(() => { delete container._pbrSnapshot; renderer.forceContextLoss(); });\n\n      } catch",
+    to: "      onResize();\n      container._pbrSnapshot = () => { renderer.setPixelRatio(1); renderer.setSize(320, 240, false); camera.aspect = 4 / 3; root.updateMatrixWorld(true); root.traverse(object => { if (object.isSkinnedMesh) { object.computeBoundingBox(); object.computeBoundingSphere(); } }); frameScene(THREE, camera, controls, root); renderer.render(scene, camera); return renderer.domElement.toDataURL(\"image/png\"); };\n      cleanupTasks.push(() => { delete container._pbrSnapshot; renderer.forceContextLoss(); });\n\n      } catch",
     count: 1,
   });
   let out = source;

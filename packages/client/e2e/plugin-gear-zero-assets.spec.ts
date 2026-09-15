@@ -4,6 +4,29 @@ import { gotoScenario } from "./_ready.js";
 test.use({locale:"zh-CN"});
 test.setTimeout(90_000);
 
+test("animated skin is framed from its current pose", async ({page}) => {
+  await gotoScenario(page,"buddy-gear-zero-assets-light");
+  const view=page.frameLocator('iframe[title="Asset Library"]');
+  await page.evaluate(() => { window.__gearZeroAssetsFixture!.mode="empty"; });
+  await view.getByRole("button",{name:"Reset",exact:true}).click();
+  await expect(view.locator(".asset-card")).toHaveCount(0);
+  await page.evaluate(() => { window.__gearZeroAssetsFixture!.mode="skinned-model"; });
+  await view.getByRole("button",{name:"Reset",exact:true}).click();
+  const image=view.locator(".card-art img");
+  await expect(image).toBeVisible({timeout:45000});
+  const bounds=await image.evaluate(async element => {
+    const image=element as HTMLImageElement; await image.decode();
+    const canvas=document.createElement("canvas"); canvas.width=image.naturalWidth; canvas.height=image.naturalHeight;
+    const ctx=canvas.getContext("2d")!; ctx.drawImage(image,0,0);
+    const pixels=ctx.getImageData(0,0,canvas.width,canvas.height).data, xs:number[]=[], ys:number[]=[];
+    for(let i=0;i<pixels.length;i+=4) if(pixels[i]>150 && pixels[i]>pixels[i+1]*1.4 && pixels[i]>pixels[i+2]*1.4) { xs.push(i/4%canvas.width); ys.push(Math.floor(i/4/canvas.width)); }
+    return {count:xs.length,left:Math.min(...xs),right:Math.max(...xs),top:Math.min(...ys),bottom:Math.max(...ys)};
+  });
+  expect(bounds.count).toBeGreaterThan(500);
+  expect(bounds.left).toBeGreaterThan(15); expect(bounds.right).toBeLessThan(305);
+  expect(bounds.top).toBeGreaterThan(15); expect(bounds.bottom).toBeLessThan(225);
+});
+
 test("models without cloud previews get cached card thumbnails before selection", async ({page}) => {
   await gotoScenario(page,"buddy-gear-zero-assets-light");
   const view = page.frameLocator('iframe[title="Asset Library"]');
