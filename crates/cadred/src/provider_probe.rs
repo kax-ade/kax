@@ -26,8 +26,8 @@
 //! It is not a session, and the four fences below are what keep it from becoming one by accident:
 //!
 //! 1. **No session identity.** It never enters [`cadre_daemon::SessionManager`], so it has no
-//!    session id, emits no `session.*` event, appears in no chat list and writes no archive. The
-//!    only thing it produces is a verdict.
+//!    session id, emits no `session.*` event and writes no archive. Vendor persistence is also
+//!    disabled: otherwise its transcript is discovered later as an ordinary mirrored chat.
 //! 2. **Permission requests are denied.** `hi` needs no tool, so a tool call means the probe's own
 //!    assumption broke; denying and reading on is the answer that neither hangs nor grants
 //!    something a reader never approved.
@@ -289,7 +289,9 @@ fn cache_key(store: &ProvidersStore, vendor: Vendor, executables: &Executables) 
 
     if let Some((_, report)) = executables.iter().find(|(named, _)| *named == vendor) {
         parts.push(format!("path={}", report.path.clone().unwrap_or_default()));
-        parts.push(format!("version={}", report.version.clone().unwrap_or_default()));
+        // `--version` warms asynchronously after daemon startup. Its transition from None to
+        // Some must not invalidate a paid probe against the same file. Path + size + mtime below
+        // already identify the executable and still invalidate an actual vendor upgrade.
         if let Some(stat) = report.path.as_deref().and_then(|path| std::fs::metadata(path).ok()) {
             parts.push(format!("size={}", stat.len()));
             // Rendered as a duration since the epoch rather than as a formatted date: this is
@@ -597,7 +599,9 @@ async fn spend_a_turn(registry: &dm::AdapterRegistry, vendor: Vendor) -> Result<
     let started = adapter
         .start(dm::SpawnOptions {
             cwd: scratch.path().display().to_string(),
-            args: BTreeMap::new(),
+            // Internal adapter option: normal session spawns reserve this key because they must
+            // remain resumable. A probe bypasses the session manager and must leave no transcript.
+            args: BTreeMap::from([("persistSession".into(), serde_json::json!(false))]),
             // No model, so the machine's own default applies exactly as it would to a session —
             // `BridgedAdapter::start` substitutes it, which is part of what makes this the same
             // path rather than a similar one.
@@ -704,8 +708,57 @@ fn request_id_of(data: &serde_json::Value) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn provider_probes_request_no_persistence_at_the_adapter_boundary() {
+        struct RecordingAdapter(Mutex<Option<dm::SpawnOptions>>);
+        #[async_trait::async_trait]
+        impl dm::AgentAdapter for RecordingAdapter {
+            fn id(&self) -> &str { "claude" }
+            fn vendor(&self) -> Vendor { Vendor::Claude }
+            fn capabilities(&self) -> dm::AdapterCapabilities {
+                dm::AdapterCapabilities { interactive_approvals: true, mode: None }
+            }
+            async fn start(&self, opts: dm::SpawnOptions) -> Result<dm::StartedAgent, dm::AgentError> {
+                *self.0.lock().unwrap() = Some(opts);
+                Err(dm::AgentError::new("recorded without starting a vendor"))
+            }
+        }
+        let adapter = Arc::new(RecordingAdapter(Mutex::new(None)));
+        let mut registry = dm::AdapterRegistry::new();
+        registry.register(adapter.clone());
+        assert!(spend_a_turn(&registry, Vendor::Claude).await.is_err());
+        let recorded = adapter.0.lock().unwrap();
+        let opts = recorded.as_ref().expect("the probe reached the adapter");
+        assert_eq!(opts.args.get("persistSession"), Some(&serde_json::json!(false)));
+        assert!(!Path::new(&opts.cwd).exists(), "the scratch directory was cleaned up");
+    }
+
     fn store(dir: &Path) -> ProvidersStore {
         ProvidersStore::with_home(dir.join("state"), dir.join("home"))
+    }
+
+    #[test]
+    fn provider_probes_stay_cached_when_the_async_version_read_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let binary = dir.path().join("claude");
+        std::fs::write(&binary, b"binary-v1").unwrap();
+        let mut executables: Executables = serde_json::from_value(serde_json::json!([
+            ["claude", {"path": binary}]
+        ])).unwrap();
+        let cold = cache_key(&store, Vendor::Claude, &executables);
+        executables[0].1.version = Some("2.1.268".into());
+        assert_eq!(cold, cache_key(&store, Vendor::Claude, &executables),
+            "warming --version is not a change to the executable or credentials");
+        let modified = std::fs::metadata(&binary).unwrap().modified().unwrap();
+        std::fs::write(&binary, b"binary-v2").unwrap();
+        std::fs::File::options().write(true).open(&binary).unwrap()
+            .set_modified(modified + Duration::from_secs(2)).unwrap();
+        assert_ne!(cold, cache_key(&store, Vendor::Claude, &executables),
+            "a same-size replacement must invalidate through mtime");
+        std::fs::write(&binary, b"a genuinely different binary").unwrap();
+        assert_ne!(cold, cache_key(&store, Vendor::Claude, &executables),
+            "replacing the binary must still invalidate the verdict");
     }
 
     /// Serialises the cases that read or write [`in_flight`].
