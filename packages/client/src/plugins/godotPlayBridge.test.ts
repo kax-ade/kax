@@ -3,7 +3,7 @@ import { PluginBridgeSession, resetPluginBridgeMethods, type PluginBridgeCallReq
 import type { PluginIdentity } from "./pluginClient.js";
 import { registerGodotPlayBridge } from "./godotPlayBridge.js";
 import { godotNativeRect, godotOverlayVisible, godotPlayFrame, registerGodotPlayFrame, resetGodotPlayFrames, type GodotNativeApi } from "./godotPlayNative.js";
-import { resetPluginHostRuntime, setPluginHostRuntime } from "./hostRuntime.js";
+import { resetPluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "./hostRuntime.js";
 
 const IDENTITY = { pluginId: "godot-play", contributionId: "godot-play.editor", instanceId: "tab-1", machineId: "mac-1", sessionId: "session-1" };
 let nonce = 0;
@@ -18,13 +18,13 @@ function shown(element: HTMLElement, rect: { x: number; y: number; width: number
   vi.spyOn(element, "getClientRects").mockReturnValue([value] as unknown as DOMRectList);
 }
 
-function setup(options: { local?: boolean; write?: boolean; native?: Partial<GodotNativeApi>; identity?: PluginBridgeIdentity; canWrite?: (...scope: [string, string?, string?, string?]) => boolean } = {}) {
+function setup(options: { chooseGodotDirectory?: PluginHostRuntime["chooseGodotDirectory"]; local?: boolean; write?: boolean; native?: Partial<GodotNativeApi>; identity?: PluginBridgeIdentity; canWrite?: (...scope: [string, string?, string?, string?]) => boolean } = {}) {
   const identity: PluginBridgeIdentity = options.identity ?? IDENTITY;
   const errors = new Set<(event: { runId: string; message: string }) => void>();
   const native: GodotNativeApi = { supported: () => true, attach: vi.fn(async () => {}), viewport: vi.fn(async () => {}), detach: vi.fn(async () => {}),
     onError: vi.fn(async listener => { errors.add(listener); return () => { errors.delete(listener); }; }), ...options.native };
   const call = vi.fn(async (_identity: PluginIdentity, method: string, _params: unknown) => method === "run.start" ? reply("starting") : method === "run.stop" ? reply("stopped") : reply());
-  setPluginHostRuntime({ canWrite: options.canWrite ?? (() => options.write !== false), call, upload: async () => null, download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
+  setPluginHostRuntime({ chooseGodotDirectory: options.chooseGodotDirectory, canWrite: options.canWrite ?? (() => options.write !== false), call, upload: async () => null, download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   const pane = document.createElement("div"), iframe = document.createElement("iframe");
   pane.append(iframe); document.body.append(pane);
   shown(pane, { x: 100, y: 50, width: 600, height: 500 });
@@ -39,6 +39,27 @@ function setup(options: { local?: boolean; write?: boolean; native?: Partial<God
 afterEach(() => { resetGodotPlayFrames(); resetPluginBridgeMethods(); resetPluginHostRuntime(); document.body.replaceChildren(); vi.restoreAllMocks(); });
 
 describe("Godot Play bridge and native ownership", () => {
+  it("uses only the trusted directory picker, rejects supplied paths and aborts on tab teardown", async () => {
+    const chooseGodotDirectory = vi.fn((_identity, signal: AbortSignal) => new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true })));
+    const { session, call } = setup({ chooseGodotDirectory });
+    expect((await session.handle(request("host.chooseDirectory", { path: "/forged" })))?.type).toBe("cadre-plugin-bridge.error");
+    expect(chooseGodotDirectory).not.toHaveBeenCalled();
+    const pending = session.handle(request("host.chooseDirectory"));
+    await vi.waitFor(() => expect(chooseGodotDirectory).toHaveBeenCalledOnce());
+    expect(chooseGodotDirectory.mock.calls[0]![0]).toEqual(IDENTITY);
+    const signal = chooseGodotDirectory.mock.calls[0]![1];
+    session.dispose();
+    expect(signal.aborted).toBe(true);
+    await pending;
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it.each([{ local: false }, { write: false }])("refuses directory selection without local write access: %j", async options => {
+    const chooseGodotDirectory = vi.fn(async () => {});
+    const { session } = setup({ ...options, chooseGodotDirectory });
+    await session.handle(request("host.chooseDirectory"));
+    expect(chooseGodotDirectory).not.toHaveBeenCalled();
+  });
   it("forwards the verified identity, attaches asynchronously, and only admits this run's viewport", async () => {
     const { session, native, call } = setup();
     const answer = await session.handle(request("run.start", { projectId: "." }));
@@ -91,6 +112,7 @@ describe("Godot Play bridge and native ownership", () => {
       expect((await session.handle(request("run.start", params)))?.type).toBe("cadre-plugin-bridge.error");
     }
     expect((await session.handle(request("run.attach", { runId: "r" })))?.type).toBe("cadre-plugin-bridge.error");
+    expect((await session.handle(request("directory.resolve", { path: "/outside" })))?.type).toBe("cadre-plugin-bridge.error");
     expect((await session.handle(request("host.viewport", { viewport: { x: 0, y: 0, width: -1, height: 50, visible: true } })))?.type).toBe("cadre-plugin-bridge.error");
     expect(call).not.toHaveBeenCalled(); expect(native.attach).not.toHaveBeenCalled();
   });

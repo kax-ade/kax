@@ -192,6 +192,7 @@ export function installWidgetPrefs(store: { getState(): Pick<PluginWriteState, "
 
 /** What {@link installPluginHost} needs from the boot path, and nothing more. */
 export interface PluginHostDeps {
+  chooseGodotDirectory?: PluginHostRuntime["chooseGodotDirectory"];
   chooseSyncFolder?: PluginHostRuntime["chooseSyncFolder"];
   helpProjectRoots?: PluginHostRuntime["helpProjectRoots"];
   openHelpProject?: PluginHostRuntime["openHelpProject"];
@@ -236,7 +237,7 @@ export interface InstalledPluginHost {
  * and `assetStudioBridge.ts` decided *what* it means, so a second opinion here would be a third
  * place for the three to drift apart.
  */
-export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby }: PluginHostDeps): InstalledPluginHost {
+export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile, chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby }: PluginHostDeps): InstalledPluginHost {
   const client = new PluginClient(engine);
   const transfers = new AssetStudioTransfers(
     engine,
@@ -281,7 +282,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     return sessionId;
   }
   const runtime: PluginHostRuntime = {
-    chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby,
+    chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby,
     currentContextId: () => store.getState().active.contextId,
     // Read through to `store.getState()` on **every** call, never captured: that is the whole
     // reason `canWrite` is a function on the seam. A role change arrives as a `presence` event, and
