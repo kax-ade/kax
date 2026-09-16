@@ -3,6 +3,7 @@ import { registerGodotPlayBridge } from "../plugins/godotPlayBridge.js";
 import type { GodotNativeApi, GodotNativeIdentity } from "../plugins/godotPlayNative.js";
 import { pluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 import { chooseGodotPlayDirectory } from "../plugins/godotPlayDirectory.js";
+import { pluginWorkspace } from "../plugins/hostInstall.js";
 
 export const GODOT_PLAY_FIXTURE_PROJECT = { id: ".", name: "Little Forest", relativePath: ".", mainScene: "Scenes/Main.tscn" };
 type NativeCall = { method: "attach" | "viewport" | "detach"; runId: string; identity?: GodotNativeIdentity; rect?: GodotPlayViewport };
@@ -63,7 +64,7 @@ export function installGodotPlayFixture(unsupported = false, directoryDeps?: Par
     sendInput: (identity, text) => previous?.sendInput(identity, text) ?? false,
   };
   const uninstall = setPluginHostRuntime(runtime);
-  const unregister = registerGodotPlayBridge({ isLocal: () => !unsupported, native });
+  const unregister = registerGodotPlayBridge({ isLocal: () => !unsupported, workspaceFor: identity => directoryDeps && pluginWorkspace(directoryDeps.store.getState(), identity), native });
   window.__cadreGodotPlayFixture = {
     get calls() { return [...calls]; }, get nativeCalls() { return [...nativeCalls]; },
     failNative(runId, message) { for (const listener of listeners) listener({ runId, message }); },
