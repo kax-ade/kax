@@ -37,6 +37,22 @@ export function registerGodotPlayBridge(options: { isLocal(identity: PluginMachi
   const native = options.native ?? tauriGodotNative;
   const supported = (identity: PluginMachineBridgeIdentity) => native.supported() && options.isLocal(identity);
   const disposers: (() => void)[] = [];
+  disposers.push(registerMachinePluginBridgeMethod(GODOT_PLAY_PLUGIN_ID, GODOT_PLAY_EDITOR_CONTRIBUTION, "host.chooseDirectory", {
+    requiresWrite: true,
+    handler: async (params, identity, context) => {
+      paramsFor("host.chooseDirectory", params);
+      const frame = godotPlayFrame(identity), runtime = requirePluginHostRuntime();
+      if (!frame || frame.disposed || frame.revoked || !supported(identity) || !runtime.chooseGodotDirectory) throw new Error("Directory selection is unavailable");
+      const abort = new AbortController();
+      const cleanup = context.registerCleanup(() => abort.abort());
+      try {
+        await runtime.chooseGodotDirectory(identity, abort.signal);
+        return { ok: true, value: {} };
+      } catch {
+        return { ok: false, error: { code: "DIRECTORY_UNAVAILABLE", message: "无法打开所选目录，请确认目录存在且可访问，然后重试。" } };
+      } finally { cleanup(); }
+    },
+  }));
   for (const method of GODOT_PLAY_METHODS) disposers.push(registerMachinePluginBridgeMethod(GODOT_PLAY_PLUGIN_ID, GODOT_PLAY_EDITOR_CONTRIBUTION, method, {
     requiresWrite: GODOT_PLAY_WRITE_METHODS.has(method),
     handler: async (params, identity, context) => {
