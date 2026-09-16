@@ -33,7 +33,7 @@ function viewportParams(params: unknown): { runId?: string; viewport: GodotPlayV
 }
 
 /** Only the local desktop host may admit native execution; the daemon independently checks ownership. */
-export function registerGodotPlayBridge(options: { isLocal(identity: PluginMachineBridgeIdentity): boolean; native?: GodotNativeApi }): () => void {
+export function registerGodotPlayBridge(options: { isLocal(identity: PluginMachineBridgeIdentity): boolean; workspaceFor(identity: PluginMachineBridgeIdentity): string | undefined; native?: GodotNativeApi }): () => void {
   const native = options.native ?? tauriGodotNative;
   const supported = (identity: PluginMachineBridgeIdentity) => native.supported() && options.isLocal(identity);
   const disposers: (() => void)[] = [];
@@ -79,6 +79,7 @@ export function registerGodotPlayBridge(options: { isLocal(identity: PluginMachi
   }));
   disposers.push(registerMachinePluginBridgeMethod(GODOT_PLAY_PLUGIN_ID, GODOT_PLAY_EDITOR_CONTRIBUTION, "host.capabilities", {
     handler: (_params, identity, context) => ({ native: supported(identity), canWrite: context.canWrite,
+      workspacePath: options.workspaceFor(identity),
       ...(!supported(identity) ? { reason: "请在本机 Mac 的 Cadre 桌面端，通过本地连接打开 Godot Play。" } : !context.canWrite ? { reason: "运行游戏需要本机工作区的写入权限。" } : {}) }),
   }));
   disposers.push(registerMachinePluginBridgeMethod(GODOT_PLAY_PLUGIN_ID, GODOT_PLAY_EDITOR_CONTRIBUTION, "host.viewport", {

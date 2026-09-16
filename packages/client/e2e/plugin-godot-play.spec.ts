@@ -25,6 +25,7 @@ test("Godot Play runs and restarts through the real sandboxed frame and clips na
   const frame = iframe.contentFrame();
   await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
   await expect(frame.getByRole("combobox", { name: "Godot 项目" })).toHaveValue(".");
+  await expect(frame.locator(".play-directory-path")).toHaveText("C:/work/cadre");
   await frame.getByRole("combobox", { name: "运行场景" }).selectOption("Scenes/Forest.tscn");
   await frame.getByRole("button", { name: "▶ 运行", exact: true }).click();
   await expect(frame.locator("main")).toHaveAttribute("data-state", "running");
@@ -84,6 +85,8 @@ test("choosing a local directory opens its own Godot tab and cancel preserves th
   await gotoScenario(page, "buddy-godot-play-project");
   await openPluginEditor(page, "Godot Play");
   const original = page.locator('iframe[title="Godot Play"]').first();
+  await expect(original.contentFrame().locator(".play-directory-path")).toHaveText("C:/work/cadre");
+  await expect(original.contentFrame().locator(".play-directory-path")).toHaveAttribute("title", "C:/work/cadre");
   await original.evaluate(element => element.style.setProperty("width", "280px", "important"));
   await expect.poll(() => original.contentFrame().locator("main").evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
   await original.screenshot({ path: test.info().outputPath("godot-directory-narrow.png") });
@@ -102,6 +105,8 @@ test("choosing a local directory opens its own Godot tab and cancel preserves th
   await expect(page.locator('iframe[title="Godot Play"]')).toHaveCount(2);
   const selected = page.locator('iframe[title="Godot Play"]').nth(1);
   await expect(page.locator("[data-cadre-plugin-context]:visible")).toHaveText("Studio Workstation · C:/work/other-game");
+  await expect(selected.contentFrame().locator(".play-directory-path")).toHaveText("C:/work/other-game");
+  await expect(original.contentFrame().locator(".play-directory-path")).toHaveText("C:/work/cadre");
   await selected.contentFrame().getByRole("button", { name: "▶ 运行", exact: true }).click();
   await expect(selected.contentFrame().locator("main")).toHaveAttribute("data-state", "running");
   await expect(selected.contentFrame().getByRole("button", { name: "选择目录…", exact: true })).toBeDisabled();
