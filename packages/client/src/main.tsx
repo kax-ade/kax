@@ -1,4 +1,5 @@
 import { choosePluginTarget } from "./components/pluginTarget.js";
+import { chooseGodotPlayDirectory } from "./plugins/godotPlayDirectory.js";
 import React from "react";
 import { addFolder } from "./components/addFolder.js";
 import { focusSyncEnvironment, focusSyncProject, clearSyncFocus, syncFolderProject } from "./plugins/gearZeroSyncTasks.js";
@@ -226,6 +227,7 @@ async function main(): Promise<void> {
     fileSystemFor: machineFileSystem,
     makeDir: (machineId, path) => controller.makeDir(machineId, path),
     writeFile: (machineId, path, bytes, opts) => controller.writeFile(machineId, path, bytes, opts),
+    chooseGodotDirectory: (identity, signal) => chooseGodotPlayDirectory({ store, controller }, identity, signal),
     async chooseSyncFolder(identity, flow, environment, signal) {
       if (!identity.machineId || identity.contextId !== "local" || store.getState().active.contextId !== "local") throw new Error("请切回本机工作区。");
       const current = () => !signal.aborted && store.getState().active.contextId === identity.contextId;

@@ -2848,7 +2848,7 @@ function workbenchScenario(
       RELAY_USER.serverId,
     );
   }
-  if (options.chooseFile) answerBrowse(mock);
+  if (options.chooseFile || options.godotPlayEnabled) answerBrowse(mock, options.godotPlayEnabled);
   if (options.openSearch) answerSessionSearch(mock, { partial: options.searchPartial === true });
   workspacePinned = false;
   // Search is the one workbench scenario that needs a roster: the fan-out targets every machine the
@@ -2881,7 +2881,7 @@ function workbenchScenario(
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
     if (options.uiStudioEnabled) installUiStudioFixture();
     if (options.pbrEnabled) installThreeDPreviewerFixture(store);
-    if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported);
+    if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported, { store, controller });
     if (options.gearZeroSyncEnabled || options.gearZeroHelpEnabled) installGearZeroSyncFixture();
     if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
     // The fixtures' seam, bound to this scenario's store for what only the store knows: the active
@@ -5540,7 +5540,7 @@ function answerSessionSearch(mock: MockSessionTransport, options: { partial?: bo
   };
 }
 
-function answerBrowse(mock: MockSessionTransport): void {
+function answerBrowse(mock: MockSessionTransport, godot = false): void {
   const cwd = EDITOR_CWD;
   const tree: Record<string, { parent: string | null; entries: { name: string; path: string; isDir: boolean }[] }> = {
     "C:/": { parent: null, entries: [{ name: "work", path: "C:/work", isDir: true }] },
@@ -5560,6 +5560,10 @@ function answerBrowse(mock: MockSessionTransport): void {
       entries: [{ name: "BUDGETS.md", path: EDITOR_MARKDOWN_PATH, isDir: false }],
     },
   };
+  if (godot) {
+    tree["C:/work"].entries.push({ name: "other-game", path: "C:/work/other-game", isDir: true });
+    tree["C:/work/other-game"] = { parent: "C:/work", entries: [] };
+  }
   const send = mock.send.bind(mock);
   (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
     send(command as never);

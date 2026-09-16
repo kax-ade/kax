@@ -73,10 +73,41 @@ test("a browser or remote connection gets a clear unsupported state", async ({ p
   await gotoScenario(page, "buddy-godot-play-unsupported");
   const frame = page.locator('[data-cadre-plugin-pane] iframe[title="Godot Play"]').contentFrame();
   await expect(frame.getByRole("button", { name: "▶ 运行", exact: true })).toBeDisabled();
+  await expect(frame.getByRole("button", { name: "选择目录…", exact: true })).toBeDisabled();
   await expect(frame.locator(".play-placeholder strong")).toHaveText("需要本机桌面端");
   await expect(frame.locator(".play-placeholder p")).toContainText("本机 Mac");
   await expect(frame.getByRole("combobox", { name: "Godot 项目" })).toContainText("本机桌面端可选择项目");
   expect(await page.evaluate(() => window.__cadreGodotPlayFixture!.calls.some(call => call.method === "run.start"))).toBe(false);
+});
+
+test("choosing a local directory opens its own Godot tab and cancel preserves the original", async ({ page }) => {
+  await gotoScenario(page, "buddy-godot-play-project");
+  await openPluginEditor(page, "Godot Play");
+  const original = page.locator('iframe[title="Godot Play"]').first();
+  await original.evaluate(element => element.style.setProperty("width", "280px", "important"));
+  await expect.poll(() => original.contentFrame().locator("main").evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await original.screenshot({ path: test.info().outputPath("godot-directory-narrow.png") });
+  await original.contentFrame().getByRole("button", { name: "选择目录…", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByTestId("path-input")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(original.contentFrame().getByRole("button", { name: "▶ 运行", exact: true })).toBeEnabled();
+  await original.contentFrame().getByRole("button", { name: "选择目录…", exact: true }).click();
+  await dialog.getByTestId("path-input").fill("C:/work/other-game");
+  await dialog.getByTestId("path-input").press("Enter");
+  await expect(dialog.getByTestId("path-selection")).toContainText("C:/work/other-game");
+  await page.screenshot({ path: test.info().outputPath("godot-directory-picker.png") });
+  await dialog.getByRole("button", { name: "Select", exact: true }).click();
+  await expect(page.locator('iframe[title="Godot Play"]')).toHaveCount(2);
+  const selected = page.locator('iframe[title="Godot Play"]').nth(1);
+  await expect(page.locator("[data-cadre-plugin-context]:visible")).toHaveText("Studio Workstation · C:/work/other-game");
+  await selected.contentFrame().getByRole("button", { name: "▶ 运行", exact: true }).click();
+  await expect(selected.contentFrame().locator("main")).toHaveAttribute("data-state", "running");
+  await expect(selected.contentFrame().getByRole("button", { name: "选择目录…", exact: true })).toBeDisabled();
+  const start = await page.evaluate(() => window.__cadreGodotPlayFixture!.calls.find(call => call.method === "run.start"));
+  expect(start).toMatchObject({ workspacePath: "C:/work/other-game", sessionId: undefined });
+  await page.screenshot({ path: test.info().outputPath("godot-chosen-directory.png") });
 });
 
 for (const scope of ["session", "project"] as const) test(`${scope}: switching through plugin and file tabs keeps the same game and lease alive until the tab closes`, async ({ page }) => {

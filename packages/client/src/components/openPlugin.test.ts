@@ -51,6 +51,15 @@ function setup(options: { projects?: ReturnType<typeof project>[]; plugins?: Mac
 afterEach(() => { pluginTargetRequest()?.finish(); resetPluginRegistry(); });
 
 describe("openPlugin", () => {
+  it("opens an exact selected subdirectory of a registered project without accepting siblings or traversal", async () => {
+    const { deps, opened } = setup();
+    expect(await openPlugin(deps, STUDIO, { machineId: "m1", workspacePath: "/game/nested/godot" })).toBe("opened");
+    expect(opened[0]!.ref.workspacePath).toBe("/game/nested/godot");
+    for (const path of ["/game-other", "/game/../other"]) {
+      expect(await openPlugin(deps, STUDIO, { machineId: "m1", workspacePath: path })).toBe("cancelled");
+    }
+    expect(await openPlugin(deps, STUDIO, { machineId: "m2", workspacePath: "/game/nested" })).toBe("cancelled");
+  });
   it("opens at the entry point's level when it is within the contribution's range", async () => {
     const { deps, opened } = setup();
     expect(await openPlugin(deps, STUDIO, { machineId: "m1", workspacePath: "/game", sessionId: "s1" })).toBe("opened");

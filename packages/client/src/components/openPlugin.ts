@@ -17,7 +17,7 @@ import type { MachinePluginStateMsg, PluginScopeLevelMsg } from "@cadre/protocol
 import { minPluginLevel, pluginLevelAtLeast, pluginLevelOf, truncatePluginAnchors, type PluginAnchors } from "@cadre/protocol";
 import type { MachineRow } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
-import { normalize } from "../fs/sandbox.js";
+import { isUnderRoot, normalize } from "../fs/sandbox.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
 import { pluginBundleUrl } from "../workbench/pluginBundles.js";
 import { contributionScope, isPluginInstalled } from "../workbench/pluginScope.js";
@@ -102,10 +102,10 @@ function projectCandidates(state: SessionState, action: PluginOpenAction, machin
 
 const candidateKey = (candidate: PluginProjectCandidate) => JSON.stringify([candidate.machineId, candidate.workspacePath]);
 
-/** Registered projects and chat directories are both known workspaces. The daemon authorizes filesystem access. */
+/** Registered project subdirectories and chat directories are known workspaces. The daemon authorizes filesystem access. */
 function projectStillKnown(state: SessionState, machineId: string, workspacePath: string): boolean {
   const path = normalize(workspacePath);
-  return [...state.projects.values()].some((project) => project.machineId === machineId && normalize(project.path) === path)
+  return [...state.projects.values()].some((project) => project.machineId === machineId && isUnderRoot(project.path, path))
     || [...state.sessions.values()].some((session) => session.machineId === machineId && session.cwd.trim() !== "" && normalize(session.cwd) === path);
 }
 
