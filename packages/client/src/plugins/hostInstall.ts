@@ -348,6 +348,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     fileSystemFor,
   });
   const unregisterGodotPlay = registerGodotPlayBridge({
+    workspaceFor(identity) { return pluginWorkspace(store.getState(), identity); },
     isLocal(identity) {
       const state = store.getState();
       return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId

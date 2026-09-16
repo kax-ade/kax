@@ -30,7 +30,7 @@ function setup(options: { chooseGodotDirectory?: PluginHostRuntime["chooseGodotD
   shown(pane, { x: 100, y: 50, width: 600, height: 500 });
   shown(iframe, { x: 100, y: 50, width: 600, height: 500 });
   const frame = registerGodotPlayFrame(iframe, pane, identity)!;
-  registerGodotPlayBridge({ isLocal: () => options.local !== false, native });
+  registerGodotPlayBridge({ isLocal: () => options.local !== false, workspaceFor: identity => identity.workspacePath ?? "/games/session", native });
   const session = new PluginBridgeSession(identity, () => options.canWrite?.(identity.machineId!, identity.sessionId, identity.workspacePath, identity.contextId) ?? options.write !== false);
   frame.setHint({ x: 0, y: 100, width: 600, height: 350, visible: true });
   return { native, frame, iframe, pane, session, call, errors };
