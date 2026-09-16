@@ -84,6 +84,9 @@ test("choosing a local directory opens its own Godot tab and cancel preserves th
   await gotoScenario(page, "buddy-godot-play-project");
   await openPluginEditor(page, "Godot Play");
   const original = page.locator('iframe[title="Godot Play"]').first();
+  await original.evaluate(element => element.style.setProperty("width", "280px", "important"));
+  await expect.poll(() => original.contentFrame().locator("main").evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await original.screenshot({ path: test.info().outputPath("godot-directory-narrow.png") });
   await original.contentFrame().getByRole("button", { name: "选择目录…", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByTestId("path-input")).toBeVisible();
