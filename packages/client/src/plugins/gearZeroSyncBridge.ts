@@ -4,6 +4,7 @@ import { pluginBridgeBinaryResult, registerMachinePluginBridgeMethod, type Plugi
 import { requirePluginHostRuntime } from "./hostRuntime.js";
 import { GearZeroSyncTasks, ackSyncFocus, focusSyncEnvironment, syncEnvironment } from "./gearZeroSyncTasks.js";
 import type { State } from "@cadre/gear-zero-sync-plugin/contract";
+import { encodeBase64 } from "../components/terminal/ptyStream.js";
 import { saveStudioExport } from "../platform/studio-export.js";
 
 const binary = (response: unknown) => {
@@ -22,10 +23,15 @@ export function registerGearZeroSyncBridge(options: { isLocal(identity: PluginMa
   for (const [pluginId, editorId, methods] of [[PLUGIN_ID, EDITOR_ID, [...METHODS, "open.help", "workspace.choose", "flow.ack"]], [HELP_PLUGIN_ID, DELIVERY_EDITOR_ID, [...DELIVERY_METHODS, "help.lobby", "flow.ack"]]] as const) {
     for (const method of methods) disposers.push(registerMachinePluginBridgeMethod(pluginId, editorId, method, {
       requiresWrite: true,
+      inputBytesLimit: method === "cover.upload" ? 8 * 1024 * 1024 : undefined,
       handler: async (params, identity, context) => {
         if (!options.isLocal(identity)) throw new Error("Gear Zero 需要本机桌面工作区。");
         if (!params || typeof params !== "object" || Array.isArray(params) || JSON.stringify(params).length > 1_100_000) throw new Error("同步参数无效。");
         const values = { environment: syncEnvironment(identity), ...params as Record<string, unknown> }, runtime = requirePluginHostRuntime();
+        if (method === "cover.upload") {
+          if (!context.bytes?.byteLength || context.bytes.byteLength > 8 * 1024 * 1024) throw new Error("请选择不超过 8 MiB 的图片。");
+          Object.assign(values, { contentBase64: encodeBase64(context.bytes) });
+        }
         if (typeof values.environment === "string") focusSyncEnvironment(identity, values.environment);
         if (method === "help.lobby") {
           if (!runtime.openHelpLobby) throw new Error("当前客户端不支持接单大厅，请升级。");
