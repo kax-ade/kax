@@ -298,6 +298,7 @@ export class SyncView {
     this.el<HTMLSelectElement>("existing-game").onchange = () => { this.dirty = true; this.targetPublication = undefined; if (this.state) this.render(this.state, this.active); if (this.publicationChoices) void this.action(() => this.loadTargetPublication()); };
     on("refresh-publication", () => this.loadTargetPublication());
     this.el<HTMLInputElement>("custom-cover-file").onchange = () => void this.action(() => this.chooseCover());
+    this.el<HTMLInputElement>("custom-cover-file").onclick = () => { this.el<HTMLInputElement>("custom-cover-file").value = ""; };
     on("custom-cover-save", () => this.saveCover());
     on("custom-cover-cancel", async () => { this.coverDraft = undefined; this.el<HTMLInputElement>("custom-cover-file").value = ""; });
     this.el("overwrite-confirm").onclick = () => this.finishOverwrite(true);
@@ -423,7 +424,6 @@ export class SyncView {
   private async chooseCover() {
     const file = this.el<HTMLInputElement>("custom-cover-file").files?.[0];
     if (!file) return;
-    this.el<HTMLInputElement>("custom-cover-file").value = "";
     this.coverDraft = undefined;
     if (!file.size || file.size > 8 * 1024 * 1024 || !["image/png", "image/jpeg", "image/webp"].includes(file.type))
       throw new Error(this.t("请选择不超过 8 MiB 的 PNG、JPEG 或 WebP 图片。"));
