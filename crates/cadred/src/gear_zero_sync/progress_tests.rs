@@ -1961,6 +1961,19 @@ async fn custom_cover_is_scoped_to_sync_and_checks_account_before_upload() {
             "contentBase64":"aW1hZ2U=", "expectedAccountId":"owner"}),
         ),
     };
+    // Non-macOS must reject before touching the cloud; macOS exercises the upload below.
+    if !cfg!(target_os = "macos") {
+        assert_eq!(
+            router
+                .answer(&call, &Local, router.generation())
+                .await
+                .unwrap_err()
+                .code,
+            "LOCAL_MAC_REQUIRED"
+        );
+        assert!(cloud.calls.lock().unwrap().is_empty());
+        return;
+    }
     assert_eq!(
         router
             .answer(&call, &Local, router.generation())
