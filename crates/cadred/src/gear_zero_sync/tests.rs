@@ -1,5 +1,28 @@
 use super::{project::*, *};
 
+#[test]
+fn custom_cover_content_accepts_image_size_without_raising_text_limits() {
+    use base64::Engine;
+    let content = base64::engine::general_purpose::STANDARD.encode(vec![0; 8 * 1024 * 1024]);
+    let params = json!({"contentBase64": content});
+    assert!(cover_content(&params).unwrap() == content);
+    assert_eq!(
+        text(&json!({"title": "A".repeat(4097)}), "title")
+            .unwrap_err()
+            .code,
+        "INVALID_PARAMS"
+    );
+    for invalid in [
+        json!({}),
+        json!({"contentBase64": null}),
+        json!({"contentBase64": 123}),
+        json!({"contentBase64": ""}),
+        json!({"contentBase64": "A".repeat(content.len() + 1)}),
+    ] {
+        assert_eq!(cover_content(&invalid).unwrap_err().code, "COVER");
+    }
+}
+
 fn put(root: &Path, path: &str, content: &[u8]) {
     std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
     std::fs::write(root.join(path), content).unwrap();
