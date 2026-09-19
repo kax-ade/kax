@@ -1917,3 +1917,83 @@ async fn finished_worker_record_still_reconciles_a_create_that_lost_its_reply() 
     assert!(calls.last().unwrap().0.ends_with("/imports/late_job"));
     assert!(calls.last().unwrap().0.starts_with("DELETE"));
 }
+
+#[tokio::test]
+async fn custom_cover_is_scoped_to_sync_and_checks_account_before_upload() {
+    use crate::plugins::ServicePlugin;
+    struct Local;
+    impl ReplyContext for Local {
+        fn connection_id(&self) -> &str {
+            "fixture-local"
+        }
+        fn reply(&self, _: cadre_protocol::generated::DaemonEvent) {}
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let (router, state, cloud) = fixture(
+        temp.path(),
+        vec![
+            (200, json!({"id":"owner"})),
+            (200, json!({"coverId":"new"})),
+            (200, json!({"id":"different"})),
+        ],
+    );
+    crate::paths::write_plugin_config(
+        &router.0.state_dir,
+        router.0.plugin_id,
+        &BTreeMap::from([("server".into(), state.server.clone())]),
+    )
+    .unwrap();
+    router.set_enabled(true);
+    let mut call = PluginCall {
+        r#type: PluginCall::TYPE.into(),
+        plugin_id: router.0.plugin_id.into(),
+        contribution_id: "gear-zero-sync.editor".into(),
+        instance_id: None,
+        request_id: None,
+        method: "cover.upload".into(),
+        context: cadre_protocol::generated::PluginContextRef {
+            machine_id: "local".into(),
+            session_id: None,
+            workspace_path: Some(temp.path().to_string_lossy().into()),
+        },
+        params: Some(
+            json!({"gameId":"game", "versionId":"v2", "expectedCoverId":"old",
+            "contentBase64":"aW1hZ2U=", "expectedAccountId":"owner"}),
+        ),
+    };
+    assert_eq!(
+        router
+            .answer(&call, &Local, router.generation())
+            .await
+            .unwrap()["coverId"],
+        "new"
+    );
+    assert!(cloud.calls.lock().unwrap()[1]
+        .0
+        .ends_with("/games/game/cover"));
+    assert_eq!(
+        router
+            .answer(&call, &Local, router.generation())
+            .await
+            .unwrap_err()
+            .code,
+        "ACCOUNT_CHANGED"
+    );
+    call.params.as_mut().unwrap()["gameId"] = json!("../other");
+    assert_eq!(
+        router
+            .answer(&call, &Local, router.generation())
+            .await
+            .unwrap_err()
+            .code,
+        "GAME_ID"
+    );
+    call.plugin_id = HELP_PLUGIN_ID.into();
+    call.contribution_id = "gear-zero-help.delivery".into();
+    assert!(router.help_router().authorize_method(&call).is_err());
+    assert_eq!(
+        cloud.calls.lock().unwrap().len(),
+        3,
+        "account changes or invalid requests must not upload"
+    );
+}

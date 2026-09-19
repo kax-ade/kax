@@ -179,3 +179,20 @@ it.each([["gear-zero-sync", "gear-zero-sync.editor"], ["gear-zero-help", "gear-z
   expect(call).not.toHaveBeenCalled();
   session.dispose();
 });
+
+it("uploads an 8 MiB cover through binary input without lifting the JSON limit", async () => {
+  const call = vi.fn(async () => ({ ok: true, value: { coverId: "new" } }));
+  setPluginHostRuntime({ canWrite: () => true, call, upload: async () => null,
+    download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
+  dispose = registerGearZeroSyncBridge({ isLocal: () => true });
+  const identity = { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.editor", instanceId: "cover", machineId: "local", contextId: "local", workspacePath: "/games/test" };
+  const session = new PluginBridgeSession(identity, () => true);
+  const bytes = new Uint8Array(8 * 1024 * 1024).fill(7);
+  const request = { type: "cadre-plugin-bridge.call" as const, ...identity, nonce: "cover", ts: Date.now(), method: "cover.upload", params: { gameId: "game", versionId: "v2", expectedCoverId: "old", expectedAccountId: "owner" }, bytes: bytes.buffer };
+  expect((await session.handle(request))?.type).toBe("cadre-plugin-bridge.result");
+  expect(call).toHaveBeenCalledWith(identity, "cover.upload", expect.objectContaining({ ...request.params, contentBase64: Buffer.from(bytes).toString("base64") }));
+  expect((await session.handle({...request, nonce:"oversized", bytes:new ArrayBuffer(bytes.length+1)}))?.type).toBe("cadre-plugin-bridge.error");
+  expect((await session.handle({...request, nonce:"json", bytes:undefined, params:{...request.params,contentBase64:Buffer.from(bytes).toString("base64")}}))?.type).toBe("cadre-plugin-bridge.error");
+  expect(call).toHaveBeenCalledTimes(1);
+  session.dispose();
+});
