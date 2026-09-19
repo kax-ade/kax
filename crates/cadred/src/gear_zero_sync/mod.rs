@@ -96,6 +96,13 @@ fn text<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
         .filter(|v| !v.is_empty() && v.len() <= 4096)
         .ok_or_else(|| fail("INVALID_PARAMS", "请求参数无效。"))
 }
+fn cover_content(params: &Value) -> Result<&str> {
+    params
+        .get("contentBase64")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty() && v.len() <= 11_184_812)
+        .ok_or_else(|| fail("COVER", "请选择不超过 8 MiB 的 PNG、JPEG 或 WebP 图片。"))
+}
 pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     std::fs::create_dir_all(path.parent().unwrap()).map_err(project::io)?;
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
@@ -509,13 +516,7 @@ impl Router {
                         return Err(fail("GAME_ID", "无效的云端游戏或版本。"));
                     }
                 }
-                let content = text(&params, "contentBase64")?;
-                if content.is_empty() || content.len() > 11_184_812 {
-                    return Err(fail(
-                        "COVER",
-                        "请选择不超过 8 MiB 的 PNG、JPEG 或 WebP 图片。",
-                    ));
-                }
+                let content = cover_content(&params)?;
                 if !params
                     .get("expectedCoverId")
                     .is_some_and(|v| v.is_null() || v.as_str().is_some_and(|s| s.len() <= 100))

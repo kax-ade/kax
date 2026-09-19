@@ -227,12 +227,17 @@ impl crate::asset_studio::SessionWorkspaces for NoSessions {
 struct Cloud {
     replies: Mutex<VecDeque<(u16, Value)>>,
     calls: Mutex<Vec<(String, Instant)>>,
+    cover_body: Mutex<Option<Value>>,
     delete_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     delete_entered: tokio::sync::Notify,
 }
 #[async_trait::async_trait]
 impl HttpTransport for Cloud {
     async fn send(&self, request: HttpRequest) -> std::result::Result<HttpResponse, ArchiveError> {
+        if request.method == "PUT" && request.url.ends_with("/cover") {
+            *self.cover_body.lock().unwrap() =
+                Some(serde_json::from_slice(request.body.as_deref().unwrap()).unwrap());
+        }
         self.calls.lock().unwrap().push((
             format!("{} {}", request.method, request.url),
             Instant::now(),
@@ -260,6 +265,7 @@ fn fixture(root: &Path, replies: Vec<(u16, Value)>) -> (Router, State, Arc<Cloud
     let cloud = Arc::new(Cloud {
         replies: Mutex::new(replies.into()),
         calls: Mutex::new(vec![]),
+        cover_body: Mutex::new(None),
         delete_gate: Mutex::new(None),
         delete_entered: tokio::sync::Notify::new(),
     });
@@ -1919,8 +1925,9 @@ async fn finished_worker_record_still_reconciles_a_create_that_lost_its_reply() 
 }
 
 #[tokio::test]
-async fn custom_cover_is_scoped_to_sync_and_checks_account_before_upload() {
+async fn custom_cover_upload_preserves_full_payload_and_checks_account() {
     use crate::plugins::ServicePlugin;
+    use base64::Engine;
     struct Local;
     impl ReplyContext for Local {
         fn connection_id(&self) -> &str {
@@ -1974,6 +1981,8 @@ async fn custom_cover_is_scoped_to_sync_and_checks_account_before_upload() {
         assert!(cloud.calls.lock().unwrap().is_empty());
         return;
     }
+    let content = base64::engine::general_purpose::STANDARD.encode(vec![0; 8 * 1024 * 1024]);
+    call.params.as_mut().unwrap()["contentBase64"] = json!(content);
     assert_eq!(
         router
             .answer(&call, &Local, router.generation())
@@ -1984,6 +1993,12 @@ async fn custom_cover_is_scoped_to_sync_and_checks_account_before_upload() {
     assert!(cloud.calls.lock().unwrap()[1]
         .0
         .ends_with("/games/game/cover"));
+    assert!(cloud.calls.lock().unwrap()[1].0.starts_with("PUT "));
+    assert!(
+        cloud.cover_body.lock().unwrap().as_ref().unwrap()
+            == &json!({"versionId":"v2", "expectedCoverId":"old", "contentBase64":content}),
+        "cover request body must preserve the complete image and target"
+    );
     assert_eq!(
         router
             .answer(&call, &Local, router.generation())
@@ -1992,6 +2007,23 @@ async fn custom_cover_is_scoped_to_sync_and_checks_account_before_upload() {
             .code,
         "ACCOUNT_CHANGED"
     );
+    for invalid in [
+        Value::Null,
+        json!(123),
+        json!(""),
+        json!("A".repeat(content.len() + 1)),
+    ] {
+        call.params.as_mut().unwrap()["contentBase64"] = invalid;
+        assert_eq!(
+            router
+                .answer(&call, &Local, router.generation())
+                .await
+                .unwrap_err()
+                .code,
+            "COVER"
+        );
+    }
+    call.params.as_mut().unwrap()["contentBase64"] = json!(content);
     call.params.as_mut().unwrap()["gameId"] = json!("../other");
     assert_eq!(
         router
