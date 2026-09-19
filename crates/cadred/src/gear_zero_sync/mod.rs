@@ -64,6 +64,7 @@ pub const METHODS: &[&str] = &[
     "status",
     "games.list",
     "games.get",
+    "cover.upload",
     "presentation.localize",
     "auth.start",
     "auth.poll",
@@ -492,6 +493,49 @@ impl Router {
                 .await;
         }
         match call.method.as_str() {
+            "cover.upload" => {
+                let _guard = self
+                    .0
+                    .auth_lock
+                    .try_lock()
+                    .map_err(|_| fail("TASK_ACTIVE", "请稍后重试。"))?;
+                let game = text(&params, "gameId")?;
+                let version = text(&params, "versionId")?;
+                for id in [game, version] {
+                    if id.is_empty()
+                        || id.len() > 100
+                        || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                    {
+                        return Err(fail("GAME_ID", "无效的云端游戏或版本。"));
+                    }
+                }
+                let content = text(&params, "contentBase64")?;
+                if content.is_empty() || content.len() > 11_184_812 {
+                    return Err(fail(
+                        "COVER",
+                        "请选择不超过 8 MiB 的 PNG、JPEG 或 WebP 图片。",
+                    ));
+                }
+                if !params
+                    .get("expectedCoverId")
+                    .is_some_and(|v| v.is_null() || v.as_str().is_some_and(|s| s.len() <= 100))
+                {
+                    return Err(fail("COVER", "请先刷新当前封面。"));
+                }
+                self.check_generation(generation)?;
+                let expected_account = text(&params, "expectedAccountId")?;
+                let account = self.api(&server, "GET", "/me", None, true).await?;
+                if account["id"].as_str() != Some(expected_account) {
+                    return Err(fail(
+                        "ACCOUNT_CHANGED",
+                        "账号已变化，请重新连接并选择图片。",
+                    ));
+                }
+                self.check_generation(generation)?;
+                return self.api(&server, "PUT", &format!("/games/{game}/cover"), Some(json!({
+                    "versionId": version, "expectedCoverId": params["expectedCoverId"], "contentBase64": content
+                })), true).await;
+            }
             "games.get" => {
                 let game = text(&params, "gameId")?;
                 if game.is_empty() || !game.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
