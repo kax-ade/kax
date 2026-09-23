@@ -2,6 +2,7 @@ import { useId, useMemo } from "react";
 import { Plug } from "lucide-react";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
+import { cn } from "../../lib/utils.js";
 import { COMPOSER_ICON_BUTTON } from "../composer-chrome.js";
 import { mcpStatusOf, summarize } from "./mcp.js";
 
@@ -47,12 +48,26 @@ export function McpStrip({
       aria-describedby={statusId}
       title={`${t("session.mcp.open")}: ${label}`}
       onClick={onOpen}
-      className={COMPOSER_ICON_BUTTON}
+      className={cn(COMPOSER_ICON_BUTTON, "relative")}
     >
       <Plug
         aria-hidden
         className={`size-3.5 shrink-0 ${summary.broken > 0 ? "text-destructive" : ""}`}
       />
+      {/*
+        The failed count, drawn on the plug. The old strip said "1 failed" in words; without this the
+        only visible sign of a dead server would be the icon's colour, which a title tooltip does not
+        rescue on a screen nobody hovers. Decorative for assistive tech: the description says it.
+      */}
+      {summary.broken > 0 ? (
+        <span
+          aria-hidden
+          data-testid="mcp-strip-broken"
+          className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-destructive px-0.5 text-[9px] font-semibold leading-none text-destructive-foreground"
+        >
+          {summary.broken}
+        </span>
+      ) : null}
       <span id={statusId} className="sr-only">{label}</span>
     </button>
   );
