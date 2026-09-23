@@ -420,6 +420,25 @@ export const machine = {
       methodEnvHint: "Launch what {{name}} names in the CADRE daemon's environment.",
       methodEnvValue: "{{name}} is {{value}}.",
       methodEnvUnset: "{{name}} is not set for the daemon. Set it and restart the daemon to use this.",
+      /**
+       * The same fact on the machine this window runs on, where the restart is one click away — so
+       * the instruction is dropped from this sentence and made a link in the one below it.
+       */
+      methodEnvUnsetHere: "{{name}} is not set for the daemon.",
+      /**
+       * Beside the variable method, **only for this machine's own daemon** — the one the app can
+       * restart. `<restart>` is the link; where it falls in the sentence is the translator's call.
+       */
+      methodEnvRestart: "The daemon reads it when it starts, so <restart>restart the daemon</restart> after setting or changing it. The CADRE app must have it too, since the app is what starts the daemon.",
+      restartConfirmAria: "confirm restarting the daemon on this machine",
+      /** The confirmation a restart gets, because it ends every session the daemon is running. */
+      restartConfirmKnown_one: "Restarting ends the session running on this machine.",
+      restartConfirmKnown_other: "Restarting ends the {{count}} sessions running on this machine.",
+      restartConfirmNone: "No sessions are running, so nothing will be interrupted.",
+      restartConfirmUnknown: "Any session running on this machine will end.",
+      restartConfirm: "Restart daemon",
+      restartCancel: "Cancel",
+      restarting: "Restarting the daemon…",
       /** A method a newer daemon offers that this client does not know. */
       methodUnknown: "{{method}} (set by a newer version of CADRE)",
       pathAria: "path to the {{vendor}} executable",
