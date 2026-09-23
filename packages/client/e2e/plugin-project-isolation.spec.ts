@@ -3,6 +3,20 @@ import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 import { canvasPixels, drawPixel } from "./_pixels.js";
 
+/**
+ * Put the window in a project, the only way a reader now can: open a conversation in it.
+ *
+ * There is no project selector. The scope chain is machine-then-project and the active project is
+ * derived from the focused session tab, so "switch project" is a consequence of opening a chat
+ * somewhere else rather than a control you press. The group carries the project's name, so this
+ * addresses the rows under one heading rather than guessing at DOM adjacency.
+ */
+async function enterProject(page: import("@playwright/test").Page, project: string): Promise<void> {
+  await page.getByRole("group", { name: project, exact: true })
+    .getByRole("button", { name: /^open session / }).first().click();
+}
+
+
 test("chat and project switches preserve the tab and keep each project's saved pixels separate", async ({ page }) => {
   await gotoScenario(page, "plugin-sidebar-isolation");
   const open = () => openPluginEditor(page, "2D Asset Studio");
@@ -19,13 +33,11 @@ test("chat and project switches preserve the tab and keep each project's saved p
   await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
   const count = async () => (await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).flatMap((g) => g.typeIds).filter((id) => id === "cadre.pluginEditor").length;
   expect(await count()).toBe(1);
-  await page.getByRole("button", { name: "active workspace", exact: true }).click();
-  await page.getByRole("menuitem", { name: /Other Game/ }).click();
+  await enterProject(page, "Other Game");
   await open();
   await expect.poll(() => canvasPixels(canvas)).toEqual(original);
   expect(await count()).toBe(2);
-  await page.getByRole("button", { name: "active workspace", exact: true }).click();
-  await page.getByRole("menuitem", { name: "select project cadre", exact: true }).click();
+  await enterProject(page, "cadre");
   await open();
   await expect.poll(() => canvasPixels(canvas)).toEqual(edited);
   expect(await count()).toBe(2);

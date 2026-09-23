@@ -1,0 +1,381 @@
+import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import type { SessionSummary } from "@cadre/protocol";
+import { ChevronDown, Folder, FolderGit2, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings } from "lucide-react";
+import { useSessionState, useStoreApi } from "../react/context.js";
+import { useT } from "../i18n/index.js";
+import { cn } from "../lib/utils.js";
+import { FOCUS_RING } from "./ui/focus.js";
+import { HIT_TARGET_24 } from "./ui/hit-target.js";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "./ui/dropdown-menu.js";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
+import { ProjectActions, ProjectHealthAction } from "./ProjectActions.js";
+import { ProjectSettingsModal } from "./project/ProjectSettingsModal.js";
+import { useOpenNewChat } from "./newChat.js";
+import { projectPinKey } from "../store/pins.js";
+import type { SidebarGroup } from "./sidebar-tree.js";
+import type { HostGroup } from "./session-list.js";
+import { pluginHeaderActions } from "./pluginHeaderActions.js";
+import { selectLocalMachineId } from "../store/context.js";
+import { contributionAvailability, openPlugin } from "./openPlugin.js";
+import { closeWorkspacePage } from "./workspacePages/route.js";
+
+/**
+ * **One heading in the chat list, and everything that acts on what is under it.**
+ *
+ * The heading is a project (or a folder, when the machine is set to group that way), which is the
+ * axis a reader navigates by. It replaces the machine heading that used to be here, and it inherits
+ * the project-scoped controls that had nowhere else to go when `ProjectSwitcher` was retired:
+ * `Project settings…`, `Share…` and the health action are on the `⋯` menu, and `Edit project` is the
+ * card's one action.
+ *
+ * # Why the path is on a card rather than on the rows
+ *
+ * `ProjectSwitcher` already made this argument and could not act on it: a path repeated on every
+ * session row "says the same thing twenty-five times and buries the thing that differs". A card on
+ * the heading says it once. And it is the only surface that can say *all* of them — a project owns
+ * its checkout plus every worktree cut from it, so a single `path` field was never going to be the
+ * whole answer.
+ *
+ * The card is a hover/focus popover rather than a menu, because its contents are mostly there to be
+ * **read**. A menu is a list of commands, and four of these five lines are facts.
+ *
+ * # One batch at a time
+ *
+ * A heading draws `pageSize` rows and offers the rest. That is deliberately *not* a page number:
+ * there is no going back, nothing is hidden that one click does not reveal, and the count on the
+ * button says exactly how much is left -- so the reader is choosing how much to look at rather than
+ * navigating. The horizon above it answers a different question ("how far back does this reach"),
+ * and the two compose: widening the window makes the remainder bigger, it does not draw it.
+ *
+ * How many are shown is **this component's own state**, not the tree's. It is a fact about one
+ * heading in one window -- two windows on the same machine should not share it, and it must not
+ * survive a reload -- and the key is `group.key`, so a heading that becomes a different project
+ * remounts and starts at one batch again rather than inheriting the last one's scroll.
+ *
+ * It counts **batches, not rows**, and that has a consequence worth stating rather than discovering:
+ * a batch you have already asked for stays asked for as the list changes under it. Expand a project
+ * of eleven at ten a batch and you have asked for two batches; if ten more conversations then
+ * arrive, all twenty-one draw without another press, because the second batch had nine unused slots
+ * in it. The alternative -- counting rows revealed -- makes the batch size unable to re-scale what is
+ * already open, which is the more surprising of the two. Raised by an independent review.
+ *
+ * # The `+` is per heading
+ *
+ * It starts a chat *in this project*, which is what the reader is pointing at. The machine-level `+`
+ * beside the switcher still exists and still means "a chat on this box, choose the folder"; this one
+ * means "here". On a project with several folders it opens the same picker rather than guessing
+ * which checkout was meant.
+ */
+export function SessionGroup({
+  group,
+  machine,
+  pageSize,
+  renderRow,
+}: {
+  group: SidebarGroup;
+  /** The machine in scope, for the spawn target. Absent only before a roster lands. */
+  machine?: HostGroup;
+  /** How many rows one batch is. See `MachineSessionView.pageSize`. */
+  pageSize: number;
+  /**
+   * One session's row.
+   *
+   * A render function rather than ready-made `children`, because the slicing has to happen *here*:
+   * the caller would otherwise need this component's own `shown` state to know what to render, and
+   * lifting that into `ChatList` would put one heading's local state in the component that draws
+   * all of them.
+   */
+  renderRow: (session: SessionSummary) => ReactNode;
+}) {
+  const t = useT();
+  const [batches, setBatches] = useState(1);
+  /*
+    Counted in *batches*, not rows, so that changing the batch size in the switcher re-scales what is
+    already on screen instead of freezing it: a reader who asks for 25 after loading three lots of 10
+    gets 75, which is the same *amount of looking* they had asked for, at the new granularity.
+  */
+  const shown = Math.min(pageSize * batches, group.sessions.length);
+  const remaining = group.sessions.length - shown;
+  /**
+   * Where the keyboard goes when a batch arrives: **the first row of it**.
+   *
+   * The button unmounts when it reveals the last batch, and a focused control that disappears drops
+   * the keyboard on `<body>` -- so a reader who pressed Enter on "5 more chats" lost their place at
+   * the exact moment they acted. Sending focus into the first new row fixes that and is the better
+   * answer anyway: it is what they asked to see, and moving focus onto it is what *announces* that
+   * ten rows appeared, which a button quietly relabelling itself does not. Raised by an independent
+   * review.
+   *
+   * A ref rather than a `key` trick because the rows are the caller's to render: this holds the
+   * index to reach for, and the effect below claims it once the row exists.
+   */
+  const focusFrom = useRef<number>();
+  const listRef = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    const index = focusFrom.current;
+    if (index === undefined) return;
+    focusFrom.current = undefined;
+    /*
+      The **first** button of the nth row, not the nth button in the list.
+
+      A row is an `<li>` holding four buttons -- open, pin, archive, and its menu -- so a flat
+      `li > button` query indexes into a list four times too long and lands on some other row's pin.
+      The row's own control is always the first one inside it, and that is what a reader arriving at
+      a new conversation wants: `<li>` itself takes no focus, and the actions are not the point.
+    */
+    const row = listRef.current?.querySelectorAll("li")[index];
+    row?.querySelector("button")?.focus();
+  }, [shown]);
+  const pinned = useSessionState((s) => s.pinnedProjects[projectPinKey(group.entryKey)] === true);
+  const setProjectPinned = useSessionState((s) => s.setProjectPinned);
+  const openNewChat = useOpenNewChat();
+  const store = useStoreApi();
+  const installed = useSessionState(s => s.installedPlugins);
+  const pluginMachine = useSessionState(s => machine ? s.machines.get(machine.machineId) : undefined);
+  const isLocal = useSessionState(s => s.active.contextId === "local" && selectLocalMachineId(s) === machine?.machineId);
+  const assets = pluginHeaderActions(pluginMachine?.plugins, "project", installed).find(action => action.pluginId === "gear-zero-assets");
+  const [pluginError, setPluginError] = useState<string>();
+  async function openAssets(workspacePath: string) {
+    if (!assets || !machine) return;
+    setPluginError(undefined);
+    try {
+      const result = await openPlugin({ store }, assets, { machineId: machine.machineId, workspacePath });
+      if (result === "opened") closeWorkspacePage();
+      else if (typeof result === "object") setPluginError(t("workspace.pluginSidebar.openFailed"));
+    } catch { setPluginError(t("workspace.pluginSidebar.openFailed")); }
+  }
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const Icon = group.kind === "folder" ? Folder : FolderGit2;
+
+  return (
+    /*
+      A **named group**, not a bare `<div>`. The heading labels it for a sighted reader, but the
+      rows under it are a set and nothing said so: a screen reader met one long run of session
+      buttons with headings scattered through it, and had to remember which heading it had last
+      passed to know which project a row belonged to. `role="group"` with the project's name says
+      it once, on the container, which is also what lets a test address "the sessions under cadre"
+      rather than guessing at DOM adjacency.
+    */
+    <div className="mb-1" role="group" aria-label={group.name}>
+      {/*
+        `text-xs font-bold uppercase` — the weight the machine heading carried, inherited deliberately
+        so the hierarchy reads the same way round: the thing that owns the block is louder than the
+        rows in it, without either of them growing the row.
+      */}
+      <h3 className="group flex items-center gap-1 px-2 py-1 text-xs font-bold uppercase tracking-wide text-muted-foreground">
+        <Popover>
+          <PopoverTrigger
+            aria-label={t("session.chatList.projectCardAria", { name: group.name })}
+            className={cn("flex min-w-0 items-center gap-1.5 rounded text-left hover:text-foreground", FOCUS_RING, HIT_TARGET_24)}
+          >
+            <Icon className="h-3 w-3 shrink-0" aria-hidden />
+            <span className="min-w-0 truncate">{group.name}</span>
+            {/* The pin is on the heading as well as in the card, because a pinned group needs to
+                say so while the card is closed — otherwise the order looks arbitrary. */}
+            {pinned ? <Pin className="h-2.5 w-2.5 shrink-0" aria-hidden /> : null}
+            {/*
+              A checkout that cannot be driven, marked while the card is shut.
+
+              The *fix* lives in the card (`ProjectHealthAction`); a mark is what makes anybody open
+              the card to find it. Without this, "why is nothing working in this project" has an
+              answer reachable only by hovering a heading you had no reason to hover -- which is how
+              the health affordance came to be unreachable altogether when `ProjectSwitcher`, its
+              previous home, was retired.
+            */}
+            {group.entry && group.entry.health !== "ok" ? (
+              <span className="shrink-0 rounded bg-destructive/10 px-1 text-[9px] normal-case tracking-normal text-destructive">
+                {t(group.entry.health === "unauthenticated" ? "session.chatList.healthSignIn" : "session.chatList.healthOffline")}
+              </span>
+            ) : null}
+          </PopoverTrigger>
+          <PopoverContent align="start" className="w-72 p-0 text-xs">
+            <ProjectCard group={group} pinned={pinned} onTogglePin={() => setProjectPinned(group.entryKey, !pinned)} onEdit={() => setSettingsOpen(true)} />
+          </PopoverContent>
+        </Popover>
+        <span className="flex-1" />
+        {/* Both controls are revealed on hover and on focus, like the session row's own menu: a
+            heading that carries two permanent glyphs per group is a column of chrome down a sidebar
+            whose whole job is to be scanned. `focus:opacity-100` is what keeps them reachable by
+            keyboard, where there is no hover to trigger. */}
+        {machine !== undefined ? (
+          <button
+            type="button"
+            aria-label={t("session.chatList.newChatIn", { name: group.name })}
+            title={t("session.chatList.newChatIn", { name: group.name })}
+            className={cn(
+              "flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100",
+              HIT_TARGET_24, FOCUS_RING,
+            )}
+            onClick={() => openNewChat(machine.machineId, group.folders[0]?.path)}
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden />
+          </button>
+        ) : null}
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            aria-label={t("session.chatList.projectMenuAria", { name: group.name })}
+            className={cn(
+              "flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 data-[state=open]:bg-accent data-[state=open]:opacity-100",
+              HIT_TARGET_24, FOCUS_RING,
+            )}
+          >
+            <MoreHorizontal className="h-3 w-3" aria-hidden />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-56">
+            <DropdownMenuItem onSelect={() => setProjectPinned(group.entryKey, !pinned)}>
+              {pinned ? <PinOff className="h-3.5 w-3.5 shrink-0" aria-hidden /> : <Pin className="h-3.5 w-3.5 shrink-0" aria-hidden />}
+              <span className="text-sm">{t(pinned ? "session.chatList.unpinProject" : "session.chatList.pinProject")}</span>
+            </DropdownMenuItem>
+            {assets && machine && isLocal ? group.folders.map(folder => <DropdownMenuItem
+              key={`assets:${folder.path}`}
+              disabled={contributionAvailability(store.getState(), assets, { machineId: machine.machineId, workspacePath: folder.path }) !== undefined}
+              onSelect={() => { void openAssets(folder.path); }}>
+              <span className="truncate text-sm" title={folder.path}>{assets.title}{group.folders.length > 1 ? ` · ${folder.path}` : ""}</span>
+            </DropdownMenuItem>) : null}
+            {/* `Share…`, the health action and anything else a project affords. It reads the same
+                entry the heading was built from, so it cannot offer an action for another project. */}
+            {group.entry ? <ProjectActions entry={group.entry} /> : null}
+            {group.entry ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => setSettingsOpen(true)}>
+                  <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                  <span className="text-sm">{t("session.chatList.editProject")}</span>
+                </DropdownMenuItem>
+              </>
+            ) : null}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </h3>
+      {pluginError ? <p role="alert" className="px-2 text-xs text-destructive">{pluginError} <button onClick={() => setPluginError(undefined)} aria-label={t("misc.dialog.close")}>×</button></p> : null}
+      <ul ref={listRef}>{group.sessions.slice(0, shown).map(renderRow)}</ul>
+      {/*
+        The rest, and how much of it there is.
+
+        The number is the point: "Load more" alone leaves a reader unable to tell two more from two
+        hundred, which is precisely what they are deciding about. It is a plain row rather than a
+        centred control because it is the continuation of a list and should read as the next line of
+        one -- and it sits inside the group so it can never be mistaken for the next project's.
+      */}
+      {remaining > 0 ? (
+        <button
+          type="button"
+          aria-label={t("session.chatList.loadMoreAria", { count: remaining, name: group.name })}
+          className={cn(
+            "flex w-full items-center gap-1.5 rounded-md py-1.5 pl-2 pr-2 text-left text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground",
+            FOCUS_RING,
+          )}
+          onClick={() => {
+            focusFrom.current = shown;
+            setBatches((held) => held + 1);
+          }}
+        >
+          <ChevronDown className="h-3 w-3 shrink-0" aria-hidden />
+          <span className="min-w-0 truncate">{t("session.chatList.loadMore", { count: remaining })}</span>
+        </button>
+      ) : null}
+      {/* Held outside both the menu and the popover, which Radix unmounts the moment an item is
+          selected — state owned in there is destroyed in the same tick it is set. */}
+      {settingsOpen && group.entry ? (
+        <ProjectSettingsModal open entry={group.entry} onClose={() => setSettingsOpen(false)} />
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * What the heading knows, said once: the name, how much is in it, where it is, and the one action.
+ *
+ * The count is `sessionCount` — what the group holds **before** the horizon — rather than the number
+ * of rows drawn. A count that shrank when the reader narrowed the window would read as sessions
+ * having been lost, and the card is not the place to re-explain a filter.
+ */
+function ProjectCard({
+  group,
+  pinned,
+  onTogglePin,
+  onEdit,
+}: {
+  group: SidebarGroup;
+  pinned: boolean;
+  onTogglePin: () => void;
+  onEdit: () => void;
+}) {
+  const t = useT();
+  const Icon = group.kind === "folder" ? Folder : FolderGit2;
+  const count = group.sessionCount === 1
+    ? t("session.chatList.sessionCount_one", { count: 1 })
+    : t("session.chatList.sessionCount_other", { count: group.sessionCount });
+
+  return (
+    <>
+      <div className="flex items-center gap-2 px-3 py-2">
+        <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <span className="min-w-0 flex-1 truncate text-sm font-medium">{group.name}</span>
+        <button
+          type="button"
+          aria-label={t(pinned ? "session.chatList.unpinProject" : "session.chatList.pinProject")}
+          title={t(pinned ? "session.chatList.unpinProject" : "session.chatList.pinProject")}
+          className={cn(
+            "flex h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-accent",
+            pinned ? "text-foreground" : "text-muted-foreground",
+            HIT_TARGET_24, FOCUS_RING,
+          )}
+          onClick={onTogglePin}
+        >
+          <Pin className="h-3.5 w-3.5" aria-hidden />
+        </button>
+      </div>
+      <div className="flex items-center gap-2 px-3 pb-2 text-muted-foreground">
+        <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden />
+        <span>{count}</span>
+        {/* A folder heading names a folder, so the project it belongs to is not otherwise on screen.
+            A project heading already is its project, so this would be the same word twice. */}
+        {group.kind === "folder" && group.entry ? (
+          <span className="min-w-0 truncate">{t("session.chatList.inProject", { name: group.entry.name })}</span>
+        ) : null}
+      </div>
+      {group.folders.length > 0 ? (
+        <div className="border-t border-border px-3 py-2">
+          {/* Every folder, which is the thing a single `path` field could never say. `dir="rtl"`
+              with `text-left` truncates a long path from the *front*, keeping the leaf visible —
+              the end of a checkout path is what tells two of them apart. */}
+          {group.folders.map((folder) => (
+            <p key={folder.path} className="flex items-center gap-2 py-0.5 text-muted-foreground">
+              <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden />
+              <span dir="rtl" className="min-w-0 flex-1 truncate text-left" title={folder.path}>{folder.path}</span>
+            </p>
+          ))}
+        </div>
+      ) : null}
+      {/*
+        "This checkout cannot be driven right now, and here is the button that might fix it."
+
+        It hung under `ProjectSwitcher`'s trigger and had no home after the inversion -- the design
+        said health moves onto the project heading and only half of that landed, leaving a reader
+        with an unreachable checkout no surface anywhere that said so. The card is where it belongs:
+        one button per broken checkout, beside the folders those checkouts are.
+      */}
+      {group.entry ? (
+        <div className="px-3 pb-2 empty:hidden">
+          <ProjectHealthAction entry={group.entry} />
+        </div>
+      ) : null}
+      {group.entry ? (
+        <div className="border-t border-border">
+          <button
+            type="button"
+            className={cn("flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent", FOCUS_RING)}
+            onClick={onEdit}
+          >
+            <Settings className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+            <span>{t("session.chatList.editProject")}</span>
+          </button>
+        </div>
+      ) : null}
+    </>
+  );
+}

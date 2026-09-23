@@ -10,6 +10,7 @@ import { pickOption } from "../../test-support/select.js";
 import { getWorkspaceRoute, openPluginStore, openWorkspacePage, resetWorkspacePage } from "./route.js";
 import { PluginStorePage } from "./PluginStorePage.js";
 import { WorkspacePageHost } from "./WorkspacePageHost.js";
+import gearZeroHelpManifest from "../../../../../plugins/gear-zero-help/manifest.json" with { type: "json" };
 import godotPlayManifest from "../../../../../plugins/godot-play/manifest.json" with { type: "json" };
 
 const localBridge = vi.hoisted(() => ({ create: vi.fn() }));
@@ -363,7 +364,8 @@ describe("PluginStorePage", () => {
     expect(write).toHaveBeenCalledTimes(1);
 
     act(() => finish());
-    expect(await screen.findByText("Installed")).toBeDefined();
+    expect(await screen.findByRole("button", { name: "Uninstall Asset Studio" })).toBeDefined();
+    expect(screen.queryByText("Installed")).toBeNull();
     expect(screen.getByRole("status").textContent).toBe("Asset Studio installed");
     expect(screen.getByRole("button", { name: "Open Asset Studio" })).toBeDefined();
   });
@@ -455,7 +457,7 @@ describe("PluginStorePage", () => {
     const activeController = mount(seed({ plugins: [enabled(true)], online: false, session: true }));
 
     expect(await screen.findByRole("button", { name: "View details for Asset Studio" })).toBeDefined();
-    expect(screen.getByText("Installed")).toBeDefined();
+    expect(screen.queryByText("Installed")).toBeNull();
     expect(screen.getAllByText("Offline").length).toBeGreaterThan(0);
     expect((screen.getByRole("button", { name: "Uninstall Asset Studio" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
@@ -676,6 +678,18 @@ describe("PluginStorePage", () => {
     expect(getWorkspaceRoute()).toBeUndefined();
   });
 
+  it("offers a machine lobby alongside the project editor without an active session", async () => {
+    const plugin: MachinePluginStateMsg = { manifest: gearZeroHelpManifest as MachinePluginStateMsg["manifest"], enabled: true };
+    const store = seed({ plugins: [plugin] });
+    store.getState().setMachinePlugins("m-1", [plugin], { supportedLevels: ["machine", "project", "session"] });
+    openPluginStore("m-1"); mount(store);
+    const openButton = await screen.findByRole("button", { name: "Open Gear Zero Assistant" });
+    expect(openButton.textContent).toBe("Open");
+    await userEvent.setup().click(openButton);
+    expect(pluginEditor.open).toHaveBeenCalledWith(expect.objectContaining({ contributionId: "gear-zero-help.editor", machineId: "m-1" }), "m-1", "Gear Zero Assistant");
+    expect(pluginEditor.open).not.toHaveBeenCalledWith(expect.objectContaining({ sessionId: expect.any(String) }), expect.anything(), expect.anything());
+  });
+
   it.each([false, true])("uses project scope only when the daemon supports it (%s)", async (supportsProjectContext) => {
     const store = seed({ plugins: [enabled(true)], session: true });
     store.getState().applyEvent({ type: "project.list.result", projects: [{
@@ -713,6 +727,24 @@ describe("PluginStorePage", () => {
 
     expect(pluginEditor.open).not.toHaveBeenCalled();
     expect(getWorkspaceRoute()?.page).toBe("members");
+  });
+
+  it("uses the project when the chat ends while the plugin pane is registering", async () => {
+    const store = seed({ plugins: [enabled(true)], session: true });
+    store.getState().setMachinePlugins("m-1", [enabled(true)], true);
+    let finish!: (api: { open: typeof pluginEditor.open }) => void;
+    pluginEditor.register.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    openPluginStore("m-1");
+    mount(store);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Open Asset Studio" }));
+    act(() => {
+      store.getState().applyEvent({ type: "session.lifecycle", sessionId: SESSION.sessionId, change: "ended",
+        summary: { ...SESSION, status: "ended", state: "dead" } });
+      finish({ open: pluginEditor.open });
+    });
+    await waitFor(() => expect(pluginEditor.open).toHaveBeenCalledTimes(1));
+    expect(pluginEditor.open).toHaveBeenCalledWith(expect.objectContaining({ machineId: "m-1", workspacePath: "/work/game" }), "m-1", "Asset Studio");
+    expect(pluginEditor.open).not.toHaveBeenCalledWith(expect.objectContaining({ sessionId: SESSION.sessionId }), "m-1", "Asset Studio");
   });
 
   it("serializes editor opening against uninstall for the same plugin", async () => {
@@ -780,6 +812,52 @@ describe("PluginStorePage", () => {
     expect(activeController.readMachinePlugins).not.toHaveBeenCalledWith("remote");
     expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "asset-studio", true);
     expect(screen.queryByRole("combobox", { name: "machine whose plugins to show" })).toBeNull();
+  });
+
+  it("opens an installed remote editor while the local daemon is unavailable", async () => {
+    const store = seed({ plugins: [enabled(true)], remote: true, session: true, remoteManage: false });
+    const activeController = controller();
+    localBridge.create.mockReturnValue({ load: async () => { throw new Error("Local unavailable"); }, dispose: vi.fn(), controller: activeController });
+    mount(store, activeController);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Open Asset Studio" }));
+    expect(pluginEditor.open).toHaveBeenCalledWith(
+      expect.objectContaining({ pluginId: "asset-studio", machineId: "m-1", sessionId: "s-1", contextId: SERVER.serverId }),
+      "m-1", "Asset Studio");
+    expect(activeController.setMachinePluginEnabled).not.toHaveBeenCalled();
+    expect(store.getState().active.contextId).toBe(SERVER.serverId);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Uninstall Asset Studio" }));
+    expect(store.getState().installedPlugins).not.toContain("asset-studio");
+    expect(activeController.setMachinePluginEnabled).not.toHaveBeenCalled();
+  });
+
+  it("opens a remote editor whose older roster omits contribution scope", async () => {
+    const legacy = JSON.parse(JSON.stringify(enabled(true))) as MachinePluginStateMsg;
+    for (const contribution of legacy.manifest.contributions) Reflect.deleteProperty(contribution, "scope");
+    const store = seed({ plugins: [legacy], remote: true, session: true });
+    localBridge.create.mockReturnValue({ load: async () => {}, dispose: vi.fn(), controller: controller() });
+    mount(store);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Open Asset Studio" }));
+    expect(pluginEditor.open).toHaveBeenCalledWith(
+      expect.objectContaining({ machineId: "m-1", sessionId: "s-1", contextId: SERVER.serverId }),
+      "m-1", "Asset Studio");
+  });
+
+  it("disables local installation for an app plugin advertised only by the remote machine", async () => {
+    const remoteTheme = { ...THEME_PLUGIN, manifest: { ...THEME_PLUGIN.manifest, id: "remote-only-theme", name: "Remote Theme" } };
+    const store = seed({ plugins: [enabled(true), remoteTheme], remote: true, session: true });
+    localBridge.create.mockReturnValue({ load: async () => {}, dispose: vi.fn(), controller: controller() });
+    mount(store);
+    expect(await screen.findByRole("button", { name: "Install Remote Theme" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Install Desktop Pet" })).toHaveProperty("disabled", false);
+  });
+
+  it("does not open a remote editor disabled on its target machine", async () => {
+    const store = seed({ plugins: [enabled(false)], remote: true, session: true });
+    store.getState().seedInstalledPlugins(["asset-studio"]);
+    localBridge.create.mockReturnValue({ load: async () => {}, dispose: vi.fn(), controller: controller() });
+    mount(store);
+    await screen.findByRole("button", { name: "View details for Asset Studio" });
+    expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
   });
 
   it("does not fall back to remote machines when Local is unavailable", async () => {

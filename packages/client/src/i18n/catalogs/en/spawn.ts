@@ -49,6 +49,15 @@ export const spawn = {
     addFolder: "Add folder…",
     providerAria: "provider",
     providerPlaceholder: "Provider",
+    /** A verdict is being fetched. Not a fault, and deliberately not worded as one. */
+    vendorTesting: "Testing…",
+    /**
+     * The fallback under a refused vendor when the machine sent no sentence of its own. Rare — both
+     * the resolver and a failed turn carry their own words — and deliberately vague, because
+     * inventing a specific reason is the thing this whole feature exists to stop.
+     */
+    vendorUnusable: "Not usable on this machine",
+    configureProviders: "Configure providers…",
     modelAria: "model",
     modelPlaceholder: "Model",
     worktreeAria: "run in",

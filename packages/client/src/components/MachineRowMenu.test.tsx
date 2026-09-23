@@ -51,7 +51,7 @@ function mount(over: { sessionCount?: number } = {}) {
     and a fresh store hydrates from the same jsdom `localStorage` -- so the cases below that choose an
     order would otherwise choose it for every case after them. Writing the default deletes the entry.
   */
-  store.getState().setMachineSessionView("m-1", { sort: "activity", window: "7d" });
+  store.getState().setMachineSessionView("m-1", { sort: "activity", window: "7d", groupBy: "project", pageSize: 10 });
   render(
     <AppProvider value={{ store, controller: {} as Controller }}>
       <OpenMenu sessionCount={over.sessionCount ?? 3} />
@@ -129,9 +129,9 @@ describe("MachineRowMenu", () => {
 
   it("writes the horizon through to the store, leaving the sort alone", async () => {
     const store = mount();
-    store.getState().setMachineSessionView("m-1", { sort: "created", window: "7d" });
+    store.getState().setMachineSessionView("m-1", { sort: "created", window: "7d", groupBy: "project", pageSize: 10 });
     await userEvent.click(await screen.findByRole("menuitemradio", { name: "All time" }));
-    expect(store.getState().machineSessionViews["m-1"]).toEqual({ sort: "created", window: "all" });
+    expect(store.getState().machineSessionViews["m-1"]).toEqual({ sort: "created", window: "all", groupBy: "project", pageSize: 10 });
   });
 
   /*

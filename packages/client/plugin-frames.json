@@ -1,4 +1,10 @@
 {
+  "gear-zero-assets": {
+    "entry": "gear-zero-assets.html",
+    "upstream": "pbr-render/client",
+    "bootstrap": ["pbr-render/assets/three.js"],
+    "package": "@cadre/3d-previewer-plugin"
+  },
   "asset-studio": {
     "entry": "asset-studio.html",
     "package": "@cadre/asset-studio-plugin"
@@ -24,5 +30,11 @@
   },
   "gear-zero-sync": {
     "entry": "gear-zero-sync.html"
+  },
+  "gear-zero-help": {
+    "entry": "gear-zero-help.html"
+  },
+  "gear-zero-delivery": {
+    "entry": "gear-zero-delivery.html"
   }
 }

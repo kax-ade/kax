@@ -67,16 +67,26 @@ test.describe.serial("background shells in buddy mode", () => {
     expect(await page.evaluate(() => window.__cadreWorkbench!.activeSessionId())).toBe("session-editor");
   });
 
-  test("the board lists both shells with their status, and its finished row opens too", async ({ page }) => {
+  test("the board lists the finished shell, leaves the running one to the strip, and opens its row", async ({ page }) => {
     await gotoScenario(page, "buddy-shells-strip");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
 
+    /*
+      The two surfaces are disjoint (`stripOwnsShellRow`): the running command is the strip's row
+      one line below, so the board keeps the one that has ended and says so. They used to draw both,
+      which put the same command - and "1 shell running" twice - on screen at once.
+    */
     const board = page.locator("[data-testid='agent-board']");
-    await expect(board).toContainText("1 shell running");
+    await expect(board).toContainText("1 shell finished");
+    // The row itself, not only the count: a summary that survives a row that did not is exactly the
+    // regression this pair is here to catch.
+    const stripRow = page.locator("[data-testid='subagent-strip'] [data-testid='shell-row']");
+    await expect(stripRow).toHaveCount(1);
+    await expect(stripRow).toContainText("Run the e2e suite");
+    await expect(page.locator("[data-testid='subagent-strip']")).toContainText("1 shell running");
     await board.locator("> button").click();
     const rows = page.locator("[data-testid='agent-board-shell']");
-    await expect(rows).toHaveCount(2);
-    await expect(rows.filter({ hasText: "Run the e2e suite" })).toContainText("running");
+    await expect(rows).toHaveCount(1);
     const finished = rows.filter({ hasText: "Build the daemon" });
     await expect(finished).toContainText("done");
     await expect(finished).toContainText("exit code 0");

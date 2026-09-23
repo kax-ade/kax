@@ -39,9 +39,9 @@ use cadre_protocol::generated::{DaemonInfoResult, DaemonInfoResultStartedBy};
 use cadre_shell::ShellManager;
 use cadre_transport::{TransportServer, TransportServerOptions};
 
-use crate::adapters::create_adapter_registry_with;
 #[cfg(test)]
 use crate::adapters::create_adapter_registry;
+use crate::adapters::create_adapter_registry_with;
 use crate::host::DaemonHost;
 use crate::paths::Binding;
 
@@ -192,9 +192,14 @@ pub enum StartError {
 /// The state dir cannot be created, the lock is held by a live daemon, or the port is taken.
 pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartError> {
     let config_dir = crate::paths::default_config_dir();
-    let state_dir = options.state_dir.clone().unwrap_or_else(|| config_dir.clone());
-    crate::paths::ensure_state_dir(&state_dir)
-        .map_err(|source| StartError::StateDir { path: state_dir.clone(), source })?;
+    let state_dir = options
+        .state_dir
+        .clone()
+        .unwrap_or_else(|| config_dir.clone());
+    crate::paths::ensure_state_dir(&state_dir).map_err(|source| StartError::StateDir {
+        path: state_dir.clone(),
+        source,
+    })?;
 
     // 16 random bytes per boot: the tie-breaker that tells a live lock holder from a recycled pid
     // (§7.6). 32 for the loopback token (§12.3). `uuid::Uuid::new_v4` is the workspace's only
@@ -202,7 +207,11 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // `getrandom` gives — which is what `randomBytes` is. Recorded because "a uuid as a token"
     // looks like a shortcut and is not: what matters is the source, not the formatting.
     let nonce = uuid::Uuid::new_v4().simple().to_string();
-    let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+    let token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
     let started_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
     // The bindings on disk **at this instant**, and it is no longer the uplink list: uplinks come
@@ -219,7 +228,11 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // in `cadre_daemon_support::mirror`, which is a separate change from this one. (Raised by
     // review, which was right that boot and runtime differ here even though the uplink wiring does
     // not.)
-    let bindings = if options.relay { crate::paths::read_bindings(&config_dir) } else { Vec::new() };
+    let bindings = if options.relay {
+        crate::paths::read_bindings(&config_dir)
+    } else {
+        Vec::new()
+    };
 
     // The id this daemon stamps its own work with, resolved **once** and then used for both the
     // stamping and the advertising, because those two drifting apart is a bug we shipped.
@@ -236,8 +249,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // -- it renamed the machine row to a cuid that no session on disk carried, and every one of
     // this daemon's conversations fell into a synthesized off-roster machine. So the daemon states
     // it instead: `DaemonInfoResult::machine_id`.
-    let stamped_machine_id =
-        bindings.first().map_or_else(|| "local".to_string(), |b| b.machine_id.clone());
+    let stamped_machine_id = bindings
+        .first()
+        .map_or_else(|| "local".to_string(), |b| b.machine_id.clone());
 
     // (1) Before the bind, so the operator gets the lock's error rather than EADDRINUSE.
     let lock = if options.lock {
@@ -332,12 +346,14 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // second `SqliteConversationStore` would be a second connection — and therefore a second lock —
     // on one file.
     let conversations = Arc::new(
-        cadre_daemon_support::conversation::SqliteConversationStore::new(state_dir.join("cadre.db")),
+        cadre_daemon_support::conversation::SqliteConversationStore::new(
+            state_dir.join("cadre.db"),
+        ),
     );
     deps.conversations = Some(Arc::clone(&conversations) as Arc<_>);
-    deps.vault = Some(Arc::new(cadre_daemon_support::conversation::TranscriptVault::new(
-        state_dir.join("transcripts"),
-    )));
+    deps.vault = Some(Arc::new(
+        cadre_daemon_support::conversation::TranscriptVault::new(state_dir.join("transcripts")),
+    ));
     deps.locate_transcript = Some(Arc::new(crate::transcripts::VendorTranscripts));
     deps.vendor_transcript_path = Some(Arc::new(crate::transcripts::VendorTranscripts));
     // `archive` stays `None`, which `cadre-daemon` documents as a *supported* configuration rather
@@ -469,21 +485,35 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         ),
         state_dir.clone(),
     );
+    let gear_zero_help = gear_zero_sync.help_router();
+    let gear_zero_assets = gear_zero_sync.assets_router();
     // The plugin system's shared half, handed to the local host **and** every binding's relay host:
     // one roster revision, one settlement per service plugin, one Node runtime. Built here, before
     // either host, so neither builds a private one -- and holding both routers, so a `plugin.call`
     // arriving over a relay reaches the same service the local socket would.
     let plugins_shared = Arc::new(
         crate::plugins::PluginsShared::new(state_dir.clone(), manager.clone())
-            .with_service(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(asset_studio.clone()))
-            .with_service(crate::ui_studio::UI_STUDIO_PLUGIN_ID, Arc::new(ui_studio.clone()))
+            .with_service(
+                crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID,
+                Arc::new(asset_studio.clone()),
+            )
+            .with_service(
+                crate::ui_studio::UI_STUDIO_PLUGIN_ID,
+                Arc::new(ui_studio.clone()),
+            )
             .with_service(crate::godot_play::PLUGIN_ID, Arc::new(godot_play))
             .with_service(crate::gear_zero_sync::PLUGIN_ID, Arc::new(gear_zero_sync))
+            .with_service(crate::gear_zero_assets::PLUGIN_ID, Arc::new(gear_zero_assets))
+            .with_service(
+                crate::gear_zero_sync::HELP_PLUGIN_ID,
+                Arc::new(gear_zero_help),
+            )
             .with_service(crate::scene_assets::PLUGIN_ID, Arc::new(scene_assets))
             .with_node_runtime(Arc::clone(&node_runtime)),
     );
-    let shells =
-        Arc::new(crate::shell::create_shell_manager(&projects, &manager, &state_dir, timers));
+    let shells = Arc::new(crate::shell::create_shell_manager(
+        &projects, &manager, &state_dir, timers,
+    ));
 
     // The relay uplinks, as an object rather than as a loop. Constructed here -- before
     // `daemon.info` and before the host -- because both read it: `info` must report what this daemon
@@ -511,15 +541,18 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
       Dropping it is not a lost write either: the value is in `config.json`, and the next connect
       carries it on the hello.
     */
-    let uplinks_for_name: Arc<std::sync::OnceLock<std::sync::Weak<crate::bindings::BindingUplinks>>> =
-        Arc::default();
+    let uplinks_for_name: Arc<
+        std::sync::OnceLock<std::sync::Weak<crate::bindings::BindingUplinks>>,
+    > = Arc::default();
     // Pay for the hostname probe here, once, where blocking is ordinary -- rather than on the
     // request path, where on macOS it is a `hostname` process per `machine.name.read`.
     crate::machine_name::prime();
     let machine_name = Arc::new(crate::machine_name::MachineNameStore::new(&state_dir, {
         let cell = Arc::clone(&uplinks_for_name);
         Arc::new(move |name: Option<String>| {
-            let Some(uplinks) = cell.get().and_then(std::sync::Weak::upgrade) else { return };
+            let Some(uplinks) = cell.get().and_then(std::sync::Weak::upgrade) else {
+                return;
+            };
             for forwarder in uplinks.forwarders() {
                 forwarder.announce_machine_name(name.clone());
             }
@@ -621,7 +654,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 port: i64::from(port),
                 url: format!("ws://127.0.0.1:{port}"),
                 state_dir: state_dir.to_string_lossy().into_owned(),
-                log_file: crate::paths::log_path(&state_dir).to_string_lossy().into_owned(),
+                log_file: crate::paths::log_path(&state_dir)
+                    .to_string_lossy()
+                    .into_owned(),
                 nonce: nonce.clone(),
                 // Stated, never inferred — the same reason it is stated on the uplink hello: a
                 // client reading this over a relay is not necessarily on this machine's OS.
@@ -667,7 +702,10 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 // whether *this* machine is already enrolled, so a stale answer leaves the desktop
                 // app either offering an enrolment it already has (a second relay row for one box)
                 // or showing a "This machine" row that never clears after one succeeded.
-                bindings: uplinks.as_ref().map(|u| u.binding_infos()).unwrap_or_default(),
+                bindings: uplinks
+                    .as_ref()
+                    .map(|u| u.binding_infos())
+                    .unwrap_or_default(),
                 // The identity above, stated rather than left to be inferred from `bindings`. The
                 // same value the mirror stamps with, from the same binding, resolved at startup --
                 // see `stamped_machine_id`. `Some` always: this daemon does know its own answer,
@@ -682,7 +720,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 // corrupt state rather than a large one. Falling back to `None` there would report
                 // "this daemon does not say" — which a reader renders as *unknown* and treats as
                 // permission to keep going — so the failure would read as the absence of a problem.
-                active_sessions: Some(i64::try_from(manager_for_info.active_session_count()).unwrap_or(i64::MAX)),
+                active_sessions: Some(
+                    i64::try_from(manager_for_info.active_session_count()).unwrap_or(i64::MAX),
+                ),
             }
         })
     };
@@ -717,6 +757,23 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         // Which binary each vendor would be launched with, and which build of it — the Providers
         // page's own question, from the same registry the relay chain asks.
         .with_provider_executables(provider_executables(&registry))
+        // And whether each of those binaries can actually complete a turn, which is the one question
+        // the executable report above cannot answer: it names the program, and a named program with
+        // a revoked token is exactly the state that reads as ready everywhere and fails at the first
+        // prompt. See `crate::provider_probe`.
+        //
+        // The **same registry** the executable report and `daemon.info` read, so the vendor this
+        // probes is the vendor a spawn would start; and the same providers store, so the route it
+        // verifies is the route a spawn would take.
+        .with_provider_probe(provider_probe(
+            &registry,
+            {
+                let registry = Arc::clone(&registry);
+                let models = Arc::clone(&models);
+                Arc::new(move || advertisement_with_custom(&registry, &models))
+            },
+            models.state_dir().to_path_buf(),
+        ))
         // The Node the Asset Studio child runs on, read and chosen from Settings over this socket.
         .with_node_runtime(Arc::clone(&node_runtime))
         // And the way to *refill* what that advertisement reads. **Two sources per vendor**, which
@@ -1015,8 +1072,8 @@ pub(crate) fn forwarder_options(
     // root — and the forwarder must read that as "cannot contradict the relay" rather than as a pin
     // no certificate could ever satisfy. Mapping it to `None` here keeps that distinction in one
     // place instead of at every reader.
-    options.pinned_owner_root = Some(binding.owner_recovery_public_key.clone())
-        .filter(|root| !root.is_empty());
+    options.pinned_owner_root =
+        Some(binding.owner_recovery_public_key.clone()).filter(|root| !root.is_empty());
     options
 }
 
@@ -1164,6 +1221,43 @@ pub(crate) fn provider_executables(
     })
 }
 
+/// Answer `machine.providers.probe` from this registry and this state directory.
+///
+/// **One builder for both surfaces**, for the reason [`provider_executables`] is one: the local
+/// socket and every relay binding have to verify the *same* vendor through the *same* route, or a
+/// machine would tell the person at its keyboard one thing and its owner over a relay another. The
+/// permit is the half that legitimately differs, and it travels as an argument rather than being
+/// captured — see [`crate::provider_probe::ProbeProviders`].
+pub(crate) fn provider_probe(
+    registry: &Arc<cadre_daemon::AdapterRegistry>,
+    advertised: crate::models::AdvertisedModels,
+    state_dir: std::path::PathBuf,
+) -> crate::provider_probe::ProbeProviders {
+    let registry = Arc::clone(registry);
+    let executables = provider_executables(&registry);
+    Arc::new(move |command, may_write| {
+        let registry = Arc::clone(&registry);
+        let advertised = Arc::clone(&advertised);
+        let executables = Arc::clone(&executables);
+        let providers = Arc::new(crate::providers::ProvidersStore::new(state_dir.clone()));
+        Box::pin(async move {
+            crate::provider_probe::answer_probe(
+                &registry,
+                &providers,
+                &move || advertised(),
+                // Read here rather than captured, matching `provider_executables`' own note: a
+                // `claude` that upgraded itself since boot changes the key this verdict is filed
+                // under, so a snapshot taken at construction would file it against the wrong build.
+                &executables(),
+                may_write,
+                &|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                &command,
+            )
+            .await
+        }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
+    })
+}
+
 // One argument per subsystem the relay chain wraps, deliberately: a params struct here would
 // only move the same list somewhere a caller can forget to fill in, and `UplinkDeps` — which is
 // that struct — is already the one place that assembles them.
@@ -1233,23 +1327,31 @@ pub(crate) fn binding_host(
     // `SessionManager::handle`, whose `match` ends in `_ => {}` — so a client configuring a remote
     // machine's models would see nothing at all but its own deadline, which is exactly how
     // `project.add` over a relay came to report itself as a timeout.
-    Arc::new(crate::models::RelayModelsHost::new(
-        Arc::new(host),
-        models,
-        {
-            let registry = Arc::clone(&registry);
-            let advertising = Arc::clone(&advertising_store);
-            Arc::new(move || advertisement_with_custom(&registry, &advertising))
-        },
-        crate::projects::machine_role_resolver(manager),
-        cadre_daemon_support::projects::iso_clock(),
+    let advertised: crate::models::AdvertisedModels = {
+        let registry = Arc::clone(&registry);
+        let advertising = Arc::clone(&advertising_store);
+        Arc::new(move || advertisement_with_custom(&registry, &advertising))
+    };
+    let state_dir = models.state_dir().to_path_buf();
+    Arc::new(
+        crate::models::RelayModelsHost::new(
+            Arc::new(host),
+            models,
+            Arc::clone(&advertised),
+            crate::projects::machine_role_resolver(manager),
+            cadre_daemon_support::projects::iso_clock(),
+        )
+        // On the same decorator, under the same role rule, and it is also what makes this chain answer
+        // `ForwarderHost::default_machine_name` -- so the hello this binding sends carries the
+        // configured name rather than nothing.
+        .with_machine_name(machine_name)
+        // The same question the local socket answers, from the same registry.
+        .with_provider_executables(provider_executables(&registry))
+        // And the same *verification*, from the same builder — so a machine cannot verify a vendor for
+        // the person at its keyboard and refuse to for its owner over a relay. The role rule is applied
+        // by the host, not here; see `RelayModelsHost::with_provider_probe`.
+        .with_provider_probe(provider_probe(&registry, advertised, state_dir)),
     )
-    // On the same decorator, under the same role rule, and it is also what makes this chain answer
-    // `ForwarderHost::default_machine_name` -- so the hello this binding sends carries the
-    // configured name rather than nothing.
-    .with_machine_name(machine_name)
-    // The same question the local socket answers, from the same registry.
-    .with_provider_executables(provider_executables(&registry)))
 }
 
 /// `resolveSpawnTarget`, as the manager's injected resolver.
@@ -1261,7 +1363,11 @@ impl cadre_daemon::SpawnTargetResolver for ProjectTargets {
         &self,
         target: &cadre_protocol::generated::SpawnTarget,
     ) -> Result<cadre_daemon::ResolvedTarget, String> {
-        let resolved = self.0.resolve_spawn_target(target).await.map_err(|e| e.to_string())?;
+        let resolved = self
+            .0
+            .resolve_spawn_target(target)
+            .await
+            .map_err(|e| e.to_string())?;
         Ok(cadre_daemon::ResolvedTarget {
             cwd: resolved.cwd,
             // `SpawnResolution.project_id` is not optional — a resolution always belongs to a
@@ -1335,18 +1441,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "cadred-daemon-projects-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
-        Arc::new(ProjectManager::new(cadre_daemon_support::projects::ProjectManagerDeps {
-            vcs: Arc::new(create_vcs_registry()),
-            store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(
-                dir.join("state.json"),
-            )),
-            worktree_root: Some(dir.join("worktrees")),
-            new_id: cadre_daemon_support::projects::uuid_ids(),
-            create_watcher: cadre_daemon_support::projects::default_create_watcher(),
-        }))
+        Arc::new(ProjectManager::new(
+            cadre_daemon_support::projects::ProjectManagerDeps {
+                vcs: Arc::new(create_vcs_registry()),
+                store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(
+                    dir.join("state.json"),
+                )),
+                worktree_root: Some(dir.join("worktrees")),
+                new_id: cadre_daemon_support::projects::uuid_ids(),
+                create_watcher: cadre_daemon_support::projects::default_create_watcher(),
+            },
+        ))
     }
 
     /// The override is a *tuning* knob, so every way of getting it wrong lands on the default
@@ -1440,17 +1551,23 @@ mod tests {
             test_machine_name(),
             test_search(&manager),
             test_history(&manager),
-            Arc::new(crate::plugins::PluginsShared::new(std::env::temp_dir(), manager.clone())),
+            Arc::new(crate::plugins::PluginsShared::new(
+                std::env::temp_dir(),
+                manager.clone(),
+            )),
         );
 
         let heard = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let sink = Arc::clone(&heard);
-        let subscription =
-            host.subscribe_events(Arc::new(move |event: &cadre_protocol::generated::DaemonEvent| {
+        let subscription = host.subscribe_events(Arc::new(
+            move |event: &cadre_protocol::generated::DaemonEvent| {
                 if let cadre_protocol::generated::DaemonEvent::Presence(presence) = event {
-                    sink.lock().expect("heard").push(presence.session_id.clone());
+                    sink.lock()
+                        .expect("heard")
+                        .push(presence.session_id.clone());
                 }
-            }));
+            },
+        ));
 
         manager.emit_external_presence(cadre_protocol::generated::Presence {
             session_id: "s-1".to_owned(),
@@ -1471,7 +1588,11 @@ mod tests {
             r#type: cadre_protocol::generated::Presence::TYPE.to_owned(),
             viewers: Vec::new(),
         });
-        assert_eq!(heard.lock().expect("heard").len(), 1, "the subscription outlived its handle");
+        assert_eq!(
+            heard.lock().expect("heard").len(),
+            1,
+            "the subscription outlived its handle"
+        );
     }
 
     /// The relay's answer to "who owns this machine" reaches the manager through **both** wrappers.
@@ -1498,10 +1619,17 @@ mod tests {
             test_machine_name(),
             test_search(&manager),
             test_history(&manager),
-            Arc::new(crate::plugins::PluginsShared::new(std::env::temp_dir(), manager.clone())),
+            Arc::new(crate::plugins::PluginsShared::new(
+                std::env::temp_dir(),
+                manager.clone(),
+            )),
         );
 
-        assert_eq!(manager.machine_role_for("u-owner"), None, "nobody holds a role yet");
+        assert_eq!(
+            manager.machine_role_for("u-owner"),
+            None,
+            "nobody holds a role yet"
+        );
 
         host.set_machine_owner("u-owner");
 
@@ -1584,22 +1712,31 @@ mod tests {
             test_machine_name(),
             test_search(&manager),
             test_history(&manager),
-            Arc::new(crate::plugins::PluginsShared::new(std::env::temp_dir(), manager.clone())),
+            Arc::new(crate::plugins::PluginsShared::new(
+                std::env::temp_dir(),
+                manager.clone(),
+            )),
         );
 
-        let heard = Arc::new(std::sync::Mutex::new(Vec::<cadre_protocol::generated::DaemonEvent>::new()));
+        let heard = Arc::new(std::sync::Mutex::new(Vec::<
+            cadre_protocol::generated::DaemonEvent,
+        >::new()));
         let sink = Arc::clone(&heard);
-        let _subscription =
-            host.subscribe_events(Arc::new(move |event: &cadre_protocol::generated::DaemonEvent| {
+        let _subscription = host.subscribe_events(Arc::new(
+            move |event: &cadre_protocol::generated::DaemonEvent| {
                 sink.lock().expect("heard").push(event.clone());
-            }));
+            },
+        ));
 
         // A directory with no repository in it: `none` is a registered provider, so this is a
         // project the registry accepts without a `git init` in the test.
         let project_dir = std::env::temp_dir().join(format!(
             "cadred-chain-project-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&project_dir).expect("temp project dir");
 
@@ -1612,9 +1749,11 @@ mod tests {
                 binding_id: None,
                 reply: Arc::new(move |event| sink.lock().expect("replies").push(event)),
             },
-            Arc::new(|_: &cadre_protocol::generated::BinaryFrameHeader, _: &[u8]| {
-                unreachable!("no bulk payload on this path")
-            }),
+            Arc::new(
+                |_: &cadre_protocol::generated::BinaryFrameHeader, _: &[u8]| {
+                    unreachable!("no bulk payload on this path")
+                },
+            ),
         );
 
         host.handle(
@@ -1649,7 +1788,11 @@ mod tests {
             "project.add was answered with nothing: {:?}",
             replies.lock().expect("replies")
         );
-        assert_eq!(added[0].request_id.as_deref(), Some("req-chain"), "the client's correlation");
+        assert_eq!(
+            added[0].request_id.as_deref(),
+            Some("req-chain"),
+            "the client's correlation"
+        );
     }
 
     /// **The built-in floor is applied last, and this pins it at the call site.**
@@ -1691,12 +1834,18 @@ mod tests {
         registry.register(adapter);
 
         // `claude-haiku-4-5` is also in the floor, and the user asked for it by name.
-        let dir = std::env::temp_dir()
-            .join(format!("cadred-floor-order-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cadred-floor-order-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let store = crate::models::ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["claude-haiku-4-5".into()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
+        store
+            .set(
+                Vendor::Claude,
+                &["claude-haiku-4-5".into()],
+                &crate::paths::DefaultModelWrite::Keep,
+                None,
+            )
+            .expect("write");
 
         let advertised = advertisement_with_custom(&registry, &store);
         let by_id = |id: &str| {
@@ -1709,15 +1858,27 @@ mod tests {
         };
 
         let sonnet = by_id("claude-sonnet-5");
-        assert_eq!(sonnet.len(), 1, "the floor duplicated a harvested id: {sonnet:?}");
+        assert_eq!(
+            sonnet.len(),
+            1,
+            "the floor duplicated a harvested id: {sonnet:?}"
+        );
         assert_eq!(
             sonnet[0].label, "Sonnet 5 (from the running claude)",
             "the floor outranked the harvest"
         );
 
         let haiku = by_id("claude-haiku-4-5");
-        assert_eq!(haiku.len(), 1, "the floor duplicated a custom id: {haiku:?}");
-        assert_eq!(haiku[0].source, ModelSource::Custom, "the floor outranked a user's own id");
+        assert_eq!(
+            haiku.len(),
+            1,
+            "the floor duplicated a custom id: {haiku:?}"
+        );
+        assert_eq!(
+            haiku[0].source,
+            ModelSource::Custom,
+            "the floor outranked a user's own id"
+        );
 
         // And it still *fills*: an id neither source named comes from the table.
         assert_eq!(by_id("claude-opus-4-8").len(), 1, "{:?}", advertised.models);

@@ -374,7 +374,7 @@ fn decode<T: for<'de> Deserialize<'de>>(value: serde_json::Value) -> StudioResul
 
 /// Bytes in, [`DOWNLOAD_CHUNK_BYTES`] frames out, the last one marked `final`. Frames precede the
 /// result, which states how many there were. An empty file sends none and reports `chunks: 0`.
-struct DownloadStream<'a> {
+pub(crate) struct DownloadStream<'a> {
     ctx: &'a dyn ReplyContext,
     call: &'a PluginCall,
     pending: Vec<u8>,
@@ -383,11 +383,11 @@ struct DownloadStream<'a> {
 }
 
 impl<'a> DownloadStream<'a> {
-    fn new(ctx: &'a dyn ReplyContext, call: &'a PluginCall) -> Self {
+    pub(crate) fn new(ctx: &'a dyn ReplyContext, call: &'a PluginCall) -> Self {
         Self { ctx, call, pending: Vec::new(), seq: 0, sent: 0 }
     }
 
-    fn push(&mut self, bytes: &[u8]) {
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
         self.pending.extend_from_slice(bytes);
         while self.pending.len() > DOWNLOAD_CHUNK_BYTES {
             let chunk: Vec<u8> = self.pending.drain(..DOWNLOAD_CHUNK_BYTES).collect();
@@ -395,7 +395,7 @@ impl<'a> DownloadStream<'a> {
         }
     }
 
-    fn finish(mut self) -> (i64, u64) {
+    pub(crate) fn finish(mut self) -> (i64, u64) {
         if !self.pending.is_empty() {
             let last = std::mem::take(&mut self.pending);
             self.emit(&last, true);

@@ -143,11 +143,22 @@ describe("the Node runtime section", () => {
 
   it("saves the typed path with the token from the read", async () => {
     const user = userEvent.setup();
-    const controller = mount();
+    let controller!: Controller;
+    // Finish the daemon's initial status/read effects before typing: the status
+    // transition replaces the first input, leaving userEvent holding a detached node.
+    await act(async () => { controller = mount(); });
     await user.type(await field(), "/usr/local/bin/node");
-    await waitFor(() => { expect((screen.getByLabelText("node path") as HTMLInputElement).value).toBe("/usr/local/bin/node"); });
+    // Nineteen keystrokes, each of which yields to the event loop: on a loaded CI runner the
+    // default one-second window is not always enough, and the failure then reads as the field
+    // never taking the text (`expected '' to be '/usr/local/bin/node'`).
+    await waitFor(
+      () => { expect((screen.getByLabelText("node path") as HTMLInputElement).value).toBe("/usr/local/bin/node"); },
+      { timeout: 5000 },
+    );
     await user.click(screen.getByLabelText("save node path"));
-    expect(controller.writeMachineNode).toHaveBeenCalledWith("local", "/usr/local/bin/node", "v1");
+    // The click starts an async write; asserting the spy straight after it is a race the runner
+    // loses often enough to redden a merge.
+    await waitFor(() => { expect(controller.writeMachineNode).toHaveBeenCalledWith("local", "/usr/local/bin/node", "v1"); });
     expect(await screen.findByText("Saved.")).toBeDefined();
   });
 
@@ -163,7 +174,7 @@ describe("the Node runtime section", () => {
     const controller = mount({ readMachineNode: vi.fn(async () => snapshot(BROKEN_CONFIGURED)) });
     await waitFor(() => { expect(radio("custom").checked).toBe(true); });
     await user.click(radio("system"));
-    expect(controller.writeMachineNode).toHaveBeenLastCalledWith("local", null, "v1");
+    await waitFor(() => { expect(controller.writeMachineNode).toHaveBeenLastCalledWith("local", null, "v1"); });
   });
 
   /**
@@ -179,11 +190,13 @@ describe("the Node runtime section", () => {
     const controller = mount({ readMachineNode: vi.fn(async () => snapshot(withBoth)) });
     await waitFor(() => { expect(radio("bundled").disabled).toBe(false); });
     await user.click(radio("bundled"));
-    expect(controller.writeMachineNode).toHaveBeenLastCalledWith(
-      "local",
-      "/home/me/.cadre/node/node-v22.12.0-linux-x64/bin/node",
-      "v1",
-    );
+    await waitFor(() => {
+      expect(controller.writeMachineNode).toHaveBeenLastCalledWith(
+        "local",
+        "/home/me/.cadre/node/node-v22.12.0-linux-x64/bin/node",
+        "v1",
+      );
+    });
   });
 
   /**
@@ -289,7 +302,7 @@ describe("the Node runtime section", () => {
     const user = userEvent.setup();
     const controller = mount({ readMachineNode: vi.fn(async () => snapshot(NOTHING)) });
     await user.click(await screen.findByLabelText("download node runtime"));
-    expect(controller.installMachineNode).toHaveBeenCalledWith("local");
+    await waitFor(() => { expect(controller.installMachineNode).toHaveBeenCalledWith("local"); });
     await waitFor(() => {
       expect(screen.getByTestId("node-runtime-status").textContent)
         .toBe("Using the downloaded Node v22.12.0 at /home/me/.cadre/node/node-v22.12.0-linux-x64/bin/node");
@@ -386,7 +399,7 @@ describe("the Node runtime section", () => {
     expect((await status()).textContent).toBe("Node.js was not found on this machine.");
     expect(controller.readMachineNode).toHaveBeenCalledWith("m-far");
     await user.click(screen.getByLabelText("download node runtime"));
-    expect(controller.installMachineNode).toHaveBeenCalledWith("m-far");
+    await waitFor(() => { expect(controller.installMachineNode).toHaveBeenCalledWith("m-far"); });
   });
 
   it("shows a remote machine's runtime read-only to a viewer who may not manage it", async () => {

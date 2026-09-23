@@ -39,6 +39,9 @@ import { installAssetStudioFixture } from "./assetStudioFixture.js";
 import { installUiStudioFixture } from "./uiStudioFixture.js";
 import { installGodotPlayFixture } from "./godotPlayFixture.js";
 import { installGearZeroSyncFixture } from "./gearZeroSyncFixture.js";
+import { installGearZeroAssetsFixture } from "./gearZeroAssetsFixture.js";
+import gearZeroAssetsManifest from "../../../../plugins/gear-zero-assets/manifest.json" with { type: "json" };
+import gearZeroHelpManifest from "../../../../plugins/gear-zero-help/manifest.json" with { type: "json" };
 import gearZeroSyncManifest from "../../../../plugins/gear-zero-sync/manifest.json" with { type: "json" };
 import godotPlayManifest from "../../../../plugins/godot-play/manifest.json" with { type: "json" };
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
@@ -88,10 +91,13 @@ import { PermissionsSection } from "../components/machine/PermissionsSection.js"
 import { SettingsModal } from "../components/SettingsModal.js";
 import { WorkspaceRail } from "../components/WorkspaceRail.js";
 import { ChatList } from "../components/ChatList.js";
+import { ArchivedPage } from "../components/workspacePages/ArchivedPage.js";
+import { DEFAULT_MACHINE_SESSION_VIEW, MAX_MACHINE_SESSION_PAGE_SIZE } from "../store/machineSessionView.js";
+import { RelayOfflineBar } from "../components/RelayOfflineBar.js";
 import { UserProfile } from "../components/UserProfile.js";
 import { DiffSummary } from "../components/DiffSummary.js";
 import { MarkdownContent } from "../components/markdown/Markdown.js";
-import { ProjectSwitcher } from "../components/ProjectSwitcher.js";
+import { MachineSwitcher } from "../components/MachineSwitcher.js";
 import { DaemonStoppedNotice } from "../components/DaemonStoppedNotice.js";
 import { StaleEngineNotice } from "../components/StaleEngineNotice.js";
 import { AppProvider, useStoreApi } from "../react/context.js";
@@ -2252,21 +2258,37 @@ function WorkbenchBoot({
       }
       if (openPlugin) {
         const target = PLUGIN_OPEN_TARGETS[openPlugin === true ? "asset-studio" : openPlugin];
-        // Open through the store, the same entry point used by project and session readers.
-        const { openPluginStore } = await import("../components/workspacePages/route.js");
-        openPluginStore();
-        const pluginItem = (): HTMLButtonElement | null =>
-          document.querySelector<HTMLButtonElement>(`button[aria-label="Open ${target.title}"]`);
-        if (
-          !(await settleWhen(
-            marker,
-            () => unless(pluginItem() !== null, `the ${target.title} action to appear in the plugin store`),
-            alive,
-          ))
-        ) {
-          return;
+        if (openPlugin === "gear-zero-assets") {
+          const { openPlugin: openAssets } = await import("../components/openPlugin.js");
+          await openAssets({ store }, { pluginId: "gear-zero-assets", contributionId: "gear-zero-assets.editor", title: target.title },
+            { machineId: WORKBENCH_PROJECT.machineId, ...(store.getState().projects.size ? { workspacePath: WORKBENCH_PROJECT.path } : {}) });
+        } else if (openPlugin === "gear-zero-delivery") {
+          // Delivery is reached from a downloaded task, not offered in the store.
+          const { openPlugin: openDelivery } = await import("../components/openPlugin.js");
+          const outcome = await openDelivery({ store }, {
+            pluginId: "gear-zero-help", contributionId: "gear-zero-help.delivery", title: target.title,
+          }, { machineId: WORKBENCH_PROJECT.machineId, workspacePath: WORKBENCH_PROJECT.path });
+          if (outcome !== "opened") {
+            await settleWhen(marker, () => [`the delivery project editor to open: ${JSON.stringify(outcome)}`], alive);
+            return;
+          }
+        } else {
+          // Open through the store, the same entry point used by project and session readers.
+          const { openPluginStore } = await import("../components/workspacePages/route.js");
+          openPluginStore();
+          const pluginItem = (): HTMLButtonElement | null =>
+            document.querySelector<HTMLButtonElement>(`button[aria-label="Open ${"openTitle" in target ? target.openTitle : target.title}"]`);
+          if (
+            !(await settleWhen(
+              marker,
+              () => unless(pluginItem() !== null, `the ${target.title} action to appear in the plugin store`),
+              alive,
+            ))
+          ) {
+            return;
+          }
+          pluginItem()!.click();
         }
-        pluginItem()!.click();
         if (
           !(await settleWhen(
             marker,
@@ -2694,8 +2716,34 @@ function workbenchScenario(
      * which is what puts the worktree's copy of the file in the fixture filesystem.
      */
     openDirtyFile?: boolean;
-    /** Which switcher entry the window is scoped to; the model's own default when absent. */
-    activeProjectKey?: string;
+    /**
+     * Scope the window by **focusing this session**, which is the only thing that scopes it now.
+     *
+     * It used to be `activeProjectKey`, set directly. That stopped working when the project became
+     * derived rather than chosen: the sidebar writes the key from whichever session tab has focus,
+     * so a seeded key survives only until the editor part reports what is in it and is then
+     * overwritten -- which showed up as a scenario whose roots were right in the first frame and
+     * wrong a moment later. Naming a session says the same thing in the terms the app now uses.
+     */
+    activeSession?: string;
+    /**
+     * Answer the project list **empty**, so the chat is one running in a directory nobody
+     * registered.
+     *
+     * For a plugin like Asset Studio, whose editor accepts a project, this is what leaves the
+     * Store a **chat** anchor to open: with an eligible project checkout on the machine it
+     * deliberately prefers the *project*, so a project-capable tool survives a chat switch
+     * (`PluginStorePage`'s `openEditor`; its own "uses project scope only when the daemon supports
+     * it" test pins both directions). It is not the only way to make that preference fall through
+     * -- a contribution not offered at project scope, or a target the availability check rejects,
+     * does it too -- but it is the one a fixture can arrange without also disabling the plugin or
+     * ageing the daemon. Dropping only the chat's `projectId` does not work: the chat's directory
+     * *is* the project's, and the preference is per machine rather than per chat.
+     *
+     * Rejects the options that only mean something with a project rather than silently ignoring
+     * them, so a future scenario cannot half-configure itself.
+     */
+    noProject?: boolean;
     /**
      * Give the seeded session a name far wider than the sidebar, so the chat row is photographed
      * under the one condition that broke it.
@@ -2763,6 +2811,8 @@ function workbenchScenario(
     pbrEnabled?: boolean;
     godotPlayEnabled?: boolean;
     gearZeroSyncEnabled?: boolean;
+    gearZeroHelpEnabled?: boolean;
+    gearZeroAssetsEnabled?: boolean;
     godotPlayUnsupported?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
@@ -2778,6 +2828,17 @@ function workbenchScenario(
     remoteMachine?: boolean;
   },
 ): ReactElement {
+  // Refused at the fixture rather than ignored: with no project there are no workspace roots, so a
+  // file cannot be opened, `extraPluginProject` has nothing to add to, and `activeProjectKey` would
+  // name a project the list never carried. Each combination would otherwise produce a scenario that
+  // renders but means nothing, which is how fixtures rot (found by an outside review).
+  if (options.noProject) {
+    const conflicting = (["openFile", "openDirtyFile", "chooseFile", "extraPluginProject", "activeSession"] as const)
+      .filter((key) => options[key] !== undefined && options[key] !== false);
+    if (conflicting.length > 0) {
+      throw new Error(`workbenchScenario: noProject cannot be combined with ${conflicting.join(", ")}`);
+    }
+  }
   const { store, controller, mock } = createScenarioContext(options);
   if (options.remoteMachine) {
     // Before any seeding, so the machines, the session and the roster all land in the relay context.
@@ -2787,7 +2848,7 @@ function workbenchScenario(
       RELAY_USER.serverId,
     );
   }
-  if (options.chooseFile) answerBrowse(mock);
+  if (options.chooseFile || options.godotPlayEnabled) answerBrowse(mock, options.godotPlayEnabled);
   if (options.openSearch) answerSessionSearch(mock, { partial: options.searchPartial === true });
   workspacePinned = false;
   // Search is the one workbench scenario that needs a roster: the fan-out targets every machine the
@@ -2802,7 +2863,9 @@ function workbenchScenario(
         || (options.uiStudioEnabled === true && plugin.manifest.id === "ui-studio")
         || (options.pbrEnabled === true && plugin.manifest.id === "3d-previewer")
         || (options.godotPlayEnabled === true && plugin.manifest.id === "godot-play")
-        || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "gear-zero-sync"),
+        || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "gear-zero-sync")
+        || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "gear-zero-help")
+        || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "gear-zero-assets"),
     }));
     seedPluginRoster(store, "machine-studio", enabled, { supportsProjectContext: true, supportedLevels: ["machine", "project", "session"] });
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
@@ -2818,8 +2881,9 @@ function workbenchScenario(
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
     if (options.uiStudioEnabled) installUiStudioFixture();
     if (options.pbrEnabled) installThreeDPreviewerFixture(store);
-    if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported);
-    if (options.gearZeroSyncEnabled) installGearZeroSyncFixture();
+    if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported, { store, controller });
+    if (options.gearZeroSyncEnabled || options.gearZeroHelpEnabled) installGearZeroSyncFixture();
+    if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
     // The fixtures' seam, bound to this scenario's store for what only the store knows: the active
     // connection, and whether a tab's machine and chat are here (the pane's placeholder reads these).
     setPluginHostRuntime({
@@ -2832,12 +2896,24 @@ function workbenchScenario(
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
   // to read, so a shell with sessions and no project can open no file at all.
-  store.getState().applyEvent({ type: "project.list.result", projects: [WORKBENCH_PROJECT, ...(options.extraPluginProject ? [{ ...WORKBENCH_PROJECT, projectId: "project-other", name: "Other Game", path: "C:/work/other-game" }] : [])] });
+  // `noProject` still *answers*, with an empty list: a daemon that has no projects registered is a
+  // different state from one that never replied, and skipping the event would fixture the second
+  // while claiming the first -- leaving anything that waits for discovery stuck rather than empty
+  // (found by an outside review).
+  store.getState().applyEvent({
+    type: "project.list.result",
+    projects: options.noProject
+      ? []
+      : [WORKBENCH_PROJECT, ...(options.extraPluginProject ? [{ ...WORKBENCH_PROJECT, projectId: "project-other", name: "Other Game", path: "C:/work/other-game" }] : [])],
+  });
   if (!options.noSession) {
   seedSession(
     store,
     claudeSession("session-editor", EDITOR_CWD, {
-      machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 5,
+      machineId: "machine-studio", lastSeq: 5,
+      // A chat in an unregistered directory belongs to no project or worktree; claiming one that
+      // `project.list.result` never carried would be a dangling reference, not a fixture.
+      ...(options.noProject ? {} : { projectId: "project-cadre", worktreeId: "wt-main" }),
       ...(options.mcpVendor === undefined ? {} : { vendor: options.mcpVendor }),
       ...(options.longChatTitle
         ? { name: "Investigate why the relay reconnect handshake drops the first frame after a TURN credential refresh" }
@@ -2895,6 +2971,24 @@ function workbenchScenario(
       { userId: "user-cal", name: "Cal", role: "observer", verified: true },
     ]);
   }
+  /*
+    A conversation in the *second* project, whenever there is one -- and **outside** the `noSession`
+    guard, deliberately.
+
+    The window's project is derived from the focused conversation (design 2026-09-12 §2), so a
+    project holding none can never be the one the window is in: the isolation specs that switch
+    between two projects would have no gesture left to make. `noSession` is about the project the
+    plugin opens in -- "this opens without a chat" is a claim about *that* one -- so the second
+    project having a chat leaves that premise intact while making the switch expressible.
+  */
+  if (options.extraPluginProject) {
+    seedSession(
+      store,
+      claudeSession("session-other", "C:/work/other-game", {
+        machineId: "machine-studio", projectId: "project-other", name: "Other Game groundwork", lastSeq: 1,
+      }),
+    );
+  }
   if (options.secondSession) {
     seedSession(
       store,
@@ -2912,12 +3006,23 @@ function workbenchScenario(
     // a Codex child under its thread id, finished (`close_agent` named it). Both name the primary
     // session as their parent, which is the one fact that makes them subagents rather than two more
     // rows in the sidebar. `dead` for both, as a mirror is when nothing of ours executes it.
+    //
+    // **`tracked: false`, and `claudeSession`'s default was wrong for a child.** Discovery is the
+    // only way a subagent enters the roster (design §2.1), and a discovered session is registered
+    // with `tracked: Some(false)` - `cadre-daemon/src/state.rs`, which reserves `true` for what the
+    // daemon spawned. The default said `true` here, and that is not a cosmetic slip in a fixture:
+    // `SessionPanel` reads `tracked !== true` as one half of `ownsUnattributed`, so the child's
+    // brief - which a vendor transcript records with no author at all - was drawn as *somebody
+    // else's* message, full-width and captioned with the machine owner's name, beside a parent whose
+    // own prompts say "You". Every screenshot of a subagent pane showed that, and it was the
+    // fixture's invention rather than the product's behaviour.
     seedSession(
       store,
       claudeSession("agent-a1d1f8561a527f516", EDITOR_CWD, {
         machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 3,
         parentSessionId: "session-editor", parentToolCallId: "toolu_sub_a",
         name: "Refactor the parser tests", state: "dead", startedAt: minutesAgo(6),
+        tracked: false,
       }),
     );
     seedTranscript(store, "agent-a1d1f8561a527f516", [
@@ -2929,7 +3034,7 @@ function workbenchScenario(
       claudeSession("019ed048-1212-75e2-b6b0-7417d7c26b7f", EDITOR_CWD, {
         machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 4,
         parentSessionId: "session-editor", vendor: "codex", name: "Write the migration",
-        status: "ended", state: "dead", startedAt: minutesAgo(4),
+        status: "ended", state: "dead", startedAt: minutesAgo(4), tracked: false,
       }),
     );
     seedTranscript(store, "019ed048-1212-75e2-b6b0-7417d7c26b7f", [
@@ -2988,7 +3093,12 @@ function workbenchScenario(
       files: [{ path: "docs/BUDGETS.md", status: "untracked" }],
     });
   }
-  if (options.activeProjectKey !== undefined) store.getState().setActiveProjectKey(options.activeProjectKey);
+  if (options.activeSession !== undefined) {
+    // Both halves, because the derivation needs both: which conversation, and that a *session*
+    // editor is the thing holding focus. See `SessionState.sessionEditorActive`.
+    store.getState().setActiveSession(options.activeSession);
+    store.getState().setSessionEditorActive(true);
+  }
   /**
    * Re-scope the workspace roots when the store changes, the way `src/main.tsx` does.
    *
@@ -3132,6 +3242,95 @@ function AutoClickByLabel({ label, children }: { label: string | string[]; child
  * `HTMLElement.click()` never dispatches. Doing it from the scenario keeps the production
  * component free of an `open`/`defaultOpen` prop that would exist only for screenshots.
  */
+/**
+ * The same idea as {@link AutoOpenMenu}, for a **popover** rather than a menu.
+ *
+ * It has to be a separate helper because the two primitives open on different events: Radix's
+ * `DropdownMenu.Trigger` opens on `pointerdown`, and `Popover.Trigger` opens on `click`. Sending
+ * `pointerdown` at a popover trigger does nothing at all, which is exactly how the project card
+ * scenario came to render with the card shut, and the e2e test reading it to report an absent
+ * dialog rather than a closed one.
+ */
+/**
+ * Open a card that has **no trigger**, by focusing the thing it hangs off.
+ *
+ * The session card is not a `PopoverTrigger`: the row's click has to keep opening the conversation,
+ * so the card is driven from the pointer entering the row and from focus reaching it. A scenario has
+ * no pointer, and `.click()` would open the session -- but focus is the other half of the same
+ * contract and is what a keyboard reader uses, so this poses the card exactly as they meet it.
+ *
+ * The wait outlasts the row's own open delay rather than matching it, because a shot taken on the
+ * boundary is a coin toss between a card and an empty frame.
+ */
+function AutoFocusCard({ label, children }: { label: string; children: ReactNode }) {
+  const [done, setDone] = useState(false);
+  const marker = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    let cancelled = false;
+    const alive = (): boolean => !cancelled;
+    const target = (): HTMLElement | null => document.querySelector<HTMLElement>(`[aria-label^="${label}"]`);
+
+    async function run(): Promise<void> {
+      if (!(await settleWhen(marker, () => unless(target() !== null, `the "${label}" row to mount`), alive))) {
+        return;
+      }
+      target()!.focus();
+      await sleep(1200);
+      if (!cancelled) setDone(true);
+    }
+
+    void run();
+    return () => { cancelled = true; };
+  }, [label]);
+
+  return (
+    <>
+      {!done ? <div ref={marker} data-scenario-loading className="sr-only" /> : null}
+      {children}
+    </>
+  );
+}
+
+function AutoOpenPopover({ label, children }: { label: string; children: ReactNode }) {
+  const [done, setDone] = useState(false);
+  const marker = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    let cancelled = false;
+    const alive = (): boolean => !cancelled;
+    const trigger = (): HTMLElement | null => document.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+
+    async function run(): Promise<void> {
+      if (!(await settleWhen(marker, () => unless(trigger() !== null, `the "${label}" popover trigger to mount`), alive))) {
+        return;
+      }
+      trigger()!.click();
+      // The open animation, waited out for the reason `AutoOpenMenu` gives.
+      await sleep(400);
+      if (!cancelled) setDone(true);
+    }
+
+    void run();
+    return () => { cancelled = true; };
+  }, [label]);
+
+  /*
+    The marker is **transient**, exactly as `AutoOpenMenu`'s is, and that is what makes the page
+    report itself ready. `settleWhen` writes `data-scenario-loading` onto whatever node the ref
+    holds and leaves the attribute there when it settles -- so a wrapper that survives the whole
+    scenario keeps an empty `data-scenario-loading` on screen for ever, and `gotoScenario` waits out
+    its full timeout on a page that finished rendering long before. Unmounting the marker is the
+    signal.
+  */
+  return (
+    <>
+      {!done ? <div ref={marker} data-scenario-loading className="sr-only" /> : null}
+      {children}
+    </>
+  );
+}
+
 function AutoOpenMenu({ label, children }: { label: string; children: ReactNode }) {
   const [done, setDone] = useState(false);
   const marker = useRef<HTMLDivElement>(null);
@@ -3415,6 +3614,15 @@ function seedTitleTiers(store: StoreApi<SessionState>): void {
 function seedSessionHorizon(store: StoreApi<SessionState>): void {
   seedMachines(store, [MACHINES[0], MACHINES[1]]);
   store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+  /*
+    A batch big enough to hold every row, because this fixture is about the **horizon**.
+
+    Eleven conversations spread across four months is one more than a default batch, so at "all time"
+    the oldest sat behind a "1 more chat" -- and a test asking whether widening the window *reaches*
+    a conversation would have been answering whether batching *drew* it. Two controls narrow this
+    list and a fixture for one of them should not be filtered by the other.
+  */
+  store.getState().setMachineSessionView("machine-studio", { ...DEFAULT_MACHINE_SESSION_VIEW, pageSize: 25 });
 
   const DAY = 24 * 60;
   const rows: [string, string, number][] = [
@@ -3637,8 +3845,10 @@ function seedPluginRoster(store: StoreApi<SessionState>, machineId: string, plug
 }
 
 const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
+  { manifest: gearZeroAssetsManifest as MachinePluginStateMsg["manifest"], enabled: false },
   { manifest: godotPlayManifest as MachinePluginStateMsg["manifest"], enabled: false },
   { manifest: gearZeroSyncManifest as MachinePluginStateMsg["manifest"], enabled: false },
+  { manifest: gearZeroHelpManifest as MachinePluginStateMsg["manifest"], enabled: false },
   {
     manifest: {
       id: "asset-studio",
@@ -3733,8 +3943,11 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
 
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
+  "gear-zero-assets": { action: "gear-zero-assets:gear-zero-assets.editor", title: "Asset Library" },
   "godot-play": { action: "godot-play:godot-play.editor", title: "Godot Play" },
-  "gear-zero-sync": { action: "gear-zero-sync:gear-zero-sync.editor", title: "Gear Zero Sync" },
+  "gear-zero-sync": { action: "gear-zero-sync:gear-zero-sync.editor", title: "Gear Zero Sync", openTitle: "Gear Zero Sync" },
+  "gear-zero-help": { action: "gear-zero-help:gear-zero-help.editor", title: "Gear Zero Assistant" },
+  "gear-zero-delivery": { action: "gear-zero-help:gear-zero-help.delivery", title: "Gear Zero Assistant · Delivery" },
   "asset-studio": { action: "asset-studio:asset-studio.editor", title: "2D Asset Studio" },
   "3d-previewer": { action: "3d-previewer:3d-previewer.editor", title: "3D Asset Studio" },
   "ui-studio": { action: "ui-studio:ui-studio.editor", title: "UI Studio" },
@@ -4353,7 +4566,7 @@ function sidebarFrame(): ReactNode {
 function SidebarPanes() {
   return (
     <div className="flex w-72 shrink-0 flex-col bg-card text-sm">
-      <ProjectSwitcher />
+      <MachineSwitcher />
       {/* Where `AppShell` puts it, and unconditional for the same reason: it renders null unless
           this machine's engine is genuinely older than the app (#451), so every other scenario is
           unaffected and the one that arranges it gets the real component in the real slot. */}
@@ -4884,6 +5097,8 @@ function homeScenario(
     capabilities: Vendor[];
     unavailable?: { vendor: Vendor; reason: string }[];
     providers?: MachineProvider[];
+    providersPending?: boolean;
+    providersReadFails?: boolean;
     projects?: number;
   },
 ): ReactElement {
@@ -4912,17 +5127,26 @@ function homeScenario(
       })),
     } as never);
   }
+  const snapshot = () => ({
+    providers: setup.providers ?? [],
+    models: [],
+    harvest: undefined,
+    modelVersions: undefined,
+    providerVersions: undefined,
+    modelDefaults: undefined,
+  });
   const scenarioController: Controller = {
     ...controller,
     async readMachineProviders() {
-      return {
-        providers: setup.providers ?? [],
-        models: [],
-        harvest: undefined,
-        modelVersions: undefined,
-        providerVersions: undefined,
-        modelDefaults: undefined,
-      };
+      if (setup.providersPending) return new Promise<ReturnType<typeof snapshot>>(() => {});
+      if (setup.providersReadFails) throw new Error("Provider settings read failed");
+      return snapshot();
+    },
+    // The page asks for a verdict on mount. Answering with the same seeded snapshot keeps a
+    // scenario's state exactly what it declared: a probe that invented verdicts here would make the
+    // photograph disagree with the description above it.
+    async probeMachineProviders() {
+      return snapshot();
     },
   };
   const daemon = scenarioDaemon(
@@ -5316,7 +5540,7 @@ function answerSessionSearch(mock: MockSessionTransport, options: { partial?: bo
   };
 }
 
-function answerBrowse(mock: MockSessionTransport): void {
+function answerBrowse(mock: MockSessionTransport, godot = false): void {
   const cwd = EDITOR_CWD;
   const tree: Record<string, { parent: string | null; entries: { name: string; path: string; isDir: boolean }[] }> = {
     "C:/": { parent: null, entries: [{ name: "work", path: "C:/work", isDir: true }] },
@@ -5336,6 +5560,10 @@ function answerBrowse(mock: MockSessionTransport): void {
       entries: [{ name: "BUDGETS.md", path: EDITOR_MARKDOWN_PATH, isDir: false }],
     },
   };
+  if (godot) {
+    tree["C:/work"].entries.push({ name: "other-game", path: "C:/work/other-game", isDir: true });
+    tree["C:/work/other-game"] = { parent: "C:/work", entries: [] };
+  }
   const send = mock.send.bind(mock);
   (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
     send(command as never);
@@ -10041,6 +10269,111 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    /**
+     * **A relay workspace whose relay is unreachable.**
+     *
+     * The whole surface at once, because the pieces only make sense together: the bar says what is
+     * wrong and how old the rest of the screen is, the cached rows say which machines are a report
+     * rather than an offer, and the one row without a "cached" mark is the box the reader is sitting
+     * at — reached over loopback, still able to start a chat.
+     *
+     * `snapshotTakenAt` is relative to now, like every other date in this file: a fixed 2026 stamp
+     * would render as a date rather than "as of 40m ago", which is the string the shot exists to
+     * show, and would rot past the sidebar's seven-day horizon.
+     */
+    id: "relay-offline",
+    title: "Relay offline",
+    description:
+      "The relay network is unreachable: the bar, the cached machine rows, and the one machine "
+      + "still reachable directly.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      activateServer(store);
+      seedMachines(store, [MACHINES[0], MACHINES[1]]);
+      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+      seedSession(store, claudeSession("session-here", "C:/work/cadre", {
+        machineId: "machine-studio", name: "Wire the offline bar",
+      }));
+      seedSession(store, claudeSession("session-there", "C:/work/cadre", {
+        machineId: "machine-laptop", name: "Reviewed on the laptop",
+      }));
+      /*
+        The daemon on this box is bound to this relay, so the fan-out still reaches
+        `machine-studio` - which is what makes its row the one with a working `+`. Without this
+        every row would be cached and the shot would show only what is broken.
+      */
+      store.getState().setDaemonBindings([
+        { relayUrl: RELAY_USER.relayUrl, machineId: "machine-studio" },
+      ]);
+      /*
+        The relay goes away, and that one call is the whole of it.
+
+        This used to be three: `markContextStale`, then the reachability flip, then a `patchContext`
+        that hand-wrote `seededMachines` to exclude this box — because otherwise every row came out
+        cached and the shot showed only what was broken. That hand-correction was the tell: it was
+        posing a state neither production writer could produce, and the e2e resting on it was
+        asserting against a fixture rather than against the app. `setRelayReachability` marks the
+        rows now, and the reconciler's `reviveLoopbackRow` takes this machine back out — so the
+        scenario states the *cause* and lets the product decide what the sidebar looks like.
+      */
+      store.getState().setRelayReachability("offline", RELAY_USER.serverId);
+      store.getState().patchContext(RELAY_USER.serverId, (ctx) => {
+        // Dated to something a reader can see is old, since a scenario has no outage to have lived
+        // through. The rows themselves are marked by the flip above.
+        ctx.snapshotTakenAt = Date.now() - 40 * 60_000;
+      });
+      /*
+        And the reconciler's own conclusion, through the action it uses rather than a copy of it: a
+        scenario has no pool, so nothing here dials, but the *state* a successful loopback dial
+        leaves behind is what this shot is about.
+      */
+      store.getState().markMachineReached(RELAY_USER.serverId, "machine-studio");
+      /*
+        The switcher is part of this shot now, and not for decoration: the "cached" mark and the
+        machine's liveness moved onto it when the machine row was retired, so a frame with only the
+        bar and the list shows an outage with the two facts about it missing.
+      */
+      return renderComponent(
+        store,
+        controller,
+        <>
+          <RelayOfflineBar />
+          <MachineSwitcher />
+          <ChatList onOpenSession={() => undefined} />
+        </>,
+      );
+    },
+  },
+  {
+    /**
+     * **A cached conversation, opened.**
+     *
+     * The pane a reader lands on when they click a machine the relay can no longer reach: the
+     * transcript as it was, and the composer refusing with the reason in place of the field. The
+     * point of the shot is that the transcript is *there* — a read-only pane with nothing in it
+     * would be a worse answer than a stale one, since the conversation is what the reader came back
+     * for.
+     */
+    id: "relay-offline-conversation",
+    title: "Relay offline conversation",
+    description: "A conversation on an unreachable machine: read-only, with the reason where the composer was.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      activateServer(store);
+      seedMachines(store, [MACHINES[0], MACHINES[1]]);
+      const sessionId = seedActiveTranscript(store, "session-cached");
+      // Onto the machine only the relay could reach, which is what makes it read-only.
+      store.getState().patchContext(RELAY_USER.serverId, (ctx) => {
+        const held = ctx.sessions.get(sessionId);
+        if (held !== undefined) ctx.sessions.set(sessionId, { ...held, machineId: "machine-laptop" });
+        ctx.snapshotTakenAt = Date.now() - 40 * 60_000;
+      });
+      // The flip is what marks the rows; nothing here hand-writes the seeded set. See `relay-offline`.
+      store.getState().setRelayReachability("offline", RELAY_USER.serverId);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
     id: "multi-human-presence",
     title: "Multi-Human Presence",
     description: "Presence viewers, role controls, and turn-lock state.",
@@ -11015,6 +11348,26 @@ export const SCENARIOS: Scenario[] = [
         ],
       }, RELAY_USER.serverId);
       store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-north" });
+      /*
+        One conversation per project, which this scenario did not need until the inversion and now
+        cannot do without.
+
+        "Which project is this workspace in" used to be a value you set on a control, so a fixture
+        with four empty projects could exercise the memory. The project is derived from the focused
+        session now, so *being* in a project means having opened a conversation in it -- and a
+        workspace with no sessions is one the reader can never be anywhere in. Seeding them is
+        restoring the fixture's ability to pose its own question, not widening its subject.
+      */
+      for (const [projectId, path, title] of [
+        ["daemon-org-north-atlas", "C:/work/atlas", "Atlas groundwork"],
+        ["daemon-org-north-beacon", "C:/work/beacon", "Beacon groundwork"],
+        ["daemon-org-south-cinder", "C:/work/cinder", "Cinder groundwork"],
+        ["daemon-org-south-drift", "C:/work/drift", "Drift groundwork"],
+      ] as const) {
+        seedSession(store, claudeSession(`session-${projectId}`, path, {
+          machineId: "machine-studio", projectId, name: title,
+        }));
+      }
       const scenarioController: Controller = {
         ...controller,
         async switchContext(scope) {
@@ -11242,13 +11595,13 @@ export const SCENARIOS: Scenario[] = [
     id: "workbench-loose-session",
     title: "Workbench - unregistered directory selected",
     description:
-      "The same store with the unregistered directory selected in the switcher: the tree holds "
-      + "that one directory, and the project's worktrees are the ones now off screen.",
+      "The same store with the loose session in front: the tree holds that one directory, and the "
+      + "project's worktrees are the ones now off screen.",
     render() {
       return workbenchScenario({
         themeMode: "light",
         secondRoot: true,
-        activeProjectKey: `cwd:${SIDECAR_CWD.toLowerCase()}`,
+        activeSession: "session-sidecar",
       });
     },
   },
@@ -11462,6 +11815,24 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "buddy-plugin-pane-chat-anchored",
+    title: "Buddy - Asset Studio opened for a chat, not a project",
+    description:
+      "A chat running in a directory nobody registered as a project: with no project checkout on the "
+      + "machine for the Store to prefer, Asset Studio opens anchored to the *chat*, at the chat's own "
+      + "directory. That is the anchor that ends with its chat, so it is the state "
+      + "`plugin-restore.spec.ts`'s chat-ended case needs -- the tab says the chat is gone rather than "
+      + "vanishing with it.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        pluginEnabled: true,
+        noProject: true,
+      });
+    },
+  },
+  {
     id: "buddy-plugin-pane",
     title: "Buddy - Asset Studio's editor tab beside a file",
     description:
@@ -11594,10 +11965,28 @@ export const SCENARIOS: Scenario[] = [
       godotPlayEnabled: true, noSession: true, extraPluginProject: true }); },
   },
   {
+    id: "buddy-gear-zero-help",
+    title: "Zero room assistance lobby",
+    description: "Real machine-scoped plugin with explicit cloud and import doubles.",
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroHelpEnabled: true, noSession: true, openPlugin: "gear-zero-help" }); },
+  },
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `buddy-gear-zero-assets-${themeMode}`, title: `Gear Zero Assets ${themeMode}`, description: "Real library frame, bridge and animated renderer with explicit cloud/file doubles.",
+    render() { return workbenchScenario({themeMode,layoutMode:"buddy",pluginEnabled:true,gearZeroAssetsEnabled:true,noSession:true,openPlugin:"gear-zero-assets"}); },
+  })),
+  {
+    id: "buddy-gear-zero-assets-machine", title: "Gear Zero Assets without a project", description: "Browse without a target project; imports are unavailable.",
+    render() { return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,gearZeroAssetsEnabled:true,noSession:true,noProject:true,openPlugin:"gear-zero-assets"}); },
+  },
+  {
+    id: "buddy-gear-zero-delivery", title: "Gear Zero 接单交付", description: "Independent delivery frame with explicit daemon double.",
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroHelpEnabled: true, noSession: true, openPlugin: "gear-zero-delivery" }); },
+  },
+  {
     id: "buddy-gear-zero-sync",
     title: "Gear Zero Sync - private staged version",
     description: "Real plugin frame and bridge with a daemon double. Actual uploads are tested only in staging.",
-    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroSyncEnabled: true, openPlugin: "gear-zero-sync" }); },
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroSyncEnabled: true, noSession: true, openPlugin: "gear-zero-sync" }); },
   },
   {
     id: "buddy-godot-play",
@@ -12580,13 +12969,154 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "sidebar-project-menu",
-    title: "Sidebar Project Menu",
-    description: "The project switcher open: a registered project, a directory inferred from cwds, and Not in project.",
+    id: "sidebar-group-by-folder",
+    title: "Sidebar Grouped By Folder",
+    description: "The same machine read the other way: every checkout its own heading, including the worktree cut from cadre.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
-      return renderComponent(store, controller, <AutoOpenMenu label="active workspace">{sidebarFrame()}</AutoOpenMenu>);
+      // A session living in the *worktree* rather than in the project root, which is the only thing
+      // that makes the two readings differ. Under `project` it folds into cadre; under `folder` it
+      // earns a heading of its own.
+      /*
+        **No `projectId`**, and that is the whole point of the fixture rather than an omission.
+
+        `byProject` honours a session's declared `projectId` before it looks at anything else, so a
+        session that names its project folds under it whether or not the worktree listing ever
+        arrived -- which makes a declared fixture green against the very defect this is here to
+        catch. A *mirrored* session, picked up from a transcript on disk, carries no project at all
+        and is the majority case on a working machine; the only thing that can file it under `cadre`
+        is `projectIdForCwd` being handed the worktree listing.
+      */
+      seedSession(store, claudeSession("chat-worktree", WORKTREE_CWD, {
+        machineId: "machine-studio", tracked: false,
+        name: "Rework the pane splitter", startedAt: minutesAgo(6), lastSeq: 4,
+      }));
+      store.getState().setMachineSessionView("machine-studio", { sort: "activity", window: "7d", groupBy: "folder", pageSize: 10 });
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-project-card",
+    title: "Sidebar Project Card",
+    description: "The card on a project heading: its session count, every folder it owns, and the one action.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      /*
+        **No `projectId`**, and that is the whole point of the fixture rather than an omission.
+
+        `byProject` honours a session's declared `projectId` before it looks at anything else, so a
+        session that names its project folds under it whether or not the worktree listing ever
+        arrived -- which makes a declared fixture green against the very defect this is here to
+        catch. A *mirrored* session, picked up from a transcript on disk, carries no project at all
+        and is the majority case on a working machine; the only thing that can file it under `cadre`
+        is `projectIdForCwd` being handed the worktree listing.
+      */
+      seedSession(store, claudeSession("chat-worktree", WORKTREE_CWD, {
+        machineId: "machine-studio", tracked: false,
+        name: "Rework the pane splitter", startedAt: minutesAgo(6), lastSeq: 4,
+      }));
+      return renderComponent(store, controller, <AutoOpenPopover label="details for cadre">{sidebarFrame()}</AutoOpenPopover>);
+    },
+  },
+  {
+    id: "sidebar-pinned-bands",
+    title: "Sidebar Pinned Bands",
+    description: "A pinned session hoisted above the groups, and still listed under the project it belongs to.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      store.getState().setSessionPinned("machine-studio", "chat-frames", true);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "workspace-archived-page",
+    title: "Archived — where filed conversations went",
+    description:
+      "The page behind the chat list's `2 archived`: what this machine filed, newest first, each "
+      + "with the one action that undoes it. Flat rather than grouped, because this is where you "
+      + "come to find one thing rather than to navigate.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      for (const id of ["chat-untitled", "chat-frames"]) {
+        store.getState().applyEvent({
+          type: "session.lifecycle",
+          sessionId: id,
+          change: "ended",
+          summary: { ...store.getState().sessions.get(id)!, done: true },
+        });
+      }
+      return renderComponent(store, controller, <ArchivedPage />);
+    },
+  },
+  {
+    id: "sidebar-load-more",
+    title: "Sidebar Load More",
+    description:
+      "A project with more chats than one batch: ten rows and an offer of the rest, with how many "
+      + "the rest is.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      /*
+        Enough to overflow a batch and no more. The point of the shot is the *offer* -- the row that
+        says how much is left -- so a fixture with two hundred would only make the screenshot slower
+        to produce without making the claim any clearer.
+      */
+      for (let i = 0; i < 18; i += 1) {
+        seedSession(store, claudeSession(`chat-bulk-${i}`, "C:/work/cadre", {
+          machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main",
+          name: `Trace the retry budget, run ${i + 1}`, startedAt: minutesAgo(40 + i),
+        }));
+      }
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-archived",
+    title: "Sidebar With An Archive",
+    description: "Two conversations filed: they are out of the list, and the foot says where they went.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      // Filed *after* seeding, through the same flag the row's Archive sets, so the scenario poses
+      // the state the product produces rather than one hand-written to look like it.
+      for (const id of ["chat-untitled", "chat-frames"]) {
+        store.getState().applyEvent({
+          type: "session.lifecycle",
+          sessionId: id,
+          change: "ended",
+          summary: { ...store.getState().sessions.get(id)!, done: true },
+        });
+      }
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-session-card",
+    title: "Sidebar Session Card",
+    description: "The card on a session row: what it is about, the machine it runs on, and its folder.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      return renderComponent(
+        store,
+        controller,
+        <AutoFocusCard label="open session Fix the transport race">{sidebarFrame()}</AutoFocusCard>,
+      );
+    },
+  },
+  {
+    id: "sidebar-machine-menu",
+    title: "Sidebar Machine Menu",
+    description: "The machine switcher open: the roster with its liveness, and this machine's grouping, sort and horizon.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      return renderComponent(store, controller, <AutoOpenMenu label="Switch machine">{sidebarFrame()}</AutoOpenMenu>);
     },
   },
   {
@@ -12611,13 +13141,13 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "sidebar-org-project-menu",
-    title: "Sidebar Org Project Menu",
-    description: "The switcher in a relay workspace: one entry per org project, none from other workspaces.",
+    id: "sidebar-org-machine-menu",
+    title: "Sidebar Org Machine Menu",
+    description: "The machine switcher in a relay workspace: every machine of the workspace, one of them selected.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedOrgSpannedProject(store);
-      return renderComponent(store, controller, <AutoOpenMenu label="active workspace">{sidebarFrame()}</AutoOpenMenu>);
+      return renderComponent(store, controller, <AutoOpenMenu label="Switch machine">{sidebarFrame()}</AutoOpenMenu>);
     },
   },
   {
@@ -12781,6 +13311,35 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "local-home-checking-agents",
+    title: "Local Home - waiting for provider settings",
+    description: "Installed Claude and Codex are still being checked; a missing Gemini is not an installation recommendation.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude", "codex"],
+        unavailable: [{ vendor: "gemini", reason: "Gemini CLI was not found on PATH" }],
+        providersPending: true,
+        projects: 1,
+      });
+    },
+  },
+  {
+    id: "local-home-agent-read-failed",
+    title: "Local Home - provider settings unavailable",
+    description: "A failed provider read has a retry action without accusing an installed agent of being unconfigured.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["codex"],
+        providersReadFails: true,
+        projects: 1,
+      });
+    },
+  },
+  {
     id: "local-home-ready",
     title: "Local Home - the hub",
     description:
@@ -12793,6 +13352,48 @@ export const SCENARIOS: Scenario[] = [
         capabilities: ["claude", "codex"],
         providers: [scenarioProvider("claude", true), scenarioProvider("codex", true)],
         projects: 2,
+      });
+    },
+  },
+  {
+    id: "local-home-broken-agent",
+    title: "Local Home - an agent that cannot answer",
+    description:
+      "Everything is configured and Claude's own files name an account, but a real test message "
+      + "came back 401. The hub is still on screen -- a failed test warns, it does not block -- and "
+      + "the banner carries the vendor's own error, a route into Providers, and a forced retry.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude"],
+        providers: [
+          {
+            ...scenarioProvider("claude", true),
+            probe: {
+              state: "fail",
+              route: "cli",
+              checkedAt: "2026-09-09T09:00:00.000Z",
+              error: "401 Unauthorized: OAuth token expired",
+            },
+          } as MachineProvider,
+        ],
+        projects: 2,
+      });
+    },
+  },
+  {
+    id: "local-home-nothing-configured",
+    title: "Local Home - no agent at all",
+    description:
+      "The other half of the same banner: nothing is signed in anywhere, so it says so in different "
+      + "words and points at the step that fixes it rather than naming an error nobody has yet.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude"],
+        providers: [scenarioProvider("claude", false)],
       });
     },
   },
@@ -12900,6 +13501,19 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]]);
       const size = bulkRosterSize();
       for (const summary of bulkRoster(size)) seedSession(store, summary);
+      /*
+        **Every row drawn, because the cost of a row is what this measures.**
+
+        The sidebar batches at ten by default, which would make both of this test's sample sizes
+        paint the same ten rows -- the difference between them is where the per-row cost comes from,
+        so batching does not weaken the measurement, it deletes it. A fixture that stresses the list
+        has to ask for the whole list, and `pageSize` is a range rather than the menu's three values
+        so that it can.
+      */
+      store.getState().setMachineSessionView(MACHINES[0].machineId, {
+        ...DEFAULT_MACHINE_SESSION_VIEW,
+        pageSize: MAX_MACHINE_SESSION_PAGE_SIZE,
+      });
       return renderComponent(
         store,
         controller,
@@ -12922,6 +13536,19 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]]);
       const size = bulkRosterSize();
       for (const summary of bulkRoster(size)) seedSession(store, summary);
+      /*
+        **Every row drawn, because the cost of a row is what this measures.**
+
+        The sidebar batches at ten by default, which would make both of this test's sample sizes
+        paint the same ten rows -- the difference between them is where the per-row cost comes from,
+        so batching does not weaken the measurement, it deletes it. A fixture that stresses the list
+        has to ask for the whole list, and `pageSize` is a range rather than the menu's three values
+        so that it can.
+      */
+      store.getState().setMachineSessionView(MACHINES[0].machineId, {
+        ...DEFAULT_MACHINE_SESSION_VIEW,
+        pageSize: MAX_MACHINE_SESSION_PAGE_SIZE,
+      });
       return renderComponent(
         store,
         controller,

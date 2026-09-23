@@ -2,13 +2,15 @@ import type { GodotPlayRun, GodotPlayViewport } from "@cadre/godot-play-plugin/c
 import { registerGodotPlayBridge } from "../plugins/godotPlayBridge.js";
 import type { GodotNativeApi, GodotNativeIdentity } from "../plugins/godotPlayNative.js";
 import { pluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
+import { chooseGodotPlayDirectory } from "../plugins/godotPlayDirectory.js";
+import { pluginWorkspace } from "../plugins/hostInstall.js";
 
 export const GODOT_PLAY_FIXTURE_PROJECT = { id: ".", name: "Little Forest", relativePath: ".", mainScene: "Scenes/Main.tscn" };
 type NativeCall = { method: "attach" | "viewport" | "detach"; runId: string; identity?: GodotNativeIdentity; rect?: GodotPlayViewport };
 let installed: { dispose(): void } | undefined;
 
 /** Real sandboxed product UI and host bridge, with explicit daemon/native test doubles. No Godot is launched. */
-export function installGodotPlayFixture(unsupported = false): () => void {
+export function installGodotPlayFixture(unsupported = false, directoryDeps?: Parameters<typeof chooseGodotPlayDirectory>[0]): () => void {
   if (installed) return () => installed?.dispose();
   const previous = pluginHostRuntime();
   const calls: { method: string; params: unknown; instanceId?: string; sessionId?: string; workspacePath?: string; contextId?: string }[] = [];
@@ -24,6 +26,7 @@ export function installGodotPlayFixture(unsupported = false): () => void {
     async onError(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
   };
   const runtime: PluginHostRuntime = {
+    chooseGodotDirectory: directoryDeps ? (identity, signal) => chooseGodotPlayDirectory(directoryDeps, identity, signal) : undefined,
     canWrite: (machineId, sessionId, workspacePath, contextId) => previous?.canWrite(machineId, sessionId, workspacePath, contextId) ?? true,
     async call(identity, method, params) {
       if (identity.pluginId !== "godot-play") {
@@ -61,7 +64,7 @@ export function installGodotPlayFixture(unsupported = false): () => void {
     sendInput: (identity, text) => previous?.sendInput(identity, text) ?? false,
   };
   const uninstall = setPluginHostRuntime(runtime);
-  const unregister = registerGodotPlayBridge({ isLocal: () => !unsupported, native });
+  const unregister = registerGodotPlayBridge({ isLocal: () => !unsupported, workspaceFor: identity => directoryDeps && pluginWorkspace(directoryDeps.store.getState(), identity), native });
   window.__cadreGodotPlayFixture = {
     get calls() { return [...calls]; }, get nativeCalls() { return [...nativeCalls]; },
     failNative(runId, message) { for (const listener of listeners) listener({ runId, message }); },

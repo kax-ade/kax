@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionEventMsg } from "@cadre/protocol";
-import { agentBoard, attachSubagentSessions, joinSubagents, planProgress } from "./board.js";
+import { agentBoard, attachSubagentSessions, joinSubagents, planProgress, stripOwnsSubagentRow } from "./board.js";
 
 const SESSION = "s-1";
 
@@ -327,5 +327,28 @@ describe("the join between rows and child sessions", () => {
       // No row for it in this turn: not running, whatever its summary says.
       ["agent-old", false],
     ]);
+  });
+
+  /**
+   * The helper half of the boundary: `joinSubagents` - which is all the strip knows - selects
+   * exactly the rows the predicate claims, so the board's filter and the strip's list cannot come
+   * to disagree about which is which. That the two *sets* are disjoint is true by construction; what
+   * this pins is which rows land on which side, and that the answer is the same one both callers
+   * ask for. The rendered halves are asserted where they render, in `AgentBoard.test.tsx` and
+   * `SubagentStrip.test.tsx`.
+   */
+  it("selects for the strip exactly the rows the board's filter drops", () => {
+    const board = rows();
+    const children = [
+      { sessionId: "agent-aaa" },
+      { sessionId: "agent-bbb", parentToolCallId: "toolu_b" },
+      { sessionId: "ccc" },
+    ];
+    const kept = attachSubagentSessions(board.subagents, children).filter((row) => !stripOwnsSubagentRow(row));
+    const strip = joinSubagents(board, children).filter((entry) => entry.running).map((entry) => entry.child.sessionId);
+
+    expect(kept.map((row) => row.sessionId)).toEqual(["agent-aaa"]);
+    expect(strip).toEqual(["agent-bbb", "ccc"]);
+    expect(kept.filter((row) => row.sessionId !== undefined && strip.includes(row.sessionId))).toEqual([]);
   });
 });

@@ -935,6 +935,48 @@ export const MachineProviderModelsDiscoverCmd = z.object({
 });
 export type MachineProviderModelsDiscoverCmdMsg = z.infer<typeof MachineProviderModelsDiscoverCmd>;
 
+/**
+ * **Spend one trivial turn to find out whether a vendor actually works on this machine.**
+ *
+ * The answer is a {@link ProviderProbe} on the vendor's {@link MachineProvider}, so it arrives
+ * through the `machine.providers.read` a client already makes and caches — one source for the open
+ * box, the new-chat provider picker and the Providers page, and one press of Test updates every open
+ * window.
+ *
+ * # Why a command and not something the daemon does at boot
+ *
+ * Because a turn costs money and a headless `cadre up` on a build box has nobody to spend it for. A
+ * client asks; a cached verdict answers free, so the three surfaces above all asking on mount costs
+ * at most one probe per vendor.
+ *
+ * # What it may not do
+ *
+ * It is not a session and must not look like one. It takes no session id, emits no `session.*`
+ * event, appears in no chat list and writes no archive; its permissions are denied outright (`hi`
+ * needs no tool, so a tool call is a failed assumption rather than something to allow) and its cwd
+ * is a scratch directory rather than one of the machine's registered folders.
+ *
+ * **Owner only**, for the reason {@link MachineProviderModelsDiscoverCmd} is: sending it spends the
+ * machine owner's credential against a third-party host.
+ */
+export const MachineProvidersProbeCmd = z.object({
+  type: z.literal("machine.providers.probe"),
+  /** Which machine to probe *on*. The turn leaves that machine, never this client. */
+  machineId: MachineId,
+  /**
+   * Which vendors to check. Absent means every vendor the machine says it can launch — which is
+   * what the three auto-asking surfaces send, because "check what is here" is the question they have.
+   */
+  vendors: z.array(Vendor).optional(),
+  /**
+   * Ignore a cached verdict and spend a turn regardless. What **Test** sends, and the only thing
+   * that does: an automatic ask must be answerable for free or a page render would bill somebody.
+   */
+  force: z.boolean().optional(),
+  requestId: RequestId.optional(),
+});
+export type MachineProvidersProbeCmdMsg = z.infer<typeof MachineProvidersProbeCmd>;
+
 export const ClientCommand = z.discriminatedUnion("type", [
   DaemonInfoCmd,
   DaemonShutdownCmd,
@@ -958,6 +1000,11 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // daemon that cannot discover simply never asks an endpoint anything, and the client's timeout
   // says so.
   MachineProviderModelsDiscoverCmd,
+  // Additive, and the client's fallback is a *decision* rather than a timeout: a daemon that
+  // predates this reports no `probe` on any provider at all, which the picker reads as "no verdict
+  // is coming" and leaves every vendor selectable. Reading that silence as a failure would disable
+  // every vendor on every older daemon, with no control anywhere able to fix it.
+  MachineProvidersProbeCmd,
   SessionSpawn,
   SessionSetModel,
   // Additive: a daemon that predates it drops what it cannot parse, and a client that never sees

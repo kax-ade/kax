@@ -56,21 +56,68 @@ describe("AgentBoard", () => {
     expect(screen.getByText("Map the UI")).toBeDefined();
   });
 
-  /** A background shell is a row too, and always a button: its output is a file the daemon can read. */
-  it("draws a background shell as a button that opens it, and counts it in the summary", () => {
-    const onOpenShell = vi.fn();
+  /**
+   * The other half of the boundary the strip draws. A running child the roster holds is the strip's
+   * row, and drawing it here as well is what put the same delegation - and the same count - on
+   * screen twice.
+   */
+  it("leaves a running delegation the roster has adopted to the strip", () => {
     const store = createSessionStore();
-    store.getState().applyEvent({ type: "session.list.result", sessions: [summary("s-parent")] });
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [summary("s-parent"), summary("agent-rrr", { parentSessionId: "s-parent" })],
+    });
     const events: SessionEventMsg[] = [
-      evt(1, "tool_call", { toolCallId: "toolu_b", name: "Bash", input: { command: "pnpm test", description: "Run the suite", run_in_background: true } }),
-      evt(2, "tool_result", { toolCallId: "toolu_b", output: "Command running in background with ID: bn0zrmlgx.", backgroundTaskId: "bn0zrmlgx" }),
+      evt(1, "tool_call", { toolCallId: "toolu_r", name: "Agent", input: { description: "Still running" } }),
+      // `async: true` is Claude's launch-only result: the row stays open until the notification.
+      evt(2, "tool_result", { toolCallId: "toolu_r", output: "launched", agentId: "rrr", async: true }),
+      evt(3, "tool_call", { toolCallId: "toolu_u", name: "Agent", input: { description: "Running, not adopted" } }),
     ];
     render(
       <AppProvider value={{ store, controller }}>
-        <AgentBoard sessionId="s-parent" events={events} onOpenShell={onOpenShell} />
+        <AgentBoard sessionId="s-parent" events={events} />
       </AppProvider>,
     );
-    expect(screen.getByTestId("agent-board").textContent).toContain("1 shell running");
+
+    // One row left, not two, and the count says so: the adopted one is the strip's.
+    expect(screen.getByTestId("agent-board").textContent).toContain("1 agent running");
+    fireEvent.click(screen.getByTestId("agent-board").querySelector("button")!);
+    expect(screen.queryByText("Still running")).toBeNull();
+    // The one discovery has not adopted stays here rather than falling off both surfaces.
+    expect(screen.getByText("Running, not adopted")).toBeDefined();
+  });
+
+  /** A background shell is a row too, and always a button: its output is a file the daemon can read. */
+  it("draws a finished background shell as a button that opens it, and leaves a running one to the strip", () => {
+    const onOpenShell = vi.fn();
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "session.list.result", sessions: [summary("s-parent")] });
+    const started: SessionEventMsg[] = [
+      evt(1, "tool_call", { toolCallId: "toolu_b", name: "Bash", input: { command: "pnpm test", description: "Run the suite", run_in_background: true } }),
+      evt(2, "tool_result", { toolCallId: "toolu_b", output: "Command running in background with ID: bn0zrmlgx.", backgroundTaskId: "bn0zrmlgx" }),
+    ];
+    const { rerender } = render(
+      <AppProvider value={{ store, controller }}>
+        <AgentBoard sessionId="s-parent" events={started} onOpenShell={onOpenShell} />
+      </AppProvider>,
+    );
+    // While it runs it belongs to the strip, and this session has nothing else to show.
+    expect(screen.queryByTestId("agent-board")).toBeNull();
+
+    rerender(
+      <AppProvider value={{ store, controller }}>
+        <AgentBoard
+          sessionId="s-parent"
+          events={[
+            ...started,
+            evt(3, "status", { phase: "task_notification", task: { toolUseId: "toolu_b", status: "completed", summary: "completed (exit code 0)" } }),
+          ]}
+          onOpenShell={onOpenShell}
+        />
+      </AppProvider>,
+    );
+
+    expect(screen.getByTestId("agent-board").textContent).toContain("1 shell finished");
     fireEvent.click(screen.getByTestId("agent-board").querySelector("button")!);
     const row = screen.getByTestId("agent-board-shell");
     expect(row.getAttribute("data-task-id")).toBe("bn0zrmlgx");

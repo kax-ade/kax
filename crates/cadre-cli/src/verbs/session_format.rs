@@ -1,4 +1,4 @@
-//! One session event, one line — a port of `packages/cli/src/format.ts`.
+//! Render a session event — originally ported from `packages/cli/src/format.ts`.
 //!
 //! Twenty-six lines of TypeScript, and almost all of the porting risk is in the four characters
 //! `String(…)`. Every arm reads an *untyped* field off `event.data` and stringifies it with
@@ -36,7 +36,14 @@ pub fn format_event(event: &SessionEvent) -> String {
         EventKind::AssistantText | EventKind::TranscriptLine => or_empty(field(d, "text")),
         EventKind::ToolCall => format!("⚙ {}", or_else(field(d, "name"), "tool")),
         EventKind::ToolResult => format!("✓ {}", or_empty(field(d, "toolCallId"))),
-        EventKind::PermissionRequest => format!("? {}", or_else(field(d, "tool"), "permission")),
+        EventKind::PermissionRequest => {
+            let mut rendered = format!("? {}", approval_text(&or_else(field(d, "tool"), "permission")));
+            if let Some(input) = field(d, "input").filter(|input| !input.is_null()) {
+                rendered.push('\n');
+                rendered.push_str(&approval_text(&input.to_string()));
+            }
+            rendered
+        }
         EventKind::PermissionWithdrawn => format!(
             "↩ {} withdrawn: {}",
             or_empty(field(d, "requestId")),
@@ -49,6 +56,19 @@ pub fn format_event(event: &SessionEvent) -> String {
         // wire — a second table here is a second thing that can drift.
         other => format!("· {}", kind_label(other)),
     }
+}
+
+/// Keep the full action readable without letting it control the terminal or reorder the prompt.
+pub(super) fn approval_text(value: &str) -> String {
+    let mut rendered = String::new();
+    for ch in value.chars() {
+        if ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            rendered.push_str(&format!("\\u{:04x}", u32::from(ch)));
+        } else {
+            rendered.push(ch);
+        }
+    }
+    rendered
 }
 
 /// `d.<name>`, with JavaScript's answer for a `d` that is not an object.
@@ -251,6 +271,36 @@ mod tests {
         assert_eq!(format_event(&ev("permission_request", serde_json::json!({ "tool": "Bash" }))), "? Bash");
         assert_eq!(format_event(&ev("status", serde_json::json!({ "phase": "spawned" }))), "· spawned");
         assert_eq!(format_event(&ev("error", serde_json::json!({ "message": "boom" }))), "✖ boom");
+    }
+
+    #[test]
+    fn permission_requests_show_the_action_and_escape_terminal_controls() {
+        let input = serde_json::json!({
+            "command": "godot --headless --path /games/neon --editor --quit",
+            "cwd": "/games/neon",
+            "reason": "导入资源\u{1b}[2J\nthen export\u{009b}2J\u{009d}0;spoof\u{007f}",
+        });
+        let rendered = format_event(&ev("permission_request", serde_json::json!({
+            "tool": "item/commandExecution/requestApproval", "input": input,
+        })));
+        let escaped = input.to_string()
+            .replace('\u{009b}', "\\u009b")
+            .replace('\u{009d}', "\\u009d")
+            .replace('\u{007f}', "\\u007f");
+        assert_eq!(rendered, format!("? item/commandExecution/requestApproval\n{escaped}"));
+        assert!(rendered.contains("导入资源"));
+        assert!(!rendered.chars().any(|c| c.is_control() && c != '\n'));
+        assert!(!rendered.contains('\u{1b}'));
+        assert!(rendered.contains("godot --headless"));
+    }
+
+    #[test]
+    fn permission_names_and_commands_cannot_reorder_or_control_the_terminal() {
+        let rendered = format_event(&ev("permission_request", serde_json::json!({
+            "tool": "Bash\u{1b}[2J\u{009b}2J\u{202e}spoof",
+            "input": {"command": "echo \u{202e}abc\u{2066}def\u{2069}"},
+        })));
+        assert_eq!(rendered, "? Bash\\u001b[2J\\u009b2J\\u202espoof\n{\"command\":\"echo \\u202eabc\\u2066def\\u2069\"}");
     }
 
     /// The four arms `format.test.ts` does not reach, so the port is pinned on all eight.

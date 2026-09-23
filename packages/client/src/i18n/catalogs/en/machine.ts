@@ -455,6 +455,23 @@ export const machine = {
       /** The daemon's own sentence, for a file that exists and could not be read. */
       referenceUnreadable: "{{vendor}}'s own configuration could not be read: {{detail}}",
       /** Gemini: CADRE reads no configuration for it, which is not the same as finding none. */
+      /**
+       * The probe row. **`testPass` is the only string on this page that may say a vendor works** —
+       * everything else here describes configuration, and configuration is not evidence.
+       *
+       * `route` is the wire word (`cli` / `settings-file` / `profile`), untranslated for the reason
+       * the vendor ids are: it names the mode radio above, and a translated copy of it would stop
+       * matching the control it refers to.
+       */
+      test: "Test",
+      testRunning: "Sending a test message to {{vendor}}…",
+      testUntested: "Not tested yet.",
+      testPass: "A test message worked via {{route}} · {{at}}",
+      /** `reason` is the vendor's own error, never a sentence composed by CADRE. */
+      testFail: "A test message failed via {{route}} — {{reason}}",
+      testUnsupported: "This machine's daemon is too old to test a provider.",
+      /** The command itself did not get through — a different failure from the turn failing. */
+      testFailed: "{{vendor}} could not be tested: {{detail}}",
       referenceNone: "CADRE reads none of Gemini's own configuration, so there is nothing to show here.",
       /** The field is absent: an older daemon, which is a different silence again. */
       referenceUnknown: "This machine's daemon does not report what {{vendor}} is set up with.",

@@ -127,6 +127,9 @@ export const OPEN_ENUM_EXPORTS = [
   "PlanEntryPriority",
   "PlanEntryStatus",
   "ProviderAuthMode",
+  // A verdict a client renders as a control's enabled state, so a member it does not
+  // know must degrade to "no verdict" rather than discard the whole provider row.
+  "ProviderProbeState",
   "SearchAuthor",
   "SearchHas",
   "SessionActivityState",

@@ -64,6 +64,16 @@ export const session = {
       + "send. It becomes writable as soon as the session is reported.",
     composerObserver:
       "You are an observer in this session. An owner can make you a collaborator if you need to send.",
+    /**
+     * The relay is unreachable and this conversation is on a machine only the relay can reach.
+     *
+     * Says what is being shown as well as what cannot be done, because the two together are what
+     * stop a reader treating a stale transcript as the live one — a read-only pane with no date on
+     * it looks exactly like a conversation that has gone quiet.
+     */
+    composerRelayOffline:
+      "The relay network is disconnected, so this conversation is read-only. You are seeing it as it "
+      + "was when the relay last answered.",
     observerNoTakeover:
       "Your role on this machine is observer, so you cannot take this session over. An owner can make you a collaborator.",
     takeKeyboardTitle: "Take the keyboard from {{name}}?",
@@ -251,7 +261,73 @@ export const session = {
 
   chatList: {
     sectionAria: "chats",
+    /**
+     * Kept for the VS Code pane title, which still needs a word, and **not** rendered above the list
+     * any more. It labelled an undifferentiated machine roster; now that every group carries a
+     * project name it would be a row of pixels saying nothing, and it collided with the `Sessions`
+     * band that sits directly above it.
+     */
     heading: "Chats",
+    /**
+     * The two pinned bands, plugins over sessions.
+     *
+     * `Sessions` rather than `Pinned`, which is what the reader asked for and is the better word
+     * anyway: the band holds sessions, and the pin glyph beside the heading is what says they are
+     * the curated ones. Two headings rather than one because the rows are structurally different --
+     * a session carries a clock and a status dot, a plugin carries neither -- and interleaving them
+     * would need an ordering rule between two things that have no natural one.
+     */
+    pinnedPluginsHeading: "Plugins",
+    pinnedPluginsAria: "pinned plugins",
+    pinnedSessionsHeading: "Sessions",
+    pinnedSessionsAria: "pinned sessions",
+    /** The pin glyph beside both headings, which is what marks the bands as curated. */
+    pinnedBandTitle: "Pinned",
+    pinPlugin: "Pin plugin",
+    unpinPlugin: "Unpin plugin",
+    pinProject: "Pin project",
+    unpinProject: "Unpin project",
+    /** The project heading's own controls. */
+    projectMenuAria: "actions for {{name}}",
+    /**
+     * The card on a session row: what it is about, where it runs, and when it last moved.
+     *
+     * The row itself is one line and carries no path, for the reason the project card exists -- a
+     * path on every row is a column of identical text. This is where the row's own folder is said,
+     * once, on demand, beside the machine it is on.
+     */
+    sessionCardAria: "details for {{title}}",
+    /**
+     * The rest of a project's conversations, and **how many** of them there are.
+     *
+     * The number carries the decision: "Load more" alone leaves a reader unable to tell two more
+     * from two hundred, which is exactly what they are choosing about. Pluralised as a whole
+     * sentence, the convention this file's `queue` block explains.
+     */
+    loadMore_one: "1 more chat",
+    loadMore_other: "{{count}} more chats",
+    loadMoreAria_one: "show 1 more chat in {{name}}",
+    loadMoreAria_other: "show {{count}} more chats in {{name}}",
+    projectCardAria: "details for {{name}}",
+    editProject: "Edit project",
+    /**
+     * The mark on a heading whose checkout cannot be driven.
+     *
+     * Two words rather than one, because the two states need different fixes: `unreachable` wants a
+     * reconnect, `unauthenticated` wants a sign-in, and a single "broken" would send half of the
+     * readers who saw it to the wrong button.
+     */
+    healthOffline: "offline",
+    healthSignIn: "sign in",
+    newChatIn: "New chat in {{name}}",
+    /**
+     * Pluralised as a whole sentence, the convention this file's `queue` block explains: a bare
+     * count plus a fragment cannot be translated into a language whose plural rules differ.
+     */
+    sessionCount_one: "1 session",
+    sessionCount_other: "{{count}} sessions",
+    /** Said on a folder heading, where the project is not the heading's own name. */
+    inProject: "in {{name}}",
     /**
      * The two headings the machine roster is stacked under, and the groups they name.
      *
@@ -406,6 +482,11 @@ export const session = {
     openSessionMentionsAria_other:
       "open session {{title}}, {{count}} unanswered mentions, {{status}}, active {{when}}",
     renameSessionAria: "rename session {{title}}",
+    pin: "Pin",
+    unpin: "Unpin",
+    pinned: "Pinned",
+    pinSessionAria: "pin session {{title}}",
+    unpinSessionAria: "unpin session {{title}}",
     renameTitle: "Rename",
     /**
      * The row's `...` trigger. "More actions" rather than naming any one of them: the list behind it
@@ -425,6 +506,16 @@ export const session = {
      */
     archive: "Archive",
     unarchive: "Unarchive",
+    /**
+     * The archive is a **place**, not a sink, so the row leaves the list when it is filed there.
+     *
+     * That is what the gesture had been missing: `done` used to grey the row and strike it through
+     * where it stood, which files nothing -- the list was exactly as long afterwards. The count is
+     * the only thing on screen saying the archive is not empty, and the only way a reader learns
+     * where the conversation they just filed went.
+     */
+    archivedCount_one: "1 archived",
+    archivedCount_other: "{{count}} archived",
     archiveSessionAria: "archive session {{title}}",
     unarchiveSessionAria: "unarchive session {{title}}",
     /**
@@ -820,8 +911,10 @@ export const session = {
    * `docs/superpowers/specs/2026-09-07-claude-shells-design.md`.
    */
   shells: {
-    boardRunning_one: "{{count}} shell running",
-    boardRunning_other: "{{count}} shells running",
+    /*
+     * No `boardRunning` counterpart: a running shell belongs to the strip, and the board draws only
+     * what the strip does not (`stripOwnsShellRow`), so every shell the board still lists has ended.
+     */
     boardDone_one: "{{count}} shell finished",
     boardDone_other: "{{count}} shells finished",
     running_one: "{{count}} shell running",

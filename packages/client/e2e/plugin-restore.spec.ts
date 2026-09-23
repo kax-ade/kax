@@ -40,23 +40,66 @@ test.describe.serial("plugin tab restore", () => {
     expect((await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).filter((g) => g.typeIds.includes("cadre.pluginEditor"))).toHaveLength(1);
   });
 
-  test("a chat's tab says the chat ended and reopens for the directory instead", async ({ page }) => {
-    await gotoScenario(page, "buddy-plugin-pane");
+  /**
+   * `buddy-plugin-pane-chat-anchored`, not `buddy-plugin-pane`: with an eligible project checkout
+   * on the machine the Store deliberately prefers the **project** anchor, so a project-capable tool
+   * survives a chat switch (`PluginStorePage`'s `openEditor`). A tab anchored that way is not the
+   * chat's and correctly outlives it, so this case was asserting the opposite of the product's
+   * decision. An empty project list is what leaves this plugin a chat anchor to open.
+   *
+   * The directory remains known through the ended chat, so the explicit Reopen action must work
+   * even when nobody registered it as a project. The daemon still authorizes access to the folder.
+   */
+  test("a chat's tab says the chat ended rather than vanishing with it", async ({ page }) => {
+    await gotoScenario(page, "buddy-plugin-pane-chat-anchored");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    await openAssetStudio(page);
+    // Restore a legacy session-bound tab. The Store now opens project-capable
+    // editors for the checkout, so using it here would never exercise session expiry.
+    await page.evaluate(async () => {
+      const modulePath = "/src/workbench/pluginPane.tsx";
+      const api = await (await import(modulePath)).registerPluginEditor();
+      await api.open({ pluginId: "asset-studio", contributionId: "asset-studio.editor",
+        machineId: "machine-studio", workspacePath: "C:/work/cadre",
+        sessionId: "session-editor", contextId: "local" }, "machine-studio", "2D Asset Studio");
+    });
     const frame = page.locator('[data-cadre-plugin-pane] iframe[title="2D Asset Studio"]');
     await expect(frame).toBeVisible();
+    const before = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    const groupOf = (layout: { typeIds: string[] }[]) => layout.findIndex((group) => group.typeIds.includes("cadre.pluginEditor"));
+    expect(groupOf(before)).toBeGreaterThanOrEqual(0);
 
     await page.evaluate(() => window.__cadreWorkbench!.endSession("session-editor"));
     await expect(frame).toHaveCount(0);
     const gone = page.locator('[data-cadre-plugin-placeholder="gone"][data-cadre-plugin-reason="session-ended"]');
     await expect(gone).toBeVisible();
-    await gone.getByRole("button", { name: /^Reopen for / }).click();
+    await expect(gone).toContainText("C:/work/cadre");
 
-    // A project-level tab took its place: one plugin tab, live, labelled with its checkout.
+    // **The same tab, where it already was** -- not an equivalent one somewhere else. Asserting
+    // only that a placeholder exists and that some group holds one plugin editor would also pass if
+    // the pane were closed and a replacement inserted elsewhere, which is the silent drop this case
+    // exists to catch (found by an outside review).
+    const after = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    expect(after.flatMap((group) => group.typeIds).filter((id) => id === "cadre.pluginEditor")).toHaveLength(1);
+    expect(groupOf(after)).toBe(groupOf(before));
+    expect(after[groupOf(after)]!.typeIds).toEqual(before[groupOf(before)]!.typeIds);
+
+    await gone.getByRole("button", { name: "Reopen for C:/work/cadre", exact: true }).click();
     await expect(frame).toBeVisible();
     await expect(page.locator("[data-cadre-plugin-placeholder]")).toHaveCount(0);
-    await expect(page.locator("[data-cadre-plugin-context]:visible")).toContainText("C:/work/cadre");
-    expect((await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).flatMap((g) => g.typeIds).filter((id) => id === "cadre.pluginEditor")).toHaveLength(1);
+    await expect(page.locator("[data-cadre-plugin-context]:visible")).toHaveText("Studio Workstation · C:/work/cadre");
+    await expect(frame.contentFrame().locator(".studio2d-footer")).toContainText(/Workspace ready|Source loaded/);
+    await page.screenshot({ path: "screenshots/plugin-ended-chat-reopened.png" });
+  });
+
+  test("the store opens a project-capable plugin after the active chat has ended", async ({ page }) => {
+    await gotoScenario(page, "buddy-plugin-pane-chat-anchored");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__cadreWorkbench!.endSession("session-editor"));
+    await openAssetStudio(page);
+    await expect(page.locator('[data-cadre-plugin-pane] iframe[title="2D Asset Studio"]')).toBeVisible();
+    await expect(page.locator("[data-cadre-plugin-placeholder]")).toHaveCount(0);
+    await expect(page.locator("[data-cadre-plugin-context]:visible")).toHaveText("Studio Workstation · C:/work/cadre");
+    await expect(page.locator('[data-cadre-plugin-pane] iframe').contentFrame().locator(".studio2d-footer")).toContainText(/Workspace ready|Source loaded/);
+    await page.screenshot({ path: "screenshots/plugin-store-ended-chat.png" });
   });
 });

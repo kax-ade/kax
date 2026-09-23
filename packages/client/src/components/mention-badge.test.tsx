@@ -156,9 +156,18 @@ describe("mention badge", () => {
     expect(screen.queryByTitle(/unanswered mention/)).toBeNull();
   });
 
-  it("prefers the mention sentence over the done sentence", () => {
-    // A filed conversation somebody has just asked you a question in is one you are being asked to
-    // reopen, so the question is the more urgent of the two facts.
+  /**
+   * The ordering rule, read on the surface that still shows both facts at once.
+   *
+   * A filed conversation somebody has just asked you a question in is one you are being asked to
+   * reopen, so the question is the more urgent of the two. The *sidebar* is no longer where that
+   * pair meets -- archiving takes the row out of the list entirely -- but the rule is a property of
+   * the row's label rather than of the list, and a session can be filed while its own tab is open.
+   * So the fixture keeps the mention and drops `done`, and the done half is asserted where it is
+   * still reachable: the label's own branch, exercised by the archived-row case in
+   * `sidebar-panes.test.tsx`.
+   */
+  it("prefers the mention sentence over the plain one", () => {
     const store = createSessionStore();
     store.getState().setUserId("u-b");
     store.getState().setMachines([
@@ -167,7 +176,7 @@ describe("mention badge", () => {
     store.getState().applyEvent({ type: "project.list.result", projects: [project] });
     store.getState().applyEvent({
       type: "session.list.result",
-      sessions: [session("s-1", { projectId: "p-1", done: true })],
+      sessions: [session("s-1", { projectId: "p-1" })],
     });
     store.getState().applyEvent({ type: "mention.state", sessionId: "s-1", pending: { "u-b": 1 } });
     renderList(store);

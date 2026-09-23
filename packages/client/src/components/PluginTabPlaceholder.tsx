@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useSessionState, useStoreApi } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import type { PluginTabState } from "../workbench/pluginRestore.js";
@@ -25,6 +26,7 @@ export interface PluginTabPlaceholderProps {
 export function PluginTabPlaceholder({ state, target, title, onClose }: PluginTabPlaceholderProps) {
   const t = useT();
   const store = useStoreApi();
+  const [reopenFailed, setReopenFailed] = useState(false);
   const machine = useSessionState((s) => (target.machineId ? s.machines.get(target.machineId) : undefined));
   const machineName = machine?.name || target.machineId || "";
   const plugin = machine?.plugins?.find((candidate) => candidate.manifest.id === target.pluginId);
@@ -47,14 +49,17 @@ export function PluginTabPlaceholder({ state, target, title, onClose }: PluginTa
         : t("workspace.pluginTab.goneSessionEnded");
 
   const reopen = () => {
+    setReopenFailed(false);
     void openPlugin({ store }, { pluginId: target.pluginId, contributionId: target.contributionId, title }, { machineId: target.machineId, workspacePath: target.workspacePath })
-      .then((outcome) => { if (outcome === "opened") onClose(); });
+      .then((outcome) => { if (outcome === "opened") onClose(); else setReopenFailed(true); })
+      .catch(() => setReopenFailed(true));
   };
 
   return (
     <div role={state.kind === "waiting" ? "status" : "alert"} data-cadre-plugin-placeholder={state.kind} data-cadre-plugin-reason={state.reason}
       className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground">
       <p className="max-w-md">{message}</p>
+      {reopenFailed && <p role={state.kind === "waiting" ? "alert" : undefined}>{t("workspace.pluginSidebar.openFailed")}</p>}
       <div className="flex flex-wrap justify-center gap-2">
         {(state.kind === "gone" && (state.reason === "disabled" || state.reason === "not-installed")) && (
           <Button size="sm" variant="outline" onClick={() => openPluginStore(target.machineId)}>{t("workspace.pluginTab.openStore")}</Button>

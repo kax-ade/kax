@@ -1123,6 +1123,9 @@
           "$ref": "#/$defs/MachineProviderModelsDiscoverCmd"
         },
         {
+          "$ref": "#/$defs/MachineProvidersProbeCmd"
+        },
+        {
           "$ref": "#/$defs/SessionSpawn"
         },
         {
@@ -4302,6 +4305,9 @@
         },
         "executable": {
           "$ref": "#/$defs/ProviderExecutable"
+        },
+        "probe": {
+          "$ref": "#/$defs/ProviderProbe"
         }
       },
       "required": [
@@ -4411,6 +4417,35 @@
           }
         }
       ]
+    },
+    "MachineProvidersProbeCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providers.probe"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "vendors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Vendor"
+          }
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId"
+      ],
+      "additionalProperties": true
     },
     "MachineProvidersReadCmd": {
       "type": "object",
@@ -5745,7 +5780,10 @@
         "interface",
         "play",
         "companion",
-        "theme"
+        "theme",
+        "sync",
+        "help",
+        "library"
       ]
     },
     "PluginIconTone": {
@@ -6393,6 +6431,38 @@
         }
       },
       "additionalProperties": true
+    },
+    "ProviderProbe": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/ProviderProbeState"
+        },
+        "route": {
+          "$ref": "#/$defs/ProviderAuthMode"
+        },
+        "checkedAt": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "route"
+      ],
+      "additionalProperties": true
+    },
+    "ProviderProbeState": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "unprobed",
+        "probing",
+        "pass",
+        "fail"
+      ]
     },
     "ProviderProfile": {
       "type": "object",

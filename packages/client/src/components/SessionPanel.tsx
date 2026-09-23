@@ -46,7 +46,8 @@ import { cn } from "../lib/utils.js";
 import { useController, useSessionState } from "../react/context.js";
 import { isFeatureEnabled } from "../features.js";
 import { t as translate, useT, type MessageKey } from "../i18n/index.js";
-import { selectLocalMachineId, selectViewerUserId } from "../store/context.js";
+import { selectBoundLocalMachineId, selectLocalMachineId, selectViewerUserId } from "../store/context.js";
+import { useRelayOffline } from "./relayOffline.js";
 import { sessionTitle } from "./session-list.js";
 import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
 
@@ -93,6 +94,10 @@ const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex"
  *    the pane lays the take-over overlay over the composer instead, and that says it. It is here
  *    so the state has a true answer rather than falling through to "not loaded", and so `writable`
  *    is false for the reason it is false.
+ * 3.5. **The relay network is unreachable** and this conversation is on a machine only the relay
+ *    can reach. Above `occupied` because it is the more complete explanation — an occupied note
+ *    invites a take-over, and no take-over command can leave this client — and below the role
+ *    because a role is true whatever the network is doing.
  * 4. **No state at all** — no summary for this id yet. Not "ended": the pane simply has not been
  *    told anything, and saying a session is over because nothing has arrived about it is the same
  *    mistake at the other end.
@@ -104,11 +109,20 @@ function composerReason(args: {
   adoptionRefused: boolean;
   isObserver: boolean;
   vendorName: string;
+  /**
+   * The relay is unreachable **and** this session is not on the machine still reachable directly.
+   *
+   * The caller computes the conjunction, because only it knows which machine this session is on:
+   * a session on the box the reader is sitting at keeps working during an outage (the fan-out
+   * dials it over loopback), and refusing it would take away the one thing that still works.
+   */
+  relayOffline: boolean;
 }): string | undefined {
   if (args.adoptionRefused) {
     return translate("session.sessionPanel.composerNoAdoption", { vendor: args.vendorName });
   }
   if (args.isObserver) return translate("session.sessionPanel.composerObserver");
+  if (args.relayOffline) return translate("session.sessionPanel.composerRelayOffline");
   if (args.state === "occupied") return translate("session.sessionPanel.composerOccupied");
   if (args.state === "alive" || args.state === "dead") return undefined;
   return translate("session.sessionPanel.composerNotLoaded");
@@ -546,6 +560,22 @@ export function SessionPanel({
   const isObserver =
     (viewers.find((v) => v.userId === userId)?.role ?? "collaborator") === "observer";
   /**
+   * Whether the relay is down **and this conversation is out of reach because of it**.
+   *
+   * The second half is the point. During an outage the fan-out still dials the box the reader is
+   * sitting at, over loopback, so a session on *that* machine is as live as ever — refusing it
+   * would take away the one thing still working, on the surface where the reader would most notice.
+   *
+   * Compared case-insensitively, exactly as `typedHere` above compares the same two values: machine
+   * ids are folded when they become `cadre://` authorities, so a case difference would make the
+   * relay look down for one row and up for its neighbour.
+   */
+  const relayOffline = useRelayOffline();
+  const boundLocalMachineId = useSessionState(selectBoundLocalMachineId);
+  const reachableLocally =
+    boundLocalMachineId !== undefined
+    && session?.machineId.toLowerCase() === boundLocalMachineId.toLowerCase();
+  /**
    * Whether to offer the stop at all — the same three refusals `ops.rs::interrupt` makes, asked
    * before the command is sent rather than after. An observer is read-only, an occupied session
    * belongs to a process CADRE does not manage, and a session that is not running has no turn.
@@ -860,6 +890,7 @@ export function SessionPanel({
     adoptionRefused,
     isObserver,
     vendorName,
+    relayOffline: relayOffline && !reachableLocally,
   });
   /**
    * **May this viewer write to this session at all** — a fact about their role and the session's
@@ -1800,9 +1831,20 @@ export function SessionPanel({
         />
         <AgentBoard sessionId={sessionId} events={events} />
         {/*
-          Below the board: the plan and the Task-tool rows above are what the *model* decided; these are
-          sessions a *person* started from here, each openable beside this chat. Reads the roster, not
-          the transcript. Renders `null` inside a subagent's own pane.
+          Below the board, and **disjoint from it**: the board is the history of what this session
+          delegated, the strip is what is running right now, each row openable beside this chat.
+          They used to overlap -- a running child drew a row on both, one line above the other, and
+          each surface counted it in its own summary -- so `stripOwnsSubagentRow`/`stripOwnsShellRow`
+          in `transcript/board.ts` draw the boundary and the board filters by its negation.
+
+          Needs both inputs: the transcript says what was delegated and whether it is still running,
+          the roster supplies the child session behind the row. A running delegation the roster has
+          not adopted yet therefore stays on the *board* until discovery catches up, rather than
+          falling out of both.
+
+          Both surfaces render inside a **subagent's** pane as well, and must: a subagent of a
+          subagent is real work, and so is its background shell. Suppressing the strip there is what
+          would make the pair leaky, since everything it owns the board no longer draws.
         */}
         <SubagentStrip sessionId={sessionId} events={events} />
         <SendFailureNotice sessionId={sessionId} />
@@ -1838,8 +1880,17 @@ export function SessionPanel({
               {t("session.subagents.openParent", { title: parentTitle ?? parentSessionId })}
             </button>
           </p>
-        ) : occupied ? (
+        ) : occupied && !(relayOffline && !reachableLocally) ? (
           /*
+            **Not while the relay is unreachable**, which is the one case the overlay must yield.
+
+            The layer's whole content is a take-over — a button that sends `session.takeover` to the
+            machine running the process. That command cannot leave this client during an outage, so
+            the overlay would be an offer nothing could accept, laid over a transcript whose real
+            explanation (the relay is down, this is what it looked like) is the one the composer's
+            own note now carries. `composerReason` ranks the two the same way and for the same
+            reason.
+
             **The composer stays, locked, and the explanation lies over it.** The block this replaced
             removed the composer and stood in its place - sentence, primary button, caveat - so a
             reader looking for "why can I not type" found nothing to not type into, and met the pid

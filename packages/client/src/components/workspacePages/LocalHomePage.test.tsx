@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachineProvider, Vendor } from "@cadre/protocol";
@@ -57,6 +57,11 @@ function signedIn(vendor: Vendor): MachineProvider {
 
 function signedOut(vendor: Vendor): MachineProvider {
   return { vendor, mode: "cli", profiles: [], reference: { entries: [] } } as unknown as MachineProvider;
+}
+
+/** Signed in, and a real turn against it failed — the state the probe exists to expose. */
+function broken(vendor: Vendor, error: string): MachineProvider {
+  return { ...signedIn(vendor), probe: { state: "fail", route: "cli", error } } as MachineProvider;
 }
 
 function snapshot(providers: MachineProvider[]): MachineProvidersSnapshot {
@@ -120,9 +125,22 @@ function mount(options: {
   daemon?: LocalDaemonControls;
   store?: ReturnType<typeof localStore>;
   providers?: MachineProvider[];
+  readProviders?: () => Promise<MachineProvidersSnapshot>;
 } = {}) {
-  const readMachineProviders = vi.fn(async () => snapshot(options.providers ?? []));
-  const controller = { readMachineProviders } as unknown as Controller;
+  const readMachineProviders = vi.fn(options.readProviders ?? (async () => snapshot(options.providers ?? [])));
+  /*
+    The page asks for a verdict on mount, so every case needs one — and answering with the same
+    snapshot keeps the ask invisible to the cases that are about something else.
+
+    Typed with the real parameters rather than as a bare thunk, because two cases assert on the
+    *second* argument: `force` is the whole difference between Retry and a page render, and a stub
+    declaring no parameters makes `mock.calls[0][1]` a type error rather than an assertion.
+  */
+  const probeMachineProviders = vi.fn(
+    async (_machineId: string, _options?: { vendors?: readonly Vendor[]; force?: boolean }) =>
+      snapshot(options.providers ?? []),
+  );
+  const controller = { readMachineProviders, probeMachineProviders } as unknown as Controller;
   render(
     <PlatformProvider value={desktopPlatform()}>
       <AppProvider value={{ store: options.store ?? localStore(), controller }}>
@@ -132,7 +150,7 @@ function mount(options: {
       </AppProvider>
     </PlatformProvider>,
   );
-  return { readMachineProviders };
+  return { readMachineProviders, probeMachineProviders };
 }
 
 /** Which step the page is offering, read the way a screen reader would. */
@@ -301,7 +319,10 @@ describe("LocalHomePage", () => {
           <AppProvider
             value={{
               store: localStore({ connected: false }),
-              controller: { readMachineProviders: vi.fn(async () => snapshot([])) } as unknown as Controller,
+              controller: {
+                readMachineProviders: vi.fn(async () => snapshot([])),
+                probeMachineProviders: vi.fn(async () => snapshot([])),
+              } as unknown as Controller,
             }}
           >
             <LocalDaemonContext.Provider value={daemon}>
@@ -351,6 +372,78 @@ describe("LocalHomePage", () => {
     }
   });
 
+  it("waits for configured agents before warning or recommending an install", async () => {
+    let resolveRead!: (value: MachineProvidersSnapshot) => void;
+    const pending = new Promise<MachineProvidersSnapshot>((resolve) => { resolveRead = resolve; });
+    render(
+      <PlatformProvider value={desktopPlatform()}>
+        <AppProvider value={{
+          store: localStore({
+            capabilities: ["claude", "codex"],
+            unavailable: [{ vendor: "gemini", reason: "Gemini CLI was not found on PATH" }],
+            projects: 1,
+          }),
+          controller: {
+            readMachineProviders: vi.fn(() => pending),
+            probeMachineProviders: vi.fn(async () => snapshot([])),
+          } as unknown as Controller,
+        }}>
+          <LocalDaemonContext.Provider value={daemonAt("running")}>
+            <LocalHomePage />
+          </LocalDaemonContext.Provider>
+        </AppProvider>
+      </PlatformProvider>,
+    );
+    expect(screen.queryByTestId("agent-warning")).toBeNull();
+    expect(screen.queryByLabelText("open the Gemini install instructions")).toBeNull();
+    expect(screen.getByText("Asking this machine what it can run…")).toBeDefined();
+    await act(async () => {
+      resolveRead(snapshot([
+        { ...signedIn("claude"), probe: { state: "pass", route: "cli" } } as MachineProvider,
+        { ...signedOut("codex"), probe: { state: "pass", route: "cli" } } as MachineProvider,
+      ]));
+    });
+    await waitFor(() => expect(screen.getByLabelText("start a new chat on this machine")).toBeDefined());
+    expect(screen.queryByTestId("agent-warning")).toBeNull();
+  });
+
+  it("reports an initial provider read failure and lets the reader retry", async () => {
+    const readProviders = vi.fn(async (): Promise<MachineProvidersSnapshot> => {
+      throw new Error("provider read timed out");
+    });
+    mount({ store: localStore({ capabilities: ["codex"], projects: 1 }), readProviders });
+    await screen.findByText("Could not check the agents on this machine.");
+    expect(screen.queryByTestId("agent-warning")).toBeNull();
+    let resolveRetry!: (value: MachineProvidersSnapshot) => void;
+    readProviders.mockImplementation(() => new Promise((resolve) => { resolveRetry = resolve; }));
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByText("Asking this machine what it can run…")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await act(async () => resolveRetry(snapshot([
+      { ...signedOut("codex"), probe: { state: "pass", route: "cli" } } as MachineProvider,
+    ])));
+    await screen.findByLabelText("start a new chat on this machine");
+    expect(screen.queryByText("Could not check the agents on this machine.")).toBeNull();
+  });
+
+  it("keeps the initial read error visible during background polling", async () => {
+    vi.useFakeTimers();
+    try {
+      const readProviders = vi.fn(async (): Promise<MachineProvidersSnapshot> => {
+        throw new Error("provider read timed out");
+      });
+      mount({ store: localStore({ capabilities: ["codex"] }), readProviders });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByRole("alert").textContent).toBe("Could not check the agents on this machine.");
+      readProviders.mockImplementation(() => new Promise(() => {}));
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_001); });
+      expect(screen.getByRole("alert").textContent).toBe("Could not check the agents on this machine.");
+      expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   /**
    * A read slower than the interval must still land.
    *
@@ -371,7 +464,12 @@ describe("LocalHomePage", () => {
           <AppProvider
             value={{
               store: localStore({ capabilities: ["claude"] }),
-              controller: { readMachineProviders } as unknown as Controller,
+              controller: {
+                readMachineProviders,
+                // Answers with the same never-settling promise shape is unnecessary here: this case is
+                // about the *read* latch, and a probe that resolves immediately leaves it alone.
+                probeMachineProviders: vi.fn(async () => snapshot([])),
+              } as unknown as Controller,
             }}
           >
             <LocalDaemonContext.Provider value={daemonAt("running")}>
@@ -413,5 +511,99 @@ describe("LocalHomePage", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("asks the machine to prove an agent works, once, without forcing it", async () => {
+    const { probeMachineProviders } = mount({
+      store: localStore({ capabilities: ["claude"], projects: 1 }),
+      providers: [broken("claude", "401 Unauthorized")],
+    });
+    await waitFor(() => expect(probeMachineProviders).toHaveBeenCalledTimes(1));
+    // Unforced: an automatic ask must be answerable from the daemon's cache, or a page render would
+    // bill somebody every time it opened.
+    expect(probeMachineProviders.mock.calls[0]?.[1]).toBeUndefined();
+  });
+
+  /**
+   * The warning's three properties, in the order they matter: it says which vendor and why in the
+   * **vendor's own words**, it does not block anything, and closing it is "not now" rather than
+   * "never".
+   */
+  it("warns about a vendor whose test failed, without blocking the machine", async () => {
+    mount({
+      store: localStore({ capabilities: ["claude"], projects: 1 }),
+      providers: [broken("claude", "401 Unauthorized")],
+    });
+
+    await waitFor(() => expect(screen.getByTestId("agent-warning")).toBeDefined());
+    expect(screen.getByText(/401 Unauthorized/)).toBeDefined();
+    // Not a gate: the machine is set up by the checklist's reckoning, so the hub is what is on
+    // screen — New chat and all.
+    expect(screen.getByLabelText("start a new chat on this machine")).toBeDefined();
+
+    await userEvent.setup().click(screen.getByLabelText("hide this warning"));
+    expect(screen.queryByTestId("agent-warning")).toBeNull();
+  });
+
+  /**
+   * §D7, and the reason it is a test rather than a comment: a dismissal that persisted would be
+   * dismissed once in the first ten seconds and the machine would never mention it again.
+   */
+  it("brings the warning back on the next mount", async () => {
+    const options = {
+      store: localStore({ capabilities: ["claude"], projects: 1 }),
+      providers: [broken("claude", "401 Unauthorized")],
+    };
+    mount(options);
+    await waitFor(() => expect(screen.getByTestId("agent-warning")).toBeDefined());
+    await userEvent.setup().click(screen.getByLabelText("hide this warning"));
+    expect(screen.queryByTestId("agent-warning")).toBeNull();
+
+    cleanup();
+    mount({ ...options, store: localStore({ capabilities: ["claude"], projects: 1 }) });
+    await waitFor(() => expect(screen.getByTestId("agent-warning")).toBeDefined());
+  });
+
+  /**
+   * The banner says the thing, and the checklist keeps the button.
+   *
+   * Caught in this banner's first screenshot: over a machine with nothing signed in, `Configure` sat
+   * four lines above the agent step's own `Copy` — two primary buttons for one problem, which is the
+   * fork in the road the whole page is arranged to remove.
+   */
+  it("warns when nothing is configured at all, and leaves the action to the step", async () => {
+    mount({
+      store: localStore({ capabilities: ["claude"] }),
+      providers: [signedOut("claude")],
+    });
+    await waitFor(() => expect(screen.getByTestId("agent-warning")).toBeDefined());
+    expect(screen.getByText("No agent is set up on this machine")).toBeDefined();
+    // The step below is offering the sign-in command, so the banner offers nothing.
+    expect(offered()).toBe("agent");
+    expect(screen.getByText("claude auth login")).toBeDefined();
+    expect(screen.queryByText("Configure")).toBeNull();
+    expect(screen.queryByText("Test again")).toBeNull();
+  });
+
+  it("says nothing about agents while the engine is down", async () => {
+    // Every vendor is `unknown` with no daemon to ask, and "no agent is set up" built out of that
+    // silence would be an accusation rather than a report.
+    mount({ daemon: daemonAt("stopped"), store: localStore({ connected: false }) });
+    await waitFor(() => expect(offered()).toBe("engine"));
+    expect(screen.queryByTestId("agent-warning")).toBeNull();
+  });
+
+  it("re-tests with force when the reader presses the warning's button", async () => {
+    const { probeMachineProviders } = mount({
+      store: localStore({ capabilities: ["claude"], projects: 1 }),
+      providers: [broken("claude", "401 Unauthorized")],
+    });
+    await waitFor(() => expect(probeMachineProviders).toHaveBeenCalledTimes(1));
+
+    await userEvent.setup().click(screen.getByText("Test again"));
+    // `force`, because an unforced retry would be answered from the very cache entry the reader is
+    // disputing — the same failure reported again without anything having been re-tested.
+    await waitFor(() => expect(probeMachineProviders).toHaveBeenCalledTimes(2));
+    expect(probeMachineProviders.mock.calls[1]?.[1]).toEqual({ force: true });
   });
 });

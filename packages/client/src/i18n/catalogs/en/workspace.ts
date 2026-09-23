@@ -53,6 +53,10 @@ export const workspace = {
     cancel: "Cancel",
     send: "Send",
   },
+  /** The page behind the nav's `Archived` row. */
+  archivedPage: {
+    empty: "Nothing archived yet. Filing a conversation from its row in the chat list puts it here.",
+  },
   nav: {
     /** The `aria-label` of the nav region between the workspace title and the chat list. */
     regionAria: "workspace",
@@ -60,6 +64,14 @@ export const workspace = {
     plugins: "Plugin Store",
     settings: "Settings",
     members: "Members",
+    /**
+     * Where archived conversations went.
+     *
+     * A nav row rather than a heading in the list, because the archive is the one place the sidebar
+     * deliberately does *not* show: a list you can finish is the whole point of filing something,
+     * and a collapsed section at the bottom would be the sink `done` already was.
+     */
+    archived: "Archived",
     /**
      * Why all four rows are inert while the engine is down (design 2026-09-06 §D6). Every one of
      * them needs a daemon to answer, so this is a reason rather than a refusal.
@@ -97,6 +109,7 @@ export const workspace = {
     agentWaiting: "Waiting for the engine.",
     /** The roster has not answered yet, so every agent's state is unknown - said, not left blank. */
     agentChecking: "Asking this machine what it can run…",
+    agentReadFailed: "Could not check the agents on this machine.",
     /** Never composed: `reason` is the daemon's own sentence about why it cannot launch the vendor. */
     agentMissing: "{{vendor}} is not installed — {{reason}}",
     /**
@@ -111,6 +124,15 @@ export const workspace = {
      */
     agentSignedOut: "{{vendor}} is installed, but CADRE found no sign-in for it.",
     agentReady: "{{vendor}} is configured.",
+    /**
+     * The **only** string on this page allowed to say a vendor works, and the difference from
+     * `agentReady` is the whole provider-probe spec: that one reports what a file says, this one
+     * reports that a real turn against the resolved route completed.
+     */
+    agentWorking: "{{vendor}} is working.",
+    /** Never composed: `reason` is the vendor's own error text from the failed turn. */
+    agentBroken: "{{vendor}} is configured but a test message failed — {{reason}}",
+    agentTesting: "Testing {{vendor}}…",
     install: "Install {{vendor}}",
     installAria: "open the {{vendor}} install instructions",
     copyCommandAria: "copy the {{vendor}} sign-in command",
@@ -131,6 +153,19 @@ export const workspace = {
     summary_one: "{{vendors}} ready · {{count}} folder",
     summary_other: "{{vendors}} ready · {{count}} folders",
 
+    /**
+     * The warning banner. Closable, and it returns on the next mount — see `AgentWarning`, where
+     * the dismissal is deliberately component state rather than a stored preference.
+     */
+    warnBrokenTitle: "An agent on this machine is not working",
+    warnBrokenVendor: "{{vendor}}: {{reason}}",
+    warnNoneTitle: "No agent is set up on this machine",
+    warnNoneLead: "CADRE drives an agent you have installed and signed in yourself. Until one is, a chat has nothing to run.",
+    warnConfigure: "Configure",
+    warnRetry: "Test again",
+    warnTesting: "Testing…",
+    warnDismissAria: "hide this warning",
+
     linksHeading: "Settings",
     linksAria: "settings for this machine",
     appSettings: "App settings",
@@ -144,6 +179,7 @@ export const workspace = {
     pluginsTitle: "Plugin Store",
     settingsTitle: "Workspace settings",
     membersTitle: "Members",
+    archivedTitle: "Archived",
     /**
      * The `<` in the header names its destination, not the page it leaves.
      *

@@ -8,6 +8,8 @@ import {
   selectActiveRelayUrl,
   selectRailServer,
   selectActiveWorkspace,
+  selectBoundLocalMachineId,
+  selectRelayOffline,
   selectRequiresRelayAuth,
   selectScopeForServer,
   type ContextId,
@@ -452,5 +454,100 @@ describe("selectActiveWorkspace", () => {
       ],
     } as unknown as OrgTree;
     expect(selectActiveWorkspace(state).name).toBe("test2 renamed");
+  });
+});
+
+/**
+ * Relay reachability, and the two selectors the offline mode turns on.
+ *
+ * The distinction under test throughout is that a **local** context has no relay and therefore no
+ * reachability problem — the rule that keeps a relay outage off the machine the user is sitting at.
+ */
+describe("relay reachability", () => {
+  const relayCtx = (patch: Partial<RelayContext> = {}): RelayContext => ({
+    ...emptyContext("relay", "srv1"),
+    relayUrl: "https://relay.test",
+    ...patch,
+  });
+
+  it("starts unknown, which is not offline", () => {
+    expect(emptyContext("relay", "srv1").relayReachability).toBe("unknown");
+    const contexts = new Map<ContextId, RelayContext>([["srv1", relayCtx()]]);
+    // A boot that flashed the bar for the length of one HTTP round trip would put it on screen on
+    // every launch, which is why `unknown` exists at all.
+    expect(selectRelayOffline({ active: { contextId: "srv1" }, contexts })).toBe(false);
+  });
+
+  it("is offline only when a relay context says so", () => {
+    const contexts = new Map<ContextId, RelayContext>([["srv1", relayCtx({ relayReachability: "offline" })]]);
+    expect(selectRelayOffline({ active: { contextId: "srv1" }, contexts })).toBe(true);
+    const online = new Map<ContextId, RelayContext>([["srv1", relayCtx({ relayReachability: "online" })]]);
+    expect(selectRelayOffline({ active: { contextId: "srv1" }, contexts: online })).toBe(false);
+  });
+
+  it("is never offline for the local context, whatever the field says", () => {
+    // Nothing writes `offline` on a local context, so this asserts the *guard* rather than the
+    // writer: a relay failure must not disable the daemon the user is sitting in front of.
+    const local = { ...emptyContext("local", "local"), relayReachability: "offline" as const };
+    const contexts = new Map<ContextId, RelayContext>([["local", local]]);
+    expect(selectRelayOffline({ active: { contextId: "local" }, contexts })).toBe(false);
+  });
+
+  it("is not offline when the active context id names no context", () => {
+    expect(selectRelayOffline({ active: { contextId: "gone" }, contexts: new Map() })).toBe(false);
+  });
+
+  it("names this machine from the daemon binding for the active relay", () => {
+    const contexts = new Map<ContextId, RelayContext>([["srv1", relayCtx()]]);
+    expect(selectBoundLocalMachineId({
+      active: { contextId: "srv1" },
+      contexts,
+      daemonBindings: [
+        { relayUrl: "https://other.test", machineId: "wrong" },
+        // The trailing slash is real: a binding carries whatever URL the enrolment used, and
+        // `sameRelay` is what stops that deciding these are two relays.
+        { relayUrl: "https://relay.test/", machineId: "right" },
+      ],
+    })).toBe("right");
+  });
+
+  it("names nothing rather than guessing", () => {
+    const contexts = new Map<ContextId, RelayContext>([["srv1", relayCtx()]]);
+    const base = { active: { contextId: "srv1" as ContextId }, contexts };
+    // A daemon that has not answered, and one too old to report the field, are both "do not know".
+    expect(selectBoundLocalMachineId({ ...base, daemonBindings: undefined })).toBeUndefined();
+    expect(selectBoundLocalMachineId({ ...base, daemonBindings: [] })).toBeUndefined();
+    expect(selectBoundLocalMachineId({
+      ...base,
+      daemonBindings: [{ relayUrl: "https://elsewhere.test", machineId: "theirs" }],
+    })).toBeUndefined();
+    // A relay context that has lost its url has nothing to match a binding against.
+    expect(selectBoundLocalMachineId({
+      active: { contextId: "srv1" },
+      contexts: new Map<ContextId, RelayContext>([["srv1", { ...relayCtx(), relayUrl: undefined }]]),
+      daemonBindings: [{ relayUrl: "https://relay.test", machineId: "right" }],
+    })).toBeUndefined();
+    // The local context has one machine and it is already called "This machine".
+    expect(selectBoundLocalMachineId({
+      active: { contextId: "local" },
+      contexts: new Map<ContextId, RelayContext>([["local", emptyContext("local", "local")]]),
+      daemonBindings: [{ relayUrl: "https://relay.test", machineId: "right" }],
+    })).toBeUndefined();
+  });
+
+  it("projects reachability and the seeded set onto the active projection", () => {
+    const contexts = new Map<ContextId, RelayContext>([["srv1", relayCtx({
+      relayReachability: "offline",
+      seededMachines: new Set(["m1"]),
+      snapshotTakenAt: 1_700,
+    })]]);
+    const projected = projectActive(contexts, { contextId: "srv1" });
+    expect(projected.relayReachability).toBe("offline");
+    expect(projected.seededMachines.has("m1")).toBe(true);
+    expect(projected.snapshotTakenAt).toBe(1_700);
+    // And the empty projection is quiet rather than offline, for the reason `unknown` exists.
+    const missing = projectActive(new Map(), { contextId: "gone" });
+    expect(missing.relayReachability).toBe("unknown");
+    expect(missing.seededMachines.size).toBe(0);
   });
 });

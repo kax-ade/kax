@@ -229,7 +229,7 @@ export type PluginSettingFieldMsg = z.infer<typeof PluginSettingField>;
  * same reason `entry` is never read as one: a manifest is data, and data must not pick which bytes
  * the host loads. A name this build does not know draws the fallback.
  */
-export const PluginIconGlyph = z.enum(["canvas", "volume", "interface", "play", "companion", "theme"]);
+export const PluginIconGlyph = z.enum(["canvas", "volume", "interface", "play", "companion", "theme", "sync", "help", "library"]);
 export type PluginIconGlyphMsg = z.infer<typeof PluginIconGlyph>;
 export const PluginIconTone = z.enum(["violet", "emerald", "sky", "rose", "amber", "slate"]);
 export type PluginIconToneMsg = z.infer<typeof PluginIconTone>;

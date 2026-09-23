@@ -2,31 +2,32 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
 /**
- * **The machine header's slack sits between the fold and the right-hand cluster**, not before the
+ * **The group heading's slack sits between the name and the right-hand cluster**, not before the
  * name.
  *
- * The fold chevron sits to the right of the machine name, and the requirement is not only that it
- * *follows* the name -- it is that the row's free width collects after it, so the two ends land at
- * opposite sides with the count held together against the row's one action. `MachineSection`
- * spends a `flex-1` spacer on that, and a component test cannot see it: jsdom has no layout, so DOM
- * order is the most it can assert, and DOM order is exactly what stays green if the spacer is
- * deleted or a `flex-1` wanders back onto the name. This is the measurement, so it takes a browser.
+ * # Why this file still exists after the machine row was deleted
  *
- * **Access leads the row and the right-hand cluster is `count | +`** (design 2026-09-02). The
- * permission glyph used to sit in that cluster, between the slack and the `+`; it moved to the
- * front, into the column the liveness dot vacated when reachability became the ONLINE/OFFLINE
- * heading a row is drawn under. So the row is `permission | name | fold | ...slack... | count | +`,
- * and this file is the only check that the *pixels* agree with that.
+ * It was written for `MachineSection`'s header, which is gone: the machine is the top switcher now
+ * (design 2026-09-12) and a `<h3>` in the chat list is a **project**. The file name is the one the
+ * claim was born under and is kept so the history stays followable; the subject moved one heading
+ * down.
  *
- * The glyph's box is measured even though the glyph is often absent -- `MachineAccessMark` draws
- * nothing until `GET /machines/access` lands -- because the scenario answers it. What the *empty*
- * case owes is the reserved 12px box, and that is `MachineSection.test.tsx`'s "reserves the access
- * column" case, which can assert it without layout.
+ * The claim transferred because the mechanism did, literally. `SessionGroup` spends a `flex-1`
+ * spacer on exactly the job `MachineSection` spent one on -- collecting the row's free width *after*
+ * the name so the two ends land at opposite sides and the trailing controls stay a cluster -- and a
+ * component test cannot see it: jsdom has no layout, so DOM order is the most it can assert, and DOM
+ * order is exactly what stays green if the spacer is deleted or a `flex-1` wanders onto the name.
+ * This is the measurement, so it takes a browser.
  *
- * Locating the `+` is what keeps the right half honest: if it ever went back up to the CHATS
- * heading, this file would fail rather than quietly measure something else. #525 took the `...` off
- * the row, #529 put it back, and design 2026-08-30 removed it for good -- the machine's *name* is
- * the button that opens its settings now, so the row needs no trailing escape hatch.
+ * What did **not** transfer, and is deliberately not re-asserted here:
+ *
+ * - the **fold** and the **session count**. Neither exists on a project heading: a project group does
+ *   not collapse, and the count moved into the hover card where it can be a sentence.
+ * - the **permission glyph** leading the row. It went to the switcher's trigger with the machine it
+ *   describes; `e2e/machine-access-icons.spec.ts` measures that it still leads the name there.
+ *
+ * So the row is `name  ...slack...  +  ⋯`, and this file is the only check that the *pixels* agree
+ * with that.
  *
  * The name being a control is itself worth pinning here, because it is a **layout** claim as much as
  * a semantic one: a `<button>` brings its own box, and the row's whole geometry depends on the name
@@ -36,75 +37,72 @@ import { gotoScenario } from "./_ready";
  * Its own file, small on purpose: CI shards `e2e/` by file. Nothing here is stored, so it stays
  * `fullyParallel`.
  */
-test("the machine header's blank falls between the fold and the right-hand cluster", async ({ page }) => {
-  await gotoScenario(page, "machine-access-icons");
+test("the project heading's blank falls between the name and the right-hand cluster", async ({ page }) => {
+  await gotoScenario(page, "sidebar-default");
 
-  const header = page.getByRole("heading", { level: 3, name: /STUDIO WORKSTATION/i });
-  const permission = header.getByRole("img", { name: "You can run and type here" });
-  const name = header.getByRole("button", { name: /^settings for / });
-  // By label, not by `[aria-expanded]`: the context menu's hidden anchor carries that attribute too.
-  // Either sentence, because which one is a fact about the stored fold state rather than the layout.
-  const fold = header.getByLabel(/^(collapse|expand) /);
-  // The count is the innermost member of the right-hand cluster. By `title`, which is the only thing
-  // on it that does not change with the number.
-  const count = header.getByTitle(/ sessions$/);
-  const plus = header.getByLabel(/^new chat on/);
+  // Located by the card trigger rather than by the heading's computed name: the name is the elastic
+  // thing being measured, and a locator keyed on it would move with the very layout under test.
+  const header = page.locator("h3:has(button[aria-label='details for cadre'])").first();
+  await expect(header).toBeVisible();
+  // Both trailing controls are revealed on hover -- a heading carrying two permanent glyphs per group
+  // is a column of chrome down a sidebar whose whole job is to be scanned. They are laid out either
+  // way, but hovering measures what a reader is actually looking at.
+  await header.hover();
+
+  const name = header.getByRole("button", { name: "details for cadre" });
+  const plus = header.getByRole("button", { name: "New chat in cadre" });
+  const menu = header.getByRole("button", { name: "actions for cadre" });
 
   const headerBox = await header.boundingBox();
-  const permissionBox = await permission.boundingBox();
   const nameBox = await name.boundingBox();
-  const foldBox = await fold.boundingBox();
-  const countBox = await count.boundingBox();
   const plusBox = await plus.boundingBox();
+  const menuBox = await menu.boundingBox();
   expect(headerBox).not.toBeNull();
-  expect(permissionBox).not.toBeNull();
   expect(nameBox).not.toBeNull();
-  expect(foldBox).not.toBeNull();
-  expect(countBox).not.toBeNull();
   expect(plusBox).not.toBeNull();
-  if (headerBox === null || nameBox === null || foldBox === null) return;
-  if (permissionBox === null || countBox === null || plusBox === null) return;
+  expect(menuBox).not.toBeNull();
+  if (headerBox === null || nameBox === null || plusBox === null || menuBox === null) return;
 
-  // Left to right: permission glyph, name, fold, count, `+`. Geometry rather than DOM order, because
-  // `order`/`ml-auto` can put those two into disagreement and it is the pixels a reader sees.
-  expect(permissionBox.x).toBeLessThan(nameBox.x);
-  expect(nameBox.x).toBeLessThan(foldBox.x);
-  expect(foldBox.x).toBeLessThan(countBox.x);
-  // The `+` stays outermost: it is the action, and the edge is where the pointer arrives.
-  expect(countBox.x).toBeLessThan(plusBox.x);
-
-  /*
-    The glyph sits *against* the name rather than in a column of its own with slack behind it. Same
-    reason the cluster on the right has to stay a cluster: a mark that qualifies the name has to read
-    as belonging to it, and 16px is well inside the row's `gap-1.5` plus the 12px reserved box.
-  */
-  expect(nameBox.x - (permissionBox.x + permissionBox.width)).toBeLessThan(16);
+  // Left to right: name, `+`, `⋯`. Geometry rather than DOM order, because `order`/`ml-auto` can put
+  // those two into disagreement and it is the pixels a reader sees.
+  expect(nameBox.x).toBeLessThan(plusBox.x);
+  // The `⋯` stays outermost: the `+` is the common action and the edge is the furthest reach, so the
+  // rarer of the two takes the corner.
+  expect(plusBox.x).toBeLessThan(menuBox.x);
 
   /*
-    The name is a button, and it did not grow into one. `hover:underline` and a focus ring are the
-    whole of its decoration precisely so that the row keeps its rhythm; a control that arrived with
-    padding or a minimum width would push the cluster around and read as a second `+`.
+    The name is a button, and it did not grow into one. A rounded focus ring and a hover colour are
+    the whole of its decoration precisely so that the row keeps its rhythm; a control that arrived
+    with padding or a minimum width would push the cluster around and read as a third glyph.
   */
   expect(nameBox.height).toBeLessThanOrEqual(headerBox.height);
-  expect(foldBox.x - (nameBox.x + nameBox.width)).toBeLessThan(16);
 
   /*
     The blank itself, stated as a **ratio against the cluster's own gap** rather than as a pixel
     count. Without the spacer the whole strip bunches against the name and *every* gap on the row
-    becomes the flex `gap-1.5`, so the two states differ by which gaps are equal -- which is the
-    thing to assert, and it does not move when the fixture's machine name gets longer or the font
-    metrics shift.
+    becomes the flex `gap-1`, so the two states differ by which gaps are equal -- which is the thing
+    to assert, and it does not move when the fixture's project name gets longer or the font metrics
+    shift.
 
     The absolute floor is kept beside it so that a row with no slack at all -- a name long enough to
     eat the width -- cannot satisfy the ratio by making both gaps tiny.
   */
-  const blank = countBox.x - (foldBox.x + foldBox.width);
-  // Between *adjacent* members. The cluster is two wide (count, `+`), so measuring end to end would
+  const blank = plusBox.x - (nameBox.x + nameBox.width);
+  // Between *adjacent* members. The cluster is two wide (`+`, `⋯`), so measuring end to end would
   // fold a control's width into what is supposed to be a gap.
-  const clusterGap = plusBox.x - (countBox.x + countBox.width);
+  const clusterGap = menuBox.x - (plusBox.x + plusBox.width);
   expect(blank).toBeGreaterThan(24);
   expect(blank).toBeGreaterThan(clusterGap * 4);
-  // ...and the right-hand cluster stays a cluster: each member sits against the last, not separated
-  // from it by slack of its own.
+  // ...and the right-hand cluster stays a cluster: its second member sits against the first, not
+  // separated from it by slack of its own.
   expect(clusterGap).toBeLessThan(16);
+
+  /*
+    And the cluster is at the *edge*, which the ratio alone does not say: a spacer that collected its
+    slack in the middle of the row would satisfy every comparison above while leaving a second blank
+    behind the `⋯`. The heading's `px-2` is the only thing that should be out there.
+  */
+  const trailing = headerBox.x + headerBox.width - (menuBox.x + menuBox.width);
+  expect(trailing).toBeLessThan(16);
+  expect(trailing).toBeLessThan(blank);
 });

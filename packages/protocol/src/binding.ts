@@ -830,6 +830,96 @@ export const ProviderExecutable = z.object({
 });
 export type ProviderExecutable = z.infer<typeof ProviderExecutable>;
 
+/**
+ * Where a vendor's **verification** stands: has a real turn against the resolved route succeeded?
+ *
+ * `unprobed` is a member rather than an absent object, and that distinction is the whole
+ * backward-compatibility story. A daemon that supports probing always reports one of these, so
+ * *absent* means exactly one thing — this daemon is older than the feature and no verdict is ever
+ * coming. A client may therefore disable a control on `unprobed` (a probe is being asked for right
+ * now and will settle in seconds) while leaving it enabled on an absent object, instead of bricking
+ * every machine running a daemon that predates the field.
+ */
+export const PROVIDER_PROBE_STATES = [
+  /** Never asked, or the cached verdict was invalidated by an input change. */
+  "unprobed",
+  /** A turn is in flight. Never persisted: a daemon that dies mid-probe comes back `unprobed`. */
+  "probing",
+  /** A turn completed and the vendor answered. */
+  "pass",
+  /** The turn did not complete. {@link ProviderProbe.error} carries the vendor's own words. */
+  "fail",
+] as const;
+export const ProviderProbeState = openEnum(PROVIDER_PROBE_STATES);
+export type ProviderProbeState = OpenEnum<(typeof PROVIDER_PROBE_STATES)[number]>;
+
+/**
+ * **Whether this vendor can actually complete a turn on this machine**, proved by spending one.
+ *
+ * # Why nothing that already exists answers this
+ *
+ * Four things look like they do and none of them does. `AvailabilityProbe` answers *is the binary on
+ * PATH*; `VersionProbe` answers *what `--version` prints*; {@link ProviderReference} answers *the
+ * vendor's files name an account*; and `discovery.rs` — the closest — sends one `GET /models` and its
+ * own header says "Not a validation". So a stale OAuth session, a revoked key and a dead proxy in
+ * `ANTHROPIC_BASE_URL` all read as ready everywhere in CADRE and fail at the first real turn, with
+ * the vendor's raw error, in a chat the reader had just started.
+ *
+ * # What a `pass` claims
+ *
+ * That the route {@link route} names authenticated and the vendor produced an assistant reply — no
+ * more. It is **not** a claim about a model id: `set_model` answers success for ids no endpoint
+ * serves, which is what {@link ProviderProfile.models} and the endpoint discovery command exist for.
+ *
+ * # Why it can be trusted to agree with a spawn
+ *
+ * The probe resolves its environment by calling the same `ProvidersStore::session_env` a spawn calls,
+ * and drives the same SDK for each vendor. A probe that read those fields a second time could pass
+ * while spawning still failed, which is the one outcome that would make this field worse than
+ * nothing.
+ *
+ * **Never a credential.** A route name, a timestamp, an opaque key and the vendor's error text. The
+ * cache key is derived from whether a token env var is *present*, never from its value — see the
+ * daemon-side note, because a key derived from a secret is a secret at rest for no benefit.
+ */
+export const ProviderProbe = z.object({
+  state: ProviderProbeState,
+  /**
+   * Which of `cli` | `settings-file` | `profile` actually answered — the mode as *resolved*, which
+   * can differ from {@link MachineProvider.mode} when the selected one has nothing behind it.
+   */
+  route: ProviderAuthMode,
+  /** When the verdict was reached. Absent while `unprobed`. */
+  checkedAt: z.string().optional(),
+  /**
+   * Why it failed, **in the vendor's own words**. Composing a CADRE sentence here would throw away
+   * the one thing that tells a person what to fix.
+   *
+   * Bounded by the daemon, because it is the one field here whose content comes from a process CADRE
+   * does not control.
+   */
+  error: z.string().optional(),
+});
+
+/**
+ * **There is deliberately no `key` field.**
+ *
+ * The daemon caches each verdict against a digest of what decided it, and an early draft put that
+ * digest here so a reader could see *that* the world had moved. It is off the wire because of what
+ * the digest has to cover: a **rotated credential must invalidate its own verdict**, and the only
+ * input that moves when a profile's key is replaced while its id, name and endpoint stay put is the
+ * token itself. `providerVersions` cannot help — `paths::provider_config_version` excludes token
+ * values on purpose, because *that* token is handed to every viewer of a shared machine and a digest
+ * over a secret sent to a non-owner is an offline oracle against which a guess can be checked.
+ *
+ * So the probe's digest covers the token and never leaves the daemon. On the machine itself it adds
+ * no exposure at all: it lives beside `providers.json`, which holds the same token in plaintext, so
+ * anyone who can read the digest can already read the secret. Raised by an independent review, which
+ * was right that presence-only could not invalidate a rotation — and the answer was to move the
+ * digest rather than to weaken it.
+ */
+export type ProviderProbe = z.infer<typeof ProviderProbe>;
+
 /** One vendor's whole provider configuration on one machine: how it authenticates, and with what. */
 export const MachineProvider = z.object({
   vendor: Vendor,
@@ -850,6 +940,14 @@ export const MachineProvider = z.object({
    * for a vendor that is not installed.
    */
   executable: ProviderExecutable.optional(),
+  /**
+   * Whether a real turn has proved this vendor works here.
+   *
+   * **Absent means the daemon predates probing**, and a client must read that as "no verdict is
+   * coming" rather than as a failure — see {@link ProviderProbe} on why `unprobed` is a member
+   * instead of this object being dropped.
+   */
+  probe: ProviderProbe.optional(),
 });
 export type MachineProvider = z.infer<typeof MachineProvider>;
 
@@ -1555,21 +1653,17 @@ export function reservedCliFlagRefusal(flag: string, vendor: Vendor): string {
  *   changeable by rebind, so a rule keyed on the mode a session happens to start in is a rule that
  *   stops holding the moment somebody switches.
  *
- * Codex is empty, and again as a finding rather than an omission: none of the `args` keys the only
- * codex driver reads — `codex-app-server`, since `codex-sdk` was retired — can switch persistence
- * off. It reads `resumeThreadId` and nothing else, and starts a thread from `cwd`,
- * `approvalPolicy` and an optional `model`, so there is no key here to reserve. What a user's own
- * `~/.codex/config.toml` does is outside this table's reach either way.
+ * Codex also reserves `persistSession: false`: the adapter maps this internal probe option to
+ * `thread/start.ephemeral`. Ordinary sessions must keep their transcript for resume and archive.
  *
- * Gemini is empty for a *third* reason, which is worth separating from Codex's. There is no option
- * intake to smuggle into at all: the ACP client adapter does not spread unmodelled `args` keys into
+ * Gemini has no option intake to smuggle into: the ACP client adapter does not spread args into
  * anything — it builds a `session/new` request out of `cwd` and `mcpServers` and drops the rest —
  * so the second escape hatch this table guards does not exist for it. If that ever changes, this
  * row is where the change has to be answered.
  */
 const RESERVED_ARG_VALUES: Record<Vendor, Readonly<Record<string, (value: unknown) => boolean>>> = {
   claude: { persistSession: (value) => value === false },
-  codex: {},
+  codex: { persistSession: (value) => value === false },
   gemini: {},
 };
 

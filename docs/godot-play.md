@@ -7,7 +7,10 @@ frontend, but there is no Node service to install or run.
 
 Enable **Godot Play** in the local machine's plugin store, select the project in the
 sidebar, then choose **Open Godot Play** under **Plugins**. No conversation is required.
-The existing session plugin menu also works. Select a Godot project and scene, and choose **运行**.
+The existing session plugin menu also works. **选择目录…** opens the standard local
+folder picker and opens Godot Play for that directory, including projects outside
+the current workspace and nested Git subdirectories. Cancel keeps the current tab;
+stop a running game before choosing another directory. Select a Godot project and scene, and choose **运行**.
 **项目主场景** uses the project's own main-scene setting. **重启** stops the old process before starting a
 new run. The output drawer contains import and game stdout/stderr.
 

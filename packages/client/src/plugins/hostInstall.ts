@@ -16,6 +16,7 @@ import { registerThreeDPreviewerBridge } from "./threeDPreviewerBridge.js";
 import { registerUiStudioBridge } from "./uiStudioBridge.js";
 import { registerGodotPlayBridge } from "./godotPlayBridge.js";
 import { registerGearZeroSyncBridge } from "./gearZeroSyncBridge.js";
+import { registerGearZeroAssetsBridge } from "./gearZeroAssetsBridge.js";
 import { createStagingAttachmentAdapter, placeable, type AttachmentStagingDeps } from "../components/transcript/attachmentAdapter.js";
 import {
   AssetStudioTransfers,
@@ -191,6 +192,11 @@ export function installWidgetPrefs(store: { getState(): Pick<PluginWriteState, "
 
 /** What {@link installPluginHost} needs from the boot path, and nothing more. */
 export interface PluginHostDeps {
+  chooseGodotDirectory?: PluginHostRuntime["chooseGodotDirectory"];
+  chooseSyncFolder?: PluginHostRuntime["chooseSyncFolder"];
+  helpProjectRoots?: PluginHostRuntime["helpProjectRoots"];
+  openHelpProject?: PluginHostRuntime["openHelpProject"];
+  openHelpLobby?: PluginHostRuntime["openHelpLobby"];
   engine: Engine;
   /**
    * Read through on every `canWrite` and never captured, which is why this is the store itself
@@ -231,7 +237,7 @@ export interface InstalledPluginHost {
  * and `assetStudioBridge.ts` decided *what* it means, so a second opinion here would be a third
  * place for the three to drift apart.
  */
-export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile }: PluginHostDeps): InstalledPluginHost {
+export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile, chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby }: PluginHostDeps): InstalledPluginHost {
   const client = new PluginClient(engine);
   const transfers = new AssetStudioTransfers(
     engine,
@@ -276,6 +282,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     return sessionId;
   }
   const runtime: PluginHostRuntime = {
+    chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby,
     currentContextId: () => store.getState().active.contextId,
     // Read through to `store.getState()` on **every** call, never captured: that is the whole
     // reason `canWrite` is a function on the seam. A role change arrives as a `presence` event, and
@@ -289,7 +296,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     // only when it changed, so a listener per open tab is cheap.
     onAnchorStateChanged: (listener) => store.subscribe?.(listener) ?? (() => {}),
     async call(identity: PluginIdentity, method: string, params?: unknown): Promise<unknown> {
-      return await client.call(identity, method, params, PLUGIN_HOST_CALL_TIMEOUT_MS);
+      return await client.call(identity, method, params, identity.pluginId === "gear-zero-assets" ? 315_000 : PLUGIN_HOST_CALL_TIMEOUT_MS);
     },
     stage: (identity, bytes, signal) => transfers.stage(identity, bytes, signal),
     async upload(identity: PluginIdentity, request: AssetStudioUploadRequest, bytes: Uint8Array): Promise<unknown> {
@@ -341,6 +348,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     fileSystemFor,
   });
   const unregisterGodotPlay = registerGodotPlayBridge({
+    workspaceFor(identity) { return pluginWorkspace(store.getState(), identity); },
     isLocal(identity) {
       const state = store.getState();
       return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
@@ -348,6 +356,7 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     },
   });
   const unregister = () => {
+    unregisterGearZeroAssets();
     unregisterGearZeroSync();
     unregisterStudio();
     unregisterUiStudio();
@@ -358,7 +367,20 @@ export function installPluginHost({ engine, store, sendInput, fileSystemFor, mak
     isLocal(identity) {
       const state = store.getState();
       return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
-        && pluginWorkspace(state, identity) !== undefined;
+        && (identity.contextId === undefined || identity.contextId === state.active.contextId)
+        && (identity.pluginId === "gear-zero-help" && identity.contributionId === "gear-zero-help.editor" || pluginWorkspace(state, identity) !== undefined);
+    },
+  });
+  const unregisterGearZeroAssets = registerGearZeroAssetsBridge({
+    isLocal(identity) {
+      const state = store.getState();
+      return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
+        && (identity.contextId === undefined || identity.contextId === "local");
+    },
+    workspaceFor(identity) { return pluginWorkspace(store.getState(), identity); },
+    async refreshFiles(identity, path) {
+      const { notifyImportedFile } = await import("../workbench/services.js");
+      await notifyImportedFile(identity.machineId, path);
     },
   });
   let disposed = false;

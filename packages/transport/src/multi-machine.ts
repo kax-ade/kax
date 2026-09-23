@@ -20,7 +20,19 @@ export interface MultiMachineTransportOptions {
   onKeyAccessFailure?: RelayTransportClientOptions["onKeyAccessFailure"];
   onKeyAccessRestored?: RelayTransportClientOptions["onKeyAccessRestored"];
   clientHello?: { userId: string; name: string };
-  clientFactory?: (machineId: string) => SessionTransport;
+  /**
+   * Build the client for one machine, or return `undefined` to take the relay default.
+   *
+   * The `undefined` arm is what lets a caller override **one** member: the client's offline mode
+   * dials the machine the user is sitting at over its loopback daemon socket while every other
+   * member stays a `RelayTransportClient`. A factory obliged to answer for every machine would have
+   * to build relay clients itself, duplicating {@link MultiMachineTransport.createClient}'s option
+   * plumbing and drifting from it the next time an option is added there.
+   *
+   * Note that `undefined` is *not* "skip this machine" — {@link MultiMachineTransport.addMachine}
+   * has no such outcome, and a caller that does not want a machine dialled must not ask.
+   */
+  clientFactory?: (machineId: string) => SessionTransport | undefined;
   /** Redial policy for a machine whose dial failed. Test hook; see {@link DIAL_BASE_MS}. */
   dialBackoff?: { baseMs?: number; maxMs?: number };
   /** The clock the backoff window is measured against. Test hook. */
@@ -93,21 +105,6 @@ export type SessionScopedCommand = Extract<ClientCommandMsg, { sessionId: string
  * key must not make a `session.list` that six others answered look like it never happened. An empty
  * pool is false, which is the case a caller can actually act on.
  */
-/**
- * Hand a command to every pooled client, and answer whether **any** of them took it.
- *
- * "Any" is not a comfortable answer for the writes in this family - `project.remove`, the worktree
- * commands - because a broadcast write is really addressed to the one machine that owns the thing,
- * and this pool does not know which that is. That is why it broadcasts: the machines that do not own
- * it answer and no-op. So if the owner is the client that was refused a key and a bystander accepts,
- * the aggregate says "sent" for a command nothing will act on.
- *
- * "All" is nevertheless the wrong repair, and strictly worse. One refused machine in a pool of four
- * would then report every broadcast as undelivered, including the three that really did go - and one
- * refused machine beside working ones is the exact situation this whole seam exists to describe.
- * Answering correctly needs ownership the caller has and the pool does not; until a command carries
- * it, "any" is the honest floor, and it is still strictly better than the `void` that preceded it.
- */
 function broadcast(clients: Iterable<SessionTransport>, command: ClientCommandMsg): boolean {
   let any = false;
   for (const client of clients) if (client.send(command) !== false) any = true;
@@ -131,6 +128,8 @@ export class MultiMachineTransport implements SessionTransport {
    */
   private readonly ready = new Set<string>();
   private readonly sessionMachine = new Map<string, string>();
+  private readonly projectMachine = new Map<string, string>();
+  private readonly worktreeOwner = new Map<string, { machineId: string; projectId: string }>();
   private readonly handlers = new Set<(event: DaemonEventMsg) => void>();
   /** {@link onMachineEvent}'s subscribers, which get the source machine beside the event. */
   private readonly machineHandlers = new Set<(machineId: string, event: DaemonEventMsg) => void>();
@@ -213,6 +212,7 @@ export class MultiMachineTransport implements SessionTransport {
       };
       client.send({ type: "client.hello", ...hello });
       client.send({ type: "session.list" });
+      client.send({ type: "project.list" });
       this.clearDialFailure(machineId);
       this.ready.add(machineId);
     } catch (err) {
@@ -338,6 +338,12 @@ export class MultiMachineTransport implements SessionTransport {
       // machine in the pool spend its own credential on an outbound request nobody asked it for.
       // Addressed, for that reason before the attribution one.
       case "machine.providers.discover":
+      // The probe, and here the cost of a broadcast is the highest on this list: it does not send a
+      // request, it **starts a vendor agent and spends a turn** — so one press of Test would bill
+      // the reader once per machine in the pool, on machines nobody was looking at. Addressed for
+      // that reason first, and for the attribution one second: the verdict rides
+      // `machine.providers.read`'s frame, which carries no machine id.
+      case "machine.providers.probe":
       // The plugin system, for the same two reasons and one more: a plugin is turned on **for a
       // machine**, a plugin's settings are that machine's, and the Node runtime a service runs on
       // is the one on the daemon's own box. Broadcasting a `setEnabled` would install a plugin on
@@ -380,14 +386,20 @@ export class MultiMachineTransport implements SessionTransport {
       case "plugin.call":
         return route(this.clients.get(command.context.machineId), command);
       case "project.list":
+        return broadcast(this.clients.values(), command);
       case "project.remove":
       case "project.reconnect":
       case "worktree.list":
-      case "worktree.create":
+      case "worktree.create": {
+        const owner = this.projectMachine.get(command.projectId);
+        return owner !== undefined && route(this.clients.get(owner), command);
+      }
       case "worktree.remove":
       case "worktree.merge":
-      case "worktree.openReview":
-        return broadcast(this.clients.values(), command);
+      case "worktree.openReview": {
+        const owner = this.worktreeOwner.get(command.worktreeId);
+        return owner !== undefined && route(this.clients.get(owner.machineId), command);
+      }
       case "request.cancel":
         // A cancel names its machine when the caller knows it. Without one it is broadcast: a
         // cancel is idempotent and cheap, and a machine with nothing in flight under that
@@ -516,6 +528,8 @@ export class MultiMachineTransport implements SessionTransport {
     this.ready.clear();
     this.unsubscribers.clear();
     this.sessionMachine.clear();
+    this.projectMachine.clear();
+    this.worktreeOwner.clear();
     // Announced, not merely forgotten: a subscriber holding "machine unreachable" for a pool that no
     // longer exists would keep a row marked unreachable after the connection it belonged to is gone.
     for (const machineId of [...this.failures.keys()]) this.clearDialFailure(machineId);
@@ -690,6 +704,27 @@ export class MultiMachineTransport implements SessionTransport {
     } else if ("sessionId" in event && typeof event.sessionId === "string") {
       this.sessionMachine.set(event.sessionId, machineId);
     }
+    // Learn ownership before subscribers can synchronously request the new project's worktrees.
+    // The source connection is authoritative, not the machine id in the event payload.
+    if (event.type === "project.list.result") {
+      const present = new Set(event.projects.map((project) => project.projectId));
+      for (const [id, owner] of this.projectMachine) {
+        if (owner === machineId && !present.has(id)) this.forgetProject(id, machineId);
+      }
+      for (const project of event.projects) this.projectMachine.set(project.projectId, machineId);
+    } else if (event.type === "project.lifecycle") {
+      if (event.change === "removed") this.forgetProject(event.project.projectId, machineId);
+      else this.projectMachine.set(event.project.projectId, machineId);
+    } else if (event.type === "worktree.list.result") {
+      for (const [id, owner] of this.worktreeOwner) {
+        if (owner.machineId === machineId && owner.projectId === event.projectId) this.worktreeOwner.delete(id);
+      }
+      for (const worktree of event.worktrees) this.worktreeOwner.set(worktree.worktreeId, { machineId, projectId: event.projectId });
+    } else if (event.type === "worktree.lifecycle") {
+      if (event.change === "removed") {
+        if (this.worktreeOwner.get(event.worktree.worktreeId)?.machineId === machineId) this.worktreeOwner.delete(event.worktree.worktreeId);
+      } else this.worktreeOwner.set(event.worktree.worktreeId, { machineId, projectId: event.worktree.projectId });
+    }
     const attributed = attributeSummaries(machineId, event);
     for (const handler of this.handlers) handler(attributed);
     for (const handler of this.machineHandlers) handler(machineId, attributed);
@@ -713,7 +748,20 @@ export class MultiMachineTransport implements SessionTransport {
     for (const handler of this.binaryHandlers) handler(tagged);
   }
 
+  private forgetProject(projectId: string, machineId: string): void {
+    if (this.projectMachine.get(projectId) === machineId) this.projectMachine.delete(projectId);
+    for (const [id, owner] of this.worktreeOwner) {
+      if (owner.machineId === machineId && owner.projectId === projectId) this.worktreeOwner.delete(id);
+    }
+  }
+
   private pruneMachineSessions(machineId: string): void {
+    for (const [id, owner] of this.projectMachine) {
+      if (owner === machineId) this.projectMachine.delete(id);
+    }
+    for (const [id, owner] of this.worktreeOwner) {
+      if (owner.machineId === machineId) this.worktreeOwner.delete(id);
+    }
     for (const [sessionId, owner] of this.sessionMachine) {
       if (owner === machineId) this.sessionMachine.delete(sessionId);
     }

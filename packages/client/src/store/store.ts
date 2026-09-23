@@ -1,3 +1,5 @@
+import { loadSessionPins, sessionPinKey } from "./sessionPins.js";
+import { loadPluginPins, loadProjectPins, pluginPinKey, projectPinKey } from "./pins.js";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { MachineDialFailure, TransportInfo } from "@cadre/transport/client";
 import type {
@@ -38,10 +40,13 @@ import {
   type JoinedServer,
   type PinnedWorkspace,
   type RelayContext,
+  type RelayReachability,
   type SessionHistorySlice,
 } from "./context.js";
+import type { RelaySnapshot } from "./relaySnapshot.js";
 import {
   DEFAULT_MACHINE_SESSION_VIEW,
+  machineSessionViewsEqual,
   isDefaultMachineSessionView,
   loadMachineSessionViews,
   type MachineSessionView,
@@ -51,8 +56,10 @@ import {
   emptySelectionMemory,
   forgetContext,
   loadSelectionMemory,
+  recallMachine,
   recallProject,
   recallSession,
+  rememberMachine,
   rememberProject,
   rememberSession,
   scopeKey,
@@ -266,6 +273,7 @@ export interface SessionState {
    * told otherwise" would flash the pet at every fresh boot until the roster landed.
    */
   installedPlugins?: string[];
+  zeroPluginsSplitVersion?: number;
   /** Installed app-level plugins temporarily turned off on this client. */
   disabledAppPlugins?: string[];
   /**
@@ -289,6 +297,42 @@ export interface SessionState {
    * document does not grow an entry per machine the user has ever expanded.
    */
   machineSessionViews: Record<string, MachineSessionView>;
+  pinnedSessions: Record<string, true>;
+  /**
+   * Projects the reader keeps at the top of the list, by `ProjectEntry.key`. See `store/pins.ts`.
+   */
+  pinnedProjects: Record<string, true>;
+  /** Plugin contributions the reader keeps above the chats, keyed per machine. */
+  pinnedPlugins: Record<string, true>;
+  /**
+   * The machine the sidebar is scoped to -- the window's top-level selection.
+   *
+   * Projected from {@link selectionMemory} per workspace rather than stored flat, exactly as
+   * `activeProjectKey` is: a machine of one relay workspace names nothing in the next.
+   * `undefined` before a roster has arrived, which the sidebar reports rather than guessing at.
+   */
+  activeMachineId?: string;
+  /**
+   * Whether the focused editor tab is a **session** at all.
+   *
+   * The active project is derived from the focused tab, and a plugin tab, Settings or the Plugin
+   * Store has none -- so the sidebar needs to tell "this session, in this project" apart from
+   * "something that is not a session". `activeSessionId` cannot answer it: the mirror leaves the
+   * last session in place when a non-session tab takes focus, deliberately, because closing a
+   * plugin tab should put the reader back on the chat they were in.
+   *
+   * **Tri-state, and the third state is the one that matters.** `undefined` means *no editor has
+   * reported yet* -- the window has just opened and the editor part has not said what is in it.
+   * That is not the same as "something which is not a session is focused", and collapsing the two
+   * cost a regression: the sidebar cleared `activeProjectKey` on mount, before any tab existed, and
+   * `useRememberedSession` reads that key to find which session to restore -- so the session a
+   * reader left open was silently not restored. While it is `undefined` the derivation leaves the
+   * key alone and whatever the boot restored stands.
+   *
+   * Not persisted. It describes the window right now, and a restored `true` would claim a session
+   * tab is focused before any tab exists.
+   */
+  sessionEditorActive?: boolean;
   /**
    * The last name each machine was seen under, by machine id.
    *
@@ -342,6 +386,14 @@ export interface SessionState {
   machineAccessStatus: MachineAccessStatus;
   /** See {@link ActiveProjection.relayScoped} - whether the machines here are reached over a relay. */
   relayScoped: boolean;
+  /** See {@link RelayReachability} - whether the relay behind this context can be reached. */
+  relayReachability: RelayReachability;
+  /** See {@link RelayContext.relayOfflineSince} - when the current outage began. */
+  relayOfflineSince?: number;
+  /** See {@link RelayContext.seededMachines} - which rows are a cached report rather than live. */
+  seededMachines: Set<string>;
+  /** See {@link RelayContext.snapshotTakenAt} - when the cached rows were recorded. */
+  snapshotTakenAt?: number;
   transcripts: Map<string, SessionEventMsg[]>;
   /** See {@link SessionHistorySlice} - paged-in history, kept apart from the live stream. */
   history: Map<string, SessionHistorySlice>;
@@ -502,6 +554,19 @@ export interface SessionState {
    */
   awaitingSessionList: Set<string>;
   /**
+   * The `(relayUrl, machineId)` bindings the local daemon reports, mirrored out of its probe.
+   *
+   * Store state rather than a hook read because the fan-out reconciler needs it and is not a
+   * component. `undefined` means "the daemon has not answered" and `[]` means "answered, enrolled
+   * with nothing" - the same distinction `daemon/enrolment.ts` draws, and the reason
+   * {@link selectBoundLocalMachineId} can decline to guess.
+   *
+   * Not persisted: it describes a running process, and a remembered copy would name a machine this
+   * box is no longer enrolled as. It is also absent in a browser tab, which has no daemon probe -
+   * so the offline bypass it feeds is desktop-only by construction.
+   */
+  daemonBindings?: readonly { relayUrl: string; machineId: string }[];
+  /**
    * Machines the relay has refused this user a decryption key for, keyed by `machineId`, holding
    * the relay's own words.
    *
@@ -611,8 +676,64 @@ export interface SessionState {
   org: OrgTree | undefined;
 
   setConnection(state: ConnectionState, error?: string, contextId?: ContextId): void;
+  /**
+   * Whether the relay behind a context can be reached. See {@link RelayReachability}.
+   *
+   * A no-op on the local context, and idempotent: the registry publishes on every socket event, and
+   * the fan-out reconciler runs on every store update.
+   */
+  setRelayReachability(reachability: RelayReachability, contextId?: ContextId): void;
+  /** Mirror the local daemon's relay bindings in. See {@link SessionState.daemonBindings}. */
+  setDaemonBindings(bindings: readonly { relayUrl: string; machineId: string }[] | undefined): void;
+  /**
+   * Apply a persisted snapshot into a relay context that has **no live roster yet**.
+   *
+   * Declines otherwise, which is what lets the disk read and the dial race safely in either order:
+   * a live answer always wins, and testing the roster rather than a flag means there is no second
+   * piece of state that could disagree with it.
+   */
+  seedRelaySnapshot(contextId: ContextId, snapshot: RelaySnapshot): void;
+  /** Put a cached transcript in the pane when there is no live connection to attach to. */
+  seedTranscript(contextId: ContextId, sessionId: string, events: readonly SessionEventMsg[]): void;
+  /**
+   * **This client has a working connection to this machine**, so its row is not a report about the
+   * past — however the roster came to be on screen.
+   *
+   * Written when the fan-out reaches a machine without the relay's help, which today means the one
+   * it dials over loopback during an outage. It writes the row if the roster lacks it and takes it
+   * out of the seeded set either way, so the row keeps its `+` and its liveness.
+   *
+   * An action rather than a helper inside the controller because a scenario has to be able to pose
+   * this state, and the alternative was a fixture re-implementing the rule beside the production
+   * copy — which is exactly how the first version of the offline scenario came to be asserting
+   * against itself instead of against the app.
+   */
+  markMachineReached(contextId: ContextId, machineId: string, name?: string): void;
   setTransportMode(info?: TransportInfo, contextId?: ContextId): void;
   setActiveSession(sessionId: string | undefined): void;
+  /** Report whether a session editor holds focus. See {@link SessionState.sessionEditorActive}. */
+  setSessionEditorActive(active: boolean): void;
+  /**
+   * Point `activeProjectKey` at the project the focused tab belongs to.
+   *
+   * **Not `setActiveProjectKey`**, and the difference is not cosmetic. That one is a *choice*: it
+   * writes selection memory and restores the session that project was last left on. Both are
+   * wrong for a derived value -- the session restore would fight the derivation in a loop (focus
+   * a session, derive its project, clear the session because that project has none remembered,
+   * derive nothing), and the memory write would save settings on every tab switch.
+   *
+   * So this sets the key without touching the session, and **remembers a real project without
+   * forgetting one**: `undefined` is the state a plugin tab puts the window in, and erasing the
+   * memory there would make opening Settings cost you the project you were in.
+   *
+   * It does write selection memory, which the first version did not -- and that was a regression
+   * with a long fuse. The session slot is keyed `(scope, projectKey)`, so a restart recalls the
+   * project first and the session in it second; with nothing ever written to the project half,
+   * `recallProject` returned nothing for every user who had never used the *old* switcher, and the
+   * conversation they left open was not restored. Remembering the derived key restores exactly the
+   * behaviour the chosen key used to provide.
+   */
+  setDerivedProjectKey(key: string | undefined): void;
   /** Record (or, with no `failure`, clear) this session's undelivered command. */
   setSendFailure(sessionId: string, failure?: SendFailure): void;
   /** Drop every recorded failure - what a deliberate disconnect and a fresh connection do. */
@@ -848,6 +969,13 @@ export interface SessionState {
    */
   setRoundExpanded(slot: string, choice: boolean | undefined): void;
   /** Set one machine's session-list order and horizon. See {@link SessionState.machineSessionViews}. */
+  setSessionPinned(machineId: string, sessionId: string, pinned: boolean): void;
+  /** Pin a project to the top of the chat list. See {@link SessionState.pinnedProjects}. */
+  setProjectPinned(entryKey: string, pinned: boolean): void;
+  /** Pin one plugin contribution above the chats. See {@link SessionState.pinnedPlugins}. */
+  setPluginPinned(machineId: string, contributionRef: string, pinned: boolean): void;
+  /** Scope the sidebar to one machine. See {@link SessionState.activeMachineId}. */
+  setActiveMachineId(machineId: string | undefined): void;
   setMachineSessionView(machineId: string, view: MachineSessionView): void;
   /**
    * Forget every machine's session-list choice.
@@ -926,12 +1054,16 @@ interface PersistedSettings {
   selectionMemory: SelectionMemory;
   collapsedMachines: Record<string, true>;
   installedPlugins?: string[];
+  zeroPluginsSplitVersion?: number;
   /** Installed app-level plugins temporarily turned off on this client. */
   disabledAppPlugins?: string[];
   pluginWidgets: Record<string, PluginWidgetPrefs>;
   roundMemory: RoundMemory;
   machineNames: Record<string, string>;
   machineSessionViews: Record<string, MachineSessionView>;
+  pinnedSessions: Record<string, true>;
+  pinnedProjects: Record<string, true>;
+  pinnedPlugins: Record<string, true>;
   lastFolders: Record<string, string>;
   drafts: DraftMap;
   /** Past search queries, newest first. See {@link SessionState.recentSearches}. */
@@ -1015,6 +1147,9 @@ function defaultSettings(): PersistedSettings {
     roundMemory: {},
     machineNames: {},
     machineSessionViews: {},
+    pinnedSessions: {},
+    pinnedProjects: {},
+    pinnedPlugins: {},
     lastFolders: {},
     drafts: emptyDrafts(),
     recentSearches: [],
@@ -1277,6 +1412,15 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
      * in storage unmigrated, so the same boot would lose the selection every time. Raised by an
      * independent review.
      */
+    let installedPlugins = loadInstalledPlugins(parsed.installedPlugins);
+    let disabledAppPlugins = loadInstalledPlugins(parsed.disabledAppPlugins);
+    if ((parsed.zeroPluginsSplitVersion ?? 0) < 1) {
+      if (installedPlugins?.includes("gear-zero-sync") && !installedPlugins.includes("gear-zero-help")) {
+        installedPlugins = [...installedPlugins, "gear-zero-help"];
+        if (disabledAppPlugins?.includes("gear-zero-sync")) disabledAppPlugins = [...disabledAppPlugins, "gear-zero-help"];
+      }
+      if (installedPlugins?.includes("gear-zero-sync")) upgraded = true;
+    }
     let selectionMemory = loadSelectionMemory(parsed.selectionMemory);
     const storedNothing = Object.keys(selectionMemory.projects).length === 0
       && Object.keys(selectionMemory.sessions).length === 0;
@@ -1372,12 +1516,14 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       // Same rule: `parsed` is a cast rather than a parse, so a hand-edited file could put anything
       // here. Both are validated entry by entry and a bad entry costs that entry.
       collapsedMachines: loadCollapsedMachines(parsed.collapsedMachines),
-      installedPlugins: loadInstalledPlugins(parsed.installedPlugins),
-      disabledAppPlugins: loadInstalledPlugins(parsed.disabledAppPlugins),
+      installedPlugins, disabledAppPlugins, zeroPluginsSplitVersion: 1,
       pluginWidgets: readPluginWidgetPrefs(parsed.pluginWidgets),
       roundMemory: loadRoundMemory(parsed.roundMemory),
       machineNames: loadMachineNames(parsed.machineNames),
       machineSessionViews: loadMachineSessionViews(parsed.machineSessionViews),
+      pinnedSessions: loadSessionPins(parsed.pinnedSessions),
+      pinnedProjects: loadProjectPins(parsed.pinnedProjects),
+      pinnedPlugins: loadPluginPins(parsed.pinnedPlugins),
       lastFolders: loadLastFolders(parsed.lastFolders),
       // Same rule again, and for these two the *reason* is a member this build added: see
       // `loadKeybindings` on why a spread leaves an older document one chord short.
@@ -1750,11 +1896,15 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     selectionMemory: s.selectionMemory,
     collapsedMachines: s.collapsedMachines,
     installedPlugins: s.installedPlugins,
+    zeroPluginsSplitVersion: 1,
     disabledAppPlugins: s.disabledAppPlugins,
     pluginWidgets: s.pluginWidgets,
     roundMemory: s.roundMemory,
     machineNames: s.machineNames,
     machineSessionViews: s.machineSessionViews,
+    pinnedSessions: s.pinnedSessions,
+    pinnedProjects: s.pinnedProjects,
+    pinnedPlugins: s.pinnedPlugins,
     lastFolders: s.lastFolders,
     /*
       `persistableDrafts` rather than `durableDrafts`, which is the only asymmetry between this and
@@ -2090,15 +2240,20 @@ export function createSessionStore(options: {
     roundMemory: initial.roundMemory,
     machineNames: initial.machineNames,
     machineSessionViews: initial.machineSessionViews,
+    pinnedSessions: initial.pinnedSessions,
+    pinnedProjects: initial.pinnedProjects,
+    pinnedPlugins: initial.pinnedPlugins,
     lastFolders: initial.lastFolders,
     drafts: initial.drafts,
     // Projected, not stored. The store is always constructed on the local context - `boot.ts`
     // switches to the restored one afterwards, which restores that scope's own entry - so this is
     // the local scope's project and nothing else's.
     activeProjectKey: recallProject(initial.selectionMemory, active),
+    activeMachineId: recallMachine(initial.selectionMemory, active),
     ...activeProjection,
     userThemes: [],
     activeSessionId: undefined,
+    sessionEditorActive: undefined,
     sendFailures: new Map<string, SendFailure>(),
     subagentsToOpen: [],
     machineDialFailures: new Map<string, MachineDialFailure>(),
@@ -2113,6 +2268,203 @@ export function createSessionStore(options: {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         ctx.connection = state;
         ctx.connectionError = error;
+      });
+    },
+    setRelayReachability: (reachability, contextId) => {
+      get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+        // Relay contexts only. The local context has no relay to be unreachable, and writing this
+        // there would let `selectRelayOffline`'s guard be the only thing standing between a relay
+        // outage and a disabled local app.
+        if (ctx.kind !== "relay") return UNCHANGED;
+        if (ctx.relayReachability === reachability) return UNCHANGED;
+        ctx.relayReachability = reachability;
+        if (reachability === "offline") {
+          // Stamped once per outage. The registry socket reports a failure per backoff attempt, and
+          // re-stamping would walk "last synced" forward through an outage in which nothing synced.
+          ctx.relayOfflineSince ??= Date.now();
+          /*
+            **Going offline is what makes the held roster a report**, and this is the only place that
+            decides it.
+
+            It used to be the *engine's* disconnect that marked the rows stale, and that was a defect
+            with a much larger blast radius than the feature: the transport dropping and the relay
+            being unreachable are independent axes, so an ordinary reconnect - a relay restart, or
+            just the one pooled machine's daemon restarting - marked every row seeded while the relay
+            was perfectly reachable. The reconciler then declined to dial any of them, and only a
+            roster *snapshot* clears the set, which the socket's reconnect does not fetch. End state:
+            a green relay, a full sidebar, nothing dialled, and no bar on screen to explain it.
+            Raised by an independent review.
+
+            Reachability is the honest trigger, and it is also the one the bar reads.
+          */
+          if (ctx.machines.size > 0) {
+            ctx.seededMachines = new Set(ctx.machines.keys());
+            /*
+              **Dated only if what is being marked was live.**
+
+              `snapshotTakenAt` is set by the cache and cleared by `setMachines`, so its absence is
+              exactly "everything held came from the relay" — and only then is "as of now" true. A
+              flapping relay flips online and away again without any roster landing in between, and
+              stamping on each of those would walk the date forward through an outage in which
+              nothing synced, reporting a week-old roster as seconds old.
+            */
+            ctx.snapshotTakenAt ??= Date.now();
+          }
+        } else {
+          ctx.relayOfflineSince = undefined;
+          /*
+            And the relay answering is what makes them live again.
+
+            Cleared here as well as in `setMachines`, because the two happen in that order and the
+            gap between them is not empty: the reconciler runs on this very update, and leaving the
+            set standing until the roster arrived is exactly the window in which nothing would be
+            dialled. `snapshotTakenAt` stays until `setMachines`, so the snapshot writer can still
+            tell that what is held came from the cache - see `scheduleSnapshotWrite`.
+          */
+          if (ctx.seededMachines.size > 0) ctx.seededMachines = new Set<string>();
+        }
+      });
+    },
+    setDaemonBindings: (bindings) => {
+      /*
+        Value-compared, and that is not an optimisation.
+
+        The probe repolls every 10 s and hands back a fresh array each time, while the fan-out
+        reconciler runs on *every* store update - so publishing an identical roster of bindings would
+        put a reconcile pass on a 10 s timer for the life of the window.
+      */
+      const held = get().daemonBindings;
+      if (held === bindings) return;
+      if (
+        held !== undefined && bindings !== undefined
+        && held.length === bindings.length
+        && held.every((b, i) => b.relayUrl === bindings[i]?.relayUrl && b.machineId === bindings[i]?.machineId)
+      ) return;
+      set({ daemonBindings: bindings });
+    },
+    seedRelaySnapshot: (contextId, snapshot) => {
+      get().patchContext(contextId, (ctx) => {
+        if (ctx.kind !== "relay") return UNCHANGED;
+        /*
+          **Only into an empty context.**
+
+          The seed and the dial race by design - the snapshot is read off disk while the relay is
+          being called - and a live answer has to win whichever order they land in.
+
+          **The test is "has the relay answered", not "is the roster empty".** Two reasons, both
+          found the hard way:
+
+          - An empty roster is a real answer. `GET /machines` returns only the machines of workspaces
+            you are a member of, so somebody who has left theirs legitimately sees none — and seeding
+            over that would put back a full roster of machines the relay says they cannot see, with
+            no bar on screen to explain the cached marks.
+          - The roster is *not* empty during an outage either. `reviveLoopbackRow` writes a live row
+            for the machine this client reached over loopback, and that dial routinely beats the disk
+            read — so an emptiness test threw the whole cached roster away in exactly the case it
+            exists for.
+
+          Reachability is sound as the discriminator because the registry publishes `online` in the
+          same synchronous breath as the roster it just fetched, so no async read can land between
+          them. Both raised by an independent review.
+        */
+        if (ctx.relayReachability === "online") return UNCHANGED;
+        /*
+          Merged, not replaced, for the second reason above: a row already here describes a machine
+          this client is *talking to*, and the snapshot's copy of it is a week-old report of the same
+          box. The live one wins, and it stays out of the seeded set so it keeps its `+`.
+        */
+        const machines = new Map<string, MachineRow>(ctx.machines);
+        const seeded = new Set(ctx.seededMachines);
+        let added = 0;
+        for (const machine of snapshot.machines) {
+          if (machines.has(machine.machineId)) continue;
+          machines.set(machine.machineId, machine);
+          seeded.add(machine.machineId);
+          added += 1;
+        }
+        if (added > 0) {
+          ctx.machines = machines;
+          ctx.seededMachines = seeded;
+        }
+        /*
+          **The conversations come across whether or not a machine row did**, and that distinction
+          cost a whole feature for a whole class of user.
+
+          An earlier version returned early when no *machine* was added, which is precisely the
+          single-machine case: `markMachineReached` has already written the one row, so the snapshot
+          contributes no new machine — and the early return then threw away its sessions, its
+          projects, its org tree and the bar's date. The reader saw a live row, no conversations, and
+          no explanation. Raised by a second review, of the fix that introduced it.
+
+          `set` only where absent, for the rule that governs the whole module: a live answer wins.
+          While offline the live entries are the loopback machine's, and overwriting one of those
+          with a week-old summary would misreport a session that is running right now.
+        */
+        let seededRecords = added;
+        for (const list of Object.values(snapshot.sessions)) {
+          for (const session of list) {
+            if (ctx.sessions.has(session.sessionId)) continue;
+            ctx.sessions.set(session.sessionId, session);
+            seededRecords += 1;
+          }
+        }
+        for (const list of Object.values(snapshot.projects)) {
+          for (const project of list) {
+            if (ctx.projects.has(project.projectId)) continue;
+            ctx.projects.set(project.projectId, project);
+            seededRecords += 1;
+          }
+        }
+        /*
+          The org tree, and it counts as a record only if it is actually going to be applied.
+
+          Only when there is nothing better: `GET /org` is fired beside the dial and is not gated on
+          it, so a slow-but-working relay may already have answered. Testing `snapshot.org !==
+          undefined` alone re-dated the context for a tree it then refused to apply — publishing,
+          and moving the bar's "as of", for a seed that contributed nothing. Raised by a second
+          review.
+        */
+        if (snapshot.org !== undefined && ctx.org === undefined) {
+          ctx.org = snapshot.org;
+          seededRecords += 1;
+        }
+        // Nothing at all came from the cache, so there is nothing to date and nothing to publish.
+        if (seededRecords === 0) return UNCHANGED;
+        ctx.snapshotTakenAt = snapshot.takenAt;
+      });
+    },
+    markMachineReached: (contextId, machineId, name) => {
+      get().patchContext(contextId, (ctx) => {
+        if (ctx.kind !== "relay") return UNCHANGED;
+        const held = ctx.machines.get(machineId);
+        const seeded = ctx.seededMachines.has(machineId);
+        // Idempotent and quiet: the caller is the fan-out reconciler, which runs on every store
+        // update, so a publish for a fact already recorded would be a re-render per transcript line.
+        if (held !== undefined && held.online && !seeded) return UNCHANGED;
+        ctx.machines = new Map(ctx.machines).set(machineId, held === undefined
+          // The name comes from the caller's own cache (`machineNames`), falling back to the id,
+          // which is where every unnamed row already lands. `online: true` is a claim this client
+          // can back: there is a socket to the daemon behind it.
+          // `online: true` is a claim the *caller* must be able to back — see the caller's note on
+          // `machineReady`, which is what makes it true rather than hopeful.
+          ? { machineId, name: name ?? machineId, online: true, lastSeenAt: "", capabilities: [] }
+          // A row the relay described keeps everything it said - capabilities, owner, plugins - and
+          // gains only the liveness this connection proves.
+          : { ...held, online: true });
+        if (seeded) {
+          const next = new Set(ctx.seededMachines);
+          next.delete(machineId);
+          ctx.seededMachines = next;
+        }
+      });
+    },
+    seedTranscript: (contextId, sessionId, events) => {
+      get().patchContext(contextId, (ctx) => {
+        // Never over a live transcript. The caller checks too, but it checks *before* an await, and
+        // this is the write that would lose the end of a conversation if an attach landed in between.
+        if ((ctx.transcripts.get(sessionId)?.length ?? 0) > 0) return UNCHANGED;
+        if (events.length === 0) return UNCHANGED;
+        ctx.transcripts.set(sessionId, [...events]);
       });
     },
     setTransportMode: (transportMode, contextId) => {
@@ -2133,6 +2485,26 @@ export function createSessionStore(options: {
      * otherwise `useRememberedSession` would put back the session the user just closed, which is the
      * one way that hook could fight its user (see the spec, §5).
      */
+    setSessionEditorActive: (active) => {
+      // Not persisted, so no `saveSettings`: this is a fact about the live window.
+      if (get().sessionEditorActive === active) return;
+      set({ sessionEditorActive: active });
+    },
+    setDerivedProjectKey: (key) => {
+      const s = get();
+      if (s.activeProjectKey === key) return;
+      /*
+        A cleared scope is not a forgotten one. Focusing a plugin tab means "no project right now",
+        which is a fact about the window; which project this workspace was last in is a fact about
+        the reader, and it has to survive them opening Settings.
+      */
+      if (key === undefined) {
+        set({ activeProjectKey: key });
+        return;
+      }
+      set({ activeProjectKey: key, selectionMemory: rememberProject(s.selectionMemory, s.active, key) });
+      saveSettings(currentSettings(get));
+    },
     setActiveSession: (sessionId) => {
       const s = get();
       /*
@@ -2595,11 +2967,13 @@ export function createSessionStore(options: {
         return;
       }
       const activeProjectKey = recallProject(current.selectionMemory, active);
+      const activeMachineId = recallMachine(current.selectionMemory, active);
       set({
         active,
         lastContextId: active.contextId,
         lastServerId,
         activeProjectKey,
+        activeMachineId,
         activeSessionId: undefined,
         activeDraftMachineId: undefined,
         /*
@@ -2612,7 +2986,11 @@ export function createSessionStore(options: {
           A no-op when the recall came back empty: `rememberProject(..., undefined)` deletes, and
           there was nothing there to delete.
         */
-        selectionMemory: rememberProject(current.selectionMemory, active, activeProjectKey),
+        selectionMemory: rememberMachine(
+          rememberProject(current.selectionMemory, active, activeProjectKey),
+          active,
+          activeMachineId,
+        ),
         ...projection,
       });
       saveSettings(currentSettings(get));
@@ -2621,6 +2999,25 @@ export function createSessionStore(options: {
       const target = contextId ?? get().active.contextId;
       get().patchContext(target, (ctx) => {
         ctx.machines = new Map<string, MachineRow>(machines.map((machine): [string, MachineRow] => [machine.machineId, machine]));
+        /*
+          A live roster supersedes every seeded fact, in one answer.
+
+          Emptied wholesale rather than pruned row by row, because that is the only shape that can
+          say "this machine is gone": a machine removed from the relay is exactly a machine absent
+          from the new answer and present in the old one, so a merge would keep it forever. The
+          snapshot's whole contract is that a live answer wins - see `seedRelaySnapshot`.
+        */
+        if (ctx.seededMachines.size > 0) ctx.seededMachines = new Set<string>();
+        /*
+          And the date goes with them: everything held is now the relay's own answer.
+
+          This is what lets `scheduleSnapshotWrite` tell live data from cached without a second flag.
+          Without it, the window between the relay answering and this roster landing would let the
+          writer save the *cache's* rows back with a fresh `takenAt` - re-dating a week-old roster as
+          seconds old, which is the confident wrong answer `markContextStale` already guards against
+          on the marking path. Raised by an independent review.
+        */
+        if (ctx.snapshotTakenAt !== undefined) ctx.snapshotTakenAt = undefined;
       });
       /*
         **Never from the local context**, whose row is not a roster row.
@@ -2926,10 +3323,67 @@ export function createSessionStore(options: {
      * document rewritten whole on every write should not accumulate an entry per machine somebody
      * once opened a menu on.
      */
+    setSessionPinned: (machineId, sessionId, pinned) => {
+      const key = sessionPinKey(machineId, sessionId);
+      const next = { ...get().pinnedSessions };
+      if (pinned) next[key] = true;
+      else delete next[key];
+      set({ pinnedSessions: next });
+      saveSettings(currentSettings(get));
+    },
+    /*
+      The two below are the same shape as the one above, deliberately: an unpin *deletes* rather
+      than storing `false`, so "never pinned" and "pinned then unpinned" are one state and the
+      document does not grow an entry per thing anybody ever right-clicked.
+    */
+    setProjectPinned: (entryKey, pinned) => {
+      const key = projectPinKey(entryKey);
+      const next = { ...get().pinnedProjects };
+      if (pinned) next[key] = true;
+      else delete next[key];
+      set({ pinnedProjects: next });
+      saveSettings(currentSettings(get));
+    },
+    setPluginPinned: (machineId, contributionRef, pinned) => {
+      const key = pluginPinKey(machineId, contributionRef);
+      const next = { ...get().pinnedPlugins };
+      if (pinned) next[key] = true;
+      else delete next[key];
+      set({ pinnedPlugins: next });
+      saveSettings(currentSettings(get));
+    },
+    /**
+     * Scope the sidebar to a machine, and remember it for this workspace.
+     *
+     * No session restore rides along, unlike `setActiveProjectKey`: the active project is derived
+     * from the focused tab now, so re-pointing the sidebar at another machine is not a statement
+     * about which conversation the editor should show. The open tab stays open, and a reader who
+     * switches machines to look at something and switches back finds their work where they left it.
+     */
+    setActiveMachineId: (machineId) => {
+      const s = get();
+      if (s.activeMachineId === machineId) return;
+      set({
+        activeMachineId: machineId,
+        selectionMemory: rememberMachine(s.selectionMemory, s.active, machineId),
+      });
+      saveSettings(currentSettings(get));
+    },
     setMachineSessionView: (machineId, view) => {
       const current = get().machineSessionViews;
       const held = current[machineId] ?? DEFAULT_MACHINE_SESSION_VIEW;
-      if (held.sort === view.sort && held.window === view.window) return;
+      /*
+        Compared by `machineSessionViewsEqual`, which walks the view's own keys rather than naming
+        them here.
+
+        This guard keeps an idempotent write off the settings document, and it has swallowed a real
+        change twice: it was written when a view was `sort` and `window`, and both fields added since
+        -- `groupBy`, then `pageSize` -- were forgotten in it. The symptom is silent and identical
+        each time: a change to only the new field compares equal, the write is skipped, and the
+        control does nothing on a machine still at its defaults, which is every machine the first
+        time anybody reaches for it. Naming fields here is what kept being wrong, so it stopped.
+      */
+      if (machineSessionViewsEqual(held, view)) return;
       const next = { ...current };
       if (isDefaultMachineSessionView(view)) delete next[machineId];
       else next[machineId] = view;

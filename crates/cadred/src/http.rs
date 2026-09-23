@@ -242,18 +242,62 @@ fn refuse_proxied(url: &str, secure: bool, proxies: &dyn ProxyConfig) -> Result<
 #[async_trait]
 impl HttpTransport for DaemonHttpTransport {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ArchiveError> {
+        self.send_with_timeout(request, REQUEST_TIMEOUT).await
+    }
+
+    async fn send_bounded(
+        &self,
+        request: HttpRequest,
+        max_bytes: usize,
+    ) -> Result<HttpResponse, ArchiveError> {
+        let target = parse(&request.url).map_err(ArchiveError::Transport)?;
+        refuse_proxied(&request.url, target.secure, self.proxies.as_ref())
+            .map_err(ArchiveError::Transport)?;
+        // Bound raw framing too, while permitting small chunks without subtracting from the file limit.
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(180),
+            self.connect_and_exchange(
+                &target,
+                &request,
+                max_bytes.saturating_mul(2).saturating_add(64 * 1024),
+            ),
+        )
+        .await
+        .map_err(|_| ArchiveError::Timeout)?
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::FileTooLarge {
+                ArchiveError::ResponseTooLarge
+            } else {
+                ArchiveError::Transport(e.to_string())
+            }
+        })?;
+        if response.body.len() > max_bytes {
+            return Err(ArchiveError::ResponseTooLarge);
+        }
+        Ok(response)
+    }
+
+    async fn send_with_timeout(
+        &self,
+        request: HttpRequest,
+        timeout: std::time::Duration,
+    ) -> Result<HttpResponse, ArchiveError> {
         let target = parse(&request.url).map_err(ArchiveError::Transport)?;
         refuse_proxied(&request.url, target.secure, self.proxies.as_ref())
             .map_err(ArchiveError::Transport)?;
         tokio::time::timeout(
-            REQUEST_TIMEOUT,
+            timeout,
             self.connect_and_exchange(&target, &request, MAX_RESPONSE_BYTES),
         )
         .await
-        .map_err(|_| ArchiveError::Transport(format!("{} timed out", request.url)))?
+        .map_err(|_| ArchiveError::Timeout)?
         .map_err(|e| ArchiveError::Transport(format!("{}: {e}", request.url)))
     }
 }
+
+#[cfg(test)]
+#[path = "http_deadline_tests.rs"]
+mod deadline_tests;
 
 /// What a `GET` may bring back through [`DaemonHttpTransport::download`], and how long it may take.
 ///
@@ -406,7 +450,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     };
     if raw.len() > max_bytes {
         return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
+            std::io::ErrorKind::FileTooLarge,
             format!("the response exceeded {max_bytes} bytes"),
         ));
     }

@@ -51,6 +51,7 @@ import { canManageWorkspace, useActiveWorkspace } from "../use-active-workspace.
 import { Button } from "../ui/button.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { UserCard } from "../UserCard.js";
+import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "../relayOffline.js";
 import { describeWorkspaceWriteError } from "../workspace/errors.js";
 import { workspaceRoleCapabilities } from "../workspace/roleCapabilities.js";
 
@@ -95,6 +96,15 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
   const [addUserId, setAddUserId] = useState("");
   const [addRole, setAddRole] = useState<WorkspaceRole>("member");
   const [busy, setBusy] = useState(false);
+  /**
+   * Every write on this page is a relay HTTP call, so an outage locks the lot — folded into one
+   * value rather than added per control, so a control added later cannot be the one that was
+   * forgotten. `busy` is the other half and stays: a write in flight and an unreachable relay both
+   * mean "not now", and the title below distinguishes them.
+   */
+  const relayOffline = useRelayOffline();
+  const locked = busy || relayOffline;
+  const lockTitle = relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : undefined;
   const [error, setError] = useState<string>();
 
   /*
@@ -313,7 +323,7 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                 ) : (
                   <Select
                     value={member.role}
-                    disabled={busy || !canManage}
+                    disabled={locked || !canManage}
                     onValueChange={(next) =>
                       void run(() =>
                         controller.setWorkspaceMemberRole(
@@ -328,8 +338,14 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                       size="xs"
                       className="shrink-0 disabled:opacity-60"
                       aria-label={`role for ${member.displayName}`}
+                      /*
+                        The role refusal outranks the outage: it is the one that will still be true
+                        when the relay comes back, so it is the more useful thing to have read.
+                      */
                       title={
-                        canManage ? undefined : "Only the workspace owner and admins can change roles."
+                        !canManage
+                          ? "Only the workspace owner and admins can change roles."
+                          : lockTitle
                       }
                     >
                       <SelectValue />
@@ -348,11 +364,12 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                     type="button"
                     aria-label={`remove ${member.displayName}`}
                     className="shrink-0 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-destructive disabled:opacity-60"
-                    disabled={busy || !canManage}
+                    disabled={locked || !canManage}
+                    // The role refusal outranks the outage - see the role picker above.
                     title={
-                      canManage
-                        ? undefined
-                        : "Only the workspace owner and admins can remove people."
+                      !canManage
+                        ? "Only the workspace owner and admins can remove people."
+                        : lockTitle
                     }
                     onClick={() =>
                       void run(() => controller.removeWorkspaceMember(workspaceId, member.userId))
@@ -423,7 +440,8 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                   type="submit"
                   variant="outline"
                   aria-label="add member"
-                  disabled={busy || !addUserId}
+                  disabled={locked || !addUserId}
+                  title={lockTitle}
                 >
                   Add
                 </Button>

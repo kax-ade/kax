@@ -17,7 +17,8 @@ import type { MachinePluginStateMsg, PluginScopeLevelMsg } from "@cadre/protocol
 import { minPluginLevel, pluginLevelAtLeast, pluginLevelOf, truncatePluginAnchors, type PluginAnchors } from "@cadre/protocol";
 import type { MachineRow } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
-import { normalize } from "../fs/sandbox.js";
+import { isUnderRoot, normalize } from "../fs/sandbox.js";
+import { pluginAnchorState } from "../plugins/hostInstall.js";
 import { pluginBundleUrl } from "../workbench/pluginBundles.js";
 import { contributionScope, isPluginInstalled } from "../workbench/pluginScope.js";
 import { registerPluginEditor, type PluginPaneRef } from "../workbench/pluginPane.js";
@@ -101,9 +102,11 @@ function projectCandidates(state: SessionState, action: PluginOpenAction, machin
 
 const candidateKey = (candidate: PluginProjectCandidate) => JSON.stringify([candidate.machineId, candidate.workspacePath]);
 
-/** Whether `workspacePath` is still a registered project on `machineId` -- the directory may have been removed meanwhile. */
-function projectStillRegistered(state: SessionState, machineId: string, workspacePath: string): boolean {
-  return [...state.projects.values()].some((project) => project.machineId === machineId && normalize(project.path) === normalize(workspacePath));
+/** Registered project subdirectories and chat directories are known workspaces. The daemon authorizes filesystem access. */
+function projectStillKnown(state: SessionState, machineId: string, workspacePath: string): boolean {
+  const path = normalize(workspacePath);
+  return [...state.projects.values()].some((project) => project.machineId === machineId && isUnderRoot(project.path, path))
+    || [...state.sessions.values()].some((session) => session.machineId === machineId && session.cwd.trim() !== "" && normalize(session.cwd) === path);
 }
 
 /**
@@ -120,6 +123,9 @@ export async function openPlugin(
   known: PluginAnchors,
   opts: { contextId?: string; projects?: PluginProjectCandidate[]; stillWanted?: (state: SessionState) => boolean } = {},
 ): Promise<OpenOutcome> {
+  if (action.pluginId === "gear-zero-sync" && action.contributionId === "gear-zero-sync.help") {
+    action = { ...action, pluginId: "gear-zero-help", contributionId: "gear-zero-help.editor", title: "Gear Zero Assistant" };
+  }
   const initial = deps.store.getState();
   const contextId = opts.contextId ?? initial.active.contextId;
   const level = pluginLevelOf(known);
@@ -166,11 +172,20 @@ export async function openPlugin(
   const state = deps.store.getState();
   if (state.active.contextId !== contextId || opts.stillWanted?.(state) === false) return "cancelled";
   if (anchors.machineId === undefined) return { refused: "level-out-of-range" }; // no `app` editors exist yet
-  const refused = contributionAvailability(state, action, { ...anchors, machineId: anchors.machineId });
+  const machineId = anchors.machineId;
+  // Opening from an ended chat must not create a tab that is already terminal. Keep the chat's
+  // authoritative directory, with project permissions, and re-check after lazy pane registration.
+  if (anchors.sessionId && pluginAnchorState(state, anchors).session === "ended") {
+    const cwd = state.sessions.get(anchors.sessionId)?.cwd;
+    if (!cwd?.trim() || !pluginLevelAtLeast("project", scope.min)) return { refused: "level-out-of-range" };
+    anchors = { machineId, workspacePath: cwd };
+  }
+  if (pluginLevelOf(anchors) === "project") anchors = { ...anchors, workspacePath: normalize(anchors.workspacePath!) };
+  const refused = contributionAvailability(state, action, { ...anchors, machineId });
   if (refused) return { refused };
-  if (pluginLevelOf(anchors) === "project" && !projectStillRegistered(state, anchors.machineId, anchors.workspacePath!)) return "cancelled";
-  const machine = state.machines.get(anchors.machineId);
-  const scopeLabel = anchors.workspacePath ? `${machine?.name || anchors.machineId} · ${anchors.workspacePath}` : undefined;
-  await open({ pluginId: action.pluginId, contributionId: action.contributionId, ...anchors, contextId, scopeLabel, title: action.title }, anchors.machineId);
+  if (pluginLevelOf(anchors) === "project" && !projectStillKnown(state, machineId, anchors.workspacePath!)) return "cancelled";
+  const machine = state.machines.get(machineId);
+  const scopeLabel = anchors.workspacePath ? `${machine?.name || machineId} · ${anchors.workspacePath}` : undefined;
+  await open({ pluginId: action.pluginId, contributionId: action.contributionId, ...anchors, contextId, scopeLabel, title: action.title }, machineId);
   return "opened";
 }

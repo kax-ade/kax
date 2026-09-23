@@ -1,22 +1,4 @@
 export const PLUGIN_ID = "gear-zero-sync";
 export const EDITOR_ID = "gear-zero-sync.editor";
-export const METHODS = ["status", "games.list", "presentation.localize", "auth.start", "auth.poll", "auth.logout", "project.inspect", "project.excludedStats", "project.directories", "project.configure", "project.unbind", "scope.confirm", "task.start", "task.poll", "task.cancel", "conflict.read", "conflict.resolve", "recover", "publish", "open.room", "open.play"] as const;
-export type Build = { kind: "godot" | "static" | "npm" | "pnpm"; outputDir: string };
-export type CloudGame = { gameId: string; title: string; engine: string; updatedAt: string; busy: boolean; hasSource: boolean };
-export type FileProgress = { completedFiles: number; totalFiles: number; completedBytes: number; totalBytes: number };
-export type CloudProgress = FileProgress & { stage: string; startedAt: string; stageStartedAt: string; updatedAt: string };
-export type State = {
-  titleHint?: string;
-  presentation?: { title: string; language: string; description: string; localizedTitles: Record<string, string> } | null;
-  projectId: string; build: Build; title: string; configured: boolean; server: string; phase: string;
-  operation?: string | null; head?: string; binding?: { gameId: string; title?: string; roomPath: string; versionId?: string; pageUrl?: string; head?: string };
-  action?: string; error?: string; log: string[]; conflicts: string[]; serverJob?: string;
-  accountId?: string; progress?: CloudProgress | null; uploadProgress?: FileProgress | null;
-  uploadUpdatedAt?: number | null;
-  queryFailures?: number; nextQueryAt?: number | null;
-  serverStatus?: string | null; lastCheckedAt?: number | null; phaseStartedAt?: number | null;
-  connectionError?: string | null; localApplyStatus?: "pending" | "applied" | "local_changes" | "recovery_required" | null;
-  recoveryRequired?: boolean;
-  scope?: { revision: string; rules: { files: Record<string, string> }; local: { files: Record<string, string> }; cloud: { files: Record<string, string> }; conflict: boolean; ruleConflicts: string[]; confirmed: boolean; excludedPaths: string[]; addedPaths: string[] } | null;
-};
-export type Reply = { localizedTitles?: Record<string, string>; items?: CloudGame[]; server?: string; accountId?: string; path?: string; directories?: string[]; truncated?: boolean; state?: State; files?: { path: string; size: number }[]; active?: boolean; taskId?: string; [key: string]: unknown };
+export const METHODS = ["status", "games.list", "games.get", "cover.upload", "auth.start", "auth.poll", "auth.logout", "project.inspect", "project.excludedStats", "project.directories", "project.configure", "project.bind", "project.unbind", "scope.confirm", "task.start", "task.poll", "task.cancel", "conflict.read", "conflict.resolve", "recover", "open.room"] as const;
+export type * from "../gear-zero-shared/types.js";

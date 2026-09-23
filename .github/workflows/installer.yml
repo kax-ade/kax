@@ -71,6 +71,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          # Self-hosted runners sharing a home must not replace each other's pnpm executable.
+          dest: ${{ runner.temp }}/pnpm-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
 
       # Node 22, the `engines.node` floor, exactly as `ci.yml` does. The app itself no longer needs
       # it - `cadre_exec` runs the native binary and nothing else - but pnpm, the workspace build and

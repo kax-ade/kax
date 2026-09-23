@@ -4,6 +4,10 @@ import { useController, useSessionState } from "../../react/context.js";
 import { selectActiveRelayUrl } from "../../store/context.js";
 import { workspaceInviteLink } from "../../relay/invite.js";
 import { Button } from "../ui/button.js";
+// Only for the outage tooltip: the rest of this surface is not translated yet, and that shared
+// sentence has to read the same here as it does on every other control an outage disables.
+import { useT } from "../../i18n/index.js";
+import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "../relayOffline.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { CopyField } from "./CopyField.js";
 import { describeWorkspaceWriteError } from "./errors.js";
@@ -43,6 +47,9 @@ export function InviteSection({
   const [role, setRole] = useState<RedeemableRole>("member");
   const [invite, setInvite] = useState<WorkspaceInviteResponse>();
   const [busy, setBusy] = useState(false);
+  const t = useT();
+  // Minting an invite is a relay call (`relay/invite.ts`), so an outage refuses it.
+  const relayOffline = useRelayOffline();
   const [error, setError] = useState<string>();
 
   async function create(): Promise<void> {
@@ -75,8 +82,13 @@ export function InviteSection({
         <label className="text-xs font-medium" htmlFor="workspace-invite-role">
           Role
         </label>
-        <Select value={role} disabled={!canManage} onValueChange={(next) => setRole(next as RedeemableRole)}>
-          <SelectTrigger id="workspace-invite-role" className="w-40 disabled:opacity-60" aria-label="invite role">
+        <Select value={role} disabled={!canManage || relayOffline} onValueChange={(next) => setRole(next as RedeemableRole)}>
+          <SelectTrigger
+            id="workspace-invite-role"
+            className="w-40 disabled:opacity-60"
+            aria-label="invite role"
+            title={relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : undefined}
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -99,8 +111,16 @@ export function InviteSection({
         <Button
           type="button"
           aria-label="create invite"
-          disabled={busy || !canManage}
-          title={canManage ? undefined : "Only the workspace owner and admins can invite people."}
+          disabled={busy || !canManage || relayOffline}
+          /*
+            The role refusal outranks the outage: it is the one that will still be true when the
+            relay comes back, so it is the more useful thing to have read.
+          */
+          title={
+            !canManage
+              ? "Only the workspace owner and admins can invite people."
+              : relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : undefined
+          }
           onClick={() => void create()}
         >
           {invite ? "Create another invite" : "Create invite"}

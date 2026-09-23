@@ -1,6 +1,7 @@
+import { sessionPinKey } from "../store/sessionPins.js";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Archive, ArchiveRestore, MessageSquarePlus, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Folder, MessageSquarePlus, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff, Trash2 } from "lucide-react";
 import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
@@ -8,26 +9,21 @@ import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24_POSITIONED } from "./ui/hit-target.js";
 import { useChatListModel } from "./use-chat-list.js";
-import { MachineSection } from "./MachineSection.js";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu.js";
+import { Popover, PopoverAnchor, PopoverContent } from "./ui/popover.js";
+import { folderName } from "./machine-overview.js";
 import { setDoneReason, useIsSessionObserver } from "./session-done.js";
 import { AddThisMachineCallout } from "./AddThisMachine.js";
 import { openDraftPane } from "../workbench/openDraft.js";
 import { useEnrolThisMachine } from "../daemon/useEnrolThisMachine.js";
-import { applyMachineSessionView, categorizeHosts, lastActivityAt, relativeTime, sessionTitle } from "./session-list.js";
+import { lastActivityAt, relativeTime, sessionTitle } from "./session-list.js";
 import { useMachineSessionView } from "./useMachineSessionView.js";
-import type { HostGroup } from "./session-list.js";
+import { useSidebarTree } from "./use-sidebar-tree.js";
+import { SessionGroup } from "./SessionGroup.js";
+import { PinnedPluginBand } from "./PinnedPluginBand.js";
+import { openWorkspacePage } from "./workspacePages/route.js";
+import { useClock } from "../hooks/useClock.js";
 import { badgeLabel, pendingFor } from "./transcript/mentions.js";
-
-/**
- * The ONLINE / OFFLINE headings over the machine roster.
- *
- * Quieter than the machines under it and louder than nothing, which is the whole job: it is the CHATS
- * heading's own type (`text-[10px] uppercase tracking-wider text-muted-foreground`) one level in, so
- * the sidebar has two sizes of label rather than three. `px-2` lines the word up with the machine
- * names below it instead of with the section title above, because the group it opens is the rows.
- */
-const CATEGORY_HEADING = "px-2 pt-1 text-[10px] uppercase tracking-wider text-muted-foreground";
 
 const STATUS: Record<string, string> = {
   running: "bg-ok",
@@ -36,37 +32,19 @@ const STATUS: Record<string, string> = {
 };
 
 /**
- * How often the rows re-date themselves. Half a minute, so "just now" is never more than ~30s stale
- * at the one boundary a person is watching; every coarser boundary (m -> h -> d) is far enough away
- * that the same tick lands well inside it.
- */
-const CLOCK_INTERVAL_MS = 30_000;
-
-/**
- * A wall clock that ticks while it is mounted.
+ * **The conversation list: one machine's sessions, under the projects or folders they belong to.**
  *
- * `relativeTime` is computed during render, so with nothing subscribed changing - the idle sidebar,
- * which is most of the time - a row that said "just now" still said it hours later. One timer for
- * the whole list, not one per row, and it is bound to the mounted list: the sidebar unmounts this
- * section when the rail hides it, so a hidden chat section runs no timer at all.
- */
-function useClock(intervalMs: number = CLOCK_INTERVAL_MS): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(timer);
-  }, [intervalMs]);
-  return now;
-}
-
-/**
- * The conversation list, scoped to the project the switcher above it selects and grouped by the
- * machine each session runs on.
+ * The scope chain above it is workspace (the rail) then machine (`MachineSwitcher`), so everything
+ * here belongs to one box and the headings are free to be projects. That is the 2026-09-12 exchange:
+ * the machine used to be the heading and the project used to be the filter, which meant a
+ * single-machine user -- the normal case -- got one heading over an undifferentiated list.
  *
- * Deliberately one line and no path: within one project every session shares the checkout, so a
- * path on the row is a column of identical text. What differs is what the session is about and when
- * it last moved, and both fit on one line - which doubles how many conversations the sidebar shows
- * without scrolling.
+ * Rows are deliberately one line and carry no path. Within a group every session shares a checkout,
+ * so a path per row is a column of identical text; the path is said once, on the group's card, which
+ * is also the only place it can say *all* of them for a project that spans several folders.
+ *
+ * The ONLINE / OFFLINE headings are gone with the roster that needed them -- liveness is now a word
+ * per row inside the switcher's menu, which is where a reader chooses between machines.
  */
 export function ChatList({
   onOpenSession,
@@ -75,22 +53,24 @@ export function ChatList({
   onOpenSession: (sessionId: string) => void;
   /**
    * False when the list is a VS Code view pane: the pane already draws a
-   * collapsible "CHATS" header, so ours would be the same word twice.
+   * collapsible "CHATS" header, so ours would be the same word twice. That is the production path,
+   * so the `<h2>` below renders only in the scenario frames and component tests, where there is no
+   * pane to name the region.
    */
   heading?: boolean;
 }) {
   const t = useT();
   /*
-    The offer to add *this* machine, and the click that fulfils it (#51). Held here rather than inside
-    `useChatListModel` because the switcher reads that model too, and a second copy of this hook would
-    give the two surfaces two `busy` latches and two error slots for one act.
+    The offer to add *this* machine, and the click that fulfils it (#51). Held here rather than
+    inside the tree hook because the switcher reads the roster too, and a second copy of this hook
+    would give the two surfaces two `busy` latches and two error slots for one act.
   */
   const enrolment = useEnrolThisMachine({ label: t("session.chatList.thisMachine") });
-  const { active, entries, hosts } = useChatListModel();
-  /*
-    Unsent chats, one per machine. Read here rather than inside `SessionRow` so a successful
-    enrollment and the draft it opens are decided in the same render from the same value.
-  */
+  const now = useClock();
+  const { machine, groups, pinnedSessions: pinnedRows, naming, heldCount, archivedCount } = useSidebarTree(now);
+  // For the first-run advice below, which asks about *projects* rather than about this machine.
+  const { entries } = useChatListModel();
+  const view = useMachineSessionView(machine?.machineId ?? "");
   const drafts = useSessionState((s) => s.drafts);
   const setDraft = useSessionState((s) => s.setDraft);
   const transcripts = useSessionState((s) => s.transcripts);
@@ -98,95 +78,68 @@ export function ChatList({
   // the session was in when it arrived, which only the store saw. See `lastActivityAt`.
   const liveEventAt = useSessionState((s) => s.liveEventAt);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
-  /*
-    The editor area shows one thing, so the sidebar highlights one row. When that thing is a draft
-    the session marker is deliberately left alone -- clearing it would delete this project's
-    selection memory, and coming back from a new chat would land nowhere -- so the two are resolved
-    here instead: a live draft marker wins, and the session rows go quiet behind it.
-  */
   const activeDraftMachineId = useSessionState((s) => s.activeDraftMachineId);
   /*
-    ...but only when that draft has a row here to take the highlight. The marker is set the moment
-    the editor says a draft tab became active, which is *before* the panel mounts and mints the
-    draft, and it names a machine this list may not even be drawing under the current project. Both
-    cases would otherwise read as "nothing is selected" while something plainly is.
+    The @-mention badges, and *this reader's* own id to filter them by. `mention.state` carries a map
+    for everybody in the session rather than an addressed count, because the daemon broadcasts it;
+    picking your own row out of it is the client's job and this is where it happens.
   */
-  const draftIsListed =
-    activeDraftMachineId !== undefined &&
-    drafts[activeDraftMachineId] !== undefined &&
-    hosts.some((host) => host.machineId === activeDraftMachineId);
+  const mentions = useSessionState((s) => s.mentions);
+  const viewerUserId = useSessionState((s) => s.userId);
   /**
    * Whether the emptiness below is a fact or an absence of facts.
    *
    * The projects and the sessions both arrive over the socket, so before it is open the entry count
    * is zero for a reason that has nothing to do with what exists - and the advice keyed on it told a
-   * first-run user to add a project they may well already have. A disconnected sidebar knows nothing
-   * and has to say that instead.
+   * first-run user to add a project they may well already have.
    */
   const connection = useSessionState((s) => s.connection);
-  const now = useClock();
+
   /*
-    Display order, computed from `hosts` rather than baked into it. `hosts` keeps its build order for
-    the consumers that read it positionally; how a sidebar chooses to stack rows is this file's
-    business. The enrollment callout is deliberately not part of these machine categories.
+    The editor area shows one thing, so the sidebar highlights one row. When that thing is a draft
+    the session marker is deliberately left alone -- clearing it would delete this machine's
+    selection memory -- so the two are resolved here instead: a live draft marker wins, and the
+    session rows go quiet behind it.
   */
-  const machines = useMemo(() => categorizeHosts(hosts), [hosts]);
+  const draftIsListed =
+    machine !== undefined
+    && activeDraftMachineId === machine.machineId
+    && drafts[machine.machineId] !== undefined;
+  const highlight = draftIsListed ? undefined : activeSessionId;
+
   /**
-   * One machine, wherever its category put it.
+   * One row, wherever it is drawn.
    *
-   * A function rather than a component because everything it closes over -- the drafts, the clock,
-   * and the active markers -- belongs to this render and would otherwise be threaded through a
-   * wrapper that adds nothing. It is called from the online and offline groups, so one rendering
-   * keeps their rows in step.
-   *
-   * No hooks in here, and there must not be: it runs a variable number of times per render.
-   * `MachineSection` and `MachineSessions` are real components, so the hooks they need are their own.
+   * A function rather than a component because everything it closes over -- the clock, the
+   * transcripts and the active marker -- belongs to this render. Shared by the pinned band and the
+   * groups so a session cannot look different in the two places it appears.
    */
-  const renderHost = (host: HostGroup) => (
-    <MachineSection
-      key={host.machineId}
-      host={host}
-    >
-      <MachineSessions
-        host={host}
-        transcripts={transcripts}
-        liveEventAt={liveEventAt}
-        now={now}
-        activeSessionId={draftIsListed ? undefined : activeSessionId}
-        hasDraft={drafts[host.machineId] !== undefined}
-        draftActive={activeDraftMachineId === host.machineId}
-        onOpenSession={onOpenSession}
-      />
-    </MachineSection>
+  const row = (session: SessionSummary) => (
+    <SessionRow
+      key={session.sessionId}
+      session={session}
+      title={sessionTitle(session, transcripts)}
+      when={relativeTime(lastActivityAt(session, transcripts, liveEventAt), now)}
+      active={session.sessionId === highlight}
+      mentions={pendingFor(mentions.get(session.sessionId), viewerUserId)}
+      onOpenSession={onOpenSession}
+    />
   );
+
+  const shown = groups.reduce((total, group) => total + group.sessions.length, 0);
 
   return (
     /**
      * `min-w-0`, and it is what makes every `truncate` below work at all.
      *
      * In the scenario frame this section is a child of a fixed-width column, so its width was
-     * decided for it and the rows truncated. In the *real* sidebar it is portaled into VS Code's
-     * `.view-pane-content`, which the pane sets to `display: flex; align-items: stretch` in a **row**
-     * direction - so this becomes a flex item, and a flex item's default `min-width: auto` refuses to
-     * shrink below its own min-content width. Its min-content width is the longest chat title, since
-     * `truncate`'s `white-space: nowrap` makes a title unbreakable. Measured in Chromium: a 287px
-     * pane held a 799px section, so the title ran under the editor and the time and the row's action
-     * menu were pushed clean off the pane. Nothing inside could fix it - `truncate` can only
-     * ellipsize against a width, and there was no width to ellipsize against.
-     *
-     * `min-w-0` restores the width: the section shrinks to the pane's 287px, the rows are handed a
-     * bound, and the elastic title cell gives way while everything `shrink-0` to its right stays put.
-     * A no-op in the block and column-flex parents this component has elsewhere.
+     * decided for it. In the *real* sidebar it is portaled into VS Code's `.view-pane-content`,
+     * which the pane sets to `display: flex` in a **row** direction -- so this becomes a flex item,
+     * and a flex item's default `min-width: auto` refuses to shrink below its own min-content width.
+     * That width is the longest chat title, since `truncate`'s `white-space: nowrap` makes a title
+     * unbreakable. Measured in Chromium: a 287px pane held a 799px section.
      */
     <section aria-label={t("session.chatList.sectionAria")} className="flex min-h-0 min-w-0 flex-auto flex-col">
-      {/*
-        A word, and no control beside it.
-
-        This row carried a `+` that started a chat on a machine it *inferred*, because the CHATS row
-        names none. That inference is gone: a chat runs somewhere, so the control that starts one
-        lives on the machine row that says where (design 2026-08-28). The workbench's own pane title
-        no longer contributes one either -- see the deleted `chatsViewActions`.
-      */}
       {heading ? (
         <h2 className="truncate px-3 pb-1 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">
           {t("session.chatList.heading")}
@@ -206,14 +159,30 @@ export function ChatList({
             }}
           />
         ) : null}
-        {/* Guidance, not a second control. "Add project" has exactly one home - the project menu -
+        {/* The two curated bands, plugins over sessions. Each draws nothing at all when empty, so a
+            fresh install sees exactly the list it saw before pinning existed. */}
+        <PinnedPluginBand machineId={machine?.machineId} />
+        {pinnedRows.length > 0 ? (
+          <section aria-label={t("session.chatList.pinnedSessionsAria")} className="mb-1">
+            <BandHeading label={t("session.chatList.pinnedSessionsHeading")} />
+            <ul>{pinnedRows.map(row)}</ul>
+          </section>
+        ) : null}
+        {/* The unsent chat, above the groups and never sorted among them: it is the newest thing on
+            this machine by construction and it is not a conversation yet, so it does not compete for
+            a position in an activity-ordered list. It belongs to the machine rather than to any one
+            project, which is why it is not inside a group. */}
+        {machine !== undefined && drafts[machine.machineId] !== undefined ? (
+          <ul>
+            <DraftRow machineId={machine.machineId} machineName={machine.name} active={draftIsListed} />
+          </ul>
+        ) : null}
+        {/* Guidance, not a second control. "Add project" has exactly one home - the machine menu -
             and a sidebar that says nothing at all leaves a first-run user with no way to guess it.
-            It moved here from the retired Projects pane, which was the only surface that said it.
 
             Keyed on "nothing is *registered*", not "there are no entries", because the case that
             needs the advice most is the one where entries exist anyway: a machine whose sessions
-            were all discovered on disk shows an inferred directory per cwd, and testing the entry
-            count would hide the pointer from precisely the user who has never added a project. */}
+            were all discovered on disk shows an inferred directory per cwd. */}
         {connection !== "connected" && entries.length === 0 ? (
           <p aria-label={t("session.chatList.unavailableAria")} className="px-2 py-3 text-xs text-muted-foreground">
             {connection === "connecting" || connection === "reconnecting"
@@ -224,58 +193,110 @@ export function ChatList({
           <p className="px-2 py-3 text-xs text-muted-foreground">
             {t("session.chatList.noProjects")}
           </p>
-        ) : hosts.every((host) => host.sessions.length === 0) ? (
-          /* Keyed on the sessions rather than on `hosts`, which is no longer the same question: a
-             host is listed for a machine the project *could* run on, so an untouched project draws a
-             row and a `+` per machine and would otherwise say nothing about being empty. */
+        ) : null}
+        {groups.map((group) => (
+          <SessionGroup
+            key={group.key}
+            group={group}
+            machine={machine}
+            pageSize={view.pageSize}
+            renderRow={row}
+          />
+        ))}
+        {/*
+          Being read, not empty. Ahead of the horizon's message below and outranking it, because a
+          row held back for naming is hidden by *this* and not by the window -- offering to widen the
+          window would be an explanation that is simply untrue, attached to a button that would not
+          help. Says nothing once anything is on screen.
+        */}
+        {shown === 0 && naming ? (
+          <p role="status" className="flex items-center gap-1.5 px-2 py-1.5 text-[11px] text-muted-foreground">
+            <span aria-hidden className="animate-pulse motion-reduce:animate-none">{"✻"}</span>
+            <span className="min-w-0 truncate">{t("session.chatList.naming")}</span>
+          </p>
+        ) : null}
+        {/*
+          The horizon hid everything it had. Only when the machine *has* sessions and the window is
+          what is hiding them - a machine with nothing at all gets the sentence below instead, and
+          saying both would be two explanations for one empty space. The button is the fix rather
+          than a hint at where the fix lives, because pointing at a control four pixels away would be
+          worse than doing it.
+        */}
+        {shown === 0 && !naming && heldCount > 0 && view.window !== "all" ? (
+          <p className="flex items-center gap-1.5 px-2 py-1.5 text-[11px] text-muted-foreground">
+            <span className="min-w-0 truncate">
+              {t(view.window === "7d" ? "session.chatList.windowEmpty7d" : "session.chatList.windowEmpty1m")}
+            </span>
+            <button
+              type="button"
+              className={`shrink-0 rounded px-1 py-0.5 underline underline-offset-2 hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
+              onClick={() => view.setWindow("all")}
+            >
+              {t("session.chatList.windowShowAll")}
+            </button>
+          </p>
+        ) : null}
+        {/* `archivedCount === 0` as well, or a machine whose only conversations are filed says "no
+            sessions" immediately above "1 archived" -- two sentences contradicting each other about
+            the same machine. The count below is the honest answer for that state and says where
+            they went. Raised by an independent review. */}
+        {groups.length === 0 && heldCount === 0 && archivedCount === 0 && !naming && connection === "connected" && machine !== undefined ? (
           <p className="px-2 py-2 text-xs text-muted-foreground">{t("session.chatList.noSessions")}</p>
         ) : null}
-        {/* **The roster, stacked by liveness rather than dotted with it** (design 2026-09-02).
+        {/*
+          Where the rows that left went.
 
-            The headings are emitted here rather than inside `MachineSection` for a structural reason,
-            not a stylistic one: that component owns a `<div>` holding its `<h3>` and its `<ul>`, and
-            two of its tests assert that nothing else is in there. A heading rendered as a sibling of
-            the row it labels would live in the block belonging to *one* machine while naming a group
-            of them, which is wrong in the DOM before it is wrong in a test.
+          Archiving takes a conversation *out* of this list, which is the whole of what it is for --
+          and that is exactly why the count has to be here. Without it the row simply vanishes, and
+          the reader has no way to tell filing from losing. It sits at the foot rather than the head
+          because it is a destination, not a section: nothing here needs reading before the chats.
 
-            `role="group"` rather than a heading level. The pane above is an `<h2>` and every machine
-            is an `<h3>`; slotting a third level between them would push every row to `<h4>` and
-            rewrite every `getByRole("heading", { level: 3 })` in the suite to buy an announcement a
-            labelled group already makes. The visible word is `aria-hidden` beside it so the group is
-            named once rather than twice.
-
-            **Only non-empty categories draw.** A single-machine local user has no offline machines
-            and an OFFLINE heading over nothing would be a question with no answer under it; the
-            surviving ONLINE heading still earns its place, because it is what says the other category
-            exists at all.
-
-            **A machine that changes liveness remounts**, and that is a cost of grouping rather than
-            an oversight. Its `key` is stable, but its DOM *parent* is not: React reconciles by key
-            within a parent, so crossing from one wrapper to the other unmounts `MachineSection` and
-            mounts a fresh one. It loses that row local state -- an open context menu, and focus if it
-            was inside the row -- on an event the reader did not cause. Before the split a flip only
-            repainted a dot.
-
-            Kept anyway, because the alternatives are worse than the symptom. One flat parent with
-            the headings as siblings would reconcile, but then the group has no element to be, and
-            `aria-owns` buys the announcement back by hand-maintaining an id list -- a much larger
-            thing to get wrong. And the row is *moving between two places on screen* by design: a
-            reader watching a machine drop off sees it jump regardless, so the menu closing with it
-            is nearer to right than to surprising. Revisit if liveness ever flaps. */}
-        {machines.online.length > 0 ? (
-          <div role="group" aria-label={t("session.chatList.categoryOnlineAria")}>
-            <p aria-hidden className={CATEGORY_HEADING}>{t("session.chatList.categoryOnline")}</p>
-            {machines.online.map(renderHost)}
-          </div>
-        ) : null}
-        {machines.offline.length > 0 ? (
-          <div role="group" aria-label={t("session.chatList.categoryOfflineAria")}>
-            <p aria-hidden className={CATEGORY_HEADING}>{t("session.chatList.categoryOffline")}</p>
-            {machines.offline.map(renderHost)}
-          </div>
+          Drawn only when there is something in it. An always-present "0 archived" would be a row of
+          chrome asserting the absence of a thing nobody had thought about.
+        */}
+        {archivedCount > 0 ? (
+          <button
+            type="button"
+            className={cn(
+              "mt-1 flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground",
+              FOCUS_RING,
+            )}
+            onClick={() => openWorkspacePage("archived")}
+          >
+            <Archive className="h-3 w-3 shrink-0" aria-hidden />
+            <span className="min-w-0 truncate">
+              {archivedCount === 1
+                ? t("session.chatList.archivedCount_one", { count: 1 })
+                : t("session.chatList.archivedCount_other", { count: archivedCount })}
+            </span>
+          </button>
         ) : null}
       </div>
     </section>
+  );
+}
+
+/**
+ * The word over a pinned band, with the pin that says the band is curated.
+ *
+ * The heading reads `Plugins` / `Sessions` rather than `Pinned plugins` / `Pinned sessions`: the
+ * bands name what is in them, and the glyph carries the qualifier once instead of twice in words.
+ * It is `aria-hidden` because the `<section>` around it is already labelled "pinned plugins" /
+ * "pinned sessions", so a screen reader hears the qualifier in the name of the region.
+ */
+function BandHeading({ label }: { label: string }) {
+  const t = useT();
+  return (
+    // `title` on the paragraph rather than on the glyph: lucide icons render an `<svg>` and take no
+    // `title` prop, and the tooltip belongs to the whole heading anyway.
+    <p
+      aria-hidden
+      title={t("session.chatList.pinnedBandTitle")}
+      className="flex items-center gap-1 px-2 pt-1 text-[10px] uppercase tracking-wider text-muted-foreground"
+    >
+      <Pin className="h-2.5 w-2.5" />
+      {label}
+    </p>
   );
 }
 
@@ -292,137 +313,6 @@ export function ChatList({
  * has not happened yet, and inventing "just now" for a draft would put it in the same visual class as
  * a conversation that is actually moving.
  */
-/**
- * One machine's rows: its draft, then the sessions its own view lets through.
- *
- * A component rather than the body of a `map`, because the per-machine order and horizon come from
- * a hook and a hook cannot be called in a loop. Which is the right shape anyway: the list under a
- * machine now depends on that machine's own state, so a change to one machine's window re-renders
- * one of these rather than the whole sidebar.
- */
-function MachineSessions({
-  host,
-  transcripts,
-  liveEventAt,
-  now,
-  activeSessionId,
-  hasDraft,
-  draftActive,
-  onOpenSession,
-}: {
-  host: HostGroup;
-  transcripts: Map<string, SessionEventMsg[]>;
-  liveEventAt: Map<string, string>;
-  now: number;
-  /** The open session, or `undefined` when a draft holds the highlight instead. */
-  activeSessionId: string | undefined;
-  hasDraft: boolean;
-  draftActive: boolean;
-  onOpenSession: (sessionId: string) => void;
-}) {
-  const t = useT();
-  const { sort, window, setWindow } = useMachineSessionView(host.machineId);
-  /*
-    The @-mention badges, and *this reader's* own id to filter them by.
-
-    `mention.state` carries a map for everybody in the session rather than an addressed count, because
-    the daemon broadcasts it (see the protocol's `MentionState`); picking your own row out of it is
-    the client's job and this is where it happens.
-  */
-  const mentions = useSessionState((s) => s.mentions);
-  const viewerUserId = useSessionState((s) => s.userId);
-  /*
-    `activeSessionId` is passed as the session to keep regardless of the horizon - see
-    `applyMachineSessionView`. Note this is the *open* session rather than the highlighted one: when
-    a draft holds the highlight the caller sends `undefined`, so a month-old session that happens to
-    still be open elsewhere is not pinned into a list that has stopped pointing at it.
-  */
-  const sessions = applyMachineSessionView(
-    host.sessions, { sort, window }, transcripts, liveEventAt, now, activeSessionId,
-  );
-  /*
-    Rows the daemon has not yet named, which `applyMachineSessionView` is holding back so that none
-    of them appears as its folder and renames itself a moment later.
-
-    Needed here because the horizon's own empty state below would otherwise explain their absence
-    wrongly: "no sessions in the last 7 days", beside a button offering to widen a window that is
-    not what hid them. A machine whose conversations are merely being read is a machine that is
-    busy, not one that is empty.
-  */
-  const naming = host.sessions.some((session) => session.titlePending === true);
-
-  return (
-    <>
-      {/*
-        The draft, above the sessions and never sorted among them.
-
-        It is the newest thing under this machine by construction and it is not a conversation
-        yet, so it does not compete for a position in an activity-ordered list. When the spawn
-        lands the controller retires the draft and the roster already holds the real session, so
-        this row is *replaced in place* by that session's own - which is why the two are
-        deliberately drawn at the same indent and the same height.
-
-        Above the horizon as well as above the sort: a draft has no last response to measure, and a
-        new chat vanishing the moment it is created would be the filter contradicting the button
-        that made it.
-      */}
-      {hasDraft ? (
-        <DraftRow machineId={host.machineId} machineName={host.name} active={draftActive} />
-      ) : null}
-      {sessions.map((session) => (
-        <SessionRow
-          key={session.sessionId}
-          session={session}
-          title={sessionTitle(session, transcripts)}
-          when={relativeTime(lastActivityAt(session, transcripts, liveEventAt), now)}
-          active={session.sessionId === activeSessionId}
-          mentions={pendingFor(mentions.get(session.sessionId), viewerUserId)}
-          onOpenSession={onOpenSession}
-        />
-      ))}
-      {/*
-        The horizon hid everything it had.
-
-        Only when the machine *has* sessions and the window is what is hiding them - a machine with
-        nothing at all is the list's own `noSessions` sentence, one level up, and saying both would
-        be two different explanations for one empty space. The button is the fix rather than a hint
-        at where the fix lives, because the control that caused this is four pixels above it and
-        pointing at it would be worse than doing it.
-      */}
-      {/*
-        Being read, not empty. Ahead of the horizon's message below and outranking it, because a row
-        held back for naming is hidden by *this* and not by the window — offering to widen the
-        window would be an explanation that is simply untrue, attached to a button that would not
-        help. Says nothing once anything is on screen: a machine listing nine conversations while a
-        tenth is read does not need a note about the tenth.
-      */}
-      {sessions.length === 0 && naming ? (
-        <li
-          role="status"
-          className="flex items-center gap-1.5 px-2 py-1.5 pl-9 text-[11px] text-muted-foreground"
-        >
-          <span aria-hidden className="animate-pulse motion-reduce:animate-none">{"✻"}</span>
-          <span className="min-w-0 truncate">{t("session.chatList.naming")}</span>
-        </li>
-      ) : null}
-      {sessions.length === 0 && !naming && host.sessions.length > 0 && window !== "all" ? (
-        <li className="flex items-center gap-1.5 px-2 py-1.5 pl-9 text-[11px] text-muted-foreground">
-          <span className="min-w-0 truncate">
-            {t(window === "7d" ? "session.chatList.windowEmpty7d" : "session.chatList.windowEmpty1m")}
-          </span>
-          <button
-            type="button"
-            className={`shrink-0 rounded px-1 py-0.5 underline underline-offset-2 hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
-            onClick={() => setWindow("all")}
-          >
-            {t("session.chatList.windowShowAll")}
-          </button>
-        </li>
-      ) : null}
-    </>
-  );
-}
-
 function DraftRow({
   machineId,
   machineName,
@@ -548,7 +438,7 @@ function RowMenuItem({
 }
 
 /**
- * The row's `...` menu: rename, archive, delete.
+ * The row's `...` menu: rename, pin, archive, delete.
  *
  * ## Why a menu where there used to be a pencil
  *
@@ -591,6 +481,8 @@ function SessionRowMenu({
   const t = useT();
   const controller = useController();
   const isObserver = useIsSessionObserver(session.sessionId);
+  const pinned = useSessionState((s) => !!s.pinnedSessions[sessionPinKey(session.machineId, session.sessionId)]);
+  const setPinned = useSessionState((s) => s.setSessionPinned);
   const done = session.done === true;
   const archiveReason = setDoneReason(session.state, isObserver, done);
 
@@ -622,6 +514,14 @@ function SessionRowMenu({
         >
           <Pencil className="h-3.5 w-3.5 shrink-0" aria-hidden />
           <span className="text-sm">{t("session.chatList.renameTitle")}</span>
+        </RowMenuItem>
+        <RowMenuItem
+          label={t(pinned ? "session.chatList.unpinSessionAria" : "session.chatList.pinSessionAria", { title })}
+          reason={undefined}
+          onSelect={() => setPinned(session.machineId, session.sessionId, !pinned)}
+        >
+          {pinned ? <PinOff className="h-3.5 w-3.5 shrink-0" aria-hidden /> : <Pin className="h-3.5 w-3.5 shrink-0" aria-hidden />}
+          <span className="text-sm">{t(pinned ? "session.chatList.unpin" : "session.chatList.pin")}</span>
         </RowMenuItem>
         <RowMenuItem
           label={done
@@ -685,6 +585,8 @@ const SessionRow = memo(function SessionRow({
 }) {
   const t = useT();
   const controller = useController();
+  const pinned = useSessionState((s) => !!s.pinnedSessions[sessionPinKey(session.machineId, session.sessionId)]);
+  const pinDescriptionId = useId();
   const [draft, setDraft] = useState<string | undefined>();
   // `undefined` rather than 0 so there is one test for "is there a badge", used by both the numeral
   // and the label that replaces the row's sentence.
@@ -750,6 +652,53 @@ const SessionRow = memo(function SessionRow({
   const shell = cn("group relative rounded-md", active ? "bg-foreground/[0.16]" : "hover:bg-foreground/[0.08]");
 
   /*
+    The two row actions, and the one refusal either of them can carry.
+
+    `setDoneReason` is the *prediction of the daemon's answer* the `⋯` menu already states, read here
+    too so the row and the menu cannot disagree about whether Archive will act -- a second prediction
+    is a second chance to predict differently.
+  */
+  const setSessionPinned = useSessionState((s) => s.setSessionPinned);
+  const isObserver = useIsSessionObserver(session.sessionId);
+  const done = session.done === true;
+  const archiveReason = setDoneReason(session.state, isObserver, done);
+
+  /*
+    Whether the card is up, and **ours to own** rather than Radix's.
+
+    A `PopoverTrigger` would claim the row's click, and the row's click has to keep opening the
+    session. So the open state is driven from the pointer entering the row and from focus reaching
+    it -- which is also what makes the card reachable without a pointer at all.
+
+    The delay is what stops a card chasing the pointer down a list of twenty rows: it opens only if
+    you stayed. Cancelled on the way out, and on unmount, or a row scrolled out from under a pending
+    timer would open a card belonging to nothing.
+  */
+  const cardId = useId();
+  const [cardOpen, setCardOpen] = useState(false);
+  const cardTimer = useRef<ReturnType<typeof setTimeout>>();
+  const rowRef = useRef<HTMLLIElement>(null);
+  const openCardSoon = () => {
+    clearTimeout(cardTimer.current);
+    cardTimer.current = setTimeout(() => setCardOpen(true), CARD_DELAY_MS);
+  };
+  const closeCard = () => {
+    clearTimeout(cardTimer.current);
+    setCardOpen(false);
+  };
+  /**
+   * Focus **leaving the row**, as opposed to moving about inside it.
+   *
+   * `onBlurCapture` fires for every move between descendants, so tabbing from the row's button to
+   * its Pin closed the card and started a fresh 700ms timer -- the card flashed, or never returned,
+   * while focus had not left the row at all. `relatedTarget` is where focus is going; `null` means
+   * it left the document, which is a leave. Raised by an independent review.
+   */
+  const focusLeftRow = (next: EventTarget | null): boolean =>
+    !(next instanceof Node) || rowRef.current?.contains(next) !== true;
+  useEffect(() => () => clearTimeout(cardTimer.current), []);
+
+  /*
     Renaming in place, inside the row's own shape rather than instead of it.
 
     The editor used to replace the whole `<li>` with a full-width input in different padding, so the
@@ -766,6 +715,7 @@ const SessionRow = memo(function SessionRow({
       <li className={shell}>
         <div className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-2">
           <StatusDot status={session.status} />
+          {pinned && <Pin className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden />}
           <input
             autoFocus
             aria-label={t("session.chatList.sessionNameAria")}
@@ -785,9 +735,50 @@ const SessionRow = memo(function SessionRow({
   }
 
   return (
-    <li className={shell}>
+    /*
+      `onOpenChange` is what makes Escape work. A controlled `Popover` given no handler *requests*
+      closure and is refused by its own state, so the card sat there until the pointer moved -- and
+      supplementary content that cannot be dismissed is a trap for a reader who cannot move it out
+      of the way. Raised by an independent review.
+    */
+    <Popover open={cardOpen} onOpenChange={(open) => { if (!open) closeCard(); }}>
+      <PopoverAnchor asChild>
+    <li
+      ref={rowRef}
+      className={shell}
+      onPointerEnter={openCardSoon}
+      onPointerLeave={closeCard}
+      onFocusCapture={(event) => {
+        // Only the arrival that came from outside the row: a move between its own controls is not a
+        // new visit, and restarting the timer on one is what made the card flash.
+        if (focusLeftRow(event.relatedTarget)) openCardSoon();
+      }}
+      onBlurCapture={(event) => {
+        if (focusLeftRow(event.relatedTarget)) closeCard();
+      }}
+    >
       <button
         ref={openRef}
+        /*
+          The card is **described by** this row while it is up.
+
+          It opens on focus, and `onOpenAutoFocus` is prevented so the keyboard stays on the row --
+          which left the card as portalled content associated with nothing, announced by nothing. A
+          description is what it is: it qualifies the row rather than naming it, so it is announced
+          after the row's own sentence and does not replace it. Space-joined with the pin note, since
+          both can be true at once. Raised by an independent review.
+        */
+        aria-describedby={[pinned ? pinDescriptionId : undefined, cardOpen ? cardId : undefined]
+          .filter(Boolean).join(" ") || undefined}
+        /*
+          Which conversation the editor is showing, **said** rather than only painted.
+          `bg-foreground/[0.16]` was the whole of the claim, so a reader who cannot see the wash had
+          no way to tell the open row from its neighbours -- in a list whose entire job is to say
+          where you are. `aria-current="page"` is the same word `SessionViewSwitch` uses for the
+          view you are on, and it is not `disabled`: the open row must stay clickable, because
+          clicking it is how you get back to it from a plugin tab.
+        */
+        aria-current={active ? "page" : undefined}
         type="button"
         /* The label carries what the row shows. A flat `open session ${title}` **replaces** the
            button's children, so the timestamp and the status dot inside it - the two facts that
@@ -815,6 +806,7 @@ const SessionRow = memo(function SessionRow({
         onClick={() => onOpenSession(session.sessionId)}
       >
         <StatusDot status={session.status} />
+        {pinned && <Pin className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden />}
         {/* The only elastic cell on the row: everything on either side of it is `shrink-0`, so a
             long title is truncated rather than pushing the time off the end of a narrow sidebar.
 
@@ -883,9 +875,204 @@ const SessionRow = memo(function SessionRow({
             {badge}
           </span>
         ) : null}
-        <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">{when}</span>
+        {/*
+          The clock **yields to the actions**, rather than the row reserving room for both.
+
+          Three hover controls need ~72px, and a sidebar is 287px wide: reserving that permanently
+          would take it from the title, which is the one cell on the row that is actually read. The
+          time is the least urgent thing here the moment a pointer is on the row -- you are about to
+          *do* something to it -- so it fades and the actions take its place.
+
+          `group-focus-within` as well as `group-hover`, or the same collision returns for a reader
+          using a keyboard: the actions appear on focus, and without this they would be drawn on top
+          of a timestamp that never moved.
+        */}
+        <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground opacity-100 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
+          {when}
+        </span>
       </button>
+      {pinned && <span id={pinDescriptionId} className="sr-only">{t("session.chatList.pinned")}</span>}
+      {/*
+        Pin and Archive are **on the row**, not only in the menu.
+
+        Both are one-click, reversible and used often enough that a menu in front of them is most of
+        the cost of doing them; the reference this came from puts exactly these two on the row. They
+        stay in the `⋯` menu as well, which is not duplication for its own sake -- the menu is where
+        a keyboard reader finds every verb in one place, and where the words are, since a glyph alone
+        does not say "archive" to somebody who has not met it.
+      */}
+      <RowAction
+        offset="right-14"
+        label={t(pinned ? "session.chatList.unpinSessionAria" : "session.chatList.pinSessionAria", { title })}
+        onClick={() => setSessionPinned(session.machineId, session.sessionId, !pinned)}
+      >
+        {pinned ? <PinOff className="h-3 w-3" aria-hidden /> : <Pin className="h-3 w-3" aria-hidden />}
+      </RowAction>
+      <RowAction
+        offset="right-[1.875rem]"
+        label={t(done ? "session.chatList.unarchiveSessionAria" : "session.chatList.archiveSessionAria", { title })}
+        reason={archiveReason}
+        onClick={() => controller.setSessionDone(session.sessionId, !done)}
+      >
+        {done ? <ArchiveRestore className="h-3 w-3" aria-hidden /> : <Archive className="h-3 w-3" aria-hidden />}
+      </RowAction>
       <SessionRowMenu session={session} title={title} onRename={() => setDraft(session.name)} />
     </li>
+      </PopoverAnchor>
+      {/*
+        `side="right"`, because the sidebar is on the left and a card over the list would cover the
+        rows a reader is scanning. `pointer-events-none` so the card cannot take the pointer that
+        opened it: it is something to read, and a card that swallowed a click would make the row
+        under it unclickable at exactly the moment somebody reached for it.
+      */}
+      <PopoverContent
+        id={cardId}
+        side="right"
+        align="start"
+        sideOffset={8}
+        aria-label={t("session.chatList.sessionCardAria", { title })}
+        className="pointer-events-none w-64 p-0"
+        onOpenAutoFocus={(event) => event.preventDefault()}
+      >
+        <SessionCard session={session} title={title} when={when} />
+      </PopoverContent>
+    </Popover>
   );
 });
+
+/**
+ * How long a pointer must rest on a row before its card opens.
+ *
+ * Long enough that running down a list of twenty rows opens nothing, short enough that stopping on
+ * one feels like an answer rather than a wait. Matched to the delay Radix's own `HoverCard` defaults
+ * to, so this behaves like the primitive it stands in for.
+ */
+const CARD_DELAY_MS = 700;
+
+/**
+ * One hover-revealed control on a session row.
+ *
+ * Absolutely positioned like the `⋯` trigger it sits beside, and for the same reason: the row's
+ * button fills the whole width so that clicking anywhere on it opens the session, and a control in
+ * that flow would be a hole in the target.
+ *
+ * **`aria-disabled`, never `disabled`.** A refused Archive has a reason, and a `disabled` button
+ * leaves the focus order -- which puts that reason out of reach of exactly the reader who cannot see
+ * the greyed ink. The click is guarded below, since `aria-disabled` stops nothing on its own. This
+ * is the same rule `RowMenuItem` applies to the menu's copy of the same verb.
+ */
+function RowAction({
+  offset,
+  label,
+  reason,
+  onClick,
+  children,
+}: {
+  /** A Tailwind `right-*` class. The three controls are 24px apart, right to left. */
+  offset: string;
+  label: string;
+  /** Why this will not act, if it will not. Announced as a description, not folded into the label. */
+  reason?: string;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  const reasonId = useId();
+  const blocked = reason !== undefined;
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={reason ?? label}
+      {...(blocked ? { "aria-disabled": true, "aria-describedby": reasonId } : {})}
+      className={cn(
+        /*
+          `group-focus-within`, not `focus`, and the difference is a gap on screen.
+
+          The row's timestamp fades whenever anything inside the row has focus, so that the actions
+          can take its place. Revealing each action only on *its own* focus meant tabbing to the row
+          hid the clock and put nothing where it had been -- the row simply lost its right-hand cell.
+          Both halves key on the same condition now, so they swap rather than one of them vanishing.
+        */
+        /*
+          **`pointer-events-none` while hidden**, because `opacity-0` hides paint and nothing else.
+
+          A mouse cannot reach these without hovering the row first, so the hazard is a *touch*
+          device, where there is no hover at all: a tap on the right of a row landed on an invisible
+          Pin or Archive instead of opening the conversation -- and Archive made the row it was
+          aimed at vanish. Raised by an independent review.
+        */
+        "absolute top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 pointer-events-none",
+        "group-focus-within:pointer-events-auto group-focus-within:opacity-100",
+        "group-hover:pointer-events-auto group-hover:opacity-100",
+        blocked ? "cursor-default" : "hover:bg-accent hover:text-foreground",
+        offset,
+        HIT_TARGET_24_POSITIONED,
+      )}
+      /*
+        No `stopPropagation`, and that is worth saying because it looks missing.
+
+        These controls are **siblings** of the row's own button, not children of it -- the row button
+        is `absolute`-free and fills the width, and each action is positioned over it. A click on one
+        therefore never reaches the other, so a guard here would be an assertion about a path that
+        does not exist. Nesting them inside the row button *would* need one, which is exactly what
+        the structural case in `sidebar-panes.test.tsx` is there to catch if anybody ever does.
+      */
+      onClick={() => {
+        if (blocked) return;
+        onClick();
+      }}
+    >
+      {children}
+      {blocked ? <span id={reasonId} className="sr-only">{reason}</span> : null}
+    </button>
+  );
+}
+
+/**
+ * The card on a session row: what it is about, where it runs, and when it last moved.
+ *
+ * The same argument as the project card, one level down. A session row is one line and carries no
+ * path, because within a group every row shares a checkout and a path per row is a column of
+ * identical text -- so the folder is said here, once, on demand. The machine is here for the case
+ * the group heading cannot cover: a reader who has switched machines and is looking at a title they
+ * remember from the other one.
+ *
+ * # Why this is a hover-driven Popover rather than a HoverCard
+ *
+ * Radix ships a `HoverCard` for exactly this and the repo does not depend on it. Adding a primitive
+ * for one surface is a poor trade against `Popover` plus an anchor, which is already here -- and the
+ * open state has to be ours anyway, because the trigger is a row whose click must keep opening the
+ * session. A `PopoverTrigger` would have claimed that click.
+ */
+function SessionCard({
+  session,
+  title,
+  when,
+}: {
+  session: SessionSummary;
+  title: string;
+  when: string;
+}) {
+  const t = useT();
+  const machineName = useSessionState((s) => s.machines.get(session.machineId)?.name);
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5 p-3 text-xs">
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>
+        <span className="shrink-0 tabular-nums text-muted-foreground">{when}</span>
+      </div>
+      <p className="flex min-w-0 items-center gap-2 text-muted-foreground">
+        <MonitorSmartphone className="h-3.5 w-3.5 shrink-0" aria-hidden />
+        {/* The id when the roster has no name for it, which is what every other surface falls back
+            to: a reader with no access to a machine can still say *which* machine. */}
+        <span className="min-w-0 truncate">{machineName ?? session.machineId}</span>
+      </p>
+      <p className="flex min-w-0 items-center gap-2 text-muted-foreground">
+        <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden />
+        {/* The folder's own name, with the whole path one hover away -- the rule the project card
+            follows, for the reason the row follows it. */}
+        <span className="min-w-0 truncate" title={session.cwd}>{folderName(session.cwd)}</span>
+      </p>
+    </div>
+  );
+}

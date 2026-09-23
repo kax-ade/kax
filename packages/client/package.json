@@ -30,6 +30,7 @@
     "@cadre/crypto": "workspace:*",
     "@cadre/desktop-pet-plugin": "workspace:*",
     "@cadre/godot-play-plugin": "workspace:*",
+    "@cadre/gear-zero-assets-plugin": "workspace:*",
     "@cadre/gear-zero-sync-plugin": "workspace:*",
     "@cadre/3d-previewer-plugin": "workspace:*",
     "@cadre/ui-studio-plugin": "workspace:*",
@@ -98,7 +99,8 @@
     "tailwindcss-animate": "^1.0.7",
     "vscode": "npm:@codingame/monaco-vscode-extension-api@36.0.0",
     "zod": "^3.23.8",
-    "zustand": "^4.5.0"
+    "zustand": "^4.5.0",
+    "@cadre/gear-zero-help-plugin": "workspace:*"
   },
   "devDependencies": {
     "@cadre/adapter": "workspace:*",

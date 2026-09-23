@@ -89,6 +89,33 @@ export default defineConfig({
   fullyParallel: true,
   workers: WORKERS,
   /**
+   * **Two retries on CI, none locally** — because a single timing hiccup on a shared runner was
+   * failing the whole job, and the job is what everyone else's merge waits on.
+   *
+   * The evidence for it, from two consecutive `main` runs on 2026-09-09 (the code state between
+   * them differs by one commit that touches none of it):
+   *
+   * | run | runner | workers | failures |
+   * |---|---|---|---|
+   * | 34377124031 | `desktopshanda-runner-06` | 8 | 11: dialog-focus, palette-alpha, path-picker x6, plugin-scene-assets, plugin-theme x2 |
+   * | 34377814842 | `desktopshanda-runner-04` | 8 | 6: chat-list-roster-size, interactions x3, log-row-alignment x2 |
+   *
+   * **The two sets do not intersect**, which is what says contention rather than product: no
+   * change can break eleven specs in one run and a disjoint six in the next. It is not starvation
+   * inside the container either -- both report 126,422 MiB total and 16+ processors, so the
+   * `workers` arithmetic above is reading its machine correctly. The likeliest cause is co-located
+   * runners oversubscribing one host, which nothing in this repository can see or fix.
+   *
+   * Retries do not hide any of it. Playwright reports a test that needed one as **flaky**, so the
+   * count stays in the run's own output, and a genuinely broken test fails all three attempts --
+   * the two deterministic specs this fleet was red on for twenty hours would have stayed red.
+   * A green run costs nothing extra: only failures are re-run.
+   *
+   * Locally it stays 0. A retry there would turn "I just broke this" into a pause and then a pass,
+   * which is the one place that reading matters most.
+   */
+  retries: process.env.CI ? 2 : 0,
+  /**
    * **The suite is this directory, minus the three files named here.** `test:e2e` used to enumerate
    * its specs instead, and an enumerated list fails silently in one direction: a spec that is
    * written, committed and never added to it is, from CI's point of view, indistinguishable from a

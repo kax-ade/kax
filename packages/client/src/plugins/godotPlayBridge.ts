@@ -33,10 +33,26 @@ function viewportParams(params: unknown): { runId?: string; viewport: GodotPlayV
 }
 
 /** Only the local desktop host may admit native execution; the daemon independently checks ownership. */
-export function registerGodotPlayBridge(options: { isLocal(identity: PluginMachineBridgeIdentity): boolean; native?: GodotNativeApi }): () => void {
+export function registerGodotPlayBridge(options: { isLocal(identity: PluginMachineBridgeIdentity): boolean; workspaceFor(identity: PluginMachineBridgeIdentity): string | undefined; native?: GodotNativeApi }): () => void {
   const native = options.native ?? tauriGodotNative;
   const supported = (identity: PluginMachineBridgeIdentity) => native.supported() && options.isLocal(identity);
   const disposers: (() => void)[] = [];
+  disposers.push(registerMachinePluginBridgeMethod(GODOT_PLAY_PLUGIN_ID, GODOT_PLAY_EDITOR_CONTRIBUTION, "host.chooseDirectory", {
+    requiresWrite: true,
+    handler: async (params, identity, context) => {
+      paramsFor("host.chooseDirectory", params);
+      const frame = godotPlayFrame(identity), runtime = requirePluginHostRuntime();
+      if (!frame || frame.disposed || frame.revoked || !supported(identity) || !runtime.chooseGodotDirectory) throw new Error("Directory selection is unavailable");
+      const abort = new AbortController();
+      const cleanup = context.registerCleanup(() => abort.abort());
+      try {
+        await runtime.chooseGodotDirectory(identity, abort.signal);
+        return { ok: true, value: {} };
+      } catch {
+        return { ok: false, error: { code: "DIRECTORY_UNAVAILABLE", message: "无法打开所选目录，请确认目录存在且可访问，然后重试。" } };
+      } finally { cleanup(); }
+    },
+  }));
   for (const method of GODOT_PLAY_METHODS) disposers.push(registerMachinePluginBridgeMethod(GODOT_PLAY_PLUGIN_ID, GODOT_PLAY_EDITOR_CONTRIBUTION, method, {
     requiresWrite: GODOT_PLAY_WRITE_METHODS.has(method),
     handler: async (params, identity, context) => {
@@ -63,6 +79,7 @@ export function registerGodotPlayBridge(options: { isLocal(identity: PluginMachi
   }));
   disposers.push(registerMachinePluginBridgeMethod(GODOT_PLAY_PLUGIN_ID, GODOT_PLAY_EDITOR_CONTRIBUTION, "host.capabilities", {
     handler: (_params, identity, context) => ({ native: supported(identity), canWrite: context.canWrite,
+      workspacePath: options.workspaceFor(identity),
       ...(!supported(identity) ? { reason: "请在本机 Mac 的 Cadre 桌面端，通过本地连接打开 Godot Play。" } : !context.canWrite ? { reason: "运行游戏需要本机工作区的写入权限。" } : {}) }),
   }));
   disposers.push(registerMachinePluginBridgeMethod(GODOT_PLAY_PLUGIN_ID, GODOT_PLAY_EDITOR_CONTRIBUTION, "host.viewport", {
