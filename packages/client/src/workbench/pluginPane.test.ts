@@ -85,7 +85,7 @@ function packageSource(): PluginAssetSource & { reads: string[] } {
 }
 
 describe("plugin editor serializer", () => {
-  const base = { pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", title: "2D Asset Studio" };
+  const base = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", machineId: "m-1", title: "2D Asset Studio" };
 
   it("round-trips a tab at every level it can be bound at", () => {
     for (const ref of [
@@ -116,19 +116,19 @@ describe("plugin editor serializer", () => {
 
 describe("plugin pane resource URI", () => {
   it("is exactly cadre-plugin:/<plugin-id>/<contribution-id>/<encoded-session-id>", () => {
-    const uri = pluginPaneResource({ pluginId: "asset-studio", contributionId: "asset-studio.editor", sessionId: "s-1" });
-    expect(uri.toString()).toBe("cadre-plugin:/asset-studio/asset-studio.editor/s-1");
+    const uri = pluginPaneResource({ pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", sessionId: "s-1" });
+    expect(uri.toString()).toBe("cadre-plugin:/cadre.asset-studio/cadre.asset-studio.editor/s-1");
   });
 
   it("round-trips through toString()/parse()", () => {
-    const ref = { pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", sessionId: "s-1" };
+    const ref = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", machineId: "m-1", sessionId: "s-1" };
     const uri = pluginPaneResource(ref);
     expect(pluginPaneRefFromResource(URI.parse(uri.toString()))).toEqual(ref);
   });
 
   it("round-trips a session id needing escaping on the wire", () => {
     for (const sessionId of ["a b", "a#b", "a?b", "a%b", "sesión"]) {
-      const ref = { pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", sessionId };
+      const ref = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", machineId: "m-1", sessionId };
       const uri = pluginPaneResource(ref);
       expect(pluginPaneRefFromResource(URI.parse(uri.toString())), sessionId).toEqual(ref);
     }
@@ -141,17 +141,17 @@ describe("plugin pane resource URI", () => {
    * than letting a future edit silently start truncating such an id at its first slash.
    */
   it("takes a session id containing a separator as everything after the second slash", () => {
-    const ref = { pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", sessionId: "a/b" };
+    const ref = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", machineId: "m-1", sessionId: "a/b" };
     const uri = pluginPaneResource(ref);
     expect(pluginPaneRefFromResource(URI.parse(uri.toString()))).toEqual(ref);
   });
 
   it("is equal exactly when the (plugin, contribution, session) triple is equal", () => {
     const refs = [
-      { pluginId: "asset-studio", contributionId: "asset-studio.editor", sessionId: "s-1" },
-      { pluginId: "asset-studio", contributionId: "asset-studio.editor", sessionId: "s-2" },
-      { pluginId: "asset-studio", contributionId: "asset-studio.other", sessionId: "s-1" },
-      { pluginId: "other-plugin", contributionId: "asset-studio.editor", sessionId: "s-1" },
+      { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", sessionId: "s-1" },
+      { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", sessionId: "s-2" },
+      { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.other", sessionId: "s-1" },
+      { pluginId: "other-plugin", contributionId: "cadre.asset-studio.editor", sessionId: "s-1" },
     ];
     for (const a of refs) {
       for (const b of refs) {
@@ -224,16 +224,16 @@ describe("PluginFrameController", () => {
   });
 
   const TARGET: PluginFrameTarget = {
-    pluginId: "asset-studio",
-    contributionId: "asset-studio.editor",
+    pluginId: "cadre.asset-studio",
+    contributionId: "cadre.asset-studio.editor",
     sessionId: "s-1",
     machineId: "m-1",
   };
 
-  function assetStudio(enabled: boolean, contributionIds = ["asset-studio.editor"], permissions: MachinePluginStateMsg["manifest"]["permissions"] = ["network", "storage", "downloads"]): MachinePluginStateMsg {
+  function assetStudio(enabled: boolean, contributionIds = ["cadre.asset-studio.editor"], permissions: MachinePluginStateMsg["manifest"]["permissions"] = ["network", "storage", "downloads"]): MachinePluginStateMsg {
     return {
       manifest: {
-        id: "asset-studio",
+        id: "cadre.asset-studio",
         name: "Asset Studio",
         version: "0.1.0",
         engines: { cadre: "*" },
@@ -455,7 +455,7 @@ describe("PluginFrameController", () => {
     expect(controller.frame).toBe(frames()[0]);
     expect(frames()[0]!.getAttribute("sandbox")).toBe("allow-scripts allow-downloads");
     // Exactly the file the manifest names, from the machine the tab is bound to, once.
-    expect(source.reads).toEqual([`m-1 asset-studio ${ENTRY}`]);
+    expect(source.reads).toEqual([`m-1 cadre.asset-studio ${ENTRY}`]);
     expect(rejected).toEqual([]);
     controller.dispose();
   });
@@ -486,7 +486,7 @@ describe("PluginFrameController", () => {
     // the frame's URL -- and not the package's document either, which the CSP would refuse to run.
     expect(iframe.srcdoc).toBe(LOADER_DOC);
     expect(iframe.getAttribute("src")).toBeNull();
-    expect(iframe.getAttribute("title")).toBe("asset-studio");
+    expect(iframe.getAttribute("title")).toBe("cadre.asset-studio");
     expect(iframe.srcdoc).not.toContain(ENTRY);
     // The package's document reaches the loader as a message, on load, before any `init`.
     const loaded = await loadFrame(iframe);
@@ -513,7 +513,7 @@ describe("PluginFrameController", () => {
     expect(iframe.dataset.cadrePluginDocument).toBe("loading");
     loaderAnswers(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE });
     expect(posted).toHaveLength(1);
-    expect(posted[0]).toMatchObject({ type: "cadre-plugin-bridge.init", pluginId: "asset-studio" });
+    expect(posted[0]).toMatchObject({ type: "cadre-plugin-bridge.init", pluginId: "cadre.asset-studio" });
     expect(iframe.dataset.cadrePluginDocument).toBe("loaded");
     controller.dispose();
   });
@@ -550,7 +550,7 @@ describe("PluginFrameController", () => {
   });
 
   it("grants allow-downloads only to a plugin whose manifest declares the downloads permission", async () => {
-    setMachinePlugins("m-1", [assetStudio(true, ["asset-studio.editor"], ["network", "storage"])]);
+    setMachinePlugins("m-1", [assetStudio(true, ["cadre.asset-studio.editor"], ["network", "storage"])]);
     const { controller, frames } = mount();
     controller.setTarget(TARGET);
     await settle();
@@ -775,7 +775,7 @@ describe("PluginFrameController", () => {
     await settle();
     expect(frames()).toHaveLength(1);
 
-    setMachinePlugins("m-1", [assetStudio(true, ["asset-studio.other"])]);
+    setMachinePlugins("m-1", [assetStudio(true, ["cadre.asset-studio.other"])]);
     expect(frames()).toHaveLength(0);
     expect(shown.at(-1)).toEqual({ kind: "gone", reason: "disabled" });
     expect(rejected).toEqual([]);
@@ -881,7 +881,7 @@ describe("PluginFrameController", () => {
   */
   it("asks the runtime seam per call, so a role change lands without the tab being rebuilt", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: async () => ({ ok: true }),
       requiresWrite: true,
     });
@@ -914,7 +914,7 @@ describe("PluginFrameController", () => {
 
   it("refuses a mutating call when no runtime is installed at all", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: async () => ({ ok: true }),
       requiresWrite: true,
     });
@@ -935,7 +935,7 @@ describe("PluginFrameController", () => {
 
   it("revokes the channel it granted when the roster disables the plugin, and again on clear", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", { handler: async () => ({ ok: true }) });
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => ({ ok: true }) });
     installRuntime(() => true);
     const { controller, host } = mountInDocument();
     controller.setTarget(TARGET);
@@ -972,7 +972,7 @@ describe("PluginFrameController", () => {
   */
   it("rebuilds the frame when its document reloads, so a re-parented pane is not dead for good", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", { handler: async () => ({ ok: true }) });
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => ({ ok: true }) });
     installRuntime(() => true);
     const { controller, host } = mountInDocument();
     controller.setTarget(TARGET);
@@ -1094,8 +1094,8 @@ describe("PluginFrameController against the plugin frame loader", () => {
   });
 
   const TARGET: PluginFrameTarget = {
-    pluginId: "asset-studio",
-    contributionId: "asset-studio.editor",
+    pluginId: "cadre.asset-studio",
+    contributionId: "cadre.asset-studio.editor",
     sessionId: "s-1",
     machineId: "m-1",
   };
@@ -1103,12 +1103,12 @@ describe("PluginFrameController against the plugin frame loader", () => {
   function assetStudio(enabled: boolean): MachinePluginStateMsg {
     return {
       manifest: {
-        id: "asset-studio",
+        id: "cadre.asset-studio",
         name: "Asset Studio",
         version: "0.1.0",
         engines: { cadre: "*" },
         permissions: ["network", "storage"],
-        contributions: [{ kind: "editor" as const, id: "asset-studio.editor", title: "Asset Studio", entry: ENTRY, scope: { min: "project", max: "session" } }],
+        contributions: [{ kind: "editor" as const, id: "cadre.asset-studio.editor", title: "Asset Studio", entry: ENTRY, scope: { min: "project", max: "session" } }],
       },
       enabled,
     };

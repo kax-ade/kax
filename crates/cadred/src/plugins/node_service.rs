@@ -309,8 +309,8 @@ mod tests {
         PluginCall {
             r#type: PluginCall::TYPE.to_string(),
             context: PluginContextRef { workspace_path: None, machine_id: "m1".into(), session_id: Some("s1".into()) },
-            plugin_id: "ui-studio".into(),
-            contribution_id: "ui-studio.editor".into(),
+            plugin_id: "cadre.ui-studio".into(),
+            contribution_id: "cadre.ui-studio.editor".into(),
             instance_id: Some("tab-1".into()),
             method: method.into(),
             params: Some(params),
@@ -325,12 +325,12 @@ mod tests {
     }
 
     /// A hand-written spec standing in for a manifest: three reads, one write, and one method that
-    /// asks for the plugin's secrets -- which the real ui-studio manifest has no example of.
+    /// asks for the plugin's secrets -- which the real cadre.ui-studio manifest has no example of.
     fn spec() -> ServiceSpec {
         ServiceSpec {
-            plugin_id: "ui-studio".into(),
+            plugin_id: "cadre.ui-studio".into(),
             name: "UI Studio".into(),
-            contribution_ids: vec!["ui-studio.service".into(), "ui-studio.editor".into()],
+            contribution_ids: vec!["cadre.ui-studio.service".into(), "cadre.ui-studio.editor".into()],
             methods: [
                 ("scene.list", false, false),
                 ("layout.list", false, false),
@@ -367,7 +367,7 @@ mod tests {
     #[tokio::test]
     async fn a_read_is_framed_with_the_configured_settings_and_the_workspace_and_no_secret() {
         let dir = temp_dir("read");
-        std::fs::write(dir.join("ui-studio.json"), r#"{"godotPath":"/opt/godot","renderTimeoutMs":"45000"}"#).unwrap();
+        std::fs::write(dir.join("cadre.ui-studio.json"), r#"{"godotPath":"/opt/godot","renderTimeoutMs":"45000"}"#).unwrap();
         let router = router(&dir, Some(Role::Owner));
         let wire = Arc::new(Wire::default());
         router.handle(call("scene.list", serde_json::json!({ "projectId": "p1" })), wire.clone()).await;
@@ -428,13 +428,13 @@ mod tests {
         assert_eq!(result["error"]["message"], "UI Studio has no 'readDownload' endpoint.");
         let foreign = Arc::new(Wire::default());
         let mut other = call("status", serde_json::json!({}));
-        other.plugin_id = "asset-studio".into();
+        other.plugin_id = "cadre.asset-studio".into();
         router.handle(other, foreign.clone()).await;
         assert_eq!(result_of(&foreign)["error"]["denial"], "no-policy");
         assert_eq!(result_of(&foreign)["error"]["message"], "That call is not addressed to UI Studio.");
         let contribution = Arc::new(Wire::default());
         let mut unknown = call("status", serde_json::json!({}));
-        unknown.contribution_id = "ui-studio.widget".into();
+        unknown.contribution_id = "cadre.ui-studio.widget".into();
         router.handle(unknown, contribution.clone()).await;
         assert_eq!(result_of(&contribution)["error"]["denial"], "no-policy");
         assert_eq!(result_of(&contribution)["error"]["message"], "UI Studio has no such contribution.");
@@ -448,7 +448,7 @@ mod tests {
         let dir = temp_dir("secrets");
         crate::paths::write_plugin_secrets(
             &dir,
-            "ui-studio",
+            "cadre.ui-studio",
             &[("apiKey".to_string(), Some("sk-1".to_string()))].into_iter().collect(),
         )
         .unwrap();
@@ -462,18 +462,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The shipped ui-studio manifest is the proof that the router is generic: its 27 methods and
+    /// The shipped cadre.ui-studio manifest is the proof that the router is generic: its 27 methods and
     /// 11 writes used to be constants in `ui_studio.rs`, and now they are read.
     #[test]
     fn a_spec_is_read_from_a_manifests_service_contribution() {
         let manifest: PluginManifest = serde_json::from_str(include_str!("../../../../plugins/ui-studio/manifest.json")).unwrap();
-        let spec = ServiceSpec::from_manifest(&manifest).expect("ui-studio declares a node service");
-        assert_eq!(spec.plugin_id, "ui-studio");
+        let spec = ServiceSpec::from_manifest(&manifest).expect("cadre.ui-studio declares a node service");
+        assert_eq!(spec.plugin_id, "cadre.ui-studio");
         assert_eq!(spec.name, "UI Studio");
-        assert_eq!(spec.contribution_ids, ["ui-studio.editor", "ui-studio.service"]);
+        assert_eq!(spec.contribution_ids, ["cadre.ui-studio.editor", "cadre.ui-studio.service"]);
         assert_eq!(spec.methods.len(), 27);
         assert_eq!(spec.methods.iter().filter(|m| m.write).count(), 11);
-        assert!(spec.methods.iter().all(|m| !m.secrets), "ui-studio asks for no secrets");
+        assert!(spec.methods.iter().all(|m| !m.secrets), "cadre.ui-studio asks for no secrets");
         assert_eq!(spec.access_of("design.export"), FsAccess::Write);
         assert_eq!(spec.access_of("scene.preview"), FsAccess::Read);
         assert_eq!(spec.access_of("no.such.method"), FsAccess::Read, "an unknown method is admitted as a read and refused by name in dispatch");

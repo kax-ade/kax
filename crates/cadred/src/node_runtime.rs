@@ -239,15 +239,47 @@ pub fn managed_binary(install_dir: &Path) -> PathBuf {
 
 /// Fetches the two files an install needs. A trait so the install path is testable against a
 /// served fixture rather than nodejs.org.
+///
+/// It has grown a second method because the **plugin registry redirects** and nodejs.org does not:
+/// see [`Downloader::fetch_following_redirects`].
 #[async_trait::async_trait]
 pub trait Downloader: Send + Sync {
     async fn fetch(&self, url: &str, max_bytes: usize) -> std::io::Result<Vec<u8>>;
+
+    /// The same `GET`, following a redirect chain rather than reporting the `3xx` as a failure.
+    ///
+    /// Two methods rather than one, and the split is on purpose. Every caller of [`Self::fetch`]
+    /// addresses the bytes directly and a `3xx` there is a misconfiguration worth reporting; the
+    /// registry's `…/versions/{v}/download` route answers `302` to a presigned object-store URL by
+    /// design, because a presigned URL expires and must not sit inside a cacheable JSON document.
+    /// Giving `fetch` the redirect would have made every existing caller start following one, which
+    /// nothing asked for.
+    ///
+    /// # The default implementation, and why it is the right one for a fake
+    ///
+    /// It delegates to [`Self::fetch`], so an implementation that serves bytes for a URL -- every
+    /// test double in this workspace -- needs no second answer to "what is at this URL". The
+    /// redirect handling that a real chain needs lives in
+    /// [`crate::http::DaemonHttpTransport::download_following_redirects`], which overrides this,
+    /// and is tested there against a socket that really answers `302`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::fetch`], plus whatever the implementation refuses about the chain itself.
+    async fn fetch_following_redirects(&self, url: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+        self.fetch(url, max_bytes).await
+    }
 }
 
 #[async_trait::async_trait]
 impl Downloader for DaemonHttpTransport {
     async fn fetch(&self, url: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
         self.download(url, DownloadLimits { max_bytes, timeout: DOWNLOAD_TIMEOUT }).await
+    }
+
+    async fn fetch_following_redirects(&self, url: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+        self.download_following_redirects(url, DownloadLimits { max_bytes, timeout: DOWNLOAD_TIMEOUT })
+            .await
     }
 }
 

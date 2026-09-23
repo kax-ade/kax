@@ -75,7 +75,7 @@ function harness(format = "glb", animated = true, pending?: Promise<Model>) {
   };
   let client!: Client;
   browser.__ModuleLoader__ = { load: ({ factory }) => { client = factory(() => undefined); } };
-  new Function("window", patchUpstream("3d-previewer", clientSource))(browser);
+  new Function("window", patchUpstream("cadre.3d-previewer", clientSource))(browser);
   const container = document.createElement("div") as Viewer;
   document.body.appendChild(container);
   viewers.push(container);

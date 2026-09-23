@@ -1159,7 +1159,7 @@ mod tests {
                 panic!("enabled local service was refused: {message}");
             }
         }
-        // The seven real manifests in a fixture root: the roster must hold godot-play for the enable
+        // The seven real manifests in a fixture root: the roster must hold cadre.godot-play for the enable
         // to be accepted, and the checkout's own `plugins/` only does once the packages are built.
         let (_, roots) = crate::plugins::test_support::fixture("host-native-service");
         let disconnected = Arc::new(Mutex::new(Vec::new()));
@@ -1170,10 +1170,10 @@ mod tests {
         });
         let host = host_with(Arc::new(Mutex::new(0)));
         let shared = Arc::new(crate::plugins::PluginsShared::with_roots(roots.clone(), host.manager.clone())
-            .with_service("godot-play", service));
+            .with_service("cadre.godot-play", service));
         let host = host.with_plugins(shared);
-        crate::plugins::PluginsStore::with_roots(roots).set_enabled("godot-play", true).unwrap();
-        assert!(host.plugin_enabled("godot-play"));
+        crate::plugins::PluginsStore::with_roots(roots).set_enabled("cadre.godot-play", true).unwrap();
+        assert!(host.plugin_enabled("cadre.godot-play"));
         let call = cadre_protocol::generated::PluginCall {
             r#type: "plugin.call".to_owned(),
             context: cadre_protocol::generated::PluginContextRef {
@@ -1181,8 +1181,8 @@ mod tests {
                 session_id: Some("session-native".to_owned()),
                 workspace_path: None,
             },
-            plugin_id: "godot-play".to_owned(),
-            contribution_id: "godot-play.service".to_owned(),
+            plugin_id: "cadre.godot-play".to_owned(),
+            contribution_id: "cadre.godot-play.service".to_owned(),
             instance_id: Some("tab-native".to_owned()),
             method: "run.surface".to_owned(),
             params: Some(serde_json::json!({"runId": "run-native"})),
@@ -1206,7 +1206,7 @@ mod tests {
     /// service and no router attached (this fixture attaches none, standing for a `daemon` service
     /// this build lacks); a roster plugin with no service at all; and a plugin the roster does not
     /// hold -- which is where a package that failed to load lands (`broken`, not `packages`), and so
-    /// the case an unbuilt checkout's ui-studio actually hits. A host with no shared state at all
+    /// the case an unbuilt checkout's cadre.ui-studio actually hits. A host with no shared state at all
     /// says the last of the three about everything it does not route.
     #[tokio::test]
     async fn a_local_call_nothing_routed_is_refused_rather_than_dropped() {
@@ -1238,11 +1238,11 @@ mod tests {
             assert_eq!(error.plugin_id, plugin_id);
             error.message.clone()
         };
-        assert_eq!(refusal(&host, "ui-studio", "ui-studio.editor"), "This machine cannot run UI Studio.");
-        assert_eq!(refusal(&host, "desktop-pet", "desktop-pet.widget"), "This machine cannot run Desktop Pet.");
+        assert_eq!(refusal(&host, "cadre.ui-studio", "cadre.ui-studio.editor"), "This machine cannot run UI Studio.");
+        assert_eq!(refusal(&host, "cadre.desktop-pet", "cadre.desktop-pet.widget"), "This machine cannot run Desktop Pet.");
         assert_eq!(refusal(&host, "no-such-plugin", "no-such-plugin.editor"), "This machine has no plugin \"no-such-plugin\".");
         let bare = host_with(Arc::new(Mutex::new(0)));
-        assert_eq!(refusal(&bare, "ui-studio", "ui-studio.editor"), "This machine has no plugin \"ui-studio\".");
+        assert_eq!(refusal(&bare, "cadre.ui-studio", "cadre.ui-studio.editor"), "This machine has no plugin \"cadre.ui-studio\".");
     }
 
     /// **A bulk path nobody is told about is a bulk path that never runs.**
@@ -1327,7 +1327,7 @@ mod tests {
     #[test]
     fn a_plugin_write_replies_to_its_caller_and_broadcasts_the_new_roster_to_every_window() {
         // Fixture roots, attached before `with_models` would discover the checkout's own `plugins/`:
-        // that root only holds asset-studio once `plugins/asset-studio/dist/` is built, and CI never
+        // that root only holds cadre.asset-studio once `plugins/asset-studio/dist/` is built, and CI never
         // builds it, so a host left to discover would refuse this write as an unknown plugin.
         let (state, roots) = crate::plugins::test_support::fixture("host-plugin-write");
         let registry = Arc::new(crate::adapters::create_adapter_registry());
@@ -1352,7 +1352,7 @@ mod tests {
             ClientCommand::MachinePluginsSetEnabledCmd(MachinePluginsSetEnabledCmd {
                 r#type: MachinePluginsSetEnabledCmd::TYPE.to_string(),
                 machine_id: "m-1".to_string(),
-                plugin_id: "asset-studio".to_string(),
+                plugin_id: "cadre.asset-studio".to_string(),
                 enabled: true,
                 request_id: Some("write-1".to_string()),
             }),
@@ -1369,7 +1369,7 @@ mod tests {
             panic!("expected one plugin roster broadcast, got {broadcast:?}")
         };
         assert_eq!((broadcast.request_id.as_deref(), broadcast.revision), (None, Some(1)));
-        assert!(broadcast.plugins.iter().any(|plugin| plugin.manifest.id == "asset-studio" && plugin.enabled));
+        assert!(broadcast.plugins.iter().any(|plugin| plugin.manifest.id == "cadre.asset-studio" && plugin.enabled));
     }
 
     /// The local socket streams a package file through the same `FsContext` `fs.readFile` uses:
@@ -1404,7 +1404,7 @@ mod tests {
         let read = cadre_protocol::generated::MachinePluginsAssetReadCmd {
             r#type: cadre_protocol::generated::MachinePluginsAssetReadCmd::TYPE.to_string(),
             machine_id: "m-1".to_string(),
-            plugin_id: "desktop-pet".to_string(),
+            plugin_id: "cadre.desktop-pet".to_string(),
             request_id: "a-1".to_string(),
             path: "icon.svg".to_string(),
         };

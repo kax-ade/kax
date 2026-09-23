@@ -23,9 +23,9 @@ use super::supervisor::{ServiceLocator, ServiceReply, Supervisor};
 use super::tokens::{DownloadToken, DownloadTokens, ServiceFacts, TokenCaller, TOKEN_TTL_MS};
 use super::{StudioError, StudioResult};
 
-pub const ASSET_STUDIO_PLUGIN_ID: &str = "asset-studio";
-pub const ASSET_STUDIO_SERVICE_CONTRIBUTION: &str = "asset-studio.service";
-pub const ASSET_STUDIO_EDITOR_CONTRIBUTION: &str = "asset-studio.editor";
+pub const ASSET_STUDIO_PLUGIN_ID: &str = "cadre.asset-studio";
+pub const ASSET_STUDIO_SERVICE_CONTRIBUTION: &str = "cadre.asset-studio.service";
+pub const ASSET_STUDIO_EDITOR_CONTRIBUTION: &str = "cadre.asset-studio.editor";
 /// `BinaryFrameHeader.type` for download content — the one binary stream this plugin has.
 pub const ASSET_STUDIO_DOWNLOAD_CHUNK: &str = "plugin.asset-studio.download.chunk";
 /// Under the relay's 1 MiB socket cap once base64-wrapped, with room for the envelope.
@@ -84,7 +84,7 @@ impl Default for StudioConfig {
 impl StudioConfig {
     #[must_use]
     pub fn read(state_dir: &Path) -> Self {
-        std::fs::read_to_string(state_dir.join("asset-studio.json"))
+        std::fs::read_to_string(state_dir.join("cadre.asset-studio.json"))
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default()
@@ -555,7 +555,7 @@ mod tests {
     fn the_config_defaults_and_hides_the_credential() {
         let dir = std::env::temp_dir().join(format!("cadre-studio-config-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("asset-studio.json"), r#"{"provider":"deterministic","maxBytes":1024}"#).unwrap();
+        std::fs::write(dir.join("cadre.asset-studio.json"), r#"{"provider":"deterministic","maxBytes":1024}"#).unwrap();
         let config = StudioConfig::read(&dir);
         assert_eq!((config.provider.as_str(), config.max_bytes, config.max_concurrent), ("deterministic", 1024, 2));
         let wire = config.for_service(true);

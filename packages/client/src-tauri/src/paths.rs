@@ -1027,8 +1027,8 @@ mod tests {
         fs::create_dir_all(root.join("leftover")).unwrap();
         fs::write(root.join("manifest.json"), "{}").unwrap();
         assert!(!any_child_has_manifest(&root), "a manifest at the root itself is not a package");
-        fs::create_dir_all(root.join("asset-studio")).unwrap();
-        fs::write(root.join("asset-studio").join("manifest.json"), "{}").unwrap();
+        fs::create_dir_all(root.join("cadre.asset-studio")).unwrap();
+        fs::write(root.join("cadre.asset-studio").join("manifest.json"), "{}").unwrap();
         assert!(any_child_has_manifest(&root));
         fs::remove_dir_all(&root).unwrap();
     }

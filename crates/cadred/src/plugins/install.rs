@@ -21,6 +21,16 @@
 //! whose service could never be reached is refused at install rather than answered "this machine
 //! cannot run it" forever after.
 //!
+//! # The three sources, and the one extra thing a registry install checks
+//!
+//! A `path` and a `url` source name the bytes; a `registry` source names a *plugin*, and has to
+//! resolve it -- read §4.3's version document, pick the asset for this platform (or `any`), follow
+//! the `302` the download route answers, and only then hand the bytes to the same path the other two
+//! take. [`fetch_from_registry`] is that, and the step it exists for is the **sha256 the registry
+//! published**: the archive comes from an object store, which is a different system with its own
+//! credentials, so a daemon that unpacked whatever arrived would run code on the strength of a
+//! bucket nobody here controls. Nothing is staged before the digest agrees.
+//!
 //! An archive's `manifest.json` is at its **root**, not under a wrapping directory: what is unpacked
 //! is the package directory itself, which is what `packages::bundled_package_dirs` reads and what the
 //! client's own package build (`scripts/build-plugin-packages.mjs`) produces. An archive with a
@@ -76,9 +86,9 @@ pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 /// Where a package is being installed from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallSource {
-    /// Resolve an id and version against a registry. **Refused in this release**: there is no
-    /// registry service yet. The variant exists so nothing has to change shape when there is one --
-    /// the wire already carries it (`PluginInstallSourceRegistry`).
+    /// Resolve an id and version against a registry: read the version document, pick the asset for
+    /// this platform, download it and **verify the digest the registry published** before anything
+    /// is unpacked. See [`fetch_from_registry`].
     Registry { registry: String, plugin_id: String, version: String },
     /// Download an archive from a URL a person pasted.
     Url(String),
@@ -264,15 +274,15 @@ impl PluginsShared {
     /// One sentence naming the plugin (once it is known) and what was wrong, for a person to read.
     /// Nothing is left behind by a refusal -- see the module docs for the order that guarantees it.
     pub async fn install(self: &Arc<Self>, source: InstallSource, deps: &InstallDeps) -> Result<InstallOutcome, String> {
-        // Before anything is claimed or fetched: there is nothing to resolve an id and a version
-        // against yet, and a half-answer here would read as a registry that is merely offline.
-        if let InstallSource::Registry { plugin_id, .. } = &source {
-            return Err(format!(
-                "{plugin_id} cannot be installed from a registry yet -- registry installs arrive with the plugin catalog; \
-                 install it from a URL or from a file on this machine for now"
-            ));
-        }
-        let claim = self.claim(format!("source:{}", source_key(&source)), None).await;
+        // A registry source is the one shape that names its plugin before anything is fetched, so
+        // the claim carries the id and `installing()` can report it -- which is what that method's
+        // doc comment already promised. A URL and a path have nothing to report until a manifest
+        // has been read.
+        let announced = match &source {
+            InstallSource::Registry { plugin_id, .. } => Some(plugin_id.clone()),
+            _ => None,
+        };
+        let claim = self.claim(format!("source:{}", source_key(&source)), announced).await;
 
         let cap = deps.max_unpacked_bytes;
         let fetched = self.fetch(&source, deps).await?;
@@ -300,6 +310,21 @@ impl PluginsShared {
         };
         let plugin_id = manifest.id.clone();
         let version = manifest.version.clone();
+
+        // A registry install asked for one plugin at one version, and **the archive's own manifest
+        // is what this package is** -- the document [`fetch_from_registry`] read is only the
+        // registry's account of it. So the two are compared once more here, against the bytes that
+        // were actually unpacked: a registry that answers an honest document and serves a different
+        // archive would otherwise land some other plugin under the id the caller asked for, with a
+        // `registry` provenance record saying it came from there. Both values are grammar-checked
+        // above, so echoing them is safe.
+        if let InstallSource::Registry { plugin_id: asked, version: asked_version, .. } = &source {
+            if &plugin_id != asked || &version != asked_version {
+                return Err(format!(
+                    "this registry served {plugin_id} {version} when {asked} {asked_version} was asked for"
+                ));
+            }
+        }
 
         // A `daemon` service is bound to a router compiled into this binary; a package declaring one
         // that this build has no router for would install and then refuse every call it is sent.
@@ -474,7 +499,9 @@ impl PluginsShared {
     async fn fetch(&self, source: &InstallSource, deps: &InstallDeps) -> Result<Fetched, String> {
         let cap = deps.max_archive_bytes;
         match source {
-            InstallSource::Registry { .. } => unreachable!("a registry source is refused before it is fetched"),
+            InstallSource::Registry { registry, plugin_id, version } => {
+                fetch_from_registry(registry, plugin_id, version, deps).await
+            }
             InstallSource::Url(url) => {
                 let bytes = deps
                     .downloader
@@ -495,6 +522,266 @@ impl PluginsShared {
                     .map_err(|err| format!("this package could not be read: {err}"))?
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The registry
+// ---------------------------------------------------------------------------------------------
+
+/// Where §4.3's routes live under a registry's base URL.
+///
+/// A third copy of one string -- the client holds `PLUGIN_REGISTRY_ROUTE_PREFIX` and the service
+/// holds `registry.RoutePrefix` -- because it is a *route table* rather than a payload, and nothing
+/// in the generated protocol carries one. The three are pinned to each other by the end-to-end run
+/// in plan 3 Task 13, which is the only thing that can compare them.
+const REGISTRY_ROUTE_PREFIX: &str = "/registry/v1";
+
+/// The most a version document may be.
+///
+/// The manifest is nearly all of it and the manifest schema bounds nothing, so this is generous --
+/// and it is still three orders of magnitude below [`MAX_ARCHIVE_BYTES`], which matters: this
+/// response is read *before* anything about the registry has been verified, so it is the one place
+/// an unauthenticated server could ask this daemon to allocate.
+const MAX_VERSION_DOCUMENT_BYTES: usize = 1024 * 1024;
+
+/// `GET /registry/v1/plugins/{id}/versions/{version}` as this module reads it.
+///
+/// Deliberately a *narrow* view of §4.3's document: the fields the install decides on, and nothing
+/// else. Unknown keys are ignored, which is the additive-compatibility policy the whole protocol
+/// rests on -- a registry that adds a field must not break every daemon in the field.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegistryVersion {
+    id: String,
+    version: String,
+    /// The manifest **as the registry describes it**, which is not the one that gets installed --
+    /// the archive carries that. Read only to catch a registry answering about a different package
+    /// than the one asked for; see [`PluginsShared::install`] for the check on the real one.
+    #[serde(default)]
+    manifest: RegistryManifestHead,
+    #[serde(default)]
+    assets: Vec<RegistryAsset>,
+}
+
+/// The two fields of a published manifest this module compares against the request.
+#[derive(Default, serde::Deserialize)]
+struct RegistryManifestHead {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    version: String,
+}
+
+/// One platform's archive, as the version document lists it.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegistryAsset {
+    platform: String,
+    sha256: String,
+    /// **The download route, not a presigned URL** -- root-relative, and answered with a `302` to
+    /// the object store. §4.3 puts the route here on purpose: a presigned URL expires, and this
+    /// document is cacheable for five minutes, so a document carrying one would hand out links that
+    /// had already died. [`registry_download_url`] is what turns it into something to fetch.
+    url: String,
+}
+
+/// Resolve a plugin id and version against a registry, and bring back an archive that **matches the
+/// digest the registry published for it**.
+///
+/// # The order, and why each step is where it is
+///
+/// 1. The id and the version are held to their grammars *before* a URL is built: both become path
+///    segments in the request, and one of them becomes a directory name later.
+/// 2. The base URL is normalised and refused if it is not `http(s)` with a host -- the client's own
+///    `normalizeBase` rule, so a registry setting that works in the Store works here.
+/// 3. The version document is read under [`MAX_VERSION_DOCUMENT_BYTES`], not the archive cap.
+/// 4. **The document is compared to the request.** A registry that answers about a different plugin
+///    or a different version is refused rather than trusted to be honest about what it then serves.
+/// 5. The asset for this platform, else the `any` one. The *daemon* falls back, never the server:
+///    only this side knows whether a package with no native build is installable here, and a
+///    server-side fallback would hand a `win32-x64` caller a generic archive it never asked for.
+/// 6. The asset URL is required to be root-relative under [`REGISTRY_ROUTE_PREFIX`], so the fetch
+///    stays on the registry the caller configured. The `302` it answers may leave that host -- it
+///    must, the object store is elsewhere -- and that is safe because the request carries no
+///    credential and because of step 7.
+/// 7. **The digest is verified before the bytes go anywhere.** This is the whole point of the
+///    exercise: the object store is a separate system with its own credentials and its own blast
+///    radius, and without this check a compromised bucket runs code with the daemon's authority.
+///    The bytes are hashed here and dropped on a mismatch -- nothing is written, staged or recorded,
+///    because nothing has happened yet.
+///
+/// # Errors
+///
+/// One sentence for a person, naming the plugin. It may echo the **registry URL the caller sent**
+/// (theirs already, exactly as `InstallSource::Path` echoes their path) and the id and version they
+/// asked for, but nothing the registry said is repeated back untruncated -- a refusal travels to
+/// whoever asked, and a remote server does not get to choose what it says.
+async fn fetch_from_registry(
+    registry: &str,
+    plugin_id: &str,
+    version: &str,
+    deps: &InstallDeps,
+) -> Result<Fetched, String> {
+    if !packages::is_plugin_id(plugin_id) {
+        return Err(format!("{plugin_id:?} is not a plugin id"));
+    }
+    if !is_version(version) {
+        return Err(format!("{plugin_id}'s version {version:?} is not a version"));
+    }
+    let base = registry_base(registry)?;
+    let document_url = format!("{base}{REGISTRY_ROUTE_PREFIX}/plugins/{plugin_id}/versions/{version}");
+    let raw = deps
+        .downloader
+        .fetch(&document_url, MAX_VERSION_DOCUMENT_BYTES)
+        .await
+        .map_err(|err| format!("{plugin_id} {version} could not be resolved against {base}: {err}"))?;
+    let document: RegistryVersion = serde_json::from_slice(&raw)
+        .map_err(|err| format!("{base} answered something about {plugin_id} this daemon cannot read: {err}"))?;
+
+    // Step 4. Both halves: the document's own id/version, and the manifest it carries. A registry
+    // that has one of the two right and the other wrong is a registry to stop talking to.
+    if document.id != plugin_id
+        || document.version != version
+        || document.manifest.id != plugin_id
+        || document.manifest.version != version
+    {
+        return Err(format!(
+            "{base} answered with {} {} when {plugin_id} {version} was asked for",
+            quoted(&document.id),
+            quoted(&document.version)
+        ));
+    }
+
+    let asset = document
+        .assets
+        .iter()
+        .find(|asset| asset.platform == deps.platform)
+        .or_else(|| document.assets.iter().find(|asset| asset.platform == "any"))
+        .ok_or_else(|| {
+            format!(
+                "{plugin_id} {version} has no build for {} and none for any platform",
+                deps.platform
+            )
+        })?;
+    if !is_sha256_hex(&asset.sha256) {
+        return Err(format!("{base} published no usable digest for {plugin_id} {version}"));
+    }
+    let download_url = registry_download_url(&base, &asset.url)
+        .ok_or_else(|| format!("{base} answered with a download link for {plugin_id} this daemon will not follow"))?;
+
+    let bytes = deps
+        .downloader
+        .fetch_following_redirects(&download_url, usize::try_from(deps.max_archive_bytes).unwrap_or(usize::MAX))
+        .await
+        .map_err(|err| format!("{plugin_id} {version} could not be downloaded from {base}: {err}"))?;
+    // On the bytes actually read, as the URL and path sources do: a downloader is asked for a cap
+    // and a cap is not a promise.
+    if bytes.len() as u64 > deps.max_archive_bytes {
+        return Err(over_cap(deps.max_archive_bytes));
+    }
+
+    // Step 7, before `bytes` is handed to anything at all.
+    let digest = crate::node_runtime::sha256_hex(&bytes);
+    if !digest.eq_ignore_ascii_case(&asset.sha256) {
+        return Err(format!(
+            "{plugin_id} {version} does not match the sha256 {base} published for it \
+             ({} was published, {digest} arrived), so nothing was installed",
+            asset.sha256.to_ascii_lowercase()
+        ));
+    }
+
+    let named = Path::new(url_path(&download_url));
+    let kind = ArchiveKind::detect(named, &bytes).ok_or_else(not_an_archive)?;
+    Ok(Fetched::Archive { bytes, kind })
+}
+
+/// `https://host[:port][/prefix]` with trailing slashes removed, or why this is not a registry URL.
+///
+/// The client's `normalizeBase` (`packages/client/src/plugins/registryClient.ts`) in Rust, and
+/// deliberately the same rule: a registry URL a person typed into Settings › Connection is accepted
+/// by the Store and then sent here, so a base one half admits and the other refuses is a setting
+/// that browses and will not install.
+///
+/// A query or a fragment is refused rather than dropped, because a base carrying either would put
+/// the route path *after* it and address something nobody meant.
+///
+/// # `user:password@` is refused, and the refusal does not repeat it
+///
+/// An independent review found this: a base is interpolated into **every** refusal below -- a
+/// timeout, a `404`, a malformed document, a digest mismatch -- and those sentences travel to
+/// whoever asked, who over a relay may be a collaborator who never typed the URL. `installed.json`
+/// already scrubs a credential out of a recorded URL ([`scrub_url`]) for exactly that reason, and a
+/// refusal is if anything more widely read than the index.
+///
+/// So userinfo is refused outright rather than scrubbed, and there is nothing lost by that:
+/// `crate::http`'s `parse` never strips userinfo, so `https://user:pw@host` is handed to
+/// `TcpStream::connect` verbatim and does not resolve. A registry URL carrying a credential has
+/// never worked here; this says so at the point a person can fix it. The refusal prints the
+/// **scrubbed** URL, because a message about a credential must not be where the credential ends up.
+fn registry_base(registry: &str) -> Result<String, String> {
+    let refused = || format!("{:?} is not an http(s) registry URL", scrub_url(registry.trim()));
+    let trimmed = registry.trim().trim_end_matches('/');
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .ok_or_else(refused)?;
+    // A host, and nothing in the whole URL that would make the join address something else.
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    if host_end == 0
+        || trimmed.contains(['?', '#'])
+        || trimmed.chars().any(char::is_whitespace)
+        || trimmed.contains("..")
+        // Userinfo, in the authority: see the doc comment.
+        || rest[..host_end].contains('@')
+    {
+        return Err(refused());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// The URL to fetch an asset from, or `None` if this is not a link this daemon will follow.
+///
+/// The registry answers a **root-relative** path under [`REGISTRY_ROUTE_PREFIX`] (`catalog.go`'s
+/// `downloadURL`), and that is the only shape accepted -- so the request goes to the registry the
+/// caller configured and nowhere else. Everything else is refused rather than followed: an absolute
+/// URL to another origin, a scheme-relative `//host/...`, a `\` (which some URL parsers read as a
+/// separator and some do not), and any `..` that would climb out of the route prefix.
+///
+/// This is not the same question as the redirect the download then follows. That one *may* leave the
+/// host, because the object store is a different service; what must not happen is this daemon
+/// choosing a different **origin** on the strength of a JSON field, which is a server-side request
+/// forgery seam in anything that reaches a private network.
+fn registry_download_url(base: &str, asset_url: &str) -> Option<String> {
+    let prefix = format!("{REGISTRY_ROUTE_PREFIX}/");
+    if !asset_url.starts_with(&prefix)
+        || asset_url.contains("..")
+        || asset_url.contains('\\')
+        || asset_url.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    Some(format!("{base}{asset_url}"))
+}
+
+/// 64 lower- or upper-case hex digits: the shape of the digest §4.3 publishes.
+///
+/// Checked as a shape before it is compared, so a registry answering `""` or `"unknown"` is a
+/// refusal rather than a comparison that could never match -- the two are different diagnoses and
+/// only one of them is the publisher's fault.
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// A remote string on its way into a refusal a person reads: quoted, and clipped to 64 characters.
+///
+/// A registry is not trusted to be brief or to be text. The clip is on `char_indices` rather than
+/// on bytes so a multi-byte character cannot be cut in half.
+fn quoted(value: &str) -> String {
+    match value.char_indices().nth(64) {
+        Some((at, _)) => format!("{:?}...", &value[..at]),
+        None => format!("{value:?}"),
     }
 }
 
@@ -898,7 +1185,13 @@ fn source_name(source: &InstallSource) -> &'static str {
 fn fetched_url(source: &InstallSource) -> Option<String> {
     match source {
         InstallSource::Url(url) => Some(scrub_url(url)),
-        _ => None,
+        // The **registry**, not the download link. That is the provenance a person can act on -- it
+        // is what an update check re-reads and what "where did this come from" means for a package
+        // resolved by id and version -- while the link is a route derived from the two fields
+        // beside it in the same record. Scrubbed for [`scrub_url`]'s reason: a private registry
+        // carries its credential in `user:password@`.
+        InstallSource::Registry { registry, .. } => Some(scrub_url(registry)),
+        InstallSource::Path(_) => None,
     }
 }
 
@@ -1038,7 +1331,7 @@ pub(crate) mod tests {
         tar_gz(&node_service_files(&manifest))
     }
 
-    /// The `service` contribution ui-studio's real manifest declares, in miniature: a `node` runtime,
+    /// The `service` contribution cadre.ui-studio's real manifest declares, in miniature: a `node` runtime,
     /// an entry under `service/`, and the method list the generic router admits calls from.
     fn node_service_contribution() -> serde_json::Value {
         serde_json::json!({
@@ -1156,6 +1449,375 @@ pub(crate) mod tests {
                 return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "too large"));
             }
             Ok(self.body.clone())
+        }
+    }
+
+    /// Serves a body **per URL**, and a 404-shaped refusal for anything it was not given.
+    ///
+    /// The registry path is two requests to two URLs -- the version document, then the download
+    /// route -- so [`FakeDownloader`]'s one-body-for-everything is no use to it: a fake that
+    /// answered the archive to the document read would test nothing about resolution. Keyed on the
+    /// exact URL, which makes the URLs themselves part of what the cases assert.
+    pub(crate) struct ScriptedDownloader {
+        routes: std::collections::HashMap<String, Vec<u8>>,
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl ScriptedDownloader {
+        fn new(routes: Vec<(String, Vec<u8>)>) -> Arc<Self> {
+            Arc::new(Self { routes: routes.into_iter().collect(), asked: std::sync::Mutex::new(Vec::new()) })
+        }
+
+        fn asked(&self) -> Vec<String> {
+            self.asked.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Downloader for ScriptedDownloader {
+        async fn fetch(&self, url: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+            self.asked.lock().unwrap().push(url.to_string());
+            let Some(body) = self.routes.get(url) else {
+                // The shape `DaemonHttpTransport::download` reports a 404 with, so a case asserting
+                // on the sentence is asserting on the real one.
+                return Err(std::io::Error::other(format!("{url} answered HTTP 404")));
+            };
+            if body.len() > max_bytes {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "too large"));
+            }
+            Ok(body.clone())
+        }
+    }
+
+    /// `http://registry.test` -- a base with no trailing slash, which is the shape the client's
+    /// `normalizeBase` hands over.
+    const REGISTRY: &str = "http://registry.test";
+
+    fn version_document_url(plugin_id: &str, version: &str) -> String {
+        format!("{REGISTRY}{REGISTRY_ROUTE_PREFIX}/plugins/{plugin_id}/versions/{version}")
+    }
+
+    fn download_route(plugin_id: &str, version: &str, platform: &str) -> String {
+        format!("{REGISTRY_ROUTE_PREFIX}/plugins/{plugin_id}/versions/{version}/download?platform={platform}")
+    }
+
+    /// §4.3's version document for the fixture package, with the assets a case wants.
+    ///
+    /// `(platform, sha256, url)` per asset, spelled out rather than derived, so a case can publish a
+    /// digest that is deliberately wrong.
+    fn version_document(plugin_id: &str, version: &str, assets: &[(&str, String, String)]) -> Vec<u8> {
+        let mut manifest = fixture_manifest();
+        manifest["id"] = serde_json::json!(plugin_id);
+        manifest["version"] = serde_json::json!(version);
+        serde_json::json!({
+            "id": plugin_id,
+            "version": version,
+            "manifest": manifest,
+            "assets": assets.iter().map(|(platform, sha256, url)| serde_json::json!({
+                "platform": platform, "sha256": sha256, "sizeBytes": 1, "url": url,
+            })).collect::<Vec<_>>(),
+            "yanked": false,
+            "publishedAt": "2026-09-08T00:00:00Z",
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    /// The registry source for the fixture at 1.0.0.
+    fn registry_source() -> InstallSource {
+        InstallSource::Registry {
+            registry: REGISTRY.to_string(),
+            plugin_id: "hello-frame".to_string(),
+            version: "1.0.0".to_string(),
+        }
+    }
+
+    /// A registry install: two requests, the digest the registry published, and the provenance the
+    /// record keeps.
+    ///
+    /// Both assets are offered -- this platform's and `any` -- carrying **different archives**, so
+    /// the assertion that the platform-specific one was taken cannot pass by accident. The `any`
+    /// archive is a different version of the same package, which is the only difference an installed
+    /// tree can be read back for.
+    #[tokio::test]
+    async fn a_registry_source_resolves_downloads_verifies_the_digest_and_records_its_provenance() {
+        let (state, shared) = shared_for("install-registry");
+        let mine = tar_gz(&files(None, &[]));
+        let generic = hello_frame_version_tgz("9.9.9");
+        let platform = current_platform();
+        let downloader = ScriptedDownloader::new(vec![
+            (
+                version_document_url("hello-frame", "1.0.0"),
+                version_document(
+                    "hello-frame",
+                    "1.0.0",
+                    &[
+                        ("any", crate::node_runtime::sha256_hex(&generic), download_route("hello-frame", "1.0.0", "any")),
+                        (
+                            platform.as_str(),
+                            crate::node_runtime::sha256_hex(&mine),
+                            download_route("hello-frame", "1.0.0", &platform),
+                        ),
+                    ],
+                ),
+            ),
+            (format!("{REGISTRY}{}", download_route("hello-frame", "1.0.0", "any")), generic),
+            (format!("{REGISTRY}{}", download_route("hello-frame", "1.0.0", &platform)), mine.clone()),
+        ]);
+        let deps = install_deps(Arc::clone(&downloader) as Arc<dyn Downloader>, &state, MAX_ARCHIVE_BYTES);
+
+        let outcome = shared.install(registry_source(), &deps).await.expect("installed");
+
+        assert_eq!(outcome, InstallOutcome { plugin_id: "hello-frame".into(), version: "1.0.0".into(), replaced: None });
+        // `assert_installed` insists on 1.0.0, so taking the `any` asset (9.9.9) fails here.
+        assert_installed(&state, &shared, "registry", Some(REGISTRY));
+        let record = paths::read_installed_plugins(&state).plugins.remove("hello-frame").expect("recorded");
+        assert_eq!(record.sha256.as_deref(), Some(crate::node_runtime::sha256_hex(&mine).as_str()));
+        assert_eq!(
+            downloader.asked(),
+            [
+                version_document_url("hello-frame", "1.0.0"),
+                format!("{REGISTRY}{}", download_route("hello-frame", "1.0.0", &platform)),
+            ],
+            "the version document, then this platform's asset -- and nothing else"
+        );
+    }
+
+    /// No build for this platform: the `any` asset is what an install falls back to, and the
+    /// **daemon** is what falls back. The registry's own `download` route answers 404 for a platform
+    /// it has no asset for rather than substituting one.
+    #[tokio::test]
+    async fn a_registry_version_with_only_an_any_asset_falls_back_to_it() {
+        let (state, shared) = shared_for("install-registry-any");
+        let archive = tar_gz(&files(None, &[]));
+        let downloader = ScriptedDownloader::new(vec![
+            (
+                version_document_url("hello-frame", "1.0.0"),
+                version_document(
+                    "hello-frame",
+                    "1.0.0",
+                    &[("any", crate::node_runtime::sha256_hex(&archive), download_route("hello-frame", "1.0.0", "any"))],
+                ),
+            ),
+            (format!("{REGISTRY}{}", download_route("hello-frame", "1.0.0", "any")), archive),
+        ]);
+        let deps = install_deps(downloader as Arc<dyn Downloader>, &state, MAX_ARCHIVE_BYTES);
+
+        shared.install(registry_source(), &deps).await.expect("installed from the any asset");
+
+        assert_installed(&state, &shared, "registry", Some(REGISTRY));
+    }
+
+    /// **The digest is the whole of the trust.** A registry says what the bytes are; an object store
+    /// serves them, with its own credentials and its own blast radius. Without this check a
+    /// compromised bucket runs code with the daemon's authority, so the refusal has to leave
+    /// *nothing* -- no package directory, no `installed.json` row, no staging directory, no enable
+    /// bit.
+    ///
+    /// The mismatch is a real archive under a wrong digest rather than junk, so the only thing that
+    /// can refuse it is the comparison: the bytes would otherwise unpack, validate and install.
+    #[tokio::test]
+    async fn a_registry_archive_that_does_not_match_the_published_digest_installs_nothing() {
+        let (state, shared) = shared_for("install-registry-digest");
+        let archive = tar_gz(&files(None, &[]));
+        let lie = "0".repeat(64);
+        let downloader = ScriptedDownloader::new(vec![
+            (
+                version_document_url("hello-frame", "1.0.0"),
+                version_document("hello-frame", "1.0.0", &[("any", lie.clone(), download_route("hello-frame", "1.0.0", "any"))]),
+            ),
+            (format!("{REGISTRY}{}", download_route("hello-frame", "1.0.0", "any")), archive.clone()),
+        ]);
+        let deps = install_deps(downloader as Arc<dyn Downloader>, &state, MAX_ARCHIVE_BYTES);
+        let before = world(&state, &shared);
+
+        let refused = shared.install(registry_source(), &deps).await.expect_err("the digest disagreed");
+
+        assert!(refused.contains("hello-frame") && refused.contains("sha256"), "{refused}");
+        assert!(refused.contains(&crate::node_runtime::sha256_hex(&archive)), "it says what arrived: {refused}");
+        assert!(!refused.contains(&state.display().to_string()), "no daemon path in it: {refused}");
+        assert!(!paths::plugin_package_dir(&state, "hello-frame", "1.0.0").exists(), "no package directory");
+        assert!(
+            !paths::read_installed_plugins(&state).plugins.contains_key("hello-frame"),
+            "and no installed.json row"
+        );
+        assert_eq!(staging_left(&state), Vec::<String>::new());
+        assert!(!crate::plugins::is_enabled(&state, "hello-frame"), "and nothing was enabled");
+        assert_eq!(world(&state, &shared), before, "nothing changed at all");
+    }
+
+    /// A version the registry does not have: refused by name, and nothing was downloaded.
+    #[tokio::test]
+    async fn a_registry_that_answers_404_refuses_by_name() {
+        let (state, shared) = shared_for("install-registry-404");
+        // Nothing is served, so the document read is the 404.
+        let downloader = ScriptedDownloader::new(Vec::new());
+        let deps = install_deps(Arc::clone(&downloader) as Arc<dyn Downloader>, &state, MAX_ARCHIVE_BYTES);
+        let before = world(&state, &shared);
+
+        let refused = shared.install(registry_source(), &deps).await.expect_err("no such version");
+
+        assert!(refused.contains("hello-frame") && refused.contains("1.0.0"), "{refused}");
+        assert!(refused.contains("404"), "the refusal keeps what the registry said: {refused}");
+        assert_eq!(downloader.asked(), [version_document_url("hello-frame", "1.0.0")], "it stopped there");
+        assert_eq!(world(&state, &shared), before);
+    }
+
+    /// **The client is not the only thing that can be wrong.** A registry that answers a document
+    /// about a different plugin, or a different version, is refused -- rather than trusted to be
+    /// honest about the archive it would then serve. Every field the document repeats is checked:
+    /// its own `id` and `version`, and the ones inside the manifest it carries.
+    #[tokio::test]
+    async fn a_registry_that_answers_about_another_id_or_version_is_refused() {
+        let archive = tar_gz(&files(None, &[]));
+        let digest = crate::node_runtime::sha256_hex(&archive);
+        let route = download_route("hello-frame", "1.0.0", "any");
+        // Each case: what the document claims, and the manifest's own two fields.
+        let cases: Vec<(&str, serde_json::Value)> = vec![
+            ("document-id", serde_json::json!({ "id": "other-plugin", "version": "1.0.0", "mid": "hello-frame", "mversion": "1.0.0" })),
+            ("document-version", serde_json::json!({ "id": "hello-frame", "version": "2.0.0", "mid": "hello-frame", "mversion": "1.0.0" })),
+            ("manifest-id", serde_json::json!({ "id": "hello-frame", "version": "1.0.0", "mid": "other-plugin", "mversion": "1.0.0" })),
+            ("manifest-version", serde_json::json!({ "id": "hello-frame", "version": "1.0.0", "mid": "hello-frame", "mversion": "2.0.0" })),
+        ];
+        for (case, claim) in cases {
+            let (state, shared) = shared_for(&format!("install-registry-{case}"));
+            let mut manifest = fixture_manifest();
+            manifest["id"] = claim["mid"].clone();
+            manifest["version"] = claim["mversion"].clone();
+            let document = serde_json::json!({
+                "id": claim["id"], "version": claim["version"], "manifest": manifest,
+                "assets": [{ "platform": "any", "sha256": digest, "sizeBytes": 1, "url": route }],
+                "yanked": false, "publishedAt": "2026-09-08T00:00:00Z",
+            });
+            let downloader = ScriptedDownloader::new(vec![
+                (version_document_url("hello-frame", "1.0.0"), document.to_string().into_bytes()),
+                (format!("{REGISTRY}{route}"), archive.clone()),
+            ]);
+            let deps = install_deps(Arc::clone(&downloader) as Arc<dyn Downloader>, &state, MAX_ARCHIVE_BYTES);
+            let before = world(&state, &shared);
+
+            let refused = shared.install(registry_source(), &deps).await.expect_err(case);
+
+            assert!(refused.contains("hello-frame") && refused.contains("1.0.0"), "{case}: {refused}");
+            assert!(refused.contains("asked for"), "{case}: {refused}");
+            assert_eq!(
+                downloader.asked(),
+                [version_document_url("hello-frame", "1.0.0")],
+                "{case}: the archive was never fetched"
+            );
+            assert_eq!(world(&state, &shared), before, "{case}: nothing changed");
+        }
+    }
+
+    /// An honest document over a **different archive** is refused too, and nothing is published.
+    ///
+    /// The document names `hello-frame 1.0.0` and publishes the digest of what it really serves, so
+    /// neither the document check nor the digest check can catch this -- the digest agrees, because
+    /// the registry is telling the truth about bytes that are the wrong package. What refuses it is
+    /// the comparison against the **archive's own manifest** after staging, and without that this
+    /// install would land some other plugin under the id the caller asked for.
+    #[tokio::test]
+    async fn a_registry_that_serves_a_different_package_than_it_described_publishes_nothing() {
+        let (state, shared) = shared_for("install-registry-swapped");
+        let other = hello_frame_version_tgz("9.9.9");
+        let route = download_route("hello-frame", "1.0.0", "any");
+        let downloader = ScriptedDownloader::new(vec![
+            (
+                version_document_url("hello-frame", "1.0.0"),
+                version_document("hello-frame", "1.0.0", &[("any", crate::node_runtime::sha256_hex(&other), route.clone())]),
+            ),
+            (format!("{REGISTRY}{route}"), other),
+        ]);
+        let deps = install_deps(downloader as Arc<dyn Downloader>, &state, MAX_ARCHIVE_BYTES);
+        let before = world(&state, &shared);
+
+        let refused = shared.install(registry_source(), &deps).await.expect_err("the archive is another version");
+
+        assert!(refused.contains("9.9.9") && refused.contains("1.0.0"), "{refused}");
+        assert!(refused.contains("asked for"), "{refused}");
+        assert!(!paths::plugins_dir(&state).join("hello-frame").exists(), "nothing was published");
+        assert_eq!(staging_left(&state), Vec::<String>::new());
+        assert_eq!(world(&state, &shared), before);
+    }
+
+    /// A version with no asset for this machine and no `any` either: refused by name, naming the
+    /// platform, before anything is downloaded.
+    #[tokio::test]
+    async fn a_registry_version_with_no_asset_for_this_platform_is_refused() {
+        let (state, shared) = shared_for("install-registry-platform");
+        // A platform that is in the grammar and is not this machine's, whichever machine this is.
+        let elsewhere = if current_platform() == "linux-arm64" { "darwin-x64" } else { "linux-arm64" };
+        let downloader = ScriptedDownloader::new(vec![(
+            version_document_url("hello-frame", "1.0.0"),
+            version_document(
+                "hello-frame",
+                "1.0.0",
+                &[(elsewhere, "a".repeat(64), download_route("hello-frame", "1.0.0", elsewhere))],
+            ),
+        )]);
+        let deps = install_deps(Arc::clone(&downloader) as Arc<dyn Downloader>, &state, MAX_ARCHIVE_BYTES);
+        let before = world(&state, &shared);
+
+        let refused = shared.install(registry_source(), &deps).await.expect_err("no asset here");
+
+        assert!(refused.contains("hello-frame") && refused.contains(&current_platform()), "{refused}");
+        assert_eq!(downloader.asked().len(), 1, "nothing was downloaded");
+        assert_eq!(world(&state, &shared), before);
+    }
+
+    /// The two remote-controlled strings in the whole flow -- the base URL and the asset link -- and
+    /// what each of them is allowed to be.
+    ///
+    /// The link matters more than it looks: it arrives inside a JSON document from a server, and a
+    /// daemon that followed an *absolute* one would let a registry point this process at any origin
+    /// it liked, including one only this machine can reach. Requiring the route prefix keeps the
+    /// fetch on the registry the person configured; the `302` that route answers is what is allowed
+    /// to leave, and the digest check is what makes that safe.
+    #[test]
+    fn a_registry_base_and_an_asset_link_are_each_held_to_a_shape() {
+        for good in ["http://h", "https://h", "https://h:8792", "https://h/prefix", "https://h/prefix/"] {
+            assert!(registry_base(good).is_ok(), "{good}");
+        }
+        assert_eq!(registry_base("https://h/prefix/").expect("base"), "https://h/prefix");
+        assert_eq!(registry_base(" https://h ").expect("base"), "https://h");
+        for bad in ["", "h", "ftp://h", "file:///etc", "https://", "https://h?x=1", "https://h#f", "https://h/../x", "http://h /x"] {
+            assert!(registry_base(bad).is_err(), "{bad}");
+        }
+
+        // **A credential in the base is refused, and the refusal does not repeat it.** Found by an
+        // independent review: the base is interpolated into every refusal below, and those travel
+        // to whoever asked -- over a relay, someone who never typed the URL.
+        let refused = registry_base("https://user:hunter2@h/prefix").expect_err("userinfo");
+        assert!(!refused.contains("hunter2"), "the refusal carries the password: {refused}");
+        assert!(refused.contains("https://h/prefix"), "and says which URL it was about: {refused}");
+
+        let base = "https://h";
+        assert_eq!(
+            registry_download_url(base, "/registry/v1/plugins/p/versions/1.0.0/download?platform=any"),
+            Some("https://h/registry/v1/plugins/p/versions/1.0.0/download?platform=any".to_string())
+        );
+        for bad in [
+            "https://evil.test/x.tgz",
+            "//evil.test/x.tgz",
+            "/x.tgz",
+            "/registry/v1",
+            "/registry/v1/../../x",
+            "/registry/v1/a b",
+            "/registry/v1\\x",
+            "registry/v1/x",
+        ] {
+            assert!(registry_download_url(base, bad).is_none(), "{bad}");
+        }
+    }
+
+    /// A digest is checked for *shape* before it is compared, so a registry answering nothing usable
+    /// is a different diagnosis from one answering the wrong thing.
+    #[test]
+    fn a_published_digest_has_to_be_sixty_four_hex_digits() {
+        assert!(is_sha256_hex(&"a".repeat(64)));
+        assert!(is_sha256_hex(&"A0".repeat(32)));
+        for bad in ["", "unknown", &"a".repeat(63), &"a".repeat(65), &"g".repeat(64)] {
+            assert!(!is_sha256_hex(bad), "{bad}");
         }
     }
 
@@ -1455,7 +2117,7 @@ pub(crate) mod tests {
             assert!(!crate::plugins::is_enabled(&state, "hello-frame"), "{case}: nothing was enabled");
         }
 
-        // A path that is not there at all, and a registry source this release cannot resolve.
+        // A path that is not there at all, and a registry source whose base URL is not one.
         let (state, shared) = shared_for("refuse-missing-path");
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state,MAX_ARCHIVE_BYTES);
         let before = world(&state, &shared);
@@ -1465,15 +2127,15 @@ pub(crate) mod tests {
         let registry = shared
             .install(
                 InstallSource::Registry {
-                    registry: "https://registry.example".into(),
+                    registry: "ftp://registry.example".into(),
                     plugin_id: "hello-frame".into(),
                     version: "1.0.0".into(),
                 },
                 &deps,
             )
             .await
-            .expect_err("no registry yet");
-        assert!(registry.contains("hello-frame") && registry.contains("catalog"), "{registry}");
+            .expect_err("not an http registry");
+        assert!(registry.contains("registry.example"), "the refusal echoes the URL asked for: {registry}");
         assert_eq!(world(&state, &shared), before, "neither refusal changed anything");
     }
 
@@ -1726,14 +2388,14 @@ pub(crate) mod tests {
     async fn uninstalling_a_bundled_package_only_turns_it_off_and_leaves_its_files_alone() {
         let (state, shared) = shared_for("uninstall-bundled");
         let bundled = shared.roots().bundled.clone().expect("a bundled root");
-        paths::set_plugin_enabled(&state, "desktop-pet", true).unwrap();
+        paths::set_plugin_enabled(&state, "cadre.desktop-pet", true).unwrap();
 
-        shared.uninstall(UninstallTarget::Id("desktop-pet".into())).await.expect("switched off");
+        shared.uninstall(UninstallTarget::Id("cadre.desktop-pet".into())).await.expect("switched off");
 
-        assert!(!crate::plugins::is_enabled(&state, "desktop-pet"), "the enable bit is cleared");
-        assert!(bundled.join("desktop-pet").join("manifest.json").is_file(), "the package directory is untouched");
+        assert!(!crate::plugins::is_enabled(&state, "cadre.desktop-pet"), "the enable bit is cleared");
+        assert!(bundled.join("cadre.desktop-pet").join("manifest.json").is_file(), "the package directory is untouched");
         let roster = shared.roster();
-        assert!(roster.packages.contains_key("desktop-pet"), "and the roster still lists it, disabled");
+        assert!(roster.packages.contains_key("cadre.desktop-pet"), "and the roster still lists it, disabled");
         assert!(roster.broken.is_empty(), "{:?}", roster.broken);
     }
 

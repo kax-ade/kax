@@ -14,7 +14,7 @@ import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
-const WIDGET = "[data-cadre-plugin-widget='desktop-pet:desktop-pet.widget']";
+const WIDGET = "[data-cadre-plugin-widget='cadre.desktop-pet:cadre.desktop-pet.widget']";
 
 function widget(page: Page): Locator {
   return page.locator(WIDGET);
@@ -109,7 +109,7 @@ test.describe("plugin widget", () => {
   test("uninstalling the plugin removes the widget and its menu entry", async ({ page }) => {
     await openScenario(page);
     await expect(widget(page)).toHaveCount(1);
-    await page.evaluate(() => window.__cadreWorkbench!.setPluginInstalled("desktop-pet", false));
+    await page.evaluate(() => window.__cadreWorkbench!.setPluginInstalled("cadre.desktop-pet", false));
     await expect(widget(page)).toHaveCount(0);
     await page.getByRole("button", { name: "Plugins", exact: true }).click();
     await expect(page.getByRole("menuitemcheckbox", { name: "Desktop Pet", exact: true })).toHaveCount(0);
@@ -118,7 +118,7 @@ test.describe("plugin widget", () => {
   test("an app-level widget needs no daemon: it stays through the machine going offline and its roster switch turning off", async ({ page }) => {
     await openScenario(page);
     await expect(widget(page)).toHaveCount(1);
-    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled("desktop-pet", false));
+    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled("cadre.desktop-pet", false));
     await page.evaluate(() => window.__cadreWorkbench!.setMachineOnline(false));
     // A frame still alive after both is the proof: neither the roster nor the machine was consulted.
     await expect(widget(page)).toHaveCount(1);

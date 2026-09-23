@@ -53,12 +53,12 @@ function seedConnected(store: ReturnType<typeof createSessionStore>, ...ids: str
 }
 
 const ASSET_STUDIO_MANIFEST = {
-  id: "asset-studio",
+  id: "cadre.asset-studio",
   name: "Asset Studio",
   version: "0.1.0",
   permissions: ["network", "storage"] as const,
   contributions: [
-    { kind: "editor" as const, id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" },
+    { kind: "editor" as const, id: "cadre.asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" },
   ],
 };
 
@@ -66,13 +66,13 @@ describe("controller machine.plugins.config", () => {
   it("reads a plugin's settings over the config command and resolves on the matching result", async () => {
     const { engine, controller, sent, store } = harness();
     seedConnected(store, LOCAL_MACHINE.machineId);
-    const pending = controller.readPluginConfig(LOCAL_MACHINE.machineId, "asset-studio");
+    const pending = controller.readPluginConfig(LOCAL_MACHINE.machineId, "cadre.asset-studio");
     const command = sent();
-    expect(command).toMatchObject({ type: "machine.plugins.config.read", machineId: LOCAL_MACHINE.machineId, pluginId: "asset-studio" });
+    expect(command).toMatchObject({ type: "machine.plugins.config.read", machineId: LOCAL_MACHINE.machineId, pluginId: "cadre.asset-studio" });
     engine.emit({
       type: "machine.plugins.config.result",
       machineId: LOCAL_MACHINE.machineId,
-      pluginId: "asset-studio",
+      pluginId: "cadre.asset-studio",
       requestId: command.requestId,
       values: { provider: "openai-compatible", model: "gpt-image-1" },
       secretsSet: ["apiKey"],
@@ -83,12 +83,12 @@ describe("controller machine.plugins.config", () => {
   it("writes values and secrets as one command, and rejects on the daemon's refusal", async () => {
     const { engine, controller, sent, store } = harness();
     seedConnected(store, LOCAL_MACHINE.machineId);
-    const pending = controller.writePluginConfig(LOCAL_MACHINE.machineId, "asset-studio", { model: "m" }, { apiKey: "sk-1", other: null });
+    const pending = controller.writePluginConfig(LOCAL_MACHINE.machineId, "cadre.asset-studio", { model: "m" }, { apiKey: "sk-1", other: null });
     const command = sent();
     expect(command).toMatchObject({
       type: "machine.plugins.config.write",
       machineId: LOCAL_MACHINE.machineId,
-      pluginId: "asset-studio",
+      pluginId: "cadre.asset-studio",
       values: { model: "m" },
       secrets: { apiKey: "sk-1", other: null },
     });
@@ -106,11 +106,11 @@ describe("controller machine.plugins.config", () => {
   it("rejects a config result that names another plugin", async () => {
     const { engine, controller, sent, store } = harness();
     seedConnected(store, LOCAL_MACHINE.machineId);
-    const pending = controller.readPluginConfig(LOCAL_MACHINE.machineId, "asset-studio");
+    const pending = controller.readPluginConfig(LOCAL_MACHINE.machineId, "cadre.asset-studio");
     engine.emit({
       type: "machine.plugins.config.result",
       machineId: LOCAL_MACHINE.machineId,
-      pluginId: "desktop-pet",
+      pluginId: "cadre.desktop-pet",
       requestId: sent().requestId,
       values: {},
       secretsSet: [],
@@ -136,9 +136,9 @@ describe("controller machine.plugins", () => {
     const automatic = pluginReads(engine);
     expect(automatic.map((cmd) => cmd.machineId)).toEqual(["m-1"]);
 
-    const write = controller.setMachinePluginEnabled("m-1", "asset-studio", true);
+    const write = controller.setMachinePluginEnabled("m-1", "cadre.asset-studio", true);
     const cmd = engine.send.mock.calls.map((call: unknown[]) => call[0] as any).find((c) => c.type === "machine.plugins.setEnabled");
-    expect(cmd).toMatchObject({ machineId: "m-1", pluginId: "asset-studio", enabled: true });
+    expect(cmd).toMatchObject({ machineId: "m-1", pluginId: "cadre.asset-studio", enabled: true });
     engine.emit({
       type: "machine.plugins.result",
       machineId: "m-1",
@@ -386,24 +386,24 @@ describe("controller machine.plugins", () => {
     engine.emit({ type: "machine.plugins.result", machineId: "m-1", requestId: sent().requestId, revision: 1,
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }, { manifest: { ...ASSET_STUDIO_MANIFEST, id: "other" }, enabled: false }] });
     await p;
-    expect(store.getState().installedPlugins).toEqual(["asset-studio"]);
+    expect(store.getState().installedPlugins).toEqual(["cadre.asset-studio"]);
     // A later roster with more enabled does not widen the recorded answer: that is the Store's job now.
     p = controller.readMachinePlugins("m-1");
     engine.emit({ type: "machine.plugins.result", machineId: "m-1", requestId: sent().requestId, revision: 2,
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }, { manifest: { ...ASSET_STUDIO_MANIFEST, id: "other" }, enabled: true }] });
     await p;
-    expect(store.getState().installedPlugins).toEqual(["asset-studio"]);
+    expect(store.getState().installedPlugins).toEqual(["cadre.asset-studio"]);
   });
 
   it("writes the answer onto the machine's roster row, so the session header can see it turn on", async () => {
     const { controller, engine, sent, store } = harness();
     store.getState().setMachines([machineRow("m-1"), machineRow("m-2")]);
 
-    const p = controller.setMachinePluginEnabled("m-1", "asset-studio", true);
+    const p = controller.setMachinePluginEnabled("m-1", "cadre.asset-studio", true);
     const cmd = sent();
     expect(cmd.type).toBe("machine.plugins.setEnabled");
     expect(cmd.machineId).toBe("m-1");
-    expect(cmd.pluginId).toBe("asset-studio");
+    expect(cmd.pluginId).toBe("cadre.asset-studio");
     expect(cmd.enabled).toBe(true);
     engine.emit({
       type: "machine.plugins.result",
@@ -434,7 +434,7 @@ describe("controller machine.plugins", () => {
     expect(store.getState().machines.get("m-2")!.plugins).toEqual([
       { manifest: ASSET_STUDIO_MANIFEST, enabled: false },
     ]);
-    expect(machinePlugin("m-2", "asset-studio")?.enabled).toBe(false);
+    expect(machinePlugin("m-2", "cadre.asset-studio")?.enabled).toBe(false);
     expect("plugins" in store.getState().machines.get("m-1")!).toBe(false);
   });
 
@@ -463,7 +463,7 @@ describe("controller machine.plugins", () => {
   it("orders another window's broadcast against this window's in-flight write by daemon revision", async () => {
     const { controller, engine, sent, store } = harness();
     store.getState().setMachines([machineRow("m-1")]);
-    const write = controller.setMachinePluginEnabled("m-1", "asset-studio", true);
+    const write = controller.setMachinePluginEnabled("m-1", "cadre.asset-studio", true);
     const requestId = sent().requestId;
 
     // Another window's older write is delivered first. Its global revision, not this controller's
@@ -483,7 +483,7 @@ describe("controller machine.plugins", () => {
     });
 
     await write;
-    expect(machinePlugin("m-1", "asset-studio")?.enabled).toBe(true);
+    expect(machinePlugin("m-1", "cadre.asset-studio")?.enabled).toBe(true);
 
     // A delayed copy of the older broadcast cannot roll the final roster back.
     engine.emit({
@@ -492,7 +492,7 @@ describe("controller machine.plugins", () => {
       revision: 6,
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
     });
-    expect(machinePlugin("m-1", "asset-studio")?.enabled).toBe(true);
+    expect(machinePlugin("m-1", "cadre.asset-studio")?.enabled).toBe(true);
   });
 
   it("accepts revision zero after reconnecting to a restarted daemon", async () => {
@@ -508,7 +508,7 @@ describe("controller machine.plugins", () => {
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }],
     });
     await beforeRestart;
-    expect(machinePlugin("m-1", "asset-studio")?.enabled).toBe(true);
+    expect(machinePlugin("m-1", "cadre.asset-studio")?.enabled).toBe(true);
 
     await controller.disconnect();
     store.getState().setMachines([machineRow("m-1")]);
@@ -524,7 +524,7 @@ describe("controller machine.plugins", () => {
     });
     await afterRestart;
 
-    expect(machinePlugin("m-1", "asset-studio")?.enabled).toBe(false);
+    expect(machinePlugin("m-1", "cadre.asset-studio")?.enabled).toBe(false);
     expect(store.getState().machines.get("m-1")!.plugins).toEqual([
       { manifest: ASSET_STUDIO_MANIFEST, enabled: false },
     ]);
@@ -553,7 +553,7 @@ describe("controller machine.plugins", () => {
     const requestIdOf = (index: number) => (engine.send.mock.calls[index] as unknown as any[])[0].requestId;
 
     const read = controller.readMachinePlugins("m-1");
-    const write = controller.setMachinePluginEnabled("m-1", "asset-studio", true);
+    const write = controller.setMachinePluginEnabled("m-1", "cadre.asset-studio", true);
 
     engine.emit({
       type: "machine.plugins.result",
@@ -619,7 +619,7 @@ describe("controller machine.plugins", () => {
       const { controller, engine } = harness({ fsTimeoutMs: 50 });
       const add = controller.addDaemonProject("m-1", "/p");
       const addId = (engine.send.mock.calls.at(-1) as unknown as any[])[0].requestId;
-      const write = controller.setMachinePluginEnabled("m-1", "asset-studio", true);
+      const write = controller.setMachinePluginEnabled("m-1", "cadre.asset-studio", true);
       const writeId = (engine.send.mock.calls.at(-1) as unknown as any[])[0].requestId;
       engine.emit({
         type: "session.event",
@@ -717,7 +717,7 @@ describe("controller automatic plugin roster", () => {
     store.getState().setMachines([{ ...LOCAL_MACHINE, machineId: "m-local" }], "local");
     engine.emit({ type: "daemon.info.result", machineId: "m-local", capabilities: [] });
     expect(pluginReads(engine)).toHaveLength(1);
-    expect(machinePlugin("m-local", "asset-studio")?.enabled).toBe(true);
+    expect(machinePlugin("m-local", "cadre.asset-studio")?.enabled).toBe(true);
   });
 
   it("hands an explicit read the request already in flight rather than issuing a second", async () => {
@@ -861,8 +861,8 @@ describe("controller automatic plugin roster", () => {
 
     expect(store.getState().machines.get("m-1")!.plugins).toEqual([{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }]);
     expect(store.getState().machines.get("m-2")!.plugins).toEqual([{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }]);
-    expect(machinePlugin("m-1", "asset-studio")?.enabled).toBe(true);
-    expect(machinePlugin("m-2", "asset-studio")?.enabled).toBe(false);
+    expect(machinePlugin("m-1", "cadre.asset-studio")?.enabled).toBe(true);
+    expect(machinePlugin("m-2", "cadre.asset-studio")?.enabled).toBe(false);
 
     // Both are `known`, so neither is asked again by the flood of updates the results themselves made.
     expect(pluginReads(engine)).toHaveLength(2);

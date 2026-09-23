@@ -10,7 +10,7 @@ it("forwards project scope and refuses an app frame without a machine", async ()
   setPluginHostRuntime({ canWrite: () => true, call, upload: async () => null,
     download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   registerGearZeroSyncBridge({ isLocal: () => true });
-  const identity: PluginBridgeIdentity = { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.editor",
+  const identity: PluginBridgeIdentity = { pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.editor",
     instanceId: "sync-tab", machineId: "local-machine", workspacePath: "/games/test", contextId: "local" };
   const request = (scope: PluginBridgeIdentity) => ({ type: "cadre-plugin-bridge.call" as const,
     nonce: "sync-request", ts: Date.now(), ...scope, method: "status", params: {} });

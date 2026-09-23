@@ -189,8 +189,8 @@ mod native {
             params["runId"] = json!(self.identity.run_id);
             self.transport.send(&ClientCommand::PluginCall(PluginCall {
                 r#type: PluginCall::TYPE.into(),
-                plugin_id: "godot-play".into(),
-                contribution_id: "godot-play.service".into(),
+                plugin_id: "cadre.godot-play".into(),
+                contribution_id: "cadre.godot-play.service".into(),
                 instance_id: Some(self.identity.instance_id.clone()),
                 context,
                 method: method.into(),

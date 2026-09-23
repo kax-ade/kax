@@ -32,15 +32,41 @@ import { useT } from "../../i18n/index.js";
 import type { PluginInstallRequestMsg } from "@cadre/protocol";
 import { describeSource } from "./pluginInstallSources.js";
 
+/**
+ * What a **registry** source adds, and what a file or a URL cannot.
+ *
+ * The paragraph above holds for a path and a URL: nobody in this window has opened the archive, so
+ * there is nothing to name. A registry install is the exception, and only because the registry
+ * *answered a version document* before this dialog opened — so the name, publisher and version here
+ * are a service's claims about the id that is about to be fetched, not a file name.
+ *
+ * They do not replace the source line or the permission sentence; they sit above them. A person
+ * still needs to see which registry, because a name a stranger's registry chose is not evidence of
+ * anything.
+ *
+ * `sha256` is present only when the release ships **one** archive. A version with a per-platform
+ * asset each has several digests and the daemon picks by platform, so naming one here would be a
+ * digest for bytes that may not be the ones installed — worse than saying nothing, because it looks
+ * checkable.
+ */
+export interface PluginInstallDetails {
+  name: string;
+  publisher: string;
+  version: string;
+  sha256?: string;
+}
+
 export function PluginInstallDialog({
   source,
   machineName,
+  details,
   onConfirm,
   onCancel,
 }: {
   source: PluginInstallRequestMsg;
   /** The machine the package is going onto; named because "this machine" is ambiguous over a relay. */
   machineName: string;
+  details?: PluginInstallDetails;
   onConfirm: (source: PluginInstallRequestMsg) => void;
   onCancel: () => void;
 }) {
@@ -67,6 +93,22 @@ export function PluginInstallDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-3 text-sm">
+          {details ? (
+            <dl data-testid="plugin-install-details" className="grid grid-cols-[auto,1fr] gap-x-3 gap-y-1 text-xs">
+              <dt className="text-muted-foreground">{t("workspace.pluginStore.catalogConfirmPlugin")}</dt>
+              <dd className="min-w-0 font-medium [overflow-wrap:anywhere]">{details.name}</dd>
+              <dt className="text-muted-foreground">{t("workspace.pluginStore.catalogConfirmPublisher")}</dt>
+              <dd className="min-w-0 [overflow-wrap:anywhere]">{details.publisher}</dd>
+              <dt className="text-muted-foreground">{t("workspace.pluginStore.catalogConfirmVersion")}</dt>
+              <dd className="min-w-0 [overflow-wrap:anywhere]">{details.version}</dd>
+              {details.sha256 === undefined ? null : (
+                <>
+                  <dt className="text-muted-foreground">{t("workspace.pluginStore.catalogConfirmDigest")}</dt>
+                  <dd className="min-w-0 break-all font-mono text-muted-foreground">{details.sha256}</dd>
+                </>
+              )}
+            </dl>
+          ) : null}
           <div className="grid gap-1">
             <span className="text-xs text-muted-foreground">{t("workspace.pluginStore.packageConfirmSource")}</span>
             <span className="font-medium [overflow-wrap:anywhere]">{label}</span>

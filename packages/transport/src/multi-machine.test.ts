@@ -260,12 +260,12 @@ describe("MultiMachineTransport", () => {
 
     const commands: ClientCommandMsg[] = [
       { type: "machine.plugins.read", machineId: "b", requestId: "r-1" },
-      { type: "machine.plugins.setEnabled", machineId: "b", pluginId: "asset-studio", enabled: true, requestId: "r-2" },
-      { type: "machine.plugins.config.read", machineId: "b", pluginId: "asset-studio", requestId: "r-3" },
-      { type: "machine.plugins.config.write", machineId: "b", pluginId: "asset-studio", values: { model: "gpt-image-1" }, requestId: "r-4" },
-      { type: "machine.plugins.asset.read", machineId: "b", pluginId: "asset-studio", path: "frame/asset-studio.editor.html", requestId: "r-4b" },
+      { type: "machine.plugins.setEnabled", machineId: "b", pluginId: "cadre.asset-studio", enabled: true, requestId: "r-2" },
+      { type: "machine.plugins.config.read", machineId: "b", pluginId: "cadre.asset-studio", requestId: "r-3" },
+      { type: "machine.plugins.config.write", machineId: "b", pluginId: "cadre.asset-studio", values: { model: "gpt-image-1" }, requestId: "r-4" },
+      { type: "machine.plugins.asset.read", machineId: "b", pluginId: "cadre.asset-studio", path: "frame/asset-studio.editor.html", requestId: "r-4b" },
       { type: "machine.plugins.install", machineId: "b", source: { kind: "url", url: "https://example.test/asset-studio.tgz" }, requestId: "r-4c" },
-      { type: "machine.plugins.uninstall", machineId: "b", pluginId: "asset-studio", requestId: "r-4d" },
+      { type: "machine.plugins.uninstall", machineId: "b", pluginId: "cadre.asset-studio", requestId: "r-4d" },
       { type: "machine.node.read", machineId: "b", requestId: "r-5" },
       { type: "machine.node.write", machineId: "b", path: "/usr/bin/node", requestId: "r-6" },
       { type: "machine.node.install", machineId: "b", requestId: "r-7" },
@@ -275,8 +275,8 @@ describe("MultiMachineTransport", () => {
       {
         type: "plugin.call",
         context: { machineId: "b", sessionId: "s-never-heard-of" },
-        pluginId: "asset-studio",
-        contributionId: "asset-studio.editor",
+        pluginId: "cadre.asset-studio",
+        contributionId: "cadre.asset-studio.editor",
         method: "listProjects",
         requestId: "r-8",
       },
@@ -290,8 +290,8 @@ describe("MultiMachineTransport", () => {
     expect(transport.send({
       type: "plugin.call",
       context: { machineId: "zz", sessionId: "s-1" },
-      pluginId: "asset-studio",
-      contributionId: "asset-studio.editor",
+      pluginId: "cadre.asset-studio",
+      contributionId: "cadre.asset-studio.editor",
       method: "listProjects",
       requestId: "r-10",
     })).toBe(false);

@@ -17,7 +17,7 @@ export function installGearZeroSyncFixture() {
   const runtime: PluginHostRuntime = {
     canWrite: (...args) => previous?.canWrite(...args) ?? true,
     async call(identity, method, params) {
-      if (identity.pluginId !== "gear-zero-sync") {
+      if (identity.pluginId !== "cadre.gear-zero-sync") {
         if (previous) return previous.call(identity, method, params);
         throw new Error("No fixture for this plugin");
       }

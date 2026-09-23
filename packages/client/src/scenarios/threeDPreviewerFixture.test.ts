@@ -94,7 +94,7 @@ function expectOutwardCube(json: Doc, bin: Uint8Array): void {
   }
 }
 
-describe("the 3d-previewer fixture", () => {
+describe("the cadre.3d-previewer fixture", () => {
   it("builds a GLB whose container describes its bytes and whose geometry is an outward-facing textured cube", () => {
     const glb = buildCubeGlb();
     const { json, bin } = unpackGlb(glb);

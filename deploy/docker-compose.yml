@@ -19,8 +19,8 @@ services:
       # NO_PROXY covered localhost and 127.0.0.1, neither of which the upstreams are.
       # Only the upstreams are excluded, so ACME still goes out through the proxy on
       # hosts that require it.
-      NO_PROXY: cadre-api,cadre-relay,web
-      no_proxy: cadre-api,cadre-relay,web
+      NO_PROXY: cadre-api,cadre-relay,cadre-registry,web
+      no_proxy: cadre-api,cadre-relay,cadre-registry,web
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       # caddydata holds the issued certificates and the ACME account key, and losing it
@@ -35,7 +35,7 @@ services:
     # services are unhealthy, taking the :80 ACME responder with it - so a stack restarted
     # during an outage could fail to renew a certificate on top of being down. Caddy
     # answering 502 while a service boots is the truthful answer and costs nothing.
-    depends_on: [cadre-api, cadre-relay, web]
+    depends_on: [cadre-api, cadre-relay, cadre-registry, web]
     restart: unless-stopped
 
   # -----------------------------------------------------------------------------------
@@ -176,13 +176,19 @@ services:
       # `cadre-api`, a name that exists only on this compose network, is dialled through an
       # external proxy that cannot resolve it. This is the third service in this file to
       # meet the same trap: caddy carries these two lines for its upstreams (also Go), and
-      # both healthchecks pass `--proxy=off` to busybox wget for it.
+      # both healthchecks pass `--proxy=off` to busybox wget for it. `cadre-registry` is the
+      # fourth, for the same fetch.
       #
       # NO_PROXY rather than disabling the proxy inside the binary, so a deployment that
       # genuinely serves cadre-api from a public origin behind an egress proxy still works.
       # Both spellings because the resolution order is not worth relying on.
-      NO_PROXY: cadre-api,cadre-relay,web
-      no_proxy: cadre-api,cadre-relay,web
+      #
+      # `minio` was missing here until a review of the registry's copy of these lines noticed
+      # it. Latent rather than fatal on this service - presigning is arithmetic and opens no
+      # socket, so what an injected proxy breaks is the GC sweep's deletes and nothing at boot -
+      # but it is the same compose-network name reached by the same Go transport.
+      NO_PROXY: cadre-api,cadre-relay,cadre-registry,minio,web
+      no_proxy: cadre-api,cadre-relay,cadre-registry,minio,web
       RELAY_TOKEN_AUDIENCE: ${RELAY_TOKEN_AUDIENCE}
       RELAY_UPLINK_AUDIENCE: ${RELAY_UPLINK_AUDIENCE}
       CADRE_RELAY_REDIS_URL: redis://redis:6379
@@ -260,6 +266,128 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
+
+  # -----------------------------------------------------------------------------------
+  # cadre-registry: the /registry/v1 plugin registry - the catalog, the publish path and
+  # the presigned archive downloads (plugin-packages design §4.1).
+  #
+  # It owns the `registry` schema and migrates it from its own embedded set on every boot,
+  # which does **not** contradict cadre-relay.Dockerfile's "only one container has the
+  # migrations": that rule is about two containers racing `goose up` over *one* schema.
+  # `cadre-api` still owns `api` and is the only thing that touches it; this service reads
+  # the revocation floor from there and writes only its own four tables.
+  cadre-registry:
+    build: { context: .., dockerfile: deploy/cadre-registry.Dockerfile }
+    expose: ["8792"]
+    environment:
+      CADRE_REGISTRY_ADDR: ":8792"
+      DATABASE_URL: postgresql://cadre:${POSTGRES_PASSWORD}@postgres:5432/cadre
+      # The schema this service owns and applies DDL to. No default **in the service**, for
+      # the reason cadre-api's CADRE_API_DB_SCHEMA has none: a default is how a service ends
+      # up creating its tables in a schema somebody else owns. The deployment states it here,
+      # where a reviewer of this file sees it, and the service refuses to invent it.
+      CADRE_REGISTRY_DB_SCHEMA: ${CADRE_REGISTRY_DB_SCHEMA:-registry}
+      # cadre-api's schema, read-only from here: the `authorization_epoch` revocation floor,
+      # and `public."User"."isAdmin"`. Same variable the other two read, so the three cannot
+      # disagree about where the identity tables are.
+      CADRE_API_DB_SCHEMA: ${CADRE_API_DB_SCHEMA:-api}
+      CADRE_API_ISSUER: ${CADRE_API_ISSUER:-cadre-api}
+      RELAY_TOKEN_AUDIENCE: ${RELAY_TOKEN_AUDIENCE}
+      # §4.4: `cadre plugin publish` mints its bearer through the *relay's* user audience, so
+      # this service verifies against the same pair rather than an audience of its own.
+      RELAY_UPLINK_AUDIENCE: ${RELAY_UPLINK_AUDIENCE}
+      # A base URL where cadre-relay takes a full CADRE_API_JWKS_URL, and the difference is
+      # deliberate rather than an inconsistency: this service is pointed at the *service* and
+      # derives /.well-known/jwks.json from it (internal/registry/config.go, JWKSPath), so a
+      # second api-side endpoint costs no new variable here.
+      CADRE_API_BASE_URL: http://cadre-api:8788
+      # The same deployment-asserts-the-link-is-private flag cadre-relay carries above, and it
+      # is true here for the same checkable reason: `cadre-api` resolves only on this compose
+      # network and no service in this file publishes a port except caddy. **Do not set this
+      # where cadre-api is reached over a network anyone else is on** - the JWKS is the trust
+      # anchor, and over plaintext substituting it substitutes the signing key for every token
+      # this service accepts.
+      CADRE_API_JWKS_ALLOW_PLAINTEXT: "true"
+      # The fourth service to meet the injected-proxy trap; see the identical two lines on
+      # cadre-relay above. This one fetches the key set from `cadre-api` at boot and refuses to
+      # start without it, so without these it restart-loops on a 502 from the host's proxy.
+      #
+      # **`minio` is in this list and is not in the older ones**, which is a difference on
+      # purpose rather than a copy that drifted. This service makes a signed round trip to the
+      # bucket before it listens and dies when it fails, and `minio` is a compose-network name
+      # exactly like `cadre-api` - so an injected HTTP_PROXY sends the boot probe to a proxy
+      # that cannot resolve it, and the service restart-loops while MinIO sits there healthy.
+      # Found in review. It is added to cadre-relay above for the same reason, where it is
+      # latent rather than fatal: presigning is offline, so only the GC sweep's deletes go out.
+      NO_PROXY: cadre-api,cadre-relay,cadre-registry,minio,web
+      no_proxy: cadre-api,cadre-relay,cadre-registry,minio,web
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      CADRE_REGISTRY_RATE_LIMIT_MAX: ${CADRE_REGISTRY_RATE_LIMIT_MAX}
+      CADRE_REGISTRY_RATE_LIMIT_WINDOW: ${CADRE_REGISTRY_RATE_LIMIT_WINDOW}
+      S3_ENDPOINT: http://minio:9000
+      S3_REGION: us-east-1
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
+      # Its own bucket, not the relay's S3_BUCKET, because it is a different bucket reached
+      # with the same credentials: `cadre-archives` holds end-to-end-encrypted transcript
+      # chunks under a retention sweep, and plugin archives are public artefacts nothing
+      # sweeps. One name for both would put them in one lifecycle rule.
+      #
+      # Defaulted here where S3_BUCKET is not, and the asymmetry is the two services'
+      # postures rather than an oversight. "No object store" is a supported *relay*
+      # deployment, so defaulting its bucket would make that impossible to express. There is
+      # no registry without a bucket - every read is a redirect to a presigned URL and every
+      # write is an archive - so this service refuses to start without one, and the value the
+      # minio service below provisions belongs beside it.
+      S3_REGISTRY_BUCKET: ${S3_REGISTRY_BUCKET:-cadre-plugins}
+      CADRE_REGISTRY_URL_TTL: ${CADRE_REGISTRY_URL_TTL}
+    depends_on:
+      postgres: { condition: service_healthy }
+      # `service_healthy` and not `service_started`, because cadre-api's health check is what
+      # reports its migrations done - and this service needs two things from the far side of
+      # them: the key set it fetches at boot (refusing to start without it, exactly as the
+      # relay does) and `api.authorization_epoch`, which its token verifier reads on every
+      # request. Without this edge a cold start races those migrations and restart-loops.
+      cadre-api: { condition: service_healthy }
+      # Harder than the relay's edge to the same service, and for a reason worth stating: the
+      # relay has no boot-time bucket probe at all, while this binary makes one signed round
+      # trip to `S3_REGISTRY_BUCKET` before it listens and **fails the start** when it cannot
+      # (cmd/cadre-registry/main.go, probeObjectStore). So minio being healthy - which is also
+      # when the entrypoint below has finished provisioning the bucket - is a real ordering
+      # constraint here rather than a courtesy against request-time races.
+      #
+      # The honest cost: a deployment with no object store cannot run this service at all. It
+      # will restart-loop on "the object store could not be reached at boot" rather than come
+      # up degraded, because a registry with no bucket is not a degraded registry. Put it
+      # behind a compose profile rather than expect it to be soft.
+      #
+      # And the cost reaches further than this service, which a review caught: the S3
+      # credentials are *shared*, and setting them hands cadre-api and cadre-relay two thirds
+      # of an archive configuration, which both refuse ("archive storage is partly configured:
+      # S3_BUCKET missing"). So running the registry means setting S3_BUCKET too - a stack with
+      # a plugin registry has transcript archives. The alternative is the profile, not two of
+      # the three variables.
+      minio: { condition: service_healthy }
+    restart: unless-stopped
+    # Liveness, exactly like the two above, and deliberately **not** an assertion on the body.
+    # `/health` here answers 200 with `degraded` whenever Postgres or the object store stops
+    # answering - which a restart cannot fix - so a check that demanded `"status":"ok"` would
+    # hand the supervisor authority to kill a working process over somebody else's outage.
+    # What is degraded and why is in the body.
+    #
+    # `--proxy=off` for the reason cadre-api's carries it: busybox wget honours the injected
+    # HTTP_PROXY and ignores its own NO_PROXY, so without it this check leaves the container
+    # for the host's proxy and comes back 502 against a healthy service.
+    #
+    # start_period covers this service's own migrations plus the JWKS fetch and the bucket
+    # probe, which all happen before it listens; cmd/cadre-registry bounds the whole sequence
+    # at 30s, so the budget here is that plus room to fail honestly.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--proxy=off", "-O", "-", "http://127.0.0.1:8792/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
 
   # The browser sign-in surface: /, /login, /register, /verify, and the `cadre login`
   # device-approval page at /device. Static files - see web.Dockerfile for why they are
@@ -361,11 +489,16 @@ services:
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID}
       MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY}
-      # Read by the entrypoint below, and passed as an environment variable rather than
+      # Read by the entrypoint below, and passed as environment variables rather than
       # interpolated into the command text: compose splits a string command shell-style,
       # so a value containing a space or a quote would break the command apart.
       S3_BUCKET: ${S3_BUCKET}
-    # The bucket is provisioned by the service that owns the data, replacing a `minio/mc`
+      # The plugin registry's bucket (§4.1), provisioned beside the archives one by the same
+      # entrypoint. Defaulted here exactly as it is on cadre-registry above, from the same
+      # variable, so the bucket this creates cannot be a different name from the bucket that
+      # service probes at boot.
+      S3_REGISTRY_BUCKET: ${S3_REGISTRY_BUCKET:-cadre-plugins}
+    # The buckets are provisioned by the service that owns the data, replacing a `minio/mc`
     # one-shot that did the same thing from a second container.
     #
     # MinIO exposes each top-level directory of its data root as a bucket, so `mkdir` is
@@ -374,10 +507,16 @@ services:
     # against the running stack: /data/cadre-archives is a directory and the S3 API
     # answers 403 (credentials required) rather than 404 (no such bucket).
     #
+    # Two buckets now, not one: `cadre-archives` for the relay's encrypted transcript chunks
+    # and `cadre-plugins` for the registry's packages (§4.1). Separate because their
+    # lifecycles are opposite - one is swept on a retention policy, the other holds public
+    # artefacts nothing deletes - so one name for both would put them under one rule.
+    #
     # Running with no object store at all stays supported - hence the guard. An unset
     # S3_BUCKET provisions nothing and MinIO still serves; the relay refuses a partial
     # S3_* configuration on its own side, so the two cannot disagree about whether this
-    # deployment has archive storage.
+    # deployment has archive storage. `cadre-registry` has no such mode and does not start
+    # without its bucket, which is why that one is defaulted where S3_BUCKET is not.
     #
     # `exec` so minio is PID 1 and receives SIGTERM directly, for the reason
     # cadre-api.Dockerfile gives at length: a shell that stays PID 1 forwards nothing, and
@@ -392,6 +531,12 @@ services:
         # data root and provision no bucket at all, and a name S3 considers invalid would
         # produce a directory MinIO never serves.
         #
+        # A function because there are two buckets to provision now and the check is the
+        # load-bearing part: two copies of a validation rule is two places for `../evil` to
+        # stop being caught, and the second copy is the one nobody re-reads. It takes the
+        # variable's *name* as well as its value so the refusal still names the variable an
+        # operator has to go and fix.
+        #
         # `case` rather than `grep`, and that is not style: **this image has no grep**
         # (nor sed, awk or wget - it ships mkdir, curl, ls and a shell). The first version
         # used `grep -Eq` and every container died with "grep: command not found" reported
@@ -401,18 +546,45 @@ services:
         # The patterns are S3's bucket-naming rule: lowercase alphanumeric, dots and
         # hyphens only, not starting or ending with a dot or hyphen, 3-63 characters. `/`
         # and `..` fall out of the character class rather than being blocklisted.
-        if [ -n "$$S3_BUCKET" ]; then
-          case "$$S3_BUCKET" in
+        #
+        # `exit` and not `return` on a bad name: this runs before `exec minio`, so failing
+        # the container is the point - a MinIO that came up having quietly provisioned no
+        # bucket is the outcome the guard exists to prevent.
+        provision_bucket() {
+          bucket_var="$$1"
+          bucket_name="$$2"
+          if [ -z "$$bucket_name" ]; then
+            return 0
+          fi
+          case "$$bucket_name" in
             *[!a-z0-9.-]*|.*|-*|*.|*-)
-              echo "S3_BUCKET=$$S3_BUCKET is not a valid S3 bucket name; refusing" >&2
+              echo "$$bucket_var=$$bucket_name is not a valid S3 bucket name; refusing" >&2
               exit 1;;
           esac
-          if [ $${#S3_BUCKET} -lt 3 ] || [ $${#S3_BUCKET} -gt 63 ]; then
-            echo "S3_BUCKET must be 3-63 characters; refusing" >&2
+          if [ $${#bucket_name} -lt 3 ] || [ $${#bucket_name} -gt 63 ]; then
+            echo "$$bucket_var must be 3-63 characters; refusing" >&2
             exit 1
           fi
-          mkdir -p "/data/$$S3_BUCKET"
+          # Checked, because this shell has no `set -e`: an unchecked mkdir that failed - a
+          # regular file already at that path, a read-only or full volume - let the next call
+          # and then `exec minio` run anyway, and MinIO came up healthy with a bucket that does
+          # not exist. Every service then starts, and the first archive write is where it
+          # surfaces. Raised by an independent review pass.
+          mkdir -p "/data/$$bucket_name" || {
+            echo "$$bucket_var=$$bucket_name could not be created under /data; refusing" >&2
+            exit 1
+          }
+        }
+        # One bucket for both would be accepted by everything above and is wrong: cadre-archives
+        # holds end-to-end-encrypted transcript chunks under a retention sweep and the registry's
+        # holds public artefacts nothing sweeps, so sharing a name puts plugin packages inside the
+        # archive lifecycle rule. Refused here, where the two names are side by side.
+        if [ -n "$$S3_BUCKET" ] && [ "$$S3_BUCKET" = "$$S3_REGISTRY_BUCKET" ]; then
+          echo "S3_BUCKET and S3_REGISTRY_BUCKET name the same bucket ($$S3_BUCKET); refusing" >&2
+          exit 1
         fi
+        provision_bucket S3_BUCKET "$$S3_BUCKET"
+        provision_bucket S3_REGISTRY_BUCKET "$$S3_REGISTRY_BUCKET"
         exec minio server /data --console-address :9001
     ports:
       - "127.0.0.1:9000:9000"   # S3 API

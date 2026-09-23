@@ -20,13 +20,13 @@ afterEach(() => {
 function assetStudio(enabled: boolean): MachinePluginStateMsg {
   return {
     manifest: {
-      id: "asset-studio",
+      id: "cadre.asset-studio",
       name: "Asset Studio",
       version: "0.1.0",
       engines: { cadre: "*" },
       permissions: ["network", "storage"],
       contributions: [
-        { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
+        { kind: "editor", id: "cadre.asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
       ],
     },
     enabled,
@@ -35,8 +35,8 @@ function assetStudio(enabled: boolean): MachinePluginStateMsg {
 
 describe("pluginRegistry", () => {
   it("reports nothing enabled before any roster has been read", () => {
-    expect(isPluginContributionEnabled("m-1", "asset-studio", "asset-studio.editor")).toBe(false);
-    expect(machinePlugin("m-1", "asset-studio")).toBeUndefined();
+    expect(isPluginContributionEnabled("m-1", "cadre.asset-studio", "cadre.asset-studio.editor")).toBe(false);
+    expect(machinePlugin("m-1", "cadre.asset-studio")).toBeUndefined();
   });
 
   /**
@@ -44,50 +44,50 @@ describe("pluginRegistry", () => {
    * same answer as "this machine said no", even though both mean "do not load anything right now".
    */
   it("separates a machine that has not answered from one that answered no", () => {
-    expect(pluginContributionStatus("m-1", "asset-studio", "asset-studio.editor")).toBe("unknown");
+    expect(pluginContributionStatus("m-1", "cadre.asset-studio", "cadre.asset-studio.editor")).toBe("unknown");
     expect(hasMachinePlugins("m-1")).toBe(false);
 
     setMachinePlugins("m-1", [assetStudio(false)]);
-    expect(pluginContributionStatus("m-1", "asset-studio", "asset-studio.editor")).toBe("disabled");
+    expect(pluginContributionStatus("m-1", "cadre.asset-studio", "cadre.asset-studio.editor")).toBe("disabled");
     expect(hasMachinePlugins("m-1")).toBe(true);
 
     setMachinePlugins("m-1", [assetStudio(true)]);
-    expect(pluginContributionStatus("m-1", "asset-studio", "asset-studio.editor")).toBe("enabled");
+    expect(pluginContributionStatus("m-1", "cadre.asset-studio", "cadre.asset-studio.editor")).toBe("enabled");
   });
 
   it("is `disabled`, not `unknown`, for a plugin or contribution missing from a roster it has read", () => {
     setMachinePlugins("m-1", []);
-    expect(pluginContributionStatus("m-1", "asset-studio", "asset-studio.editor")).toBe("disabled");
+    expect(pluginContributionStatus("m-1", "cadre.asset-studio", "cadre.asset-studio.editor")).toBe("disabled");
     setMachinePlugins("m-1", [{ manifest: { ...assetStudio(true).manifest, contributions: [] }, enabled: true }]);
-    expect(pluginContributionStatus("m-1", "asset-studio", "asset-studio.editor")).toBe("disabled");
+    expect(pluginContributionStatus("m-1", "cadre.asset-studio", "cadre.asset-studio.editor")).toBe("disabled");
   });
 
   it("keeps `unknown` scoped to the machine that has not answered", () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
-    expect(pluginContributionStatus("m-1", "asset-studio", "asset-studio.editor")).toBe("enabled");
-    expect(pluginContributionStatus("m-2", "asset-studio", "asset-studio.editor")).toBe("unknown");
+    expect(pluginContributionStatus("m-1", "cadre.asset-studio", "cadre.asset-studio.editor")).toBe("enabled");
+    expect(pluginContributionStatus("m-2", "cadre.asset-studio", "cadre.asset-studio.editor")).toBe("unknown");
   });
 
   it("is enabled only once the roster says so, and only for a contribution it actually declares", () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
-    expect(isPluginContributionEnabled("m-1", "asset-studio", "asset-studio.editor")).toBe(true);
-    expect(isPluginContributionEnabled("m-1", "asset-studio", "no-such-contribution")).toBe(false);
-    expect(isPluginContributionEnabled("m-1", "no-such-plugin", "asset-studio.editor")).toBe(false);
+    expect(isPluginContributionEnabled("m-1", "cadre.asset-studio", "cadre.asset-studio.editor")).toBe(true);
+    expect(isPluginContributionEnabled("m-1", "cadre.asset-studio", "no-such-contribution")).toBe(false);
+    expect(isPluginContributionEnabled("m-1", "no-such-plugin", "cadre.asset-studio.editor")).toBe(false);
   });
 
   it("is disabled once the roster says so, even though the manifest is still advertised", () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     setMachinePlugins("m-1", [assetStudio(false)]);
-    expect(isPluginContributionEnabled("m-1", "asset-studio", "asset-studio.editor")).toBe(false);
+    expect(isPluginContributionEnabled("m-1", "cadre.asset-studio", "cadre.asset-studio.editor")).toBe(false);
     // Disabling retains the manifest -- the same rule `crates/cadred/src/plugins.rs` keeps.
-    expect(machinePlugin("m-1", "asset-studio")?.manifest.id).toBe("asset-studio");
+    expect(machinePlugin("m-1", "cadre.asset-studio")?.manifest.id).toBe("cadre.asset-studio");
   });
 
   it("keeps two machines' rosters apart", () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     setMachinePlugins("m-2", [assetStudio(false)]);
-    expect(isPluginContributionEnabled("m-1", "asset-studio", "asset-studio.editor")).toBe(true);
-    expect(isPluginContributionEnabled("m-2", "asset-studio", "asset-studio.editor")).toBe(false);
+    expect(isPluginContributionEnabled("m-1", "cadre.asset-studio", "cadre.asset-studio.editor")).toBe(true);
+    expect(isPluginContributionEnabled("m-2", "cadre.asset-studio", "cadre.asset-studio.editor")).toBe(false);
   });
 
   it("returns a disconnected machine to unknown and notifies its live panes", () => {
@@ -97,7 +97,7 @@ describe("pluginRegistry", () => {
 
     clearMachinePlugins("m-1");
 
-    expect(pluginContributionStatus("m-1", "asset-studio", "asset-studio.editor")).toBe("unknown");
+    expect(pluginContributionStatus("m-1", "cadre.asset-studio", "cadre.asset-studio.editor")).toBe("unknown");
     expect(seen).toEqual(["m-1", "m-1"]);
     // Clearing an already-unknown machine is not a second edge.
     clearMachinePlugins("m-1");
@@ -138,7 +138,7 @@ describe("pluginRegistry", () => {
   it("reads the new roster from inside the notification, not the one it replaced", () => {
     const seen: string[] = [];
     onMachinePluginsChanged((machineId) =>
-      seen.push(pluginContributionStatus(machineId, "asset-studio", "asset-studio.editor")));
+      seen.push(pluginContributionStatus(machineId, "cadre.asset-studio", "cadre.asset-studio.editor")));
     setMachinePlugins("m-1", [assetStudio(true)]);
     setMachinePlugins("m-1", [assetStudio(false)]);
     expect(seen).toEqual(["enabled", "disabled"]);

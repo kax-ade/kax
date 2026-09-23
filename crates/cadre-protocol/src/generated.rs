@@ -5414,6 +5414,87 @@ impl PluginCall {
     pub const TYPE: &'static str = "plugin.call";
 }
 
+/// `#/$defs/PluginCatalogAsset`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginCatalogAsset {
+    pub platform: PluginPlatform,
+    pub sha256: String,
+    #[serde(rename = "sizeBytes")]
+    pub size_bytes: i64,
+    pub url: PluginRegistryPath,
+}
+
+/// `#/$defs/PluginCatalogDetail`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginCatalogDetail {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub description: Option<String>,
+    #[serde(rename = "displayName")]
+    pub display_name: String,
+    #[serde(rename = "iconUrl", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub icon_url: Option<PluginRegistryPath>,
+    pub id: PluginId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub latest: Option<PluginCatalogRelease>,
+    pub publisher: PluginPublisherName,
+    pub versions: Vec<PluginCatalogRelease>,
+}
+
+/// `#/$defs/PluginCatalogEntry`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginCatalogEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub description: Option<String>,
+    #[serde(rename = "displayName")]
+    pub display_name: String,
+    #[serde(rename = "iconUrl", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub icon_url: Option<PluginRegistryPath>,
+    pub id: PluginId,
+    pub latest: PluginCatalogRelease,
+    pub publisher: PluginPublisherName,
+}
+
+/// `#/$defs/PluginCatalogPage`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginCatalogPage {
+    pub entries: Vec<PluginCatalogEntry>,
+    #[serde(rename = "nextCursor", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub next_cursor: Option<String>,
+}
+
+/// `#/$defs/PluginCatalogRelease`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginCatalogRelease {
+    pub engines: PluginEngines,
+    #[serde(rename = "publishedAt")]
+    pub published_at: Timestamp,
+    pub version: PluginVersion,
+}
+
+/// `#/$defs/PluginCatalogVersion`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginCatalogVersion {
+    pub assets: Vec<PluginCatalogAsset>,
+    pub id: PluginId,
+    pub manifest: PluginManifest,
+    #[serde(rename = "publishedAt")]
+    pub published_at: Timestamp,
+    pub version: PluginVersion,
+    pub yanked: bool,
+}
+
 /// `#/$defs/PluginContextRef`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -5840,6 +5921,46 @@ pub enum PluginPermission {
 /// `#/$defs/PluginPlatform`
 pub type PluginPlatform = String;
 
+/// `#/$defs/PluginPublishResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginPublishResult {
+    pub id: PluginId,
+    pub platform: PluginPlatform,
+    #[serde(rename = "publishedAt")]
+    pub published_at: Timestamp,
+    pub sha256: String,
+    #[serde(rename = "sizeBytes")]
+    pub size_bytes: i64,
+    pub url: PluginRegistryPath,
+    pub version: PluginVersion,
+}
+
+/// `#/$defs/PluginPublisher`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginPublisher {
+    #[serde(rename = "createdAt")]
+    pub created_at: Timestamp,
+    pub name: PluginPublisherName,
+}
+
+/// `#/$defs/PluginPublisherName`
+pub type PluginPublisherName = String;
+
+/// `#/$defs/PluginRegistryPath`
+pub type PluginRegistryPath = String;
+
+/// `#/$defs/PluginRegistryRefusal`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginRegistryRefusal {
+    pub error: String,
+}
+
 /// `#/$defs/PluginResult`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -6036,8 +6157,29 @@ pub struct PluginThemeSurface {
     pub pop_shadow: Option<PluginThemeLength>,
 }
 
+/// `#/$defs/PluginUnpublishResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginUnpublishResult {
+    pub id: PluginId,
+    #[serde(rename = "unpublishedAt")]
+    pub unpublished_at: Timestamp,
+}
+
 /// `#/$defs/PluginVersion`
 pub type PluginVersion = String;
+
+/// `#/$defs/PluginYankResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginYankResult {
+    pub id: PluginId,
+    pub version: PluginVersion,
+    #[serde(rename = "yankedAt")]
+    pub yanked_at: Timestamp,
+}
 
 /// `#/$defs/Presence`
 ///

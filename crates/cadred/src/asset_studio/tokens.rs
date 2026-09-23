@@ -249,8 +249,8 @@ mod tests {
             connection_id: connection.into(),
             session_id: Some("s1".into()),
             workspace: "/ws".into(),
-            plugin_id: "asset-studio".into(),
-            contribution_id: "asset-studio.editor".into(),
+            plugin_id: "cadre.asset-studio".into(),
+            contribution_id: "cadre.asset-studio.editor".into(),
             instance_id: Some("tab".into()),
             service_epoch: 1,
         }

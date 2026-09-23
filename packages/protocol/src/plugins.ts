@@ -756,3 +756,262 @@ export const validateUninstall = (cmd: MachinePluginsUninstallCmdMsg): string[] 
       : "an uninstall must name either a pluginId or a directory, not both",
   ];
 };
+
+// -------------------------------------------------------------------------------------------------
+// The registry (spec 2026-09-08 §4.3)
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * # The registry's wire shapes
+ *
+ * Everything below describes the JSON `services/api/internal/registry` answers with. It lives in the
+ * protocol rather than in the client because three ends read it — the Store, `cadre plugin publish`
+ * (through the generated Rust), and the daemon's `registry` install source — and a shape each of
+ * them described for itself would be three descriptions of one contract.
+ *
+ * `packages/protocol/fixtures/registry-catalog.json` is one worked example of each document.
+ * `catalog_test.go` holds the Go structs to it and `plugins.catalog.test.ts` holds these types to
+ * the same bytes, so neither language is the sole author of the shape.
+ *
+ * Two conventions run through all of it:
+ *
+ * - **Optional is omitted, never emptied.** A package with no description carries no `description`
+ *   key rather than `""`, and one with no icon file carries no `iconUrl` rather than a URL that
+ *   404s. Every optional string below therefore has a `.min(1)`, which is what makes the convention
+ *   enforced rather than merely documented.
+ * - **Every URL in a response is root-relative** ({@link PluginRegistryPath}). The service sits
+ *   behind Caddy and cannot know the origin it is reached at, so a URL it built from `Host` would be
+ *   one an attacker sets; the client joins these onto the registry URL it was configured with.
+ */
+
+/**
+ * The registry a fresh install browses, and the value Settings › Connection starts at.
+ *
+ * The official deployment's **origin**, not a route: the paths this file's documents carry already
+ * begin `/registry/v1`, and the client joins them onto this. It is the same origin the official
+ * relay answers on, because Caddy path-splits `/registry/v1/*` off to `cadre-registry` (spec §4.1)
+ * rather than giving the registry a name of its own.
+ *
+ * A constant rather than a build-time define, unlike `OFFICIAL_RELAY_URL`: a self-hosted fork points
+ * its *setting* at its own registry, and until it does, a working public catalog is a better first
+ * run than an empty one. The dev stack's `http://localhost:8792` is that setting's value on this
+ * machine — never this default, which no test environment should be able to reach for by accident.
+ */
+export const DEFAULT_REGISTRY_URL = "https://cadre.tc-imba.com";
+
+/**
+ * Where every route in §4.3 lives, relative to {@link DEFAULT_REGISTRY_URL} or to whatever base the
+ * Registry URL setting names.
+ *
+ * A path rather than an origin, and here rather than in each client, because three ends build
+ * requests against it — the Store, the daemon's `registry` install source, and `cadre plugin
+ * publish` — and `registry.RoutePrefix` in Go builds every URL a *response* carries from the same
+ * string. Four transcriptions of `/registry/v1` would be three chances to disagree with Caddy's
+ * `@registry` matcher, which is the one that decides which container answers.
+ */
+export const PLUGIN_REGISTRY_ROUTE_PREFIX = "/registry/v1";
+
+/**
+ * A URL in a registry response: **root-relative, and only root-relative.**
+ *
+ * The grammar is a security boundary and not a tidiness rule. A client joins these onto its
+ * configured base, and `new URL(path, base)` resolves `//evil.example/x` to *another origin*
+ * entirely — so a registry (or anything that can answer as one) could redirect an icon, or the
+ * address the Store shows for a download, at a host the user never configured. `/\evil.example` is
+ * the same trick through a separator some URL parsers normalise to `/`. Refusing both here means the
+ * join never has to be the thing that notices, and the refusal happens at the parse, before any
+ * value reaches a page.
+ *
+ * A backslash is refused **anywhere**, not merely as the second character. Browsers normalise `\` to
+ * `/` in a URL path, so `/a/..\..\b` is a traversal wearing a separator this grammar would otherwise
+ * admit; the registry never emits one either, since `url.PathEscape` writes it `%5C`. What this
+ * cannot express is a `..` *segment* — forbidding a substring needs a lookahead, and the whole point
+ * of the paragraph below is that this pattern must not have one — so that check lives at the join,
+ * in `registryClient.resolveUrl`, where a path becomes an address.
+ *
+ * Control characters are out for the same reason a header is not built from user input: a newline in
+ * a value that ends up in a request line is a request the client did not write. So are spaces and
+ * everything above ASCII: a registry path is built from a plugin id, a version and a platform, all
+ * three of which are `[a-z0-9.-]` grammars, so anything else in one is something that did not come
+ * from the routes this client knows.
+ *
+ * **Spelled with character classes rather than the obvious `(?![/\\])` lookahead**, which is not a
+ * stylistic choice: this pattern is emitted into `protocol.schema.json`, which the registry itself
+ * compiles with `santhosh-tekuri/jsonschema` over Go's RE2 and `crates/cadre-protocol` compiles
+ * through Rust's `regex` — neither of which has lookahead, and **one uncompilable pattern fails the
+ * whole artifact**, not just its own `$def`. The lookahead spelling passed every zod test in this
+ * package and made every publish in the registry answer `422`. `portability.test.ts` fences the
+ * construct now so the next one is caught in milliseconds rather than in another language.
+ */
+export const PluginRegistryPath = z
+  .string()
+  .min(1)
+  .max(2048)
+  .regex(/^\/(?:[!-.0-\[\]-~][!-\[\]-~]*)?$/);
+
+/**
+ * A claimed namespace: the half of a `publisher.name` id before the dot.
+ *
+ * Held to `PluginId`'s own segment grammar rather than a looser one, because the name becomes the
+ * prefix of every id it owns — a name `PluginId` cannot spell would be a namespace nothing could be
+ * published under. `publisherName` in `services/api/internal/registry/auth.go` is this regex.
+ */
+export const PluginPublisherName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
+
+/** One claimed namespace: the body of `POST /publishers` and one element of `GET /publishers/mine`. */
+export const PluginPublisher = z.object({
+  name: PluginPublisherName,
+  createdAt: Timestamp,
+});
+export type PluginPublisherMsg = z.infer<typeof PluginPublisher>;
+
+/**
+ * One installable release, as the catalog lists it.
+ *
+ * The same three fields serve a row's `latest` and each line of a detail's `versions`, and the Go
+ * side spells them as two identical structs (`CatalogLatest`, `CatalogVersionSummary`). One schema
+ * here rather than two, because a difference between them would be a difference nothing in either
+ * language could justify; if one ever gains a field the other does not, this splits.
+ *
+ * `engines` rides along so the update check can decide compatibility from a catalog page alone,
+ * without fetching a version document per row.
+ */
+export const PluginCatalogRelease = z.object({
+  version: PluginVersion,
+  engines: PluginEngines,
+  publishedAt: Timestamp,
+});
+export type PluginCatalogReleaseMsg = z.infer<typeof PluginCatalogRelease>;
+
+/** One row of the catalog list. */
+export const PluginCatalogEntry = z.object({
+  id: PluginId,
+  publisher: PluginPublisherName,
+  displayName: z.string().min(1).max(200),
+  /** The manifest's, omitted when the package ships none. */
+  description: z.string().min(1).max(2000).optional(),
+  /**
+   * `GET /plugins/{id}/icon`, omitted when the latest version ships no icon file — so a client draws
+   * the contribution-kind fallback rather than a broken image.
+   */
+  iconUrl: PluginRegistryPath.optional(),
+  latest: PluginCatalogRelease,
+});
+export type PluginCatalogEntryMsg = z.infer<typeof PluginCatalogEntry>;
+
+/** One page of the catalog list. */
+export const PluginCatalogPage = z.object({
+  /** Never null: a client mapping over it must not have to check. */
+  entries: z.array(PluginCatalogEntry),
+  /**
+   * Absent on the last page, which is the only way to say "there is no more" that a client cannot
+   * mistake for "start again". Opaque — a client passes it back and never reads it.
+   */
+  nextCursor: z.string().min(1).max(512).optional(),
+});
+export type PluginCatalogPageMsg = z.infer<typeof PluginCatalogPage>;
+
+/** `GET /plugins/{id}`: the plugin, its publisher, and every non-yanked version. */
+export const PluginCatalogDetail = z.object({
+  id: PluginId,
+  publisher: PluginPublisherName,
+  displayName: z.string().min(1).max(200),
+  description: z.string().min(1).max(2000).optional(),
+  iconUrl: PluginRegistryPath.optional(),
+  /**
+   * Absent when every version is yanked — a plugin still addressable by exact version, with nothing
+   * new to install. A *Get* button reads this rather than `versions[0]`.
+   */
+  latest: PluginCatalogRelease.optional(),
+  versions: z.array(PluginCatalogRelease),
+});
+export type PluginCatalogDetailMsg = z.infer<typeof PluginCatalogDetail>;
+
+/**
+ * One platform's archive.
+ *
+ * `url` is the **download route**, not a presigned URL, and {@link PluginRegistryPath} is what makes
+ * that checkable: a presigned GET expires in minutes while a catalog response is cacheable for
+ * longer and a client may hold one longer still, so the address is stable and the deadline lives
+ * inside the `302` the download route answers.
+ */
+export const PluginCatalogAsset = z.object({
+  platform: PluginPlatform,
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  /**
+   * Bounded at `Number.MAX_SAFE_INTEGER`, not because an archive could approach it — the registry
+   * refuses anything over 256 MiB — but because Go writes an `int64` and JavaScript reads every JSON
+   * number as a double. Past 2^53 the value a client holds is not the value that was sent, and
+   * `z.number().int()` alone admits that silently. The cap is the representable range rather than
+   * the service's own limit, so raising the publish cap does not blank the catalog.
+   */
+  sizeBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  url: PluginRegistryPath,
+});
+export type PluginCatalogAssetMsg = z.infer<typeof PluginCatalogAsset>;
+
+/**
+ * `GET /plugins/{id}/versions/{version}`: the manifest exactly as it was published, and what there
+ * is to download.
+ *
+ * `manifest` is the full {@link PluginManifest} rather than an opaque object, and the two ends agree
+ * on that grammar by construction: `services/api/internal/registry/manifest_schema.go` validates
+ * every publish against a byte-identical copy of `schema/generated/protocol.schema.json`, held equal
+ * to it by its own test. So a manifest this refuses is one the registry should never have stored.
+ */
+export const PluginCatalogVersion = z.object({
+  id: PluginId,
+  version: PluginVersion,
+  manifest: PluginManifest,
+  assets: z.array(PluginCatalogAsset),
+  /**
+   * On the wire because this route answers for a yanked version — an existing install resolves by
+   * exact version and must keep working — and a client that is *choosing* a version needs to know it
+   * is not being offered one that was withdrawn.
+   */
+  yanked: z.boolean(),
+  publishedAt: Timestamp,
+});
+export type PluginCatalogVersionMsg = z.infer<typeof PluginCatalogVersion>;
+
+/** What a successful `PUT .../versions/{version}` reports. */
+export const PluginPublishResult = z.object({
+  id: PluginId,
+  version: PluginVersion,
+  platform: PluginPlatform,
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  sizeBytes: z.number().int().nonnegative(),
+  url: PluginRegistryPath,
+  publishedAt: Timestamp,
+});
+export type PluginPublishResultMsg = z.infer<typeof PluginPublishResult>;
+
+/**
+ * What a yank and an unpublish report. Both carry *when* rather than answering a bare `204`, because
+ * both verbs are idempotent-shaped and a publisher retrying one needs to see the timestamp that was
+ * recorded.
+ */
+export const PluginYankResult = z.object({
+  id: PluginId,
+  version: PluginVersion,
+  yankedAt: Timestamp,
+});
+export type PluginYankResultMsg = z.infer<typeof PluginYankResult>;
+
+export const PluginUnpublishResult = z.object({
+  id: PluginId,
+  unpublishedAt: Timestamp,
+});
+export type PluginUnpublishResultMsg = z.infer<typeof PluginUnpublishResult>;
+
+/**
+ * Every refusal's body.
+ *
+ * Deliberately the relay's two-key shape (`auth.writeJSONError`'s `{"error":...}`): the three
+ * services sit behind one origin, so a client cannot tell which answered and must not have to parse
+ * two error vocabularies. Bounded, because it is a remote service's string and it reaches a screen.
+ */
+export const PluginRegistryRefusal = z.object({
+  error: z.string().min(1).max(2000),
+});
+export type PluginRegistryRefusalMsg = z.infer<typeof PluginRegistryRefusal>;

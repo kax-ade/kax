@@ -21,7 +21,7 @@ use std::{
 };
 pub type Error = crate::asset_studio::StudioError;
 pub type Result<T> = std::result::Result<T, Error>;
-pub const PLUGIN_ID: &str = "gear-zero-sync";
+pub const PLUGIN_ID: &str = "cadre.gear-zero-sync";
 pub const METHODS: &[&str] = &[
     "status",
     "auth.start",
@@ -338,7 +338,7 @@ impl Router {
         if call.plugin_id != PLUGIN_ID
             || !matches!(
                 call.contribution_id.as_str(),
-                "gear-zero-sync.editor" | "gear-zero-sync.service"
+                "cadre.gear-zero-sync.editor" | "cadre.gear-zero-sync.service"
             )
             || !METHODS.contains(&call.method.as_str())
         {

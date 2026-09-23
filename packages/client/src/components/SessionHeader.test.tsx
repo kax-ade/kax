@@ -116,13 +116,13 @@ function seedGit(store: ReturnType<typeof createSessionStore>) {
 function assetStudioPlugin(enabled: boolean): MachinePluginStateMsg {
   return {
     manifest: {
-      id: "asset-studio",
+      id: "cadre.asset-studio",
       name: "Asset Studio",
       version: "0.1.0",
       engines: { cadre: "*" },
       permissions: ["network", "storage"],
       contributions: [
-        { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
+        { kind: "editor", id: "cadre.asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
       ],
     },
     enabled,
@@ -673,7 +673,7 @@ describe("SessionHeader - plugins menu", () => {
     const store = createSessionStore();
     store.getState().setMachines([{ machineId: "m-1", name: "studio-box", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" }]);
     if (plugins) store.getState().setMachinePlugins("m-1", plugins);
-    store.getState().setPluginInstalled("asset-studio", true);
+    store.getState().setPluginInstalled("cadre.asset-studio", true);
     // The header belongs to a chat the store knows; opening a plugin re-checks that after the pane registers.
     seedSession(store, plainSession);
     render(<AppProvider value={{ store, controller: makeController() }}><SessionHeader session={plainSession} /></AppProvider>);
@@ -708,7 +708,7 @@ describe("SessionHeader - plugins menu", () => {
 
     // The header stands at the session level: machine, the chat's directory and the chat all travel.
     expect(pluginEditorOpen).toHaveBeenCalledWith(
-      expect.objectContaining({ pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", workspacePath: "/notes", sessionId: "s-plugin", contextId: "local" }),
+      expect.objectContaining({ pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", machineId: "m-1", workspacePath: "/notes", sessionId: "s-plugin", contextId: "local" }),
       "m-1",
       "Asset Studio",
     );
