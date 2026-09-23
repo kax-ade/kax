@@ -448,7 +448,6 @@ export const session = {
   },
 
   mcp: {
-    stripAria: "MCP 服务器",
     connected_one: "{{count}} 个 MCP 服务器已连接",
     connected_other: "{{count}} 个 MCP 服务器已连接",
     broken_one: "{{count}} 个失败",

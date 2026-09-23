@@ -1808,11 +1808,14 @@ export function TranscriptComposer({
   readOnly = false,
   reason,
   problem,
+  leading,
   footer,
   overlay,
 }: {
   readOnly?: boolean;
   reason?: string;
+  /** Icon controls kept at the left edge of the toolbar, immediately after Attach. */
+  leading?: ReactNode;
   /**
    * Controls that belong to the composer but not to the message - the model picker and its 1M switch.
    *
@@ -1950,8 +1953,9 @@ export function TranscriptComposer({
           className={COMPOSER_FIELD}
         />
         {/*
-          One toolbar row, inside the card, under the field: the paperclip, then whatever the caller
-          put in `footer` (the model picker and its 1M switch), then Send at the far end.
+          One toolbar row, inside the card, under the field: left-edge icon controls, then a flexible
+          gap, then whatever the caller put in `footer` (the model picker and its 1M switch), then
+          Send at the far end.
 
           **Under the field rather than beside it**, which is not only aesthetics: a control beside a
           textarea that grows is a control that moves while somebody is typing into it. Keeping the
@@ -1971,22 +1975,24 @@ export function TranscriptComposer({
               <Paperclip className="h-3.5 w-3.5" aria-hidden />
             </ComposerPrimitive.AddAttachment>
           ) : null}
-          {footer}
+          {leading}
           {/*
-            Send is pushed to the far end by a spacer rather than by `justify-between`, because this
-            row wraps: `justify-between` would spread a wrapped line's own controls across the whole
-            width instead of keeping them packed to the left.
+            One right-edge group, so the model controls stay beside Send even if a narrow composer
+            wraps the toolbar. A free-standing flex spacer would remain on the first line and leave
+            a wrapped second line packed against the left edge.
           */}
-          <span className="flex-1" />
-          <ComposerPrimitive.Send aria-label={tr("session.transcript.sendAria")} className={COMPOSER_SEND}>
-            {/*
-              An icon, not the word. The new-chat card has always sent with this glyph in this
-              position, and a rectangular `Send` here was the last thing making the two composers read
-              as different screens. The button keeps its accessible name from `aria-label`, so nothing
-              that finds it by name - the a11y suite included - has anything to re-learn.
-            */}
-            <SendHorizontal className="h-3.5 w-3.5" aria-hidden />
-          </ComposerPrimitive.Send>
+          <div className="ml-auto flex items-center gap-1">
+            {footer}
+            <ComposerPrimitive.Send aria-label={tr("session.transcript.sendAria")} className={COMPOSER_SEND}>
+              {/*
+                An icon, not the word. The new-chat card has always sent with this glyph in this
+                position, and a rectangular `Send` here was the last thing making the two composers read
+                as different screens. The button keeps its accessible name from `aria-label`, so nothing
+                that finds it by name - the a11y suite included - has anything to re-learn.
+              */}
+              <SendHorizontal className="h-3.5 w-3.5" aria-hidden />
+            </ComposerPrimitive.Send>
+          </div>
         </div>
       </ComposerPrimitive.AttachmentDropzone>
       {problem !== undefined ? (

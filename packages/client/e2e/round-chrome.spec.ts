@@ -235,5 +235,12 @@ test.describe("round chrome", () => {
     // `done` followed by a clock reading. The format is `Intl`'s and follows the UI locale, so the
     // assertion is on the shape rather than on a literal time.
     await expect(header).toHaveText(/done \d{1,2}:\d{2}/);
+    const geometry = await header.evaluate((node) => {
+      const label = node.querySelector("[data-round-label]")!.getBoundingClientRect();
+      const divider = node.querySelector("[data-round-divider]")!.getBoundingClientRect();
+      return { labelBottom: label.bottom, dividerTop: divider.top, dividerWidth: divider.width, headerWidth: node.getBoundingClientRect().width };
+    });
+    expect(geometry.dividerTop).toBeGreaterThan(geometry.labelBottom);
+    expect(geometry.dividerWidth).toBeCloseTo(geometry.headerWidth - 8, 0);
   });
 });
