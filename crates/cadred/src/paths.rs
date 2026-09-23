@@ -1483,7 +1483,7 @@ pub fn set_custom_models(
 ///
 /// `InvalidData` when the file is not a JSON object or the named section is not one, whatever `edit`
 /// itself returns, and the underlying `io::Error` when the file cannot be written.
-fn patch_config(
+pub(crate) fn patch_config(
     state_dir: &Path,
     section_name: &str,
     edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> std::io::Result<()>,

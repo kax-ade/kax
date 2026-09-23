@@ -47,20 +47,24 @@ impl AdapterAvailability {
 /// without a restart**, so a negative answer is never remembered and costs the full walk every
 /// time.
 ///
-/// One accepted limitation, inherited: with `CADRE_CLAUDE_PATH`/`CADRE_CODEX_PATH` set to a valid
-/// executable the memo holds that path, so a *change* to the variable inside one daemon's lifetime
-/// is not seen until the file it named stops existing. Overrides are read from the daemon's own
-/// environment and a daemon does not get a new one without restarting.
+/// A change of *method* on the Providers page is seen at once: the memo is filed under
+/// [`crate::path_search::configured_generation`] and dropped when it moves. One accepted limitation,
+/// inherited: a *change to the `CADRE_*_PATH` variable* inside one daemon's lifetime is not seen,
+/// because a daemon does not get a new environment without restarting.
 pub struct AvailabilityProbe {
     resolve: Box<dyn Fn() -> Result<String, String> + Send + Sync>,
     still_there: Box<dyn Fn(&str) -> bool + Send + Sync>,
-    resolved: Mutex<Option<String>>,
+    /// The remembered path, and the [`crate::path_search::configured_generation`] it was resolved
+    /// under. A different generation means the owner changed how this vendor is found, and a path
+    /// that is still on disk is no longer the answer — so the memo is dropped even though the
+    /// cheap re-check would have kept it.
+    resolved: Mutex<Option<(u64, String)>>,
 }
 
 impl std::fmt::Debug for AvailabilityProbe {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AvailabilityProbe")
-            .field("memo", &self.resolved.lock().ok().and_then(|m| m.clone()))
+            .field("memo", &self.resolved.lock().ok().and_then(|m| m.as_ref().map(|(_, p)| p.clone())))
             .finish_non_exhaustive()
     }
 }
@@ -110,15 +114,16 @@ impl AvailabilityProbe {
         // A poisoned lock here would mean a previous `resolve` panicked; the memo is an
         // optimisation, so recovering it and continuing is strictly better than propagating.
         let mut memo = self.resolved.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(path) = memo.as_deref() {
-            if (self.still_there)(path) {
-                return Ok(path.to_string());
+        let generation = crate::path_search::configured_generation();
+        if let Some((seen, path)) = memo.as_ref() {
+            if *seen == generation && (self.still_there)(path) {
+                return Ok(path.clone());
             }
             *memo = None;
         }
         let resolved = (self.resolve)();
         if let Ok(path) = &resolved {
-            *memo = Some(path.clone());
+            *memo = Some((generation, path.clone()));
         }
         resolved
     }
@@ -151,6 +156,30 @@ mod tests {
         alive.store(false, Ordering::SeqCst);
         assert_eq!(probe.check(), AdapterAvailability::Available);
         assert_eq!(calls.load(Ordering::SeqCst), 2, "a dropped memo must re-run the full search");
+    }
+
+    #[test]
+    fn a_changed_method_drops_a_path_that_is_still_on_disk() {
+        // The file is still there, so the cheap re-check alone would keep it — but the owner has
+        // just told the machine to find this vendor another way, and the memo must not outlive that.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let probe = AvailabilityProbe::new(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Ok("/usr/bin/claude".to_string())
+        })
+        .with_still_there(|_| true);
+        assert_eq!(probe.check(), AdapterAvailability::Available);
+        assert_eq!(probe.check(), AdapterAvailability::Available);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // A key no resolver reads, so this cannot disturb a concurrent test's resolution.
+        crate::path_search::set_configured_executable(
+            "CADRE_AVAILABILITY_TEST_PATH",
+            Some(crate::path_search::ConfiguredExecutable::Search),
+        );
+        assert_eq!(probe.check(), AdapterAvailability::Available);
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "a changed method must re-resolve");
+        crate::path_search::set_configured_executable("CADRE_AVAILABILITY_TEST_PATH", None);
     }
 
     #[test]

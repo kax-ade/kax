@@ -1209,6 +1209,10 @@ pub fn read_executables(
     for adapter in adapters {
         let vendor = adapter.vendor();
         let Some(resolved) = adapter.executable() else { continue };
+        // **One reading of the memo** for both the verdict and the report beside it, so a
+        // background probe finishing in between cannot pair "checking" with a version.
+        let dated = probe.memoised_ref(&resolved);
+        let (state, warning) = crate::executables::assess(vendor, &resolved, dated.as_ref());
         let path = match resolved {
             Ok(path) => path,
             // Resolution failed, so there is nothing to date. The resolver's message already names
@@ -1219,48 +1223,54 @@ pub fn read_executables(
                 out.push((
                     vendor,
                     ProviderExecutable {
-                        path: None,
-                        version: None,
-                        raw: None,
                         detail: Some(bounded(&reason)),
+                        state: Some(state),
+                        ..blank_executable()
                     },
                 ));
                 continue;
             }
         };
-        let report = match probe.memoised(&path) {
+        let base = ProviderExecutable {
+            path: Some(bounded(&path)),
+            state: Some(state),
+            warning,
+            ..blank_executable()
+        };
+        let report = match dated {
             Some(VendorVersion::Known { raw, version }) => ProviderExecutable {
-                path: Some(bounded(&path)),
                 version: Some(format!("{}.{}.{}", version.major, version.minor, version.patch)),
                 // Kept verbatim because it carries more than the number — `claude` names the
                 // product in it, and a bug report wants the line the user would have seen.
                 raw: Some(bounded(&raw)),
-                detail: None,
+                ..base
             },
             // The output is the evidence and the next person needs it more than we need a tidy
             // answer, so it is reported *as* the raw line with the failure said plainly beside it.
             // An unrecognised version is normal the day after a vendor update.
             Some(VendorVersion::Unreadable { raw }) => ProviderExecutable {
-                path: Some(bounded(&path)),
-                version: None,
                 raw: Some(bounded(&raw)),
                 detail: Some("--version answered with no recognisable version".to_string()),
+                ..base
             },
-            Some(VendorVersion::Unavailable { reason }) => ProviderExecutable {
-                path: Some(bounded(&path)),
-                version: None,
-                raw: None,
-                detail: Some(bounded(&reason)),
-            },
+            Some(VendorVersion::Unavailable { reason } | VendorVersion::Inconclusive { reason }) => {
+                ProviderExecutable { detail: Some(bounded(&reason)), ..base }
+            }
             // **Nothing has dated this binary yet**, which is a fourth state and not a failure: no
             // session of this vendor has run and no warm-up has finished. Said rather than left
             // blank, because a version-shaped gap with no explanation reads as a probe that failed.
-            None => ProviderExecutable {
-                path: Some(bounded(&path)),
-                version: None,
-                raw: None,
-                detail: Some("this build has not been dated yet".to_string()),
-            },
+            //
+            // And **dated now, in the background**, which is the other half of the lazy shape
+            // `VersionProbe::memoised` describes: the next read finds the answer. This is what
+            // lets a newly chosen path be checked without holding this synchronous read on a
+            // process — the page re-reads while the state is `unverified`.
+            None => {
+                date_in_background(path.clone());
+                ProviderExecutable {
+                    detail: Some("this build has not been dated yet".to_string()),
+                    ..base
+                }
+            }
         };
         out.push((vendor, report));
     }
@@ -1269,6 +1279,50 @@ pub fn read_executables(
     // show it a change nothing caused.
     out.sort_by_key(|(vendor, _)| vendor_wire_name(*vendor));
     out
+}
+
+/// Every field absent, for struct-update syntax: the generated type derives no `Default`.
+fn blank_executable() -> cadre_protocol::generated::ProviderExecutable {
+    cadre_protocol::generated::ProviderExecutable {
+        path: None,
+        version: None,
+        raw: None,
+        detail: None,
+        method: None,
+        configured_path: None,
+        env_var: None,
+        env_value: None,
+        state: None,
+        warning: None,
+        config_version: None,
+    }
+}
+
+/// Run `--version` on `path` once, detached, so the next [`read_executables`] can answer.
+///
+/// Deduplicated by path: a page that re-reads every second while a slow shim answers must not start
+/// a process per read. Nothing happens outside a tokio runtime, which is the synchronous test path —
+/// those tests assert the undated state and must not have it filled behind their back.
+fn date_in_background(path: String) {
+    use std::sync::{Mutex, OnceLock};
+    static IN_FLIGHT: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+    let in_flight = IN_FLIGHT.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    if !in_flight.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.clone()) {
+        return;
+    }
+    /// Removes the entry however the task ends — including a panic — so a path can never be left
+    /// marked in flight and silently never dated again.
+    struct Done(&'static Mutex<std::collections::HashSet<String>>, String);
+    impl Drop for Done {
+        fn drop(&mut self) {
+            self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.1);
+        }
+    }
+    runtime.spawn(async move {
+        let _done = Done(in_flight, path.clone());
+        cadre_adapter::version::version_probe().of(&path).await;
+    });
 }
 
 /// **Fill the memo [`read_executables`] reads**, by actually running `--version`.
@@ -1460,7 +1514,11 @@ pub(crate) fn result(
     for provider in &mut providers {
         if let Some((_, report)) = executables.iter().find(|(vendor, _)| *vendor == provider.vendor)
         {
-            provider.executable = Some(report.clone());
+            let mut report = report.clone();
+            // The stored choice beside the resolver's answer, read from the same state directory
+            // the write below lands in — see `crate::executables`.
+            crate::executables::describe(store.state_dir(), provider.vendor, &mut report);
+            provider.executable = Some(report);
         }
         if let Some((_, probe)) = probes.iter().find(|(vendor, _)| *vendor == provider.vendor) {
             provider.probe = Some(probe.clone());

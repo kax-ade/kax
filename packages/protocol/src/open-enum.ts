@@ -130,6 +130,11 @@ export const OPEN_ENUM_EXPORTS = [
   // A verdict a client renders as a control's enabled state, so a member it does not
   // know must degrade to "no verdict" rather than discard the whole provider row.
   "ProviderProbeState",
+  // How a machine finds a vendor's program, and what it concluded about it. Open so a newer
+  // daemon's method or verdict reaches an older client as a word it can show rather than as a
+  // provider row that fails to parse.
+  "ProviderExecutableMethod",
+  "ProviderExecutableState",
   "SearchAuthor",
   "SearchHas",
   "SessionActivityState",

@@ -4,7 +4,7 @@ import {
   FsDeleteCmd, FsListDirCmd, FsMkdirCmd, FsReadFileCmd, FsRenameCmd, FsRootsCmd, FsStatCmd,
   FsWriteFileCmd,
 } from "./fs.js";
-import { CustomModelInput, PermissionMode, ProviderAuthMode, ProviderProfileInput, RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
+import { CustomModelInput, PermissionMode, ProviderAuthMode, ProviderExecutableMethod, ProviderProfileInput, RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
 import { MentionRef } from "./mentions.js";
 import { PtyAttach, PtyDetach, PtyInput, PtyResize } from "./pty.js";
 import { SessionSearchCmd } from "./search.js";
@@ -891,6 +891,32 @@ export const MachineProvidersWriteCmd = z.object({
 export type MachineProvidersWriteCmdMsg = z.infer<typeof MachineProvidersWriteCmd>;
 
 /**
+ * **Choose how one vendor's program is found on a machine** — the Providers page's first section.
+ *
+ * Its own command rather than fields on {@link MachineProvidersWriteCmd}: that one is a whole-list
+ * replace of credentials under a compare-and-swap, and a path is neither — tying the two together
+ * would let a stale profile list refuse an executable fix, or the reverse.
+ *
+ * Answered with an ordinary `machine.providers.result`, re-resolved after the write, so the reply
+ * already says whether what was chosen can be launched. Owner only, like every provider write.
+ */
+export const MachineProviderExecutableWriteCmd = z.object({
+  type: z.literal("machine.providers.executable.write"),
+  machineId: MachineId,
+  vendor: Vendor,
+  method: ProviderExecutableMethod,
+  /**
+   * The absolute path `path` launches. Kept when another method is chosen, so switching away and
+   * back restores it; absent keeps the stored one, and an empty string clears it.
+   */
+  path: z.string().optional(),
+  /** {@link ProviderExecutable.configVersion}, with {@link MachineNameWriteCmd.expectedVersion}'s semantics. */
+  expectedVersion: z.string().min(1).optional(),
+  requestId: RequestId.optional(),
+});
+export type MachineProviderExecutableWriteCmdMsg = z.infer<typeof MachineProviderExecutableWriteCmd>;
+
+/**
  * **Ask one profile's endpoint which model ids it serves** — the `GET {baseUrl}/v1/models` behind
  * the Providers page's "Ask the endpoint" button.
  *
@@ -996,6 +1022,8 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // Providers page answers nothing, and the client's timeout is what says so.
   MachineProvidersReadCmd,
   MachineProvidersWriteCmd,
+  // Additive: an older daemon answers nothing and the client's timeout says so, as for the pair above.
+  MachineProviderExecutableWriteCmd,
   // Additive again, and here the older daemon's silence is *safe* rather than merely legible: a
   // daemon that cannot discover simply never asks an endpoint anything, and the client's timeout
   // says so.

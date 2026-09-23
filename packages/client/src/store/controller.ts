@@ -23,6 +23,7 @@ import type {
   OrgWorkspaceNode,
   ProjectInfo,
   ProviderAuthMode,
+  ProviderExecutableMethod,
   ProviderProfileInput,
   RedeemableRole,
   PtyOutputMsg,
@@ -781,6 +782,20 @@ export interface Controller {
     machineId: string,
     vendor: Vendor,
     config: { mode: ProviderAuthMode; activeProfileId?: string; profiles: readonly ProviderProfileInput[] },
+    expectedVersion?: string,
+  ): Promise<MachineProvidersSnapshot>;
+  /**
+   * **Choose how one vendor's program is found on a machine** — auto-detect, a path, or the
+   * `CADRE_*_PATH` variable — and return the providers state after the machine has re-resolved it.
+   *
+   * `path` absent keeps the stored path, so switching methods never loses one; `""` clears it.
+   * `expectedVersion` is that vendor's `executable.configVersion`, with the usual meaning: the
+   * daemon refuses rather than overwriting a choice somebody else changed.
+   */
+  writeMachineProviderExecutable(
+    machineId: string,
+    vendor: Vendor,
+    choice: { method: ProviderExecutableMethod; path?: string },
     expectedVersion?: string,
   ): Promise<MachineProvidersSnapshot>;
   /**
@@ -5161,6 +5176,19 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         // **Including the nested `models`**, which a spread does not reach — an independent review
         // caught the shallow version promising a stability it did not have.
         profiles: config.profiles.map((profile) => ({ ...profile, models: [...profile.models] })),
+        requestId,
+      }));
+    },
+    writeMachineProviderExecutable(machineId, vendor, choice, expectedVersion) {
+      return askProviders(machineId, `machine.providers.executable.write ${machineId}`, (requestId) => ({
+        type: "machine.providers.executable.write",
+        machineId,
+        vendor,
+        method: choice.method,
+        // Spread for the reason every optional field on these commands is: absent means "keep the
+        // stored path", and a transport that serialised `undefined` as `null` would fail the parse.
+        ...(choice.path === undefined ? {} : { path: choice.path }),
+        ...(expectedVersion === undefined ? {} : { expectedVersion }),
         requestId,
       }));
     },
