@@ -1,5 +1,6 @@
 import { bundledPluginManifests } from "../../workbench/pluginBundles.js";
-import { createLocalPluginController } from "./localPluginController.js";
+import { createLocalPluginController, routePluginControllerByMachine } from "./localPluginController.js";
+import { isWritable, machineAccessState, useMachineManageable, useMachineWritable } from "../MachinePermissionIcon.js";
 import type { Controller } from "../../store/controller.js";
 import { usePluginWidgetPrefs } from "../PluginWidgetLayer.js";
 import { setPluginWidgetHidden } from "../../workbench/pluginWidgets.js";
@@ -343,12 +344,14 @@ type KindFilter = Contribution["kind"] | "all";
  * A searchable card catalog with contribution and installation filters. Installation and
  * settings are local to this app; machine-dependent enablement uses the local daemon.
  */
-export function PluginStorePage(_props: { preferredMachineId?: string }) {
+export function PluginStorePage({ preferredMachineId }: { preferredMachineId?: string }) {
   const contextId = useSessionState((s) => s.active.contextId);
-  return contextId === "local" ? <PluginStoreContent /> : <SharedWorkspacePluginStore />;
+  return contextId === "local"
+    ? <PluginStoreContent preferredMachineId={preferredMachineId} />
+    : <SharedWorkspacePluginStore preferredMachineId={preferredMachineId} />;
 }
 
-function SharedWorkspacePluginStore() {
+function SharedWorkspacePluginStore({ preferredMachineId }: { preferredMachineId?: string }) {
   const store = useStoreApi();
   const base = useController();
   const t = useT();
@@ -361,16 +364,31 @@ function SharedWorkspacePluginStore() {
     const local = createLocalPluginController(store, base);
     setError(undefined);
     setReady(false);
-    setController(local.controller);
+    // Both connections, chosen per machine. Handing the local one to the whole page is what bound
+    // the Store to this box and cost a remote session its editors -- see the note on the router.
+    setController(routePluginControllerByMachine(base, local.controller, () => local.machineId()));
     void local.load().then(() => { if (active) setReady(true); })
       .catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : String(reason)); });
     return () => { active = false; local.dispose(); };
   }, [store, base, attempt]);
   if (!controller) return <p role="status" className="p-6">{t("workspace.pluginStore.loading")}</p>;
-  return <AppProvider value={{ store, controller }}><PluginStoreContent unavailable={!ready} connectionError={error} retryConnection={() => setAttempt((value) => value + 1)} /></AppProvider>;
+  return <AppProvider value={{ store, controller }}>
+    <PluginStoreContent
+      preferredMachineId={preferredMachineId}
+      localUnavailable={!ready}
+      localError={error}
+      retryLocal={() => setAttempt((value) => value + 1)}
+    />
+  </AppProvider>;
 }
 
-function PluginStoreContent({ unavailable = false, connectionError, retryConnection }: { unavailable?: boolean; connectionError?: string; retryConnection?: () => void } = {}) {
+function PluginStoreContent({ preferredMachineId, localUnavailable = false, localError, retryLocal }: {
+  preferredMachineId?: string;
+  /** The independent local connection is not ready. Says nothing about any other machine. */
+  localUnavailable?: boolean;
+  localError?: string;
+  retryLocal?: () => void;
+} = {}) {
   const t = useT();
   const controller = useController();
   const store = useStoreApi();
@@ -379,27 +397,120 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
   const localMachineId = useSessionState(selectLocalMachineId);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
   const activeSession = useSessionState((s) => activeSessionId ? s.sessions.get(activeSessionId) : undefined);
-  const machineRows = useSessionState((s) => s.contexts.get("local")?.machines);
-  const activeMachines = useSessionState((s) => s.machines);
+  /*
+    Two rosters, each selected as the stable reference the store replaces on change and merged in
+    render. Merging inside a selector would mint a new Map per call, which `useSyncExternalStore`
+    reads as a snapshot that never settles.
+  */
+  const activeRows = useSessionState((s) => s.machines);
+  const localRows = useSessionState((s) => s.contexts.get("local")?.machines);
   const contextId = useSessionState((s) => s.active.contextId);
-  // Installation always addresses this computer, independently of the selected workspace.
-  const machineId = localMachineId;
-  const machine = machineId ? machineRows?.get(machineId) : undefined;
-  // Opening an editor follows the active workspace; installs and settings stay local.
+  const [chosenMachineId, setChosenMachineId] = useState<string>();
+  /*
+    Whose plugins this page is about, over the union of the two rosters.
+
+    The union is what lets this page do both of its jobs. A relay workspace does not list the
+    reader's own machine, so without the local roster somebody in a shared workspace could not
+    manage plugins here (#643); without the active one the page cannot be about the machine a
+    session actually runs on (#682). On an id both rosters carry -- this box, shared into a relay
+    the reader is also in -- the active context's row wins: that is the context an open resolves
+    through, so its roster and its permissions are the truthful ones.
+  */
+  // Built rather than spread so both halves of the rule hold at once: the active row *wins* a
+  // shared id, and the active machines still come *first*, which is what makes the last-resort
+  // `machineIds[0]` and the picker's order stable rather than dependent on which map was spread.
+  const machineRows = new Map(activeRows);
+  for (const [id, row] of localRows ?? []) if (!machineRows.has(id)) machineRows.set(id, row);
+  const machineIds = [...machineRows.keys()];
+  const known = (id: string | undefined) => (id !== undefined && machineRows.has(id) ? id : undefined);
+  // A machine picked on this page beats the route's (a machine's settings page opens the store
+  // *for that machine*), which beats the session's, because a plugin is opened for a session and
+  // the session lives somewhere; then this box, then the first machine in reach that is awake.
+  // Every candidate resolves to a **key** of `machineRows`, including this last-resort one, which
+  // is why it reads the entry rather than the row's own `machineId`. The picker's items come from
+  // the same keys, and a Radix select handed a value no item carries does not merely display it
+  // wrong -- it clears the value and reports the clear as an edit (`ui/select.tsx`).
+  // With no chat in front, a shared workspace's active project names a machine as surely as a chat
+  // would -- when its checkouts all live on one. Only there: in the local context it is this box.
   const projectMachines = [...new Set(projectTargets.map((target) => target.machineId))];
-  const editorMachineId = activeSession?.machineId
-    ?? (contextId === "local" ? machineId : projectMachines.length === 1 ? projectMachines[0] : undefined);
-  const editorMachine = editorMachineId ? activeMachines.get(editorMachineId) : undefined;
-  const localPlugins = machine?.plugins ?? APP_CATALOG;
-  const plugins = [...localPlugins, ...(editorMachine?.plugins ?? [])
-    .filter((plugin) => !localPlugins.some((local) => local.manifest.id === plugin.manifest.id))
-    .map((plugin) => ({ ...plugin, enabled: false }))];
+  const projectMachineId = contextId !== "local" && projectMachines.length === 1 ? projectMachines[0] : undefined;
+  const machineId = known(chosenMachineId) ?? known(preferredMachineId) ?? known(activeSession?.machineId)
+    ?? known(projectMachineId) ?? known(localMachineId)
+    ?? [...machineRows].find(([, row]) => row.online !== false)?.[0] ?? machineIds[0];
+  const machine = machineId ? machineRows.get(machineId) : undefined;
+  const isThisBox = machineId !== undefined && machineId === localMachineId;
+  /*
+    The local connection's troubles belong to the local machine and to nothing else.
+
+    Conflating them is the other half of #682: `offline` used to fold `unavailable` in, so a relay
+    context with no local daemon painted an "Offline" badge over a remote machine that was up, and
+    stood a page-level "could not be loaded" alert over a catalog that had loaded fine.
+  */
+  const unavailable = localUnavailable && isThisBox;
+  const connectionError = isThisBox ? localError : undefined;
+  const plugins = machine?.plugins ?? APP_CATALOG;
+  /*
+    Whether an app-level plugin can be installed *here*. App-level plugins run in this window, not
+    on any machine, so one only a remote roster advertises is one this build cannot run -- listing
+    it is honest, offering to install it is not. Machine plugins install on the page's machine and
+    are gated on `writable` instead.
+  */
+  const localCatalog = localMachineId === undefined ? undefined : localRows?.get(localMachineId)?.plugins;
+  // The catalog is a parameter so a click can pass the store's current one rather than this paint's.
+  const installableHere = (plugin: PluginState, catalog = localCatalog) => !appOnly(plugin)
+    || APP_CATALOG.some((local) => local.manifest.id === plugin.manifest.id)
+    || (catalog ?? []).some((local) => local.manifest.id === plugin.manifest.id);
   // Which Node the daemon would run a service with, from its last `machine.node.result`. Absent
   // until the read below lands; absent never reads as "no Node".
   const nodeRuntime = machine?.nodeRuntime;
-  const offline = unavailable || !machine || machine.online === false;
-  // These controls use the local connection, whose daemon enforces write access.
-  const writable = !unavailable && machineId !== undefined && machineId === localMachineId;
+  /*
+    **Whether this page's commands for this machine travel over the local socket.**
+
+    True only for this box seen from a shared workspace, which is exactly when
+    `SharedWorkspacePluginStore` is mounted. In the local context there is no bridge and the roster
+    row is the authority as it always was.
+  */
+  const bridgedHere = contextId !== "local" && isThisBox;
+  /*
+    Reachable for *management*, which is a different question from reachable over the relay.
+
+    A relay's roster row for the reader's own box reports what the relay can see, and the relay is
+    not the path this page takes to it -- a stale or absent presence record there would otherwise
+    paint an "Offline" badge over a machine whose daemon is answering on `daemonUrl`, and disable
+    every control with it. Same argument as `writable` below; opening is the one thing that really
+    does go over the relay, and it is gated on `openable` instead.
+  */
+  const offline = machine === undefined || (bridgedHere ? unavailable : machine.online === false);
+  /*
+    Who may change this machine's roster -- gated on **the route the command takes**, not on a
+    relay's verdict about a machine it does not speak for.
+
+    Three cases, because there are three routes. This box's writes go over the independent local
+    connection, so the only question is whether that connection is up; the daemon on the other end
+    enforces the rest. A relayed machine's writes need `manage` rather than `write`: the daemon
+    refuses anyone but the machine's owner (`crates/cadred/src/plugins.rs`: any role reads, `Owner`
+    writes), and of the relay's two verdicts `manage` is the one that tracks that -- a workspace
+    member writes to the machine's sessions and may not reconfigure the machine. With no relay in
+    the picture at all, there is nobody to ask and the local daemon decides.
+
+    **Asking `useMachineWritable` for this box would be wrong in a way no test here catches.** The
+    relay never lists the reader's own machine, so `machineAccessState(undefined, true, "loaded")`
+    is `"unknown"` and `isWritable("unknown")` is false -- managing this box from a shared
+    workspace, which is the whole of #643, would lock the moment `GET /machines/access` answered.
+    An honest UI, not the enforcement: the daemon still says no to a button this gets wrong.
+  */
+  const writableHere = useMachineWritable(machineId ?? "");
+  const manageable = useMachineManageable(machineId ?? "");
+  const relayScoped = useSessionState((s) => s.relayScoped);
+  const writable = machineId !== undefined
+    && (bridgedHere ? !unavailable : relayScoped ? manageable : writableHere);
+  /*
+    Opening resolves through the active context (`openPlugin` reads `state.machines`), so a machine
+    only this box's roster knows can be managed from here but never opened on -- and a machine the
+    relay says is down cannot be opened on either, however well the local socket is doing.
+  */
+  const activeRow = machineId === undefined ? undefined : activeRows.get(machineId);
+  const openable = activeRow !== undefined && activeRow.online !== false;
   const themeId = useSessionState((s) => s.themeId);
   const setThemeId = useSessionState((s) => s.setThemeId);
   const fonts = useSessionState((s) => s.fonts);
@@ -426,7 +537,9 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
     setPendingActions(new Map());
     const mine = ++generation.current;
     setError(undefined);
-    if (!machineId || offline) return;
+    // `unavailable` is this box's own connection, so this skips the read only for the machine that
+    // connection serves -- a relayed machine answers over the workspace's controller regardless.
+    if (!machineId || offline || unavailable) return;
     void controller.readMachinePlugins(machineId).catch((reason: unknown) => {
       if (generation.current !== mine) return;
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -435,7 +548,7 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
     // on. The answer lands in the store (`setMachineNodeRuntime`), not here; a daemon that predates
     // the command answers nothing, and the card then says nothing about Node either.
     void controller.readMachineNode(machineId).catch(() => undefined);
-  }, [controller, machineId, offline]);
+  }, [controller, machineId, offline, unavailable]);
 
   useEffect(() => {
     read();
@@ -457,10 +570,32 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
     if (machine?.plugins !== undefined) setError(undefined);
   }, [machine?.plugins]);
 
+  /** One machine's row as this page sees it: the active context's, else this box's. See the union above. */
+  function machineRowNow(current: ReturnType<typeof store.getState>, id: string) {
+    return current.machines.get(id) ?? current.contexts.get("local")?.machines.get(id);
+  }
+
+  /**
+   * Whether the viewer may change this machine's roster **right now**, from the store's enforcing
+   * inputs rather than from the last paint.
+   *
+   * A context, permission or liveness update can land between the paint and the click, so this is
+   * re-read before a stale control can put a command on the wire: the machine still allowed, and
+   * for this box its connection still up. The caller checks the context separately, because a
+   * relay may list a machine under an id another one also uses.
+   */
+  function machineWritableNow(current: ReturnType<typeof store.getState>): boolean {
+    if (!machineId) return false;
+    if (current.active.contextId !== "local" && machineId === selectLocalMachineId(current)) return !unavailable;
+    return current.relayScoped
+      ? current.machineManage.has(machineId)
+      : isWritable(machineAccessState(current.machineAccess.get(machineId), current.relayScoped, current.machineAccessStatus));
+  }
+
   async function setInstalled(pluginId: string, enabled: boolean, installed = enabled) {
     const current = store.getState();
     if (current.active.contextId !== contextId) return;
-    const currentPlugin = machineId ? current.contexts.get("local")?.machines.get(machineId)?.plugins?.find((plugin) => plugin.manifest.id === pluginId) : undefined;
+    const currentPlugin = machineId ? machineRowNow(current, machineId)?.plugins?.find((plugin) => plugin.manifest.id === pluginId) : undefined;
     const actionablePlugin = currentPlugin ?? APP_CATALOG.find((plugin) => plugin.manifest.id === pluginId);
     if (!installed) {
       current.setPluginInstalled(pluginId, false);
@@ -468,11 +603,18 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
     }
     if (!actionablePlugin) return;
     if (appOnly(actionablePlugin)) {
+      const localNow = selectLocalMachineId(current);
+      if (!installableHere(actionablePlugin, localNow === undefined ? undefined : current.contexts.get("local")?.machines.get(localNow)?.plugins)) return;
       if (!isPluginInstalled(current.installedPlugins, pluginId)) current.setPluginInstalled(pluginId, true);
       store.getState().setAppPluginEnabled(pluginId, enabled);
       return;
     }
-    if (!currentPlugin || unavailable || !machineId || machineId !== selectLocalMachineId(current) || current.contexts.get("local")?.machines.get(machineId)?.online === false) return;
+    // Liveness follows the route, as `offline` does: this box's writes go over the local socket, so
+    // the relay's presence record for it is not the one to ask -- `machineWritableNow` already
+    // asked that connection.
+    const bridgedNow = current.active.contextId !== "local" && machineId === selectLocalMachineId(current);
+    if (!currentPlugin || !machineId || !machineWritableNow(current)
+      || (!bridgedNow && machineRowNow(current, machineId)?.online === false)) return;
     const action: PluginAction = !enabled ? "disable" : isInstalled(currentPlugin) ? "enable" : "install";
     const mine = generation.current;
     setPendingActions((current) => new Map(current).set(pluginId, action));
@@ -501,7 +643,6 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
    * from the active project's checkouts here, asking which when several could serve.
    */
   async function openEditor(plugin: PluginState, editor: Extract<Contribution, { kind: "editor" }>) {
-    const machineId = editorMachineId;
     if (!machineId) return;
     const requestedFrom = getWorkspaceRoute();
     const mine = generation.current;
@@ -618,12 +759,11 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
     && plugin.manifest.contributions.some((contribution) => contribution.kind === "service" && (contribution.runtime ?? "node") === "node");
 
   const actionButtons = (plugin: PluginState) => {
-    const editorPlugin = editorMachine?.plugins?.find((candidate) => candidate.manifest.id === plugin.manifest.id);
-    const editors = (editorPlugin ?? plugin).manifest.contributions.filter((c): c is Extract<Contribution, { kind: "editor" }> => c.kind === "editor");
+    const editors = plugin.manifest.contributions.filter((c): c is Extract<Contribution, { kind: "editor" }> => c.kind === "editor");
     const editor = editors[0];
     const zeroPlugin = ["gear-zero-sync", "gear-zero-help"].includes(plugin.manifest.id);
     const busy = busyIds.has(plugin.manifest.id);
-    const locallyAvailable = localPlugins.some((local) => local.manifest.id === plugin.manifest.id);
+    const locallyAvailable = installableHere(plugin);
     const installed = isInstalled(plugin);
     const pending = pendingActions.get(plugin.manifest.id);
     const action = installed ? "uninstall" : "install";
@@ -638,23 +778,24 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
     // Offerable from where this page stands: with the active chat (session level), or for one of
     // the active project's checkouts on this machine (project level) -- the resolver asks which.
     const state = store.getState();
-    const machineId = editorMachineId;
     const sessionMatches = activeSession !== undefined && activeSession.machineId === machineId;
+    // Opening goes over the active context, so it needs that context's row for this machine, up.
+    const canOpen = openable && !offline && !busy;
     const openButtons = editors.map((entry) => {
       // Help delivery is opened from the accepted task's local project.
       if (plugin.manifest.id === "gear-zero-help" && entry.id === "gear-zero-help.delivery") return null;
       const action = { pluginId: plugin.manifest.id, contributionId: entry.id, title: entry.title };
-      const offered = (level: "machine" | "project" | "session") => editorPlugin !== undefined && contributionOffered(editorPlugin, entry.id, level, state.installedPlugins);
+      const offered = (level: "machine" | "project" | "session") => contributionOffered(plugin, entry.id, level, state.installedPlugins);
       const withChat = machineId !== undefined && sessionMatches && offered("session")
         && contributionAvailability(state, action, { machineId, workspacePath: activeSession.cwd || undefined, sessionId: activeSession.sessionId }) === undefined;
       const forProject = machineId !== undefined && offered("project")
         && projectTargets.some((target) => target.machineId === machineId && contributionAvailability(state, action, { machineId, workspacePath: target.workspacePath }) === undefined);
       const forMachine = machineId !== undefined && offered("machine")
         && contributionAvailability(state, action, { machineId }) === undefined;
-      if (busy || !(withChat || forProject || forMachine)) return null;
+      if (!canOpen || !(withChat || forProject || forMachine)) return null;
       return <Button key={entry.id} size="sm" variant="default" className="h-7 rounded-full px-3 text-xs"
         aria-label={zeroPlugin ? `Open ${plugin.manifest.name}` : t("workspace.pluginStore.openAria", { plugin: editors.length > 1 ? entry.title : plugin.manifest.name })}
-        onClick={() => void openEditor(editorPlugin!, entry)}>
+        onClick={() => void openEditor(plugin, entry)}>
         {zeroPlugin ? "Open" : editors.length > 1 ? entry.title : t("workspace.pluginStore.open")}
       </Button>;
     });
@@ -715,11 +856,33 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
             ) : null}
           </div>
           <p className="text-sm text-muted-foreground">{t("workspace.pluginStore.lead", { machine: machineName })}</p>
+          {/* Several machines in reach: say which one this page is about, and let the reader change
+              it. One machine needs no picker -- the lead already names it. Values are encoded
+              because a machine id is an opaque string and `NOTHING_ITEM` is the bare "none"; see
+              `ui/select.tsx`. */}
+          {machineIds.length > 1 ? (
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-muted-foreground">{t("workspace.pluginStore.machinePicker")}</span>
+              <Select
+                value={machineId === undefined ? NOTHING_ITEM : itemForValue(machineId)}
+                onValueChange={(next) => setChosenMachineId(valueForItem(next))}
+              >
+                <SelectTrigger aria-label={t("workspace.pluginStore.machinePickerAria")} size="sm" className="w-56 bg-background">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {machineIds.map((id) => (
+                    <SelectItem key={id} value={itemForValue(id)}>{machineRows.get(id)?.name || id}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : null}
           {offline ? <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.offline", { machine: machineName })}</p> : null}
           {error || connectionError ? (
             <div className="grid justify-items-start gap-3">
               <p role="alert" className="text-xs text-destructive">{t("workspace.pluginStore.loadFailed", { message: connectionError ?? error })}</p>
-              <Button size="sm" variant="outline" onClick={connectionError ? retryConnection : read}>{t("workspace.pluginStore.retry")}</Button>
+              <Button size="sm" variant="outline" onClick={connectionError ? retryLocal : read}>{t("workspace.pluginStore.retry")}</Button>
             </div>
           ) : null}
           {plugins === undefined && !offline && error === undefined ? <p role="status" className="text-sm text-muted-foreground">{t("workspace.pluginStore.loading")}</p> : null}
@@ -825,7 +988,11 @@ function PluginStoreContent({ unavailable = false, connectionError, retryConnect
                       </span>
                     </button>
                     <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-2 pl-[4.25rem]">
-                      {needsNode(plugin) ? (
+                      {/* The note above is worth saying about any machine; the button is not. That
+                          page reads the runtime over the *ambient* controller, so for a machine
+                          only this box's roster knows it would open on a `machine.node.read` the
+                          active transport cannot route. A dead end is worse than no button. */}
+                      {needsNode(plugin) && openable ? (
                         <Button
                           size="sm"
                           variant="outline"

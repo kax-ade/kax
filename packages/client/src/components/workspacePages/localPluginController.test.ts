@@ -3,7 +3,7 @@ import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
 import type { Engine } from "../../engine/engine.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
-import { createLocalPluginController } from "./localPluginController.js";
+import { createLocalPluginController, routePluginControllerByMachine } from "./localPluginController.js";
 
 function harness() {
   const store = createSessionStore();
@@ -82,4 +82,58 @@ it("accepts a restarted daemon's lower revision after reconnecting", async () =>
   emit({ type: "machine.plugins.result", machineId: "this-machine", revision: 1, plugins: [plugin] });
   expect(store.getState().contexts.get("local")?.machines.get("this-machine")?.plugins).toEqual([plugin]);
   local.dispose();
+});
+
+/**
+ * The dispatcher the Plugin Store holds, which is what lets one page be about any machine.
+ *
+ * The `undefined` case is not a degenerate one: it is the window between the page mounting and the
+ * bridge's `daemon.info` landing. Routing to the bridge there would hand it an id it has not
+ * claimed yet and `requireLocal` would refuse the command, so "not this box *yet*" has to mean the
+ * workspace's controller -- the same answer as "not this box at all".
+ */
+describe("routePluginControllerByMachine", () => {
+  function controllers() {
+    const make = () => ({
+      readMachinePlugins: vi.fn(async () => ({ plugins: [] })),
+      setMachinePluginEnabled: vi.fn(async () => ({ plugins: [] })),
+      readMachineNode: vi.fn(async () => ({})),
+      readPluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),
+      writePluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),
+    }) as unknown as Controller;
+    return { base: make(), local: make() };
+  }
+
+  it("sends this box's commands to the bridge and every other machine's to the workspace", async () => {
+    const { base, local } = controllers();
+    const routed = routePluginControllerByMachine(base, local, () => "this-machine");
+
+    await routed.readMachinePlugins("this-machine");
+    await routed.setMachinePluginEnabled("this-machine", "pet", true);
+    await routed.readMachineNode("this-machine");
+    await routed.readPluginConfig("this-machine", "pet");
+    await routed.writePluginConfig("this-machine", "pet", {});
+    expect(local.readMachinePlugins).toHaveBeenCalledWith("this-machine");
+    expect(local.setMachinePluginEnabled).toHaveBeenCalledWith("this-machine", "pet", true);
+    expect(local.readMachineNode).toHaveBeenCalledWith("this-machine");
+    expect(local.readPluginConfig).toHaveBeenCalledWith("this-machine", "pet");
+    expect(local.writePluginConfig).toHaveBeenCalledWith("this-machine", "pet", {}, undefined);
+    for (const method of ["readMachinePlugins", "setMachinePluginEnabled", "readMachineNode", "readPluginConfig", "writePluginConfig"] as const) {
+      expect(base[method]).not.toHaveBeenCalled();
+    }
+
+    await routed.readMachinePlugins("machine-studio");
+    await routed.setMachinePluginEnabled("machine-studio", "pet", false);
+    expect(base.readMachinePlugins).toHaveBeenCalledWith("machine-studio");
+    expect(base.setMachinePluginEnabled).toHaveBeenCalledWith("machine-studio", "pet", false);
+    expect(local.readMachinePlugins).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends everything to the workspace before the bridge has claimed an id", async () => {
+    const { base, local } = controllers();
+    const routed = routePluginControllerByMachine(base, local, () => undefined);
+    await routed.readMachinePlugins("this-machine");
+    expect(base.readMachinePlugins).toHaveBeenCalledWith("this-machine");
+    expect(local.readMachinePlugins).not.toHaveBeenCalled();
+  });
 });

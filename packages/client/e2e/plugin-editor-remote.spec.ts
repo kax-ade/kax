@@ -20,17 +20,7 @@ function pluginFrames(page: Page): Locator {
   return page.locator("[data-cadre-plugin-pane] iframe");
 }
 
-/**
- * **`fixme` pending #682, not a flake and not stale.** The assertions below are still the ones we
- * want; there is currently no way for a reader to reach them. #643 made the Plugin Store the only
- * entry point for opening a plugin editor, and the Store binds to *this* computer
- * (`PluginStorePage.tsx`: `machineId = localMachineId`, rows from `contexts.get("local")`), so in a
- * relay context with no local machine it falls back to `APP_CATALOG` and offers no Asset Studio row
- * at all -- exactly the "no Plugins menu, no pane" state described above, reintroduced. Un-`fixme`
- * this the moment the Store learns to open on the machine the session lives on; it needs no other
- * change.
- */
-test.fixme("opens Asset Studio for a remote session in the right group, addressing every call to its machine", async ({ page }) => {
+test("opens Asset Studio for a remote session in the right group, addressing every call to its machine", async ({ page }) => {
   await gotoScenario(page, "buddy-plugin-pane-remote");
   await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
 
