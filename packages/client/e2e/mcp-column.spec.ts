@@ -20,9 +20,31 @@ test.describe.serial("the MCP column", () => {
     // One group before: the session, full width (I1 + I3).
     await expect(page.locator(".editor-group-container")).toHaveCount(1);
     const strip = page.getByTestId("mcp-strip");
-    await expect(strip).toHaveText("1 MCP server connected · 1 failed · 1 starting");
+    await expect(strip).toHaveCount(1);
+    await expect(strip).toHaveAccessibleName("Show the MCP servers");
+    await expect(strip).toHaveAttribute("title", "Show the MCP servers: 1 MCP server connected · 1 failed · 1 starting");
 
-    await strip.getByRole("button").click();
+    // The old full-width status box is gone. In the composer toolbar, the plug sits directly after
+    // Attach while the model controls form the right-aligned cluster immediately before Send.
+    const composer = page.locator("[data-cadre-composer-root]").filter({ has: strip });
+    await expect(composer).toHaveCount(1);
+    const attach = composer.getByRole("button", { name: /attach/i });
+    const model = composer.getByTestId("composer-model");
+    const send = composer.getByRole("button", { name: /send/i });
+    const [attachBox, plugBox, modelBox, sendBox] = await Promise.all([
+      attach.boundingBox(), strip.boundingBox(), model.boundingBox(), send.boundingBox(),
+    ]);
+    expect(attachBox).not.toBeNull();
+    expect(plugBox).not.toBeNull();
+    expect(modelBox).not.toBeNull();
+    expect(sendBox).not.toBeNull();
+    expect(attachBox!.x).toBeLessThan(plugBox!.x);
+    expect(plugBox!.x).toBeLessThan(modelBox!.x);
+    expect(modelBox!.x).toBeLessThan(sendBox!.x);
+    expect(sendBox!.x - (modelBox!.x + modelBox!.width))
+      .toBeLessThan(modelBox!.x - (plugBox!.x + plugBox!.width));
+
+    await strip.click();
 
     // The column is an editor in a second group, and the body is the panel over the same roster.
     await expect(page.locator(".editor-group-container")).toHaveCount(2);
@@ -38,7 +60,7 @@ test.describe.serial("the MCP column", () => {
     await expect(page.locator(".editor-group-container").first().locator(".tab")).toHaveCount(1);
 
     // A second press is a focus, not a second column.
-    await strip.getByRole("button").click();
+    await strip.click();
     await expect(tab).toHaveCount(1);
     await expect(page.locator(".editor-group-container")).toHaveCount(2);
   });

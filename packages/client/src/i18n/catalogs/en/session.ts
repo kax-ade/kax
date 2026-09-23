@@ -967,7 +967,6 @@ export const session = {
    * Read-only in this cut — every string describes what a vendor reported, none offers to change it.
    */
   mcp: {
-    stripAria: "MCP servers",
     /** The strip's whole sentence when nothing is wrong. */
     connected_one: "{{count}} MCP server connected",
     connected_other: "{{count}} MCP servers connected",

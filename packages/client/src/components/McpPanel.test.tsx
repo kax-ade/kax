@@ -105,10 +105,16 @@ describe("McpStrip", () => {
     const onOpen = vi.fn();
     mount(<McpStrip events={[roster(0, MIXED)]} onOpen={onOpen} />);
     const strip = screen.getByTestId("mcp-strip");
-    expect(strip.textContent).toBe("1 MCP server connected · 1 failed · 1 starting");
+    expect(strip.getAttribute("aria-label")).toBe("Show the MCP servers");
+    expect(strip.getAttribute("title")).toBe("Show the MCP servers: 1 MCP server connected · 1 failed · 1 starting");
+    // The status is no longer visible text, so the description is the only place a screen reader hears it.
+    const described = document.getElementById(strip.getAttribute("aria-describedby") ?? "");
+    expect(described?.textContent).toBe("1 MCP server connected · 1 failed · 1 starting");
     expect(strip.dataset.connected).toBe("1");
     expect(strip.dataset.broken).toBe("1");
-    fireEvent.click(screen.getByRole("button"));
+    // A failure stays visible without a hover: the failed count is drawn on the plug.
+    expect(screen.getByTestId("mcp-strip-broken").textContent).toBe("1");
+    fireEvent.click(strip);
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
 
@@ -125,7 +131,9 @@ describe("McpStrip", () => {
         onOpen={() => {}}
       />,
     );
-    expect(screen.getByTestId("mcp-strip").textContent).toBe("2 MCP servers connected");
+    expect(screen.getByTestId("mcp-strip").getAttribute("title")).toBe("Show the MCP servers: 2 MCP servers connected");
+    // Nothing failed in the newest roster, so the plug carries no count.
+    expect(screen.queryByTestId("mcp-strip-broken")).toBeNull();
   });
 });
 

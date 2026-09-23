@@ -1829,12 +1829,6 @@ export function SessionPanel({
           onResume={() => controller.setLoopStatus(sessionId, "active")}
           onStop={() => controller.setLoopStatus(sessionId, "cleared")}
         />
-        {/*
-          Between the loop and the board, by the same rule: the MCP roster is a fact about the
-          session's *equipment*, set at start and rarely changing, so it moves slower than the plan
-          and faster than nothing but the loop. One line — the list is the column it opens.
-        */}
-        <McpStrip events={events} onOpen={() => void openMcpPane()} />
         <AgentBoard sessionId={sessionId} events={events} />
         {/*
           Below the board, and **disjoint from it**: the board is the history of what this session
@@ -1913,6 +1907,7 @@ export function SessionPanel({
           */
           <div className="relative">
             <TranscriptComposer
+              leading={<McpStrip events={events} onOpen={() => void openMcpPane()} />}
               footer={
                 <ComposerModelPicker
                   sessionId={sessionId}
@@ -2041,6 +2036,7 @@ export function SessionPanel({
           <TranscriptComposer
             reason={composerNote}
             problem={composerProblem}
+            leading={<McpStrip events={events} onOpen={() => void openMcpPane()} />}
             /*
               The model picker, on the composer's own footer row.
 
@@ -2080,15 +2076,13 @@ export function SessionPanel({
               </>
             }
             footer={
-              <>
-                <ComposerModelPicker
-                  sessionId={sessionId}
-                  writable={writable}
-                  busy={turnRunning}
-                  vendorName={vendorName}
-                  openRequest={modelPickerRequest}
-                />
-              </>
+              <ComposerModelPicker
+                sessionId={sessionId}
+                writable={writable}
+                busy={turnRunning}
+                vendorName={vendorName}
+                openRequest={modelPickerRequest}
+              />
             }
           />
           </>
