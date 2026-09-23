@@ -275,6 +275,10 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // store is a parameter of the *daemon's* registry rather than of the constructor everything
     // shares. See `adapters::create_adapter_registry_with` and `providers::ProvidersStore::session_env`.
     let providers = Arc::new(crate::providers::ProvidersStore::new(state_dir.clone()));
+    // **Before any adapter resolves anything**: the owner's choice of executable is what every
+    // resolver consults, and an availability probe that ran first would memoise a program the owner
+    // told this machine not to launch. See `crate::executables`.
+    crate::executables::apply(&state_dir);
     let registry = Arc::new(create_adapter_registry_with(Some(Arc::clone(&providers))));
     let projects = Arc::new(ProjectManager::new(ProjectManagerDeps {
         vcs: Arc::new(create_vcs_registry()),

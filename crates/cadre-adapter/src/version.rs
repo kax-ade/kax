@@ -157,8 +157,14 @@ pub enum VendorVersion {
     /// `--version` answered with something no version could be read from. The output is kept: it is
     /// the evidence, and the next person needs it more than we need a tidy enum.
     Unreadable { raw: String },
-    /// The binary could not be run, or did not answer in [`PROBE_TIMEOUT`].
+    /// The binary could not be started, or exited non-zero. **Evidence against it**: every vendor
+    /// CLI answers `--version` with success, so this is what the Providers page refuses on.
     Unavailable { reason: String },
+    /// The run said nothing either way: a timeout, a transient spawn error, a signal, or an
+    /// interpreter the shim could not find. Kept apart from [`Self::Unavailable`] because it is
+    /// **not** evidence against the program — see [`RunFailure`] — and **never memoised**, because
+    /// the next attempt may well succeed with nothing about the file having changed.
+    Inconclusive { reason: String },
 }
 
 impl VendorVersion {
@@ -254,7 +260,7 @@ impl VersionReport {
                     json!("no major.minor.patch could be read from the version output"),
                 );
             }
-            VendorVersion::Unavailable { reason } => {
+            VendorVersion::Unavailable { reason } | VendorVersion::Inconclusive { reason } => {
                 object.insert("reason".into(), json!(reason));
             }
         }
@@ -282,7 +288,47 @@ fn host_stamp(path: &str) -> Option<Stamp> {
     Some(Stamp { len: meta.len(), modified_ms: modified })
 }
 
-async fn host_run(path: &str) -> Result<String, String> {
+/// Why a `--version` run produced no line, and whether that is evidence against the program.
+///
+/// `inconclusive` is the half that matters to the Providers page, whose rule is to **never refuse a
+/// genuine CLI**. A failure is conclusive only when no correct build could have produced it: the OS
+/// refusing the file as a program (`ENOEXEC`, `ERROR_BAD_EXE_FORMAT`), or the program running and
+/// exiting non-zero on its own account. Everything else a genuine CLI can meet — a timeout, a
+/// transient spawn error (`EAGAIN`, `EMFILE`, a Windows scanner holding the file), a signal, and the
+/// shell's own 126/127 when an npm shim's `#!/usr/bin/env node` finds no `node` — is inconclusive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunFailure {
+    pub reason: String,
+    pub inconclusive: bool,
+}
+
+impl RunFailure {
+    fn failed(reason: String) -> Self {
+        Self { reason, inconclusive: false }
+    }
+
+    fn inconclusive(reason: String) -> Self {
+        Self { reason, inconclusive: true }
+    }
+}
+
+/// Whether the file is a `#!` script, read from its first two bytes. Unreadable reads as "no".
+fn starts_with_shebang(path: &str) -> bool {
+    let mut head = [0u8; 2];
+    std::fs::File::open(path)
+        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut head))
+        .is_ok_and(|()| &head == b"#!")
+}
+
+/// Whether a spawn error means *the OS will not run this file as a program* — the one spawn failure
+/// no genuine CLI can produce.
+fn not_a_program(err: &std::io::Error) -> bool {
+    // ENOEXEC on every Unix this ships on; ERROR_BAD_EXE_FORMAT (193) on Windows.
+    let code = err.raw_os_error();
+    if cfg!(windows) { code == Some(193) } else { code == Some(8) }
+}
+
+async fn host_run(path: &str) -> Result<String, RunFailure> {
     let mut command = tokio::process::Command::new(path);
     command.arg("--version").stdin(std::process::Stdio::null());
     #[cfg(windows)]
@@ -295,20 +341,46 @@ async fn host_run(path: &str) -> Result<String, String> {
     }
     let output = match tokio::time::timeout(PROBE_TIMEOUT, command.output()).await {
         Err(_) => {
-            return Err(format!("{path} --version did not answer within {PROBE_TIMEOUT:?}"));
+            return Err(RunFailure::inconclusive(format!(
+                "{path} --version did not answer within {PROBE_TIMEOUT:?}"
+            )));
         }
-        Ok(Err(err)) => return Err(format!("{path} --version could not be run: {err}")),
+        Ok(Err(err)) => {
+            let reason = format!("{path} --version could not be run: {err}");
+            return Err(if not_a_program(&err) {
+                RunFailure::failed(reason)
+            } else {
+                RunFailure::inconclusive(reason)
+            });
+        }
         Ok(Ok(output)) => output,
     };
     if !output.status.success() {
         // The stderr is included rather than the exit code alone: a CLI that refuses `--version`
         // usually says why, and "exit 1" on its own sends the reader nowhere.
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
+        let reason = format!(
             "{path} --version exited with {}: {}",
             output.status,
             stderr.trim().chars().take(200).collect::<String>()
-        ));
+        );
+        /*
+          126/127 are the *shell's* codes, and they mean two different things depending on the
+          file, which is why the file is looked at rather than the code alone:
+
+          - a `#!` script whose interpreter is missing or unrunnable — an npm shim when the daemon's
+            PATH has no `node`. The program is fine; its runtime is not. Inconclusive.
+          - anything else: `std::process` falls back to `/bin/sh` when the kernel refuses a file
+            (ENOEXEC), and `sh` then reports 126 "cannot execute binary file" — measured on macOS.
+            So for a file with no `#!`, 126/127 *is* "not a program". Conclusive.
+
+          No exit code at all is a signal, which says nothing about the program.
+        */
+        return Err(match output.status.code() {
+            Some(126 | 127) if starts_with_shebang(path) => RunFailure::inconclusive(reason),
+            None => RunFailure::inconclusive(reason),
+            Some(_) => RunFailure::failed(reason),
+        });
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     let line = stdout.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
@@ -317,8 +389,9 @@ async fn host_run(path: &str) -> Result<String, String> {
 
 /// Run `<path> --version`. Boxed rather than generic so [`VersionProbe`] stays a concrete type a
 /// `static` can hold.
-type RunVersion =
-    Box<dyn Fn(String) -> futures::future::BoxFuture<'static, Result<String, String>> + Send + Sync>;
+type RunVersion = Box<
+    dyn Fn(String) -> futures::future::BoxFuture<'static, Result<String, RunFailure>> + Send + Sync,
+>;
 /// Take the on-disk identity of a path.
 type TakeStamp = Box<dyn Fn(&str) -> Option<Stamp> + Send + Sync>;
 
@@ -361,7 +434,7 @@ impl VersionProbe {
     ) -> Self {
         Self {
             run: Box::new(move |path| {
-                let answer = run(path);
+                let answer = run(path).map_err(RunFailure::failed);
                 Box::pin(async move { answer })
             }),
             stamp: Box::new(stamp),
@@ -405,6 +478,12 @@ impl VersionProbe {
         (*seen == Some(stamp)).then(|| answer.clone())
     }
 
+    /// [`Self::memoised`] for a resolver's answer: `None` for a path that did not resolve.
+    #[must_use]
+    pub fn memoised_ref(&self, resolved: &Result<String, String>) -> Option<VendorVersion> {
+        resolved.as_ref().ok().and_then(|path| self.memoised(path))
+    }
+
     pub async fn of(&self, executable: &str) -> VendorVersion {
         let stamp = (self.stamp)(executable);
         if let Some(stamp) = stamp {
@@ -420,14 +499,16 @@ impl VersionProbe {
                 Some(version) => VendorVersion::Known { raw, version },
                 None => VendorVersion::Unreadable { raw },
             },
-            Err(reason) => VendorVersion::Unavailable { reason },
+            Err(RunFailure { reason, inconclusive: true }) => VendorVersion::Inconclusive { reason },
+            Err(RunFailure { reason, .. }) => VendorVersion::Unavailable { reason },
         };
         // A negative answer is memoised here, unlike in `AvailabilityProbe`, and the asymmetry is
         // deliberate: availability answers "can the user start a session", which must become true
         // the moment they install the CLI. This answers "what did we run against", which is only
         // asked *after* a spawn resolved the path — so a memoised failure costs a stale status
         // event, not a refused session, and it is dropped the moment the file changes.
-        if stamp.is_some() {
+        // An inconclusive answer is not remembered: it describes the moment, not the file.
+        if stamp.is_some() && !matches!(answer, VendorVersion::Inconclusive { .. }) {
             self.memo
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)

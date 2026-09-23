@@ -403,11 +403,41 @@ export const machine = {
      * upgrade that changed their model list.
      */
     executable: {
-      heading: "Command",
+      /** Not "Command": the section chooses a *program*, and names the path of the one it found. */
+      heading: "Executable / CLI",
       /** No path resolved. The daemon's `detail` beside this names what was looked for. */
       notFound: "CADRE could not find {{vendor}} on this machine.",
       /** Beside the path. Terse because the path is the long half of the row. */
       version: "v{{version}}",
+      methodAria: "how CADRE finds the {{vendor}} executable",
+      methodHeading: "Find it by",
+      methodAuto: "Auto-detect",
+      methodAutoHint: "Search this machine's PATH for {{command}}.",
+      methodPath: "Path",
+      methodPathHint: "Launch one executable you choose.",
+      methodEnv: "Environment variable",
+      /** `{{name}}` is `CADRE_CLAUDE_PATH` and its siblings. */
+      methodEnvHint: "Launch what {{name}} names in the CADRE daemon's environment.",
+      methodEnvValue: "{{name}} is {{value}}.",
+      methodEnvUnset: "{{name}} is not set for the daemon. Set it and restart the daemon to use this.",
+      /** A method a newer daemon offers that this client does not know. */
+      methodUnknown: "{{method}} (set by a newer version of CADRE)",
+      pathAria: "path to the {{vendor}} executable",
+      pathPlaceholder: "Absolute path to the {{command}} executable",
+      browse: "Browse…",
+      browseAria: "browse this machine for the {{vendor}} executable",
+      save: "Use this path",
+      saveAria: "use this path for {{vendor}}",
+      saveFailed: "Could not change the {{vendor}} executable: {{message}}",
+      /** Beside a found program whose `--version` has not answered yet. */
+      checking: "Checking…",
+      /** `--version` was not read, but the program was accepted — see `ProviderExecutableState`. */
+      unverified: "Found, but its version could not be confirmed. It will still be used.",
+      /** The OS will not run it, or it rejected `--version` outright. */
+      rejected: "This cannot be launched as {{vendor}}: {{detail}}",
+      /** Everything below is hidden until a usable program is found. */
+      configureFirst:
+        "Authentication and models appear here once CADRE can find {{vendor}}. Choose how to find it above.",
     },
 
     auth: {

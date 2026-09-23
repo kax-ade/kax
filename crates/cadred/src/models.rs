@@ -905,8 +905,27 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
                 let providers = crate::providers::ProvidersStore::new(self.store.state_dir());
                 // Read here rather than inside `answer`, and synchronously — see
                 // `crate::providers::read_executables`, and `DaemonHost`'s copy of this line.
-                let executables =
-                    self.provider_executables.as_ref().map(|read| read()).unwrap_or_default();
+                let read_executables =
+                    || self.provider_executables.as_ref().map(|read| read()).unwrap_or_default();
+                // The executable write, under the same role rule as every provider write: over a
+                // relay the caller need not be the owner, and choosing which program this machine
+                // launches is at least as much the owner's business as choosing its credential.
+                let answered_executable = {
+                    let advertised = Arc::clone(&advertised);
+                    crate::executables::answer(&providers, may_write, &*self.now, &command, &|request_id| {
+                        crate::providers::result(
+                            &providers,
+                            &|| advertised(),
+                            &read_executables(),
+                            request_id,
+                        )
+                    })
+                };
+                if let Some(event) = answered_executable {
+                    caller.reply(event);
+                    return;
+                }
+                let executables = read_executables();
                 if let Some(event) = crate::providers::answer(
                     &providers,
                     &move || advertised(),

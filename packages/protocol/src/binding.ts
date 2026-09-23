@@ -777,6 +777,56 @@ export const ProviderSettingsFile = z.object({
 export type ProviderSettingsFile = z.infer<typeof ProviderSettingsFile>;
 
 /**
+ * **How a machine is told which program to launch for a vendor** — the Providers page's first
+ * section, picked the way an auth mode is picked.
+ *
+ * - `auto` — search `PATH` for the vendor's command, **ignoring** `CADRE_*_PATH`, so the choice
+ *   means what it says rather than silently deferring to a variable the person may not know is set.
+ * - `path` — one absolute path the owner chose, stored in `~/.cadre/config.json` beside the Node
+ *   path. Not `providers.json`: a path is not a secret, and that file's compare-and-swap guards
+ *   credentials, which this must not be able to refuse or be refused by.
+ * - `env` — the daemon's own `CADRE_CLAUDE_PATH` / `CADRE_CODEX_PATH` / `CADRE_GEMINI_PATH`, and
+ *   *only* that: an unset variable is reported as nothing found rather than falling back to `PATH`.
+ *
+ * Nothing stored reports as `env` when that variable is set and `auto` otherwise, which is exactly
+ * what the resolver did before the choice existed — so a machine nobody configured behaves as it
+ * always has. Open, so a newer daemon's method reaches an older client as a word it can name.
+ */
+export const PROVIDER_EXECUTABLE_METHODS = ["auto", "path", "env"] as const;
+export const ProviderExecutableMethod = openEnum(PROVIDER_EXECUTABLE_METHODS);
+export type ProviderExecutableMethod = OpenEnum<(typeof PROVIDER_EXECUTABLE_METHODS)[number]>;
+
+/**
+ * **Whether the program the method found is one a session can be started with.**
+ *
+ * The acceptance rule is deliberately **one-sided: it never refuses a genuine CLI, and it may pass
+ * something that is not one.** Every refusal is a condition a real vendor CLI cannot fail:
+ *
+ * - `missing` — the method found nothing: no such file, not executable, not absolute, the variable
+ *   unset, or no command on `PATH`.
+ * - `rejected` — the file is there but the OS will not run it as a program, or it ran and exited
+ *   non-zero on its own account (not the shell's 126/127, which is a missing interpreter). Every
+ *   Claude Code, Codex and Gemini CLI answers `--version` with success, so nothing genuine lands
+ *   here.
+ * - `checking` — found, and `--version` has not been read yet. Transient: the daemon is running it
+ *   in the background and a re-read shortly will say more. **Accepted**, like everything below.
+ * - `unverified` — found, but `--version` took too long, could not be run for a reason that says
+ *   nothing about the program, or printed no version number. **Accepted**: a slow first run or a
+ *   reworded banner is not evidence of a wrong program, and refusing on it would break the
+ *   one-sided rule.
+ * - `ok` — found, and `--version` printed a version.
+ *
+ * *Which* program it is — "is this really Claude Code?" — is reported as
+ * {@link ProviderExecutable.warning} and never as a refusal. The product name in the banner and
+ * the file name are good evidence when present and weak evidence when absent (Gemini prints a bare
+ * version; a person may rename a binary or point at a wrapper), so they can raise a flag but must
+ * not make the call.
+ */
+export const PROVIDER_EXECUTABLE_STATES = ["ok", "checking", "unverified", "rejected", "missing"] as const;
+export const ProviderExecutableState = openEnum(PROVIDER_EXECUTABLE_STATES);
+export type ProviderExecutableState = OpenEnum<(typeof PROVIDER_EXECUTABLE_STATES)[number]>;
+
+/**
  * **Which program this machine would launch for a vendor, and which build of it.**
  *
  * # Why it is a wire field and not a client-side guess
@@ -827,6 +877,32 @@ export const ProviderExecutable = z.object({
    * could not be read. Absent when there is nothing to explain.
    */
   detail: z.string().optional(),
+  /**
+   * The method in effect — see {@link ProviderExecutableMethod}. Absent from a daemon older than the
+   * choice, which only ever searched, so a client reads absence as `auto` with no way to change it.
+   */
+  method: ProviderExecutableMethod.optional(),
+  /** The stored path for `path`, echoed whether or not it works so the field can be corrected. */
+  configuredPath: z.string().optional(),
+  /** The variable `env` reads — `CADRE_CLAUDE_PATH` and its siblings. Always sent by a new daemon. */
+  envVar: z.string().optional(),
+  /** That variable's value in the daemon's environment. Absent when it is unset. Not a secret. */
+  envValue: z.string().optional(),
+  /**
+   * Whether a session can be started with what was found — see {@link ProviderExecutableState}.
+   * Absent from an older daemon, in which case a client falls back to "found iff `path` is set".
+   */
+  state: ProviderExecutableState.optional(),
+  /**
+   * An **advisory** doubt about the program's identity: neither its `--version` banner nor its file
+   * name names the vendor. Shown beside an accepted program, never a reason to refuse one.
+   */
+  warning: z.string().optional(),
+  /**
+   * What to send back as `expectedVersion` on {@link MachineProviderExecutableWriteCmd}. Not
+   * `version`, which is the vendor's build number on this same object.
+   */
+  configVersion: z.string().optional(),
 });
 export type ProviderExecutable = z.infer<typeof ProviderExecutable>;
 

@@ -187,6 +187,7 @@ pub mod asset_studio;
 pub mod bindings;
 pub mod daemon;
 pub mod discovery;
+pub mod executables;
 pub mod fs;
 pub mod godot_play;
 pub mod gear_zero_sync;
