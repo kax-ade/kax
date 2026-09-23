@@ -18,6 +18,10 @@ import { versionFor, type MachineProvidersSnapshot } from "../../store/controlle
 import { useMachineWritable } from "../MachinePermissionIcon.js";
 import { MachineAccessNotice } from "./MachineAccessNotice.js";
 import { PathPicker } from "../PathPicker.js";
+import { Trans } from "react-i18next";
+import { useLocalDaemonControls } from "../../daemon/context.js";
+import type { LocalDaemonControls } from "../../daemon/useLocalDaemon.js";
+import { useLocalMachineId } from "../../store/localMachine.js";
 import { DEFAULT_MODEL_ID, modelIdentity, nameModel, splitModifier } from "../modelIdentity.js";
 import { endpointModelsOf, rememberEndpointModels, type EndpointModels } from "../useEndpointModels.js";
 import { Button } from "../ui/button.js";
@@ -385,6 +389,61 @@ export function ProvidersSection({
   }, [read]);
 
   const snapshot = loaded.snapshot;
+
+  /*
+    **Re-read when this machine's daemon is a new boot** — after the variable method's restart link,
+    or any other restart. The variable is read from the daemon's environment, which only a new
+    process can change, so the page's old answer ("not set") is exactly the thing a restart exists to
+    replace. Keyed on the boot nonce rather than on the click, so a restart from Settings or the
+    command line refreshes the page too. Only for this box: the nonce is a loopback fact.
+  */
+  const localDaemon = useLocalDaemonControls();
+  const localMachineId = useLocalMachineId();
+  const boot = localMachineId === machineId ? localDaemon.status?.info?.nonce : undefined;
+  const seenBoot = useRef(boot);
+  useEffect(() => {
+    if (boot === undefined) return;
+    if (seenBoot.current === undefined || seenBoot.current === boot) {
+      seenBoot.current = boot;
+      return;
+    }
+    seenBoot.current = boot;
+    /*
+      **Retried, because the nonce can arrive before the transport can carry a read.** The status
+      poll sees the new process on the loopback socket, which says nothing about the client's own
+      connection to it — that is still re-establishing, and `readMachineProviders` *rejects* when
+      there is no connection rather than queueing. One attempt would therefore leave the page on a
+      load error after exactly the restart this exists to follow. A bounded retry, and it stops the
+      moment a read is answered.
+    */
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const attempt = (): void => {
+      attempts += 1;
+      const mine = ++generation.current;
+      void controller
+        .readMachineProviders(machineId)
+        .then((snapshot) => {
+          if (generation.current === mine) setLoaded({ snapshot });
+        })
+        .catch((err: unknown) => {
+          if (attempts >= RESTART_READ_ATTEMPTS) {
+            if (generation.current === mine) {
+              setLoaded({
+                snapshot: undefined,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
+            return;
+          }
+          timer = setTimeout(attempt, RESTART_READ_INTERVAL_MS);
+        });
+    };
+    timer = setTimeout(attempt, RESTART_READ_INTERVAL_MS);
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [boot, controller, machineId]);
 
   /** Which vendor's harvest is running, so one button spins and the others only disable. */
   const [refreshing, setRefreshing] = useState<Vendor | undefined>();
@@ -816,6 +875,10 @@ export function ProvidersSection({
  */
 const VENDOR_COMMANDS: Record<Vendor, string> = { claude: "claude", codex: "codex", gemini: "gemini" };
 
+/** How many times the post-restart re-read is retried, and how long it waits between tries. */
+const RESTART_READ_ATTEMPTS = 6;
+const RESTART_READ_INTERVAL_MS = 500;
+
 /** The three methods, in the order a person picks between them: the default, then the explicit two. */
 const METHODS: readonly ProviderExecutableMethod[] = ["auto", "path", "env"];
 
@@ -929,6 +992,7 @@ function ExecutableSection({
     says"; `"path"` is "this form is open". See the radio's `onChange`.
   */
   const [pendingMethod, setPendingMethod] = useState<string | undefined>(undefined);
+  const restartable = useRestartableDaemon(machineId);
 
   // An older daemon. Nothing is rendered rather than a row that says "unknown", which would be a
   // claim about the machine when the truth is a claim about the daemon.
@@ -1000,7 +1064,12 @@ function ExecutableSection({
                     {candidate === "env" && envName !== "" ? (
                       <span className="break-all text-[10px] text-muted-foreground">
                         {executable.envValue === undefined
-                          ? t("machine.providers.executable.methodEnvUnset", { name: envName })
+                          ? t(
+                              restartable === undefined
+                                ? "machine.providers.executable.methodEnvUnset"
+                                : "machine.providers.executable.methodEnvUnsetHere",
+                              { name: envName },
+                            )
                           : t("machine.providers.executable.methodEnvValue", {
                               name: envName,
                               value: executable.envValue,
@@ -1009,6 +1078,12 @@ function ExecutableSection({
                     ) : null}
                   </span>
                 </label>
+
+                {/* Beside the label rather than inside it: the confirmation holds buttons, and
+                    interactive content inside a `<label>` is a second way to hit the radio. */}
+                {candidate === "env" && restartable !== undefined ? (
+                  <DaemonRestartLine daemon={restartable} />
+                ) : null}
 
                 {/* The path controls belong to their row, so a reader never has to work out which
                     method a button applies to — `NodeRuntimeSettings`' layout, for the same reason. */}
@@ -1087,6 +1162,151 @@ function ExecutableSection({
         />
       ) : null}
     </section>
+  );
+}
+
+/**
+ * **This machine's own daemon, when this page is about it and the app can restart it** — else
+ * `undefined`, and the page offers no link.
+ *
+ * Three conditions, each a reason the link would otherwise lie:
+ *
+ * - **the page is about this box.** Restart is `cadre daemon restart`, a loopback control of the
+ *   process on the computer this window runs on. Offered on a remote machine's page it would restart
+ *   *this* daemon and leave the machine being configured exactly as it was. `useLocalMachineId`
+ *   answers conservatively — a missing link on a multi-bound box is the smaller wrong.
+ * - **the platform has one to manage** (`available`), which the web build does not.
+ * - **it is running** — or is being restarted from here. "Restart" with nothing running is an
+ *   instruction nobody can follow; the start control lives in Settings › Connection. The exception is
+ *   our own restart in flight, during which the daemon is briefly *not* running: dropping the line
+ *   then would unmount "Restarting…" and swap the sentence above back to its long form, which reads as
+ *   though the restart had failed.
+ */
+function useRestartableDaemon(machineId: string): LocalDaemonControls | undefined {
+  const daemon = useLocalDaemonControls();
+  const localMachineId = useLocalMachineId();
+  if (!daemon.available || localMachineId === undefined || localMachineId !== machineId) return undefined;
+  if (daemon.status?.state !== "running" && daemon.busy !== "restart") return undefined;
+  return daemon;
+}
+
+/**
+ * The variable method's "restart the daemon" link, and the confirmation it opens.
+ *
+ * **Why a restart is needed at all:** the daemon reads `CADRE_*_PATH` from its own environment,
+ * which is fixed when the process starts — so setting or changing the variable does nothing until
+ * the daemon is started again.
+ *
+ * **And what a restart from here can and cannot deliver**, which the copy says out loud: the new
+ * daemon is spawned by `cadre daemon restart`, which inherits *the app's* environment
+ * (`crates/cadre-cli/src/control.rs`, `spawn_detached`, adds only `CADRE_STARTED_BY`). An app opened
+ * from the Dock or the Start menu never reads a shell's rc files, so a variable exported in a
+ * terminal after launch does not reach it — the app has to be started with the variable too. That
+ * is why the page re-reads afterwards (see `ProvidersSection`) and shows what the new daemon actually
+ * has, instead of assuming the value arrived.
+ *
+ * **Why it confirms, when Settings › Connection's Restart does not:** a link inside a sentence is
+ * far easier to hit by accident than a labelled button in a panel about the daemon, and a restart
+ * ends every session the daemon is running. So it asks, with the count in front of the reader — the
+ * rule `restartCost` states for `DaemonUpdateNotice`: a reported zero is up to one poll old, so even
+ * "nothing is running" is shown and confirmed rather than skipped.
+ */
+function DaemonRestartLine({ daemon }: { daemon: LocalDaemonControls }) {
+  const t = useT();
+  const [confirming, setConfirming] = useState(false);
+  const restarting = daemon.busy === "restart";
+  const link = useRef<HTMLButtonElement | null>(null);
+  /*
+    **A new boot closes the prompt.** The daemon can be restarted from Settings or the command line
+    while this is open, and a confirmation left over from that would ask about a restart that has
+    already happened — ending sessions the reader has no reason to expect.
+  */
+  const boot = daemon.status?.info?.nonce;
+  useEffect(() => {
+    if (!confirming) return;
+    setConfirming(false);
+    link.current?.focus();
+    // Only the nonce: the other fields move on every poll, and this must not toggle on them.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [boot]);
+  if (restarting) {
+    // `tabIndex={-1}` and focused, because the button that was just pressed is gone: without this a
+    // keyboard reader is returned to the top of the document.
+    return (
+      <p
+        role="status"
+        tabIndex={-1}
+        ref={(node) => node?.focus()}
+        className="-mt-1 pl-5 text-[10px] text-muted-foreground"
+      >
+        {t("machine.providers.executable.restarting")}
+      </p>
+    );
+  }
+  const running = daemon.status?.info?.activeSessions;
+  return (
+    <div className="-mt-1 flex flex-col gap-1 pl-5 text-[10px] text-muted-foreground">
+      <p>
+        <Trans
+          i18nKey="machine.providers.executable.methodEnvRestart"
+          components={{
+            // No `aria-label`: the visible words are the name, which is what voice control matches
+            // on (WCAG 2.5.3). The link's position in the sentence is the context, and `aria-expanded`
+            // says whether the confirmation below it is open.
+            restart: (
+              <button
+                type="button"
+                ref={link}
+                aria-expanded={confirming}
+                disabled={daemon.busy !== null}
+                className={cn("underline underline-offset-2 hover:text-foreground", FOCUS_RING)}
+                onClick={() => setConfirming((open) => !open)}
+              />
+            ),
+          }}
+        />
+      </p>
+      {confirming ? (
+        <div
+          role="group"
+          aria-label={t("machine.providers.executable.restartConfirmAria")}
+          className="flex flex-wrap items-center gap-2"
+        >
+          <span>
+            {running === undefined
+              ? t("machine.providers.executable.restartConfirmUnknown")
+              : running === 0
+                ? t("machine.providers.executable.restartConfirmNone")
+                : t("machine.providers.executable.restartConfirmKnown", { count: running })}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={daemon.busy !== null}
+            onClick={() => {
+              // Nothing focuses the "Restarting…" line here: the daemon is still up, so the busy
+              // branch does not render yet and the button would vanish into an empty frame.
+              setConfirming(false);
+              daemon.restart();
+            }}
+          >
+            {t("machine.providers.executable.restartConfirm")}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setConfirming(false);
+              link.current?.focus();
+            }}
+          >
+            {t("machine.providers.executable.restartCancel")}
+          </Button>
+        </div>
+      ) : null}
+    </div>
   );
 }
 

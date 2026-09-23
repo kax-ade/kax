@@ -101,7 +101,8 @@ import { MachineSwitcher } from "../components/MachineSwitcher.js";
 import { DaemonStoppedNotice } from "../components/DaemonStoppedNotice.js";
 import { StaleEngineNotice } from "../components/StaleEngineNotice.js";
 import { AppProvider, useStoreApi } from "../react/context.js";
-import { LocalDaemonProvider } from "../daemon/context.js";
+import { LocalDaemonContext, LocalDaemonProvider } from "../daemon/context.js";
+import { INERT_LOCAL_DAEMON } from "../daemon/useLocalDaemon.js";
 import type { DaemonBinding, DaemonStatus, LocalDaemon, MirrorSetting } from "../platform/localDaemon.js";
 import { createEngine } from "../engine/engine.js";
 import { LOCAL_MACHINE, createController } from "../store/controller.js";
@@ -10137,6 +10138,37 @@ export const SCENARIOS: Scenario[] = [
           }),
         },
         <MachineSettingsPage route={machineSettingsRoute("providers", "gemini")} />,
+      );
+    },
+  },
+  {
+    id: "machine-settings-providers-executable-restart",
+    title: "Machine Settings — restart the daemon for a variable",
+    description:
+      "Gemini on the variable method on this machine, with its daemon running: the description links "
+      + "the restart that makes a newly set CADRE_GEMINI_PATH take effect.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      // A static set of controls rather than `withDaemon`: this page only reads the status, and a
+      // scripted daemon would add a Tauri round trip that has nothing to do with what is shown.
+      const daemon = { ...INERT_LOCAL_DAEMON, available: true, status: daemonRunning("app", true) };
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS,
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <LocalDaemonContext.Provider value={daemon}>
+          <MachineSettingsPage route={machineSettingsRoute("providers", "gemini")} />
+        </LocalDaemonContext.Provider>,
       );
     },
   },
