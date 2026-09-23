@@ -7,7 +7,7 @@ async function connected() {
   const ready = bridge.connect();
   window.dispatchEvent(new MessageEvent("message", {
     source: window.parent, ports: [port as unknown as MessagePort],
-    data: { type: "cadre-plugin-bridge.init", pluginId: "asset-studio", contributionId: "asset-studio.editor", instanceId: "frame", machineId: "machine", sessionId: "session" },
+    data: { type: "cadre-plugin-bridge.init", pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", instanceId: "frame", machineId: "machine", sessionId: "session" },
   }));
   await ready;
   return { bridge, port };
@@ -46,7 +46,7 @@ describe("atomic plugin snapshots", () => {
     window.dispatchEvent(new Event("pagehide"));
     expect(port.postMessage).toHaveBeenCalledTimes(2);
     expect(port.postMessage.mock.calls[0]![0]).toMatchObject({ type: "cadre-plugin-bridge.call", method: "editor.save" });
-    expect(port.postMessage.mock.calls[1]![0]).toMatchObject({ type: "cadre-plugin-bridge.call", method: "cadre-plugin-bridge.end", pluginId: "asset-studio", instanceId: "frame", sessionId: "session" });
+    expect(port.postMessage.mock.calls[1]![0]).toMatchObject({ type: "cadre-plugin-bridge.call", method: "cadre-plugin-bridge.end", pluginId: "cadre.asset-studio", instanceId: "frame", sessionId: "session" });
     window.dispatchEvent(new Event("pagehide"));
     expect(port.postMessage).toHaveBeenCalledTimes(2);
     bridge.dispose();

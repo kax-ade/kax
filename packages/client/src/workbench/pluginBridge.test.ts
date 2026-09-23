@@ -51,8 +51,8 @@ afterEach(() => {
 });
 
 const IDENTITY = {
-  pluginId: "asset-studio",
-  contributionId: "asset-studio.editor",
+  pluginId: "cadre.asset-studio",
+  contributionId: "cadre.asset-studio.editor",
   instanceId: "instance-1",
   machineId: "m-1",
   sessionId: "s-1",
@@ -76,7 +76,7 @@ function request(over: Partial<PluginBridgeCallRequest> = {}): PluginBridgeCallR
 
 /** The one handler every case that only needs *a* registration shares. */
 function registerGenerate(handler: () => unknown = () => "x"): void {
-  registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+  registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
     handler: async () => handler(),
   });
 }
@@ -124,7 +124,7 @@ function consumeRequest(over: Partial<PluginBridgeCallRequest> = {}): PluginBrid
  */
 function registerConsume(): { taken: (number[] | undefined)[] } {
   const taken: (number[] | undefined)[] = [];
-  registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "consume", {
+  registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "consume", {
     handler: (params, _identity, context) => {
       const blob = context.takeBlob((params as { blobId: string }).blobId);
       taken.push(blob ? [...blob] : undefined);
@@ -180,7 +180,7 @@ describe("PluginBridgeSession", () => {
 
   it("dispatches to a registered handler and echoes the call's identity on the result", async () => {
     const handler = vi.fn(async () => ({ url: "https://example/asset.png" }));
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", { handler });
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const response = await session.handle(request());
     expect(response).toEqual({
@@ -203,15 +203,15 @@ describe("PluginBridgeSession", () => {
   });
 
   it("refuses a method registered for a different plugin or contribution", async () => {
-    registerPluginBridgeMethod("other-plugin", "asset-studio.editor", "generate", { handler: async () => "x" });
-    registerPluginBridgeMethod("asset-studio", "other.contribution", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("other-plugin", "cadre.asset-studio.editor", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("cadre.asset-studio", "other.contribution", "generate", { handler: async () => "x" });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const response = await session.handle(request());
     expect(response?.type).toBe("cadre-plugin-bridge.error");
   });
 
   it("refuses a request whose declared identity does not match this session's, on every field", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => "x" });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     for (const field of ["pluginId", "contributionId", "instanceId", "machineId", "sessionId"] as const) {
       const response = await session.handle(request({ [field]: "forged", nonce: `n-${field}` }));
@@ -298,7 +298,7 @@ describe("PluginBridgeSession", () => {
   });
 
   it("refuses a replayed nonce, even though the first delivery succeeded", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => "x" });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const first = await session.handle(request());
     const second = await session.handle(request());
@@ -310,7 +310,7 @@ describe("PluginBridgeSession", () => {
     // A flood of forged-identity or oversized requests, all sharing distinct nonces but never
     // reaching a handler, must not be able to starve out a legitimate nonce recorded later. Refusal
     // before recording is what this proves: the same nonce succeeds once genuine handling occurs.
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => "x" });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     await session.handle(request({ pluginId: "forged" }));
     const response = await session.handle(request()); // Same nonce ("n-1") as the forged one above.
@@ -363,7 +363,7 @@ describe("PluginBridgeSession", () => {
   });
 
   it("refuses a write-requiring method for a viewer who can only read the machine", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: async () => "x",
       requiresWrite: true,
     });
@@ -373,7 +373,7 @@ describe("PluginBridgeSession", () => {
   });
 
   it("allows a write-requiring method for a viewer who can write", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: async () => "x",
       requiresWrite: true,
     });
@@ -390,7 +390,7 @@ describe("PluginBridgeSession", () => {
     same instance answers both calls, which is the whole point.
   */
   it("reads the write predicate live, so a viewer downgraded mid-session stops being served", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: async () => "x",
       requiresWrite: true,
     });
@@ -406,7 +406,7 @@ describe("PluginBridgeSession", () => {
   });
 
   it("reads it live in the other direction, so a tab opened before any role was known is not read-only forever", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: async () => "x",
       requiresWrite: true,
     });
@@ -425,7 +425,7 @@ describe("PluginBridgeSession", () => {
     const seen: boolean[] = [];
     let canWrite = false;
     const predicate = vi.fn(() => canWrite);
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: (_params, _identity, context) => {
         seen.push(context.canWrite);
         return "x";
@@ -510,7 +510,7 @@ describe("PluginBridgeSession", () => {
   });
 
   it("ignores every call once disposed", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => "x" });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     session.dispose();
     expect(await session.handle(request())).toBeUndefined();
@@ -829,7 +829,7 @@ describe("PluginBridgeSession blob frames", () => {
   });
 
   it("frees a blob a handler took and then threw on", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "consume", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "consume", {
       handler: (params, _identity, context) => {
         context.takeBlob((params as { blobId: string }).blobId);
         throw new Error("upload rejected by the daemon");
@@ -845,7 +845,7 @@ describe("PluginBridgeSession blob frames", () => {
   });
 
   it("stages bytes for a viewer who may not write, and refuses them at the call that would import them", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "consume", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "consume", {
       handler: () => "unreachable",
       requiresWrite: true,
     });
@@ -889,7 +889,7 @@ describe("PluginBridgeSession blob frames", () => {
 describe("PluginBridgeSession binary results", () => {
   /** Register a handler that answers with `bytes` and `metadata`, exactly as `host.preview` does. */
   function registerBinary(bytesOut: Uint8Array, metadata: Record<string, unknown> = { mime: "image/png" }): void {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: () => pluginBridgeBinaryResult(bytesOut, metadata),
     });
   }
@@ -1013,7 +1013,7 @@ describe("PluginBridgeSession binary results", () => {
   it("says nothing back at all when the session was disposed mid-download", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: async () => {
         await gate;
         return pluginBridgeBinaryResult(new Uint8Array([1, 2]), { mime: "image/png" });
@@ -1245,7 +1245,7 @@ describe("attachPluginBridge", () => {
   });
 
   it("revokes the channel on a later load and never grants the replacement document", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: async () => ({ ok: true }),
     });
     const iframe = fakeIframe();
@@ -1470,7 +1470,7 @@ describe("attachPluginBridge", () => {
   });
 
   it("routes a request that arrives on the transferred port through the session", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: async () => ({ ok: true }),
     });
     const iframe = fakeIframe();
@@ -1675,7 +1675,7 @@ describe("attachPluginBridge", () => {
   });
 
   it("reads the write predicate live on the channel it already handed over", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
       handler: async () => ({ ok: true }),
       requiresWrite: true,
     });
@@ -1705,7 +1705,7 @@ describe("attachPluginBridge", () => {
   });
 
   it("stops answering once disposed, even if a message still arrives on the port", async () => {
-    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => "x" });
     const iframe = fakeIframe();
     const { port: gotPort } = capturePostedPort(iframe);
     const host = attachPluginBridge(iframe, IDENTITY, () => true);

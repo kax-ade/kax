@@ -10,14 +10,14 @@ const PET_PALETTE = {
 function plugin(enabled: boolean): MachinePluginStateMsg {
   return {
     manifest: {
-      id: "asset-studio",
+      id: "cadre.asset-studio",
       name: "Asset Studio",
       version: "0.1.0",
       engines: { cadre: "*" },
       permissions: ["network", "storage"],
       contributions: [
-        { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
-        { kind: "service", id: "asset-studio.service", name: "Asset Studio Service", scope: { min: "project", max: "session" } },
+        { kind: "editor", id: "cadre.asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
+        { kind: "service", id: "cadre.asset-studio.service", name: "Asset Studio Service", scope: { min: "project", max: "session" } },
       ],
     },
     enabled,
@@ -26,12 +26,12 @@ function plugin(enabled: boolean): MachinePluginStateMsg {
 
 describe("pluginHeaderActions", () => {
   it("is empty before any roster has been read", () => {
-    expect(pluginHeaderActions(undefined, "session", ["asset-studio"])).toEqual([]);
+    expect(pluginHeaderActions(undefined, "session", ["cadre.asset-studio"])).toEqual([]);
   });
 
   it("offers one action per editor contribution of an enabled plugin", () => {
-    expect(pluginHeaderActions([plugin(true)], "session", ["asset-studio"])).toEqual([
-      { pluginId: "asset-studio", contributionId: "asset-studio.editor", title: "Asset Studio" },
+    expect(pluginHeaderActions([plugin(true)], "session", ["cadre.asset-studio"])).toEqual([
+      { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", title: "Asset Studio" },
     ]);
   });
 
@@ -43,7 +43,7 @@ describe("pluginHeaderActions", () => {
 
   /** The rule the whole module exists to enforce: visible in settings, unavailable elsewhere. */
   it("offers nothing for a disabled plugin", () => {
-    expect(pluginHeaderActions([plugin(false)], "session", ["asset-studio"])).toEqual([]);
+    expect(pluginHeaderActions([plugin(false)], "session", ["cadre.asset-studio"])).toEqual([]);
   });
 
   it("ignores a non-editor contribution", () => {
@@ -51,7 +51,7 @@ describe("pluginHeaderActions", () => {
       manifest: { ...plugin(true).manifest, contributions: [{ kind: "service", id: "x.service", name: "X", scope: { min: "project", max: "session" } }] },
       enabled: true,
     };
-    expect(pluginHeaderActions([onlyService], "session", ["asset-studio"])).toEqual([]);
+    expect(pluginHeaderActions([onlyService], "session", ["cadre.asset-studio"])).toEqual([]);
   });
 
   /**
@@ -92,10 +92,10 @@ describe("pluginHeaderActions", () => {
    * alone decide -- no roster, no machine, feeding the header's checkboxes and the widget layer.
    */
   it("offers a widget action per widget contribution of an installed bundled plugin, and none for editors or uninstalled plugins", () => {
-    expect(pluginWidgetActions(["asset-studio", "desktop-pet"])).toEqual([
-      { pluginId: "desktop-pet", contributionId: "desktop-pet.widget", title: "Desktop Pet" },
+    expect(pluginWidgetActions(["cadre.asset-studio", "cadre.desktop-pet"])).toEqual([
+      { pluginId: "cadre.desktop-pet", contributionId: "cadre.desktop-pet.widget", title: "Desktop Pet" },
     ]);
-    expect(pluginWidgetActions(["asset-studio"])).toEqual([]);
+    expect(pluginWidgetActions(["cadre.asset-studio"])).toEqual([]);
     expect(pluginWidgetActions(undefined)).toEqual([]);
   });
 });

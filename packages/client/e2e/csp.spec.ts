@@ -590,9 +590,9 @@ test.describe("the Asset Studio plugin frame as a srcdoc document under the ship
   });
 });
 
-// The 3d-previewer document carries three module scripts (adapter, engine, upstream client) that
+// The cadre.3d-previewer document carries three module scripts (adapter, engine, upstream client) that
 // depend on running in order; the loader runs them as sequential awaited `blob:` imports.
-test("the 3d-previewer adapter, engine and upstream client all run under the shipped policy", async ({ page }) => {
+test("the cadre.3d-previewer adapter, engine and upstream client all run under the shipped policy", async ({ page }) => {
   const server = await serveDist(POLICY);
   const refusals: string[] = [];
   page.on("console", (message) => {

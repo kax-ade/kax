@@ -418,7 +418,7 @@ describe("installPluginHost", () => {
     state.machines = new Map([[MACHINE, machine]]);
     state.contexts.get("local")!.machines.set(MACHINE, machine);
     const { host } = install(state);
-    const identity = { pluginId: "godot-play", contributionId: "godot-play.editor", instanceId: INSTANCE,
+    const identity = { pluginId: "cadre.godot-play", contributionId: "cadre.godot-play.editor", instanceId: INSTANCE,
       machineId: MACHINE, workspacePath: "/workspace/game", contextId: "local" };
     const capabilities = async (scope = identity) => {
       const session = new PluginBridgeSession(scope, () => host.runtime.canWrite(scope.machineId, undefined, scope.workspacePath, scope.contextId));
@@ -645,7 +645,7 @@ describe("installPluginHost", () => {
     expect(fake.sent).toHaveLength(1);
   });
 
-  it("registers 3d-previewer's read-only bridge, and dispose unregisters it", async () => {
+  it("registers cadre.3d-previewer's read-only bridge, and dispose unregisters it", async () => {
     const { host } = install();
     const identity = {
       pluginId: THREE_D_PREVIEWER_PLUGIN_ID,
@@ -792,16 +792,16 @@ describe("installWidgetPrefs", () => {
   afterEach(() => { globalThis.localStorage?.removeItem(LEGACY_WIDGET_PREFS_KEY); resetPluginWidgetPrefsForTest(); });
 
   it("adopts the old localStorage document once, then removes the key", () => {
-    globalThis.localStorage?.setItem(LEGACY_WIDGET_PREFS_KEY, JSON.stringify({ [JSON.stringify(["desktop-pet", "desktop-pet.widget"])]: { hidden: true, dx: -12, dy: 3 } }));
+    globalThis.localStorage?.setItem(LEGACY_WIDGET_PREFS_KEY, JSON.stringify({ [JSON.stringify(["cadre.desktop-pet", "cadre.desktop-pet.widget"])]: { hidden: true, dx: -12, dy: 3 } }));
     let held: Record<string, PluginWidgetPrefs> = {};
     const store = { getState: () => ({ pluginWidgets: held, setPluginWidgets: (next: Record<string, PluginWidgetPrefs>) => { held = next; } }) };
     const uninstall = installWidgetPrefs(store);
-    expect(held).toEqual({ [JSON.stringify(["desktop-pet", "desktop-pet.widget"])]: { hidden: true, dx: -12, dy: 3 } });
+    expect(held).toEqual({ [JSON.stringify(["cadre.desktop-pet", "cadre.desktop-pet.widget"])]: { hidden: true, dx: -12, dy: 3 } });
     expect(globalThis.localStorage?.getItem(LEGACY_WIDGET_PREFS_KEY)).toBeNull();
     // The seam now writes to the store, and reads from it.
-    expect(pluginWidgetPrefs("desktop-pet", "desktop-pet.widget")).toEqual({ hidden: true, dx: -12, dy: 3 });
-    setPluginWidgetHidden("desktop-pet", "desktop-pet.widget", false);
-    expect(held[JSON.stringify(["desktop-pet", "desktop-pet.widget"])]?.hidden).toBe(false);
+    expect(pluginWidgetPrefs("cadre.desktop-pet", "cadre.desktop-pet.widget")).toEqual({ hidden: true, dx: -12, dy: 3 });
+    setPluginWidgetHidden("cadre.desktop-pet", "cadre.desktop-pet.widget", false);
+    expect(held[JSON.stringify(["cadre.desktop-pet", "cadre.desktop-pet.widget"])]?.hidden).toBe(false);
     uninstall();
   });
 

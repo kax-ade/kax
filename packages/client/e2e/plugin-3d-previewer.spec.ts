@@ -1,4 +1,4 @@
-/** 3d-previewer through the product plugin frame, filesystem bridge, and upstream renderer. */
+/** cadre.3d-previewer through the product plugin frame, filesystem bridge, and upstream renderer. */
 import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "./_fixtures.js";
 import { openPluginEditor } from "./_plugin-menu.js";
@@ -29,7 +29,7 @@ async function openViewer(page: Page): Promise<{ viewer: Locator; violations: st
   return { viewer, violations };
 }
 
-test.describe("3d-previewer plugin", () => {
+test.describe("cadre.3d-previewer plugin", () => {
   test("opens in a scripts-only frame and lists models without entering ignored directories", async ({ page }) => {
     const { viewer, violations } = await openViewer(page);
     await expect(frame(page)).toHaveAttribute("sandbox", "allow-scripts");

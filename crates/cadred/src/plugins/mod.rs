@@ -300,11 +300,17 @@ fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-/// The one-off rename of the retired editor's enablement, run by every constructor path once
-/// rather than by every read: a store built per ask must not write.
+/// The one-off renames of a machine's plugin state, run by every constructor path once rather than
+/// by every read: a store built per ask must not write.
+///
+/// Order matters only in that neither depends on the other: `migrate_pixel_studio` writes the
+/// namespaced id directly, so it does not matter whether the id migration has already run.
 fn migrate_state_dir(state_dir: &Path) {
     if let Err(error) = crate::paths::migrate_pixel_studio(state_dir) {
         eprintln!("[cadre] Pixel Studio enablement migration failed; original settings retained: {error}");
+    }
+    if let Err(error) = crate::paths::migrate_plugin_ids(state_dir) {
+        eprintln!("[cadre] the plugin id migration failed; original settings retained: {error}");
     }
 }
 
@@ -622,9 +628,9 @@ pub fn scope_refusal(manifest: &PluginManifest, call: &PluginCall) -> Option<Str
 /// The wire's install source as [`install::InstallSource`].
 ///
 /// A total mapping rather than a fallible one: every arm the schema has is a source this daemon
-/// understands, and `registry` is refused by [`PluginsShared::install`] itself (by name, saying why)
-/// rather than dropped here -- so a caller that asks for one is told about the missing catalog instead
-/// of about a command the daemon does not know.
+/// understands. All three resolve in [`PluginsShared::install`], which is also where each one's
+/// refusals are worded -- a `registry` source's base URL, id and version are held to their shapes
+/// there, beside the archive's, rather than half-checked here.
 fn requested_source(source: &PluginInstallRequest) -> install::InstallSource {
     match source {
         PluginInstallRequest::PluginInstallSourceRegistry(from) => install::InstallSource::Registry {
@@ -900,7 +906,7 @@ impl PluginsShared {
     /// intends to call this again.
     ///
     /// **Against whatever the roster holds now.** A package that does not load -- in a checkout
-    /// without a built `dist/`, ui-studio's is `broken` because its entry files are missing -- is
+    /// without a built `dist/`, cadre.ui-studio's is `broken` because its entry files are missing -- is
     /// not in `packages` and gets no router; both surfaces then answer a `plugin.call` for it as a
     /// plugin this machine does not have, rather than dropping it. That is the design: the roster is
     /// the one source of what this daemon can run, and a router for a package that cannot launch
@@ -1701,10 +1707,116 @@ mod tests {
         crate::paths::set_plugin_enabled(&state, "aseprite", true).unwrap();
         let store = PluginsStore::with_roots(roots.clone());
         assert!(!store.list().plugins.iter().any(|item| item.manifest.id == "aseprite"));
-        assert!(store.list().plugins.iter().any(|item| item.manifest.id == "asset-studio" && item.enabled));
-        store.set_enabled("asset-studio", false).unwrap();
+        assert!(store.list().plugins.iter().any(|item| item.manifest.id == "cadre.asset-studio" && item.enabled));
+        store.set_enabled("cadre.asset-studio", false).unwrap();
         let reopened = PluginsStore::with_roots(roots);
         assert!(!reopened.list().plugins.iter().any(|item| item.enabled));
+    }
+
+    /// The one-time rename of the built-ins onto their `cadre.` namespace (spec §1.3). Every case
+    /// below drives `crate::paths::migrate_plugin_ids` directly rather than through a constructor,
+    /// because what is under test is the migration's own discipline -- what it moves, what it
+    /// refuses to clobber, and that it runs exactly once.
+    fn migration_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cadred-id-migration-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("state dir");
+        dir
+    }
+
+    #[test]
+    fn the_plugins_id_migration_renames_the_enabled_set_and_each_plugins_state_files() {
+        let dir = migration_dir("rename");
+        crate::paths::set_plugin_enabled(&dir, "asset-studio", true).expect("enable");
+        crate::paths::set_plugin_enabled(&dir, "gear-zero-sync", true).expect("enable");
+        crate::paths::set_plugin_enabled(&dir, "third-party.thing", true).expect("enable");
+        std::fs::write(crate::paths::plugin_config_path(&dir, "asset-studio"), r#"{"model":"m"}"#).expect("config");
+        std::fs::write(crate::paths::plugin_secrets_path(&dir, "asset-studio"), r#"{"apiKey":"sk"}"#).expect("secrets");
+        // Gear Zero Sync keeps per-project sync state in `<state_dir>/<id>/`, so the directory
+        // moves with the two files or every project re-syncs from nothing.
+        std::fs::create_dir_all(dir.join("gear-zero-sync").join("abc")).expect("sync dir");
+        std::fs::write(dir.join("gear-zero-sync").join("abc").join("state.json"), "{}").expect("sync state");
+
+        crate::paths::migrate_plugin_ids(&dir).expect("migrates");
+
+        let enabled = crate::paths::read_enabled_plugins(&dir);
+        assert!(enabled.contains("cadre.asset-studio"), "{enabled:?}");
+        assert!(enabled.contains("cadre.gear-zero-sync"), "{enabled:?}");
+        assert!(!enabled.contains("asset-studio"), "the flat id is gone: {enabled:?}");
+        assert!(enabled.contains("third-party.thing"), "an id that is not a built-in is left alone: {enabled:?}");
+        assert!(!crate::paths::plugin_config_path(&dir, "asset-studio").exists());
+        assert!(!crate::paths::plugin_secrets_path(&dir, "asset-studio").exists());
+        assert_eq!(
+            std::fs::read_to_string(crate::paths::plugin_config_path(&dir, "cadre.asset-studio")).expect("config moved"),
+            r#"{"model":"m"}"#,
+        );
+        assert_eq!(
+            std::fs::read_to_string(crate::paths::plugin_secrets_path(&dir, "cadre.asset-studio")).expect("secrets moved"),
+            r#"{"apiKey":"sk"}"#,
+        );
+        assert!(!dir.join("gear-zero-sync").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("cadre.gear-zero-sync").join("abc").join("state.json")).expect("sync state moved"),
+            "{}",
+        );
+    }
+
+    #[test]
+    fn the_plugins_id_migration_leaves_a_pre_existing_new_name_file_untouched() {
+        let dir = migration_dir("pre-existing");
+        std::fs::write(crate::paths::plugin_config_path(&dir, "ui-studio"), r#"{"from":"old"}"#).expect("old");
+        std::fs::write(crate::paths::plugin_config_path(&dir, "cadre.ui-studio"), r#"{"from":"new"}"#).expect("new");
+
+        crate::paths::migrate_plugin_ids(&dir).expect("migrates");
+
+        assert_eq!(
+            std::fs::read_to_string(crate::paths::plugin_config_path(&dir, "cadre.ui-studio")).expect("new kept"),
+            r#"{"from":"new"}"#,
+            "the new name wins",
+        );
+        assert_eq!(
+            std::fs::read_to_string(crate::paths::plugin_config_path(&dir, "ui-studio")).expect("old kept"),
+            r#"{"from":"old"}"#,
+            "and the old one is left beside it rather than clobbered or discarded",
+        );
+    }
+
+    #[test]
+    fn the_plugins_id_migration_runs_once_and_does_not_resurrect_a_deleted_file() {
+        let dir = migration_dir("once");
+        std::fs::write(crate::paths::plugin_config_path(&dir, "ui-studio"), r#"{"from":"old"}"#).expect("old");
+        std::fs::write(crate::paths::plugin_config_path(&dir, "cadre.ui-studio"), r#"{"from":"new"}"#).expect("new");
+        crate::paths::migrate_plugin_ids(&dir).expect("migrates");
+        // The flat file is still on disk (the case above), so a migration that ran a second time
+        // would move it into the name the person has since cleared.
+        std::fs::remove_file(crate::paths::plugin_config_path(&dir, "cadre.ui-studio")).expect("the person deletes it");
+
+        crate::paths::migrate_plugin_ids(&dir).expect("second call");
+
+        assert!(
+            !crate::paths::plugin_config_path(&dir, "cadre.ui-studio").exists(),
+            "a deleted file must stay deleted -- the migration runs once, not on every boot",
+        );
+        assert!(crate::paths::plugin_config_path(&dir, "ui-studio").exists(), "and nothing else moved either");
+    }
+
+    #[test]
+    fn the_plugins_id_migration_touches_nothing_a_project_keyed_by_name_owns() {
+        let dir = migration_dir("dsh");
+        // `.dsh/<name>/` and `.cadre/<name>/` are the plugin's *project* data, keyed by the
+        // package's name rather than its id, and no id rename may reach them.
+        let dsh = dir.join(".dsh").join("asset-studio");
+        std::fs::create_dir_all(&dsh).expect("dsh dir");
+        std::fs::write(dsh.join("index.json"), r#"{"formatVersion":1}"#).expect("index");
+        assert!(dsh.join("index.json").exists(), "the project store exists before");
+
+        crate::paths::migrate_plugin_ids(&dir).expect("migrates");
+
+        assert_eq!(
+            std::fs::read_to_string(dsh.join("index.json")).expect("the project store exists after"),
+            r#"{"formatVersion":1}"#,
+        );
+        assert!(!dir.join(".dsh").join("cadre.asset-studio").exists(), "nothing under .dsh/ was renamed");
     }
 
     #[test]
@@ -1723,7 +1835,7 @@ mod tests {
         assert!(result
             .plugins
             .iter()
-            .any(|state| state.manifest.id == "asset-studio"));
+            .any(|state| state.manifest.id == "cadre.asset-studio"));
     }
 
     fn config_read_cmd(plugin_id: &str) -> ClientCommand {
@@ -1776,7 +1888,7 @@ mod tests {
                 true,
                 &now,
                 &config_write_cmd(
-                    "asset-studio",
+                    "cadre.asset-studio",
                     &[("provider", "openai-compatible"), ("baseUrl", "https://api.example/v1"), ("model", "gpt-image-1")],
                     Some(&[("apiKey", Some("sk-secret"))]),
                 ),
@@ -1789,54 +1901,54 @@ mod tests {
         assert!(!serde_json::to_string(&written).expect("json").contains("sk-secret"));
 
         // A read (no permit needed) reports the same state; only the correlation id differs.
-        let read = config_of(answer(&store, false, &now, &config_read_cmd("asset-studio")).expect("answered"));
+        let read = config_of(answer(&store, false, &now, &config_read_cmd("cadre.asset-studio")).expect("answered"));
         assert_eq!((read.values, read.secrets_set), (written.values.clone(), written.secrets_set.clone()));
         // On disk: the values file the service reads, and the secret apart from it.
-        let values_file = std::fs::read_to_string(dir.join("asset-studio.json")).expect("values file");
+        let values_file = std::fs::read_to_string(dir.join("cadre.asset-studio.json")).expect("values file");
         assert!(values_file.contains("gpt-image-1") && !values_file.contains("sk-secret"));
-        assert_eq!(crate::paths::plugin_secret(&dir, "asset-studio", "apiKey").as_deref(), Some("sk-secret"));
+        assert_eq!(crate::paths::plugin_secret(&dir, "cadre.asset-studio", "apiKey").as_deref(), Some("sk-secret"));
 
         // Clearing: an empty value drops the key, a null secret drops the secret; unmentioned keys stay.
         let cleared = config_of(
-            answer(&store, true, &now, &config_write_cmd("asset-studio", &[("model", "")], Some(&[("apiKey", None)])))
+            answer(&store, true, &now, &config_write_cmd("cadre.asset-studio", &[("model", "")], Some(&[("apiKey", None)])))
                 .expect("answered"),
         );
         assert!(!cleared.values.contains_key("model"));
         assert_eq!(cleared.values["provider"], "openai-compatible");
         assert!(cleared.secrets_set.is_empty());
-        assert_eq!(crate::paths::plugin_secret(&dir, "asset-studio", "apiKey"), None);
+        assert_eq!(crate::paths::plugin_secret(&dir, "cadre.asset-studio", "apiKey"), None);
     }
 
     #[test]
     fn config_write_refuses_undeclared_keys_secrets_as_values_and_unknown_choices() {
         let store = store_for("config-refusals");
         let undeclared = error_message(
-            answer(&store, true, &now, &config_write_cmd("asset-studio", &[("bogus", "x")], None)).expect("answered"),
+            answer(&store, true, &now, &config_write_cmd("cadre.asset-studio", &[("bogus", "x")], None)).expect("answered"),
         );
         assert!(undeclared.contains("bogus"), "{undeclared}");
         let leaked = error_message(
-            answer(&store, true, &now, &config_write_cmd("asset-studio", &[("apiKey", "sk")], None)).expect("answered"),
+            answer(&store, true, &now, &config_write_cmd("cadre.asset-studio", &[("apiKey", "sk")], None)).expect("answered"),
         );
         assert!(leaked.contains("secret"), "{leaked}");
         let choice = error_message(
-            answer(&store, true, &now, &config_write_cmd("asset-studio", &[("provider", "dall-e")], None)).expect("answered"),
+            answer(&store, true, &now, &config_write_cmd("cadre.asset-studio", &[("provider", "dall-e")], None)).expect("answered"),
         );
         assert!(choice.contains("dall-e"), "{choice}");
         let unknown = error_message(
             answer(&store, true, &now, &config_write_cmd("no-such-plugin", &[], None)).expect("answered"),
         );
         assert!(unknown.contains("no-such-plugin"), "{unknown}");
-        assert!(!store.state_dir().join("asset-studio.json").exists());
+        assert!(!store.state_dir().join("cadre.asset-studio.json").exists());
     }
 
     #[test]
     fn config_write_without_permit_is_refused_and_nothing_is_stored() {
         let store = store_for("config-no-permit");
         let message = error_message(
-            answer(&store, false, &now, &config_write_cmd("asset-studio", &[("model", "m")], None)).expect("answered"),
+            answer(&store, false, &now, &config_write_cmd("cadre.asset-studio", &[("model", "m")], None)).expect("answered"),
         );
         assert!(message.contains("owner"), "{message}");
-        assert!(!store.state_dir().join("asset-studio.json").exists());
+        assert!(!store.state_dir().join("cadre.asset-studio.json").exists());
     }
 
     #[test]
@@ -1846,7 +1958,7 @@ mod tests {
             &store,
             true,
             &now,
-            &set_enabled_cmd("m-1", "asset-studio", true),
+            &set_enabled_cmd("m-1", "cadre.asset-studio", true),
         )
         .expect("answered");
         let event = answer(&store, true, &now, &read_cmd("m-1")).expect("answered");
@@ -1856,7 +1968,7 @@ mod tests {
         let asset_studio = result
             .plugins
             .iter()
-            .find(|s| s.manifest.id == "asset-studio")
+            .find(|s| s.manifest.id == "cadre.asset-studio")
             .unwrap();
         assert!(asset_studio.enabled);
     }
@@ -1871,14 +1983,14 @@ mod tests {
             &store,
             true,
             &now,
-            &set_enabled_cmd("m-1", "asset-studio", true),
+            &set_enabled_cmd("m-1", "cadre.asset-studio", true),
         )
         .expect("enable");
         answer(
             &store,
             true,
             &now,
-            &set_enabled_cmd("m-1", "asset-studio", false),
+            &set_enabled_cmd("m-1", "cadre.asset-studio", false),
         )
         .expect("disable");
 
@@ -1889,7 +2001,7 @@ mod tests {
         let asset_studio = result
             .plugins
             .iter()
-            .find(|s| s.manifest.id == "asset-studio")
+            .find(|s| s.manifest.id == "cadre.asset-studio")
             .unwrap();
         assert!(!asset_studio.enabled);
         assert_eq!(asset_studio.manifest.contributions.len(), 2);
@@ -1907,25 +2019,25 @@ mod tests {
         let pet = listed
             .plugins
             .into_iter()
-            .find(|s| s.manifest.id == "desktop-pet")
-            .expect("desktop-pet is bundled");
+            .find(|s| s.manifest.id == "cadre.desktop-pet")
+            .expect("cadre.desktop-pet is bundled");
         assert!(!pet.enabled);
         assert!(pet.manifest.permissions.is_empty());
         assert_eq!(pet.manifest.contributions.len(), 1);
-        store.set_enabled("desktop-pet", true).expect("enable the pet");
-        assert!(is_enabled(store.state_dir(), "desktop-pet"));
+        store.set_enabled("cadre.desktop-pet", true).expect("enable the pet");
+        assert!(is_enabled(store.state_dir(), "cadre.desktop-pet"));
     }
 
     #[test]
     fn godot_play_is_bundled_disabled_with_native_service_and_engine_setting() {
         let store = store_for("godot-play-bundled");
-        let game = store.list().plugins.into_iter().find(|s| s.manifest.id == "godot-play")
+        let game = store.list().plugins.into_iter().find(|s| s.manifest.id == "cadre.godot-play")
             .expect("Godot Play must be discoverable in the plugin store");
         assert!(!game.enabled);
         assert_eq!(game.manifest.contributions.len(), 2);
         assert!(game.manifest.settings.unwrap().iter().any(|setting| setting.key == "godotPath"));
-        store.set_enabled("godot-play", true).unwrap();
-        assert!(is_enabled(store.state_dir(), "godot-play"));
+        store.set_enabled("cadre.godot-play", true).unwrap();
+        assert!(is_enabled(store.state_dir(), "cadre.godot-play"));
     }
 
     /// The Zero theme is the third bundled plugin and the first `theme` contribution. Deserialising
@@ -1935,20 +2047,20 @@ mod tests {
     #[test]
     fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
         let store = store_for("zero-theme-bundled");
-        assert_eq!(store.list().plugins.len(), 7, "asset-studio, desktop-pet, zero-theme, ui-studio, 3d-previewer, godot-play and gear-zero-sync");
+        assert_eq!(store.list().plugins.len(), 7, "cadre.asset-studio, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play and cadre.gear-zero-sync");
         let zero = store
             .list()
             .plugins
             .into_iter()
-            .find(|s| s.manifest.id == "zero-theme")
-            .expect("zero-theme is bundled");
+            .find(|s| s.manifest.id == "cadre.zero-theme")
+            .expect("cadre.zero-theme is bundled");
         assert!(!zero.enabled);
         assert!(zero.manifest.permissions.is_empty());
         assert_eq!(zero.manifest.contributions.len(), 1);
         let PluginContribution::PluginContributionTheme(theme) = &zero.manifest.contributions[0] else {
             panic!("the Zero theme's one contribution is a theme");
         };
-        assert_eq!(theme.id, "zero-theme.zero");
+        assert_eq!(theme.id, "cadre.zero-theme.zero");
         assert_eq!(theme.light.bg, "#f0eee9");
         assert_eq!(theme.dark.bg, "#1a1a1a");
         assert_eq!(theme.radius, "12px");
@@ -1956,8 +2068,8 @@ mod tests {
         assert_eq!(surface.border_width.as_deref(), Some("2px"));
         assert_eq!(surface.pop_shadow.as_deref(), Some("4px"));
         assert_eq!(theme.fonts.as_ref().and_then(|f| f.body.as_deref()), Some("Space Grotesk"));
-        store.set_enabled("zero-theme", true).expect("enable the theme");
-        assert!(is_enabled(store.state_dir(), "zero-theme"));
+        store.set_enabled("cadre.zero-theme", true).expect("enable the theme");
+        assert!(is_enabled(store.state_dir(), "cadre.zero-theme"));
     }
 
     /// UI Studio is the fifth bundled plugin and the second with a `service`: an editor tab whose
@@ -1971,21 +2083,21 @@ mod tests {
             .list()
             .plugins
             .into_iter()
-            .find(|s| s.manifest.id == "ui-studio")
-            .expect("ui-studio is bundled");
+            .find(|s| s.manifest.id == "cadre.ui-studio")
+            .expect("cadre.ui-studio is bundled");
         assert!(!ui_studio.enabled);
         assert_eq!(ui_studio.manifest.contributions.len(), 2);
         let keys: Vec<&str> = ui_studio.manifest.settings.as_deref().unwrap_or_default().iter().map(|f| f.key.as_str()).collect();
         assert_eq!(keys, ["godotPath", "renderTimeoutMs"]);
         store
-            .write_config("ui-studio", &[("godotPath".to_string(), "/opt/godot".to_string())].into_iter().collect(), None)
+            .write_config("cadre.ui-studio", &[("godotPath".to_string(), "/opt/godot".to_string())].into_iter().collect(), None)
             .expect("a declared text setting is accepted");
         assert_eq!(
-            crate::paths::read_plugin_config(store.state_dir(), "ui-studio")["godotPath"],
+            crate::paths::read_plugin_config(store.state_dir(), "cadre.ui-studio")["godotPath"],
             serde_json::Value::String("/opt/godot".into())
         );
-        store.set_enabled("ui-studio", true).expect("enable the plugin");
-        assert!(is_enabled(store.state_dir(), "ui-studio"));
+        store.set_enabled("cadre.ui-studio", true).expect("enable the plugin");
+        assert!(is_enabled(store.state_dir(), "cadre.ui-studio"));
     }
 
     #[test]
@@ -1995,22 +2107,22 @@ mod tests {
             .list()
             .plugins
             .into_iter()
-            .find(|s| s.manifest.id == "3d-previewer")
-            .expect("3d-previewer is bundled");
+            .find(|s| s.manifest.id == "cadre.3d-previewer")
+            .expect("cadre.3d-previewer is bundled");
         assert!(!pbr.enabled);
         assert_eq!(pbr.manifest.name, "3D Asset Studio");
         assert!(pbr.manifest.permissions.is_empty());
         assert_eq!(pbr.manifest.contributions.len(), 2);
         let PluginContribution::PluginContributionEditor(editor) = &pbr.manifest.contributions[0] else {
-            panic!("3d-previewer contributes an editor");
+            panic!("cadre.3d-previewer contributes an editor");
         };
-        assert_eq!(editor.id, "3d-previewer.editor");
+        assert_eq!(editor.id, "cadre.3d-previewer.editor");
         assert_eq!(editor.title, "3D Asset Studio");
         assert_eq!(editor.entry, "frame/3d-previewer.editor.html");
         let PluginContribution::PluginContributionService(service) = &pbr.manifest.contributions[1] else {
             panic!("scene assets contribute a service");
         };
-        assert_eq!(service.id, "3d-previewer.service");
+        assert_eq!(service.id, "cadre.3d-previewer.service");
     }
 
     #[test]
@@ -2036,7 +2148,7 @@ mod tests {
             &store,
             false,
             &now,
-            &set_enabled_cmd("m-1", "asset-studio", true),
+            &set_enabled_cmd("m-1", "cadre.asset-studio", true),
         )
         .expect("answered");
         let DaemonEvent::SessionEvent(event) = event else {
@@ -2059,7 +2171,7 @@ mod tests {
     fn the_asset_studio_manifest_declares_only_editor_and_service() {
         let manifest = store_for("asset-studio-manifest")
             .package(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID)
-            .expect("asset-studio is bundled")
+            .expect("cadre.asset-studio is bundled")
             .manifest;
         assert_eq!(manifest.id, crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID);
         let ids: Vec<&str> = manifest
@@ -2094,7 +2206,7 @@ mod tests {
         std::fs::write(bad.join("manifest.json"), "nope").unwrap();
         let store = PluginsStore::with_roots(roots);
         let listed = store.list();
-        let studio = listed.plugins.iter().find(|p| p.manifest.id == "asset-studio").unwrap();
+        let studio = listed.plugins.iter().find(|p| p.manifest.id == "cadre.asset-studio").unwrap();
         let installed = studio.installed.as_ref().expect("provenance");
         assert_eq!(installed.source, cadre_protocol::generated::PluginInstallSource::Bundled);
         assert_eq!(installed.version, studio.manifest.version);
@@ -2114,8 +2226,8 @@ mod tests {
         let (_, roots) = fixture("known-ids");
         let store = PluginsStore::with_roots(roots);
         assert!(is_unknown_plugin(&store.set_enabled("no-such-plugin", true).unwrap_err()));
-        store.set_enabled("desktop-pet", true).unwrap();
-        assert!(is_enabled(store.state_dir(), "desktop-pet"));
+        store.set_enabled("cadre.desktop-pet", true).unwrap();
+        assert!(is_enabled(store.state_dir(), "cadre.desktop-pet"));
     }
 
     /// An `installed.json` record whose `source` this build does not know is still listed -- as
@@ -2123,15 +2235,15 @@ mod tests {
     #[test]
     fn an_installed_record_with_an_unknown_source_is_listed_as_path() {
         let (state, roots) = fixture("unknown-source");
-        let dir = crate::paths::plugin_package_dir(&state, "zero-theme", "9.9.9");
+        let dir = crate::paths::plugin_package_dir(&state, "cadre.zero-theme", "9.9.9");
         std::fs::create_dir_all(&dir).unwrap();
-        let bundled = roots.bundled.clone().unwrap().join("zero-theme").join("manifest.json");
+        let bundled = roots.bundled.clone().unwrap().join("cadre.zero-theme").join("manifest.json");
         let mut manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(bundled).unwrap()).unwrap();
         manifest["version"] = "9.9.9".into();
         std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
         std::fs::write(dir.join("icon.svg"), "<svg/>").unwrap();
         crate::paths::update_installed_plugins(&state, |index| {
-            index.plugins.insert("zero-theme".into(), crate::paths::InstalledPluginRecord {
+            index.plugins.insert("cadre.zero-theme".into(), crate::paths::InstalledPluginRecord {
                 version: "9.9.9".into(),
                 source: "teleported".into(),
                 url: None,
@@ -2143,7 +2255,7 @@ mod tests {
         }).unwrap();
         let listed = PluginsStore::with_roots(roots).list();
         assert!(listed.broken.is_empty(), "{:?}", listed.broken);
-        let zero = listed.plugins.iter().find(|p| p.manifest.id == "zero-theme").unwrap();
+        let zero = listed.plugins.iter().find(|p| p.manifest.id == "cadre.zero-theme").unwrap();
         let installed = zero.installed.as_ref().unwrap();
         assert_eq!(installed.source, cadre_protocol::generated::PluginInstallSource::Path);
         assert_eq!(installed.installed_at, "2026-09-08T00:00:00Z");
@@ -2355,12 +2467,12 @@ mod tests {
     }
 
     /// An Asset Studio router over the echo supervisor, and the generic node router over its own,
-    /// specced from the fixture's ui-studio manifest -- what a daemon attaches, so a call routed
+    /// specced from the fixture's cadre.ui-studio manifest -- what a daemon attaches, so a call routed
     /// here reaches a real router rather than a stand-in for one.
     fn routers(dir: &Path, roots: &packages::PackageRoots) -> (crate::asset_studio::Router, node_service::Router) {
-        let manifest = packages::read_manifest(&roots.bundled.clone().expect("a bundled root").join("ui-studio").join("manifest.json"))
-            .expect("the fixture's ui-studio manifest");
-        let spec = node_service::ServiceSpec::from_manifest(&manifest).expect("ui-studio declares a node service");
+        let manifest = packages::read_manifest(&roots.bundled.clone().expect("a bundled root").join("cadre.ui-studio").join("manifest.json"))
+            .expect("the fixture's cadre.ui-studio manifest");
+        let spec = node_service::ServiceSpec::from_manifest(&manifest).expect("cadre.ui-studio declares a node service");
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
         let projects = Arc::new(cadre_daemon_support::projects::ProjectManager::new(
@@ -2425,7 +2537,7 @@ mod tests {
     }
 
     fn studio_call(method: &str) -> ClientCommand {
-        plugin_call("asset-studio", "asset-studio.editor", method)
+        plugin_call("cadre.asset-studio", "cadre.asset-studio.editor", method)
     }
 
     fn message_of(event: &DaemonEvent) -> String {
@@ -2443,16 +2555,16 @@ mod tests {
         let (host, inner, shared) = relay_host(roots, Vec::new());
         let wire = Arc::new(RelayWire::default());
 
-        host.handle(set_enabled("asset-studio", true, "w-1"), &wire.caller("owner")).await;
+        host.handle(set_enabled("cadre.asset-studio", true, "w-1"), &wire.caller("owner")).await;
         let events = wire.events();
         let [DaemonEvent::MachinePluginsResult(reply)] = events.as_slice() else { panic!("{events:?}") };
         assert_eq!((reply.request_id.as_deref(), reply.revision), (Some("w-1"), Some(1)));
-        assert!(reply.plugins.iter().any(|p| p.manifest.id == "asset-studio" && p.enabled));
-        assert!(is_enabled(&dir, "asset-studio"));
+        assert!(reply.plugins.iter().any(|p| p.manifest.id == "cadre.asset-studio" && p.enabled));
+        assert!(is_enabled(&dir, "cadre.asset-studio"));
         assert!(inner.seen.lock().unwrap().is_empty(), "answered here, never passed through");
 
         // The local socket answering next sees the same counter: one write, one number.
-        let local = shared.answer_roster(true, &now, &set_enabled("desktop-pet", true, "w-2")).expect("answered");
+        let local = shared.answer_roster(true, &now, &set_enabled("cadre.desktop-pet", true, "w-2")).expect("answered");
         let DaemonEvent::MachinePluginsResult(local) = local.event else { panic!() };
         assert_eq!(local.revision, Some(2));
     }
@@ -2465,7 +2577,7 @@ mod tests {
         let (_, _, shared) = relay_host(roots, Vec::new());
         let installed_at = |answered: Answered| {
             let DaemonEvent::MachinePluginsResult(result) = answered.event else { panic!() };
-            let studio = result.plugins.into_iter().find(|p| p.manifest.id == "asset-studio").expect("asset-studio");
+            let studio = result.plugins.into_iter().find(|p| p.manifest.id == "cadre.asset-studio").expect("cadre.asset-studio");
             studio.installed.expect("provenance").installed_at
         };
         let first = installed_at(shared.answer_roster(false, &now, &read_roster("r-1")).expect("answered"));
@@ -2485,8 +2597,8 @@ mod tests {
         crate::paths::set_plugin_enabled(&state, "aseprite", true).unwrap();
         let before = std::fs::read_to_string(crate::paths::plugins_path(&state)).unwrap();
         let _ = shared.answer_roster(false, &now, &read_roster("r-1")).expect("answered");
-        let _ = shared.plugin_name("asset-studio");
-        let _ = shared.unrouted_refusal("asset-studio");
+        let _ = shared.plugin_name("cadre.asset-studio");
+        let _ = shared.unrouted_refusal("cadre.asset-studio");
         let ClientCommand::PluginCall(call) = studio_call("listProjects") else { panic!() };
         let _ = shared.scope_refusal(&call);
         assert_eq!(std::fs::read_to_string(crate::paths::plugins_path(&state)).unwrap(), before);
@@ -2503,10 +2615,10 @@ mod tests {
         host.handle(read_roster("r-1"), &wire.caller("mate")).await;
         assert!(matches!(wire.events().as_slice(), [DaemonEvent::MachinePluginsResult(r)] if r.request_id.as_deref() == Some("r-1")));
 
-        host.handle(set_enabled("asset-studio", true, "w-1"), &wire.caller("mate")).await;
+        host.handle(set_enabled("cadre.asset-studio", true, "w-1"), &wire.caller("mate")).await;
         let refused = wire.events().into_iter().nth(1).expect("a refusal");
         assert!(message_of(&refused).contains("owner"), "{}", message_of(&refused));
-        assert!(!is_enabled(&dir, "asset-studio"), "nothing was written");
+        assert!(!is_enabled(&dir, "cadre.asset-studio"), "nothing was written");
         assert!(inner.seen.lock().unwrap().is_empty());
     }
 
@@ -2534,14 +2646,14 @@ mod tests {
             roots,
             vec![
                 (crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio) as Arc<dyn ServicePlugin>),
-                ("ui-studio", Arc::new(ui_studio) as Arc<dyn ServicePlugin>),
+                ("cadre.ui-studio", Arc::new(ui_studio) as Arc<dyn ServicePlugin>),
             ],
         );
         let calls = [
-            ("asset-studio", studio_call("listProjects"), "2D Asset Studio is turned off on this machine."),
+            ("cadre.asset-studio", studio_call("listProjects"), "2D Asset Studio is turned off on this machine."),
             (
-                "ui-studio",
-                plugin_call("ui-studio", "ui-studio.editor", "status"),
+                "cadre.ui-studio",
+                plugin_call("cadre.ui-studio", "cadre.ui-studio.editor", "status"),
                 "UI Studio is turned off on this machine.",
             ),
         ];
@@ -2579,7 +2691,7 @@ mod tests {
     /// Three ways to go unrouted, two sentences: a roster plugin with a service and no router (this
     /// fixture attaches none) and a roster plugin with no service at all both get "cannot run"; a
     /// plugin the roster does not hold gets "no plugin" -- and that is where a package that failed
-    /// to load lands (`broken`, not `packages`), so it is the case an unbuilt checkout's ui-studio
+    /// to load lands (`broken`, not `packages`), so it is the case an unbuilt checkout's cadre.ui-studio
     /// actually hits.
     #[tokio::test]
     async fn over_a_relay_every_call_nothing_routed_is_refused_rather_than_dropped() {
@@ -2597,7 +2709,7 @@ mod tests {
             }
         };
         assert_eq!(refusal(studio_call("listProjects"), "mate").await, "This machine cannot run 2D Asset Studio.");
-        assert_eq!(refusal(plugin_call("desktop-pet", "desktop-pet.widget", "pet.state"), "mate").await, "This machine cannot run Desktop Pet.");
+        assert_eq!(refusal(plugin_call("cadre.desktop-pet", "cadre.desktop-pet.widget", "pet.state"), "mate").await, "This machine cannot run Desktop Pet.");
         assert_eq!(refusal(plugin_call("no-such-plugin", "no-such-plugin.editor", "status"), "mate").await, "This machine has no plugin \"no-such-plugin\".");
         // A stranger with no role on this machine is told the same, rather than having the call
         // passed to the inner host: the roster commands below are role-gated, a `plugin.call` is not.
@@ -2618,7 +2730,7 @@ mod tests {
             roots,
             vec![(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio) as Arc<dyn ServicePlugin>)],
         );
-        shared.answer_roster(true, &now, &set_enabled("asset-studio", true, "w-1")).expect("enabled");
+        shared.answer_roster(true, &now, &set_enabled("cadre.asset-studio", true, "w-1")).expect("enabled");
 
         // Machine level: the studio is `project..session`, so this names too little.
         let ClientCommand::PluginCall(mut call) = studio_call("listProjects") else { panic!() };
@@ -2660,14 +2772,14 @@ mod tests {
         );
 
         // A roster write for another machine, by this machine's owner: refused, and nothing written.
-        let ClientCommand::MachinePluginsSetEnabledCmd(mut cmd) = set_enabled("asset-studio", true, "w-1") else { panic!() };
+        let ClientCommand::MachinePluginsSetEnabledCmd(mut cmd) = set_enabled("cadre.asset-studio", true, "w-1") else { panic!() };
         cmd.machine_id = "m-other".to_string();
         let wire = Arc::new(RelayWire::default());
         host.handle(ClientCommand::MachinePluginsSetEnabledCmd(cmd), &wire.caller("owner")).await;
         let events = wire.events();
         let [refused] = events.as_slice() else { panic!("{events:?}") };
         assert!(message_of(refused).contains("addressed to machine m-other"), "{}", message_of(refused));
-        assert!(!is_enabled(&dir, "asset-studio"), "this daemon's roster did not move under another machine's name");
+        assert!(!is_enabled(&dir, "cadre.asset-studio"), "this daemon's roster did not move under another machine's name");
 
         // A Node read for another machine: the same refusal, from the same fence.
         let wire = Arc::new(RelayWire::default());
@@ -2690,7 +2802,7 @@ mod tests {
         // the new roster under a name that belongs to somebody else's box.
         for (command, request) in [
             (from_path(Path::new("/tmp/whatever.tgz"), "i-other"), "install"),
-            (uninstall_cmd(Some("asset-studio"), None, "u-other"), "uninstall"),
+            (uninstall_cmd(Some("cadre.asset-studio"), None, "u-other"), "uninstall"),
         ] {
             let elsewhere = match command {
                 ClientCommand::MachinePluginsInstallCmd(mut cmd) => {
@@ -2727,7 +2839,7 @@ mod tests {
         // And one for a bundled plugin this daemon runs *no* router for, and one for a plugin the
         // roster does not hold at all: both refused by the same fence rather than by the unrouted
         // arm, whose either sentence would have this box speaking about m-other.
-        for (plugin_id, contribution_id) in [("ui-studio", "ui-studio.editor"), ("no-such-plugin", "no-such-plugin.editor")] {
+        for (plugin_id, contribution_id) in [("cadre.ui-studio", "cadre.ui-studio.editor"), ("no-such-plugin", "no-such-plugin.editor")] {
             let ClientCommand::PluginCall(mut call) = plugin_call(plugin_id, contribution_id, "status") else {
                 panic!()
             };
@@ -2765,15 +2877,15 @@ mod tests {
         // On: routed, carrying the generation read in the same stretch as the enabled check -- which
         // is what lets a `disable` landing behind this call be caught rather than borrowed from.
         recorder.generation.store(7, std::sync::atomic::Ordering::SeqCst);
-        shared.answer_roster(true, &now, &set_enabled("asset-studio", true, "w-1")).expect("enabled");
+        shared.answer_roster(true, &now, &set_enabled("cadre.asset-studio", true, "w-1")).expect("enabled");
         host.handle(studio_call("listProjects"), &wire.caller("mate")).await;
         assert_eq!(recorder.routed_settled().await, [("listProjects".to_string(), 7)]);
         assert_eq!(recorder.refused().len(), 1, "the enabled call was routed rather than refused");
     }
 
     /// `attach_node_services` reads the roster and attaches a generic router for exactly the
-    /// `node` services in it: ui-studio, and not the daemon-runtime ones (godot-play, 3d-previewer,
-    /// gear-zero-sync, asset-studio) nor the plugins with no service at all. Attaching twice is a
+    /// `node` services in it: cadre.ui-studio, and not the daemon-runtime ones (cadre.godot-play, cadre.3d-previewer,
+    /// cadre.gear-zero-sync, cadre.asset-studio) nor the plugins with no service at all. Attaching twice is a
     /// no-op under `set_service`'s first-wins rule, which is what makes this safe to call at any point
     /// in the composition; an install does not come through here at all, it replaces its own router.
     #[test]
@@ -2790,14 +2902,14 @@ mod tests {
             crate::asset_studio::StudioAuthorizer::new(Arc::new(crate::asset_studio::ManagerSessions(manager.clone())), fs)
         };
         shared.attach_node_services(authorizer, Arc::clone(&node));
-        assert!(shared.service("ui-studio").is_some(), "ui-studio is the one node service the seven ship");
-        for daemon_or_none in ["asset-studio", "godot-play", "3d-previewer", "gear-zero-sync", "desktop-pet", "zero-theme"] {
+        assert!(shared.service("cadre.ui-studio").is_some(), "cadre.ui-studio is the one node service the seven ship");
+        for daemon_or_none in ["cadre.asset-studio", "cadre.godot-play", "cadre.3d-previewer", "cadre.gear-zero-sync", "cadre.desktop-pet", "cadre.zero-theme"] {
             assert!(shared.service(daemon_or_none).is_none(), "{daemon_or_none} gets no generic router");
         }
         assert_eq!(built.load(std::sync::atomic::Ordering::SeqCst), 1, "one authorizer per attached router");
-        let first = shared.service("ui-studio").unwrap();
+        let first = shared.service("cadre.ui-studio").unwrap();
         shared.attach_node_services(authorizer, node);
-        assert!(Arc::ptr_eq(&first, &shared.service("ui-studio").unwrap()), "a second pass keeps the first router");
+        assert!(Arc::ptr_eq(&first, &shared.service("cadre.ui-studio").unwrap()), "a second pass keeps the first router");
         assert_eq!(built.load(std::sync::atomic::Ordering::SeqCst), 1, "and builds nothing for a plugin already attached");
     }
 
@@ -2817,17 +2929,17 @@ mod tests {
         let second = Arc::new(Recorder::default());
         let first_router: Arc<dyn ServicePlugin> = Arc::new(Arc::clone(&first));
         let second_router: Arc<dyn ServicePlugin> = Arc::new(Arc::clone(&second));
-        shared.set_service("ui-studio", Arc::clone(&first_router));
+        shared.set_service("cadre.ui-studio", Arc::clone(&first_router));
         assert_eq!(first.enabled(), [false], "attaching settles the new router from the roster on disk");
 
         // The plugin is *on*, which is the case that matters: the router being replaced must be
         // stopped whether or not its plugin stays enabled, because nothing will settle it again.
-        crate::paths::set_plugin_enabled(&state, "ui-studio", true).unwrap();
-        shared.replace_service("ui-studio", Arc::clone(&second_router));
+        crate::paths::set_plugin_enabled(&state, "cadre.ui-studio", true).unwrap();
+        shared.replace_service("cadre.ui-studio", Arc::clone(&second_router));
         assert_eq!(first.enabled(), [false, false], "the displaced router was settled off");
         assert_eq!(second.enabled(), [true], "and the new one against the roster, which says on");
         assert!(
-            Arc::ptr_eq(&shared.service("ui-studio").unwrap(), &second_router),
+            Arc::ptr_eq(&shared.service("cadre.ui-studio").unwrap(), &second_router),
             "the registry holds the new router, not the one it displaced"
         );
 
@@ -2836,8 +2948,8 @@ mod tests {
         assert_eq!(first.enabled(), [false, false]);
         assert_eq!(second.enabled(), [true, true]);
 
-        shared.detach_service("ui-studio");
-        assert!(shared.service("ui-studio").is_none(), "detach leaves the id unrouted");
+        shared.detach_service("cadre.ui-studio");
+        assert!(shared.service("cadre.ui-studio").is_none(), "detach leaves the id unrouted");
         assert_eq!(second.enabled(), [true, true, false], "and settles what it removed");
         shared.settle_services();
         assert_eq!(second.enabled(), [true, true, false], "a removed router hears nothing more");
@@ -2860,7 +2972,7 @@ mod tests {
             roots,
             vec![
                 (crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(Arc::clone(&studio)) as Arc<dyn ServicePlugin>),
-                ("ui-studio", Arc::new(Arc::clone(&ui_studio)) as Arc<dyn ServicePlugin>),
+                ("cadre.ui-studio", Arc::new(Arc::clone(&ui_studio)) as Arc<dyn ServicePlugin>),
             ],
         );
         // Attaching settles the whole registry from the roster on disk, so the first router is
@@ -2870,12 +2982,12 @@ mod tests {
         // A write over the relay settles both -- the one that changed and the one that did not, so a
         // plugin disabled by somebody else's window is stopped by this answer too.
         let wire = Arc::new(RelayWire::default());
-        host.handle(set_enabled("asset-studio", true, "w-1"), &wire.caller("owner")).await;
+        host.handle(set_enabled("cadre.asset-studio", true, "w-1"), &wire.caller("owner")).await;
         assert_eq!(studio.enabled(), [false, false, true]);
         assert_eq!(ui_studio.enabled(), [false, false]);
 
         // And a write over the local socket, through the same shared half, settles them again.
-        shared.answer_roster(true, &now, &set_enabled("asset-studio", false, "w-2")).expect("answered");
+        shared.answer_roster(true, &now, &set_enabled("cadre.asset-studio", false, "w-2")).expect("answered");
         assert_eq!(studio.enabled(), [false, false, true, false]);
         assert_eq!(ui_studio.enabled(), [false, false, false]);
     }
@@ -3013,15 +3125,15 @@ mod tests {
     #[tokio::test]
     async fn an_asset_read_streams_a_named_file_in_chunks_and_refuses_an_unnamed_path() {
         let (_, roots) = fixture("asset-read");
-        let frame = roots.bundled.clone().unwrap().join("desktop-pet").join("frame").join("desktop-pet.widget.html");
+        let frame = roots.bundled.clone().unwrap().join("cadre.desktop-pet").join("frame").join("desktop-pet.widget.html");
         // A pattern, not a constant: the reassembled bytes are compared, so a chunker that got the
         // lengths right and the offsets wrong would be caught.
         let content: Vec<u8> = (0..300 * 1024u32).map(|i| (i % 251) as u8).collect();
         std::fs::write(&frame, &content).unwrap();
         let shared = shared_for(roots);
-        assert!(!shared.plugin_enabled("desktop-pet"), "the fixture starts with every plugin off");
+        assert!(!shared.plugin_enabled("cadre.desktop-pet"), "the fixture starts with every plugin off");
         let wire = Arc::new(BinaryWire::default());
-        shared.answer_asset_read(&asset_read("desktop-pet", "frame/desktop-pet.widget.html"), wire.clone(), &now).await;
+        shared.answer_asset_read(&asset_read("cadre.desktop-pet", "frame/desktop-pet.widget.html"), wire.clone(), &now).await;
         let frames = wire.frames.lock().unwrap().clone();
         assert_eq!(frames.len(), 2);
         for (header, _) in &frames {
@@ -3037,7 +3149,7 @@ mod tests {
         assert_eq!(reassembled, content);
         assert!(wire.events.lock().unwrap().is_empty());
 
-        for (plugin, path) in [("desktop-pet", "frame/other.html"), ("desktop-pet", "icon.png"), ("no-such", "icon.svg")] {
+        for (plugin, path) in [("cadre.desktop-pet", "frame/other.html"), ("cadre.desktop-pet", "icon.png"), ("no-such", "icon.svg")] {
             let wire = Arc::new(BinaryWire::default());
             shared.answer_asset_read(&asset_read(plugin, path), wire.clone(), &now).await;
             assert!(wire.frames.lock().unwrap().is_empty(), "{plugin}/{path}");
@@ -3050,7 +3162,7 @@ mod tests {
 
         // A disabled plugin's icon still reads: the Store shows it.
         let disabled = Arc::new(BinaryWire::default());
-        shared.answer_asset_read(&asset_read("desktop-pet", "icon.svg"), disabled.clone(), &now).await;
+        shared.answer_asset_read(&asset_read("cadre.desktop-pet", "icon.svg"), disabled.clone(), &now).await;
         let frames = disabled.frames.lock().unwrap().clone();
         assert_eq!(frames.len(), 1);
         assert_eq!((frames[0].0.seq, frames[0].0.r#final), (Some(0), Some(true)));
@@ -3066,7 +3178,7 @@ mod tests {
         // The fixture writes every entry file empty; the pet's frame is one of them.
         let shared = shared_for(roots);
         let wire = Arc::new(BinaryWire::default());
-        shared.answer_asset_read(&asset_read("desktop-pet", "frame/desktop-pet.widget.html"), wire.clone(), &now).await;
+        shared.answer_asset_read(&asset_read("cadre.desktop-pet", "frame/desktop-pet.widget.html"), wire.clone(), &now).await;
         let frames = wire.frames.lock().unwrap().clone();
         assert_eq!(frames.len(), 1, "{frames:?}");
         assert_eq!((frames[0].0.seq, frames[0].0.r#final), (Some(0), Some(true)));
@@ -3081,7 +3193,7 @@ mod tests {
         let (_, roots) = fixture("asset-read-text");
         let shared = shared_for(roots);
         let wire = Arc::new(TextWire::default());
-        shared.answer_asset_read(&asset_read("desktop-pet", "icon.svg"), wire.clone(), &now).await;
+        shared.answer_asset_read(&asset_read("cadre.desktop-pet", "icon.svg"), wire.clone(), &now).await;
         let events = wire.events.lock().unwrap().clone();
         let [DaemonEvent::SessionEvent(refusal)] = events.as_slice() else { panic!("{events:?}") };
         assert_eq!((refusal.event.kind, refusal.request_id.as_deref()), (EventKind::Error, Some("a-1")));
@@ -3483,12 +3595,12 @@ mod tests {
         let (state, roots) = fixture("asset-read-symlink");
         let secret = state.join("user.json");
         std::fs::write(&secret, b"{\"signing_key\":\"hunter2\"}").unwrap();
-        let frame = roots.bundled.clone().unwrap().join("desktop-pet").join("frame").join("desktop-pet.widget.html");
+        let frame = roots.bundled.clone().unwrap().join("cadre.desktop-pet").join("frame").join("desktop-pet.widget.html");
         std::fs::remove_file(&frame).unwrap();
         std::os::unix::fs::symlink(&secret, &frame).unwrap();
         let shared = shared_for(roots);
         let wire = Arc::new(BinaryWire::default());
-        shared.answer_asset_read(&asset_read("desktop-pet", "frame/desktop-pet.widget.html"), wire.clone(), &now).await;
+        shared.answer_asset_read(&asset_read("cadre.desktop-pet", "frame/desktop-pet.widget.html"), wire.clone(), &now).await;
         assert!(wire.frames.lock().unwrap().is_empty(), "no byte of the target was served");
         let events = wire.events.lock().unwrap().clone();
         let [DaemonEvent::SessionEvent(refusal)] = events.as_slice() else { panic!("{events:?}") };
@@ -3514,7 +3626,7 @@ mod tests {
     async fn an_asset_over_the_cap_is_refused() {
         let (state, roots) = fixture("asset-read-cap");
         let _fixture = RemoveOnDrop(state.parent().expect("the fixture root").to_path_buf());
-        let frame = roots.bundled.clone().unwrap().join("desktop-pet").join("frame").join("desktop-pet.widget.html");
+        let frame = roots.bundled.clone().unwrap().join("cadre.desktop-pet").join("frame").join("desktop-pet.widget.html");
         // Sized by `set_len` rather than written, since nothing reads past the `stat`. Not free on
         // every filesystem -- NTFS allocates the length rather than leaving it sparse -- which is
         // why the guard above takes the whole fixture with it. Seven leaked copies were 455 MB.
@@ -3523,7 +3635,7 @@ mod tests {
         drop(file);
         let shared = shared_for(roots);
         let wire = Arc::new(BinaryWire::default());
-        shared.answer_asset_read(&asset_read("desktop-pet", "frame/desktop-pet.widget.html"), wire.clone(), &now).await;
+        shared.answer_asset_read(&asset_read("cadre.desktop-pet", "frame/desktop-pet.widget.html"), wire.clone(), &now).await;
         assert!(wire.frames.lock().unwrap().is_empty());
         let events = wire.events.lock().unwrap().clone();
         let [DaemonEvent::SessionEvent(refusal)] = events.as_slice() else { panic!("{events:?}") };
@@ -3541,7 +3653,7 @@ mod tests {
         let (_, roots) = fixture("relay-asset");
         let (host, inner, _) = relay_host(roots, Vec::new());
         let wire = Arc::new(RelayWire::default());
-        host.handle(ClientCommand::MachinePluginsAssetReadCmd(asset_read("desktop-pet", "icon.svg")), &wire.caller("mate")).await;
+        host.handle(ClientCommand::MachinePluginsAssetReadCmd(asset_read("cadre.desktop-pet", "icon.svg")), &wire.caller("mate")).await;
         let frames = wire.binary_settled().await;
         assert_eq!(frames.len(), 1, "{frames:?}");
         assert_eq!(frames[0].0.r#type, PLUGIN_ASSET_CHUNK);
@@ -3550,7 +3662,7 @@ mod tests {
         assert!(inner.seen.lock().unwrap().is_empty());
 
         // A read for another machine is refused by the machine fence, like every command here.
-        let mut elsewhere = asset_read("desktop-pet", "icon.svg");
+        let mut elsewhere = asset_read("cadre.desktop-pet", "icon.svg");
         elsewhere.machine_id = "m-other".to_string();
         let wire = Arc::new(RelayWire::default());
         host.handle(ClientCommand::MachinePluginsAssetReadCmd(elsewhere), &wire.caller("mate")).await;
@@ -3560,7 +3672,7 @@ mod tests {
         assert!(wire.frames.lock().unwrap().is_empty());
 
         let wire = Arc::new(RelayWire::default());
-        host.handle(ClientCommand::MachinePluginsAssetReadCmd(asset_read("desktop-pet", "icon.svg")), &wire.caller("nobody")).await;
+        host.handle(ClientCommand::MachinePluginsAssetReadCmd(asset_read("cadre.desktop-pet", "icon.svg")), &wire.caller("nobody")).await;
         assert!(wire.events().is_empty());
         assert!(wire.frames.lock().unwrap().is_empty());
         assert_eq!(inner.seen.lock().unwrap().as_slice(), ["machine.plugins.asset.read"]);

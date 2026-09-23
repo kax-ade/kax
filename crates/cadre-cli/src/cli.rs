@@ -124,14 +124,12 @@ pub enum Command {
     Machine(MachineArgs),
     /// Read or write this machine's relay accounts. The desktop app's credential store.
     Accounts(AccountsArgs),
-    /// Pack a plugin package, install one on this machine, or list what is installed.
+    /// Pack a plugin package, publish one to a registry, install one, or list what is installed.
     Plugin(PluginArgs),
 }
 
-/// `cadre plugin <verb>` — see [`crate::verbs::plugin_verb`].
-///
-/// `publish` is deliberately absent rather than stubbed: it belongs to the registry, and a verb that
-/// exists and refuses teaches a reader that the registry is here.
+/// `cadre plugin <verb>` — see [`crate::verbs::plugin_verb`] and
+/// [`crate::verbs::plugin_publish`].
 #[derive(Debug, Args)]
 pub struct PluginArgs {
     #[command(subcommand)]
@@ -142,6 +140,8 @@ pub struct PluginArgs {
 pub enum PluginVerb {
     /// Validate a package directory and write it out as a `.tgz`, printing its path and sha256.
     Pack(PluginPackArgs),
+    /// Upload a packed archive to a plugin registry. Internal use only in this release.
+    Publish(PluginPublishArgs),
     /// Install a package on this machine from an archive, a package directory, or an http(s) URL.
     Install(PluginInstallArgs),
     /// List the plugin packages this machine holds.
@@ -155,6 +155,34 @@ pub struct PluginPackArgs {
     /// Where to write the archive. Defaults to `<id>-<version>.tgz` in the working directory.
     #[arg(long)]
     pub out: Option<PathBuf>,
+}
+
+/// `cadre plugin publish <archive> [--platform ...] [--registry ...]`.
+///
+/// The long help says out loud that **nothing is published to any public registry in this
+/// release**: the verb exists for internal use against the development stack, which is why
+/// `--registry` defaults to it rather than to the official URL.
+#[derive(Debug, Args)]
+#[command(long_about = "\
+Upload a packed plugin archive to a registry.
+
+Internal use only in this release: nothing is published to any public registry, and --registry \
+defaults to the development stack on http://127.0.0.1:8792. The id and the version come from the \
+archive's own manifest -- there is nothing to repeat on the command line -- and a version that is \
+already published is refused, because versions are immutable.")]
+pub struct PluginPublishArgs {
+    /// The archive to publish: a `.tgz` or a `.zip`, as `cadre plugin pack` writes.
+    pub archive: PathBuf,
+    /// Which platform this build is for: `any`, or `<os>-<cpu>` (`win32-x64`, `darwin-arm64`,
+    /// `linux-x64`, `linux-arm64`, `win32-arm64`, `darwin-x64`). Defaults to `any`.
+    #[arg(long)]
+    pub platform: Option<String>,
+    /// The registry to publish to. Defaults to the development stack.
+    #[arg(long)]
+    pub registry: Option<String>,
+    /// Which signed-in account to publish as, on a machine signed in to more than one relay.
+    #[arg(long)]
+    pub relay_url: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -639,6 +667,7 @@ pub async fn run(command: Command) -> u8 {
         Command::Accounts(args) => crate::verbs::accounts_verb::run_accounts(&args.verb),
         Command::Plugin(args) => match &args.verb {
             PluginVerb::Pack(pack) => crate::verbs::plugin_verb::run_pack(pack),
+            PluginVerb::Publish(publish) => crate::verbs::plugin_publish::run_publish(publish).await,
             PluginVerb::Install(install) => crate::verbs::plugin_verb::run_install(install).await,
             PluginVerb::List(list) => crate::verbs::plugin_verb::run_list(list).await,
         },

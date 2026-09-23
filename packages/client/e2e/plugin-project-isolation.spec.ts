@@ -57,7 +57,7 @@ test("another connection's disabled roster cannot close the original project's t
     const modulePath = "/src/plugins/hostRuntime.ts";
     const host = await import(/* @vite-ignore */ modulePath);
     host.setPluginHostRuntime({ ...host.pluginHostRuntime(), currentContextId: () => "another-connection" });
-    window.__cadreWorkbench!.setMachinePluginEnabled("asset-studio", false);
+    window.__cadreWorkbench!.setMachinePluginEnabled("cadre.asset-studio", false);
     await window.__cadreWorkbench!.buddySettled();
   });
   await expect(frame).toHaveCount(0);
@@ -67,7 +67,7 @@ test("another connection's disabled roster cannot close the original project's t
     const modulePath = "/src/plugins/hostRuntime.ts";
     const host = await import(/* @vite-ignore */ modulePath);
     host.setPluginHostRuntime({ ...host.pluginHostRuntime(), currentContextId: () => "local" });
-    window.__cadreWorkbench!.setMachinePluginEnabled("asset-studio", true);
+    window.__cadreWorkbench!.setMachinePluginEnabled("cadre.asset-studio", true);
   });
   await expect(frame.contentFrame().getByLabel("Pixel canvas", { exact: true })).toBeVisible();
 });

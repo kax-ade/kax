@@ -142,7 +142,7 @@ test("project sidebar keeps different checkouts and their native runs isolated, 
     const modulePath = "/src/plugins/hostRuntime.ts";
     const host = await import(/* @vite-ignore */ modulePath);
     host.setPluginHostRuntime({ ...host.pluginHostRuntime(), currentContextId: () => "another-connection", canWrite: () => false });
-    window.__cadreWorkbench!.setMachinePluginEnabled("godot-play", false);
+    window.__cadreWorkbench!.setMachinePluginEnabled("cadre.godot-play", false);
   });
   await expect(page.locator('iframe[title="Godot Play"]')).toHaveCount(0);
   const stopped = await page.evaluate(() => window.__cadreGodotPlayFixture!.calls.filter(call => call.method === "run.stop"));

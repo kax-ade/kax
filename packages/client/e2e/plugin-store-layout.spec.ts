@@ -32,7 +32,7 @@ for (const width of [320, 720, 1280]) {
     await expect(installed.getByText("Bundled", { exact: true })).toHaveCount(names.length);
     await expect(catalog.getByText("Bundled", { exact: true })).toHaveCount(names.length);
     /*
-      One piece of artwork per card, and no two alike. Every bundled manifest but gear-zero-sync's
+      One piece of artwork per card, and no two alike. Every bundled manifest but cadre.gear-zero-sync's
       names an `icon` -- a glyph and a tone into art this build ships -- so the seven draw seven
       distinct SVGs and **nothing is fetched from a machine at all**: art the host already has is
       never asked for, which is the whole point of `icon` being two names rather than a file. The
@@ -43,7 +43,7 @@ for (const width of [320, 720, 1280]) {
     const glyphs = artwork.locator('svg[data-testid="plugin-icon-fallback"]');
     await expect(glyphs).toHaveCount(names.length);
     await expect(artwork.locator('img[data-testid="plugin-icon-image"]')).toHaveCount(0);
-    // Six manifest glyphs plus gear-zero-sync's contribution-kind fallback: seven, no two alike.
+    // Six manifest glyphs plus cadre.gear-zero-sync's contribution-kind fallback: seven, no two alike.
     const drawn = await glyphs.evaluateAll((els) => els.map((el) => el.getAttribute("class")));
     expect(new Set(drawn).size).toBe(names.length);
     expect(drawn.filter((cls) => cls?.includes("lucide-studio-"))).toHaveLength(names.length - 1);

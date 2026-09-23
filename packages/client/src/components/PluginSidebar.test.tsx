@@ -37,7 +37,7 @@ function mount(extraMachine = false) {
     ...(extraMachine ? [{ machineId: "m2", name: "PC", online: true, capabilities: [], lastSeenAt: "" }] : [])]);
   store.getState().applyEvent({ type: "project.list.result", projects: [project] });
   store.getState().setMachinePlugins("m1", [plugin], true);
-  store.getState().setPluginInstalled("asset-studio", true);
+  store.getState().setPluginInstalled("cadre.asset-studio", true);
   if (extraMachine) {
     store.getState().applyEvent({ type: "project.list.result", projects: [{ ...project, projectId: "p2", machineId: "m2", path: "/pc/game" }] });
     store.getState().setOrgTree({ workspaces: [{ workspaceId: "w1", name: "Games", role: "owner", createdAt: "", projects: [{
@@ -122,7 +122,7 @@ it("reads the plugin's icon from an online machine rather than an offline one's 
     store.getState().setMachinePlugins("m2", [strangerPlugin], true);
     store.getState().setMachines([{ ...store.getState().machines.get("m1")!, online: false }, store.getState().machines.get("m2")!]);
   });
-  await waitFor(() => expect(read).toHaveBeenCalledWith("m2", "asset-studio", "icon.svg"));  expect(read).not.toHaveBeenCalledWith("m1", "asset-studio", "icon.svg");
+  await waitFor(() => expect(read).toHaveBeenCalledWith("m2", "cadre.asset-studio", "icon.svg"));  expect(read).not.toHaveBeenCalledWith("m1", "cadre.asset-studio", "icon.svg");
 });
 it("does not open a directory removed while registration was in flight", async () => {
   let finish!: (api: { open: typeof open }) => void;

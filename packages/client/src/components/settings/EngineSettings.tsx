@@ -28,12 +28,23 @@
  */
 
 import { Dot } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSessionState } from "../../react/context.js";
 import { LocalDaemonSettings } from "../DaemonControls.js";
 import { RelayOnlySwitch } from "../RelayOnlySwitch.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
+import { parseRegistryUrl, type RegistryUrlRefusal } from "../../plugins/registryUrl.js";
+
+/**
+ * How long the Registry URL field holds an admissible value before committing it.
+ *
+ * Long enough that typing a hostname does not commit each prefix, short enough that a person who
+ * types and immediately clicks a catalog row sees the new registry. Blur and unmount commit at
+ * once, so this bounds nothing but the keystroke path.
+ */
+export const REGISTRY_URL_COMMIT_DELAY_MS = 500;
 
 /** Keys, not labels: resolving at module scope would freeze these in the launch language. */
 const TRANSPORT_LABEL_KEYS = {
@@ -41,6 +52,97 @@ const TRANSPORT_LABEL_KEYS = {
   relay: "settings.connection.transportRelay",
   direct: "settings.connection.transportDirect",
 } as const satisfies Record<string, MessageKey>;
+
+/** Why a typed registry base was refused, in the reader's words. Drawn beside the box, never stored. */
+const REGISTRY_REFUSAL_KEYS = {
+  empty: "settings.connection.registryUrlEmpty",
+  unparsable: "settings.connection.registryUrlUnparsable",
+  scheme: "settings.connection.registryUrlScheme",
+  tooLong: "settings.connection.registryUrlTooLong",
+} as const satisfies Record<RegistryUrlRefusal, MessageKey>;
+
+/**
+ * Where the Plugin Store looks for packages — one registry, never a list (spec §3.5).
+ *
+ * A **draft** rather than a write-through box, unlike the daemon URL above it. A daemon URL that is
+ * nonsense costs a failed connection the status line reports; a registry base that is nonsense makes
+ * the catalog quietly empty, with the reason buried inside a client nothing draws. So an inadmissible
+ * value is refused beside the field and never reaches the config document: the last good value keeps
+ * working while the person edits.
+ *
+ * The draft is seeded from the stored value and dropped on blur, which is what makes an abandoned
+ * half-typed URL disappear rather than sit there looking saved.
+ */
+function RegistryUrlField() {
+  const t = useT();
+  const registryUrl = useSessionState((s) => s.registryUrl);
+  const setRegistryUrl = useSessionState((s) => s.setRegistryUrl);
+  /** `undefined` means "showing what is stored"; a string is what is being typed. */
+  const [draft, setDraft] = useState<string>();
+  const [problem, setProblem] = useState<RegistryUrlRefusal>();
+  /** The last admissible value typed and not yet committed, with the timer that will commit it. */
+  const pending = useRef<string>();
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+
+  const commit = useCallback(() => {
+    if (timer.current !== undefined) clearTimeout(timer.current);
+    timer.current = undefined;
+    const next = pending.current;
+    pending.current = undefined;
+    if (next !== undefined) setRegistryUrl(next);
+  }, [setRegistryUrl]);
+
+  // Committed on the way out, so leaving the field or closing the dialog loses nothing — which is
+  // what lets the keystroke path wait.
+  useEffect(() => commit, [commit]);
+
+  return (
+    <div className="flex flex-col gap-1">
+      <Label htmlFor="settings-registry-url" className="text-xs font-medium text-muted-foreground">
+        {t("settings.connection.registryUrl")}
+      </Label>
+      <Input
+        id="settings-registry-url"
+        aria-label={t("settings.connection.registryUrlAria")}
+        aria-invalid={problem !== undefined || undefined}
+        value={draft ?? registryUrl}
+        onChange={(event) => {
+          const next = event.target.value;
+          setDraft(next);
+          const parsed = parseRegistryUrl(next);
+          setProblem(parsed.ok ? undefined : parsed.reason);
+          if (!parsed.ok) return;
+          /*
+            Held for a moment rather than committed on the keystroke, which is what the daemon URL
+            field beside it does.
+
+            The difference is what a commit *costs* here. `setRegistryUrl` clears the catalog and
+            the badge, which makes the Store's read eligible again — and the Store page stays
+            mounted behind this modal, so it re-reads. Typing `https://registry.example` a character
+            at a time therefore fired one catalog request per prefix that parses as a URL (from
+            `https://r` on), to a dozen hostnames the person had not finished naming, each with a
+            ten-second deadline, plus one config-document write per keystroke. Found by an
+            independent review pass; `catalogCheck.ts` was already written to prevent exactly this
+            shape of request storm from the search box, and this route walked around it.
+
+            `commit` runs on blur and on unmount, so the wait costs no edit.
+          */
+          pending.current = parsed.url;
+          if (timer.current !== undefined) clearTimeout(timer.current);
+          timer.current = setTimeout(commit, REGISTRY_URL_COMMIT_DELAY_MS);
+        }}
+        onBlur={() => {
+          commit();
+          setDraft(undefined);
+          setProblem(undefined);
+        }}
+      />
+      {problem === undefined
+        ? <span className="text-[10px] text-muted-foreground">{t("settings.connection.registryUrlHint")}</span>
+        : <span role="alert" className="text-[10px] text-destructive">{t(REGISTRY_REFUSAL_KEYS[problem])}</span>}
+    </div>
+  );
+}
 
 export function EngineSettings() {
   const t = useT();
@@ -61,6 +163,8 @@ export function EngineSettings() {
         <Input id="settings-daemon-url" aria-label={t("settings.connection.daemonUrlAria")} value={daemonUrl} onChange={(e) => setDaemonUrl(e.target.value)} />
         {connection === "connected" ? <span className="text-[10px] text-muted-foreground">{t("settings.connection.applyOnNextConnect")}</span> : null}
       </div>
+
+      <RegistryUrlField />
 
       {/* The bundled-daemon spec's running-daemon surface: origin, versions and the Stop it only
           offers for a daemon this session started. Renders nothing where there is no local daemon

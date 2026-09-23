@@ -162,7 +162,7 @@ test.describe("plugin editor tab", () => {
 
     await expect(pluginFrames(page)).toHaveCount(1);
 
-    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled("asset-studio", false));
+    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled("cadre.asset-studio", false));
     // The authority goes first: no frame, hence no live `MessageChannel`, for a plugin this machine
     // has just turned off. The tab itself stays and explains.
     await expect(pluginFrames(page)).toHaveCount(0);
@@ -175,7 +175,7 @@ test.describe("plugin editor tab", () => {
     ).toBe(true);
 
     // Turned back on: the frame returns and the explanation goes.
-    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled("asset-studio", true));
+    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled("cadre.asset-studio", true));
     await expect(pluginFrames(page)).toHaveCount(1);
     await expect(page.locator("[data-cadre-plugin-placeholder]")).toHaveCount(0);
     await expect(page.locator("[data-workbench-problem]")).toHaveCount(0);

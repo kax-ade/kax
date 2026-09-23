@@ -16,8 +16,9 @@ name: Service images
 # ## What changed when the TypeScript relay was deleted
 #
 # One Node image became three: two Go binaries (`cadre-api`, `cadre-relay`) and the static sign-in
-# bundle (`web`). The failure modes moved with them, and two of the checks below exist because of
-# specific defects found while writing the compose file, not out of caution:
+# bundle (`web`). `cadre-registry` (plugin-packages design §4.1) makes four. The failure modes moved
+# with them, and three of the checks below exist because of specific defects found while writing the
+# compose file, not out of caution:
 #
 #   - **`cadre-relay` boots against Postgres.** `cmd/cadre-relay`'s `openDatabases` assigned its
 #     key-grant reader only on the fixture branch, so every Postgres deployment died at boot with
@@ -30,6 +31,12 @@ name: Service images
 #     no key set refuses every token in a way no route test can see, and because the document
 #     cadre-api *publishes* being the document cadre-relay *accepts* is what catches a
 #     signing-key format change before a deploy rather than after.
+#   - **`cadre-registry` boots against Postgres *and* an object store.** It is the one service that
+#     applies its own DDL at boot and then makes a signed round trip to its bucket before it
+#     listens, refusing to start when either fails. Neither half is reachable from a unit test: the
+#     suites build the store over a fixture and never run `migrations/registry` against a real
+#     Postgres, and `NewS3ArchiveStorage` opens no socket, so a bucket that does not exist or an
+#     endpoint nothing is listening on passes construction and fails only here.
 #
 # ## When it runs, and why not on every PR
 #
@@ -91,11 +98,20 @@ jobs:
     # the org projection bus, and `cadre-api` refuses to boot with a Redis that is configured and
     # unreachable. That refusal is the behaviour worth proving.
     #
-    # MinIO is deliberately absent: archive storage is optional in both services (all of
-    # S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY / S3_BUCKET, or none of them), so leaving it out is a
-    # supported deployment rather than a gap. It also keeps this job clear of #25, the pinned-tag
-    # problem - which is now one pin rather than two, since compose provisions its bucket from the
-    # `minio` service itself instead of a second `minio/mc` container.
+    # MinIO is **not** here, and that is a placement decision rather than the absence this comment
+    # used to record. It used to say archive storage is optional in both services so leaving it out
+    # was a supported deployment; that stopped being the whole truth when `cadre-registry` arrived,
+    # since that service refuses to start without a bucket it can reach. So MinIO is started by a
+    # `docker run` step below instead of being declared here, for one reason: `services:` cannot
+    # supply a command, and `minio/minio` needs `server /data` (its CMD is bare `minio`, which
+    # prints help and exits). A step can also `mkdir` the bucket the way the compose entrypoint
+    # does, which is the provisioning path a deployment actually takes.
+    #
+    # The cost, stated because the old comment was written to avoid it: this job now pulls the
+    # pinned MinIO tag, so #25 - a pin nothing exercises - reaches this workflow. That is the right
+    # side of the trade. `deploy/docker-compose.yml` says at length that closing #25 needs a job
+    # that actually brings the image up, and this is now the only one that does; a dead tag failing
+    # here in a minute is what the pin was supposed to buy.
     services:
       postgres:
         image: postgres:17-alpine
@@ -138,7 +154,14 @@ jobs:
     env:
       API_IMAGE: cadre-api:ci
       RELAY_IMAGE: cadre-relay:ci
+      REGISTRY_IMAGE: cadre-registry:ci
       WEB_IMAGE: cadre-web:ci
+      # Pinned to the exact tag `deploy/docker-compose.yml` runs, and the two must be bumped
+      # together: the point of booting the registry against MinIO here is that CI exercises the
+      # object store a deployment gets. A `latest` would make this job pass against an image no
+      # deployment runs, which is the divergence `docker-compose.dev.yml` records deleting a second
+      # MinIO image to end.
+      MINIO_IMAGE: minio/minio:RELEASE.2025-09-07T16-13-09Z
       # Throwaway credentials for containers that live for about a minute and are never reachable
       # from outside the runner. This used to say "on a disposable runner", which stopped being
       # true when #298 moved the job to the persistent self-hosted fleet — the containers are
@@ -148,6 +171,16 @@ jobs:
       # base64 of the literal `ci-only-not-a-secret-32-bytes!!!` - exactly 32 bytes, which the
       # Ed25519 seed loader requires and refuses to round.
       CADRE_API_SIGNING_KEY: Y2ktb25seS1ub3QtYS1zZWNyZXQtMzItYnl0ZXMhISE=
+      # The throwaway MinIO root credentials, which are also the registry's S3 credentials -
+      # inline for the same reason as the signing key above, and long enough to satisfy MinIO's
+      # own minimum (it refuses a root password under 8 characters and reports it as a startup
+      # error that reads nothing like a length rule).
+      S3_ACCESS_KEY_ID: ci-only-not-a-secret
+      S3_SECRET_ACCESS_KEY: ci-only-not-a-secret
+      # Matches the compose default, so the bucket this job provisions is the bucket a deployment
+      # provisions. A different name here would let a mismatch between the minio entrypoint and
+      # cadre-registry's boot probe pass CI.
+      S3_REGISTRY_BUCKET: cadre-plugins
       # `DATABASE_URL` and `CADRE_RELAY_REDIS_URL` are **not** here any more. They named 5432 and
       # 6379, which are now whatever Docker had free, and the port is only knowable through the
       # `job` context - which a job-level `env:` block cannot read (it is limited to `github`,
@@ -217,6 +250,17 @@ jobs:
           cache-from: type=gha,scope=cadre-relay
           cache-to: type=gha,mode=max,scope=cadre-relay
 
+      - name: Build cadre-registry
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: deploy/cadre-registry.Dockerfile
+          load: true
+          push: false
+          tags: ${{ env.REGISTRY_IMAGE }}
+          cache-from: type=gha,scope=cadre-registry
+          cache-to: type=gha,mode=max,scope=cadre-registry
+
       - name: Build web
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
@@ -228,7 +272,7 @@ jobs:
           cache-from: type=gha,scope=cadre-web
           cache-to: type=gha,mode=max,scope=cadre-web
 
-      # The three containers below are started by **fixed name** on a **persistent** runner, and the
+      # The five containers below are started by **fixed name** on a **persistent** runner, and the
       # combination is what wedged this job for a day. `runs-on` was `ubuntu-latest` until #298, and
       # a GitHub-hosted runner is thrown away after every job, so a container nothing removed could
       # not survive to meet the next run. On `[self-hosted, Linux, X64, build]` it does: the first
@@ -275,7 +319,7 @@ jobs:
       # and leaves the port conflict. See the note on the teardown step.
       - name: Remove containers an earlier run left on this runner
         run: |
-          for name in cadre-api cadre-relay cadre-web; do
+          for name in cadre-api cadre-relay cadre-registry cadre-web cadre-minio; do
             if [ -n "$(docker ps -aq -f "name=^${name}$")" ]; then
               echo "removing $name, left behind by an earlier run on this runner"
               docker rm -f "$name"
@@ -428,6 +472,120 @@ jobs:
             exit 1
           fi
 
+      # The object store `cadre-registry` cannot start without. Started here rather than declared in
+      # `services:` above, for the reason that block records: a service container takes no command,
+      # and this image needs `server /data`.
+      #
+      # The entrypoint is the compose file's, shortened to the one bucket this job uses: MinIO
+      # exposes each top-level directory of its data root as a bucket, so `mkdir` is the whole
+      # provisioning step. Deliberately the same mechanism rather than `mc mb` - if `mkdir` ever
+      # stops being enough, a deployment breaks and this job is where that shows up.
+      #
+      # No volume: the data root is the container's own filesystem and goes away with it, which is
+      # what a throwaway registry wants. Nothing here is asserted about durability.
+      #
+      # The bucket reaches the inner shell as a **positional argument** (`sh -c '...$1' sh "$VAR"`,
+      # the placeholder being `$0`) rather than being pasted into the script text. The value here
+      # is a literal in this file's `env:` block, so there is nothing to inject today; the point is
+      # that a name is never concatenated into a command, which is the property the compose
+      # entrypoint spends twenty lines defending with a `case` guard. A review flagged the text
+      # form, and this is cheaper than importing the guard into a job that needs one bucket.
+      - name: Start MinIO and provision the registry bucket
+        run: |
+          docker run -d --name cadre-minio --network host \
+            -e MINIO_ROOT_USER="$S3_ACCESS_KEY_ID" \
+            -e MINIO_ROOT_PASSWORD="$S3_SECRET_ACCESS_KEY" \
+            --entrypoint sh "$MINIO_IMAGE" \
+            -c 'mkdir -p "/data/$1" && exec minio server /data --console-address :9001' \
+            sh "$S3_REGISTRY_BUCKET"
+          for _ in $(seq 1 30); do
+            code=$(curl -sS --connect-timeout 2 --max-time 5 \
+              -o /dev/null -w '%{http_code}' http://127.0.0.1:9000/minio/health/ready) || code=000
+            if [ "$code" = "200" ]; then break; fi
+            if [ -z "$(docker ps -q -f name=cadre-minio -f status=running)" ]; then
+              echo "::error::MinIO exited before it answered its readiness probe"
+              docker logs cadre-minio
+              exit 1
+            fi
+            sleep 2
+          done
+          if [ "$code" != "200" ]; then
+            echo "::error::MinIO readiness answered $code after 60s"
+            docker logs cadre-minio
+            exit 1
+          fi
+
+      # `CADRE_API_BASE_URL` and not `CADRE_API_JWKS_URL`: this service is pointed at cadre-api and
+      # derives `/.well-known/jwks.json` itself. http:// needs no
+      # `CADRE_API_JWKS_ALLOW_PLAINTEXT` here, unlike compose, because 127.0.0.1 is loopback and
+      # internal/registry/config.go refuses plaintext only for a routable host.
+      #
+      # `CADRE_REGISTRY_DB_SCHEMA=registry` against the same database cadre-api migrated: the two
+      # schemas must differ and startup refuses them equal, so this also covers that check against
+      # the real `api` schema rather than a fixture's.
+      - name: Boot cadre-registry
+        run: |
+          docker run -d --name cadre-registry --network host \
+            -e CADRE_REGISTRY_ADDR=":8792" \
+            -e CADRE_REGISTRY_DB_SCHEMA=registry \
+            -e CADRE_API_DB_SCHEMA=api \
+            -e CADRE_API_ISSUER=cadre-api \
+            -e CADRE_API_BASE_URL=http://127.0.0.1:8788 \
+            -e DATABASE_URL="$DATABASE_URL" \
+            -e S3_ENDPOINT=http://127.0.0.1:9000 \
+            -e S3_ACCESS_KEY_ID="$S3_ACCESS_KEY_ID" \
+            -e S3_SECRET_ACCESS_KEY="$S3_SECRET_ACCESS_KEY" \
+            -e S3_REGISTRY_BUCKET="$S3_REGISTRY_BUCKET" \
+            "$REGISTRY_IMAGE"
+
+      # Same shape as the two waits above. The container applies its own migrations, fetches the key
+      # set and probes the bucket before it listens, so a 200 here means all three finished.
+      - name: Wait for cadre-registry GET /health
+        run: |
+          for _ in $(seq 1 30); do
+            code=$(curl -sS --connect-timeout 2 --max-time 5 \
+              -o "$RUNNER_TEMP/registry-health.json" -w '%{http_code}' http://127.0.0.1:8792/health) || code=000
+            if [ "$code" = "200" ]; then break; fi
+            if [ -z "$(docker ps -q -f name=cadre-registry -f status=running)" ]; then
+              echo "::error::cadre-registry exited before it answered /health"
+              docker logs cadre-registry
+              exit 1
+            fi
+            sleep 2
+          done
+          if [ "$code" != "200" ]; then
+            echo "::error::cadre-registry GET /health answered $code after 60s"
+            docker logs cadre-registry
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/registry-health.json"
+
+      # The body, for the reason the two assertions above give: `/health` is liveness and answers
+      # 200 whenever the process can reply. `objectstore` is the half a 200 says least about - the
+      # boot probe proved the bucket once, and this is the running probe against it.
+      - name: Assert cadre-registry's dependencies answered
+        run: |
+          jq -e '.checks.postgres == "up" and .checks.objectstore == "up"' "$RUNNER_TEMP/registry-health.json" \
+            || { echo "::error::/health reported $(cat "$RUNNER_TEMP/registry-health.json")"; docker logs cadre-registry; exit 1; }
+
+      # The catalog, hit unauthenticated - and 200 is the pass here where the relay's `/machines`
+      # wants 401, because this route is deliberately anonymous (the Plugin Store browses it before
+      # anyone signs in). It is the stronger check of the two: an empty result set still means the
+      # mux mounted `/registry/v1/*`, the embedded migrations created `registry.plugin`, and the
+      # pool can read it. A 404 would mean the routes never registered; a 500 would mean the
+      # migrations did not run.
+      - name: Assert the catalog is mounted and its schema exists
+        run: |
+          code=$(curl -sS --max-time 10 -o "$RUNNER_TEMP/catalog.json" \
+            -w '%{http_code}' 'http://127.0.0.1:8792/registry/v1/plugins?q=') || code=000
+          if [ "$code" != "200" ]; then
+            echo "::error::GET /registry/v1/plugins answered $code, want 200 (mounted, migrated and readable)"
+            head -c 500 "$RUNNER_TEMP/catalog.json" || true
+            docker logs cadre-registry
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/catalog.json"
+
       - name: Boot web and assert the sign-in bundle shipped
         run: |
           docker run -d --name cadre-web --network host "$WEB_IMAGE"
@@ -455,9 +613,15 @@ jobs:
       #
       # Exit 0 well inside the timeout is what distinguishes a handled SIGTERM from a SIGKILL - a
       # container killed by the daemon reports 137.
+      #
+      # `cadre-registry` is in the loop because its image is the relay's with one name changed, so
+      # the property being asserted - the binary is PID 1 - is a property of that Dockerfile rather
+      # than of the binary. It also has the longest drain of the three (20s, because a request here
+      # may be a publisher uploading an archive), which is exactly the case where a shell holding
+      # PID 1 would be least visible.
       - name: Assert SIGTERM is handled, not waited out
         run: |
-          for name in cadre-relay cadre-api; do
+          for name in cadre-registry cadre-relay cadre-api; do
             start=$(date +%s)
             docker stop --timeout 20 "$name" >/dev/null
             elapsed=$(( $(date +%s) - start ))
@@ -475,7 +639,7 @@ jobs:
       - name: Logs
         if: always()
         run: |
-          for name in cadre-api cadre-relay cadre-web; do
+          for name in cadre-api cadre-relay cadre-registry cadre-web cadre-minio; do
             echo "===== $name ====="
             docker logs "$name" 2>&1 || true
           done
@@ -491,10 +655,11 @@ jobs:
       #
       # Renaming per-run (`cadre-api-${{ github.run_id }}`) was considered and rejected: it dodges
       # the name conflict and leaves the real one, because `--network host` means these containers
-      # hold the runner's ports 8788, 8790 and 8080. `cadre-web` is never stopped by any step, so a
-      # leftover one holds 8080 forever, and a uniquely-named replacement would fail to bind rather
-      # than fail to start - the same outage reported as a different error. Removing by name fixes
-      # both, and it keeps the names greppable in `docker ps` on a runner someone is debugging.
+      # hold the runner's ports 8788, 8790, 8792, 8080, 9000 and 9001. `cadre-web` and `cadre-minio`
+      # are never stopped by any step, so a leftover one holds 8080 or 9000 forever, and a
+      # uniquely-named replacement would fail to bind rather than fail to start - the same outage
+      # reported as a different error. Removing by name fixes both, and it keeps the names greppable
+      # in `docker ps` on a runner someone is debugging.
       #
       # Output is not swallowed and the failure is not silent. `docker rm -f` exits 0 for a
       # container that does not exist - it is `--force` doing what it says, verified against a real
@@ -505,5 +670,5 @@ jobs:
       - name: Remove the boot containers
         if: always()
         run: |
-          docker rm -f cadre-api cadre-relay cadre-web \
+          docker rm -f cadre-api cadre-relay cadre-registry cadre-web cadre-minio \
             || echo "::warning::could not remove every boot container; the next run's pre-flight will"

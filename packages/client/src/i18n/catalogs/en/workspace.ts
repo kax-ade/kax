@@ -187,6 +187,56 @@ export const workspace = {
     catalogSection: "Official plugins",
     catalogCount_one: "{{count}} available",
     catalogCount_other: "{{count}} available",
+    /*
+      The registry's catalog, under the machine's own list (spec 2026-09-08 §3.5).
+
+      **The button is `catalogGet`, never "Install".** This page already spends Install/Uninstall on
+      the app-wide layer and Add/Delete package on package files, so a third verb is what keeps the
+      three layers tellable apart. `catalogUnreachable` is one sentence for all three
+      `RegistryError` kinds on purpose: offline, refused and malformed are one fact to a reader, and
+      the detail rides in the row's `title` for whoever needs it.
+    */
+    catalogRegistrySection: "From the registry",
+    catalogRegistryCount_one: "{{count}} package",
+    catalogRegistryCount_other: "{{count}} packages",
+    catalogLoading: "Reading the registry…",
+    catalogUnreachable: "The registry could not be reached.",
+    catalogEmpty: "The registry lists no packages yet.",
+    catalogNoMatches: "No packages in the registry match “{{query}}”.",
+    catalogPublisher: "by {{publisher}}",
+    catalogVersion: "v{{version}}",
+    /*
+      **Not "Installed".** This says the package's *files* are on the machine at that version, which
+      is the package layer; whether the plugin is offered anywhere is the app-wide record that
+      Install/Uninstall own, and the two can disagree. A catalog row that borrowed the word would
+      claim the one thing that might be false. Raised by an independent review.
+    */
+    catalogOnMachine: "On this machine",
+    /** A version this daemon could not load, so *Get* would only ever earn a refusal. */
+    catalogIncompatible: "Needs a newer CADRE",
+    catalogIncompatibleAria: "{{plugin}} {{version}} needs a newer version of CADRE",
+    catalogGet: "Get",
+    catalogGetAria: "Get {{plugin}} {{version}} from the registry",
+    catalogGetting: "Getting…",
+    /** The registry answered a version document for a different plugin or version than was asked for. */
+    catalogMismatch: "The registry answered with a different package than {{plugin}}. Nothing was installed.",
+    catalogYanked: "{{plugin}} {{version}} has been withdrawn from the registry. Nothing was installed.",
+    catalogNoAsset: "{{plugin}} {{version}} has no archive to download. Nothing was installed.",
+    /** On an *installed* row, when the catalog has a newer version this daemon can run. */
+    catalogUpdate: "Update to {{version}}",
+    catalogUpdateAria: "Update {{plugin}} to {{version}} from the registry",
+    /** The workspace nav's Plugins badge, and what a screen reader hears instead of a bare number. */
+    catalogUpdatesAria_one: "{{count}} plugin update available",
+    catalogUpdatesAria_other: "{{count}} plugin updates available",
+    /*
+      What the confirmation can say about a registry package that it cannot say about a file or a
+      URL: the registry answered a version document, so there is a name, a publisher, a version and
+      -- when the release ships one archive -- the digest the daemon will verify against.
+    */
+    catalogConfirmPlugin: "Plugin",
+    catalogConfirmPublisher: "Publisher",
+    catalogConfirmVersion: "Version",
+    catalogConfirmDigest: "sha256",
     noMatches: "No plugins match “{{query}}”.",
     noMatchesKind: "No plugins of this type.",
     clearFilters: "Clear search and filters",

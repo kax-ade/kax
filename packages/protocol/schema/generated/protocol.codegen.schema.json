@@ -5561,6 +5561,182 @@
       ],
       "additionalProperties": false
     },
+    "PluginCatalogAsset": {
+      "type": "object",
+      "properties": {
+        "platform": {
+          "$ref": "#/$defs/PluginPlatform"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "url": {
+          "$ref": "#/$defs/PluginRegistryPath"
+        }
+      },
+      "required": [
+        "platform",
+        "sha256",
+        "sizeBytes",
+        "url"
+      ],
+      "additionalProperties": false
+    },
+    "PluginCatalogDetail": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "publisher": {
+          "$ref": "#/$defs/PluginPublisherName"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "iconUrl": {
+          "$ref": "#/$defs/PluginRegistryPath"
+        },
+        "latest": {
+          "$ref": "#/$defs/PluginCatalogRelease"
+        },
+        "versions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginCatalogRelease"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "publisher",
+        "displayName",
+        "versions"
+      ],
+      "additionalProperties": false
+    },
+    "PluginCatalogEntry": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "publisher": {
+          "$ref": "#/$defs/PluginPublisherName"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "iconUrl": {
+          "$ref": "#/$defs/PluginRegistryPath"
+        },
+        "latest": {
+          "$ref": "#/$defs/PluginCatalogRelease"
+        }
+      },
+      "required": [
+        "id",
+        "publisher",
+        "displayName",
+        "latest"
+      ],
+      "additionalProperties": false
+    },
+    "PluginCatalogPage": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginCatalogEntry"
+          }
+        },
+        "nextCursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "entries"
+      ],
+      "additionalProperties": false
+    },
+    "PluginCatalogRelease": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/PluginVersion"
+        },
+        "engines": {
+          "$ref": "#/$defs/PluginEngines"
+        },
+        "publishedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "version",
+        "engines",
+        "publishedAt"
+      ],
+      "additionalProperties": false
+    },
+    "PluginCatalogVersion": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "version": {
+          "$ref": "#/$defs/PluginVersion"
+        },
+        "manifest": {
+          "$ref": "#/$defs/PluginManifest"
+        },
+        "assets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginCatalogAsset"
+          }
+        },
+        "yanked": {
+          "type": "boolean"
+        },
+        "publishedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "manifest",
+        "assets",
+        "yanked",
+        "publishedAt"
+      ],
+      "additionalProperties": false
+    },
     "PluginContextRef": {
       "type": "object",
       "properties": {
@@ -6076,6 +6252,84 @@
       "type": "string",
       "pattern": "^(?:any|(?:win32|darwin|linux)-(?:x64|arm64))$"
     },
+    "PluginPublishResult": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "version": {
+          "$ref": "#/$defs/PluginVersion"
+        },
+        "platform": {
+          "$ref": "#/$defs/PluginPlatform"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "url": {
+          "$ref": "#/$defs/PluginRegistryPath"
+        },
+        "publishedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "platform",
+        "sha256",
+        "sizeBytes",
+        "url",
+        "publishedAt"
+      ],
+      "additionalProperties": false
+    },
+    "PluginPublisher": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/PluginPublisherName"
+        },
+        "createdAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "name",
+        "createdAt"
+      ],
+      "additionalProperties": false
+    },
+    "PluginPublisherName": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+    },
+    "PluginRegistryPath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^\\/(?:[!-.0-\\[\\]-~][!-\\[\\]-~]*)?$"
+    },
+    "PluginRegistryRefusal": {
+      "type": "object",
+      "properties": {
+        "error": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "additionalProperties": false
+    },
     "PluginResult": {
       "type": "object",
       "properties": {
@@ -6439,10 +6693,46 @@
       },
       "additionalProperties": false
     },
+    "PluginUnpublishResult": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "unpublishedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "id",
+        "unpublishedAt"
+      ],
+      "additionalProperties": false
+    },
     "PluginVersion": {
       "type": "string",
       "maxLength": 64,
       "pattern": "^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*)?$"
+    },
+    "PluginYankResult": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "version": {
+          "$ref": "#/$defs/PluginVersion"
+        },
+        "yankedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "yankedAt"
+      ],
+      "additionalProperties": false
     },
     "Presence": {
       "type": "object",

@@ -358,7 +358,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
 
-    use tar::EntryType::{Link, Regular, Symlink};
+    use tar::EntryType::{Directory, Link, Regular, Symlink};
 
     /// The three files every plugin package has: the manifest, one contribution frame, one service.
     const FIXTURE: [(&str, &[u8]); 3] = [
@@ -523,6 +523,35 @@ mod tests {
         assert!(err.contains("../escape"), "the refusal names the entry: {err}");
         assert!(!err.contains(&into.display().to_string()), "the refusal does not leak the target path: {err}");
         assert_eq!(tree(temp.path()), set(["into/", "into/manifest.json"]), "nothing was written beside the target");
+    }
+
+    /// `tar -czf x.tgz .` writes `./` as its first entry. `inside` drops `.` components, so that
+    /// entry has no ordinary component left, and the empty result is refused rather than read as
+    /// "the root, which is fine" — which refuses the whole archive.
+    ///
+    /// This is the Rust half of a cross-language invariant, and until this case it was pinned only
+    /// from *outside* the crate that implements it: the Go twin
+    /// (`TestUnpackInMemoryRefusesARootEntryExactlyAsTheDaemonDoes`, which names this function) and
+    /// one `cadre-cli` publish test. A refactor of `inside` that let an empty result through passed
+    /// every test in this file.
+    #[test]
+    fn a_root_entry_is_refused_in_both_formats() {
+        let cases: [(ArchiveKind, Vec<u8>); 2] = [
+            (ArchiveKind::TarGz, tar_gz(&[("./", Directory, b""), ("manifest.json", Regular, b"{}")])),
+            (ArchiveKind::Zip, zip_of(&[("./", b"owned")])),
+        ];
+        for (kind, bytes) in cases {
+            let temp = tempfile::tempdir().unwrap();
+            let into = temp.path().join("into");
+
+            let err = unpack_archive(&bytes, kind, &into, MAX_UNPACKED_BYTES).unwrap_err();
+
+            assert!(err.contains("./"), "{kind:?}: the refusal names the entry: {err}");
+            // The root entry is the archive's first, so the refusal lands before any content does:
+            // the target directory exists and is empty. `manifest.json` sits behind `./` in the
+            // tarball precisely so that a run which got past the root entry would show up here.
+            assert_eq!(tree(temp.path()), set(["into/"]), "{kind:?}: no entry was written");
+        }
     }
 
     #[test]

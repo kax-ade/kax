@@ -43,13 +43,28 @@ services/api/go.sum text eol=lf
 # `-- +goose Up` annotation gains a trailing \r before goose's parser sees it, and a
 # migration whose annotations do not match is not a migration goose will apply. That fails
 # only on Windows, from a diff that renders identical on screen.
+# The second pattern is not redundant: a `*` does not cross a `/`, so the line above reaches
+# `migrations/00001_*.sql` and not `migrations/registry/00001_*.sql`. The registry's own set
+# arrived in a subdirectory (one service, one embedded set) and was unpinned for exactly as
+# long as it took someone to notice -- which is the failure this whole block exists to stop.
 services/api/migrations/*.sql text eol=lf
+services/api/migrations/**/*.sql text eol=lf
 
 # The cross-language token contract fixture, same guarantee as the protocol artifacts above:
 # services/api/internal/tokens/contract_test.go byte-compares the committed file against a
 # freshly generated one, so a CRLF checkout would fail that test on Windows only, with a diff
 # that renders identical on screen. The relay's api-token-contract.test.ts reads the same file.
 services/api/testdata/*.json text eol=lf
+
+# The registry's embedded copy of the protocol artifact, for the same reason yet again -- and this
+# one is not covered by the `packages/protocol/schema/generated/*.json` pin above, because it is a
+# second file in a second place. The registry ships as a container with no checkout to read, so it
+# carries its own copy, and `manifest_schema_test.go` holds that copy *byte-identical* to the
+# emitted artifact. The artifact is pinned to LF; without this line core.autocrlf hands a fresh
+# Windows clone a CRLF copy, and the freshness test fails on all 11,052 lines with a diff that
+# renders identical on screen -- indistinguishable from the copy having genuinely gone stale, which
+# is the one thing it exists to tell you.
+services/api/internal/registry/manifest.schema.json text eol=lf
 
 # The committed reference schema is byte-compared against a fresh pg_dump run through
 # migrations/testdata/normalize.py, and that script writes LF to a binary stdout.

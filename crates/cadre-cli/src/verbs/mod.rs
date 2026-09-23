@@ -15,6 +15,7 @@
 //! | [`enroll_verb`] | `cli.ts`'s `parseInviteArgs`, `parseWorkspacesArgs`, `runEnrollmentCommand` |
 //! | [`machine_verb`] | nothing — `cadre machine add`, which mints and redeems in one process (#51) |
 //! | [`plugin_verb`] | nothing — `cadre plugin pack \| install \| list`, the developer's route into the package installer |
+//! | [`plugin_publish`] | nothing — `cadre plugin publish`, the other end of the same route (spec §4.4) |
 //! | [`spawn_verb`], [`attach_verb`], [`run_verb`] | the three verb bodies in `cli.ts` |
 //!
 //! # The two things every verb here shares
@@ -33,6 +34,7 @@ pub mod login_verb;
 pub mod logout_verb;
 pub mod machine_verb;
 pub mod pair;
+pub mod plugin_publish;
 pub mod plugin_verb;
 pub mod relay_rest;
 pub mod run_verb;

@@ -8,7 +8,7 @@ import { seedSession, claudeSession } from "../scenarios/seed.js";
 import { choosePluginAgentTarget, pluginAgentTarget } from "../plugins/agentTarget.js";
 import { PluginAgentTargetDialog } from "./PluginAgentTargetDialog.js";
 
-const identity = { machineId: "m1", pluginId: "asset-studio", contributionId: "asset-studio.editor", workspacePath: "/game", contextId: "local" };
+const identity = { machineId: "m1", pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", workspacePath: "/game", contextId: "local" };
 function mount(noChats = false) {
   const store = createSessionStore();
   store.getState().setMachines([{ machineId: "m1", name: "Mac", online: true, capabilities: [], lastSeenAt: "" }]);

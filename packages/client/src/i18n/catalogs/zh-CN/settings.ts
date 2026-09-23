@@ -46,6 +46,13 @@ export const settings = {
     daemonUrl: "守护进程地址",
     daemonUrlAria: "守护进程地址",
     applyOnNextConnect: "更改将在下次连接时生效。",
+    registryUrl: "插件仓库地址",
+    registryUrlAria: "插件仓库地址",
+    registryUrlHint: "插件商店从这里查找插件包。",
+    registryUrlEmpty: "请填写仓库地址。",
+    registryUrlUnparsable: "这不是一个纯粹的仓库地址。请去掉用户名、查询参数和 #片段。",
+    registryUrlScheme: "仓库地址必须以 https:// 或 http:// 开头。",
+    registryUrlTooLong: "该地址过长。",
     // Full-width colon: Chinese punctuation, not the ASCII one the English value carries.
     status: "状态：",
     transport: "传输：",

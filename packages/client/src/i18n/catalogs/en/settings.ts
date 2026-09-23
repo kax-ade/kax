@@ -96,6 +96,18 @@ export const settings = {
     daemonUrlAria: "daemon url",
     applyOnNextConnect: "Changes apply on next connect.",
     /*
+      Where the Plugin Store looks for packages. One registry, not a list (spec 2026-09-08 §3.5).
+      The four refusals are drawn beside the box and nothing is stored while one stands, so each has
+      to say what to change rather than only that something is wrong.
+    */
+    registryUrl: "Registry URL",
+    registryUrlAria: "plugin registry url",
+    registryUrlHint: "Where the Plugin Store looks for packages.",
+    registryUrlEmpty: "Enter a registry address.",
+    registryUrlUnparsable: "That is not a plain registry address. Remove any username, query or #fragment.",
+    registryUrlScheme: "A registry address has to start with https:// or http://.",
+    registryUrlTooLong: "That address is too long.",
+    /*
       `displayName*` is deleted (design 2026-09-06 §D4). The field wrote `state.name`, the identity a
       local `client.hello` carries -- and on a relay the *username* identifies you, so the box
       appeared to set your name and did not. The value survives with its `gui-<random6>` default;

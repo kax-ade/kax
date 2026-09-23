@@ -10,6 +10,7 @@ import { pickOption } from "../../test-support/select.js";
 import { getWorkspaceRoute, openPluginStore, openWorkspacePage, resetWorkspacePage } from "./route.js";
 import { PluginStorePage } from "./PluginStorePage.js";
 import { WorkspacePageHost } from "./WorkspacePageHost.js";
+import { createRegistryClient, type RegistryClient } from "../../plugins/registryClient.js";
 import godotPlayManifest from "../../../../../plugins/godot-play/manifest.json" with { type: "json" };
 
 const pluginEditor = vi.hoisted(() => {
@@ -35,15 +36,15 @@ function withTauriBridge() {
 
 const PLUGIN: MachinePluginStateMsg = {
   manifest: {
-    id: "asset-studio",
+    id: "cadre.asset-studio",
     name: "Asset Studio",
     version: "0.2.0",
     engines: { cadre: "*" },
     description: "Generate and manage game assets from within CADRE.",
     permissions: ["network", "storage"],
     contributions: [
-      { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
-      { kind: "service", id: "asset-studio.service", name: "Asset Studio Service", scope: { min: "project", max: "session" } },
+      { kind: "editor", id: "cadre.asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
+      { kind: "service", id: "cadre.asset-studio.service", name: "Asset Studio Service", scope: { min: "project", max: "session" } },
     ],
   },
   enabled: false,
@@ -98,13 +99,13 @@ const COLLIDING: MachinePluginStateMsg = {
 
 const FUTURE_PLUGIN: MachinePluginStateMsg = {
   manifest: {
-    id: "desktop-pet",
+    id: "cadre.desktop-pet",
     name: "Desktop Pet",
     version: "0.1.0",
     engines: { cadre: "*" },
     description: "A future widget contribution.",
     permissions: [],
-    contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "pet.html", scope: { min: "app", max: "app" } }],
+    contributions: [{ kind: "widget", id: "cadre.desktop-pet.widget", title: "Desktop Pet", entry: "pet.html", scope: { min: "app", max: "app" } }],
   },
   enabled: false,
 };
@@ -132,7 +133,7 @@ const ZERO_PALETTE = {
 
 const THEME_PLUGIN: MachinePluginStateMsg = {
   manifest: {
-    id: "zero-theme",
+    id: "cadre.zero-theme",
     name: "Gear Zero Theme",
     version: "0.1.0",
     engines: { cadre: "*" },
@@ -140,7 +141,7 @@ const THEME_PLUGIN: MachinePluginStateMsg = {
     permissions: [],
     contributions: [{
       kind: "theme",
-      id: "zero-theme.zero",
+      id: "cadre.zero-theme.zero",
       name: "Gear Zero",
       radius: "12px",
       density: "comfortable",
@@ -274,7 +275,7 @@ it("does not claim the Rust Godot Play service requires Node.js", async () => {
   expect(screen.getByRole("note", { name: /Asset Studio requires Node/ })).toBeDefined();
   await userEvent.setup().click(screen.getByRole("button", { name: "Open Godot Play" }));
   expect(pluginEditor.open).toHaveBeenCalledWith(
-    expect.objectContaining({ pluginId: "godot-play", contributionId: "godot-play.editor", machineId: "m-1", workspacePath: "/work/game", sessionId: "s-1" }), "m-1", "Godot Play");
+    expect.objectContaining({ pluginId: "cadre.godot-play", contributionId: "cadre.godot-play.editor", machineId: "m-1", workspacePath: "/work/game", sessionId: "s-1" }), "m-1", "Godot Play");
 });
 
 afterEach(() => {
@@ -282,6 +283,22 @@ afterEach(() => {
   delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   archive.pick.mockReset();
   archive.pick.mockResolvedValue(null);
+});
+
+/**
+ * No unit test reaches the network.
+ *
+ * The Store builds a registry client from the Registry URL setting, which defaults to the official
+ * one, so an unstubbed run would put a real request to a public host behind every case in this
+ * file. Rejecting is the honest stub — it is the `offline` branch, which is a state the page has to
+ * survive anyway — and the catalog cases below hand the page a client of their own instead.
+ */
+beforeEach(() => {
+  vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("no network in unit tests"));
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 beforeEach(() => {
@@ -472,7 +489,7 @@ describe("PluginStorePage", () => {
     const install = await screen.findByRole("button", { name: "Install Asset Studio" }) as HTMLButtonElement;
 
     await user.click(install);
-    expect(write).toHaveBeenCalledWith("m-1", "asset-studio", true);
+    expect(write).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true);
     expect(install.disabled).toBe(true);
     expect(install.getAttribute("aria-busy")).toBe("true");
     expect(screen.getByRole("status").textContent).toBe("Installing Asset Studio…");
@@ -535,7 +552,7 @@ describe("PluginStorePage", () => {
     expect(off.getAttribute("aria-pressed")).toBe("true");
 
     await userEvent.setup().click(off);
-    expect(write).toHaveBeenCalledWith("m-1", "asset-studio", false);
+    expect(write).toHaveBeenCalledWith("m-1", "cadre.asset-studio", false);
     expect(screen.getByText("Installed")).toBeDefined();
     expect(screen.getByRole("button", { name: "Turn Asset Studio off for Studio" }).getAttribute("aria-pressed")).toBe("true");
     act(() => finish());
@@ -660,7 +677,7 @@ describe("PluginStorePage", () => {
     await pickOption(user, mode, "Encoded-looking");
     await user.click(within(dialog).getByRole("button", { name: "Save settings" }));
     await waitFor(() =>
-      expect(writePluginConfig).toHaveBeenCalledWith("m-1", "asset-studio", { mode: "id:none" }, undefined),
+      expect(writePluginConfig).toHaveBeenCalledWith("m-1", "cadre.asset-studio", { mode: "id:none" }, undefined),
     );
   });
 
@@ -693,7 +710,7 @@ describe("PluginStorePage", () => {
     await waitFor(() =>
       expect(writePluginConfig).toHaveBeenCalledWith(
         "m-1",
-        "asset-studio",
+        "cadre.asset-studio",
         { provider: "retired-engine", model: "" },
         undefined,
       ),
@@ -716,7 +733,7 @@ describe("PluginStorePage", () => {
     const dialog = screen.getByRole("dialog", { name: "Asset Studio" });
 
     // Read on open, for this machine and plugin; the stored choice is what the select shows.
-    await waitFor(() => expect(readPluginConfig).toHaveBeenCalledWith("m-1", "asset-studio"));
+    await waitFor(() => expect(readPluginConfig).toHaveBeenCalledWith("m-1", "cadre.asset-studio"));
     // The rendered label, because a Radix trigger has no `.value`: what it shows is the stored
     // choice's row text, which is the fact this line was always about.
     const provider = within(dialog).getByLabelText("Image provider");
@@ -731,7 +748,7 @@ describe("PluginStorePage", () => {
     // Every non-secret field travels (so an emptied one clears); the secret travels only because it was typed.
     await waitFor(() => expect(writePluginConfig).toHaveBeenCalledWith(
       "m-1",
-      "asset-studio",
+      "cadre.asset-studio",
       { provider: "openai-compatible", model: "gpt-image-1" },
       { apiKey: "sk-live-1" },
     ));
@@ -745,7 +762,7 @@ describe("PluginStorePage", () => {
     await user.click(within(dialog).getByRole("button", { name: "Save settings" }));
     await waitFor(() => expect(writePluginConfig).toHaveBeenCalledWith(
       "m-1",
-      "asset-studio",
+      "cadre.asset-studio",
       { provider: "openai-compatible", model: "gpt-image-1" },
       undefined,
     ));
@@ -761,7 +778,7 @@ describe("PluginStorePage", () => {
 
     const before = store.getState().fonts;
     await user.click(within(dialog).getByRole("button", { name: "Apply the Gear Zero theme" }));
-    expect(store.getState().themeId).toBe("zero-theme-zero");
+    expect(store.getState().themeId).toBe("cadre-zero-theme-zero");
     // Only the roles the theme recommends move; the display font it did not name is left alone.
     expect(store.getState().fonts).toEqual({ ...before, body: "Space Grotesk", mono: "Space Mono" });
     const applied = within(dialog).getByRole("button", { name: "Apply the Gear Zero theme" }) as HTMLButtonElement;
@@ -823,7 +840,7 @@ describe("PluginStorePage", () => {
 
     // Opened with the chat and its directory: the Store stands where the active chat stands.
     expect(pluginEditor.open).toHaveBeenCalledWith(
-      expect.objectContaining({ pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", workspacePath: "/work/game", sessionId: "s-1" }),
+      expect.objectContaining({ pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", machineId: "m-1", workspacePath: "/work/game", sessionId: "s-1" }),
       "m-1",
       "Asset Studio",
     );
@@ -918,7 +935,7 @@ describe("PluginStorePage", () => {
     expect(screen.queryByText(/only available locally/)).toBeNull();
 
     await userEvent.setup().click(screen.getByRole("button", { name: "Install Asset Studio" }));
-    expect(write).toHaveBeenCalledWith("m-1", "asset-studio", true);
+    expect(write).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true);
   });
 
   /**
@@ -1036,9 +1053,9 @@ describe("PluginStorePage", () => {
       archive.pick.mockResolvedValue("C:\\Users\\dee\\Downloads\\asset-studio-0.3.0.tgz");
       // Enabled on the machine, so the first roster seeded it app-wide as an existing user's would.
       const store = seed({ plugins: [{ ...PLUGIN, enabled: true }] });
-      expect(store.getState().installedPlugins).toEqual(["asset-studio"]);
+      expect(store.getState().installedPlugins).toEqual(["cadre.asset-studio"]);
       // ...and then the person took it off app-wide, which is the state the bug needed.
-      store.getState().setPluginInstalled("asset-studio", false);
+      store.getState().setPluginInstalled("cadre.asset-studio", false);
       expect(store.getState().installedPlugins).toEqual([]);
 
       // The roster afterwards holds the *same id* -- now a sideloaded 0.3.0 shadowing the bundled
@@ -1056,7 +1073,7 @@ describe("PluginStorePage", () => {
           plugins: [upgraded],
           broken: [],
           installing: [],
-          installed: { pluginId: "asset-studio", version: "0.3.0", replaced: "0.2.0" },
+          installed: { pluginId: "cadre.asset-studio", version: "0.3.0", replaced: "0.2.0" },
         };
       });
       mount(store, controller({ installMachinePlugin: install }));
@@ -1066,7 +1083,7 @@ describe("PluginStorePage", () => {
       await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Add" }));
 
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      await waitFor(() => expect(store.getState().installedPlugins).toEqual(["asset-studio"]));
+      await waitFor(() => expect(store.getState().installedPlugins).toEqual(["cadre.asset-studio"]));
       // And the page says so: the strip of installed plugins is what "offered" looks like here.
       expect(screen.getByRole("button", { name: "Uninstall Asset Studio" })).toBeDefined();
     });
@@ -1376,11 +1393,11 @@ describe("PluginStorePage", () => {
       const user = userEvent.setup();
 
       await user.click(await screen.findByRole("button", { name: "Install Asset Studio" }));
-      expect(setEnabled).toHaveBeenCalledWith("m-1", "asset-studio", true);
-      await waitFor(() => expect(store.getState().installedPlugins).toEqual(["asset-studio"]));
+      expect(setEnabled).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true);
+      await waitFor(() => expect(store.getState().installedPlugins).toEqual(["cadre.asset-studio"]));
 
       await user.click(screen.getByRole("button", { name: "Turn Asset Studio off for Studio" }));
-      expect(setEnabled).toHaveBeenLastCalledWith("m-1", "asset-studio", false);
+      expect(setEnabled).toHaveBeenLastCalledWith("m-1", "cadre.asset-studio", false);
 
       await user.click(screen.getByRole("button", { name: "Uninstall Asset Studio" }));
       await waitFor(() => expect(store.getState().installedPlugins).toEqual([]));
@@ -1389,6 +1406,358 @@ describe("PluginStorePage", () => {
       // Neither the app layer nor the enable bit is a package command, and nothing above sent one.
       expect(active.installMachinePlugin).not.toHaveBeenCalled();
       expect(active.uninstallMachinePlugin).not.toHaveBeenCalled();
+    });
+  });
+
+  /**
+   * The registry: the catalog list, *Get*, *Update*, and the once-a-day check around all three.
+   *
+   * The page is handed a real {@link createRegistryClient} over a stubbed `fetch` rather than a
+   * hand-written client object, so every one of these cases runs the zod parse, the deadline and
+   * the URL joining that stand between a remote service and this page. A fake client would test
+   * this file's idea of a registry.
+   */
+  describe("the registry catalog", () => {
+    const REGISTRY = "https://registry.test";
+
+    const CATALOG_ENTRY = {
+      id: "acme.sprite-tools",
+      publisher: "acme",
+      displayName: "Sprite Tools",
+      description: "Slice and pack sprite sheets.",
+      latest: { version: "1.2.0", engines: { cadre: ">=0.2.0" }, publishedAt: "2026-09-08T00:00:00Z" },
+    };
+
+    const VERSION_DOC = {
+      id: "acme.sprite-tools",
+      version: "1.2.0",
+      manifest: {
+        id: "acme.sprite-tools",
+        name: "Sprite Tools",
+        version: "1.2.0",
+        engines: { cadre: ">=0.2.0" },
+        permissions: [],
+        contributions: [],
+      },
+      assets: [{
+        platform: "any",
+        sha256: "a".repeat(64),
+        sizeBytes: 4096,
+        url: "/registry/v1/plugins/acme.sprite-tools/versions/1.2.0/download",
+      }],
+      yanked: false,
+      publishedAt: "2026-09-08T00:00:00Z",
+    };
+
+    /** One page and one version document, and a count of what was actually asked for. */
+    function registryFetch(options: { entries?: unknown[]; refuse?: number } = {}) {
+      return vi.fn(async (input: unknown) => {
+        const url = String(input);
+        if (options.refuse !== undefined) {
+          return new Response(JSON.stringify({ error: "no" }), {
+            status: options.refuse,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        const body = url.includes("/versions/")
+          ? VERSION_DOC
+          : { entries: options.entries ?? [CATALOG_ENTRY] };
+        return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+      });
+    }
+
+    function clientOver(fetchImpl: ReturnType<typeof registryFetch>) {
+      return createRegistryClient(REGISTRY, { fetch: fetchImpl as unknown as typeof fetch });
+    }
+
+    function mountWithRegistry(store: ReturnType<typeof seed>, client: RegistryClient, active = controller()) {
+      store.getState().setRegistryUrl(REGISTRY);
+      const view = render(
+        <AppProvider value={{ store, controller: active }}>
+          <PluginStorePage registryClientForTests={client} />
+        </AppProvider>,
+      );
+      return { active, view };
+    }
+
+    it("lists the registry's packages under the machine's own list", async () => {
+      const store = seed({ plugins: [PLUGIN] });
+      mountWithRegistry(store, clientOver(registryFetch()));
+      expect(await screen.findByText("Sprite Tools")).toBeDefined();
+      expect(screen.getByText("by acme")).toBeDefined();
+      // And the machine's own catalog is still there above it.
+      expect(screen.getByRole("button", { name: "View details for Asset Studio" })).toBeDefined();
+    });
+
+    /**
+     * **The property the whole error design exists for.** A registry that is down, refusing or
+     * answering junk costs one quiet line; everything the reader came to this page for keeps
+     * working. Each kind is driven through the real client rather than asserted on a hand-made
+     * `RegistryError`, so this covers the mapping too.
+     */
+    it.each([
+      ["offline", () => vi.fn(async () => { throw new Error("nothing answered"); })],
+      ["refused", () => registryFetch({ refuse: 503 })],
+      ["malformed", () => vi.fn(async () => new Response("{\"entries\":\"nope\"}", { status: 200, headers: { "content-type": "application/json" } }))],
+    ])("keeps the Installed list working when the registry is %s", async (_kind, makeFetch) => {
+      const store = seed({ plugins: [enabled(true)], session: true });
+      mountWithRegistry(store, clientOver(makeFetch() as ReturnType<typeof registryFetch>));
+
+      expect(await screen.findByTestId("plugin-catalog-unreachable")).toBeDefined();
+      // Not a page-level error, and not a blank page: the installed strip, the card and its actions.
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByRole("button", { name: "Asset Studio, installed. View details" })).toBeDefined();
+      expect(screen.getByRole("button", { name: "Uninstall Asset Studio" })).toBeDefined();
+    });
+
+    /**
+     * *Get*: the version document, then the confirmation that can finally name a plugin, then the
+     * `registry` source on the wire — **and the app-wide record**, without which the package lands
+     * on the machine and is offered by no surface in the product.
+     */
+    it("gets a catalog package, confirming it by name, and records the app layer", async () => {
+      const store = seed({ plugins: [PLUGIN] });
+      const fetchImpl = registryFetch();
+      const install = vi.fn(async () => ({
+        plugins: [PLUGIN],
+        broken: [],
+        installing: [],
+        installed: { pluginId: "acme.sprite-tools", version: "1.2.0" },
+      }));
+      const { active } = mountWithRegistry(store, clientOver(fetchImpl), controller({ installMachinePlugin: install }));
+      const user = userEvent.setup();
+
+      await user.click(await screen.findByRole("button", { name: "Get Sprite Tools 1.2.0 from the registry" }));
+
+      const dialog = await screen.findByRole("dialog");
+      const details = within(dialog).getByTestId("plugin-install-details");
+      expect(details.textContent).toContain("Sprite Tools");
+      expect(details.textContent).toContain("acme");
+      expect(details.textContent).toContain("1.2.0");
+      expect(details.textContent).toContain("a".repeat(64));
+      // The registry itself is still named: a display name a stranger's registry chose proves nothing.
+      expect(within(dialog).getByText(REGISTRY, { exact: true })).toBeDefined();
+
+      await user.click(within(dialog).getByRole("button", { name: /^Add$/ }));
+
+      expect(active.installMachinePlugin).toHaveBeenCalledWith("m-1", {
+        kind: "registry",
+        registry: REGISTRY,
+        pluginId: "acme.sprite-tools",
+        version: "1.2.0",
+      });
+      await waitFor(() => expect(store.getState().installedPlugins).toContain("acme.sprite-tools"));
+    });
+
+    /**
+     * The Registry URL is a setting, and a version read is not instant. A read that was in flight
+     * when the setting changed must not open a confirmation naming a base the user has moved away
+     * from — pressing Add there would install from the old registry. Raised by an independent
+     * review, which found `generation` covering unmount and machine changes but not this one.
+     */
+    it("drops a version read whose registry was replaced while it was in flight", async () => {
+      const store = seed({ plugins: [PLUGIN] });
+      let release: (() => void) | undefined;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const fetchImpl = vi.fn(async (input: unknown) => {
+        if (String(input).includes("/versions/")) {
+          await held;
+          return new Response(JSON.stringify(VERSION_DOC), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        return new Response(JSON.stringify({ entries: [CATALOG_ENTRY] }), { status: 200, headers: { "content-type": "application/json" } });
+      });
+      const { active } = mountWithRegistry(store, clientOver(fetchImpl as ReturnType<typeof registryFetch>));
+
+      await userEvent.setup().click(await screen.findByRole("button", { name: /^Get Sprite Tools/ }));
+      act(() => { store.getState().setRegistryUrl("https://elsewhere.test"); });
+      release!();
+
+      // No dialog at all, so nothing can be confirmed against the registry that has been left.
+      await waitFor(() => expect(fetchImpl.mock.calls.some((call) => String(call[0]).includes("/versions/"))).toBe(true));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(active.installMachinePlugin).not.toHaveBeenCalled();
+    });
+
+    /** A version document about another package never becomes a confirmation. */
+    it("refuses a version document that names a different package", async () => {
+      const store = seed({ plugins: [PLUGIN] });
+      const fetchImpl = vi.fn(async (input: unknown) => {
+        const body = String(input).includes("/versions/")
+          ? { ...VERSION_DOC, id: "acme.something-else" }
+          : { entries: [CATALOG_ENTRY] };
+        return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+      });
+      const { active } = mountWithRegistry(store, clientOver(fetchImpl as ReturnType<typeof registryFetch>));
+
+      await userEvent.setup().click(await screen.findByRole("button", { name: /^Get Sprite Tools/ }));
+      expect(await screen.findByRole("alert")).toBeDefined();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(active.installMachinePlugin).not.toHaveBeenCalled();
+    });
+
+    /**
+     * Three version documents that pass Zod and must still not become a confirmation. Each names
+     * the right id and version at the envelope, so the pre-existing mismatch check lets all three
+     * through; each was found by an independent review pass.
+     *
+     * - **yanked**: a withdrawn release stays *downloadable* by exact version, which is what keeps
+     *   an existing install working (§4.3) — but offering a new one is the one thing yanking is
+     *   for, and the catalog list is up to a day old so it cannot know.
+     * - **a manifest that disagrees**: the manifest is what the daemon reads and what the package
+     *   becomes, so an envelope that agrees while the manifest does not is the same substitution.
+     * - **no assets**: nothing to download is nothing to confirm; the daemon refused it on the far
+     *   side of the dialog.
+     */
+    it.each([
+      ["a withdrawn release", { ...VERSION_DOC, yanked: true }],
+      ["a manifest naming another package", {
+        ...VERSION_DOC,
+        manifest: { ...VERSION_DOC.manifest, id: "acme.something-else" },
+      }],
+      ["a manifest naming another version", {
+        ...VERSION_DOC,
+        manifest: { ...VERSION_DOC.manifest, version: "9.9.9" },
+      }],
+      ["a release with no archive", { ...VERSION_DOC, assets: [] }],
+    ])("refuses %s before it can be confirmed", async (_name, document) => {
+      const store = seed({ plugins: [PLUGIN] });
+      const fetchImpl = vi.fn(async (input: unknown) => {
+        const body = String(input).includes("/versions/") ? document : { entries: [CATALOG_ENTRY] };
+        return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+      });
+      const { active } = mountWithRegistry(store, clientOver(fetchImpl as ReturnType<typeof registryFetch>));
+
+      await userEvent.setup().click(await screen.findByRole("button", { name: /^Get Sprite Tools/ }));
+
+      expect(await screen.findByRole("alert")).toBeDefined();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(active.installMachinePlugin).not.toHaveBeenCalled();
+    });
+
+    /**
+     * *Update* on an installed row, when the catalog has something newer this daemon can run. Same
+     * source, same confirmation: replacing running software is not a quieter operation than adding
+     * it.
+     */
+    it("offers Update on an outdated registry package and counts it for the nav badge", async () => {
+      const outdated: MachinePluginStateMsg = {
+        ...PLUGIN,
+        manifest: { ...PLUGIN.manifest, id: "acme.sprite-tools", name: "Sprite Tools", version: "1.0.0" },
+        enabled: true,
+        installed: { version: "1.0.0", source: "registry", installedAt: "2026-09-01T00:00:00Z", platform: "any" },
+      };
+      const store = seed({ plugins: [outdated] });
+      const install = vi.fn(async () => ({
+        plugins: [outdated],
+        broken: [],
+        installing: [],
+        installed: { pluginId: "acme.sprite-tools", version: "1.2.0" },
+      }));
+      const { active } = mountWithRegistry(store, clientOver(registryFetch()), controller({ installMachinePlugin: install }));
+      const user = userEvent.setup();
+
+      const update = await screen.findByRole("button", { name: "Update Sprite Tools to 1.2.0 from the registry" });
+      // The badge the workspace nav draws, written by this page because it is the only surface that
+      // knows which machine's roster the catalog was compared against.
+      await waitFor(() => expect(store.getState().pluginUpdateCount).toBe(1));
+
+      await user.click(update);
+      await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: /^Add$/ }));
+      expect(active.installMachinePlugin).toHaveBeenCalledWith("m-1", {
+        kind: "registry",
+        registry: REGISTRY,
+        pluginId: "acme.sprite-tools",
+        version: "1.2.0",
+      });
+    });
+
+    /**
+     * At most once a day, and **across mounts** — which is why the timestamp is in the config
+     * document and the snapshot in the store rather than in a ref this component owns. A page that
+     * re-asked on every open would be a request per navigation for as long as the app was running.
+     */
+    it("does not read the catalog again when the Store is reopened inside the day", async () => {
+      const store = seed({ plugins: [PLUGIN] });
+      const fetchImpl = registryFetch();
+      const client = clientOver(fetchImpl);
+      const { view } = mountWithRegistry(store, client);
+      expect(await screen.findByText("Sprite Tools")).toBeDefined();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(store.getState().pluginCatalogCheckedAt).toBeDefined();
+
+      view.unmount();
+      render(
+        <AppProvider value={{ store, controller: controller() }}>
+          <PluginStorePage registryClientForTests={client} />
+        </AppProvider>,
+      );
+      expect(await screen.findByText("Sprite Tools")).toBeDefined();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    });
+
+    /** A day later it asks again, from the timestamp alone -- no timer survived the close. */
+    it("reads the catalog again once the day is up", async () => {
+      const store = seed({ plugins: [PLUGIN] });
+      const fetchImpl = registryFetch();
+      const client = clientOver(fetchImpl);
+      const { view } = mountWithRegistry(store, client);
+      expect(await screen.findByText("Sprite Tools")).toBeDefined();
+      view.unmount();
+
+      // Two days ago, written the way `setPluginCatalog` writes it.
+      act(() => {
+        store.getState().setPluginCatalog(
+          { registryUrl: REGISTRY, ok: true, entries: [CATALOG_ENTRY] },
+          new Date(Date.now() - 2 * 24 * 60 * 60 * 1000),
+        );
+      });
+      render(
+        <AppProvider value={{ store, controller: controller() }}>
+          <PluginStorePage registryClientForTests={client} />
+        </AppProvider>,
+      );
+      await waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+    });
+
+    /**
+     * A snapshot for a registry that is no longer the configured one is dropped, not stored.
+     *
+     * A catalog read has a ten-second deadline and the Registry URL is a setting, so registry A's
+     * answer can land after the person has moved to B. Storing it replaced B's (cleared) catalog
+     * with A's rows *and* stamped `pluginCatalogCheckedAt`, so B was then not read for a day and
+     * the nav badge counted versions B does not publish. Raised by an independent review pass.
+     */
+    it("drops a catalog snapshot for a registry that is no longer configured", () => {
+      const store = seed({ plugins: [PLUGIN] });
+      act(() => void store.getState().setRegistryUrl("https://elsewhere.example"));
+
+      act(() => {
+        store.getState().setPluginCatalog({ registryUrl: REGISTRY, ok: true, entries: [CATALOG_ENTRY] });
+      });
+
+      expect(store.getState().pluginCatalog).toBeUndefined();
+      // And nothing was stamped, so the configured registry is still due a read.
+      expect(store.getState().pluginCatalogCheckedAt).toBeUndefined();
+    });
+
+    /** A refusal is not retried on remount either: reopening a page is not evidence of recovery. */
+    it("does not re-ask a registry that refused, within the run", async () => {
+      const store = seed({ plugins: [PLUGIN] });
+      const fetchImpl = registryFetch({ refuse: 503 });
+      const client = clientOver(fetchImpl);
+      const { view } = mountWithRegistry(store, client);
+      expect(await screen.findByTestId("plugin-catalog-unreachable")).toBeDefined();
+      view.unmount();
+
+      render(
+        <AppProvider value={{ store, controller: controller() }}>
+          <PluginStorePage registryClientForTests={client} />
+        </AppProvider>,
+      );
+      expect(await screen.findByTestId("plugin-catalog-unreachable")).toBeDefined();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      // And nothing was stamped, so a relaunch is the retry.
+      expect(store.getState().pluginCatalogCheckedAt).toBeUndefined();
     });
   });
 });

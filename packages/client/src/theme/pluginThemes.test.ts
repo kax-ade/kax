@@ -18,18 +18,18 @@ const ZERO = ZERO_THEME_PLUGIN.manifest.contributions[0] as Extract<PluginContri
 
 describe("pluginThemeId", () => {
   it("turns a dotted contribution id into a kebab-case theme id, keeping the plugin's namespace", () => {
-    expect(pluginThemeId("zero-theme.zero")).toBe("zero-theme-zero");
+    expect(pluginThemeId("cadre.zero-theme.zero")).toBe("cadre-zero-theme-zero");
     expect(pluginThemeId("Acme.Night Sky")).toBe("acme-night-sky");
   });
 });
 
 describe("pluginThemeOf", () => {
   it("converts a contribution near-identically, with the plugin as author", () => {
-    const theme = pluginThemeOf("zero-theme", ZERO);
+    const theme = pluginThemeOf("cadre.zero-theme", ZERO);
     expect(theme).toMatchObject({
-      id: "zero-theme-zero",
+      id: "cadre-zero-theme-zero",
       name: "Gear Zero",
-      author: "zero-theme",
+      author: "cadre.zero-theme",
       radius: "12px",
       density: "comfortable",
       light: ZERO.light,
@@ -50,7 +50,7 @@ describe("pluginThemeOf", () => {
     // The protocol never lets this through, but the client's schema is the one `resolveTheme` trusts.
     const broken = { ...ZERO, density: "huge" } as unknown as PluginContributionThemeMsg;
     expect(pluginThemeOf("acme", broken, onWarn)).toBeUndefined();
-    expect(onWarn).toHaveBeenCalledWith(expect.stringContaining('Theme "zero-theme.zero" from plugin "acme"'));
+    expect(onWarn).toHaveBeenCalledWith(expect.stringContaining('Theme "cadre.zero-theme.zero" from plugin "acme"'));
   });
 });
 
@@ -59,8 +59,8 @@ describe("pluginThemes", () => {
     { ...ZERO_THEME_PLUGIN, enabled: true },
     {
       manifest: {
-        id: "asset-studio", name: "Asset Studio", version: "0.2.0", engines: { cadre: "*" }, permissions: ["network", "storage"],
-        contributions: [{ kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "frame/asset-studio.editor.html", scope: { min: "project", max: "session" } }],
+        id: "cadre.asset-studio", name: "Asset Studio", version: "0.2.0", engines: { cadre: "*" }, permissions: ["network", "storage"],
+        contributions: [{ kind: "editor", id: "cadre.asset-studio.editor", title: "Asset Studio", entry: "frame/asset-studio.editor.html", scope: { min: "project", max: "session" } }],
       },
       enabled: true,
     },
@@ -69,21 +69,21 @@ describe("pluginThemes", () => {
   const manifests = roster.map((plugin) => plugin.manifest);
 
   it("offers the theme of an installed plugin and nothing for other contribution kinds", () => {
-    expect(pluginThemes(["zero-theme", "asset-studio"], manifests).map((t) => t.id)).toEqual(["zero-theme-zero"]);
+    expect(pluginThemes(["cadre.zero-theme", "cadre.asset-studio"], manifests).map((t) => t.id)).toEqual(["cadre-zero-theme-zero"]);
   });
 
   it("offers nothing for an uninstalled plugin, and nothing before the set was recorded", () => {
-    expect(pluginThemes(["asset-studio"], manifests)).toEqual([]);
+    expect(pluginThemes(["cadre.asset-studio"], manifests)).toEqual([]);
     expect(pluginThemes(undefined, manifests)).toEqual([]);
   });
 
   it("reads the real bundled manifests by default", () => {
-    expect(pluginThemes(["zero-theme"]).map((t) => t.id)).toEqual(["zero-theme-zero"]);
+    expect(pluginThemes(["cadre.zero-theme"]).map((t) => t.id)).toEqual(["cadre-zero-theme-zero"]);
   });
 
   it("loses to a built-in of the same id when merged, as a user theme does", () => {
     const shadow = { ...ZERO, id: "quiet.editorial" };
-    const [theme] = pluginThemes(["zero-theme"], [{ ...ZERO_THEME_PLUGIN.manifest, contributions: [shadow] }]);
+    const [theme] = pluginThemes(["cadre.zero-theme"], [{ ...ZERO_THEME_PLUGIN.manifest, contributions: [shadow] }]);
     expect(theme?.id).toBe("quiet-editorial");
     const merged = mergeThemes(BUILTIN_THEMES, [theme!]);
     expect(merged.filter((t) => t.id === "quiet-editorial")).toEqual([BUILTIN_THEMES[0]]);
@@ -98,7 +98,7 @@ describe("pluginThemes", () => {
  * the adjusted values (`#2368c4`, `#8a6400`, `#b8323d`) and this is what keeps them adjusted.
  */
 describe("the Zero theme's palette", () => {
-  const theme = pluginThemeOf("zero-theme", ZERO)!;
+  const theme = pluginThemeOf("cadre.zero-theme", ZERO)!;
 
   for (const mode of ["light", "dark"] as const) {
     it(`clears every contrast floor in ${mode} mode`, () => {

@@ -15,18 +15,18 @@ vi.mock("../workbench/pluginPane.js", () => ({ registerPluginEditor: async () =>
 const studio: MachinePluginStateMsg = {
   enabled: true,
   manifest: {
-    id: "asset-studio", name: "2D Asset Studio", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [
-      { kind: "editor", id: "asset-studio.editor", title: "2D Asset Studio", entry: "asset-studio.html", scope: { min: "project", max: "session" } },
+    id: "cadre.asset-studio", name: "2D Asset Studio", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [
+      { kind: "editor", id: "cadre.asset-studio.editor", title: "2D Asset Studio", entry: "cadre.asset-studio.html", scope: { min: "project", max: "session" } },
     ],
   },
 };
-const target = { pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m1", workspacePath: "/game", sessionId: "s1", contextId: "local" };
+const target = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", machineId: "m1", workspacePath: "/game", sessionId: "s1", contextId: "local" };
 
 function mount(state: Parameters<typeof PluginTabPlaceholder>[0]["state"], onClose = vi.fn()) {
   const store = createSessionStore();
   store.getState().setMachines([{ machineId: "m1", name: "Studio PC", online: true, capabilities: [], lastSeenAt: "" }]);
   store.getState().setMachinePlugins("m1", [studio], { supportedLevels: ["machine", "project", "session"] });
-  store.getState().setPluginInstalled("asset-studio", true);
+  store.getState().setPluginInstalled("cadre.asset-studio", true);
   mirrorMachinePlugins("m1", [studio]);
   store.getState().applyEvent({ type: "project.list.result", projects: [{ projectId: "p1", machineId: "m1", name: "Game", path: "/game", health: "ok",
     vcs: { kind: "none", config: {}, capabilities: { isolation: "none", branches: false, aheadBehind: false, merge: false, fileStatus: false, stage: false, needsConnection: false }, refKind: "none" } }] });

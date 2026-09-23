@@ -94,9 +94,14 @@ export function pluginTone(manifest: PluginManifestMsg): string {
  * already here, and a package's icon file cannot override art the manifest chose. `"file"` needs a
  * machine to read from, so a roster entry with no `machineId` in hand falls back to the kind.
  */
-function iconSource(plugin: Pick<MachinePluginStateMsg, "manifest" | "iconFile">, machineId: string | undefined): "glyph" | "file" | "kind" {
+function iconSource(
+  plugin: Pick<MachinePluginStateMsg, "manifest" | "iconFile">,
+  machineId: string | undefined,
+  src: string | undefined,
+): "glyph" | "file" | "url" | "kind" {
   const named = plugin.manifest.icon?.glyph;
   if (named && named in glyphs) return "glyph";
+  if (src !== undefined) return "url";
   return plugin.iconFile !== undefined && machineId !== undefined ? "file" : "kind";
 }
 
@@ -138,16 +143,30 @@ function usePluginIconUrl(machineId: string | undefined, plugin: Pick<MachinePlu
   return { url, settled: url !== undefined || failed };
 }
 
-/** Shared artwork for sidebar shortcuts, installed tiles, catalogue cards and details. */
-export function PluginIcon({ machineId, plugin, className }: { machineId?: string; plugin: Pick<MachinePluginStateMsg, "manifest" | "iconFile">; className?: string }) {
-  const source = iconSource(plugin, machineId);
-  const { url, settled } = usePluginIconUrl(machineId, plugin, source === "file" ? plugin.iconFile : undefined);
+/**
+ * Shared artwork for sidebar shortcuts, installed tiles, catalogue cards and details.
+ *
+ * `src` is the fourth caller: a **catalog row**, whose plugin is on no machine yet, so there is no
+ * `iconFile` to read and no manifest glyph to know about. It is a `blob:` URL its caller minted from
+ * bytes it fetched and typed (`registryClient.readCatalogIcon`) -- never a registry URL handed
+ * straight to an `<img>`, which the shipped `img-src 'self' data: blob:` would block anyway. It sits
+ * where the package's icon file sits in the order, and behind the manifest's own glyph for that
+ * source's reason: art this build already has is never fetched.
+ */
+export function PluginIcon({ machineId, plugin, className, src }: { machineId?: string; plugin: Pick<MachinePluginStateMsg, "manifest" | "iconFile">; className?: string; src?: string }) {
+  const source = iconSource(plugin, machineId, src);
+  const fromFile = usePluginIconUrl(machineId, plugin, source === "file" ? plugin.iconFile : undefined);
+  // A supplied URL is already in hand, so it is settled the moment it exists; the file path is the
+  // only one with a read to wait for.
+  const { url, settled } = source === "url" ? { url: src, settled: true } : fromFile;
   const [broken, setBroken] = useState<string>();
   const Icon = pluginIcon(plugin);
   // Which source actually drew, once it is known. Only `"pending"` ever changes on its own, so a
   // capture that waits for no `"pending"` to remain waits for exactly as long as it must -- rather
   // than for a `blob:` image that a glyph-drawn roster is never going to mint.
-  const drawn = source !== "file" ? source : !settled ? "pending" : url !== undefined && broken !== url ? "file" : "failed";
+  const drawn = source === "glyph" || source === "kind"
+    ? source
+    : !settled ? "pending" : url !== undefined && broken !== url ? source : "failed";
   return <span aria-hidden data-cadre-icon={drawn} className={cn(
     "flex shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br text-white shadow-sm ring-1 ring-inset ring-black/10 dark:ring-white/20",
     pluginTone(plugin.manifest), className,
