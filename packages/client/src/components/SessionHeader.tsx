@@ -145,7 +145,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
       <input
         aria-label={t("session.sessionHeader.nameAria")}
         spellCheck={false}
-        className={`-mx-1 min-w-0 flex-1 rounded bg-transparent px-1 text-sm font-medium hover:bg-accent focus:underline ${FOCUS_RING}`}
+        className={`-mx-1 min-w-0 flex-1 rounded bg-transparent px-1 text-base font-semibold tracking-tight hover:bg-accent focus:underline ${FOCUS_RING}`}
         value={name}
         onChange={(e) => setName(e.target.value)}
         onBlur={commitRename}

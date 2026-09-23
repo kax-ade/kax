@@ -1,4 +1,9 @@
+import { choosePluginTarget } from "./components/pluginTarget.js";
+import { chooseGodotPlayDirectory } from "./plugins/godotPlayDirectory.js";
 import React from "react";
+import { addFolder } from "./components/addFolder.js";
+import { focusSyncEnvironment, focusSyncProject, clearSyncFocus, syncFolderProject } from "./plugins/gearZeroSyncTasks.js";
+import { openPlugin } from "./components/openPlugin.js";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
 import { ErrorBoundary, installGlobalErrorReporting } from "./components/ErrorBoundary.js";
@@ -11,6 +16,7 @@ import { adoptConfig, adoptCredentials, configWritesSettled, createSessionStore,
 import { resolveCredentials } from "./store/credentials.js";
 import { selectLocalMachineId, type MachineRow } from "./store/context.js";
 import { createController } from "./store/controller.js";
+import { createRelaySnapshotStore } from "./store/relaySnapshot.js";
 import { bootConnect } from "./store/boot.js";
 import { bootstrapPlatformThemes } from "./theme/platformBootstrap.js";
 import { startI18nBootstrap } from "./i18n/bootstrap.js";
@@ -177,6 +183,16 @@ async function main(): Promise<void> {
      * This is for the person reading a log afterwards, asking why.
      */
     onKeyAccessLog: (line) => { console.warn(`[cadre] ${line}`); },
+    /*
+     * Where a relay context's roster and conversations are remembered, so an outage can still show
+     * them (`store/relaySnapshot.ts`).
+     *
+     * Over `platform.config` - the same seam the settings and the themes go through, so the desktop
+     * writes files under `~/.cadre/gui/` and a browser tab falls back to `localStorage`. The
+     * transcript half is skipped where that store is not `external`, because a tab's whole quota is
+     * about the size of one long conversation.
+     */
+    snapshots: createRelaySnapshotStore(platform.config),
   });
 
   /** One daemon-backed filesystem per machine, shared by the workbench and read-only plugins. */
@@ -211,6 +227,50 @@ async function main(): Promise<void> {
     fileSystemFor: machineFileSystem,
     makeDir: (machineId, path) => controller.makeDir(machineId, path),
     writeFile: (machineId, path, bytes, opts) => controller.writeFile(machineId, path, bytes, opts),
+    chooseGodotDirectory: (identity, signal) => chooseGodotPlayDirectory({ store, controller }, identity, signal),
+    async chooseSyncFolder(identity, flow, environment, signal) {
+      if (!identity.machineId || identity.contextId !== "local" || store.getState().active.contextId !== "local") throw new Error("请切回本机工作区。");
+      const current = () => !signal.aborted && store.getState().active.contextId === identity.contextId;
+      const path = await choosePluginTarget({ link: "project", pluginTitle: "Gear Zero Sync", options: [],
+        contextId: identity.contextId, directory: { machineId: identity.machineId, initialPath: identity.workspacePath } }, signal);
+      if (!path || !current()) return;
+      const state = store.getState();
+      const outcome = await addFolder({ machineId: identity.machineId, path },
+        { projects: [...state.projects.values()], org: state.org, workspaceId: state.active.workspaceId }, controller, async () => false);
+      if (outcome.kind === "cancelled") throw new Error("此目录已属于其他项目。");
+      if (!current()) return;
+      const folder = outcome.kind === "added" ? outcome.path : path;
+      const target = { ...identity, workspacePath: folder, sessionId: undefined };
+      const project = syncFolderProject(folder, path);
+      focusSyncEnvironment(target, environment);
+      const request = focusSyncProject(target, project, flow);
+      let opened;
+      try { opened = await openPlugin({ store }, { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.editor", title: "Gear Zero Sync" },
+        { machineId: identity.machineId, workspacePath: folder }, { contextId: identity.contextId, stillWanted: current }); }
+      finally { if (opened !== "opened") clearSyncFocus(target, request); }
+      if (opened !== "opened" && current()) throw new Error("请从项目列表打开 Gear Zero Sync。");
+    },
+    helpProjectRoots: (identity) => [...store.getState().projects.values()].filter(p => p.machineId === identity.machineId).map(p => p.path),
+    async openHelpProject(identity, path, environment) {
+      if (store.getState().active.contextId !== "local") throw new Error("请切回本机工作区。");
+      const state = store.getState();
+      const outcome = await addFolder({ machineId: identity.machineId, path },
+        { projects: [...state.projects.values()], org: state.org, workspaceId: state.active.workspaceId }, controller, async () => false);
+      if (outcome.kind === "cancelled") throw new Error("此目录已属于其他项目。");
+      if (outcome.kind === "added" && outcome.path !== path) throw new Error("导入目录没有注册为独立项目。");
+      if (store.getState().active.contextId !== "local") throw new Error("项目已导入，请切回本机工作区打开。");
+      focusSyncEnvironment({ ...identity, pluginId: "gear-zero-help", contributionId: "gear-zero-help.delivery", workspacePath: path, sessionId: undefined }, environment);
+      const opened = await openPlugin({ store }, { pluginId: "gear-zero-help", contributionId: "gear-zero-help.delivery", title: "接单交付" },
+        { machineId: identity.machineId, workspacePath: path }, { contextId: identity.contextId });
+      if (opened !== "opened") throw new Error("项目已导入，请从项目列表打开接单交付。");
+    },
+    async openHelpLobby(identity, environment) {
+      const target = { ...identity, pluginId: "gear-zero-help", contributionId: "gear-zero-help.editor", workspacePath: undefined, sessionId: undefined };
+      focusSyncEnvironment(target, environment);
+      const opened = await openPlugin({ store }, { pluginId: target.pluginId, contributionId: target.contributionId, title: "接单助手" },
+        { machineId: identity.machineId }, { contextId: identity.contextId });
+      if (opened !== "opened") throw new Error("请从插件商店打开接单助手。");
+    },
   });
 
   // Built-ins apply immediately; user themes merge in once disk read resolves.

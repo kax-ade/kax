@@ -161,6 +161,7 @@ describe("SessionHeader", () => {
     render(<AppProvider value={{ store, controller }}><SessionHeader session={session} /></AppProvider>);
 
     const input = screen.getByLabelText(/session name/i) as HTMLInputElement;
+    expect(input.className.split(/\s+/)).toEqual(expect.arrayContaining(["text-base", "font-semibold"]));
     fireEvent.change(input, { target: { value: "Refactor scheduler" } });
     fireEvent.blur(input);
     expect(controller.renameSession).toHaveBeenCalledWith("s-1", "Refactor scheduler");

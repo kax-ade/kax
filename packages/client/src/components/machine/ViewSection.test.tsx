@@ -45,7 +45,7 @@ function mount(overrides: Partial<MachineSettingsRoute> = {}) {
     `isDefaultMachineSessionView`), so this leaves the entry genuinely absent rather than explicitly
     default: the same state a machine nobody has configured is in.
   */
-  store.getState().setMachineSessionView(MACHINE, { sort: "activity", window: "7d" });
+  store.getState().setMachineSessionView(MACHINE, { sort: "activity", window: "7d", groupBy: "project", pageSize: 10 });
   store.getState().setMachines([
     { machineId: MACHINE, name: "Studio", online: true, capabilities: [], lastSeenAt: "2026-08-30T00:00:00.000Z" },
   ]);

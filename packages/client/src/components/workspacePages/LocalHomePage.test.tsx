@@ -125,8 +125,9 @@ function mount(options: {
   daemon?: LocalDaemonControls;
   store?: ReturnType<typeof localStore>;
   providers?: MachineProvider[];
+  readProviders?: () => Promise<MachineProvidersSnapshot>;
 } = {}) {
-  const readMachineProviders = vi.fn(async () => snapshot(options.providers ?? []));
+  const readMachineProviders = vi.fn(options.readProviders ?? (async () => snapshot(options.providers ?? [])));
   /*
     The page asks for a verdict on mount, so every case needs one — and answering with the same
     snapshot keeps the ask invisible to the cases that are about something else.
@@ -366,6 +367,78 @@ describe("LocalHomePage", () => {
       */
       await act(async () => { await vi.advanceTimersByTimeAsync(11_000); });
       expect(readMachineProviders.mock.calls.length).toBeGreaterThan(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits for configured agents before warning or recommending an install", async () => {
+    let resolveRead!: (value: MachineProvidersSnapshot) => void;
+    const pending = new Promise<MachineProvidersSnapshot>((resolve) => { resolveRead = resolve; });
+    render(
+      <PlatformProvider value={desktopPlatform()}>
+        <AppProvider value={{
+          store: localStore({
+            capabilities: ["claude", "codex"],
+            unavailable: [{ vendor: "gemini", reason: "Gemini CLI was not found on PATH" }],
+            projects: 1,
+          }),
+          controller: {
+            readMachineProviders: vi.fn(() => pending),
+            probeMachineProviders: vi.fn(async () => snapshot([])),
+          } as unknown as Controller,
+        }}>
+          <LocalDaemonContext.Provider value={daemonAt("running")}>
+            <LocalHomePage />
+          </LocalDaemonContext.Provider>
+        </AppProvider>
+      </PlatformProvider>,
+    );
+    expect(screen.queryByTestId("agent-warning")).toBeNull();
+    expect(screen.queryByLabelText("open the Gemini install instructions")).toBeNull();
+    expect(screen.getByText("Asking this machine what it can run…")).toBeDefined();
+    await act(async () => {
+      resolveRead(snapshot([
+        { ...signedIn("claude"), probe: { state: "pass", route: "cli" } } as MachineProvider,
+        { ...signedOut("codex"), probe: { state: "pass", route: "cli" } } as MachineProvider,
+      ]));
+    });
+    await waitFor(() => expect(screen.getByLabelText("start a new chat on this machine")).toBeDefined());
+    expect(screen.queryByTestId("agent-warning")).toBeNull();
+  });
+
+  it("reports an initial provider read failure and lets the reader retry", async () => {
+    const readProviders = vi.fn(async (): Promise<MachineProvidersSnapshot> => {
+      throw new Error("provider read timed out");
+    });
+    mount({ store: localStore({ capabilities: ["codex"], projects: 1 }), readProviders });
+    await screen.findByText("Could not check the agents on this machine.");
+    expect(screen.queryByTestId("agent-warning")).toBeNull();
+    let resolveRetry!: (value: MachineProvidersSnapshot) => void;
+    readProviders.mockImplementation(() => new Promise((resolve) => { resolveRetry = resolve; }));
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByText("Asking this machine what it can run…")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await act(async () => resolveRetry(snapshot([
+      { ...signedOut("codex"), probe: { state: "pass", route: "cli" } } as MachineProvider,
+    ])));
+    await screen.findByLabelText("start a new chat on this machine");
+    expect(screen.queryByText("Could not check the agents on this machine.")).toBeNull();
+  });
+
+  it("keeps the initial read error visible during background polling", async () => {
+    vi.useFakeTimers();
+    try {
+      const readProviders = vi.fn(async (): Promise<MachineProvidersSnapshot> => {
+        throw new Error("provider read timed out");
+      });
+      mount({ store: localStore({ capabilities: ["codex"] }), readProviders });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByRole("alert").textContent).toBe("Could not check the agents on this machine.");
+      readProviders.mockImplementation(() => new Promise(() => {}));
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_001); });
+      expect(screen.getByRole("alert").textContent).toBe("Could not check the agents on this machine.");
+      expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
     } finally {
       vi.useRealTimers();
     }

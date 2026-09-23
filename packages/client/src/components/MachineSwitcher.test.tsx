@@ -6,16 +6,26 @@ import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { emptyContext } from "../store/context.js";
-import { ProjectSwitcher } from "./ProjectSwitcher.js";
+import { MachineSwitcher } from "./MachineSwitcher.js";
 
 /**
- * Only the calls these tests make are real; the rest of the surface is never reached.
+ * **`Add project…` and the workspace-level items, in the control that owns them now.**
  *
- * `addDaemonProject`, not `addProject`: the local dialog registers the folder through `addFolder`
- * now (design 2026-08-21 D13), which awaits the daemon's answer rather than firing a command at it.
- * `addProject` is kept on the stub so the assertions that the *old* route is not taken can still be
- * made - a dialog that fell back to it would otherwise look like a pass.
+ * These cases were `ProjectSwitcher.test.tsx` until the 2026-09-12 inversion deleted that component.
+ * Nothing about the *flows* moved -- the dialog, its machine picker, its org/local branch and its
+ * focus restore are all unchanged -- so the cases are re-pointed rather than rewritten: a project is
+ * added **to a machine**, and `MachineSwitcher` is the control that names one.
+ *
+ * What did **not** come across, and why:
+ *
+ * - Anything about *selecting a project*. There is no project list here and no project selection
+ *   anywhere: `activeProjectKey` is derived from the focused editor tab now (design §2), so "picking
+ *   a project scopes the list" and "the trigger names the project" describe a control that does not
+ *   exist. The trigger names the machine, and that is `MachineSwitcher`'s own business.
+ * - `Project settings…` and the rename that reached the old trigger's label. Both went the other
+ *   way, down onto the project heading, and are covered in `ProjectActions.test.tsx`.
  */
+
 function stubController(createOrgProject?: Controller["createOrgProject"]): Controller {
   return {
     addProject: vi.fn(),
@@ -75,32 +85,41 @@ function seedRelayContext(
 }
 
 function mount(store = createSessionStore(), controller = stubController()) {
-  render(<AppProvider value={{ store, controller }}><ProjectSwitcher /></AppProvider>);
+  render(<AppProvider value={{ store, controller }}><MachineSwitcher /></AppProvider>);
   return { store, controller };
 }
 
 async function openAddProject(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByLabelText("active workspace"));
+  await user.click(screen.getByLabelText("Switch machine"));
   await user.click(screen.getByRole("menuitem", { name: "add project" }));
 }
 
-// `activeProjectKey` is persisted, so one test's selection would be the next test's start state.
+// `activeMachineId` is persisted, so one test's selection would be the next test's start state.
 beforeEach(() => localStorage.clear());
 
-describe("ProjectSwitcher add project", () => {
-  // Behaviour, not DOM composition: the item must sit after the project entries and be reachable
+describe("MachineSwitcher add project", () => {
+  // Behaviour, not DOM composition: the item must sit after the machine entries and be reachable
   // from the keyboard. Asserting the exact menuitem array instead breaks on any harmless addition
   // while proving nothing about reachability.
   it("puts Add project after the entries, reachable by keyboard", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
+    store.getState().setMachines([{ machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" }]);
     store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
     mount(store);
 
-    screen.getByLabelText("active workspace").focus();
+    screen.getByLabelText("Switch machine").focus();
     await user.keyboard("{Enter}");
-    // One entry, then Project settings, then Workspace settings, then Add project. Invite people is
-    // not in the way here: this is a local context, which has no workspace to invite anybody to.
+    /*
+      One machine entry, then Machine settings, then Workspace settings, then Add project. Invite
+      people is not in the way here: this is a local context, which has no workspace to invite
+      anybody to.
+
+      The `Group by` / `Sort by` / `Show` rows in between are deliberately **not** counted. They are
+      a `radiogroup` of plain buttons rather than menu items, so Radix's roving focus steps straight
+      past them -- which is the property that lets a reader arrow down to a command without walking
+      through nine settings on the way.
+    */
     await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
     expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "add project" }));
     // Spec §10.3: a distinct item, separated from the entries above it.
@@ -111,13 +130,13 @@ describe("ProjectSwitcher add project", () => {
     expect(await screen.findByRole("dialog")).toBeDefined();
   });
 
-  // The menu is the only entry point now, so it must open with nothing registered - otherwise a
+  // The menu is the only entry point now, so it must open with nothing enrolled at all - otherwise a
   // fresh install has no way to register a first project.
-  it("opens with no projects at all", async () => {
+  it("opens with no machines at all", async () => {
     const user = userEvent.setup();
     mount();
 
-    const trigger = screen.getByLabelText("active workspace");
+    const trigger = screen.getByLabelText("Switch machine");
     expect(trigger.hasAttribute("disabled")).toBe(false);
     await user.click(trigger);
 
@@ -258,7 +277,7 @@ describe("ProjectSwitcher add project", () => {
     seedRelayContext(store, undefined);
     const { controller } = mount(store);
 
-    await user.click(screen.getByLabelText("active workspace"));
+    await user.click(screen.getByLabelText("Switch machine"));
     const item = screen.getByRole("menuitem", { name: "add project" });
     expect(item.getAttribute("data-disabled")).not.toBeNull();
     expect(item.textContent).toMatch(/loading workspaces/i);
@@ -309,7 +328,7 @@ describe("ProjectSwitcher add project", () => {
     seedRelayContext(store, orgTree(), "w-gone");
     mount(store);
 
-    await user.click(screen.getByLabelText("active workspace"));
+    await user.click(screen.getByLabelText("Switch machine"));
 
     expect(screen.queryByRole("menuitem", { name: "add project" })).toBeNull();
   });
@@ -321,7 +340,7 @@ describe("ProjectSwitcher add project", () => {
     seedRelayContext(store, orgTree("viewer"));
     mount(store);
 
-    await user.click(screen.getByLabelText("active workspace"));
+    await user.click(screen.getByLabelText("Switch machine"));
 
     expect(screen.queryByRole("menuitem", { name: "add project" })).toBeNull();
   });
@@ -384,84 +403,9 @@ describe("ProjectSwitcher add project", () => {
     expect(screen.getByRole("dialog")).toBeDefined();
   });
 
-  /*
-    Project settings, which is the switcher's job for the same reason every other project-level
-    action is: this menu is where they live.
-
-    The item is offered whenever there is a project to configure, **including a local folder**, whose
-    one page explains why it has no name of its own. Gating it on a relay project would leave the
-    local case with a settings surface that exists and cannot be reached, and a reader with no answer
-    to "why can I not rename this".
-
-    Held outside the menu content, like every other dialog here: Radix unmounts that content the
-    moment an item is selected, so state owned inside it dies in the same tick it is set.
-  */
-  it("opens project settings for the active project, seeded with its name", async () => {
-    const user = userEvent.setup();
-    const store = createSessionStore();
-    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
-    mount(store);
-
-    await user.click(screen.getByLabelText("active workspace"));
-    await user.click(screen.getByRole("menuitem", { name: "project settings" }));
-
-    const nav = await screen.findByLabelText("project settings sections");
-    expect(nav.textContent).toContain("cadre");
-    expect((screen.getByLabelText("project name") as HTMLInputElement).value).toBe("cadre");
-  });
-
-  /*
-    The rename, end to end through the model the whole window reads.
-
-    Mounting the modal alone cannot prove this. `renameOrgProject` refetches the org tree and nothing
-    else -- there is no local patch anywhere -- so "the new name appears" is a claim about
-    `useChatListModel` re-deriving `entries`/`active` from the store, and about every label being
-    taken from that entry rather than kept beside it. The stub therefore does what the real controller
-    does (write, then land a fresh tree) and the assertion is on the switcher's own subtitle, which
-    the settings page never touches.
-  */
-  it("relay context: a rename reaches the switcher's own label", async () => {
-    const user = userEvent.setup();
-    const store = createSessionStore();
-    const withProject = (name: string): OrgTree => ({
-      workspaces: [{
-        workspaceId: "w-1", name: "Core", role: "owner", createdAt: "2026-06-25T00:00:00.000Z",
-        projects: [{ projectId: "op-1", workspaceId: "w-1", name, createdAt: "2026-06-25T00:00:00.000Z", checkouts: [] }],
-      }],
-    });
-    seedRelayContext(store, withProject("cadre"), "w-1");
-    const renameOrgProject = vi.fn(async (projectId: string, name: string) => {
-      // What `refreshOrgTree` does after the relay answers, and the only thing that does.
-      act(() => { store.getState().setOrgTree(withProject(name), SERVER_ID); });
-    });
-    mount(store, { ...stubController(), renameOrgProject } as unknown as Controller);
-
-    // The project *is* the trigger's line now, so a rename is visible without opening anything.
-    expect(screen.getByLabelText("active workspace").textContent).toContain("cadre");
-
-    await user.click(screen.getByLabelText("active workspace"));
-    await user.click(screen.getByRole("menuitem", { name: "project settings" }));
-    const field = await screen.findByLabelText("project name");
-    await user.clear(field);
-    await user.type(field, "Ledger");
-    await user.click(screen.getByLabelText("rename project"));
-
-    await waitFor(() => expect(renameOrgProject).toHaveBeenCalledWith("op-1", "Ledger"));
-    await waitFor(() => expect(screen.getByLabelText("active workspace").textContent).toContain("Ledger"));
-    // And the page that did it agrees, from the same entry rather than from what was typed.
-    expect(screen.getByLabelText("project settings sections").textContent).toContain("Ledger");
-  });
-
-  it("offers no project settings when there is no project", async () => {
-    const user = userEvent.setup();
-    mount();
-
-    await user.click(screen.getByLabelText("active workspace"));
-    expect(screen.queryByRole("menuitem", { name: "project settings" })).toBeNull();
-  });
-
   // The dialog opens from a dropdown item that unmounts in the same tick, so Radix's focus restore
-  // aims at a removed node and can drop focus on <body>.
+  // aims at a removed node and can drop focus on <body>. Carried over from `ProjectSwitcher`, where
+  // it was found the hard way, along with the `requestAnimationFrame` that answers it.
   it("returns focus to the switcher trigger when the dialog closes", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
@@ -472,6 +416,6 @@ describe("ProjectSwitcher add project", () => {
     await screen.findByRole("dialog");
     await user.click(screen.getByRole("button", { name: /^Cancel$/ }));
 
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("active workspace")));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Switch machine")));
   });
 });

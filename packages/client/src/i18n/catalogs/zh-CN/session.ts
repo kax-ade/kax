@@ -9,6 +9,7 @@ export const session = {
     composerNotLoaded:
       "守护进程尚未向此客户端报告这个会话，因此没有可发送的去处。一旦该会话被报告，输入框就会恢复可用。",
     composerObserver: "你在此会话中是观察者。如果需要发送消息，所有者可以将你设为协作者。",
+    composerRelayOffline: "中继网络已断开，此会话为只读。你看到的是中继最后一次响应时的内容。",
     observerNoTakeover: "你在这台机器上的角色是观察者，因此无法接管此会话。所有者可以将你设为协作者。",
     takeKeyboardTitle: "要从 {{name}} 手中接过键盘吗？",
     takeKeyboardBody:
@@ -90,6 +91,29 @@ export const session = {
   chatList: {
     sectionAria: "对话",
     heading: "对话",
+    pinnedPluginsHeading: "插件",
+    pinnedPluginsAria: "已置顶的插件",
+    pinnedSessionsHeading: "会话",
+    pinnedSessionsAria: "已置顶的会话",
+    pinnedBandTitle: "已置顶",
+    pinPlugin: "置顶插件",
+    unpinPlugin: "取消置顶插件",
+    pinProject: "置顶项目",
+    unpinProject: "取消置顶项目",
+    projectMenuAria: "{{name}} 的操作",
+    sessionCardAria: "{{title}} 的详情",
+    loadMore_one: "还有 1 个对话",
+    loadMore_other: "还有 {{count}} 个对话",
+    loadMoreAria_one: "在 {{name}} 中再显示 1 个对话",
+    loadMoreAria_other: "在 {{name}} 中再显示 {{count}} 个对话",
+    projectCardAria: "{{name}} 的详情",
+    editProject: "编辑项目",
+    healthOffline: "离线",
+    healthSignIn: "请登录",
+    newChatIn: "在 {{name}} 中新建对话",
+    sessionCount_one: "{{count}} 个会话",
+    sessionCount_other: "{{count}} 个会话",
+    inProject: "位于 {{name}}",
     categoryOnline: "在线",
     categoryOnlineAria: "在线机器",
     categoryOffline: "离线",
@@ -145,6 +169,8 @@ export const session = {
     sessionMenuTitle: "更多操作",
     archive: "归档",
     unarchive: "取消归档",
+    archivedCount_one: "1 个已归档",
+    archivedCount_other: "{{count}} 个已归档",
     archiveSessionAria: "归档会话 {{title}}",
     unarchiveSessionAria: "取消归档会话 {{title}}",
     delete: "删除",
@@ -386,8 +412,6 @@ export const session = {
   },
 
   shells: {
-    boardRunning_one: "{{count}} 个后台命令运行中",
-    boardRunning_other: "{{count}} 个后台命令运行中",
     boardDone_one: "{{count}} 个后台命令已结束",
     boardDone_other: "{{count}} 个后台命令已结束",
     running_one: "{{count}} 个后台命令运行中",
@@ -424,7 +448,6 @@ export const session = {
   },
 
   mcp: {
-    stripAria: "MCP 服务器",
     connected_one: "{{count}} 个 MCP 服务器已连接",
     connected_other: "{{count}} 个 MCP 服务器已连接",
     broken_one: "{{count}} 个失败",

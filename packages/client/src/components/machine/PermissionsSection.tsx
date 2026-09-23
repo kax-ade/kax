@@ -12,6 +12,7 @@ import {
 } from "../../relay/permissions.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { UserCard } from "../UserCard.js";
+import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "../relayOffline.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 
 /**
@@ -49,6 +50,17 @@ export function PermissionsSection({
   const [notOwner, setNotOwner] = useState(false);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  /**
+   * Every write on this page is a relay HTTP call (`relay/permissions.ts`), so an outage locks the
+   * lot — folded into one value rather than added to each control, so a control added later cannot
+   * be the one that was forgotten.
+   *
+   * `busy` is the other half and stays: a write in flight and an unreachable relay both mean "not
+   * now", and the tooltip below distinguishes them.
+   */
+  const relayOffline = useRelayOffline();
+  const locked = busy || relayOffline;
+  const lockTitle = relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : undefined;
 
   const reload = useCallback(async () => {
     if (!server) return;
@@ -160,7 +172,8 @@ export function PermissionsSection({
           <input
             type="checkbox"
             checked={permissions.shared}
-            disabled={busy}
+            disabled={locked}
+            title={lockTitle}
             onChange={(event) =>
               void run(() =>
                 writeMachineSharing(
@@ -198,7 +211,8 @@ export function PermissionsSection({
                 // Disabled rather than hidden when the machine is in no workspace: the grid is real
                 // and is what the machine would use if it were ever moved into one, so showing it
                 // greyed says more than an empty space.
-                disabled={busy || !inWorkspace}
+                disabled={locked || !inWorkspace}
+                title={lockTitle}
                 options={PERMISSIONS}
                 onChange={(next) =>
                   void run(() =>
@@ -250,7 +264,8 @@ export function PermissionsSection({
                 <PermissionSelect
                   label={t("machine.permissions.personAria", { name: user.displayName })}
                   value={user.grant ?? "inherit"}
-                  disabled={busy}
+                  disabled={locked}
+                  title={lockTitle}
                   options={SETTINGS}
                   onChange={(next) =>
                     void run(() =>
@@ -316,12 +331,15 @@ function PermissionSelect<T extends MachinePermissionSetting>({
   value,
   options,
   disabled,
+  title,
   onChange,
 }: {
   label: string;
   value: T;
   options: readonly T[];
   disabled: boolean;
+  /** Why it is disabled, when there is a reason worth hovering for. */
+  title?: string;
   onChange: (next: T) => void;
 }) {
   const t = useT();
@@ -330,7 +348,9 @@ function PermissionSelect<T extends MachinePermissionSetting>({
       {/* `size="xs"`: one row of the grid is a role, a permission and nothing else, so the control
           is the inline kind rather than a form field. The wire values are the enum and never move;
           only `PERMISSION_LABELS` is translated. */}
-      <SelectTrigger size="xs" className="shrink-0 disabled:opacity-60" aria-label={label}>
+      {/* On the trigger, not the root: `Select` is not a DOM element, so a `title` handed to it
+          would land nowhere. */}
+      <SelectTrigger size="xs" className="shrink-0 disabled:opacity-60" aria-label={label} title={title}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>

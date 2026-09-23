@@ -430,7 +430,12 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
   // is why it reads the entry rather than the row's own `machineId`. The picker's items come from
   // the same keys, and a Radix select handed a value no item carries does not merely display it
   // wrong -- it clears the value and reports the clear as an edit (`ui/select.tsx`).
-  const machineId = known(chosenMachineId) ?? known(preferredMachineId) ?? known(activeSession?.machineId) ?? known(localMachineId)
+  // With no chat in front, a shared workspace's active project names a machine as surely as a chat
+  // would -- when its checkouts all live on one. Only there: in the local context it is this box.
+  const projectMachines = [...new Set(projectTargets.map((target) => target.machineId))];
+  const projectMachineId = contextId !== "local" && projectMachines.length === 1 ? projectMachines[0] : undefined;
+  const machineId = known(chosenMachineId) ?? known(preferredMachineId) ?? known(activeSession?.machineId)
+    ?? known(projectMachineId) ?? known(localMachineId)
     ?? [...machineRows].find(([, row]) => row.online !== false)?.[0] ?? machineIds[0];
   const machine = machineId ? machineRows.get(machineId) : undefined;
   const isThisBox = machineId !== undefined && machineId === localMachineId;
@@ -444,6 +449,17 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
   const unavailable = localUnavailable && isThisBox;
   const connectionError = isThisBox ? localError : undefined;
   const plugins = machine?.plugins ?? APP_CATALOG;
+  /*
+    Whether an app-level plugin can be installed *here*. App-level plugins run in this window, not
+    on any machine, so one only a remote roster advertises is one this build cannot run -- listing
+    it is honest, offering to install it is not. Machine plugins install on the page's machine and
+    are gated on `writable` instead.
+  */
+  const localCatalog = localMachineId === undefined ? undefined : localRows?.get(localMachineId)?.plugins;
+  // The catalog is a parameter so a click can pass the store's current one rather than this paint's.
+  const installableHere = (plugin: PluginState, catalog = localCatalog) => !appOnly(plugin)
+    || APP_CATALOG.some((local) => local.manifest.id === plugin.manifest.id)
+    || (catalog ?? []).some((local) => local.manifest.id === plugin.manifest.id);
   // Which Node the daemon would run a service with, from its last `machine.node.result`. Absent
   // until the read below lands; absent never reads as "no Node".
   const nodeRuntime = machine?.nodeRuntime;
@@ -551,8 +567,8 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
     through `read`. The roster's arrival is the evidence the failure is stale.
   */
   useEffect(() => {
-    if (plugins !== undefined) setError(undefined);
-  }, [plugins]);
+    if (machine?.plugins !== undefined) setError(undefined);
+  }, [machine?.plugins]);
 
   /** One machine's row as this page sees it: the active context's, else this box's. See the union above. */
   function machineRowNow(current: ReturnType<typeof store.getState>, id: string) {
@@ -581,17 +597,24 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
     if (current.active.contextId !== contextId) return;
     const currentPlugin = machineId ? machineRowNow(current, machineId)?.plugins?.find((plugin) => plugin.manifest.id === pluginId) : undefined;
     const actionablePlugin = currentPlugin ?? APP_CATALOG.find((plugin) => plugin.manifest.id === pluginId);
-    if (!actionablePlugin) return;
     if (!installed) {
       current.setPluginInstalled(pluginId, false);
       return;
     }
+    if (!actionablePlugin) return;
     if (appOnly(actionablePlugin)) {
+      const localNow = selectLocalMachineId(current);
+      if (!installableHere(actionablePlugin, localNow === undefined ? undefined : current.contexts.get("local")?.machines.get(localNow)?.plugins)) return;
       if (!isPluginInstalled(current.installedPlugins, pluginId)) current.setPluginInstalled(pluginId, true);
       store.getState().setAppPluginEnabled(pluginId, enabled);
       return;
     }
-    if (!currentPlugin || !machineId || !machineWritableNow(current) || machineRowNow(current, machineId)?.online === false) return;
+    // Liveness follows the route, as `offline` does: this box's writes go over the local socket, so
+    // the relay's presence record for it is not the one to ask -- `machineWritableNow` already
+    // asked that connection.
+    const bridgedNow = current.active.contextId !== "local" && machineId === selectLocalMachineId(current);
+    if (!currentPlugin || !machineId || !machineWritableNow(current)
+      || (!bridgedNow && machineRowNow(current, machineId)?.online === false)) return;
     const action: PluginAction = !enabled ? "disable" : isInstalled(currentPlugin) ? "enable" : "install";
     const mine = generation.current;
     setPendingActions((current) => new Map(current).set(pluginId, action));
@@ -631,7 +654,7 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
     const hasProject = contributionOffered(plugin, editor.id, "project", store.getState().installedPlugins)
       && projectTargets.some((target) => target.machineId === machineId
         && contributionAvailability(store.getState(), action, { machineId, workspacePath: target.workspacePath }) === undefined);
-    const known = !hasProject && activeSession?.machineId === machineId
+    const known = contributionScope(plugin.manifest, editor.id)?.max !== "machine" && !hasProject && activeSession?.machineId === machineId
       ? { machineId, workspacePath: activeSession.cwd || undefined, sessionId: activeSession.sessionId }
       : { machineId };
     try {
@@ -736,8 +759,11 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
     && plugin.manifest.contributions.some((contribution) => contribution.kind === "service" && (contribution.runtime ?? "node") === "node");
 
   const actionButtons = (plugin: PluginState) => {
-    const editor = editorOf(plugin);
+    const editors = plugin.manifest.contributions.filter((c): c is Extract<Contribution, { kind: "editor" }> => c.kind === "editor");
+    const editor = editors[0];
+    const zeroPlugin = ["gear-zero-sync", "gear-zero-help"].includes(plugin.manifest.id);
     const busy = busyIds.has(plugin.manifest.id);
+    const locallyAvailable = installableHere(plugin);
     const installed = isInstalled(plugin);
     const pending = pendingActions.get(plugin.manifest.id);
     const action = installed ? "uninstall" : "install";
@@ -753,28 +779,34 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
     // the active project's checkouts on this machine (project level) -- the resolver asks which.
     const state = store.getState();
     const sessionMatches = activeSession !== undefined && activeSession.machineId === machineId;
-    const withChat = machineId !== undefined && sessionMatches && editor !== undefined && contributionOffered(plugin, editor.id, "session", store.getState().installedPlugins)
-      && contributionAvailability(state, { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title },
-        { machineId, workspacePath: activeSession.cwd || undefined, sessionId: activeSession.sessionId }) === undefined;
-    const forProject = machineId !== undefined && editor !== undefined && contributionOffered(plugin, editor.id, "project", store.getState().installedPlugins)
-      && projectTargets.some((target) => target.machineId === machineId && contributionAvailability(state,
-        { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title }, { machineId, workspacePath: target.workspacePath }) === undefined);
-    const canOpen = openable && !offline && !busy && editor !== undefined && (withChat || forProject);
+    // Opening goes over the active context, so it needs that context's row for this machine, up.
+    const canOpen = openable && !offline && !busy;
+    const openButtons = editors.map((entry) => {
+      // Help delivery is opened from the accepted task's local project.
+      if (plugin.manifest.id === "gear-zero-help" && entry.id === "gear-zero-help.delivery") return null;
+      const action = { pluginId: plugin.manifest.id, contributionId: entry.id, title: entry.title };
+      const offered = (level: "machine" | "project" | "session") => contributionOffered(plugin, entry.id, level, state.installedPlugins);
+      const withChat = machineId !== undefined && sessionMatches && offered("session")
+        && contributionAvailability(state, action, { machineId, workspacePath: activeSession.cwd || undefined, sessionId: activeSession.sessionId }) === undefined;
+      const forProject = machineId !== undefined && offered("project")
+        && projectTargets.some((target) => target.machineId === machineId && contributionAvailability(state, action, { machineId, workspacePath: target.workspacePath }) === undefined);
+      const forMachine = machineId !== undefined && offered("machine")
+        && contributionAvailability(state, action, { machineId }) === undefined;
+      if (!canOpen || !(withChat || forProject || forMachine)) return null;
+      return <Button key={entry.id} size="sm" variant="default" className="h-7 rounded-full px-3 text-xs"
+        aria-label={zeroPlugin ? `Open ${plugin.manifest.name}` : t("workspace.pluginStore.openAria", { plugin: editors.length > 1 ? entry.title : plugin.manifest.name })}
+        onClick={() => void openEditor(plugin, entry)}>
+        {zeroPlugin ? "Open" : editors.length > 1 ? entry.title : t("workspace.pluginStore.open")}
+      </Button>;
+    });
     return (
       <>
-        {canOpen ? (
-          <Button size="sm" variant="default"
-            className="h-7 rounded-full px-3 text-xs"
-            aria-label={t("workspace.pluginStore.openAria", { plugin: plugin.manifest.name })}
-            onClick={() => void openEditor(plugin, editor)}>
-            {t("workspace.pluginStore.open")}
-          </Button>
-        ) : null}
+        {openButtons}
         <Button
           size="sm"
           variant={installed ? "outline" : "default"}
           className={cn("h-7 rounded-full px-3 text-xs", installed && "bg-zinc-200 text-zinc-800 shadow-none hover:bg-zinc-300 hover:text-zinc-900 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700 dark:hover:text-zinc-100")}
-          disabled={busy || (!installed && !appOnly(plugin) && (!writable || offline))}
+          disabled={busy || (!installed && (!locallyAvailable || (!appOnly(plugin) && (!writable || offline))))}
           aria-label={actionAria}
           aria-busy={busy}
           onClick={() => void setInstalled(plugin.manifest.id, !installed)}
@@ -784,7 +816,7 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
         {installed && (!isEnabled(plugin) || editor === undefined) ? (
           <Button size="sm" variant={isEnabled(plugin) ? "outline" : "default"}
             className={cn("h-7 rounded-full px-3 text-xs", isEnabled(plugin) && "bg-zinc-200 text-zinc-800 shadow-none hover:bg-zinc-300 hover:text-zinc-900 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700 dark:hover:text-zinc-100")}
-            disabled={busy || (!appOnly(plugin) && (!writable || offline))}
+            disabled={busy || !locallyAvailable || (!appOnly(plugin) && (!writable || offline))}
             aria-busy={busy && (pending === "disable" || pending === "enable")}
             aria-label={t(isEnabled(plugin) ? "workspace.pluginStore.disableAria" : "workspace.pluginStore.enableAria", { plugin: plugin.manifest.name })}
             onClick={() => void setInstalled(plugin.manifest.id, !isEnabled(plugin), true)}>
@@ -1061,6 +1093,7 @@ function PluginStoreContent({ preferredMachineId, localUnavailable = false, loca
 
               {selected.enabled
                 && editorOf(selected) !== undefined
+                && editorOf(selected)?.scope.min !== "machine"
                 && activeSession?.machineId !== machineId ? (
                   <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.openHint", { machine: machineName })}</p>
                 ) : null}

@@ -1159,4 +1159,40 @@ describe("project command ownership", () => {
     expect(transport.send({ type: "worktree.list", projectId: "p" })).toBe(true);
     await transport.close();
   });
+
+  /**
+   * A factory that answers for **one** machine and leaves the rest to the pool.
+   *
+   * The shape the offline mode needs: the box the user is sitting at is dialled over loopback while
+   * every other member stays a `RelayTransportClient`. A factory obliged to answer for every machine
+   * would have to build relay clients itself, duplicating the option plumbing in `createClient` and
+   * drifting from it.
+   */
+  it("falls through to the default client when the factory declines", async () => {
+    const asked: string[] = [];
+    const mine = new FakeRelayClient("m-mine");
+    const transport = new MultiMachineTransport({
+      relayUrl: "http://relay.test",
+      identity: { userId: "u-1", ...generateSigningKeyPair() },
+      clientHello: { userId: "u-1", name: "User One" },
+      clientFactory: (machineId) => {
+        asked.push(machineId);
+        return machineId === "m-mine" ? mine : undefined;
+      },
+      // The declined machine reaches the real `RelayTransportClient`, whose challenge fails against
+      // this relay - and a *recorded dial failure* is the only proof it was really built rather
+      // than skipped. `connectedMachines()` alone cannot tell those apart.
+      fetchImpl: (async () => ({ ok: false, status: 500, json: async () => ({}) })) as unknown as MultiMachineTransportOptions["fetchImpl"],
+      log: () => undefined,
+    });
+
+    await transport.addMachine("m-mine");
+    await transport.addMachine("m-theirs");
+
+    expect(asked).toEqual(["m-mine", "m-theirs"]);
+    expect(transport.connectedMachines()).toEqual(["m-mine"]);
+    expect(mine.sent).toContainEqual({ type: "client.hello", userId: "u-1", name: "User One" });
+    expect(transport.machineDialFailure("m-theirs")).toBeDefined();
+    await transport.close();
+  });
 });

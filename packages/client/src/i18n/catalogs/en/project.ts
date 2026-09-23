@@ -129,6 +129,45 @@ export const project = {
     unnamed: "{{name}} is a folder on a machine rather than a project in this workspace, so it is named after its directory. Add it to the workspace to give it a name of its own.",
   },
 
+  /**
+   * The window's scope selector, which names the **machine** the sidebar is showing.
+   *
+   * It replaced the project switcher in this slot (design 2026-09-12). The project moved down into
+   * the list as a group heading, because a project is the axis a reader navigates *by* and a machine
+   * is the axis they switch *between* -- and the old arrangement had those two exactly backwards, so
+   * a single-machine user got one heading over an undifferentiated list while the structure that
+   * would have organised it was folded away inside a dropdown.
+   *
+   * The list preferences live in this menu for the same reason: the machine row they used to sit on
+   * (`MachineRowMenu`) no longer exists, and they are per machine, so this is the one control that
+   * knows which machine they apply to.
+   */
+  machineSwitcher: {
+    trigger: "Switch machine",
+    selectMachineAria: "show {{name}}",
+    noMachines: "No machines yet",
+    notConnected: "Not connected",
+    online: "online",
+    offline: "offline",
+    groupBy: "Group by",
+    groupByProject: "Project",
+    groupByFolder: "Folder",
+    /** Says what the two readings actually differ on, which the two words alone do not. */
+    groupByHint: "A project folds in every worktree cut from it.",
+    sortBy: "Sort by",
+    sortActivity: "Last response",
+    sortCreated: "Date created",
+    show: "Show",
+    /**
+     * How many rows a heading draws before it offers the rest.
+     *
+     * Named for the batch rather than for a page, because there are no pages: nothing is hidden that
+     * one click does not reveal, and there is nothing to go back to.
+     */
+    batch: "Load in batches of",
+    machineSettings: "Machine settings…",
+    newChat: "New chat",
+  },
   projectSwitcher: {
     triggerAria: "active project",
     noProject: "No project",

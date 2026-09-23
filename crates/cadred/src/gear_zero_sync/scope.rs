@@ -20,6 +20,10 @@ pub struct Scope {
 }
 
 impl Scope {
+    fn upload_blocked(&self, state: &State) -> bool {
+        matches!(state.action.as_str(), "upload" | "push") && self.rules.require_upload().is_err()
+    }
+
     pub fn manifest(&self) -> Value {
         json!({"version":1,"gitignores":self.rules.files,"excludedPaths":self.excluded_paths})
     }
@@ -53,6 +57,7 @@ impl Router {
                 // saved. Accept only the complete, already prepared result.
                 if scope.confirmed
                     && !scope.conflict
+                    && !scope.upload_blocked(state)
                     && op.join("prepared.json").exists()
                     && op.join("merged").is_dir()
                     && project::scan_scoped(
@@ -90,14 +95,12 @@ impl Router {
             load(&metadata_path)?
         } else if let Some(binding) = &state.binding {
             let game = text(binding, "gameId")?.to_owned();
+            let source_route = assistance::route(
+                binding,
+                &format!("/games/{game}/source?scopeVersion=1&metadataOnly=true"),
+            );
             let value = self
-                .source_api(
-                    dir,
-                    state,
-                    "GET",
-                    &format!("/games/{game}/source?scopeVersion=1&metadataOnly=true"),
-                    None,
-                )
+                .source_api(dir, state, "GET", &source_route, None)
                 .await?;
             if value["scopeVersion"] != 1 {
                 return Err(fail(
@@ -151,7 +154,7 @@ impl Router {
                     && scope.rules == scope.local
                     && scope.rules == scope.cloud));
         self.scope_paths(root, state, &metadata, &mut scope)?;
-        if state.action == "upload" && !scope.excluded_paths.is_empty() {
+        if matches!(state.action.as_str(), "upload" | "push") && !scope.excluded_paths.is_empty() {
             scope.confirmed = false;
         }
         state.scope = Some(scope);
@@ -170,12 +173,24 @@ impl Router {
         metadata: &mut Value,
         scope: &mut Scope,
     ) -> Result<()> {
+        if scope.upload_blocked(state) {
+            return Ok(());
+        }
         let Some(binding) = &state.binding else {
             return Ok(());
         };
-        let game = text(binding, "gameId")?.to_owned();
-        if metadata["paths"].as_array().is_some_and(|paths| paths.len() > 100000) {
-            return Err(fail("SOURCE_LIMIT", "云端目录超过 100000 个路径，请先整理项目。"));
+        let source_route = assistance::route(
+            binding,
+            &format!("/games/{}/source", text(binding, "gameId")?),
+        );
+        if metadata["paths"]
+            .as_array()
+            .is_some_and(|paths| paths.len() > 100000)
+        {
+            return Err(fail(
+                "SOURCE_LIMIT",
+                "云端目录超过 100000 个路径，请先整理项目。",
+            ));
         }
         while !scope.conflict {
             let mut matcher = ignore::Matcher::new(&scope.rules)?;
@@ -210,7 +225,7 @@ impl Router {
                 .cloned()
                 .chain(candidates.iter().cloned())
                 .collect();
-            let response = self.source_api(dir, state, "POST", &format!("/games/{game}/source"),
+            let response = self.source_api(dir, state, "POST", &source_route,
                 Some(json!({"commitId":scope.head,"sourceIgnore":scope.manifest(),"metadataOnly":true,"rulePaths":requested}))).await?;
             if response["head"].as_str() != scope.head.as_deref() || response["scopeVersion"] != 1 {
                 return Err(fail("SOURCE_CHANGED", "云端规则与固定版本不一致。"));
@@ -273,7 +288,7 @@ impl Router {
     }
 
     fn reentered_rules(&self, root: &Path, state: &State, scope: &mut Scope) -> Result<()> {
-        if scope.conflict {
+        if scope.conflict || scope.upload_blocked(state) {
             return Ok(());
         }
         let visible = Rules::read_guided(root, &state.build, &state.source_paths, &scope.rules)?;
@@ -308,6 +323,12 @@ impl Router {
         scope: &mut Scope,
     ) -> Result<()> {
         if scope.conflict {
+            return Ok(());
+        }
+        if scope.upload_blocked(state) {
+            scope.confirmed = false;
+            scope.excluded_paths.clear();
+            scope.added_paths.clear();
             return Ok(());
         }
         let mut current = ignore::Matcher::new(&scope.rules)?;
@@ -401,6 +422,9 @@ impl Router {
         } else {
             if scope.conflict {
                 return Err(fail("IGNORE_CHOICE", "请先解决规则冲突，再确认范围。"));
+            }
+            if matches!(state.action.as_str(), "upload" | "push") {
+                scope.rules.require_upload()?;
             }
             scope.confirmed = true;
         }

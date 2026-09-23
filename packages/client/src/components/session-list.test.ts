@@ -117,6 +117,64 @@ const SPANNED_SESSIONS: SessionSummary[] = [
 
 const SPANNED_MACHINES = [machine("m-1", "Studio"), machine("m-2", "Laptop")];
 
+/**
+ * A row that came out of the offline snapshot.
+ *
+ * The assertion that matters is `known: false`, because that is what already does the work — it
+ * files the row under OFFLINE and refuses the `+`, so a cached machine inherits the treatment a
+ * synthetic one gets rather than needing a second condition threaded through every reader. `seeded`
+ * is what earns the row a date to show; see `HostGroup.seeded`.
+ */
+describe("buildChatListModel with cached machines", () => {
+  it("treats a seeded machine as not known, and says it is cached", () => {
+    const model = buildChatListModel({
+      machines: SPANNED_MACHINES,
+      seededMachines: new Set(["m-1"]),
+      sessions: SPANNED_SESSIONS,
+      projects: SPANNED_PROJECTS,
+      transcripts: new Map(),
+      org: spannedTree(),
+      workspaceId: "ws-core",
+    });
+    const cached = model.hosts.find((host) => host.machineId === "m-1")!;
+    expect(cached.known).toBe(false);
+    expect(cached.seeded).toBe(true);
+    // And its neighbour is untouched: the set is per machine, not per context.
+    const live = model.hosts.find((host) => host.machineId === "m-2")!;
+    expect(live.known).toBe(true);
+    expect(live.seeded).toBe(false);
+  });
+
+  it("files a cached machine under offline whatever the snapshot said about its liveness", () => {
+    const model = buildChatListModel({
+      // `online: true` is what a snapshot taken while the relay was answering records - and it is
+      // exactly the claim that has since stopped being checkable.
+      machines: SPANNED_MACHINES,
+      seededMachines: new Set(["m-1", "m-2"]),
+      sessions: SPANNED_SESSIONS,
+      projects: SPANNED_PROJECTS,
+      transcripts: new Map(),
+      org: spannedTree(),
+      workspaceId: "ws-core",
+    });
+    const { online, offline } = categorizeHosts(model.hosts);
+    expect(online).toEqual([]);
+    expect(offline.map((host) => host.machineId).sort()).toEqual(["m-1", "m-2"]);
+  });
+
+  it("reports nothing seeded when no set is supplied, which is every existing caller", () => {
+    const model = buildChatListModel({
+      machines: SPANNED_MACHINES,
+      sessions: SPANNED_SESSIONS,
+      projects: SPANNED_PROJECTS,
+      transcripts: new Map(),
+      org: spannedTree(),
+      workspaceId: "ws-core",
+    });
+    expect(model.hosts.every((host) => host.seeded === false)).toBe(true);
+  });
+});
+
 describe("buildChatListModel with an org tree", () => {
   it("gives one entry to a project whose checkouts span two machines, with both hosts under it", () => {
     const model = buildChatListModel({
@@ -1435,7 +1493,8 @@ describe("applyMachineSessionView", () => {
   const NOW = Date.parse("2026-08-27T12:00:00.000Z");
   const DAY = 24 * 60 * 60 * 1000;
   const at = (daysAgo: number): string => new Date(NOW - daysAgo * DAY).toISOString();
-  const view = (over: Partial<MachineSessionView> = {}): MachineSessionView =>
+  // The two fields `applyMachineSessionView` reads; `groupBy` decides headings, not contents.
+  const view = (over: Partial<MachineSessionView> = {}): Pick<MachineSessionView, "sort" | "window"> =>
     ({ sort: "activity", window: "7d", ...over });
   const noTranscripts = new Map<string, SessionEventMsg[]>();
   const ids = (result: SessionSummary[]): string[] => result.map((s) => s.sessionId);
@@ -1570,7 +1629,7 @@ describe("applyMachineSessionView", () => {
 */
 describe("categorizeHosts", () => {
   function group(over: Partial<HostGroup> = {}): HostGroup {
-    return { machineId: "m-1", name: "Studio", online: true, sessions: [], paths: [], known: true, ...over };
+    return { machineId: "m-1", name: "Studio", online: true, sessions: [], paths: [], known: true, seeded: false, ...over };
   }
   const names = (hosts: HostGroup[]) => hosts.map((h) => h.name);
 

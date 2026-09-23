@@ -118,7 +118,9 @@ describe("routePluginControllerByMachine", () => {
     expect(local.readMachineNode).toHaveBeenCalledWith("this-machine");
     expect(local.readPluginConfig).toHaveBeenCalledWith("this-machine", "pet");
     expect(local.writePluginConfig).toHaveBeenCalledWith("this-machine", "pet", {}, undefined);
-    expect(base.readMachinePlugins).not.toHaveBeenCalled();
+    for (const method of ["readMachinePlugins", "setMachinePluginEnabled", "readMachineNode", "readPluginConfig", "writePluginConfig"] as const) {
+      expect(base[method]).not.toHaveBeenCalled();
+    }
 
     await routed.readMachinePlugins("machine-studio");
     await routed.setMachinePluginEnabled("machine-studio", "pet", false);

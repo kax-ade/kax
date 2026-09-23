@@ -751,18 +751,13 @@ type ReservedArgValue = (&'static str, fn(&Value) -> bool);
 /// flag is deliberately absent from [`reserved_cli_flags`]. Under the SDK there is no such
 /// refusal.
 ///
-/// Codex is empty, and again as a finding rather than an omission: none of the `args` keys the only
-/// codex driver reads — `codex-app-server`, since `codex-sdk` was retired — can switch persistence
-/// off. It reads `resumeThreadId` and nothing else, and starts a thread from `cwd`,
-/// `approvalPolicy` and an optional `model`, so there is no key here to reserve. What a user's own
-/// `~/.codex/config.toml` does is outside this table's reach either way.
+/// Codex also reserves `persistSession: false`: the adapter maps this internal probe option to
+/// `thread/start.ephemeral`. Ordinary sessions must keep their transcript for resume and archive.
 fn reserved_arg_values(vendor: Vendor) -> &'static [ReservedArgValue] {
     match vendor {
-        Vendor::Claude => &[("persistSession", is_json_false)],
-        Vendor::Codex => &[],
-        // Empty for a *third* reason, worth separating from Codex's. There is no option intake to
-        // smuggle into at all: the ACP client adapter does not spread unmodelled `args` keys into
-        // anything — it builds a `session/new` request from `cwd` and `mcpServers` and drops the
+        Vendor::Claude | Vendor::Codex => &[("persistSession", is_json_false)],
+        // Gemini has no option intake to smuggle into: the ACP client adapter does not spread args
+        // into anything — it builds a `session/new` request from `cwd` and `mcpServers` and drops the
         // rest — so the second escape hatch this table guards does not exist for it.
         Vendor::Gemini => &[],
     }
@@ -1636,12 +1631,13 @@ mod tests {
     }
 
     #[test]
-    fn is_per_vendor_codex_has_no_persistence_toggle_to_reserve() {
-        assert!(reserved_arg_keys(Vendor::Codex).is_empty());
+    fn codex_reserves_the_internal_probe_persistence_toggle() {
+        assert_eq!(reserved_arg_keys(Vendor::Codex), vec!["persistSession"]);
         assert_eq!(
             reserved_spawn_arg(Vendor::Codex, &args(json!({ "persistSession": false }))),
-            None
+            Some("persistSession")
         );
+        assert_eq!(reserved_spawn_arg(Vendor::Codex, &args(json!({ "persistSession": true }))), None);
     }
 
     #[test]

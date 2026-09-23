@@ -1,4 +1,4 @@
-//! Bootstrap an existing cloud game using the same snapshot/merge/writeback as pull.
+//! Bootstrap an existing cloud game using the same snapshot/overwrite/writeback as pull.
 use super::*;
 use std::collections::BTreeSet;
 
@@ -14,6 +14,18 @@ pub(super) fn new_target(workspace: &Path, relative: &str) -> Result<PathBuf> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(target),
         Err(error) => Err(project::io(error)),
     }
+}
+
+pub(super) fn require_empty(root: &Path) -> Result<()> {
+    let mut entries = std::fs::read_dir(root).map_err(project::io)?;
+    if let Some(entry) = entries.next() {
+        entry.map_err(project::io)?;
+        return Err(fail(
+            "DIRECTORY_NOT_EMPTY",
+            "此目录不是空目录，请选择空目录或新建子目录。",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn identifier(value: &str) -> Result<()> {
@@ -83,17 +95,83 @@ impl Router {
         if text(params, "server")? != server {
             return Err(fail("ACCOUNT_CHANGED", "环境已变化，请刷新游戏列表。"));
         }
-        let root = new_target(workspace, text(params, "project")?)?;
+        let existing = params["existing"] == true;
+        let root = if existing {
+            let root = project::contained(workspace, text(params, "project")?)?;
+            if !root.is_dir() {
+                return Err(fail("INVALID_PATH", "请选择项目目录。"));
+            }
+            root
+        } else {
+            new_target(workspace, text(params, "project")?)?
+        };
         let game = text(params, "gameId")?;
         identifier(game)?;
+        if let Some(id) = params["helpRequestId"].as_str() {
+            identifier(id)?;
+        }
         let dir = self.dir(&root, server);
         let lock = self.lock(&dir);
         let _guard = lock.lock().await;
-        if self.active(&dir) || dir.join("state.json").exists() {
+        if self.active(&dir) || (!existing && dir.join("state.json").exists()) {
             return Err(fail(
                 "DIRECTORY_EXISTS",
                 "该目录有同步记录，请使用新目录或继续原任务。",
             ));
+        }
+        let root_lock = self.lock(&root);
+        let _root_guard = root_lock.try_lock().map_err(|_| {
+            fail(
+                "TASK_PENDING",
+                "该目录有未完成的同步或恢复记录，请先继续或恢复原任务。",
+            )
+        })?;
+        if existing {
+            // Sync and Help share this bucket. Match the root against each saved
+            // server, including interrupted tasks from a different environment.
+            if let Some(bucket) = dir.parent().filter(|path| path.exists()) {
+                for entry in std::fs::read_dir(bucket).map_err(project::io)? {
+                    let saved = entry.map_err(project::io)?.path();
+                    let file = saved.join("state.json");
+                    if !file.is_file() {
+                        continue;
+                    }
+                    let value: Value = match super::load(&file) {
+                        Ok(value) => value,
+                        Err(error) if saved == dir => return Err(error),
+                        Err(_) => continue, // An unrelated unreadable record cannot identify this root.
+                    };
+                    if value["server"]
+                        .as_str()
+                        .is_none_or(|server| self.dir(&root, server) != saved)
+                    {
+                        if saved == dir {
+                            return Err(fail("STATE_READ", "同步记录无效。"));
+                        }
+                        continue;
+                    }
+                    let state: State = serde_json::from_value(value)
+                        .map_err(|_| fail("STATE_READ", "同步记录无效。"))?;
+                    if state.operation.is_some()
+                        && !matches!(state.phase.as_str(), "ready" | "idle")
+                        || state.recovery_required
+                        || state.operation.is_some()
+                            && operation_dir(&saved, &state)?.join("apply.json").exists()
+                    {
+                        return Err(fail(
+                            "TASK_PENDING",
+                            "该目录有未完成的同步或恢复记录，请先继续或恢复原任务。",
+                        ));
+                    }
+                    if state.binding.is_some() {
+                        return Err(fail(
+                            "ALREADY_BOUND",
+                            "当前目录已经关联 Gear Zero 游戏，请使用现有同步入口。",
+                        ));
+                    }
+                }
+            }
+            require_empty(&root)?;
         }
         let _auth = self.0.auth_lock.lock().await;
         let account = self.api(server, "GET", "/me", None, true).await?;
@@ -102,7 +180,13 @@ impl Router {
             return Err(fail("ACCOUNT_CHANGED", "账号已变化，请刷新游戏列表。"));
         }
         let binding = self
-            .api(server, "GET", &format!("/games/{game}"), None, true)
+            .api(
+                server,
+                "GET",
+                &assistance::route(params, &format!("/games/{game}")),
+                None,
+                true,
+            )
             .await?;
         if binding["gameId"] != game {
             return Err(fail(
@@ -111,7 +195,11 @@ impl Router {
             ));
         }
         let title = text(&binding, "title")?.to_owned();
-        if !matches!(binding["role"].as_str(), Some("owner" | "editor")) {
+        if !matches!(binding["role"].as_str(), Some("owner" | "editor"))
+            && !(binding["role"] == "helper"
+                && binding["helpRequestId"] == params["helpRequestId"]
+                && params["helpRequestId"].is_string())
+        {
             return Err(fail("EDITOR_REQUIRED", "需要该游戏的编辑权限。"));
         }
         if binding["busy"] == true {
@@ -123,18 +211,27 @@ impl Router {
         self.check_generation(generation)?;
         // Recheck after network awaits: the chosen parent may have moved or
         // become a symlink while authorization was in flight.
-        if new_target(workspace, text(params, "project")?)? != root {
+        let checked_root = if existing {
+            project::contained(workspace, text(params, "project")?)?
+        } else {
+            new_target(workspace, text(params, "project")?)?
+        };
+        if checked_root != root {
             return Err(fail("INVALID_PATH", "目标父目录已变化，请重新选择。"));
         }
-        // create_dir is exclusive: never adopt or clear an existing directory.
-        std::fs::create_dir(&root).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::AlreadyExists {
-                fail("DIRECTORY_EXISTS", "目标目录已存在，请换一个新目录名称。")
-            } else {
-                project::io(error)
-            }
-        })?;
+        if existing {
+            require_empty(&root)?;
+        } else {
+            std::fs::create_dir(&root).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    fail("DIRECTORY_EXISTS", "目标目录已存在，请换一个新目录名称。")
+                } else {
+                    project::io(error)
+                }
+            })?;
+        }
         let mut state = State::new(&root, server.into());
+        state.empty_directory_download = existing;
         state.title = title;
         state.presentation = None;
         state.binding = Some(binding);
@@ -154,7 +251,8 @@ impl Router {
 
     pub(super) async fn download_source(
         &self,
-        server: &str,
+        dir: &Path,
+        state: &mut State,
         game: &str,
         snapshot: &Value,
         cloud: &Path,
@@ -162,15 +260,26 @@ impl Router {
         identifier(game)?;
         let files = validate_snapshot(snapshot)?;
         std::fs::create_dir_all(cloud).map_err(project::io)?;
+        // Retries rebuild the disposable cloud snapshot, so restart its counters too.
+        state.download_progress = Some(progress::FileProgress {
+            total_files: files.len() as u64,
+            total_bytes: files.iter().map(|file| file.size).sum(),
+            ..Default::default()
+        });
+        state.download_updated_at = Some(progress::now_ms());
+        save(&dir.join("state.json"), state)?;
         for (file, item) in files.iter().zip(snapshot["files"].as_array().unwrap()) {
             let id = text(item, "fileId")?;
             let mut data = Vec::new();
             for offset in (0..file.size.max(1)).step_by(4 * 1024 * 1024) {
                 let chunk = self
                     .bytes(
-                        server,
+                        &state.server,
                         "GET",
-                        &format!("/games/{game}/files/{id}?offset={offset}"),
+                        &assistance::route(
+                            state.binding.as_ref().unwrap(),
+                            &format!("/games/{game}/files/{id}?offset={offset}"),
+                        ),
                         None,
                         false,
                         true,
@@ -178,6 +287,12 @@ impl Router {
                     .await?;
                 if chunk.len() as u64 != (file.size - offset).min(4 * 1024 * 1024) {
                     return Err(fail("SOURCE_SIZE", "下载文件大小不符。"));
+                }
+                state.download_progress.as_mut().unwrap().completed_bytes += chunk.len() as u64;
+                state.download_updated_at = Some(progress::now_ms());
+                // The last chunk is persisted with the verified file (or the task error).
+                if offset + (chunk.len() as u64) < file.size {
+                    save(&dir.join("state.json"), state)?;
                 }
                 data.extend(chunk);
             }
@@ -195,6 +310,9 @@ impl Router {
                 .map_err(project::io)?;
             output.write_all(&data).map_err(project::io)?;
             project::set_mode(&target, &file.mode)?;
+            state.download_progress.as_mut().unwrap().completed_files += 1;
+            state.download_updated_at = Some(progress::now_ms());
+            save(&dir.join("state.json"), state)?;
         }
         Ok(())
     }

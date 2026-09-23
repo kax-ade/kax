@@ -117,7 +117,17 @@ export function deserializePluginEditor(raw: string): PluginEditorRef | undefine
   if (str("sessionId")) out.sessionId = str("sessionId");
   if (str("contextId")) out.contextId = str("contextId");
   if (str("scopeLabel")) out.scopeLabel = str("scopeLabel");
-  return validPluginScope(out) ? out : undefined;
+  if (!validPluginScope(out)) return undefined;
+  if (pluginId === "gear-zero-sync" && contributionId === "gear-zero-sync.help") {
+    // Restored inputs bypass openPlugin; the retired lobby now belongs to the machine-scoped Help package.
+    return { pluginId: "gear-zero-help", contributionId: "gear-zero-help.editor", machineId,
+      contextId: out.contextId, title: "Gear Zero Assistant" };
+  }
+  if (pluginId === "gear-zero-sync" || pluginId === "gear-zero-help" || pluginId === "gear-zero-assets") {
+    const contribution = bundledPluginManifest(pluginId)?.contributions.find(c => c.id === contributionId);
+    if (contribution?.kind === "editor") out.title = contribution.title;
+  }
+  return out;
 }
 
 /**

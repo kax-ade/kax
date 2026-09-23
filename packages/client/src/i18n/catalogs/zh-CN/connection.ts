@@ -185,4 +185,17 @@ export const connection = {
     deviceRegistrationFailed: "设备注册失败（{{status}}）",
     fetchDevicesFailed: "获取设备列表失败（{{status}}）",
   },
+
+  relayOffline: {
+    title: "中继网络已断开",
+    asOf: "显示的是 {{when}} 的机器与会话",
+    noSnapshot: "此工作区没有缓存的机器或会话",
+    retry: "重试",
+    retryAria: "重试连接中继网络",
+    controlTooltip: "中继网络断开时此功能不可用",
+    cachedMark: "缓存",
+    cachedMarkTitle: "来自中继最后一次响应时（{{when}}）",
+    localStillWorks: "本机仍可直接访问。",
+    localUnreachable: "本机的守护进程也无法访问。",
+  },
 };

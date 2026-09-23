@@ -1068,14 +1068,18 @@ describe("attachPluginBridge", () => {
       return originalPostMessage(...args);
     }) as typeof contentWindow.postMessage;
 
+    const previousLanguage = document.documentElement.lang;
+    document.documentElement.lang = "zh-CN";
     const host = attachPluginBridge(iframe, IDENTITY, () => true);
     expect(iframe.dataset.cadrePluginDocument).toBe("loading");
     iframe.dispatchEvent(new Event("load"));
     expect(iframe.dataset.cadrePluginDocument).toBe("loaded");
 
+    document.documentElement.lang = previousLanguage;
     expect(posted).toHaveLength(1);
     expect(posted[0].data).toMatchObject({
       type: "cadre-plugin-bridge.init",
+      locale: "zh-CN",
       pluginId: IDENTITY.pluginId,
       contributionId: IDENTITY.contributionId,
       instanceId: IDENTITY.instanceId,

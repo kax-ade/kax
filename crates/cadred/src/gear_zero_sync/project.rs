@@ -267,8 +267,10 @@ pub fn scan_scoped(
                 return Err(fail("SPECIAL_FILE", "只支持普通文件。"));
             }
             let size = entry.metadata().map_err(io)?.len();
-            total += size;
             if size > MAX_FILE {
+                if !playable && !source_paths.contains(&rel) {
+                    continue;
+                }
                 return Err(fail(
                     "PROJECT_FILE_TOO_LARGE",
                     &format!(
@@ -277,9 +279,13 @@ pub fn scan_scoped(
                     ),
                 ));
             }
-            if total > MAX_TOTAL {
-                return Err(fail("PROJECT_TOTAL_TOO_LARGE", &format!("总大小超限：扫描至 {rel} 时累计 {:.2} MiB，上限 512 MiB。请在 .gitignore 中排除验收产物。", total as f64 / 1048576.0)));
+            if total > MAX_TOTAL - size {
+                if !playable && !source_paths.contains(&rel) {
+                    continue;
+                }
+                return Err(fail("PROJECT_TOTAL_TOO_LARGE", &format!("总大小超限：扫描至 {rel} 时累计超过 512 MiB。请在 .gitignore 中排除验收产物。")));
             }
+            total += size;
             let limit = if playable { 2000 } else { 20000 };
             if out.len() >= limit {
                 return Err(fail(
@@ -668,6 +674,7 @@ pub fn apply_scoped(
         }
         // Write-ahead: recovery can distinguish old bytes, new bytes, and user edits.
         journal.applied.push(path.clone());
+        prepare_empty_download_recovery(dir)?;
         let backup = recovery_path(root)?;
         journal.backups.insert(
             path.clone(),
@@ -685,12 +692,247 @@ pub fn apply_scoped(
             new.get(&path),
             &after_root.join(&path),
             &backup,
+            !dir.join(EMPTY_DOWNLOAD).exists(),
         )?;
     }
+    record_empty_download(dir, &journal, &journal.after, true)?;
     if journal_file.exists() {
         std::fs::remove_file(journal_file).map_err(io)?;
     }
     Ok(())
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocalChanges {
+    pub added: Vec<String>,
+    pub modified: Vec<String>,
+    pub deleted: Vec<String>,
+}
+
+/// Persist the empty baseline and only paths owned by this download. Recovery
+/// may leave empty parent directories and exact backup paths from its journal.
+#[derive(Default, Serialize, Deserialize)]
+struct EmptyDownload {
+    #[serde(default)]
+    completed: bool,
+    expected: Vec<File>,
+    recovery_paths: BTreeSet<String>,
+    directories: BTreeSet<String>,
+}
+const EMPTY_DOWNLOAD: &str = "empty-download.json";
+
+fn prepare_empty_download_recovery(dir: &Path) -> Result<()> {
+    let marker = dir.join(EMPTY_DOWNLOAD);
+    if marker.exists() {
+        let mut checkpoint: EmptyDownload = super::load(&marker)?;
+        checkpoint
+            .directories
+            .extend([".gear-zero".into(), ".gear-zero/sync-recovery".into()]);
+        super::save(&marker, &checkpoint)?;
+    }
+    Ok(())
+}
+
+fn record_empty_download(
+    dir: &Path,
+    journal: &Journal,
+    expected: &[File],
+    completed: bool,
+) -> Result<()> {
+    let marker = dir.join(EMPTY_DOWNLOAD);
+    if !marker.exists() {
+        return Ok(());
+    }
+    let mut checkpoint: EmptyDownload = super::load(&marker)?;
+    checkpoint.expected = expected.to_vec();
+    checkpoint.completed = completed;
+    checkpoint
+        .recovery_paths
+        .extend(journal.backups.values().cloned());
+    checkpoint
+        .recovery_paths
+        .extend(journal.restoring.values().map(|step| step.backup.clone()));
+    for path in journal
+        .after
+        .iter()
+        .map(|f| &f.path)
+        .chain(checkpoint.recovery_paths.iter())
+    {
+        let mut parent = path.as_str();
+        while let Some((ancestor, _)) = parent.rsplit_once('/') {
+            checkpoint.directories.insert(ancestor.to_owned());
+            parent = ancestor;
+        }
+    }
+    super::save(&marker, &checkpoint)
+}
+
+pub fn check_empty_download(root: &Path, dir: &Path) -> Result<()> {
+    let marker = dir.join(EMPTY_DOWNLOAD);
+    if !marker.exists() {
+        super::save(&marker, &EmptyDownload::default())?;
+    }
+    let checkpoint: EmptyDownload = super::load(&marker)?;
+    let changed = || {
+        fail(
+            "LOCAL_CHANGED",
+            "下载目录已变化，请保留本地文件并选择空目录或新建子目录。",
+        )
+    };
+    let metadata = std::fs::symlink_metadata(root).map_err(io)?;
+    if !metadata.is_dir()
+        || metadata.file_type().is_symlink()
+        || root.canonicalize().map_err(io)? != root
+    {
+        return Err(changed());
+    }
+    if checkpoint.completed {
+        return Ok(()); // Only metadata remains; user edits must not trigger another write.
+    }
+    let expected: BTreeMap<_, _> = checkpoint
+        .expected
+        .iter()
+        .map(|f| (f.path.as_str(), f))
+        .collect();
+    let mut found = BTreeSet::new();
+    let mut directories = vec![String::new()];
+    while let Some(relative) = directories.pop() {
+        for entry in std::fs::read_dir(root.join(&relative)).map_err(io)? {
+            let entry = entry.map_err(io)?;
+            let name = entry.file_name().into_string().map_err(|_| changed())?;
+            let path = if relative.is_empty() {
+                name
+            } else {
+                format!("{relative}/{name}")
+            };
+            let kind = entry.file_type().map_err(io)?;
+            if kind.is_dir() && checkpoint.directories.contains(&path) {
+                directories.push(path);
+            } else if kind.is_file() && checkpoint.recovery_paths.contains(&path) {
+                // Never rewrite recovery bytes, including concurrent user saves.
+            } else if kind.is_file()
+                && expected.get(path.as_str()).is_some_and(|file| {
+                    file_state(&entry.path(), &path)
+                        .is_ok_and(|actual| actual.as_ref() == Some(*file))
+                })
+            {
+                found.insert(path);
+            } else {
+                return Err(changed());
+            }
+        }
+    }
+    if found.len() != expected.len() {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+pub fn apply_empty_download(
+    root: &Path,
+    after_root: &Path,
+    dir: &Path,
+    build: &Build,
+    source_paths: &BTreeSet<String>,
+    rules: &super::ignore::Rules,
+) -> Result<LocalChanges> {
+    check_empty_download(root, dir)?;
+    let checkpoint: EmptyDownload = super::load(&dir.join(EMPTY_DOWNLOAD))?;
+    let files = scan_scoped(after_root, build, false, source_paths, rules)?;
+    if !checkpoint.completed {
+        let before = dir.join("empty-download-before");
+        std::fs::create_dir_all(&before).map_err(io)?;
+        apply_scoped(root, &before, after_root, dir, build, source_paths, rules)?;
+        if files.is_empty() {
+            let mut checkpoint: EmptyDownload = super::load(&dir.join(EMPTY_DOWNLOAD))?;
+            checkpoint.completed = true;
+            super::save(&dir.join(EMPTY_DOWNLOAD), &checkpoint)?;
+        }
+    } else if checkpoint.expected != files {
+        return Err(fail("SNAPSHOT_CHANGED", "合并快照已变化。"));
+    }
+    Ok(LocalChanges {
+        added: files.into_iter().map(|f| f.path).collect(),
+        ..Default::default()
+    })
+}
+
+/// Replace every managed local file with a cloud snapshot while preserving
+/// ignored and protected content. The current managed tree is captured as the
+/// write-ahead baseline so the existing journaled writer can still detect an
+/// editor racing the replacement and recover after interruption.
+pub fn overwrite_scoped(
+    root: &Path,
+    after_root: &Path,
+    dir: &Path,
+    build: &Build,
+    source_paths: &BTreeSet<String>,
+    rules: &super::ignore::Rules,
+) -> Result<LocalChanges> {
+    let result_file = dir.join("local-sync-before.json");
+    let mut original: BTreeMap<String, Option<File>> = if result_file.exists() {
+        super::load(&result_file).map_err(|_| {
+            fail(
+                "LOCAL_SYNC_RESULT_READ",
+                "无法读取本次变更统计。已有本地文件和恢复备份均保留；请取消本轮任务后重新拉取。",
+            )
+        })?
+    } else {
+        BTreeMap::new()
+    };
+    let before_root = dir.join("overwrite-before");
+    if before_root.exists() {
+        std::fs::remove_dir_all(&before_root).map_err(io)?;
+    }
+    copy_snapshot(
+        root,
+        &before_root,
+        &scan_scoped(root, build, false, source_paths, rules)?,
+    )?;
+    let before: BTreeMap<_, _> = scan_scoped(&before_root, build, false, source_paths, rules)?
+        .into_iter()
+        .map(|f| (f.path.clone(), f))
+        .collect();
+    let after: BTreeMap<_, _> = scan_scoped(after_root, build, false, source_paths, rules)?
+        .into_iter()
+        .map(|f| (f.path.clone(), f))
+        .collect();
+    // The recovery baseline above is refreshed on retry. Keep the earliest
+    // pre-write state for each changed path separately, so a retry after a
+    // successful write (but failed base save) cannot turn the result into zero.
+    // Newly encountered edits during a retry also belong to this operation.
+    for path in before.keys().chain(after.keys()) {
+        if before.get(path) != after.get(path) {
+            original
+                .entry(path.clone())
+                .or_insert_with(|| before.get(path).cloned());
+        }
+    }
+    super::save(&result_file, &original)?;
+    apply_scoped(
+        root,
+        &before_root,
+        after_root,
+        dir,
+        build,
+        source_paths,
+        rules,
+    )?;
+    let mut changes = LocalChanges::default();
+    for (path, old) in original {
+        let new = after.get(&path);
+        if old.as_ref() == new {
+            continue;
+        }
+        if old.is_none() {
+            changes.added.push(path);
+        } else if new.is_none() {
+            changes.deleted.push(path);
+        } else {
+            changes.modified.push(path);
+        }
+    }
+    Ok(changes)
 }
 fn conditional_write(
     root: &Path,
@@ -699,12 +941,16 @@ fn conditional_write(
     new: Option<&File>,
     source: &Path,
     backup: &Path,
+    allow_empty_directory_replacement: bool,
 ) -> Result<()> {
     safe(path)?;
     let target = root.join(path);
     if target.exists() {
         contained(root, path)?;
         if target.is_dir() && old.is_none() {
+            if !allow_empty_directory_replacement {
+                return Err(fail("LOCAL_CHANGED", &format!("文件已变化：{path}")));
+            }
             std::fs::remove_dir(&target).map_err(io)?;
         } else if file_state(&target, path)?.as_ref() != old {
             return Err(fail("LOCAL_CHANGED", &format!("文件已变化：{path}")));
@@ -906,8 +1152,10 @@ pub fn recover(root: &Path, before_root: &Path, dir: &Path) -> Result<()> {
             restored.as_ref(),
             &source,
             &backup,
+            !dir.join(EMPTY_DOWNLOAD).exists(),
         )?;
     }
+    record_empty_download(dir, &journal, &journal.before, false)?;
     std::fs::remove_file(file).map_err(io)?;
     Ok(())
 }

@@ -3,7 +3,7 @@ import { PluginBridgeSession, resetPluginBridgeMethods, type PluginBridgeCallReq
 import type { PluginIdentity } from "./pluginClient.js";
 import { registerGodotPlayBridge } from "./godotPlayBridge.js";
 import { godotNativeRect, godotOverlayVisible, godotPlayFrame, registerGodotPlayFrame, resetGodotPlayFrames, type GodotNativeApi } from "./godotPlayNative.js";
-import { resetPluginHostRuntime, setPluginHostRuntime } from "./hostRuntime.js";
+import { resetPluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "./hostRuntime.js";
 
 const IDENTITY = { pluginId: "godot-play", contributionId: "godot-play.editor", instanceId: "tab-1", machineId: "mac-1", sessionId: "session-1" };
 let nonce = 0;
@@ -18,19 +18,19 @@ function shown(element: HTMLElement, rect: { x: number; y: number; width: number
   vi.spyOn(element, "getClientRects").mockReturnValue([value] as unknown as DOMRectList);
 }
 
-function setup(options: { local?: boolean; write?: boolean; native?: Partial<GodotNativeApi>; identity?: PluginBridgeIdentity; canWrite?: (...scope: [string, string?, string?, string?]) => boolean } = {}) {
+function setup(options: { chooseGodotDirectory?: PluginHostRuntime["chooseGodotDirectory"]; local?: boolean; write?: boolean; native?: Partial<GodotNativeApi>; identity?: PluginBridgeIdentity; canWrite?: (...scope: [string, string?, string?, string?]) => boolean } = {}) {
   const identity: PluginBridgeIdentity = options.identity ?? IDENTITY;
   const errors = new Set<(event: { runId: string; message: string }) => void>();
   const native: GodotNativeApi = { supported: () => true, attach: vi.fn(async () => {}), viewport: vi.fn(async () => {}), detach: vi.fn(async () => {}),
     onError: vi.fn(async listener => { errors.add(listener); return () => { errors.delete(listener); }; }), ...options.native };
   const call = vi.fn(async (_identity: PluginIdentity, method: string, _params: unknown) => method === "run.start" ? reply("starting") : method === "run.stop" ? reply("stopped") : reply());
-  setPluginHostRuntime({ canWrite: options.canWrite ?? (() => options.write !== false), call, upload: async () => null, download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
+  setPluginHostRuntime({ chooseGodotDirectory: options.chooseGodotDirectory, canWrite: options.canWrite ?? (() => options.write !== false), call, upload: async () => null, download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   const pane = document.createElement("div"), iframe = document.createElement("iframe");
   pane.append(iframe); document.body.append(pane);
   shown(pane, { x: 100, y: 50, width: 600, height: 500 });
   shown(iframe, { x: 100, y: 50, width: 600, height: 500 });
   const frame = registerGodotPlayFrame(iframe, pane, identity)!;
-  registerGodotPlayBridge({ isLocal: () => options.local !== false, native });
+  registerGodotPlayBridge({ isLocal: () => options.local !== false, workspaceFor: identity => identity.workspacePath ?? "/games/session", native });
   const session = new PluginBridgeSession(identity, () => options.canWrite?.(identity.machineId!, identity.sessionId, identity.workspacePath, identity.contextId) ?? options.write !== false);
   frame.setHint({ x: 0, y: 100, width: 600, height: 350, visible: true });
   return { native, frame, iframe, pane, session, call, errors };
@@ -39,6 +39,27 @@ function setup(options: { local?: boolean; write?: boolean; native?: Partial<God
 afterEach(() => { resetGodotPlayFrames(); resetPluginBridgeMethods(); resetPluginHostRuntime(); document.body.replaceChildren(); vi.restoreAllMocks(); });
 
 describe("Godot Play bridge and native ownership", () => {
+  it("uses only the trusted directory picker, rejects supplied paths and aborts on tab teardown", async () => {
+    const chooseGodotDirectory = vi.fn((_identity, signal: AbortSignal) => new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true })));
+    const { session, call } = setup({ chooseGodotDirectory });
+    expect((await session.handle(request("host.chooseDirectory", { path: "/forged" })))?.type).toBe("cadre-plugin-bridge.error");
+    expect(chooseGodotDirectory).not.toHaveBeenCalled();
+    const pending = session.handle(request("host.chooseDirectory"));
+    await vi.waitFor(() => expect(chooseGodotDirectory).toHaveBeenCalledOnce());
+    expect(chooseGodotDirectory.mock.calls[0]![0]).toEqual(IDENTITY);
+    const signal = chooseGodotDirectory.mock.calls[0]![1];
+    session.dispose();
+    expect(signal.aborted).toBe(true);
+    await pending;
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it.each([{ local: false }, { write: false }])("refuses directory selection without local write access: %j", async options => {
+    const chooseGodotDirectory = vi.fn(async () => {});
+    const { session } = setup({ ...options, chooseGodotDirectory });
+    await session.handle(request("host.chooseDirectory"));
+    expect(chooseGodotDirectory).not.toHaveBeenCalled();
+  });
   it("forwards the verified identity, attaches asynchronously, and only admits this run's viewport", async () => {
     const { session, native, call } = setup();
     const answer = await session.handle(request("run.start", { projectId: "." }));
@@ -91,6 +112,7 @@ describe("Godot Play bridge and native ownership", () => {
       expect((await session.handle(request("run.start", params)))?.type).toBe("cadre-plugin-bridge.error");
     }
     expect((await session.handle(request("run.attach", { runId: "r" })))?.type).toBe("cadre-plugin-bridge.error");
+    expect((await session.handle(request("directory.resolve", { path: "/outside" })))?.type).toBe("cadre-plugin-bridge.error");
     expect((await session.handle(request("host.viewport", { viewport: { x: 0, y: 0, width: -1, height: 50, visible: true } })))?.type).toBe("cadre-plugin-bridge.error");
     expect(call).not.toHaveBeenCalled(); expect(native.attach).not.toHaveBeenCalled();
   });
@@ -155,13 +177,42 @@ describe("Godot Play bridge and native ownership", () => {
     expect(call.mock.calls.filter(([, method]) => method === "run.stop").map(([, , params]) => params)).toEqual([{ runId: "run-1" }]);
   });
 
+  it("keeps an adjacent inline approval visible without hiding the game, but respects overlapping and modal prompts", async () => {
+    const { session, native } = setup();
+    const prompt = document.createElement("div");
+    prompt.setAttribute("role", "alertdialog");
+    shown(prompt, { x: 0, y: 150, width: 80, height: 60 });
+    document.body.append(prompt);
+    await session.handle(request("run.start", { projectId: "." }));
+    const visible = (value: boolean) => vi.waitFor(() => expect(native.viewport).toHaveBeenLastCalledWith("run-1", expect.objectContaining({ visible: value })));
+    await visible(true);
+
+    // An inline prompt can still cover the native surface after a layout change.
+    shown(prompt, { x: 120, y: 150, width: 80, height: 60 });
+    prompt.style.left = "120px";
+    await visible(false);
+    shown(prompt, { x: 0, y: 150, width: 80, height: 60 });
+    prompt.style.left = "0px";
+    await visible(true);
+
+    // Modal prompts suppress the game even when their panel is beside it.
+    prompt.setAttribute("aria-modal", "true");
+    await visible(false);
+    prompt.setAttribute("role", "status");
+    await visible(true);
+    prompt.setAttribute("role", "alertdialog");
+    await visible(false);
+    prompt.removeAttribute("aria-modal");
+    await visible(true);
+  });
+
   it("hides for a host menu, editor tab change, and role revocation; then releases the run on teardown", async () => {
     const { session, frame, native, call } = setup();
     await session.handle(request("run.start", { projectId: "." }));
     await vi.waitFor(() => expect(native.viewport).toHaveBeenLastCalledWith("run-1", expect.objectContaining({ visible: true })));
     const menu = document.createElement("div"); menu.setAttribute("role", "menu"); document.body.append(menu); shown(menu, { x: 120, y: 100, width: 130, height: 200 });
     await vi.waitFor(() => expect(native.viewport).toHaveBeenLastCalledWith("run-1", expect.objectContaining({ visible: false })));
-    expect(godotOverlayVisible(document)).toBe(true);
+    expect(godotOverlayVisible(document, frame.iframe.getBoundingClientRect())).toBe(true);
     menu.remove();
     await vi.waitFor(() => expect(native.viewport).toHaveBeenLastCalledWith("run-1", expect.objectContaining({ visible: true })));
     frame.setVisible(false);
@@ -175,6 +226,14 @@ describe("Godot Play bridge and native ownership", () => {
 });
 
 describe("native viewport geometry", () => {
+  it("hides for native dialog elements even when their alertdialog role has no aria-modal attribute", () => {
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("open", "");
+    dialog.setAttribute("role", "alertdialog");
+    document.body.append(dialog);
+    shown(dialog, { x: 0, y: 0, width: 80, height: 60 });
+    expect(godotOverlayVisible(document, { x: 100, y: 150, width: 600, height: 350 })).toBe(true);
+  });
   it("clips offscreen and panel-overflow coordinates", () => {
     expect(godotNativeRect({ x: 0, y: 0, width: 800, height: 600, visible: true },
       { x: -20, y: 30, width: 800, height: 600 }, { x: 0, y: 50, width: 500, height: 400 },

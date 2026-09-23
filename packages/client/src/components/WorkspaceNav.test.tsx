@@ -40,14 +40,17 @@ function mount(connection: ConnectionState = "connected") {
 const page = () => screen.getByTestId("page").textContent;
 
 describe("WorkspaceNav", () => {
-  it("offers exactly the four pages, in reading order", () => {
+  it("offers exactly the five pages, in reading order", () => {
     mount();
     const nav = screen.getByLabelText("workspace");
+    // `Archived` is last deliberately: it is where conversations *went*, so it reads after the
+    // places a reader goes to do something.
     expect([...nav.querySelectorAll("button")].map((row) => row.textContent)).toEqual([
       "Search",
       "Plugin Store",
       "Settings",
       "Members",
+      "Archived",
     ]);
   });
 

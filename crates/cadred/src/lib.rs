@@ -190,6 +190,8 @@ pub mod discovery;
 pub mod fs;
 pub mod godot_play;
 pub mod gear_zero_sync;
+mod gear_zero_api;
+pub mod gear_zero_assets;
 pub mod ui_studio;
 pub mod history;
 pub mod host;

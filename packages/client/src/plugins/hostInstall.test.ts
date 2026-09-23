@@ -429,6 +429,53 @@ describe("installPluginHost", () => {
     } finally { host.dispose(); }
   });
 
+  it("forwards a machine-only Zero assistance call through the installed host", async () => {
+    const state = writeState({ kind: "local" });
+    state.sessions.clear();
+    const machine = { machineId: MACHINE, name: "Mac", online: true, capabilities: [], lastSeenAt: "" };
+    state.machines = new Map([[MACHINE, machine]]);
+    state.contexts.get("local")!.machines.set(MACHINE, machine);
+    const { fake, host } = install(state);
+    const identity = { pluginId: "gear-zero-help", contributionId: "gear-zero-help.editor", instanceId: INSTANCE,
+      machineId: MACHINE, contextId: "local" };
+    const session = new PluginBridgeSession(identity, () => host.runtime.canWrite(MACHINE, undefined, undefined, "local"));
+    try {
+      const pending = session.handle({ type: "cadre-plugin-bridge.call", nonce: "help-status", ts: Date.now(),
+        ...identity, method: "status", params: {} });
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
+      expect(fake.calls()[0]).toMatchObject({ type: "plugin.call", context: { machineId: MACHINE },
+        contributionId: "gear-zero-help.editor", method: "status" });
+      const envelope = { ok: true, value: { connected: true, canAssistRooms: true } };
+      fake.emit(resultFor(fake.calls()[0]!, envelope));
+      const reply = await pending;
+      expect(reply?.type).toBe("cadre-plugin-bridge.result");
+      if (reply?.type !== "cadre-plugin-bridge.result") throw new Error("assistance status refused");
+      const result = reply.result as { encoding: string; bytes: ArrayBuffer };
+      expect(result.encoding).toBe("json");
+      expect(JSON.parse(new TextDecoder().decode(result.bytes))).toEqual(envelope);
+      // Keep the write gate open to exercise the local identity guard independently.
+      const foreignIdentity = { ...identity, contextId: "relay" };
+      const foreign = new PluginBridgeSession(foreignIdentity, () => true);
+      try {
+        expect((await foreign.handle({ type: "cadre-plugin-bridge.call", nonce: "help-foreign", ts: Date.now(),
+          ...foreignIdentity, method: "status", params: {} }))?.type).toBe("cadre-plugin-bridge.error");
+      } finally { foreign.dispose(); }
+      const wrongMachine = new PluginBridgeSession(identity, () => true);
+      state.contexts.get("local")!.machines.clear();
+      state.machines.clear();
+      try {
+        expect((await wrongMachine.handle({ type: "cadre-plugin-bridge.call", nonce: "help-wrong-machine", ts: Date.now(),
+          ...identity, method: "status", params: {} }))?.type).toBe("cadre-plugin-bridge.error");
+      } finally { wrongMachine.dispose(); }
+      state.machines.set(MACHINE, machine);
+      state.contexts.get("local")!.machines.set(MACHINE, machine);
+      state.active = { contextId: "relay" };
+      expect((await session.handle({ type: "cadre-plugin-bridge.call", nonce: "help-remote", ts: Date.now(),
+        ...identity, method: "status", params: {} }))?.type).toBe("cadre-plugin-bridge.error");
+      expect(fake.sent).toHaveLength(1);
+    } finally { session.dispose(); host.dispose(); }
+  });
+
   it("owns one client and one transfers, each subscribed to the engine exactly once", () => {
     const fake = createFakeEngine();
     expect(fake.eventHandlerCount()).toBe(0);
@@ -577,6 +624,21 @@ describe("installPluginHost", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("lets an Assets import finish within its daemon budget within the host bridge timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fake, host } = install();
+      const pending = host.runtime.call({ ...IDENTITY, pluginId: "gear-zero-assets" }, "assets.import", {});
+      let settled = false;
+      void pending.then(() => { settled = true; }, () => { settled = true; });
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(settled).toBe(false);
+      fake.emit(resultFor(fake.calls()[0]!, { imported: true }));
+      await expect(pending).resolves.toEqual({ imported: true });
+      host.dispose();
+    } finally { vi.useRealTimers(); }
   });
 
   it("does give up on a forwarded call the daemon never answers, before the frame does", async () => {

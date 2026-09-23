@@ -67,3 +67,12 @@ it("offers the same while the chat is merely missing", () => {
   mount({ kind: "waiting", reason: "session-unknown" });
   expect(screen.getByRole("button", { name: "Reopen for /game" })).toBeTruthy();
 });
+
+it.each([{ kind: "waiting", reason: "session-unknown" }, { kind: "gone", reason: "session-ended" }] as const)("explains a refused reopen without closing the $kind tab", async (state) => {
+  const { store, onClose } = mount(state);
+  store.setState({ sessions: new Map(), projects: new Map() });
+  await userEvent.click(screen.getByRole("button", { name: "Reopen for /game" }));
+  await vi.waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Could not open the plugin. Please try again."));
+  expect(onClose).not.toHaveBeenCalled();
+  expect(open).not.toHaveBeenCalled();
+});

@@ -1,4 +1,4 @@
-import { AppWindow, Cog, LayoutPanelLeft, Paintbrush, Puzzle, createLucideIcon, type LucideIcon } from "lucide-react";
+import { LibraryBig, RefreshCw, HandHelping, AppWindow, Cog, LayoutPanelLeft, Paintbrush, Puzzle, createLucideIcon, type LucideIcon } from "lucide-react";
 import type { MachinePluginStateMsg, PluginIconGlyphMsg, PluginIconToneMsg, PluginManifestMsg } from "@cadre/protocol";
 import { cn } from "../lib/utils.js";
 
@@ -9,6 +9,9 @@ import { cn } from "../lib/utils.js";
  * loads -- the same rule `pluginBundles.ts` states for `entry`).
  */
 const glyphs: Readonly<Record<PluginIconGlyphMsg, LucideIcon>> = {
+  library: LibraryBig,
+  sync: RefreshCw,
+  help: HandHelping,
   canvas: createLucideIcon("StudioCanvas", [
     ["rect", { x: "4", y: "3", width: "15", height: "15", rx: "2", key: "canvas" }],
     ["path", { d: "M2 8v12a2 2 0 0 0 2 2h12M7 14l3-4 3 3 2-2 4 5", key: "layers" }],

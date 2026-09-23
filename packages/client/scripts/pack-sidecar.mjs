@@ -201,7 +201,13 @@ const SERVICE_PLUGINS = [
   {
     id: "gear-zero-sync",
     files: ["manifest.json", "service.mjs"],
-    required: () => [join("node_modules", "playwright-core", "package.json")],
+    required: () => [join("node_modules", "playwright-core", "package.json"), join("node_modules", "pngjs", "package.json")],
+    describe: () => "Playwright screenshot worker (uses installed Chrome)",
+  },
+  {
+    id: "gear-zero-help",
+    files: ["manifest.json", "service.mjs"],
+    required: () => [join("node_modules", "playwright-core", "package.json"), join("node_modules", "pngjs", "package.json")],
     describe: () => "Playwright screenshot worker (uses installed Chrome)",
   },
   {
@@ -279,3 +285,7 @@ async function packPlugin(plugin, tripleName) {
 }
 
 for (const plugin of SERVICE_PLUGINS) await packPlugin(plugin, triple);
+
+// Shared source, packaged alongside each independent screenshot service.
+await mkdir(join(PLUGIN_BUNDLES_DIR, "gear-zero-shared"), { recursive: true });
+for (const file of ["capture.mjs", "capture-page.mjs"]) await copyFile(join(REPO_ROOT, "plugins", "gear-zero-shared", file), join(PLUGIN_BUNDLES_DIR, "gear-zero-shared", file));

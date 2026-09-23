@@ -7,6 +7,7 @@ import { unwrapArchiveSessionKey, type DecryptInputs } from "../crypto/archive-r
 import { forkArchive, getArchiveContents, postKeyGrant } from "../relay/archive.js";
 import { useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
+import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "./relayOffline.js";
 import { selectActiveServer, type JoinedServer } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
@@ -48,6 +49,8 @@ export function ForkSessionDialog({
   const [targetMachineId, setTargetMachineId] = useState(targetMachines[0]?.machineId ?? "");
   const [cwdInput, setCwdInput] = useState(cwd ?? "");
   const [busy, setBusy] = useState(false);
+  // Forking reads the archive and posts a key grant - both relay calls (`relay/archive.ts`).
+  const relayOffline = useRelayOffline();
   const [error, setError] = useState<string>();
   const [successSessionId, setSuccessSessionId] = useState<string>();
 
@@ -156,7 +159,15 @@ export function ForkSessionDialog({
             />
           </div>
 
-          <Button disabled={busy || !server || !targetMachine} aria-busy={busy} onClick={() => void submit()}>
+          {/* A fork reads an archive and posts a key grant, both relay calls, so an outage refuses
+              it - and it must be refused *here* rather than failing after the reader has filled in
+              a target and a working directory. */}
+          <Button
+            disabled={busy || !server || !targetMachine || relayOffline}
+            title={relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : undefined}
+            aria-busy={busy}
+            onClick={() => void submit()}
+          >
             <GitFork aria-hidden className="h-4 w-4" />
             {busy ? t("session.forkSessionDialog.forking") : t("session.forkSessionDialog.fork")}
           </Button>

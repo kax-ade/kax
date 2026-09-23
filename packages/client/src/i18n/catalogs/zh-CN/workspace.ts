@@ -32,12 +32,16 @@ export const workspace = {
     cancel: "取消",
     send: "发送",
   },
+  archivedPage: {
+    empty: "还没有归档的会话。在聊天列表的会话行上归档，就会出现在这里。",
+  },
   nav: {
     regionAria: "工作区",
     search: "搜索",
     plugins: "插件商店",
     settings: "设置",
     members: "成员",
+    archived: "已归档",
     needsEngine: "引擎启动后才可使用",
   },
   home: {
@@ -60,6 +64,7 @@ export const workspace = {
     agentDone: "已就绪。",
     agentWaiting: "等待引擎。",
     agentChecking: "正在询问这台机器能运行什么…",
+    agentReadFailed: "无法检查这台机器上的智能体。",
     agentMissing: "{{vendor}} 未安装 — {{reason}}",
     agentSignedOut: "{{vendor}} 已安装，但 CADRE 没有找到它的登录信息。",
     agentReady: "{{vendor}} 已配置。",
@@ -105,6 +110,7 @@ export const workspace = {
     pluginsTitle: "插件商店",
     settingsTitle: "工作区设置",
     membersTitle: "成员",
+    archivedTitle: "已归档",
     backAria: "返回对话",
     backToSettingsAria: "返回工作区设置",
   },
