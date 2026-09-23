@@ -3981,6 +3981,11 @@ const MACHINE_PROVIDERS: MachineProvider[] = [
       path: "/home/ada/.local/bin/claude",
       version: "2.1.251",
       raw: "2.1.251 (Claude Code)",
+      // Found by searching, the default: nothing stored, and the variable unset.
+      method: "auto",
+      envVar: "CADRE_CLAUDE_PATH",
+      state: "ok",
+      configVersion: "exec-claude-1",
     },
     /*
       **A different file from the `reference` above, and that is the whole point of the fixture.**
@@ -4005,6 +4010,12 @@ const MACHINE_PROVIDERS: MachineProvider[] = [
       path: "/home/ada/.local/share/openai/codex",
       version: "0.153.4",
       raw: "codex-cli 0.153.4",
+      // A path the owner chose, which is why it is not on `PATH`.
+      method: "path",
+      configuredPath: "/home/ada/.local/share/openai/codex",
+      envVar: "CADRE_CODEX_PATH",
+      state: "ok",
+      configVersion: "exec-codex-1",
     },
     profiles: [
       { id: "profile-proxy", name: "Work proxy", baseUrl: "https://gateway.example/v1", hasToken: true, models: ["gpt-5.6-sol", "gpt-5.5"] },
@@ -4032,9 +4043,47 @@ const MACHINE_PROVIDERS: MachineProvider[] = [
     profiles: [],
     // **The third state: nothing installed**, said with the resolver's own sentence rather than
     // hidden. `VendorUnavailable`'s argument, on the page where somebody would act on it.
-    executable: { detail: "CADRE cannot find gemini on this machine; install it or set CADRE_GEMINI_PATH" },
+    executable: {
+      detail:
+        "CADRE_GEMINI_PATH is not set in the CADRE daemon's environment, so there is no Gemini CLI "
+        + "executable to launch. Set it and restart the daemon, or choose another method in "
+        + "Providers › Executable / CLI.",
+      // The variable method with the variable unset: nothing found, so the page below is hidden.
+      method: "env",
+      envVar: "CADRE_GEMINI_PATH",
+      state: "missing",
+      configVersion: "exec-gemini-1",
+    },
   },
 ];
+
+/**
+ * Claude pointed at a program that **runs but names no vendor** — `node`, picked by mistake.
+ *
+ * The one-sided rule photographed: it is accepted (auth and models stay on the page) and the doubt is
+ * a warning beside it, never a refusal, because a renamed binary or a wrapper script would look the
+ * same and refusing those would lock a person out of a working CLI.
+ */
+const MACHINE_PROVIDERS_EXECUTABLE_WARNING: MachineProvider[] = MACHINE_PROVIDERS.map((entry) =>
+  entry.vendor === "claude"
+    ? {
+        ...entry,
+        executable: {
+          path: "/opt/homebrew/bin/node",
+          version: "26.9.0",
+          raw: "v26.9.0",
+          method: "path",
+          configuredPath: "/opt/homebrew/bin/node",
+          envVar: "CADRE_CLAUDE_PATH",
+          state: "ok",
+          warning:
+            "Neither its --version output nor its file name mentions Claude Code. It was accepted "
+            + "because it runs, but check that this is the right program.",
+          configVersion: "exec-claude-2",
+        },
+      }
+    : entry,
+);
 
 /**
  * The same machine with claude on **`settings-file`**, which is the mode that changed meaning.
@@ -10062,6 +10111,58 @@ export const SCENARIOS: Scenario[] = [
           }),
         },
         <MachineSettingsPage route={machineSettingsRoute("providers", "claude")} />,
+      );
+    },
+  },
+  {
+    id: "machine-settings-providers-executable-missing",
+    title: "Machine Settings — no usable executable",
+    description:
+      "Gemini set to read CADRE_GEMINI_PATH, which the daemon does not have: the three methods, the "
+      + "reason, and auth and models hidden until a program is found.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS,
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <MachineSettingsPage route={machineSettingsRoute("providers", "gemini")} />,
+      );
+    },
+  },
+  {
+    id: "machine-settings-providers-executable-warning",
+    title: "Machine Settings — an executable accepted with a doubt",
+    description:
+      "Claude pointed at a path that runs but names no vendor: accepted, with the identity warning "
+      + "beside it and the path field open.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS_EXECUTABLE_WARNING,
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <MachineSettingsPage route={machineSettingsRoute("providers")} />,
       );
     },
   },

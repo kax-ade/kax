@@ -127,6 +127,12 @@ impl AgentAdapter for GeminiAcpAdapter {
         Vendor::Gemini
     }
 
+    /// The same probe availability asks, so the Providers page names the `gemini` a spawn would run
+    /// and can check it — without this the page had nothing to show, and nothing to configure.
+    fn executable(&self) -> Option<Result<String, String>> {
+        Some(crate::executable::gemini_availability().resolved())
+    }
+
     fn capabilities(&self) -> AdapterCapabilities {
         AdapterCapabilities {
             // The agent asks, a human answers, and the answer goes back on the same request.

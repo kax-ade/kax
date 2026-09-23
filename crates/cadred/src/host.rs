@@ -788,7 +788,9 @@ impl SessionHost for DaemonHost {
             // The store is derived from the models store's state directory rather than injected,
             // because it *is* the same directory -- a second constructor argument would only be a
             // second chance for the two to name different ones.
-            ClientCommand::MachineProvidersReadCmd(_) | ClientCommand::MachineProvidersWriteCmd(_) => {
+            ClientCommand::MachineProvidersReadCmd(_)
+            | ClientCommand::MachineProvidersWriteCmd(_)
+            | ClientCommand::MachineProviderExecutableWriteCmd(_) => {
                 if let Some(store) = &self.models {
                     let advertised = Arc::clone(&self.advertised_models);
                     let providers = crate::providers::ProvidersStore::new(store.state_dir());
@@ -796,11 +798,28 @@ impl SessionHost for DaemonHost {
                     // see `with_provider_executables`. Read **here**, not inside `answer`, so this
                     // arm stays synchronous: `read_executables` starts no process, which is the
                     // property that lets the read/write pair keep its arrival order.
-                    let executables = self
-                        .provider_executables
-                        .as_ref()
-                        .map(|read| read())
-                        .unwrap_or_default();
+                    let read_executables = || {
+                        self.provider_executables.as_ref().map(|read| read()).unwrap_or_default()
+                    };
+                    // The executable write first, answered with the page's ordinary result **read
+                    // after** the choice is live — so the executables are resolved inside the
+                    // closure rather than before the write, which would report the old program.
+                    let answered_executable = {
+                        let advertised = Arc::clone(&advertised);
+                        crate::executables::answer(&providers, true, &*self.now, &command, &|request_id| {
+                            crate::providers::result(
+                                &providers,
+                                &|| advertised(),
+                                &read_executables(),
+                                request_id,
+                            )
+                        })
+                    };
+                    if let Some(event) = answered_executable {
+                        ctx.reply(&event);
+                        return;
+                    }
+                    let executables = read_executables();
                     if let Some(event) = crate::providers::answer(
                         &providers,
                         &move || advertised(),

@@ -7,6 +7,7 @@ import {
   type MachineProvider,
   type ProviderAuthMode,
   type ProviderExecutable,
+  type ProviderExecutableMethod,
   type ProviderProfile,
   type Vendor,
 } from "@cadre/protocol";
@@ -16,6 +17,7 @@ import { FOCUS_RING } from "../ui/focus.js";
 import { versionFor, type MachineProvidersSnapshot } from "../../store/controller.js";
 import { useMachineWritable } from "../MachinePermissionIcon.js";
 import { MachineAccessNotice } from "./MachineAccessNotice.js";
+import { PathPicker } from "../PathPicker.js";
 import { DEFAULT_MODEL_ID, modelIdentity, nameModel, splitModifier } from "../modelIdentity.js";
 import { endpointModelsOf, rememberEndpointModels, type EndpointModels } from "../useEndpointModels.js";
 import { Button } from "../ui/button.js";
@@ -604,6 +606,79 @@ export function ProvidersSection({
     [writable, controller, machineId, t, loaded.snapshot?.providerVersions, read],
   );
 
+  const writeExecutable = useCallback(
+    async (forVendor: Vendor, choice: { method: ProviderExecutableMethod; path?: string }) => {
+      if (!writable) return;
+      setNotice(undefined);
+      setBusy(true);
+      const mine = ++generation.current;
+      // The token the choice on screen came with, so a second editor's change is refused rather
+      // than overwritten — the same rule every other write on this page keeps.
+      const expected = loaded.snapshot?.providers.find((entry) => entry.vendor === forVendor)?.executable
+        ?.configVersion;
+      try {
+        const next = await controller.writeMachineProviderExecutable(machineId, forVendor, choice, expected);
+        if (generation.current === mine) setLoaded({ snapshot: next });
+      } catch (err) {
+        if (generation.current === mine) {
+          setNotice(
+            t("machine.providers.executable.saveFailed", {
+              vendor: VENDOR_LABELS[forVendor],
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          );
+        }
+        read();
+      } finally {
+        setBusy(false);
+      }
+    },
+    [writable, controller, machineId, t, loaded.snapshot, read],
+  );
+
+  const executable = snapshot?.providers.find((entry) => entry.vendor === vendor)?.executable;
+  /*
+    **Re-read while the machine is still dating what it found.** The daemon answers this page
+    synchronously from a memo and runs `--version` in the background on a miss, so a freshly chosen
+    path is `unverified` with nothing read for the ~100ms that takes. A handful of quiet re-reads
+    turns that into the real verdict without a button; bounded, because a program that never
+    answers is reported as `unverified` for good and must not be polled for ever.
+  */
+  const checks = useRef(0);
+  const stillChecking = executableStillChecking(executable);
+  /*
+    **Keyed on the program being dated**, so picking another path restarts the allowance rather than
+    inheriting an exhausted one and leaving "Checking…" on screen until something else re-reads.
+  */
+  const checkingFor = `${vendor}/${executable?.path ?? ""}`;
+  useEffect(() => {
+    if (!stillChecking) {
+      checks.current = 0;
+      return;
+    }
+    if (checks.current >= 8 || busy) return;
+    const timer = setTimeout(() => {
+      checks.current += 1;
+      /*
+        **Guarded by the same generation the writes use.** A poll is dispatched while the reader may
+        be changing the method, and the daemon answers commands in the order it receives them — so
+        an unguarded reply could land *after* a write's and put the pre-write method back on screen,
+        which would then send a stale token on the next save and be refused.
+      */
+      const mine = generation.current;
+      void controller
+        .readMachineProviders(machineId)
+        .then((next) => {
+          if (generation.current !== mine) return;
+          setLoaded((current) => (current.snapshot === undefined ? current : { snapshot: next }));
+        })
+        .catch(() => undefined);
+    }, 750);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `checkingFor` is `vendor`+`path`,
+    // both already here, and naming it would reset the timer on every unrelated field of `snapshot`.
+  }, [stillChecking, checkingFor, snapshot, busy, controller, machineId]);
+
   if (offline) {
     return (
       <div className="flex flex-col gap-4 text-sm">
@@ -656,10 +731,28 @@ export function ProvidersSection({
             `claude` installations (or has just upgraded one) cannot tell which from anything else
             here. See `ProviderExecutable`.
           */}
-          <ExecutableCard
+          <ExecutableSection
             vendor={vendor}
-            executable={snapshot.providers.find((entry) => entry.vendor === vendor)?.executable}
+            machineId={machineId}
+            machineName={machineName}
+            executable={executable}
+            busy={busy}
+            readOnly={!writable}
+            onWrite={writeExecutable}
           />
+          {/*
+            **Nothing below is shown until there is a program to describe.** Auth and models are
+            properties of the CLI this machine launches, so with none found they would be settings
+            for nothing — and a person would configure a login, press Test, and meet the missing
+            executable as a failed turn instead of as the one thing to fix. See
+            `executableBlocksPage` for why `unverified` does not count.
+          */}
+          {executableBlocksPage(executable) ? (
+            <p role="status" className="text-xs text-muted-foreground">
+              {t("machine.providers.executable.configureFirst", { vendor: VENDOR_LABELS[vendor] })}
+            </p>
+          ) : (
+          <>
           <AuthGroup
             vendor={vendor}
             machineId={machineId}
@@ -703,6 +796,8 @@ export function ProvidersSection({
             onNotice={setNotice}
             onWrite={writeModels}
           />
+          </>
+          )}
         </div>
       )}
 
@@ -716,78 +811,344 @@ export function ProvidersSection({
 }
 
 /**
- * **The program this machine would launch for one vendor, and which build of it.**
- *
- * # Why it is on this page at all
- *
- * Because nothing else here identifies what is being configured. `CADRE_CLAUDE_PATH` outranks the
- * `PATH` search, a version manager can put a shim in front, and a machine may carry several Claude
- * Code installations — so "which one" is a real question with a non-obvious answer. And `claude`
- * **updates itself in place**, which makes "which build" the question a reader asks immediately
- * after the upgrade that changed their model list.
- *
- * # Four states, and none of them is a blank
- *
- * - a **path and a version** — the ordinary case;
- * - a **path with no version yet**, which is a fresh daemon before its detached probe has answered,
- *   or a binary that upgraded itself since the last one. The daemon says so in `detail` rather than
- *   leaving a gap, because a version-shaped hole with no explanation reads as a probe that failed;
- * - **no path**, with the resolver's own sentence — the vendor is not installed, said rather than
- *   hidden, which is `VendorUnavailable`'s argument;
- * - **the whole object absent**, which is a daemon older than the field and the one case that
- *   renders nothing at all. Guessing there would put a wrong path on the page.
- *
- * The path is truncated with the full string on `title`, because a Windows npm path is longer than
- * this column and the interesting half is the end.
+ * **The command each vendor is started with**, as a person would type it. Untranslated: it is a
+ * program name, and the placeholder and hint are about finding exactly this string.
  */
-function ExecutableCard({
+const VENDOR_COMMANDS: Record<Vendor, string> = { claude: "claude", codex: "codex", gemini: "gemini" };
+
+/** The three methods, in the order a person picks between them: the default, then the explicit two. */
+const METHODS: readonly ProviderExecutableMethod[] = ["auto", "path", "env"];
+
+/**
+ * A `Map`, deliberately not an object literal: the key is whatever method a newer daemon sends, and
+ * a literal would answer `"toString"` or `"constructor"` with a function rather than `undefined` —
+ * so an unknown method named like an `Object.prototype` member would render as a crash instead of as
+ * its own word.
+ */
+const METHOD_KEYS = new Map<string, { label: MessageKey; hint: MessageKey }>([
+  ["auto", { label: "machine.providers.executable.methodAuto", hint: "machine.providers.executable.methodAutoHint" }],
+  ["path", { label: "machine.providers.executable.methodPath", hint: "machine.providers.executable.methodPathHint" }],
+  ["env", { label: "machine.providers.executable.methodEnv", hint: "machine.providers.executable.methodEnvHint" }],
+]);
+
+/**
+ * **Whether the rest of the page is hidden until the executable is fixed.**
+ *
+ * Only on the daemon's word that nothing usable was found — `missing`, or `rejected` because
+ * `--version` failed outright. Never on `unverified`, which the daemon uses for exactly the cases a
+ * correct CLI can be in (not asked yet, slow, a reworded banner): hiding auth there would lock a
+ * person out of a working program. An older daemon sends no `state`, and the only fact it offers is
+ * whether a path resolved; a daemon older than the whole field hides nothing, because it says
+ * nothing.
+ */
+export function executableBlocksPage(executable: ProviderExecutable | undefined): boolean {
+  if (executable === undefined) return false;
+  if (executable.state === undefined) return executable.path === undefined;
+  return executable.state === "missing" || executable.state === "rejected";
+}
+
+/**
+ * Whether the daemon has yet to run `--version` on what it found, so a re-read will say more.
+ *
+ * Its own wire state rather than a shape read off the other fields: an accepted-but-undated program
+ * and one whose `--version` timed out are both "unverified", and only the first one is worth polling.
+ * An older daemon sends no `state` at all and this is `false` for it, which is right — nothing about
+ * it is going to change on a re-read.
+ */
+export function executableStillChecking(executable: ProviderExecutable | undefined): boolean {
+  return executable?.state === "checking";
+}
+
+/**
+ * **"Executable / CLI" — which program this machine launches for one vendor, and how it is found.**
+ *
+ * # Why it is first on the page
+ *
+ * Because nothing else here identifies what is being configured, and because nothing else here can
+ * work without it. `claude` **updates itself in place** and a machine may carry several
+ * installations, so "which one, which build" is the question a reader asks first — and when the
+ * answer is "none", the auth and models below it describe a program that is not there. So this
+ * section decides whether they are shown at all (see {@link executableBlocksPage}).
+ *
+ * # Three methods, picked like an auth mode
+ *
+ * The same radio list the auth modes use, so the two choices on this page read as one kind of thing:
+ *
+ * - **Auto-detect** searches `PATH`, and ignores `CADRE_*_PATH` — choosing it means *search*;
+ * - **Path** launches one file, typed or chosen with {@link PathPicker};
+ * - **Environment variable** launches what the daemon's `CADRE_*_PATH` names, and only that.
+ *
+ * `PathPicker` rather than a native dialog because it browses **the machine being configured**,
+ * over the protocol. A native dialog would browse the computer this window runs on, which for a
+ * machine reached over the relay is the wrong filesystem entirely.
+ *
+ * # What it says about what was found
+ *
+ * The daemon's verdict, which is deliberately one-sided (`ProviderExecutableState`): refused only on
+ * evidence no genuine CLI can produce, accepted otherwise. The identity doubt — the program names
+ * neither the vendor in its banner nor in its file name — arrives as `warning` and is shown as one,
+ * beside a program that is still used.
+ *
+ * # An older daemon
+ *
+ * No `method` means a daemon that predates the choice: the card renders as it always did, with no
+ * radios, because offering a control the machine would ignore is worse than offering none. The
+ * whole object absent renders nothing — guessing would put a wrong path on the page.
+ */
+function ExecutableSection({
   vendor,
+  machineId,
+  machineName,
   executable,
+  busy,
+  readOnly,
+  onWrite,
 }: {
   vendor: Vendor;
+  machineId: string;
+  machineName: string;
   executable: ProviderExecutable | undefined;
+  busy: boolean;
+  readOnly: boolean;
+  onWrite: (forVendor: Vendor, choice: { method: ProviderExecutableMethod; path?: string }) => Promise<void>;
 }) {
   const t = useT();
   const label = VENDOR_LABELS[vendor];
+  const command = VENDOR_COMMANDS[vendor];
+  const [path, setPath] = useState(executable?.configuredPath ?? "");
+  const [browsing, setBrowsing] = useState(false);
+  /*
+    The field follows the machine whenever the machine's answer moves — a save, another window's
+    save, a re-read — rather than only on mount. Keyed on the stored value so a person's typing is
+    not overwritten by a re-read that carries the same stored path.
+  */
+  const stored = executable?.configuredPath ?? "";
+  useEffect(() => setPath(stored), [stored, vendor]);
+  /*
+    The path row the reader has opened but not yet committed. `null` is "show whatever the machine
+    says"; `"path"` is "this form is open". See the radio's `onChange`.
+  */
+  const [pendingMethod, setPendingMethod] = useState<string | undefined>(undefined);
+
   // An older daemon. Nothing is rendered rather than a row that says "unknown", which would be a
   // claim about the machine when the truth is a claim about the daemon.
   if (executable === undefined) return null;
+  const method = executable.method;
+  const trimmed = path.trim();
+  const locked = busy || readOnly;
+
   return (
-    <section className="flex flex-col gap-1">
+    <section className="flex flex-col gap-2">
       <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
         {t("machine.providers.executable.heading")}
       </h4>
-      <div className="flex flex-col gap-0.5 rounded bg-accent px-3 py-2">
-        {executable.path === undefined ? (
-          <p className="text-xs text-muted-foreground">
-            {t("machine.providers.executable.notFound", { vendor: label })}
+
+      {method === undefined ? null : (
+        <div
+          role="radiogroup"
+          aria-label={t("machine.providers.executable.methodAria", { vendor: label })}
+          className="flex flex-col gap-1"
+        >
+          <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+            {t("machine.providers.executable.methodHeading")}
           </p>
-        ) : (
-          <div className="flex min-w-0 items-baseline gap-2">
-            {/* `break-all` rather than `truncate`: a path is read from the end, and a middle
-                ellipsis is not something CSS offers. The `title` carries the whole of it anyway. */}
-            <span className="min-w-0 flex-1 break-all font-mono text-xs" title={executable.path}>
-              {executable.path}
-            </span>
-            {executable.version === undefined ? null : (
-              <span className="shrink-0 text-[10px] text-muted-foreground">
-                {t("machine.providers.executable.version", { version: executable.version })}
-              </span>
-            )}
-          </div>
-        )}
-        {/* The `--version` line verbatim where it says more than the number — `claude` names the
-            product in it — and only when it is not simply the version repeated. */}
-        {executable.raw !== undefined && executable.raw !== executable.version ? (
-          <p className="truncate text-[10px] text-muted-foreground" title={executable.raw}>
-            {executable.raw}
-          </p>
-        ) : null}
-        {executable.detail === undefined ? null : (
-          <p className="text-[10px] text-muted-foreground">{executable.detail}</p>
-        )}
-      </div>
+          {[...METHODS, ...(METHODS.includes(method) ? [] : [method])].map((candidate) => {
+            const keys = METHOD_KEYS.get(candidate);
+            const name =
+              keys === undefined
+                ? t("machine.providers.executable.methodUnknown", { method: candidate })
+                : t(keys.label);
+            const envName = executable.envVar ?? "";
+            const hint =
+              keys === undefined ? null : t(keys.hint, { command, name: envName });
+            return (
+              <div key={candidate} className="flex flex-col gap-1">
+                <label className="flex items-start gap-2 text-xs">
+                  <input
+                    type="radio"
+                    className="mt-0.5"
+                    name={`provider-executable-${vendor}`}
+                    value={candidate}
+                    checked={pendingMethod === undefined ? candidate === method : candidate === pendingMethod}
+                    /*
+                      Refused rather than hidden, as the auth modes refuse theirs: an unknown method
+                      cannot be *chosen* from here, only shown as current; and the variable method
+                      with the variable unset would commit a choice that finds nothing — the sentence
+                      under the row says so and what to do, which a missing row could not.
+                    */
+                    disabled={
+                      locked
+                      || keys === undefined
+                      || (candidate === "env" && executable.envValue === undefined && method !== "env")
+                    }
+                    onChange={() => {
+                      /*
+                        Path is the one method that **is not committed by choosing it**. It needs a
+                        file that has not been named yet, and committing "path" with none would send
+                        the daemon a method it cannot resolve — which hides auth and models, and stops
+                        new sessions, until somebody finishes the form. So the row opens here and the
+                        commit is the Save or the picker (see `pendingMethod`).
+                      */
+                      if (candidate === "path") return setPendingMethod("path");
+                      setPendingMethod(undefined);
+                      void onWrite(vendor, { method: candidate });
+                    }}
+                  />
+                  <span className="flex min-w-0 flex-col">
+                    <span className="font-medium">{name}</span>
+                    {hint === null ? null : <span className="text-[10px] text-muted-foreground">{hint}</span>}
+                    {candidate === "env" && envName !== "" ? (
+                      <span className="break-all text-[10px] text-muted-foreground">
+                        {executable.envValue === undefined
+                          ? t("machine.providers.executable.methodEnvUnset", { name: envName })
+                          : t("machine.providers.executable.methodEnvValue", {
+                              name: envName,
+                              value: executable.envValue,
+                            })}
+                      </span>
+                    ) : null}
+                  </span>
+                </label>
+
+                {/* The path controls belong to their row, so a reader never has to work out which
+                    method a button applies to — `NodeRuntimeSettings`' layout, for the same reason. */}
+                {candidate === "path" && (method === "path" || pendingMethod === "path") ? (
+                  <form
+                    className="flex flex-wrap items-center gap-2 pl-5"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (trimmed === "") return;
+                      setPendingMethod(undefined);
+                      void onWrite(vendor, { method: "path", path: trimmed });
+                    }}
+                  >
+                    <Input
+                      aria-label={t("machine.providers.executable.pathAria", { vendor: label })}
+                      placeholder={t("machine.providers.executable.pathPlaceholder", { command })}
+                      value={path}
+                      disabled={locked}
+                      className="h-7 min-w-0 flex-1 font-mono text-xs"
+                      onChange={(event) => setPath(event.target.value)}
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      aria-label={t("machine.providers.executable.browseAria", { vendor: label })}
+                      disabled={locked}
+                      onClick={() => setBrowsing(true)}
+                    >
+                      {t("machine.providers.executable.browse")}
+                    </Button>
+                    <Button
+                      type="submit"
+                      variant="outline"
+                      size="sm"
+                      aria-label={t("machine.providers.executable.saveAria", { vendor: label })}
+                      disabled={
+                        locked
+                        || trimmed === ""
+                        // Already the program in use: nothing to save, and saying so is better than
+                        // a button that looks live and does nothing.
+                        || (trimmed === stored && method === "path" && pendingMethod === undefined)
+                      }
+                    >
+                      {t("machine.providers.executable.save")}
+                    </Button>
+                  </form>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <ExecutableStatus vendor={vendor} executable={executable} />
+
+      {browsing ? (
+        <PathPicker
+          machineId={machineId}
+          machineName={machineName}
+          select="file"
+          {...(trimmed === "" ? {} : { initialPath: trimmed })}
+          onSelect={(chosen) => {
+            setBrowsing(false);
+            /*
+              A picked file is **used at once**, unlike a typed one. Browsing to a file and pressing
+              Select is already the deliberate act — asking for a second confirmation would be the
+              only thing between the person and the answer to "is this the right program?", which
+              the daemon gives in the reply.
+            */
+            setPath(chosen);
+            setPendingMethod(undefined);
+            void onWrite(vendor, { method: "path", path: chosen });
+          }}
+          onCancel={() => setBrowsing(false)}
+        />
+      ) : null}
     </section>
+  );
+}
+
+/**
+ * What the chosen method found: the path and build, or why there is nothing usable.
+ *
+ * The card that used to be the whole section. The path is `break-all` with the full string on
+ * `title`, because a Windows npm path is longer than this column and the interesting half is the end.
+ */
+function ExecutableStatus({ vendor, executable }: { vendor: Vendor; executable: ProviderExecutable }) {
+  const t = useT();
+  const label = VENDOR_LABELS[vendor];
+  const blocked = executableBlocksPage(executable);
+  const rejected = executable.state === "rejected";
+  return (
+    <div
+      role={blocked ? "alert" : undefined}
+      className={cn("flex flex-col gap-0.5 rounded px-3 py-2", blocked ? "bg-destructive/10" : "bg-accent")}
+    >
+      {executable.path === undefined ? (
+        <p className="text-xs text-destructive">{t("machine.providers.executable.notFound", { vendor: label })}</p>
+      ) : (
+        <div className="flex min-w-0 items-baseline gap-2">
+          <span className="min-w-0 flex-1 break-all font-mono text-xs" title={executable.path}>
+            {executable.path}
+          </span>
+          {executable.version === undefined ? (
+            executableStillChecking(executable) ? (
+              <span className="shrink-0 text-[10px] text-muted-foreground">
+                {t("machine.providers.executable.checking")}
+              </span>
+            ) : null
+          ) : (
+            <span className="shrink-0 text-[10px] text-muted-foreground">
+              {t("machine.providers.executable.version", { version: executable.version })}
+            </span>
+          )}
+        </div>
+      )}
+      {/* The `--version` line verbatim where it says more than the number — `claude` names the
+          product in it — and only when it is not simply the version repeated. */}
+      {executable.raw !== undefined && executable.raw !== executable.version ? (
+        <p className="truncate text-[10px] text-muted-foreground" title={executable.raw}>
+          {executable.raw}
+        </p>
+      ) : null}
+      {rejected ? (
+        <p className="text-[10px] text-destructive">
+          {t("machine.providers.executable.rejected", { vendor: label, detail: executable.detail ?? "" })}
+        </p>
+      ) : executable.detail === undefined || executableStillChecking(executable) ? null : (
+        <p className={cn("text-[10px]", blocked ? "text-destructive" : "text-muted-foreground")}>
+          {executable.detail}
+        </p>
+      )}
+      {executable.state === "unverified" && !executableStillChecking(executable) ? (
+        <p className="text-[10px] text-muted-foreground">{t("machine.providers.executable.unverified")}</p>
+      ) : null}
+      {executable.warning === undefined ? null : (
+        <p className="text-[10px] text-amber-600 dark:text-amber-400">{executable.warning}</p>
+      )}
+    </div>
   );
 }
 

@@ -206,5 +206,10 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     // whole `machine.providers.result` with it — every vendor's configuration, on a page whose job
     // is to fix exactly that. Open, an unreadable verdict degrades to "no usable verdict", which
     // `vendorSelectable` treats as the daemon having said nothing and leaves the vendor selectable.
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 24);
+    //
+    // 26 with `ProviderExecutableMethod` and `ProviderExecutableState`, for the same argument one
+    // section up the same page: a closed enum meeting a newer daemon's method or verdict would fail
+    // the whole providers frame, so an older client could not even see the setting it was meant to
+    // fix. Open, an unknown method renders as its own word and an unknown verdict hides nothing.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 26);
 }

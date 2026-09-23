@@ -134,6 +134,7 @@ mod tests {
                     if platform == Platform::Windows { p.to_lowercase() } else { p.to_string() };
                 owned.contains(&key)
             }),
+            configured: BTreeMap::new(),
         }
     }
 

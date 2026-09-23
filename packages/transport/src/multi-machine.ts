@@ -344,6 +344,9 @@ export class MultiMachineTransport implements SessionTransport {
       // that reason first, and for the attribution one second: the verdict rides
       // `machine.providers.read`'s frame, which carries no machine id.
       case "machine.providers.probe":
+      // Which program a machine launches is that machine's setting: broadcast, one Save would point
+      // every machine in the pool at a path that exists on only one of them.
+      case "machine.providers.executable.write":
       // The plugin system, for the same two reasons and one more: a plugin is turned on **for a
       // machine**, a plugin's settings are that machine's, and the Node runtime a service runs on
       // is the one on the daemon's own box. Broadcasting a `setEnabled` would install a plugin on

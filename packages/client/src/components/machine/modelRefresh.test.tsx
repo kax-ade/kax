@@ -50,6 +50,7 @@ function stubController(over: Partial<Controller> = {}): Controller {
   return {
     readMachineProviders: vi.fn(async () => snapshot()),
     writeMachineProviders: vi.fn(async () => snapshot()),
+    writeMachineProviderExecutable: vi.fn(async () => snapshot()),
     refreshMachineModels: vi.fn(async () => ({ models: [], modelVersions: [], modelDefaults: [] })),
     ...over,
   } as unknown as Controller;
