@@ -37,7 +37,9 @@ pub(super) fn validate_png(bytes: &[u8]) -> Result<()> {
     if (reader.info().width, reader.info().height) != (1280, 720) {
         return Err(invalid());
     }
-    let mut output = vec![0; reader.output_buffer_size()];
+    // png 0.18 returns `None` when the size would overflow; for a validated 1280 × 720 frame it
+    // cannot, but a refusal is still the right answer if it ever did.
+    let mut output = vec![0; reader.output_buffer_size().ok_or_else(invalid)?];
     reader.next_frame(&mut output).map_err(|_| invalid())?;
     reader.finish().map_err(|_| invalid())?;
     Ok(())
