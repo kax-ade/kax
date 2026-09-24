@@ -14,8 +14,12 @@ Three toolchains, because the repo is three languages:
 
 - **Node ≥ 22** and **pnpm 11.5.2** (pinned via `packageManager`) — the front end, and the
   daemon/CLI that still ship as TypeScript.
-- **Go 1.26** for `services/api` — the two server binaries. `pnpm build`, `pnpm test` and
-  `pnpm typecheck` all run into that package, so this is not optional.
+- **Go**, at the version `services/api/go.mod` declares, for `services/api` — the two server
+  binaries. `pnpm build`, `pnpm test` and `pnpm typecheck` all run into that package, so this is
+  not optional. There is one declaration of it — the `toolchain` line in that file, which every
+  `actions/setup-go` in `.github/workflows/ci.yml` reads — and two places that cannot read it and so
+  repeat it by hand: the `golang:` base image in `deploy/cadre-api.Dockerfile` and
+  `deploy/cadre-relay.Dockerfile`. A patch bump is therefore one edit; a minor bump is three.
 - **A Rust toolchain** for `crates/` (the daemon port) and `packages/client/src-tauri` (the
   Tauri shell). `pnpm` never invokes `cargo`, so the commands below pass without it — but CI
   runs `cargo test` on both, and a change under `crates/` that you have not built locally
