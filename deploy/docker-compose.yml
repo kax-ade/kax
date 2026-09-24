@@ -322,10 +322,12 @@ services:
     # ".github/workflows/relay-image.yml now brings this file up on every change under
     # deploy/, so a dead tag fails in CI in about a minute" - that workflow was deleted in
     # 0f2581b (the commit that split the stack into two Go services), and no workflow runs
-    # `docker compose` at all today. So the rot this comment was written to prevent is
-    # unguarded again, which is exactly the shape of the original defect: a pinned tag
-    # nothing exercises. `docker compose config` would not close it either - it does not
-    # pull - so closing it needs a job that actually brings the stack up.
+    # `docker compose` automatically today. `.github/workflows/deploy-drill.yml` does pull and
+    # run this pin, but only when someone dispatches it by hand (#744), so between drills the
+    # rot this comment was written to prevent is unguarded, which is exactly the shape of the
+    # original defect: a pinned tag nothing exercises. `docker compose config` would not
+    # close it either - it does not pull - so closing it needs a job that actually brings
+    # the stack up.
     #
     # This line used to read RELEASE.2025-06-01T00-00-00Z - an all-zeros timestamp no
     # MinIO release has ever carried. Nothing caught it because nothing in CI ever ran

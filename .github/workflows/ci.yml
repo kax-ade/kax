@@ -329,6 +329,15 @@ jobs:
       - name: Workflows do not claim a machine's ports or package roots
         run: pnpm check:workflow-machine-scope
 
+      # `deploy/restore.sh` stopped a service called `relay` for as long as the Go port had named
+      # it `cadre-relay`, swallowed the "no such service" error, and restored Postgres under a
+      # running relay (#744). Nothing noticed because nothing in CI runs the deploy scripts. This
+      # runs restore.sh against a `docker` stub - no daemon, about a second - and reads the
+      # service names out of `deploy/docker-compose.yml`, so a rename there goes red here. The
+      # real backup -> mutate -> restore drill is `deploy-drill.yml`, dispatched by hand.
+      - name: restore.sh stops every Postgres writer, by the names compose has
+        run: pnpm test:deploy
+
       # `pnpm test` is `pnpm -r --workspace-concurrency=1 test`, and the
       # concurrency bound is load-bearing rather than cosmetic.
       #
