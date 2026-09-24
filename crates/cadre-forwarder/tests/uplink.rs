@@ -1740,7 +1740,7 @@ async fn a_project_lifecycle_is_broadcast_even_though_it_names_no_session() {
 /// STAMPED id  : cmt9n1b3b0009a1aomsxfr570
 /// live uplinks:
 ///     38c4e776905d  cmt9n1b3b0009a1aomsxfr570  http://localhost:8880
-///     d76b77dc8532  cmt2dhtsl0004a92h4oqgxumw  http://192.0.2.110:3000
+///     d76b77dc8532  cmt2dhtsl0004a92h4oqgxumw  http://192.0.2.31:3000
 /// ```
 ///
 /// Uplinked to the second relay as `cmt2dhtsl...`, it stamped every summary `cmt9n1b3b...` -- the

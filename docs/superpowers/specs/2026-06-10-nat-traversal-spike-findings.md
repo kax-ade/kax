@@ -73,10 +73,10 @@ nothing (the crucial absence: no `data channel received` line ever appeared):
 [node-peer] config: signaling=ws://<SPIKE_SERVER_IP>:9999 ice=["stun:<SPIKE_SERVER_IP>:3478"]
 [node-peer] connected to signaling, waiting for offer
 [node-peer] offer applied → answering
-[node-peer] local candidate: a=candidate:1 1 UDP 2122317823 192.0.2.169 60824 typ host
+[node-peer] local candidate: a=candidate:1 1 UDP 2122317823 192.0.2.41 60824 typ host
 [node-peer] local candidate: a=candidate:2 1 UDP 2122317567 192.0.2.10 60824 typ host
-[node-peer] local candidate: a=candidate:3 1 UDP 2122317311 192.0.2.208 60824 typ host
-[node-peer] local candidate: a=candidate:4 1 UDP 2122317055 192.0.2.128 60824 typ host
+[node-peer] local candidate: a=candidate:3 1 UDP 2122317311 192.0.2.42 60824 typ host
+[node-peer] local candidate: a=candidate:4 1 UDP 2122317055 192.0.2.43 60824 typ host
 [node-peer] local candidate: a=candidate:5 1 UDP 1686109183 <PC1_PUBLIC_IP> 60824 typ srflx raddr 0.0.0.0 rport 0
 ```
 

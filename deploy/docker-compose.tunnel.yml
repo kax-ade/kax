@@ -16,7 +16,7 @@
 # Why an overlay address and not a tunnel daemon: the machine fronting this already
 # reaches it over ZeroTier, which encrypts peer-to-peer, and already proxies another
 # service the same way. A second daemon on both ends would add a failure mode and buy
-# nothing. See docs/superpowers/specs/2026-08-30-cadre-tc-imba-deployment-design.md.
+# nothing. See docs/superpowers/specs/2026-08-30-cadre-tunnel-deployment-design.md.
 
 services:
   caddy:
@@ -29,11 +29,16 @@ services:
     # this port is reachable by the network members and nobody else; bound to 0.0.0.0 it
     # is reachable by whatever the machine is plugged into.
     #
+    # Required, with no default: the address is this machine's own overlay IP, which no
+    # committed value can know. `:?` makes compose refuse to start with a message naming the
+    # variable, rather than failing later with a bind error on somebody else's address.
+    # Set it in .env, e.g. `CADRE_TUNNEL_BIND=192.0.2.10`.
+    #
     # Container side is 80, which is where CADRE_RELAY_DOMAIN=:80 makes caddy listen. A
     # bare port as a Caddy site address matches any Host **and disables automatic HTTPS** -
     # necessary here, because TLS terminates at the public proxy and caddy can neither
     # validate the public name nor reach an ACME challenge behind it.
-    ports: !override ["${CADRE_TUNNEL_BIND:-192.0.2.10}:8799:80"]
+    ports: !override ["${CADRE_TUNNEL_BIND:?set CADRE_TUNNEL_BIND to this machine overlay address}:8799:80"]
 
   # TRUST_PROXY is a **hop count**, not a boolean (internal/ratelimit/ratelimit.go: `Trust
   # is how many proxy hops in front of this process are believed`). Two hops here: the

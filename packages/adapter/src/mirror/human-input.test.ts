@@ -12,7 +12,7 @@ const TASK_NOTIFICATION = [
   "<task-notification>",
   "<task-id>bmign9inn</task-id>",
   "<tool-use-id>toolu_017eqfctwJ3vRxQG1dXYaUa6</tool-use-id>",
-  "<output-file>C:\\Users\\ADMIN\\AppData\\Local\\Temp\\claude\\tasks\\bmign9inn.output</output-file>",
+  "<output-file>C:\\Users\\<you>\\AppData\\Local\\Temp\\claude\\tasks\\bmign9inn.output</output-file>",
   "<status>completed</status>",
   '<summary>Agent "Fix Claude transcript JSON noise" finished</summary>',
   "<note>A task-notification fires each time this agent stops.</note>",

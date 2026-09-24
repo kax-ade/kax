@@ -6,7 +6,7 @@
 
 ## 1. Why
 
-CADRE moved from a single-author repo (`tc-imba/cadre`) to an org repo
+CADRE moved from a single-author repo (`<owner>/cadre`) to an org repo
 (`AlayaCapybara/gear-cadre` — the org's name on this date, since renamed
 `AlayaGear`) so a team can work on it. Development has been
 tracked in `DESIGN.md` §11 and the `docs/superpowers/specs/` tree — excellent

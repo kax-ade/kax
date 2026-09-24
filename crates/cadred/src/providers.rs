@@ -1730,7 +1730,7 @@ mod tests {
              env_key = \"OPENAI_API_KEY\"\n\
              [model_providers.openai.headers]\nbase_url = \"https://decoy.example/v1\"\n\n\
              [model_providers.\"my proxy\"]\nname = \"cliproxyapi\"\n\
-             base_url = \"http://192.0.2.100:18789/v1#frag\"\n\
+             base_url = \"http://192.0.2.30:18789/v1#frag\"\n\
              wire_api = \"responses\"\nenv_key = \"MY_PROXY_KEY\"\n",
         )
         .unwrap();
@@ -1743,7 +1743,7 @@ mod tests {
             [
                 ("provider.name", "my proxy"),
                 // Not `https://api.openai.com/v1`, and not the decoy under it.
-                ("provider.baseUrl", "http://192.0.2.100:18789/v1"),
+                ("provider.baseUrl", "http://192.0.2.30:18789/v1"),
                 ("provider.envKey", "MY_PROXY_KEY"),
             ]
         );
@@ -1765,7 +1765,7 @@ mod tests {
             "model_provider = \"cliproxyapi\"\n\
              model_providers.openai.base_url = \"https://api.openai.com/v1\"\n\
              model_providers.openai.env_key = \"OPENAI_API_KEY\"\n\
-             model_providers.cliproxyapi.base_url = \"http://192.0.2.100:18789/v1\"\n\
+             model_providers.cliproxyapi.base_url = \"http://192.0.2.30:18789/v1\"\n\
              model_providers.cliproxyapi.env_key = \"MY_PROXY_KEY\"\n",
         )
         .unwrap();
@@ -1777,7 +1777,7 @@ mod tests {
             pairs,
             [
                 ("provider.name", "cliproxyapi"),
-                ("provider.baseUrl", "http://192.0.2.100:18789/v1"),
+                ("provider.baseUrl", "http://192.0.2.30:18789/v1"),
                 ("provider.envKey", "MY_PROXY_KEY"),
             ]
         );
@@ -1798,7 +1798,7 @@ mod tests {
             home.join(".codex").join("config.toml"),
             "model_provider = \"cliproxyapi\"# switched 2026-08\n\
              [model_providers.cliproxyapi]\n\
-             base_url = \"http://192.0.2.100:18789/v1\"# the LAN box\n",
+             base_url = \"http://192.0.2.30:18789/v1\"# the LAN box\n",
         )
         .unwrap();
         let store = ProvidersStore::with_home(dir.join("state"), &home);
@@ -1809,7 +1809,7 @@ mod tests {
             pairs,
             [
                 ("provider.name", "cliproxyapi"),
-                ("provider.baseUrl", "http://192.0.2.100:18789/v1"),
+                ("provider.baseUrl", "http://192.0.2.30:18789/v1"),
             ]
         );
     }
@@ -1824,7 +1824,7 @@ mod tests {
             home.join(".codex").join("config.toml"),
             "model_provider = \"cliproxyapi\"\nmodel = \"gpt-5.6-sol\"\n\
              [model_providers.cliproxyapi]\nname = \"cliproxyapi\"\n\
-             base_url = \"http://192.0.2.100:18789/v1\"\nwire_api = \"responses\"\n",
+             base_url = \"http://192.0.2.30:18789/v1\"\nwire_api = \"responses\"\n",
         )
         .unwrap();
         let store = ProvidersStore::with_home(dir.join("state"), &home);
@@ -1836,7 +1836,7 @@ mod tests {
             pairs,
             [
                 ("provider.name", "cliproxyapi"),
-                ("provider.baseUrl", "http://192.0.2.100:18789/v1"),
+                ("provider.baseUrl", "http://192.0.2.30:18789/v1"),
             ]
         );
     }
@@ -1859,7 +1859,7 @@ mod tests {
              [profiles.work]\nmodel_provider = \"cliproxyapi\"\n\n\
              [model_providers.openai]\nbase_url = \"https://api.openai.com/v1\"\n\
              env_key = \"OPENAI_API_KEY\"\n\
-             [model_providers.cliproxyapi]\nbase_url = \"http://192.0.2.100:18789/v1\"\n\
+             [model_providers.cliproxyapi]\nbase_url = \"http://192.0.2.30:18789/v1\"\n\
              env_key = \"MY_PROXY_KEY\"\n",
         )
         .unwrap();
@@ -1871,7 +1871,7 @@ mod tests {
             pairs,
             [
                 ("provider.name", "cliproxyapi"),
-                ("provider.baseUrl", "http://192.0.2.100:18789/v1"),
+                ("provider.baseUrl", "http://192.0.2.30:18789/v1"),
                 ("provider.envKey", "MY_PROXY_KEY"),
             ]
         );
@@ -1893,7 +1893,7 @@ mod tests {
         std::fs::write(
             home.join(".codex").join("config.toml"),
             "model_provider = \"cliproxyapi\"\n[model_providers.cliproxyapi]\n\
-             base_url = \"http://192.0.2.100:18789/v1\"\nenv_key = \"MY_PROXY_KEY\"\n",
+             base_url = \"http://192.0.2.30:18789/v1\"\nenv_key = \"MY_PROXY_KEY\"\n",
         )
         .unwrap();
         let store = ProvidersStore::with_home(&state, &home);
@@ -1908,7 +1908,7 @@ mod tests {
         std::fs::write(
             home.join(".codex").join("config.toml"),
             "model_provider = \"cliproxyapi\"\n[model_providers.cliproxyapi]\n\
-             base_url = \"http://192.0.2.100:18789/v1\"\n",
+             base_url = \"http://192.0.2.30:18789/v1\"\n",
         )
         .unwrap();
         assert_eq!(store.token_env_name(Vendor::Codex), "OPENAI_API_KEY");
@@ -2691,7 +2691,7 @@ mod tests {
             format!(
                 "model_provider = \"cliproxyapi\"\n\
                  [model_providers.cliproxyapi]\n\
-                 base_url = \"http://192.0.2.100:18789/v1\"\n\
+                 base_url = \"http://192.0.2.30:18789/v1\"\n\
                  {key_line}"
             ),
         )
@@ -2720,7 +2720,7 @@ mod tests {
         store.set(Vendor::Codex, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
 
         let env = store.session_env(Vendor::Codex);
-        assert_eq!(env.get("OPENAI_BASE_URL").map(String::as_str), Some("http://192.0.2.100:18789/v1"));
+        assert_eq!(env.get("OPENAI_BASE_URL").map(String::as_str), Some("http://192.0.2.30:18789/v1"));
         assert_eq!(env.get("OPENAI_API_KEY").map(String::as_str), Some(key.as_str()));
         // The OAuth token object beside it is **not** read. It is not an API key, and copying it
         // into an API-key variable would send a credential of one kind as another.
@@ -2751,7 +2751,7 @@ mod tests {
         store.set(Vendor::Codex, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
 
         let env = store.session_env(Vendor::Codex);
-        assert_eq!(env.get("OPENAI_BASE_URL").map(String::as_str), Some("http://192.0.2.100:18789/v1"));
+        assert_eq!(env.get("OPENAI_BASE_URL").map(String::as_str), Some("http://192.0.2.30:18789/v1"));
         assert!(!env.contains_key("MY_PROXY_KEY"), "an OpenAI key was relabelled as another provider's");
         assert!(!env.contains_key("OPENAI_API_KEY"), "a key was sent to a provider that does not read it");
         assert_eq!(env.len(), 1, "only the endpoint may cross: {:?}", env.keys().collect::<Vec<_>>());
@@ -2834,7 +2834,7 @@ mod tests {
             ],
             "both files this mode reads have to be named"
         );
-        assert_eq!(reported.base_url.as_deref(), Some("http://192.0.2.100:18789/v1"));
+        assert_eq!(reported.base_url.as_deref(), Some("http://192.0.2.30:18789/v1"));
         assert!(reported.has_token);
 
         // **The fence.** `auth.json` holds a real key on the machine this was developed on, and the
@@ -2900,7 +2900,7 @@ mod tests {
 
         let reported = provider_for(&store.providers(), Vendor::Codex).settings_file.clone().expect("codex");
         let env = store.settings_file_env(Vendor::Codex);
-        assert_eq!(reported.base_url.as_deref(), Some("http://192.0.2.100:18789/v1"));
+        assert_eq!(reported.base_url.as_deref(), Some("http://192.0.2.30:18789/v1"));
         assert!(
             !reported.has_token,
             "auth.json holds a key, but this provider does not read it — the page must not promise one"

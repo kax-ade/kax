@@ -1,10 +1,10 @@
-# Publishing the local stack at `https://cadre.tc-imba.com`
+# Publishing the local stack at `https://relay.example.com`
 
 **Date:** 2026-08-30
 **Status:** design approved, not yet deployed
 
 Reach the dev stack running on this Windows machine from the public internet at
-`https://cadre.tc-imba.com`, so the desktop app and the browser sign-in pages both work
+`https://relay.example.com`, so the desktop app and the browser sign-in pages both work
 against one real origin with a real certificate.
 
 ## What was measured first
@@ -15,12 +15,12 @@ retired them are recorded here rather than the plan that assumed them.
 
 | | finding |
 |---|---|
-| DNS | `cadre.tc-imba.com` already has an A record for **203.0.113.10**, the target server. Nothing to create. A local lookup answers `198.18.0.8`, which is a Clash fake-IP and not the truth; resolve from the server. |
-| Remote `:80`/`:443` | Held by **nginx 1.24 + certbot**, fronting four live vhosts (`affine`, `api-arkive`, `youtrack`, `zerotier`). Caddy cannot have those sockets without evicting them. |
+| DNS | `relay.example.com` already has an A record for **203.0.113.10**, the target server. Nothing to create. A local lookup answers `198.18.0.8`, which is a Clash fake-IP and not the truth; resolve from the server. |
+| Remote `:80`/`:443` | Held by **nginx 1.24 + certbot**, fronting four live vhosts (unrelated services, not named here). Caddy cannot have those sockets without evicting them. |
 | ZeroTier | Both machines are already members of net `<network-id>` — server `192.0.2.1`, this box `192.0.2.10`. Server→here: 4/4 packets, ~39 ms avg. |
-| Precedent | The existing `affine` vhost **already** proxies over that same overlay, to the NAS at `192.0.2.20`. This is a pattern the server runs in production, not a new idea. |
+| Precedent | An existing vhost on that server **already** proxies over that same overlay, to the NAS at `192.0.2.20`. This is a pattern the server runs in production, not a new idea. |
 | Local stack | `cadre-api`, `cadre-relay`, `postgres`, `redis`, `minio` running. Both Go services bind `127.0.0.1` only, so nothing is on the ZeroTier interface yet. `web` and `caddy` sit behind the `proxy` profile and are down. |
-| Current TLS | There is **no vhost for `cadre.tc-imba.com`**, so nginx falls through to the first `:443 ssl` block and serves the **`other.example.com`** certificate. That name mismatch is the reported "https is not correctly configured". |
+| Current TLS | There is **no vhost for `relay.example.com`**, so nginx falls through to the first `:443 ssl` block and serves the **`other.example.com`** certificate. That name mismatch is the reported "https is not correctly configured". |
 
 So: **frp is redundant** — ZeroTier is already the tunnel, already encrypted peer-to-peer,
 and already trusted for this exact job on this exact server. **Caddy on the remote is the
@@ -31,7 +31,7 @@ wanted is the one already in this repo, running here as the path-splitting origi
 
 ```
    browser / desktop app
-        │  https://cadre.tc-imba.com
+        │  https://relay.example.com
         ▼
    203.0.113.10 ── nginx 1.24 vhost + certbot cert          [remote]
         │  http://192.0.2.10:8799
@@ -55,8 +55,9 @@ would give the deployment a third way to disagree with itself.
 
 A third override, layered after `docker-compose.dev.yml`:
 
-- `caddy.ports: ["192.0.2.10:8799:80"]`, replacing the base file's `80/443/443udp`.
-  Bound to the ZeroTier address specifically, not `0.0.0.0` — the same reasoning
+- `caddy.ports: ["${CADRE_TUNNEL_BIND}:8799:80"]`, replacing the base file's `80/443/443udp`.
+  `CADRE_TUNNEL_BIND` is required and names this machine's ZeroTier address (e.g. `192.0.2.10`).
+  Bound to that address specifically, not `0.0.0.0` — the same reasoning
   `docker-compose.dev.yml` gives for its `127.0.0.1:` prefixes, which is that a laptop
   publishing on every interface is a laptop publishing on the coffee-shop wifi.
 - `TRUST_PROXY: "2"` on `cadre-api` and `cadre-relay`.
@@ -75,7 +76,7 @@ the flag is what `docker-compose.dev.yml` already documents.
 | variable | from | to |
 |---|---|---|
 | `CADRE_RELAY_DOMAIN` | unset | `:80` |
-| `WEB_BASE_URL` | `http://localhost:8788` | `https://cadre.tc-imba.com` |
+| `WEB_BASE_URL` | `http://localhost:8788` | `https://relay.example.com` |
 
 `TRUST_PROXY` is deliberately **not** here. The base compose reads it as
 `${TRUST_PROXY:-1}`, but `docker-compose.dev.yml` hardcodes `TRUST_PROXY: "false"` in each
@@ -95,12 +96,12 @@ Caddy parse error, which is why the placeholder is the whole directive.
 to (`config.go:722`, `validateWebBaseURL`). Left at `localhost:8788`, every verification
 link mailed to a remote user points at their own machine.
 
-### 3. Remote `/etc/nginx/sites-available/cadre.tc-imba.com`
+### 3. Remote `/etc/nginx/sites-available/relay.example.com`
 
-Modelled line-for-line on the existing `affine` vhost, because that file already solved
+Modelled line-for-line on an existing vhost on the same server, because that file already solved
 the same problems on the same nginx:
 
-- `map $http_upgrade $cadre_connection_upgrade` — **scoped name**. The affine vhost warns
+- `map $http_upgrade $cadre_connection_upgrade` — **scoped name**. That vhost warns
   about collisions between vhost-level maps; two unscoped `$connection_upgrade` maps in
   one nginx is a config-test failure at best.
 - `upstream cadre { server 192.0.2.10:8799; keepalive 32; }`
@@ -110,16 +111,16 @@ the same problems on the same nginx:
   mark and read as a product bug.
 - `proxy_set_header X-Forwarded-Proto $scheme` — without it the services build `http://`
   URLs behind a TLS terminator.
-- `client_max_body_size 100m`, matching affine.
+- `client_max_body_size 100m`, matching that vhost.
 
-TLS via `certbot --nginx -d cadre.tc-imba.com`, which is how the other four names on this
-box are issued and renewed. This is what replaces the wrong-name `affine` certificate
-currently being served.
+TLS via `certbot --nginx -d relay.example.com`, which is how the other names on this
+box are issued and renewed. This is what replaces the wrong-name certificate currently
+being served.
 
 ### 3b. CORS at the vhost — a deliberate deviation
 
 Added after the first deploy, when the desktop app could not reach the origin and reported
-"Couldn't reach cadre.tc-imba.com."
+"Couldn't reach relay.example.com."
 
 The services emit no `Access-Control-*` headers **by design**: the architecture's premise
 is that a client sees a single origin. That holds for the browser sign-in pages, which are
@@ -142,7 +143,7 @@ genuinely cannot reach any cross-origin relay, the fix belongs in the client (a
 daemon-proxied fetch) or in the services, not in one deployment's proxy. Worth confirming
 against a real packaged build before treating the allow-list as the answer.
 
-The vhost is version-controlled at `deploy/nginx/cadre.tc-imba.com.conf` for the same
+The vhost is version-controlled at `deploy/nginx/relay.example.com.conf` for the same
 reason: a config that exists only on the server is a config nobody reviews.
 
 ### 4. Windows Firewall
@@ -156,7 +157,7 @@ name has no A record** — `getent hosts` returns NXDOMAIN and curl gives `000`.
 installer built from `main` today therefore ships a "Join the public server" button
 pointing at nothing, which is the precise failure the option was added to prevent.
 
-Change it to `https://cadre.tc-imba.com`. `officialRelay.test.ts:92` asserts only that the
+Change it to `https://relay.example.com`. `officialRelay.test.ts:92` asserts only that the
 value matches `^https://\S+$`, so the existing tests stay green and still guard the thing
 they were written to guard (that the step sets *something*, over https).
 
@@ -164,14 +165,14 @@ they were written to guard (that the step sets *something*, over https).
 is not a placeholder — it is the vite dev gateway, whose `server.proxy` path-splits to
 `cadre-api` and `cadre-relay` exactly as the Caddyfile does, with `devGateway.test.ts`
 holding the two tables in step. Pointing dev at the tunnel would route every dev sign-in
-from this box to Guangzhou and back over the overlay, turning a zero-cost local request
+from this box to the remote server and back over the overlay, turning a zero-cost local request
 into an ~80–160 ms round trip, and would break `pnpm dev` entirely without a network.
 
 The override is documented instead, since it already works in every mode
 (`officialRelay.test.ts:97`, "is whatever the build environment names"):
 
 ```sh
-CADRE_OFFICIAL_RELAY_URL=https://cadre.tc-imba.com pnpm --filter @cadre/client dev
+CADRE_OFFICIAL_RELAY_URL=https://relay.example.com pnpm --filter @cadre/client dev
 ```
 
 ## What will not work, stated up front
@@ -180,7 +181,7 @@ CADRE_OFFICIAL_RELAY_URL=https://cadre.tc-imba.com pnpm --filter @cadre/client d
    *client* fetches, against `S3_ENDPOINT=http://minio:9000` — a name that resolves only
    inside the compose network. It cannot be fixed at the proxy: `archive_s3.go:118` forces
    path-style addressing and SigV4 signs host plus full path, so stripping a `/s3` prefix
-   invalidates the signature. The real fix is a second name (`s3-cadre.tc-imba.com`) with
+   invalidates the signature. The real fix is a second name (`s3.relay.example.com`) with
    its own certificate and its own upstream, and `S3_ENDPOINT` set to it. Deferred.
 2. **WebRTC P2P will not establish.** coturn is behind the `turn` profile and
    `STUN_URL`/`TURN_URL` are `127.0.0.1:3478`, so `/ice-servers` hands out candidates no
@@ -192,10 +193,10 @@ CADRE_OFFICIAL_RELAY_URL=https://cadre.tc-imba.com pnpm --filter @cadre/client d
    pool; pin `192.0.2.10` in ZeroTier Central or a reassignment silently becomes a
    502.
 
-Accepted knowingly: the stack keeps its committed-example secrets and the vhost is open,
-per the decision recorded at the top of this work. That is a real exposure — anyone who
-reads `deploy/.env.example` can forge tokens against this origin — and it is the first
-thing to fix before this is treated as anything but a personal deployment.
+Out of scope here: replacing the committed example secrets and restricting the vhost.
+Until the first is done, anyone who has read `deploy/.env.example` can mint tokens that a
+stack running on those values will accept, so both must be done before this is treated as
+anything but a personal deployment. Refusing the example values at boot is #748.
 
 ## Verification
 
@@ -204,12 +205,12 @@ Each step isolates one hop, so a failure names its own cause:
 1. `curl -s http://192.0.2.10:8799/version` **from the server** — ZeroTier, Windows
    Firewall, caddy, and cadre-api, without nginx or DNS.
 2. `nginx -t` on the remote before any reload.
-3. `curl -sI https://cadre.tc-imba.com/version` from anywhere — adds nginx and the cert.
-4. `openssl s_client -servername cadre.tc-imba.com` shows `CN = cadre.tc-imba.com`, not
+3. `curl -sI https://relay.example.com/version` from anywhere — adds nginx and the cert.
+4. `openssl s_client -servername relay.example.com` shows `CN = relay.example.com`, not
    `other.example.com`.
-5. Browser: `https://cadre.tc-imba.com/login` renders the sign-in page (proves the `web`
+5. Browser: `https://relay.example.com/login` renders the sign-in page (proves the `web`
    upstream and the unmatched-path fallthrough).
-6. WebSocket: `cadre login https://cadre.tc-imba.com --key <auth-key>` and confirm the
+6. WebSocket: `cadre login https://relay.example.com --key <auth-key>` and confirm the
    uplink stays up past 60 s — the timeout that the `proxy_read_timeout` line exists for.
 
 `/health` is deliberately absent from the routing table: both binaries serve it with
@@ -217,7 +218,7 @@ different bodies, so the origin has no true answer. Ask the containers.
 
 ## Rollback
 
-The remote change is one file plus one symlink. `rm /etc/nginx/sites-enabled/cadre.tc-imba.com
+The remote change is one file plus one symlink. `rm /etc/nginx/sites-enabled/relay.example.com
 && nginx -t && systemctl reload nginx` restores the previous state exactly; the certificate
 can stay, unused and harmlessly renewing. Locally, `docker compose ... down` on the tunnel
 override leaves the dev stack as it was, since the override adds services rather than

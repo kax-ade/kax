@@ -14,7 +14,7 @@ const nothingExists = () => false;
 
 describe("pnpmCommand", () => {
   it("runs pnpm's own JavaScript entry with this Node when a pnpm script set npm_execpath", () => {
-    const execpath = "C:\\Users\\x\\AppData\\Local\\pnpm\\store\\v11\\links\\@\\pnpm\\11.5.2\\abc\\node_modules\\pnpm\\bin\\pnpm.mjs";
+    const execpath = "C:\\Users\\you\\AppData\\Local\\pnpm\\store\\v11\\links\\@\\pnpm\\11.5.2\\abc\\node_modules\\pnpm\\bin\\pnpm.mjs";
     expect(pnpmCommand({ npm_execpath: execpath }, NODE, nothingExists)).toEqual([NODE, execpath]);
     expect(pnpmCommand({ npm_execpath: "/usr/lib/node_modules/pnpm/bin/pnpm.cjs" }, NODE, nothingExists)).toEqual([
       NODE,

@@ -570,14 +570,14 @@ mod tests {
     fn a_binding_prints_its_id_relay_workspace_and_machine_in_that_order() {
         let lines = binding_lines(&[binding(
             "7d5c485b3b89",
-            "http://192.0.2.110:8799",
+            "http://192.0.2.31:8799",
             "cmsxn5v050005gd2nwjj0gxts",
             "cmsxn6jue0007o41aetza1vay",
         )]);
 
         let expected = [
             "7d5c485b3b89",
-            "http://192.0.2.110:8799",
+            "http://192.0.2.31:8799",
             "cmsxn5v050005gd2nwjj0gxts",
             "cmsxn6jue0007o41aetza1vay",
         ]
