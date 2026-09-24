@@ -1667,6 +1667,18 @@ async fn the_first_input_after_an_attach_reaches_the_daemon() {
     let forwarder = RelayForwarder::new(forwarder_options);
     forwarder.start().await.expect("the uplink starts against the real relay");
 
+    // The daemon "has been up a while" only once it has minted the session key and published its
+    // grant, so wait for that before the human connects. See the note on the next wait for why the
+    // order matters.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while keys.get(SESSION).is_none() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the machine never minted the session key"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
     // ---- the human's side: exactly what `cadre attach` builds.
     let mut options = RelayTransportClientOptions::new(
         relay.http_url(),
@@ -1689,8 +1701,16 @@ async fn the_first_input_after_an_attach_reaches_the_daemon() {
     // The session key really is in hand before a byte of input is sent, which is what makes this a
     // test of the *room* race and not of a key still in flight: `session_client.rs` sends the attach
     // the moment `connect()` returns, and `connect()` awaits the grant fetch.
+    //
+    // **The client's** copy of it, and that is only guaranteed by the ordering above: the machine
+    // created and published the session grant before the client connected, so `connect()`'s
+    // `GET /machines/:id/keys` returns it. Connecting first - as this test once did - races the
+    // publish: the grant is pushed to the client's user room, a push that lands before the client
+    // joined that room reaches nobody (the relay logs "a targeted payload found no recipient"),
+    // and the client drops the input for want of a key. That is a different failure from #183's,
+    // and it turned this test red on Windows (run 36038672254).
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    while keys.get(SESSION).is_none() || !client.has_machine_key() {
+    while !client.has_machine_key() || !client.has_session_key(SESSION) {
         assert!(
             tokio::time::Instant::now() < deadline,
             "the grants never reached this client through the real relay"

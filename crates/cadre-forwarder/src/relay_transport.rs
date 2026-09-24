@@ -452,6 +452,19 @@ impl RelayTransportClient {
         self.inner.machine_key.lock().expect("machine key mutex poisoned").is_some()
     }
 
+    /// Whether this client holds the key for one session's scope. Diagnostic, like
+    /// [`Self::has_machine_key`]: a session-scoped command sent without it is dropped (and a
+    /// re-fetch begins), so a test about what happens *after* the key is in hand has to wait for
+    /// this rather than for the machine's own key store.
+    #[must_use]
+    pub fn has_session_key(&self, session_id: &str) -> bool {
+        self.inner
+            .session_keys
+            .lock()
+            .expect("session key mutex poisoned")
+            .contains_key(session_id)
+    }
+
     // ------------------------------------------------------------------ outbound
 
     /// Which scope key seals this command, and which room it routes to.
