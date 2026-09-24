@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -120,6 +121,10 @@ type AccountRoutes struct {
 	// withdraws `GET /auth/altcha/challenge` and makes register ask for no proof; altcha.go
 	// argues that default and what it costs.
 	AltchaHMACKey []byte
+	// Logger receives the account surface's security events -- today, one warn line per
+	// refused refresh-token reuse (issue #95). Nil discards them, which is what a test that
+	// does not care gets.
+	Logger *slog.Logger
 }
 
 // registerAccounts mounts the group.
