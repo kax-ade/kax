@@ -27,11 +27,12 @@ export function ExperimentsSettings() {
             {t("settings.experiments.turnLock")}
             <ExperimentalBadge />
           </label>
-          <div className="mt-1 text-xs text-muted-foreground">{t("settings.experiments.turnLockHint")}</div>
+          <div id="settings-experiment-turn-lock-hint" className="mt-1 text-xs text-muted-foreground">{t("settings.experiments.turnLockHint")}</div>
         </div>
         <Switch
           id="settings-experiment-turn-lock"
           aria-label={t("settings.experiments.turnLockAria")}
+          aria-describedby="settings-experiment-turn-lock-hint"
           checked={turnLock}
           onCheckedChange={setTurnLock}
         />

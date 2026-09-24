@@ -10535,7 +10535,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext();
       // The turn-lock row is an experiment, off by default (Settings › Experiments, #752). This
-      // scenario is about that row, so it is switched on - in memory, not in saved settings.
+      // scenario is about that row, so it is switched on.
       store.setState({ turnLockExperiment: true });
       const sessionId = seedActiveTranscript(store, "session-presence");
       seedPresence(store, sessionId, [

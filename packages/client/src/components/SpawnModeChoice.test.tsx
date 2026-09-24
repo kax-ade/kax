@@ -344,7 +344,7 @@ describe("SpawnModeChoice", () => {
     expect(checked("Chat")).toBe("true");
     expect(checked("Terminal + chat")).toBe("false");
     // The default's own trade, stated.
-    expect(screen.getByText(/and no terminal/i)).toBeDefined();
+    expect(screen.getByText("Token-by-token chat with Allow / Deny prompts here, and no terminal.")).toBeDefined();
   });
 
   it.skipIf(PTY_GATED)("offers no size picker at all - the terminal fits the pane it opens in", async () => {

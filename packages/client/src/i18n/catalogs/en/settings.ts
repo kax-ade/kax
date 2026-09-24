@@ -118,7 +118,7 @@ export const settings = {
      */
     storageHeading: "Where your sessions are stored",
     storageLocal: "A session's transcript and history are kept only on the machine that ran it. CADRE does not back them up to the relay, so if that machine's engine or its data is lost, its sessions are lost with it.",
-    storageRelay: "The relay still sees that a session exists, which machine it is on, and when it last changed, so it can route you to it. It does not store the content: when you connect through the relay, messages pass through it end-to-end encrypted.",
+    storageRelay: "The relay still sees that a session exists, which machine it is on, whether it is running, and when it last changed, so it can route you to it; its title is stored there encrypted. The conversation itself is not stored on the relay, and what you send from another device is end-to-end encrypted.",
     /*
       `displayName*` is deleted (design 2026-09-06 §D4). The field wrote `state.name`, the identity a
       local `client.hello` carries -- and on a relay the *username* identifies you, so the box

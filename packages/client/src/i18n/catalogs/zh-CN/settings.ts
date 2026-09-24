@@ -56,7 +56,7 @@ export const settings = {
     applyOnNextConnect: "更改将在下次连接时生效。",
     storageHeading: "会话保存在哪里",
     storageLocal: "会话的记录和历史只保存在运行它的那台机器上。CADRE 不会把它们备份到中继，因此一旦那台机器的引擎或数据丢失，其上的会话也会随之丢失。",
-    storageRelay: "中继仍然知道某个会话存在、它在哪台机器上以及最后一次变化的时间，以便把你路由过去。中继不保存会话内容：通过中继连接时，消息以端到端加密的方式经过它。",
+    storageRelay: "中继仍然知道某个会话存在、它在哪台机器上、是否正在运行以及最后一次变化的时间，以便把你路由过去；会话标题以加密形式保存在那里。对话本身不会保存在中继上，你从其他设备发送的内容是端到端加密的。",
     // Full-width colon: Chinese punctuation, not the ASCII one the English value carries.
     status: "状态：",
     transport: "传输：",

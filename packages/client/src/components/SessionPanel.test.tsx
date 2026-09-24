@@ -1,6 +1,6 @@
 import type { SessionEventMsg } from "@cadre/protocol";
 import { PTY_GATED } from "../test-support/pty-gate.js";
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import type { ProjectInfo, SessionSummary, SlashCommand } from "@cadre/protocol";
 import { SessionPanel } from "./SessionPanel.js";
@@ -24,16 +24,12 @@ const NO_NODE: NodeRuntimeResolutionMsg = {
  * bottom is the one place it runs with the real default - which nothing else in this file would
  * notice changing.
  */
-const features = { "turn-lock": true };
-/** Every store in this file, with the turn-lock experiment set from {@link features}. */
+/** Every store in this file, with the turn-lock experiment switched on. */
 function createSessionStore(...args: Parameters<typeof createStore>): ReturnType<typeof createStore> {
   const store = createStore(...args);
-  store.setState({ turnLockExperiment: features["turn-lock"] });
+  store.setState({ turnLockExperiment: true });
   return store;
 }
-afterEach(() => {
-  features["turn-lock"] = true;
-});
 
 function noop(): Controller {
   return {

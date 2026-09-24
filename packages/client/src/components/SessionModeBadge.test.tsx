@@ -76,11 +76,11 @@ describe("SessionModeBadge", () => {
     expect(panel.textContent).toMatch(/Chat/);
     // The description: what a chat binding is, from the copy the spawn dialog already uses.
     expect(panel.textContent).toMatch(/no terminal/i);
-    // ...and the whole of the gate paragraph, all four clauses.
-    expect(panel.textContent).toMatch(/not available in this release/i);
-    expect(panel.textContent).toMatch(/chat binding/i);
-    expect(panel.textContent).toMatch(/runs as a chat binding/i);
-    expect(panel.textContent).toMatch(/same on every machine running this build/i);
+    // ...and the whole of the gate paragraph, both sentences.
+    expect(panel.textContent).toContain(
+      "Terminal (pty) bindings are not available in this release, so this conversation runs as a chat "
+      + "binding. This is the same on every machine running this build.",
+    );
   });
 
   /**

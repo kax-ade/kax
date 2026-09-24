@@ -25,6 +25,9 @@ describe("ExperimentsSettings", () => {
     expect(screen.getByText("Experimental")).toBeDefined();
     // It says what the default is, so a reader knows what they are choosing *against*.
     expect(screen.getByText(/types into one queue/)).toBeDefined();
+    // And a screen reader hears it too: the switch is described by that sentence.
+    expect(toggle.getAttribute("aria-describedby")).toBe("settings-experiment-turn-lock-hint");
+    expect(document.getElementById("settings-experiment-turn-lock-hint")?.textContent).toMatch(/types into one queue/);
   });
 
   it("switches it on, and the choice survives a restart", async () => {
