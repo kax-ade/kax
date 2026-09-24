@@ -247,43 +247,63 @@ impl Relay {
         std::fs::write(&fixture, fixture_json).expect("write the fixture");
         std::fs::write(&jwks_path, document).expect("write the jwks");
 
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .expect("bind an ephemeral port")
-            .local_addr()
-            .expect("its address")
-            .port();
+        // **A fresh port per attempt, retried when the bind loses a race.** The port is claimed by
+        // binding and releasing it, and between that release and the relay's own bind any socket
+        // can take it: this file runs eleven relays concurrently, and every client they serve
+        // dials out from an ephemeral port in the same range. Seen on macOS as
+        // `bind: address already in use` (#754). Nothing here needs a *particular* port - no case
+        // restarts this relay - so a lost race is simply retried on another.
+        let mut attempt = 0;
+        let (port, child, mut lines, announced) = loop {
+            attempt += 1;
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .expect("bind an ephemeral port")
+                .local_addr()
+                .expect("its address")
+                .port();
+            let mut child = tokio::process::Command::new(binary)
+                .env("CADRE_RELAY_ADDR", format!("127.0.0.1:{port}"))
+                .env("CADRE_API_ISSUER", ISSUER)
+                .env("CADRE_API_JWKS_FILE", &jwks_path)
+                .env("CADRE_RELAY_FIXTURE", &fixture)
+                .env("RELAY_TOKEN_AUDIENCE", USER_AUDIENCE)
+                .env("RELAY_UPLINK_AUDIENCE", MACHINE_AUDIENCE)
+                // Not inherited: `DATABASE_URL` on this machine points at a live database, and the
+                // relay refuses to start with both a fixture and a DSN. Cleared rather than hoped
+                // about.
+                .env_remove("DATABASE_URL")
+                .env_remove("CADRE_RELAY_EPOCH_URL")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .expect("spawn cadre-relay");
 
-        let mut child = tokio::process::Command::new(binary)
-            .env("CADRE_RELAY_ADDR", format!("127.0.0.1:{port}"))
-            .env("CADRE_API_ISSUER", ISSUER)
-            .env("CADRE_API_JWKS_FILE", &jwks_path)
-            .env("CADRE_RELAY_FIXTURE", &fixture)
-            .env("RELAY_TOKEN_AUDIENCE", USER_AUDIENCE)
-            .env("RELAY_UPLINK_AUDIENCE", MACHINE_AUDIENCE)
-            // Not inherited: `DATABASE_URL` on this machine points at a live database, and the
-            // relay refuses to start with both a fixture and a DSN. Cleared rather than hoped about.
-            .env_remove("DATABASE_URL")
-            .env_remove("CADRE_RELAY_EPOCH_URL")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("spawn cadre-relay");
-
-        let stderr = child.stderr.take().expect("piped stderr");
-        let mut lines = BufReader::new(stderr).lines();
-        let announced = tokio::time::timeout(Duration::from_secs(15), async {
-            while let Ok(Some(line)) = lines.next_line().await {
-                if line.contains("listening on") {
-                    return Some(line);
+            let stderr = child.stderr.take().expect("piped stderr");
+            let mut lines = BufReader::new(stderr).lines();
+            let mut in_use = false;
+            let announced = tokio::time::timeout(Duration::from_secs(15), async {
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if line.contains("listening on") {
+                        return Some(line);
+                    }
+                    if line.contains("address already in use") {
+                        in_use = true;
+                    }
+                    eprintln!("cadre-relay: {line}");
                 }
-                eprintln!("cadre-relay: {line}");
+                None
+            })
+            .await
+            .expect("the relay printed its startup line within 15s");
+            match announced {
+                Some(line) => break (port, child, lines, line),
+                None if in_use && attempt < 5 => {
+                    eprintln!("cadre-relay: port {port} was taken before the relay bound it; retrying");
+                }
+                None => panic!("the relay printed a listening line"),
             }
-            None
-        })
-        .await
-        .expect("the relay printed its startup line within 15s")
-        .expect("the relay printed a listening line");
+        };
         assert!(
             announced.contains(&format!("127.0.0.1:{port}")),
             "the relay bound a different port: {announced}"
@@ -1236,6 +1256,10 @@ struct ClientRest {
     kid: String,
     /// `http://127.0.0.1:<port>`, for the one route that is proxied rather than answered.
     origin: String,
+    /// Who `/auth/verify` says this client is. `OWNER` everywhere but the golden path, whose second
+    /// human must authenticate as themselves - a second `OWNER` connection would share the owner's
+    /// grants and prove nothing about a sharee.
+    user: &'static str,
 }
 
 /// The smallest HTTP/1.1 GET that will do, over loopback plaintext.
@@ -1297,7 +1321,7 @@ impl HttpTransport for ClientRest {
         }
         if request.url.ends_with("/auth/verify") {
             return json(serde_json::json!({
-                "token": token(&self.key, &self.kid, "user", OWNER),
+                "token": token(&self.key, &self.kid, "user", self.user),
             }));
         }
         if request.url.ends_with("/keys") {
@@ -1405,6 +1429,7 @@ async fn a_relay_transport_client_lists_a_machines_sessions_through_the_real_rel
             key: relay.key.clone(),
             kid: relay.kid.clone(),
             origin: relay.http_url(),
+            user: OWNER,
         }) as Arc<dyn HttpTransport>,
     );
     options.pinned_machine_public_key = Some(machine.public_key.clone());
@@ -1692,6 +1717,7 @@ async fn the_first_input_after_an_attach_reaches_the_daemon() {
             key: relay.key.clone(),
             kid: relay.kid.clone(),
             origin: relay.http_url(),
+            user: OWNER,
         }) as Arc<dyn HttpTransport>,
     );
     options.log = Some(Arc::new(|line: &str| eprintln!("client: {line}")));
@@ -1870,6 +1896,7 @@ async fn what_the_spawning_terminal_types_reaches_the_daemon() {
             key: relay.key.clone(),
             kid: relay.kid.clone(),
             origin: relay.http_url(),
+            user: OWNER,
         }) as Arc<dyn HttpTransport>,
     );
     options.log = Some(Arc::new(|line: &str| eprintln!("client: {line}")));
@@ -2089,6 +2116,7 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
             key: relay.key.clone(),
             kid: relay.kid.clone(),
             origin: relay.http_url(),
+            user: OWNER,
         }) as Arc<dyn HttpTransport>,
     );
     options.log = Some(Arc::new(|line: &str| eprintln!("client: {line}")));
@@ -2470,6 +2498,7 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
                     key: rest_key.clone(),
                     kid: rest_kid.clone(),
                     origin: relay_url.clone(),
+                    user: OWNER,
                 }) as Arc<dyn HttpTransport>,
             );
             options.pinned_machine_public_key = pinned.get(machine_id).cloned();
@@ -2936,6 +2965,7 @@ async fn a_refusal_about_a_session_the_machine_lacks_still_reaches_the_asker() {
             key: relay.key.clone(),
             kid: relay.kid.clone(),
             origin: relay.http_url(),
+            user: OWNER,
         }) as Arc<dyn HttpTransport>,
     );
     options.pinned_machine_public_key = Some(machine.public_key.clone());
@@ -3011,4 +3041,408 @@ async fn a_refusal_about_a_session_the_machine_lacks_still_reaches_the_asker() {
     forwarder.stop().await;
     client.close().await;
     cadre_archive::revoke_writer_lease(MACHINE);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The alpha golden path, as much of it as runs without an account or a vendor (#754)
+// ---------------------------------------------------------------------------------------------
+
+/// The golden path's own machine, so that its `revoke_writer_lease` at the end cannot revoke the
+/// lease of a concurrently running case on `m-1` (the lease is process-global).
+const GOLDEN_MACHINE: &str = "m-golden";
+
+/// The relay's half of the share. **Must agree with [`SharingRest`]**, which is the forwarder's
+/// half: the relay admits `u-second` to the machine's rooms from this, and the daemon grants them a
+/// role from that. A test that demoted only one of them would be testing a disagreement.
+const GOLDEN_FIXTURE: &str = r#"{
+  "machines": [{ "id": "m-golden", "ownerUserId": "u-owner", "shared": true }],
+  "sessions": [],
+  "shares": [{ "machineId": "m-golden", "userId": "u-second", "role": "collaborator" }],
+  "users": [
+    { "id": "u-owner", "displayName": "Owner" },
+    { "id": "u-second", "displayName": "Second" }
+  ]
+}"#;
+
+/// [`LiveRest`], plus a share: the second human is a `collaborator` on this machine, with a real
+/// public key the forwarder can seal their grants to. Everything else is delegated, so this is the
+/// same identity service every other case runs against, with one row added.
+struct SharingRest {
+    inner: LiveRest,
+    second_public_key: String,
+}
+
+impl std::fmt::Debug for SharingRest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharingRest").finish_non_exhaustive()
+    }
+}
+
+#[async_trait::async_trait]
+impl HttpTransport for SharingRest {
+    async fn send(&self, request: HttpRequest) -> cadre_archive::Result<HttpResponse> {
+        if request.url.ends_with("/shares") {
+            // The wire type itself, serialised, so this cannot drift from what the relay sends.
+            let share = cadre_protocol::generated::MachineShareInfo {
+                devices: None,
+                display_name: "Second".to_owned(),
+                machine_id: GOLDEN_MACHINE.to_owned(),
+                public_key: self.second_public_key.clone(),
+                role: cadre_protocol::generated::ShareRole::Collaborator,
+                user_id: SECOND.to_owned(),
+            };
+            let body = serde_json::to_vec(&[share]).expect("shares serialize");
+            return Ok(HttpResponse { status: 200, body });
+        }
+        self.inner.send(request).await
+    }
+}
+
+/// **The automated half of the alpha golden path** (EPIC #757 §8; the manual half is
+/// `docs/golden-path.md`).
+///
+/// Everything here is real except the vendor and the identity service: the Go relay, the Rust
+/// forwarder, the daemon's `SessionManager` behind the production `ManagerHost`, and on the human
+/// side the `RelayTransportClient` that `cadre attach` and the desktop app use. The vendor is the
+/// daemon's scripted `FakeAdapter`, which raises one real permission request, so the approval path
+/// is the manager's own rather than a stub's.
+///
+/// In order, as the checklist has them:
+///
+/// - step 8, **spawn**: the owner spawns a Claude session over the relay and learns its id only
+///   from the daemon's answer;
+/// - steps 11-12, **a second human joins and presence says so**: a collaborator the relay knows
+///   about through a share attaches, and the owner receives a `presence` naming them;
+/// - step 12, both ways: the daemon lists the collaborator as a viewer, and each human's presence
+///   names the other;
+/// - step 13, **they send a message**: it reaches the agent, and the owner sees it attributed to
+///   them;
+/// - step 14, **they approve a tool call**: the agent's permission request reaches the collaborator
+///   (by the attach's replay, since it was raised before they joined), exactly their `allow once`
+///   reaches the agent with them as the decider, and the owner sees it resolved by them.
+///
+/// Every attribution is checked against a **forged** `userId` in the collaborator's own commands,
+/// so what is proven is that the relay's sender stamp wins, not that the client told the truth.
+///
+/// Not here, and why: registration, email verification and sign-in need `cadre-api` and Postgres
+/// (`packages/web/e2e` covers them); enrolment needs the device flow; the invite link is minted and
+/// consumed by `cadre-api` (its Go tests cover it) - here the share it produces is stated directly;
+/// and a daemon restart with a reattach needs a vendor that can resume, which the fake cannot.
+#[tokio::test]
+async fn golden_path_two_humans_share_one_session_over_the_real_relay() {
+    use cadre_daemon::testing::{FakeAdapter, FakeAdapterOptions};
+    use cadre_daemon::NormalizedEvent;
+    use cadre_forwarder::host::ManagerHost;
+    use cadre_forwarder::relay_transport::{
+        RelayIdentity, RelayTransportClient, RelayTransportClientOptions,
+    };
+    use cadre_protocol::generated::{
+        ClientCommand, ClientHello, DaemonEvent, EventKind, PermissionDecision,
+        PermissionDecisionDecision, PermissionDecisionScope, SessionAttach, SessionInput,
+        SessionLifecycleChange, SessionSpawn, SpawnArgs, Vendor,
+    };
+    use cadre_transport::session_transport::SessionTransport as _;
+
+    const REQUEST: &str = "spawn-golden-path";
+    const TOOL_REQUEST: &str = "r-golden-write";
+
+    let binary = relay_or_skip!("golden_path_two_humans_share_one_session_over_the_real_relay");
+    let relay = Relay::start_with_fixture(&binary, "live-golden", GOLDEN_FIXTURE).await;
+    // What the second human *claims* to be in every command they send. The relay stamps the real
+    // sender over it, and every attribution below must name `SECOND` regardless: a forwarder or
+    // daemon that believed the command body would attribute the message and the approval to this.
+    const FORGED: &str = "u-forged";
+
+    let owner = generate_signing_key_pair();
+    let second = generate_signing_key_pair();
+    let machine = generate_signing_key_pair();
+
+    // ---- the machine: a real session manager with the scripted vendor registered as `claude`.
+    let adapter = FakeAdapter::new(FakeAdapterOptions {
+        id: "claude".to_owned(),
+        scripted: vec![NormalizedEvent::new(
+            EventKind::PermissionRequest,
+            serde_json::json!({ "requestId": TOOL_REQUEST, "tool": "Write" }),
+        )],
+        // An agent that closed its stream would have its open question withdrawn before anyone
+        // could answer it. See `FakeAdapterOptions::keep_open`.
+        keep_open: true,
+        ..FakeAdapterOptions::default()
+    });
+    let mut registry = AdapterRegistry::new();
+    registry.register(Arc::clone(&adapter) as Arc<dyn cadre_daemon::AgentAdapter>);
+    let manager = SessionManager::new(Deps::new(Arc::new(registry)));
+    let host = Arc::new(ManagerHost::new(manager.clone(), "binding-live-golden"));
+
+    let workdir = common::TempDir::new_public("live-golden-project");
+    let fence_dir = common::TempDir::new_public("live-golden-fence");
+    let keys = Arc::new(SessionKeyStore::new());
+    let mut forwarder_options = RelayForwarderOptions::new(
+        relay.http_url(),
+        "binding-live-golden",
+        MachineIdentity {
+            machine_id: GOLDEN_MACHINE.to_owned(),
+            public_key: machine.public_key.clone(),
+            secret_key: machine.secret_key.clone(),
+        },
+        Arc::clone(&host) as Arc<dyn ForwarderHost>,
+        Arc::new(SharingRest {
+            inner: LiveRest {
+                key: relay.key.clone(),
+                kid: relay.kid.clone(),
+                machine: GOLDEN_MACHINE.to_owned(),
+                machine_public_key: machine.public_key.clone(),
+                owner: SigningKeyPairB64 {
+                    public_key: owner.public_key.clone(),
+                    secret_key: owner.secret_key.clone(),
+                },
+                second_device: None,
+            },
+            second_public_key: second.public_key.clone(),
+        }) as Arc<dyn HttpTransport>,
+        Arc::clone(&keys),
+    );
+    forwarder_options.fence = Some(cadre_archive::ClaimOptions {
+        path: Some(fence_dir.0.join("fence-counter")),
+        writer_id: Some("w-live-golden".to_owned()),
+    });
+    forwarder_options.log = Some(Arc::new(|line: &str| eprintln!("forwarder: {line}")));
+    let forwarder = RelayForwarder::new(forwarder_options);
+    forwarder.start().await.expect("the uplink starts against the real relay");
+
+    // ---- one human: a relay transport and everything it hears.
+    type Heard = Arc<Mutex<Vec<DaemonEvent>>>;
+    let human = |user_id: &'static str, keys: &SigningKeyPairB64| {
+        let mut options = RelayTransportClientOptions::new(
+            relay.http_url(),
+            GOLDEN_MACHINE,
+            RelayIdentity {
+                user_id: user_id.to_owned(),
+                public_key: keys.public_key.clone(),
+                secret_key: keys.secret_key.clone(),
+            },
+            Arc::new(ClientRest {
+                key: relay.key.clone(),
+                kid: relay.kid.clone(),
+                origin: relay.http_url(),
+                user: user_id,
+            }) as Arc<dyn HttpTransport>,
+        );
+        let tag = user_id.to_owned();
+        options.log = Some(Arc::new(move |line: &str| eprintln!("{tag}: {line}")));
+        let client = RelayTransportClient::new(options);
+        let heard: Heard = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&heard);
+        let subscription = client.on_event(Arc::new(move |event: &DaemonEvent| {
+            sink.lock().expect("heard mutex").push(event.clone());
+        }));
+        (client, heard, subscription)
+    };
+    async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let hello = |user_id: &str| {
+        ClientCommand::ClientHello(ClientHello {
+            name: user_id.to_owned(),
+            protocol_version: None,
+            token: None,
+            r#type: ClientHello::TYPE.to_owned(),
+            user_id: user_id.to_owned(),
+        })
+    };
+    let attach = |session_id: &str| {
+        ClientCommand::SessionAttach(SessionAttach {
+            from_seq: 0,
+            session_id: session_id.to_owned(),
+            r#type: SessionAttach::TYPE.to_owned(),
+        })
+    };
+
+    // ---- step 8: the owner spawns a session, and learns its id only from the daemon's answer.
+    let owner_keys = SigningKeyPairB64 {
+        public_key: owner.public_key.clone(),
+        secret_key: owner.secret_key.clone(),
+    };
+    let (owner_client, owner_heard, _owner_subscription) = human(OWNER, &owner_keys);
+    owner_client.connect().await.expect("the owner connects to the real relay");
+    wait_until("the owner's machine key", || owner_client.has_machine_key()).await;
+    owner_client.send(&hello(OWNER));
+    owner_client.send(&ClientCommand::SessionSpawn(SessionSpawn {
+        args: SpawnArgs {
+            permission_mode: None,
+            adapter_id: None,
+            cols: None,
+            endpoint: None,
+            env: None,
+            mcp_servers: None,
+            mode: None,
+            model: None,
+            rows: None,
+            extra: std::collections::BTreeMap::new(),
+        },
+        conversation_id: None,
+        cwd: Some(workdir.0.to_string_lossy().into_owned()),
+        machine_id: GOLDEN_MACHINE.to_owned(),
+        request_id: Some(REQUEST.to_owned()),
+        target: None,
+        r#type: SessionSpawn::TYPE.to_owned(),
+        vendor: Vendor::Claude,
+    }));
+    let created = |heard: &Heard| {
+        heard.lock().expect("heard mutex").iter().find_map(|event| match event {
+            DaemonEvent::SessionLifecycle(lifecycle)
+                if lifecycle.change == SessionLifecycleChange::Created
+                    && lifecycle.request_id.as_deref() == Some(REQUEST) =>
+            {
+                Some(lifecycle.session_id.clone())
+            }
+            _ => None,
+        })
+    };
+    wait_until("the spawn's session.lifecycle created", || created(&owner_heard).is_some()).await;
+    let session_id = created(&owner_heard).expect("created");
+    assert_eq!(adapter.starts().len(), 1, "the spawn reached the scripted vendor exactly once");
+    wait_until("the owner's session key", || owner_client.has_session_key(&session_id)).await;
+    owner_client.send(&attach(&session_id));
+
+    // ---- steps 11-12: the collaborator joins, and the owner's presence names them.
+    let second_keys = SigningKeyPairB64 {
+        public_key: second.public_key.clone(),
+        secret_key: second.secret_key.clone(),
+    };
+    let (second_client, second_heard, _second_subscription) = human(SECOND, &second_keys);
+    second_client.connect().await.expect("the collaborator connects to the real relay");
+    wait_until("the collaborator's machine key", || second_client.has_machine_key()).await;
+    wait_until("the collaborator's session key", || second_client.has_session_key(&session_id))
+        .await;
+    second_client.send(&hello(FORGED));
+    second_client.send(&attach(&session_id));
+    let sees_second = |heard: &Heard| {
+        heard.lock().expect("heard mutex").iter().any(|event| match event {
+            DaemonEvent::Presence(presence) => {
+                presence.session_id == session_id
+                    && presence.viewers.iter().any(|viewer| viewer.user_id == SECOND)
+            }
+            _ => false,
+        })
+    };
+    wait_until("a presence naming the collaborator, on the owner's side", || {
+        sees_second(&owner_heard)
+    })
+    .await;
+    // That presence may be the *relay's* roster, which it keeps from its own fixture. The daemon's
+    // own is the claim that the collaborator's attach reached the session, so check it directly.
+    wait_until("the daemon listing the collaborator as a viewer", || {
+        manager.list_local_presence().iter().any(|presence| {
+            presence.session_id == session_id
+                && presence.viewers.iter().any(|viewer| viewer.user_id == SECOND)
+        })
+    })
+    .await;
+    // Step 12's other half: B sees A.
+    wait_until("a presence naming the owner, on the collaborator's side", || {
+        second_heard.lock().expect("heard mutex").iter().any(|event| match event {
+            DaemonEvent::Presence(presence) => {
+                presence.session_id == session_id
+                    && presence.viewers.iter().any(|viewer| viewer.user_id == OWNER)
+            }
+            _ => false,
+        })
+    })
+    .await;
+
+    // ---- step 13: the collaborator's message reaches the agent.
+    second_client.send(&ClientCommand::SessionInput(SessionInput {
+        client_msg_id: format!("{SECOND}-0"),
+        session_id: session_id.clone(),
+        text: "a message from the second human".to_owned(),
+        r#type: SessionInput::TYPE.to_owned(),
+        user_id: FORGED.to_owned(),
+        mentions: vec![],
+        queue_when_busy: false,
+    }));
+    wait_until("the collaborator's input at the agent", || {
+        adapter
+            .last_session()
+            .is_some_and(|session| session.sent().iter().any(|t| t == "a message from the second human"))
+    })
+    .await;
+    // Step 13's other half: the owner sees the message, attributed to the collaborator by the
+    // relay's stamp rather than by the `userId` the command claimed.
+    wait_until("the owner seeing the message attributed to the collaborator", || {
+        owner_heard.lock().expect("heard mutex").iter().any(|event| match event {
+            DaemonEvent::SessionEvent(event) => {
+                event.session_id == session_id
+                    && event.event.kind == EventKind::UserMessage
+                    && event.event.data.as_ref().is_some_and(|d| {
+                        d.get("text") == Some(&serde_json::json!("a message from the second human"))
+                            && d.get("userId") == Some(&serde_json::json!(SECOND))
+                    })
+            }
+            _ => false,
+        })
+    })
+    .await;
+
+    // ---- step 14: the agent's permission request reaches the collaborator, who approves it.
+    let asked = |heard: &Heard| {
+        heard.lock().expect("heard mutex").iter().any(|event| match event {
+            DaemonEvent::SessionEvent(event) => {
+                event.session_id == session_id
+                    && event.event.kind == EventKind::PermissionRequest
+                    && event.event.data.as_ref().and_then(|d| d.get("requestId"))
+                        == Some(&serde_json::json!(TOOL_REQUEST))
+            }
+            _ => false,
+        })
+    };
+    wait_until("the permission request at the collaborator", || asked(&second_heard)).await;
+    second_client.send(&ClientCommand::PermissionDecision(PermissionDecision {
+        r#type: PermissionDecision::TYPE.to_string(),
+        session_id: session_id.clone(),
+        request_id: TOOL_REQUEST.to_owned(),
+        user_id: FORGED.to_owned(),
+        decision: PermissionDecisionDecision::Allow,
+        scope: PermissionDecisionScope::Once,
+    }));
+    wait_until("the decision at the agent", || !adapter.decisions().is_empty()).await;
+    let decisions = adapter.decisions();
+    assert_eq!(decisions.len(), 1, "exactly one answer reached the agent: {decisions:?}");
+    let decision = &decisions[0];
+    assert_eq!(decision.request_id, TOOL_REQUEST);
+    assert_eq!(decision.decision, PermissionDecisionDecision::Allow);
+    assert_eq!(decision.scope, PermissionDecisionScope::Once);
+    assert_eq!(
+        decision.by.as_ref().map(|by| by.user_id.as_str()),
+        Some(SECOND),
+        "the agent was told the collaborator decided, not the id their command claimed"
+    );
+    let resolved_by_second = |heard: &Heard| {
+        heard.lock().expect("heard mutex").iter().any(|event| match event {
+            DaemonEvent::SessionEvent(event) => {
+                event.session_id == session_id
+                    && event.event.kind == EventKind::ApprovalResolved
+                    && event.event.data.as_ref().is_some_and(|d| {
+                        d.get("userId") == Some(&serde_json::json!(SECOND))
+                            && d.get("requestId") == Some(&serde_json::json!(TOOL_REQUEST))
+                            && d.get("decision") == Some(&serde_json::json!("allow"))
+                    })
+            }
+            _ => false,
+        })
+    };
+    wait_until("the owner seeing the approval resolved by the collaborator", || {
+        resolved_by_second(&owner_heard)
+    })
+    .await;
+
+    forwarder.stop().await;
+    owner_client.close().await;
+    second_client.close().await;
+    manager.stop_all().await;
+    cadre_archive::revoke_writer_lease(GOLDEN_MACHINE);
 }
