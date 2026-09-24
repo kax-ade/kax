@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/AlayaGear/gear-cadre/security/advisories/new
+    about: Please do not file vulnerabilities as public issues. Report them privately; see SECURITY.md.
   - name: Architecture and phased build plan
     url: https://github.com/AlayaGear/gear-cadre/blob/main/DESIGN.md
     about: Read DESIGN.md before proposing architectural change — most decisions, and the gaps we deliberately deferred, are already recorded there.
