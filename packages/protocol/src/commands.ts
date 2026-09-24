@@ -382,9 +382,11 @@ export const ClientHello = z.object({
   userId: UserId,
   name: DisplayName,
   /**
-   * Loopback capability token. Optional: a daemon started without one accepts any local client,
-   * which is the pre-existing behaviour, and older clients keep connecting to a daemon that does
-   * require one only if they were told the token out of band. See the bundled-daemon design §12.3.
+   * Loopback capability token, from `daemon.lock`. Optional in the schema because relay-mode
+   * clients never carry one (the relay stamps their identity) - but a local daemon **requires** it
+   * by default (#746), and refuses every command but `daemon.info` from a connection that has not
+   * presented it. Only a daemon started with `CADRE_REQUIRE_TOKEN=0` accepts a hello without it.
+   * See DESIGN.md §10.
    */
   token: z.string().min(1).optional(),
   /**

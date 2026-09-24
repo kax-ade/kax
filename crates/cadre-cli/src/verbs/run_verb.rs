@@ -205,6 +205,8 @@ pub async fn run_run(args: &RunArgs) -> u8 {
         terminal,
         user_id: identity.clone(),
         name: parsed.name.unwrap_or(identity),
+        // Required by default (#746), and only ever sent to the daemon `daemon.lock` describes.
+        token: crate::probe::loopback_token_for(&cadred::paths::default_config_dir(), &parsed.url),
         cli_args: parsed.cli_args,
         model: parsed.model,
         endpoint: parsed.endpoint,

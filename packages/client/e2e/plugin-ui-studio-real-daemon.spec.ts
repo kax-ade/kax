@@ -20,8 +20,10 @@ import { test, expect } from "./_fixtures.js";
 import { startDistServer, type DistServer } from "./_dist-server.js";
 import {
   control,
+  interceptingProxy,
   startDaemon,
   type DaemonControl,
+  type InterceptingProxy,
   type RunningDaemon,
 } from "../src/test-support/rust-daemon.js";
 
@@ -31,6 +33,7 @@ const FIXTURE_PROJECT = join(dirname(fileURLToPath(import.meta.url)), "..", ".."
 let dist: DistServer;
 let daemon: RunningDaemon | undefined;
 let ctl: DaemonControl | undefined;
+let proxy: InterceptingProxy | undefined;
 const scratch: string[] = [];
 
 test.describe.configure({ mode: "serial" });
@@ -45,6 +48,8 @@ test.afterAll(async () => {
 
 test.afterEach(async () => {
   ctl?.close();
+  await proxy?.close();
+  proxy = undefined;
   ctl = undefined;
   await daemon?.stop();
   daemon = undefined;
@@ -78,8 +83,11 @@ async function boot(page: Page, projectOnly: boolean): Promise<string> {
     ).toBe(SESSION_NAME);
   }
 
+  proxy = await interceptingProxy(daemon.url);
   const settings = {
-    daemonUrl: daemon.url,
+    // Through the harness's proxy, which stands in for the desktop host that would hand a real
+    // webview the loopback token (#746): this page is plain Chromium and has no host to ask.
+    daemonUrl: proxy.url,
     userId: "ui-studio-user",
     name: "UI Studio User",
     themeId: "quiet-editorial",

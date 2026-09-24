@@ -77,6 +77,7 @@ async fn a_machine_enrolled_under_a_running_daemon_comes_online_without_a_restar
         lock: true,
         require_token: false,
         started_by: cadre_protocol::generated::DaemonInfoResultStartedBy::Foreground,
+        ..Default::default()
     })
     .await
     .expect("start");

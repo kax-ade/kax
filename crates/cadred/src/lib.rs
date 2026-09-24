@@ -215,7 +215,7 @@ pub mod search;
 pub mod shell;
 pub mod transcripts;
 
-pub use daemon::{start_daemon, DaemonHandle, DaemonOptions};
+pub use daemon::{origin_policy_from_env, start_daemon, DaemonHandle, DaemonLogHook, DaemonOptions};
 
 /// The product version, for `daemon.info` and `cadre --version`.
 ///

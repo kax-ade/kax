@@ -7,6 +7,8 @@
 //! Composition is `cadred::start_daemon`, which is `daemon.ts`'s `startDaemon`. This file adds only
 //! what the *verb* owns: the flags, the log sink, the failure report and the shutdown race.
 
+use std::sync::{Arc, Mutex};
+
 use cadre_protocol::generated::DaemonInfoResultStartedBy;
 
 use crate::cli::UpArgs;
@@ -29,16 +31,26 @@ pub fn resolve_started_by() -> DaemonInfoResultStartedBy {
     }
 }
 
-/// `CADRE_REQUIRE_TOKEN`, matching `requireLoopbackToken()`.
+/// `CADRE_REQUIRE_TOKEN`: the loopback capability token is **required unless this says `0` or
+/// `false`** (#746).
 ///
-/// Env rather than a flag, and opt-in rather than default, for the reason
-/// `TransportServerOptions::require_token` documents: the token is a capability protected by file
-/// permissions, so it excludes a browser page and another user on a shared machine — not an
-/// attacker already running as this user, who can read `daemon.lock`. Turning it on by default
-/// would lock out every client built before the token existed.
-fn require_loopback_token() -> bool {
-    matches!(std::env::var("CADRE_REQUIRE_TOKEN").as_deref(), Ok("1") | Ok("true"))
+/// The token is a capability protected by file permissions — it lives in `daemon.lock`, readable
+/// only by this user — so it excludes another user on a shared machine and anything that can reach
+/// a loopback port without reading local files. It is not a boundary against a process already
+/// running as this user, which can read the lock. Every client CADRE ships sends it: the CLI reads
+/// the lock, and the desktop app is handed it by the Tauri shell.
+///
+/// The escape hatch stays for a client that cannot, and it is an explicit trade: with it off,
+/// **any local user can drive this daemon as its owner.** [`run_up`] logs it on every start.
+/// Anything other than `0`/`false` — unset, `1`, a typo — keeps the token on, because a
+/// misspelled opt-out must not silently become one.
+#[must_use]
+pub fn require_loopback_token(value: Option<&str>) -> bool {
+    !matches!(value.map(str::trim), Some("0") | Some("false"))
 }
+
+/// What `run_up` logs when the token has been switched off.
+pub const TOKEN_OFF_WARNING: &str = "CADRE_REQUIRE_TOKEN=0: the loopback token is NOT required, so any local user on this machine can connect to this daemon and drive it as its owner. Unset CADRE_REQUIRE_TOKEN to turn it back on.";
 
 pub async fn run_up(args: &UpArgs) -> u8 {
     let state_dir = args.state_dir.clone().unwrap_or_else(cadred::paths::default_config_dir);
@@ -47,13 +59,39 @@ pub async fn run_up(args: &UpArgs) -> u8 {
         eprintln!("error: the state directory {} could not be created: {err}", state_dir.display());
         return crate::errors::EXIT_OTHER;
     }
-    let mut sink = match FileLogSink::open(&state_dir) {
+    let opened = match FileLogSink::open(&state_dir) {
         Ok(sink) => sink,
         Err(err) => {
             eprintln!("error: the daemon log under {} could not be opened: {err}", state_dir.display());
             return crate::errors::EXIT_OTHER;
         }
     };
+    // One sink shared behind a lock: this function writes to it, and so does the refusal hook the
+    // server keeps for the life of the daemon. Locked per write, never held across an await, so the
+    // hook can never wait on this function.
+    let sink: Arc<Mutex<FileLogSink>> = Arc::new(Mutex::new(opened));
+    let hook_sink = Arc::clone(&sink);
+
+    let require_token = require_loopback_token(std::env::var("CADRE_REQUIRE_TOKEN").ok().as_deref());
+    if !require_token {
+        sink.lock().expect("log sink").write(LogLevel::Warn, "cadred", TOKEN_OFF_WARNING);
+        eprintln!("warning: {TOKEN_OFF_WARNING}");
+    }
+    // Every entry is a web origin that may now drive this daemon, so it is recorded where a user
+    // asking "why is something connecting" will find it. The log file, not just stderr: a daemon the
+    // app started has no stderr.
+    let origin_policy = cadred::origin_policy_from_env();
+    if !origin_policy.extra.is_empty() {
+        sink.lock().expect("log sink").write(
+            LogLevel::Warn,
+            "cadred",
+            &format!(
+                "{} allows these extra origins on the loopback socket: {}",
+                cadre_transport::ALLOWED_ORIGINS_ENV,
+                origin_policy.extra.join(", ")
+            ),
+        );
+    }
 
     let options = cadred::DaemonOptions {
         port: args.port,
@@ -62,7 +100,13 @@ pub async fn run_up(args: &UpArgs) -> u8 {
         relay: true,
         state_dir: Some(state_dir.clone()),
         lock: true,
-        require_token: require_loopback_token(),
+        require_token,
+        origin_policy,
+        log: Some(cadred::DaemonLogHook(Arc::new(move |line: &str| {
+            // A *refused page* is a warning rather than an error: it is the check working, and the
+            // person reading this needs to know something on their machine tried.
+            hook_sink.lock().expect("log sink").write(LogLevel::Warn, "cadred", line);
+        }))),
         started_by: resolve_started_by(),
     };
 
@@ -71,7 +115,7 @@ pub async fn run_up(args: &UpArgs) -> u8 {
         Err(err) => {
             let failure = classify_start_failure(&err);
             let kind = failure_kind(&failure);
-            sink.write(
+            sink.lock().expect("log sink").write(
                 LogLevel::Error,
                 "cadred",
                 &format!("start failed ({}): {}", failure.kind, failure.message),
@@ -79,14 +123,17 @@ pub async fn run_up(args: &UpArgs) -> u8 {
             // The **only** channel a detached daemon has back to whoever tried to start it (§8.4).
             // A failure to write it must not mask the failure being reported.
             if let Some(kind) = kind {
+                // Read into a local first: a guard taken inside the `if let` scrutinee would live
+                // through the block below, which locks the sink again.
+                let tail = sink.lock().expect("log sink").tail(ERROR_LOG_TAIL_LINES);
                 if let Err(write_err) = crate::error_file::write_daemon_error_file(
                     &state_dir,
                     kind,
                     &failure.message,
                     &failure.hint,
-                    sink.tail(ERROR_LOG_TAIL_LINES),
+                    tail,
                 ) {
-                    sink.write(
+                    sink.lock().expect("log sink").write(
                         LogLevel::Warn,
                         "cadred",
                         &format!("the failure report could not be written: {write_err}"),
@@ -100,12 +147,12 @@ pub async fn run_up(args: &UpArgs) -> u8 {
     };
 
     let info = handle.info();
-    sink.banner(&info);
+    sink.lock().expect("log sink").banner(&info);
     // What the start-time hardening of `~/.cadre` changed (#755) -- here, because this sink is the
     // only route to `daemon.log` a detached daemon has.
     for line in handle.hardening_log() {
         let level = if line.warning { LogLevel::Warn } else { LogLevel::Info };
-        sink.write(level, "cadred", &line.message);
+        sink.lock().expect("log sink").write(level, "cadred", &line.message);
     }
     // This start succeeded, so an earlier failure's report must not be left for the next reader.
     crate::error_file::clear_daemon_error_file(&state_dir);
@@ -120,7 +167,7 @@ pub async fn run_up(args: &UpArgs) -> u8 {
         Ok(()) = tokio::signal::ctrl_c() => "signal",
         () = terminating() => "signal",
     };
-    sink.write(LogLevel::Info, "cadred", &format!("shutting down ({reason})"));
+    sink.lock().expect("log sink").write(LogLevel::Info, "cadred", &format!("shutting down ({reason})"));
     handle.stop().await;
     EXIT_OK
 }
@@ -230,5 +277,16 @@ mod tests {
             assert_eq!(failure_kind(&failure), Some(kind));
         }
         assert_eq!(failure_kind(&crate::errors::Failure::unknown("m")), None);
+    }
+
+    /// #746: the token is on unless the operator says, exactly, that it is off.
+    #[test]
+    fn the_loopback_token_is_required_unless_explicitly_switched_off() {
+        for on in [None, Some("1"), Some("true"), Some(""), Some("no"), Some("False"), Some("off")] {
+            assert!(require_loopback_token(on), "{on:?} switched the token off");
+        }
+        for off in [Some("0"), Some("false"), Some(" 0 ")] {
+            assert!(!require_loopback_token(off), "{off:?} did not switch the token off");
+        }
     }
 }

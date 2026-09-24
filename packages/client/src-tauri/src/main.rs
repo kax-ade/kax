@@ -10,6 +10,7 @@ mod exec;
 #[cfg(target_os = "macos")]
 mod godot_play;
 mod godot_play_bridge;
+mod loopback_token;
 mod paths;
 mod recovery;
 mod reveal;
@@ -47,6 +48,11 @@ use tauri::Manager;
 // URL and signing key are compile-time constants it cannot influence. Neither command touches the
 // daemon: stopping that would kill live agent sessions, which is a decision the user makes at the
 // skew banner with a session count in front of them. See `update.rs`.
+//
+// `cadre_loopback_token` (#746) returns the local daemon's capability token from `daemon.lock`, and
+// only for a `ws://` loopback URL on the port that lock records — the daemon requires it in
+// `client.hello` by default, and the page has no other way to read the file. See
+// `loopback_token.rs`.
 //
 // A compromised page can call these freely — `app.security.csp` restricts what the window may
 // *load*, not what a script that is already running may `invoke`. That is why `cadre_exec` refuses
@@ -335,7 +341,8 @@ fn main() {
             update::cadre_update_install,
             godot_play_bridge::godot_play_attach,
             godot_play_bridge::godot_play_viewport,
-            godot_play_bridge::godot_play_detach
+            godot_play_bridge::godot_play_detach,
+            loopback_token::cadre_loopback_token
         ])
         .run(tauri::generate_context!())
         .expect("error while running CADRE");

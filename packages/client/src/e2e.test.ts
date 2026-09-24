@@ -8,7 +8,7 @@
  * engine, the store, the controller — is unchanged and is still the shipping code.
  */
 import { describe, it, expect, afterEach } from "vitest";
-import { DAEMON_TEST_TIMEOUT_MS, startDaemon, waitFor, type RunningDaemon } from "./test-support/rust-daemon.js";
+import { DAEMON_TEST_TIMEOUT_MS, startDaemon, waitFor, type RunningDaemon, loopbackTokenOf } from "./test-support/rust-daemon.js";
 import { createEngine } from "./engine/engine.js";
 import { createSessionStore } from "./store/store.js";
 import { createController } from "./store/controller.js";
@@ -46,7 +46,7 @@ describe("GUI end-to-end through a real daemon", () => {
     store.getState().setUserId("u-solo");
     store.getState().setName("Solo");
     engine = createEngine();
-    const controller = createController(store, engine);
+    const controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
 
     await controller.connect();
     // No adapter is named, and the fake registers under the vendor's *default* id — so this spawn

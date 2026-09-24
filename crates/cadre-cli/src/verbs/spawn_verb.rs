@@ -140,6 +140,15 @@ pub async fn run_spawn(args: &SpawnArgs) -> u8 {
             TransportClientOptions::default(),
         )),
     };
+    // Only a direct dial carries the loopback token (#746); a `--machine` spawn goes through the
+    // relay, which stamps the identity and has no business seeing this machine's capability.
+    let token = match args.machine {
+        Some(_) => None,
+        None => crate::probe::loopback_token_for(
+            &cadred::paths::default_config_dir(),
+            args.url.as_deref().unwrap_or(DEFAULT_DAEMON_URL),
+        ),
+    };
 
     let identity = super::default_identity();
     let result = run_session(RunSessionOptions {
@@ -154,6 +163,7 @@ pub async fn run_spawn(args: &SpawnArgs) -> u8 {
         permissions,
         user_id: identity.clone(),
         name: args.name.clone().unwrap_or(identity),
+        token,
         lock: args.lock,
         stdout: Arc::new(|line: &str| println!("{line}")),
         stderr: Arc::new(|line: &str| eprintln!("{line}")),

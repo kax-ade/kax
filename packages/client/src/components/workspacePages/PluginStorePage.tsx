@@ -1,4 +1,6 @@
 import { bundledPluginManifests } from "../../workbench/pluginBundles.js";
+import { usePlatform } from "../../platform/context.js";
+import { loopbackTokenSource } from "../../daemon/loopbackToken.js";
 import { createLocalPluginController, routePluginControllerByMachine } from "./localPluginController.js";
 import { isWritable, machineAccessState, useMachineManageable, useMachineWritable } from "../MachinePermissionIcon.js";
 import type { Controller } from "../../store/controller.js";
@@ -354,6 +356,7 @@ export function PluginStorePage({ preferredMachineId }: { preferredMachineId?: s
 function SharedWorkspacePluginStore({ preferredMachineId }: { preferredMachineId?: string }) {
   const store = useStoreApi();
   const base = useController();
+  const platform = usePlatform();
   const t = useT();
   const [controller, setController] = useState<Controller>();
   const [error, setError] = useState<string>();
@@ -361,7 +364,7 @@ function SharedWorkspacePluginStore({ preferredMachineId }: { preferredMachineId
   const [ready, setReady] = useState(false);
   useEffect(() => {
     let active = true;
-    const local = createLocalPluginController(store, base);
+    const local = createLocalPluginController(store, base, undefined, loopbackTokenSource(platform.localDaemon));
     setError(undefined);
     setReady(false);
     // Both connections, chosen per machine. Handing the local one to the whole page is what bound
