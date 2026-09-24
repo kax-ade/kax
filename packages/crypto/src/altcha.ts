@@ -1,6 +1,12 @@
 /**
  * The client's half of the ALTCHA proof of work: find the number the server hashed.
  *
+ * Shared by the desktop register form (`packages/client/src/altcha/useAltcha.ts`) and the browser
+ * sign-up page (`packages/web/src/altcha.ts`), which is why it lives here and is exported as its
+ * own subpath, `@cadre/crypto/altcha`: it imports nothing, so the sign-in page gets the solver
+ * without the rest of this package. It lived at `packages/client/src/altcha/solve.ts` until the web
+ * page needed it too (#745).
+ *
  * The server sends a digest and a salt; the number that produces that digest is the work.
  * Verifying costs the server one hash, which is the asymmetry the whole thing runs on.
  *
@@ -65,6 +71,22 @@ const BATCH = 1000;
  * many digests the dialog stops looking busy and starts looking broken.
  */
 const MAX_SEARCH = 10_000_000;
+
+/**
+ * Reads the `expires` the salt carries, so a client can tell staleness from rejection.
+ *
+ * The expiry is in the *salt* rather than in a field of its own -- `salt?expires=1700000600&` --
+ * which is upstream's format and why this parses a query string out of it. Lives here rather than
+ * beside either caller because both need it: the desktop dialog arms a timer on it (see
+ * useAltcha) and the browser page shows the same "expired, try again" state.
+ */
+export function expiryOf(challenge: AltchaChallenge): number | null {
+  const query = challenge.salt.split("?")[1];
+  if (!query) return null;
+  const raw = new URLSearchParams(query.replace(/&$/, "")).get("expires");
+  if (raw === null || !/^\d+$/.test(raw)) return null;
+  return Number(raw) * 1000;
+}
 
 const encoder = new TextEncoder();
 

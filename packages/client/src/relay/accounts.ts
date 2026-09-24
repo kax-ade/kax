@@ -12,7 +12,7 @@
  * Every function takes `fetchImpl` last, which is this package's convention and its test seam.
  */
 
-import type { AltchaChallenge } from "../altcha/solve.js";
+import type { AltchaChallenge } from "@cadre/crypto/altcha";
 import { relayFailure } from "./errors.js";
 
 /** What `POST /auth/login` answers. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeSolution, solveChallenge, type AltchaChallenge } from "./solve.js";
+import { decodeSolution, solveChallenge, type AltchaChallenge } from "./altcha.js";
 
 /**
  * Emitted by the Go implementation, not by this one.
