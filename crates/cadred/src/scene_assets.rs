@@ -56,7 +56,7 @@ fn text<'a>(p: &'a Value, key: &str) -> StudioResult<&'a str> {
         .ok_or_else(|| error(format!("Missing {key}")))
 }
 fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    crate::node_runtime::sha256_hex(bytes)
 }
 fn write(path: &Path, bytes: impl AsRef<[u8]>) -> StudioResult<()> {
     use std::io::Write;
@@ -628,7 +628,7 @@ impl Snapshot {
             digest.update([0]);
             digest.update(bytes);
         }
-        format!("{:x}", digest.finalize())
+        crate::node_runtime::lower_hex(&digest.finalize())
     }
     fn save(&self, root: &Path) -> StudioResult<()> {
         for (name, bytes) in &self.files {
