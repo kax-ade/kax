@@ -249,6 +249,28 @@ enrolment and the running sessions — so it is a sign-out, not a way to un-enro
 an enrolment, delete `bindings/<bindingId>.json` under `~/.cadre` and restart the engine
 ([install.md §12](./install.md#12-joining-a-relay-from-the-cli)).
 
+### Deleting your account
+
+To remove yourself from a relay entirely, delete your account: in the desktop app under
+**Settings › Account › Delete account...**, or in a browser at `https://<relay>/account`. Either
+asks for your account password, and neither can be undone. Deleting removes, on that relay:
+
+- your devices and every sign-in: every copy of the app signed in as you stops working on that
+  relay, and the membership has to be removed from it (the device you deleted from does that
+  itself);
+- the machines you enrolled, with their sessions -- other people lose access to them. Each machine
+  keeps its local engine binding and goes on trying to connect with an identity the relay no longer
+  accepts: run `cadre uninstall` on it, or delete its `bindings/<bindingId>.json` as above;
+- your session archives, and any workspace only you use;
+- your membership of workspaces you share with other people.
+
+It is refused, and nothing is deleted, if it would orphan or destroy something of other people's
+(the refusal names the workspace and why): you are the only owner of a workspace other people use,
+or the last member of one that still holds another person's machine or archive. Remove the other
+members and what they left there, or ask the relay's operator. An administrator account is deleted
+by the operator, not from the app. After deleting, your email address is free to register again as
+a new account.
+
 ## 7. When you are not actually asked: what approvals cover
 
 CADRE's approval routing puts a person in front of a tool call, but only when the agent CLI

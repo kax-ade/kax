@@ -9110,6 +9110,33 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "settings-account-delete",
+    title: "Settings - Account (delete)",
+    description: "The account-deletion confirm: what is deleted, and the password it needs (#747).",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      const signedIn: JoinedServer = { ...RELAY_USER, usk: accountKey.secretKey };
+      store.setState({ servers: [signedIn] });
+      store.getState().ensureContextForServer(signedIn);
+      store.getState().patchContext(signedIn.serverId, (ctx) => {
+        if (ctx.identity) ctx.identity.accessToken = "scenario-token";
+      });
+      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
+        provisioned: true,
+        recoveryPublicKey: accountKey.publicKey,
+        devicesMissingWrap: [],
+      });
+      return renderComponent(
+        store,
+        controller,
+        <AutoClickByLabel label="Delete account...">
+          <AccountSettings statusImpl={statusImpl} fetchImpl={async () => new Response("", { status: 404 })} />
+        </AutoClickByLabel>,
+      );
+    },
+  },
+  {
     id: "settings-account-new-code",
     title: "Settings - Account (new code)",
     description: "The regenerated code with Copy and Save to file, reached through the consent step.",

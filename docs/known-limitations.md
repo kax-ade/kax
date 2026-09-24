@@ -58,9 +58,10 @@ These are either absent or switched off in this release:
 - **Intel Macs and Linux on ARM.** No build is published for either.
 - **Code signing.** The installers are unsigned. See [install.md](./install.md#3-install) for the
   Gatekeeper and SmartScreen steps and how to verify the checksum.
-- **Removing yourself from a relay.** `cadre uninstall` removes CADRE from a machine (see
+- **Removing a single machine from a relay.** `cadre uninstall` removes CADRE from a machine (see
   [uninstall.md](./uninstall.md)), but nothing in the app or the CLI deletes the relay's record of
-  that machine or of your devices. Ask the relay's operator.
+  that one machine. Ask the relay's operator. Deleting your whole account does remove every machine
+  you enrolled ([user-guide.md](./user-guide.md#deleting-your-account)).
 
 **Turn-lock is an experiment.** By default everyone in a session can send at any time, and the
 engine orders the messages. The one-person-at-a-time mode is under **Settings › Experiments ›
