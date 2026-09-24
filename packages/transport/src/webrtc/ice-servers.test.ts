@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { toNdcIceServers } from "./node-peer.js";
+import { toNdcIceServers } from "./ice-servers.js";
 
 describe("toNdcIceServers", () => {
   it("passes STUN urls through as strings", () => {
