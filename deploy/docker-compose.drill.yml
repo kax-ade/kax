@@ -18,13 +18,43 @@
 # caddy, web and coturn are not mentioned: the dev override already puts all three behind
 # profiles, so a drill without `--profile` never starts them - which also means restore.sh
 # is exercised in the configuration where caddy is legitimately *not* a service.
+#
+# ## MinIO is off, because its image cannot be pulled
+#
+# `minio/minio` was removed from Docker Hub (404 on the repository itself, not just the tag)
+# and Quay no longer serves the pinned tag anonymously, so `docker-compose.yml`'s pin does not
+# resolve on a host that has not already cached it. The first real drill (run 36047057951)
+# died on `pull access denied for minio/minio, repository does not exist`. Replacing the
+# object store is a deployment decision, tracked separately, not something to settle inside
+# a drill.
+#
+# So the drill runs the stack in a configuration it already supports - archive storage off,
+# all three S3_* variables unset, which both services and backup.sh treat as "this deployment
+# keeps no objects" - with `minio` behind a profile nothing selects. That drills the Postgres
+# half end to end (the writer guard against real containers, dump -> post-backup write ->
+# restore) and deliberately does **not** drill the object-store half. deploy/README.md says so.
+#
+# `cadre-relay`'s `depends_on` has to be replaced rather than left: it waits on
+# `minio: service_healthy`, and compose refuses to start a service whose dependency is in an
+# inactive profile. `!override` rather than a plain mapping, because compose *merges*
+# mappings across files and the minio edge would survive.
+#
+# The cost is drift: this is a hand-copied snapshot of cadre-relay's other edges in
+# docker-compose.yml, and an edge added there is silently absent here. It fails soft - `up
+# --wait` still gates on health - but keep the two lists in step when editing either.
+# `ports: !reset []` on minio only matters if someone passes `--profile drill-objectstore`.
 
 services:
   postgres:
     ports: !reset []
   minio:
+    profiles: ["drill-objectstore"]
     ports: !reset []
   cadre-api:
     ports: !reset []
   cadre-relay:
     ports: !reset []
+    depends_on: !override
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      cadre-api: { condition: service_healthy }
