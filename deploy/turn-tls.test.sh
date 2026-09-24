@@ -85,8 +85,10 @@ check "with the TLS listener on 5349" 'grep -qx -- "--tls-listening-port=5349" "
 check "with the installed copy of caddy's certificate" 'grep -qx -- "--cert=$work/tls/cert.pem" "$work/args" && grep -qx "cert-v1" "$work/tls/cert.pem"'
 check "and its key" 'grep -qx -- "--pkey=$work/tls/key.pem" "$work/args" && grep -q "cert-v1" "$work/tls/key.pem"'
 check "dropping privileges after binding" 'grep -qx -- "--proc-user=nobody" "$work/args"'
-check "refusing TLS 1.0 and 1.1" 'grep -qx -- "--no-tlsv1" "$work/args" && grep -qx -- "--no-tlsv1_1" "$work/args"'
-check "and not opening DTLS, which no browser uses" 'grep -qx -- "--no-dtls" "$work/args"'
+# coturn's defaults are TLS 1.2+ and no DTLS listener; nothing may weaken them, and the removed
+# `--no-tlsv1`/`--no-dtls` spellings make coturn print its help and exit, so neither may appear.
+check "without lowering the TLS minimum or starting DTLS" '! grep -qE -- "^--(tlsv1|tlsv1_1|dtls)$" "$work/args"'
+check "and without option spellings coturn 4.6 no longer knows" '! grep -qE -- "^--no-(tlsv1|tlsv1_1|dtls)$" "$work/args"'
 check "with the shared secret in a private config copy" 'grep -qx -- "-c" "$work/args" && grep -qx -- "$work/tls/turnserver.conf" "$work/args" && grep -qx "static-auth-secret=0123456789abcdef0123456789abcdef" "$work/tls/turnserver.conf" && grep -qx "listening-port=3478" "$work/tls/turnserver.conf"'
 check "and not on the command line" '! grep -q 0123456789abcdef "$work/args"'
 

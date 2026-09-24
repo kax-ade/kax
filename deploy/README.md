@@ -378,8 +378,8 @@ To turn it on:
    `172.17.0.1`): the edge reaches coturn through `host.docker.internal`, since coturn runs on
    the host's network. With ufw that is
    `ufw allow from 198.18.253.0/28 to any port 5349 proto tcp`. Opening 5349/tcp publicly is
-   fine too - it is the registered TURNS port. coturn's DTLS listener is off (`--no-dtls`), so
-   nothing is opened on 5349/udp.
+   fine too - it is the registered TURNS port. coturn starts no DTLS listener unless asked
+   (`--dtls`), so nothing is opened on 5349/udp, and it accepts TLS 1.2 and up only.
 4. `docker compose -f docker-compose.yml -f docker-compose.turn-tls.yml up -d`, and use the
    same `-f` pair (`CADRE_COMPOSE_FILES`) for `backup.sh` and `restore.sh`.
 

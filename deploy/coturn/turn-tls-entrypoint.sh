@@ -87,9 +87,13 @@ conf="$out/turnserver.conf"
 ( umask 077; cp "${CADRE_TURN_CONF:-/etc/coturn/turnserver.conf}" "$conf"
   printf '\nstatic-auth-secret=%s\n' "$TURN_SECRET" >> "$conf" )
 
+# No protocol-version or DTLS flags, on purpose: coturn 4.6+ accepts nothing below TLS 1.2
+# unless `--tlsv1`/`--tlsv1_1` lower the minimum, and starts no DTLS listener unless `--dtls`
+# asks for one - and it no longer knows the old `--no-tlsv1`/`--no-dtls` spellings, which make
+# it print its help and exit (measured in the drill, run 36066316731).
 args=(-c "$conf" --log-file=stdout
   --tls-listening-port=5349 "--cert=$out/cert.pem" "--pkey=$out/key.pem"
-  --no-tlsv1 --no-tlsv1_1 --no-dtls --proc-user=nobody --proc-group=nogroup)
+  --proc-user=nobody --proc-group=nogroup)
 if [ -n "${TURN_EXTERNAL_IP:-}" ]; then args+=("--external-ip=$TURN_EXTERNAL_IP"); fi
 
 turnserver "${args[@]}" &
