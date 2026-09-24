@@ -92,6 +92,7 @@ services:
       CADRE_API_RATE_LIMIT_WINDOW: ${CADRE_API_RATE_LIMIT_WINDOW}
       CADRE_API_AUTH_RATE_LIMIT_MAX: ${CADRE_API_AUTH_RATE_LIMIT_MAX}
       CADRE_API_AUTH_RATE_LIMIT_WINDOW: ${CADRE_API_AUTH_RATE_LIMIT_WINDOW}
+      CADRE_API_MAX_MACHINES_PER_ACCOUNT: ${CADRE_API_MAX_MACHINES_PER_ACCOUNT}
       # The org projection bus (spec §7): how a membership change here reaches the live
       # sockets on cadre-relay. Unset is a supported and *degraded* deployment - the
       # mutations commit and nobody is told until the relay's backstop sweep notices - and
@@ -197,6 +198,7 @@ services:
       CADRE_RELAY_MAX_PENDING_SOCKETS_PER_IP: ${CADRE_RELAY_MAX_PENDING_SOCKETS_PER_IP}
       CADRE_RELAY_MAX_SOCKETS_PER_IP: ${CADRE_RELAY_MAX_SOCKETS_PER_IP}
       CADRE_RELAY_MAX_SOCKETS: ${CADRE_RELAY_MAX_SOCKETS}
+      CADRE_RELAY_MAX_RUNNING_SESSIONS_PER_MACHINE: ${CADRE_RELAY_MAX_RUNNING_SESSIONS_PER_MACHINE}
       STUN_URL: ${STUN_URL}
       TURN_URL: ${TURN_URL}
       TURN_TLS_URL: ${TURN_TLS_URL}

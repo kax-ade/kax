@@ -395,12 +395,14 @@ func run(logger *log.Logger) error {
 			//     and no channel is involved. False still answers 409 to a request that *enables*
 			//     the archive; disabling it, and every other archive setting, is unaffected.
 			Org: &server.OrgRoutes{
-				Verifier:          verifier,
-				Org:               org.NewRepository(database.Reader),
-				Writes:            orgWrites,
-				Events:            orgEvents,
-				Presence:          presence,
-				ArchiveConfigured: cfg.ArchiveConfigured,
+				Verifier: verifier,
+				Org:      org.NewRepository(database.Reader),
+				Writes:   orgWrites,
+				Events:   orgEvents,
+				// The enrolment quota (#747). Zero takes server.DefaultMaxMachinesPerAccount.
+				MaxMachinesPerAccount: cfg.MaxMachinesPerAccount,
+				Presence:              presence,
+				ArchiveConfigured:     cfg.ArchiveConfigured,
 			},
 			// The per-client bound, in front of everything and before authentication. It is not
 			// optional and has no "off": see internal/ratelimit. `Trust` decides whether

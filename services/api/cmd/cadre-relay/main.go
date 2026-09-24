@@ -148,6 +148,8 @@ func run(logger *log.Logger) error {
 		RateLimit: relay.RateLimit{Global: cfg.RateLimit, Trust: cfg.TrustProxy, Shared: rateLimitStore},
 		// The connection cap on the WebSocket ingress, which the request limiter above exempts.
 		Sockets: cfg.Sockets,
+		// The running-session quota per machine (#747).
+		MaxRunningSessionsPerMachine: cfg.MaxRunningSessionsPerMachine,
 	})
 	if err != nil {
 		return err

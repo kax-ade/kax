@@ -61,6 +61,10 @@ commands:
                                                 credentials and relay sockets are revoked now
   unsuspend <id|email>                          lift a suspension (the account signs in again)
   delete    -yes <id|email>                     delete the account and everything it owns
+  machines  [-json] <id|email>                  list the machines an account owns, oldest first
+  remove-machine -yes <machine id>              delete one machine (sessions, shares, grants) and
+                                                revoke its token -- the remedy for an account at
+                                                its machine quota
 
 Flags go before the account. <account> is an account id or its exact email address.
 Reads DATABASE_URL and CADRE_API_DB_SCHEMA, and CADRE_RELAY_REDIS_URL to notify the relay.
@@ -105,8 +109,10 @@ func runAdmin(args []string, env config.Env, out io.Writer) error {
 	case "suspend":
 		reason = flags.String("reason", "", "why the account is suspended (operator-only; empty keeps the recorded one)")
 	case "unsuspend":
-	case "delete":
+	case "delete", "remove-machine":
 		yes = flags.Bool("yes", false, "confirm an irreversible deletion")
+	case "machines":
+		asJSON = flags.Bool("json", false, "print JSON rather than a table")
 	case "help", "-h", "--help":
 		_, _ = io.WriteString(out, adminUsage)
 		return nil
@@ -135,12 +141,18 @@ func runAdmin(args []string, env config.Env, out io.Writer) error {
 			}
 		}
 		if flags.NArg() != 1 {
+			if command == "remove-machine" {
+				return errors.New("admin remove-machine needs exactly one machine id (see `admin machines <account>`)")
+			}
 			return fmt.Errorf("admin %s needs exactly one account (an id or an email address)", command)
 		}
 		account = strings.TrimSpace(flags.Arg(0))
 	}
 	if command == "delete" && !*yes {
 		return errors.New("admin delete is irreversible: pass -yes to confirm (suspend is the reversible answer)")
+	}
+	if command == "remove-machine" && !*yes {
+		return errors.New("admin remove-machine is irreversible: pass -yes to confirm")
 	}
 
 	url := strings.TrimSpace(env(config.EnvDatabaseURL))
@@ -173,11 +185,33 @@ func runAdmin(args []string, env config.Env, out io.Writer) error {
 		return printSignups(out, signups, *asJSON)
 	}
 
+	if command == "remove-machine" {
+		machineID := account
+		err := writer.Do(ctx, func(ctx context.Context, s *org.Session) error {
+			return s.RemoveMachine(ctx, store, machineID)
+		})
+		if errors.Is(err, org.ErrNotFound) {
+			return fmt.Errorf("admin remove-machine: no machine %q", machineID)
+		}
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(out, "removed machine %s: its sessions, shares and key grants are gone and its "+
+			"token is revoked; its owner can enrol it again\n", machineID)
+		return err
+	}
+
 	userID, err := org.ResolveAccount(ctx, database.Reader, account)
 	if err != nil {
 		return err
 	}
 	switch command {
+	case "machines":
+		machines, err := org.MachinesOf(ctx, database.Reader, userID)
+		if err != nil {
+			return err
+		}
+		return printMachines(out, machines, *asJSON)
 	case "suspend":
 		var fresh bool
 		var notices org.AccountNotices
@@ -337,5 +371,28 @@ func printSignups(out io.Writer, signups []org.Signup, asJSON bool) error {
 		return err
 	}
 	_, err := fmt.Fprintf(out, "%d account(s)\n", len(signups))
+	return err
+}
+
+func printMachines(out io.Writer, machines []org.OwnedMachine, asJSON bool) error {
+	if asJSON {
+		encoder := json.NewEncoder(out)
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(machines)
+	}
+	table := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(table, "CREATED\tID\tNAME\tWORKSPACE\tSESSIONS")
+	for _, machine := range machines {
+		workspace := machine.WorkspaceID
+		if workspace == "" {
+			workspace = "-"
+		}
+		_, _ = fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%d\n", machine.CreatedAt.UTC().Format(time.RFC3339),
+			machine.ID, printable(machine.Name), workspace, machine.Sessions)
+	}
+	if err := table.Flush(); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(out, "%d machine(s)\n", len(machines))
 	return err
 }

@@ -420,6 +420,13 @@ type RegistryStore interface {
 	// Scoped by machine id in the statement rather than only by the caller's earlier check, because
 	// the check and the delete are two round trips and the row can change owner in between.
 	RemoveSession(ctx context.Context, sessionID, machineID string) (bool, error)
+	// CountRunningSessions counts a machine's sessions whose status is running and whose row was
+	// updated at or after `since`, leaving out `except`. The soft quota's read (#747): `since` is
+	// what keeps a running row its daemon never ended (a crash, a lost state directory) from
+	// counting against the machine forever.
+	CountRunningSessions(ctx context.Context, machineID, except string, since time.Time) (int, error)
+	// SessionExists reports whether a session row with this id exists, on any machine.
+	SessionExists(ctx context.Context, sessionID string) (bool, error)
 	// ListSessions reads a machine's sessions, oldest update first.
 	ListSessions(ctx context.Context, machineID string) ([]RegistrySession, error)
 	// ClaimMachineFence is F1's compare-and-set. It returns nil, nil when the machine id names no

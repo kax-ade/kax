@@ -228,12 +228,13 @@ func (s *Session) DeleteAccount(ctx context.Context, store *lifecycle.Store, use
 
 	if err := s.steps(ctx, []step{
 		{"its remaining workspace memberships", `DELETE FROM public."WorkspaceMember" WHERE "userId" = $1`, []any{u}},
-		// Its machines, children first: every one of these is RESTRICT on Machine. Mentions and
-		// role policies cascade from Session and Machine.
-		{"its machines' checkouts", `DELETE FROM public."ProjectCheckout" WHERE "machineId" = ANY($1::text[])`, []any{m}},
-		{"its machines' sessions", `DELETE FROM public."Session" WHERE "machineId" = ANY($1::text[])`, []any{m}},
-		{"its machines' fences", `DELETE FROM public."MachineFence" WHERE "machineId" = ANY($1::text[])`, []any{m}},
-		{"its machines", `DELETE FROM public."Machine" WHERE "id" = ANY($1::text[])`, []any{m}},
+	}); err != nil {
+		return report, err
+	}
+	if err := s.deleteMachineRows(ctx, m); err != nil {
+		return report, err
+	}
+	if err := s.steps(ctx, []step{
 		// Its credentials.
 		{"its device sign-in requests", `DELETE FROM public."DeviceAuthRequest" WHERE "userId" = $1`, []any{u}},
 		{"its email verifications", `DELETE FROM public."EmailVerification" WHERE "userId" = $1`, []any{u}},
@@ -287,6 +288,19 @@ func (s *Session) AccountCredential(ctx context.Context, userID string) (hash sq
 		return hash, false, fmt.Errorf("org: reading the account's credential: %w", err)
 	}
 	return hash, isAdmin, nil
+}
+
+// deleteMachineRows deletes machines and every row that is RESTRICT on them, children first.
+// Mentions and role policies cascade from Session and Machine. Key grants and shares of the
+// machines are the caller's to have removed (DeleteAccount does it with the account's own; a lone
+// machine removal does it itself).
+func (s *Session) deleteMachineRows(ctx context.Context, machines []string) error {
+	return s.steps(ctx, []step{
+		{"the machines' checkouts", `DELETE FROM public."ProjectCheckout" WHERE "machineId" = ANY($1::text[])`, []any{machines}},
+		{"the machines' sessions", `DELETE FROM public."Session" WHERE "machineId" = ANY($1::text[])`, []any{machines}},
+		{"the machines' fences", `DELETE FROM public."MachineFence" WHERE "machineId" = ANY($1::text[])`, []any{machines}},
+		{"the machines", `DELETE FROM public."Machine" WHERE "id" = ANY($1::text[])`, []any{machines}},
+	})
 }
 
 // step is one statement of a deletion, with exactly the arguments it references: an argument a
