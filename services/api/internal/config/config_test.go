@@ -669,7 +669,7 @@ func TestLoadRequiresAUsableWebBaseURLWhenVerificationIsRequired(t *testing.T) {
 	for k, v := range base {
 		env[k] = v
 	}
-	// Trailing slashes are trimmed, matching the relay: the route appends "/auth/verify?token=",
+	// Trailing slashes are trimmed, matching the relay: the route appends "/verify?token=",
 	// and a doubled slash in a link somebody pastes is a link that 404s.
 	env[EnvWebBaseURL] = "https://cadre.example//"
 	cfg, err := Load(envOf(env))

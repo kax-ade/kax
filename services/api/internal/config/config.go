@@ -560,7 +560,7 @@ func Load(env Env) (*Config, error) {
 			fail("%s=%q %v", EnvWebBaseURL, webBaseURL, err)
 		} else {
 			// Trailing slashes trimmed, as the relay does: the route appends
-			// "/auth/verify?token=", and "https://host//auth/verify" is a link that 404s.
+			// "/verify?token=", and "https://host//verify" is a link that 404s.
 			webBaseURL = strings.TrimRight(webBaseURL, "/")
 		}
 	}
@@ -732,7 +732,7 @@ func validateSMTPURL(raw string) error {
 // validateWebBaseURL is the relay's WEB_BASE_URL rule.
 //
 // The query/fragment refusal is not tidiness: the link is built by appending
-// "/auth/verify?token=...", so a base carrying either produces a URL whose token is in the wrong
+// "/verify?token=...", so a base carrying either produces a URL whose token is in the wrong
 // place -- a link that looks right in a log and does nothing when it is clicked.
 func validateWebBaseURL(raw string) error {
 	parsed, err := url.Parse(raw)

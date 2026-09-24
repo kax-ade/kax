@@ -183,11 +183,11 @@ test.describe("ALTCHA on, email verification on", () => {
     await expect(page.getByText("Check your email and confirm your address before logging in.")).toBeVisible();
     await expect(page.getByText("email not verified")).toHaveCount(0);
 
-    // The token the deployment mailed, redeemed through the web `/verify` page -- the page under
-    // test -- and then the login that was refused before. (The mail's own link points at the API
-    // route `/auth/verify`, not at this page; see the note in e2e/stack.ts.)
-    const token = await verifying.verificationToken(email);
-    await page.goto(`${verifying.origin}/verify?token=${encodeURIComponent(token)}`);
+    // The link the deployment mailed, opened verbatim -- it must land on the web `/verify` page,
+    // not on cadre-api's JSON route (#787) -- and then the login that was refused before.
+    const link = await verifying.verificationLink(email);
+    expect(new URL(link).pathname).toBe("/verify");
+    await page.goto(link);
     await expect(page.getByRole("status")).toHaveText("Email verified. You can now log in.");
 
     // The page's own "Log in" button, so the whole path is the pages' navigation, not the test's.
@@ -198,7 +198,7 @@ test.describe("ALTCHA on, email verification on", () => {
     await expect(page.getByRole("button", { name: "Register", exact: true })).toBeVisible();
 
     // A mailed link is single-use. Following it twice says so in words.
-    await page.goto(`${verifying.origin}/verify?token=${encodeURIComponent(token)}`);
+    await page.goto(link);
     await expect(page.getByRole("status")).toContainText("already been used or has expired");
   });
 });

@@ -38,12 +38,12 @@ func TestConsoleTransportWritesTheRelaysLine(t *testing.T) {
 	err := transport.Send(context.Background(), Message{
 		To:      "a@b.co",
 		Subject: "Verify your email",
-		Text:    "https://cadre.example/auth/verify?token=abc123",
+		Text:    "https://cadre.example/verify?token=abc123",
 	})
 	if err != nil {
 		t.Fatalf("Send: %v", err)
 	}
-	want := `[email:console] to=a@b.co subject="Verify your email" text="https://cadre.example/auth/verify?token=abc123"`
+	want := `[email:console] to=a@b.co subject="Verify your email" text="https://cadre.example/verify?token=abc123"`
 	if len(lines) != 1 || lines[0] != want {
 		t.Errorf("logged %q\n want %q", lines, want)
 	}
@@ -248,7 +248,7 @@ func TestSMTPTransportSendsAnRFC5322Message(t *testing.T) {
 	}
 	pinned(t, transport)
 
-	link := "https://cadre.example/auth/verify?token=abc123"
+	link := "https://cadre.example/verify?token=abc123"
 	if err := transport.Send(context.Background(), Message{
 		To: "user@example.com", Subject: "Verify your email", Text: link,
 	}); err != nil {
