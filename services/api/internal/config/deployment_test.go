@@ -11,7 +11,9 @@ import (
 func publicEnv() map[string]string {
 	env := minimalEnv()
 	env[EnvDeployment] = DeploymentPublic
-	env[EnvAltchaHMACKey] = strings.Repeat("k", minAltchaKeyLen)
+	// A generated key (`openssl rand -hex 32`, truncated to the floor): a repeated character is refused
+	// by internal/secrets as degenerate, which is the point of that check (#748).
+	env[EnvAltchaHMACKey] = "3f9c2a7be41d0856c3b9e27f10a4d6c85b2e9f7a1c3d0e4b6a8f2c5d7e9b1a30"[:minAltchaKeyLen]
 	env[EnvRequireEmailVerification] = "true"
 	env[EnvEmailTransport] = EmailTransportSMTP
 	env[EnvSMTPURL] = "smtps://user:pw@mail.relay.zz:465"

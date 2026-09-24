@@ -297,7 +297,7 @@ func baseEnvWithStorage(t *testing.T, extra map[string]string) map[string]string
 		EnvJWKSFile:    writeJWKS(t, oneKey),
 		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
 		EnvS3AccessKey: "key",
-		EnvS3Secret:    "secret",
+		EnvS3Secret:    "s3-test-secret-0123456789",
 		EnvS3Bucket:    "cadre-archives",
 	}
 	for name, value := range extra {
@@ -666,5 +666,58 @@ func TestTighteningOneConnectionCapAloneClampsTheOthers(t *testing.T) {
 				t.Errorf("sockets %+v, want %+v", cfg.Sockets, tc.want)
 			}
 		})
+	}
+}
+
+// #748: cadre-relay refuses the same placeholder and weak secrets cadre-api does, plus the TURN
+// secret only it reads. The refusal names the variable and never quotes the value.
+func TestLoadConfigRefusesPlaceholderAndWeakSecrets(t *testing.T) {
+	const strong = "3f9c2a7be41d0856c3b9e27f10a4d6c85b2e9f7a1c3d0e4b6a8f2c5d7e9b1a30"
+	base := func() map[string]string {
+		return map[string]string{
+			EnvIssuer:      "cadre-api",
+			EnvJWKSFile:    writeJWKS(t, oneKey),
+			EnvDatabaseURL: "postgresql://cadre:" + strong + "@postgres:5432/cadre",
+		}
+	}
+	cases := []struct {
+		name   string
+		set    map[string]string
+		leak   string
+		refuse string
+	}{
+		{"example postgres password", map[string]string{EnvDatabaseURL: "postgresql://cadre:change-me@postgres:5432/cadre"}, "change-me", EnvDatabaseURL},
+		{"example turn secret", map[string]string{EnvTurnURL: "turn:turn.example.com:3478", EnvTurnSecret: "CHANGE_ME_openssl_rand_hex_32"}, "CHANGE_ME", EnvTurnSecret},
+		{"short turn secret", map[string]string{EnvTurnURL: "turn:turn.example.com:3478", EnvTurnSecret: "s3cret-but-short"}, "s3cret", EnvTurnSecret},
+		{"example s3 secret", map[string]string{EnvS3AccessKey: "cadre-access", EnvS3Secret: "cadre-dev-secret-please-change", EnvS3Bucket: "cadre-archives"}, "please-change", EnvS3Secret},
+		{"weak redis password", map[string]string{EnvRedisURL: "redis://:redis@redis:6379"}, ":redis@", EnvRedisURL},
+		{"keyword/value DSN", map[string]string{EnvDatabaseURL: "host=db.remote user=cadre password=change-me dbname=cadre"}, "change-me", EnvDatabaseURL},
+		{"weak epoch database password", map[string]string{EnvEpochURL: "postgresql://cadre:hunter2@epoch.internal:5432/cadre"}, "hunter2", EnvEpochURL},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := base()
+			for k, v := range tc.set {
+				env[k] = v
+			}
+			_, err := LoadConfig(envMap(env))
+			if err == nil {
+				t.Fatalf("LoadConfig accepted %v", tc.set)
+			}
+			if !strings.Contains(err.Error(), tc.refuse) {
+				t.Errorf("the refusal does not name %s: %v", tc.refuse, err)
+			}
+			if strings.Contains(strings.ToLower(err.Error()), strings.ToLower(tc.leak)) {
+				t.Errorf("the refusal quotes the secret: %v", err)
+			}
+		})
+	}
+
+	env := base()
+	env[EnvTurnURL], env[EnvTurnSecret] = "turn:turn.example.com:3478", strong
+	env[EnvRedisURL] = "redis://:" + strong + "@redis:6379"
+	env[EnvS3AccessKey], env[EnvS3Secret], env[EnvS3Bucket] = "cadre-access", strong, "cadre-archives"
+	if _, err := LoadConfig(envMap(env)); err != nil {
+		t.Fatalf("LoadConfig refused generated secrets: %v", err)
 	}
 }

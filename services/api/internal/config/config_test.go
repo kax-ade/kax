@@ -873,7 +873,7 @@ func TestArchiveIsUnconfiguredByDefault(t *testing.T) {
 func TestArchiveIsConfiguredFromTheSameVariablesTheRelayReads(t *testing.T) {
 	env := minimalEnv()
 	env[EnvS3AccessKey] = "key"
-	env[EnvS3Secret] = "secret"
+	env[EnvS3Secret] = "s3-test-secret-0123456789"
 	env[EnvS3Bucket] = "cadre-archives"
 
 	cfg, err := Load(envOf(env))
@@ -1019,5 +1019,53 @@ func TestAnUnsetAltchaKeyStaysUnset(t *testing.T) {
 	}
 	if cfg.AltchaHMACKey != nil {
 		t.Fatalf("derived %d bytes with no key configured; the gate must stay off", len(cfg.AltchaHMACKey))
+	}
+}
+
+// #748: the example file's secrets, and weak ones, stop cadre-api at boot. Each case is one
+// variable changed from a minimal environment that otherwise loads, so a refusal can only be
+// that variable's; and no message may quote the value it refuses.
+func TestLoadRefusesPlaceholderAndWeakSecrets(t *testing.T) {
+	const strong = "3f9c2a7be41d0856c3b9e27f10a4d6c85b2e9f7a1c3d0e4b6a8f2c5d7e9b1a30"
+	cases := []struct {
+		name   string
+		set    map[string]string
+		leak   string
+		refuse string
+	}{
+		{"example postgres password", map[string]string{EnvDatabaseURL: "postgresql://cadre:change-me@postgres:5432/cadre"}, "change-me", EnvDatabaseURL},
+		{"short postgres password", map[string]string{EnvDatabaseURL: "postgresql://cadre:hunter2@postgres:5432/cadre"}, "hunter2", EnvDatabaseURL},
+		{"example s3 secret", map[string]string{EnvS3AccessKey: "cadre-access", EnvS3Secret: "cadre-dev-secret-please-change", EnvS3Bucket: "cadre-archives"}, "please-change", EnvS3Secret},
+		{"placeholder altcha key", map[string]string{EnvAltchaHMACKey: "CHANGE_ME_openssl_rand_hex_32_padding"}, "CHANGE_ME", EnvAltchaHMACKey},
+		{"weak redis password", map[string]string{EnvRedisURL: "redis://:redis@redis:6379"}, ":redis@", EnvRedisURL},
+		{"example smtp password", map[string]string{EnvEmailTransport: "smtp", EnvSMTPURL: "smtp://user:password@mail.example.com:587", EnvEmailFrom: "a@b.example"}, "user:password", EnvSMTPURL},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := minimalEnv()
+			for k, v := range tc.set {
+				env[k] = v
+			}
+			_, err := Load(envOf(env))
+			if err == nil {
+				t.Fatalf("Load accepted %v", tc.set)
+			}
+			if !strings.Contains(err.Error(), tc.refuse) {
+				t.Errorf("the refusal does not name %s: %v", tc.refuse, err)
+			}
+			if strings.Contains(strings.ToLower(err.Error()), strings.ToLower(tc.leak)) {
+				t.Errorf("the refusal quotes the secret: %v", err)
+			}
+		})
+	}
+
+	// And the same variables with real values load.
+	env := minimalEnv()
+	env[EnvDatabaseURL] = "postgresql://cadre:" + strong + "@postgres:5432/cadre"
+	env[EnvRedisURL] = "redis://:" + strong + "@redis:6379"
+	env[EnvS3AccessKey], env[EnvS3Secret], env[EnvS3Bucket] = "cadre-access", strong, "cadre-archives"
+	env[EnvAltchaHMACKey] = strong
+	if _, err := Load(envOf(env)); err != nil {
+		t.Fatalf("Load refused generated secrets: %v", err)
 	}
 }
