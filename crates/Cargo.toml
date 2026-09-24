@@ -16,7 +16,12 @@ resolver = "2"
 # has no hyphen (it is the process name `cadre up` starts, and renaming it to fit a glob would be
 # the manifest dictating the product's vocabulary). One line, and the glob still covers every
 # library crate.
-members = ["cadre-*", "cadred"]
+#
+# `cadre-cli` is listed literally too, although the glob already covers it (cargo dedups).
+# Dependabot's cargo updater does not expand the glob: it finds the literal members and whatever
+# they reach by path. `cadre-cli` is the one crate nothing depends on, so without this line every
+# Dependabot PR for `/crates` dropped it (and `clap`) from Cargo.lock and failed `--locked` (#775).
+members = ["cadre-*", "cadred", "cadre-cli"]
 
 [workspace.package]
 # The product version, and the third place it is declared (#179). `cadre --version` and
