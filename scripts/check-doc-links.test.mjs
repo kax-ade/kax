@@ -68,3 +68,31 @@ test("history directories are not a source of findings, and exceptions are per l
   );
   assert.deepEqual(findings.map((f) => f.target), ["also-missing.md"]);
 });
+
+test("a destination with balanced parentheses is read whole", () => {
+  assert.deepEqual(
+    linksOf("[a](missing(copy).md) and [b](<has space.md>) and [c](x.md#y \"title\")").map((l) => l.target),
+    ["missing(copy).md", "has space.md", "x.md#y"],
+  );
+});
+
+test("Setext headings define anchors; list items and table rows above a rule do not", () => {
+  const anchors = anchorsOf("Hello world\n===========\n\nSecond one\n---\n\n- a list item\n---\n");
+  assert.ok(anchors.has("hello-world"));
+  assert.ok(anchors.has("second-one"));
+  assert.ok(!anchors.has("a-list-item"));
+});
+
+test("only main is read as a repo path, and an untracked file does not satisfy a link", () => {
+  const root = fixture({
+    "README.md": [
+      "[other branch](https://github.com/AlayaGear/gear-cadre/blob/some-branch/not-here.md)",
+      "[untracked](local-notes.md)",
+      "[tracked dir](docs)",
+    ].join("\n"),
+    "local-notes.md": "exists on disk, but git does not track it\n",
+    "docs/a.md": "# A\n",
+  });
+  const findings = checkFiles(root, ["README.md"], [], ["README.md", "docs/a.md"]);
+  assert.deepEqual(findings.map((f) => f.target), ["local-notes.md"]);
+});

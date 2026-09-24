@@ -10,12 +10,13 @@
  *  1. **Repo-relative links** in every `git ls-files '*.md'` file: `[text](path)`, `![alt](path)`,
  *     reference definitions (`[id]: path`), and `href`/`src` attributes in inline HTML. The path is
  *     resolved against the linking file's directory (or the repository root for a leading `/`, as
- *     GitHub does) and must exist on disk as a file or a directory.
+ *     GitHub does) and must be a **tracked** file, or a directory holding one — an untracked or
+ *     ignored file on the author's disk does not count, because GitHub will not serve it.
  *  2. **Anchors**, when the target is a Markdown file (or the link is a bare `#fragment` into the
  *     same file). The fragment must be the GitHub slug of one of that file's headings, or an
  *     explicit `id=`/`name=` in its HTML. GitHub's slugger is reproduced below: lower-case, drop
  *     punctuation except `-` and `_`, spaces become `-`, and repeats get `-1`, `-2`, ….
- *  3. **Links to this repository on github.com** that name a path on a branch
+ *  3. **Links to this repository on github.com** that name a path on `main`
  *     (`https://github.com/AlayaGear/gear-cadre/blob/main/<path>` or `/tree/main/<path>`), which are
  *     repo-relative links in disguise and rot the same way.
  *
@@ -27,6 +28,10 @@
  *  - **Links inside code** — fenced blocks and inline code spans are skipped, because a path in an
  *    example command is not a link.
  *  - **Line anchors into source files** (`foo.rs#L10`): only the file is checked.
+ *  - **A link whose destination starts on the next line** (`[text](` then a newline). CommonMark
+ *    allows it; nobody writes it, and parsing line by line keeps the line numbers exact.
+ *  - **Links to other branches** on github.com: only `…/blob/main/…` and `…/tree/main/…` are read
+ *    as repo paths, because another branch's tree is not this checkout.
  *  - **Anything under {@link HISTORY}** as a *source* of links. Those directories are dated design
  *    history (see `docs/superpowers/README.md`): a spec links to the tree as it stood the day it
  *    was written, and rewriting it to today's tree would falsify the record. Links *to* them from
@@ -56,7 +61,8 @@ export const EXCEPTIONS = [];
  */
 export const RESOLVE_FROM_ROOT = [".apm/instructions/"];
 
-const REPO_URL = /^https:\/\/github\.com\/AlayaGear\/gear-cadre\/(?:blob|tree)\/[^/]+\/(.+)$/;
+/** Only `main`: a link to another branch names a tree this checkout does not hold. */
+const REPO_URL = /^https:\/\/github\.com\/AlayaGear\/gear-cadre\/(?:blob|tree)\/main\/(.+)$/;
 
 /** GitHub's heading slug (github-slugger), close enough for ASCII and common Unicode headings. */
 export function slugify(text) {
@@ -107,18 +113,49 @@ export function stripCode(source, { keepInline = false } = {}) {
 export function anchorsOf(source) {
   const anchors = new Set();
   const seen = new Map();
-  const text = stripCode(source, { keepInline: true });
-  for (const line of text.split("\n")) {
-    const h = line.match(/^\s{0,3}#{1,6}\s+(.*)$/);
-    if (h) {
-      const base = slugify(headingText(h[1]));
+  const lines = stripCode(source, { keepInline: true }).split("\n");
+  lines.forEach((line, i) => {
+    const atx = line.match(/^\s{0,3}#{1,6}\s+(.*)$/);
+    // Setext: a paragraph line underlined by `===` or `---`. A table row or list item is not one.
+    const next = lines[i + 1] ?? "";
+    const setext =
+      !atx && /^\s{0,3}(=+|-+)\s*$/.test(next) && line.trim() !== "" && !/^\s*([|>*+-]|\d+[.)])\s/.test(line)
+        ? line.trim()
+        : null;
+    const text = atx ? atx[1] : setext;
+    if (text !== null) {
+      const base = slugify(headingText(text));
       const n = seen.get(base) ?? 0;
       seen.set(base, n + 1);
       anchors.add(n === 0 ? base : `${base}-${n}`);
     }
     for (const m of line.matchAll(/\b(?:id|name)=["']([^"']+)["']/g)) anchors.add(m[1]);
-  }
+  });
   return anchors;
+}
+
+/** The link destination starting at `start` in `line`, or `null` if there is none on this line. */
+function destinationAt(line, start) {
+  if (line[start] === "<") {
+    const end = line.indexOf(">", start);
+    return end === -1 ? null : line.slice(start + 1, end);
+  }
+  let depth = 0;
+  let i = start;
+  for (; i < line.length; i++) {
+    const c = line[i];
+    if (c === "\\") {
+      i++;
+      continue;
+    }
+    if (/\s/.test(c)) break;
+    if (c === "(") depth++;
+    else if (c === ")") {
+      if (depth === 0) break;
+      depth--;
+    }
+  }
+  return i > start ? line.slice(start, i) : null;
 }
 
 /** `{ line, target }` for every link in a Markdown source, code excluded. */
@@ -127,9 +164,11 @@ export function linksOf(source) {
   const lines = stripCode(source).split("\n");
   lines.forEach((line, i) => {
     const push = (target) => links.push({ line: i + 1, target: target.trim() });
-    // Inline links and images. The target is `<...>` or runs to the first unbalanced `)`/space.
-    for (const m of line.matchAll(/!?\[(?:[^\[\]]|\[[^\]]*\])*\]\(\s*(<[^>]*>|[^)\s]+(?:\([^)\s]*\)[^)\s]*)*)/g)) {
-      push(m[1].replace(/^<|>$/g, ""));
+    // Inline links and images. The destination is `<...>`, or runs to the first space or the
+    // first `)` that closes no `(` opened inside it, as CommonMark specifies.
+    for (const m of line.matchAll(/!?\[(?:[^\[\]]|\[[^\]]*\])*\]\(\s*/g)) {
+      const dest = destinationAt(line, m.index + m[0].length);
+      if (dest) push(dest);
     }
     const def = line.match(/^\s{0,3}\[[^\]]+\]:\s*(<[^>]*>|\S+)/);
     if (def) push(def[1].replace(/^<|>$/g, ""));
@@ -142,7 +181,7 @@ export function linksOf(source) {
  * Resolve one link from `fromFile` (repo-relative). Returns `null` when it is fine or out of scope,
  * or a human-readable reason when it is broken.
  */
-export function checkLink(root, fromFile, target, readAnchors) {
+export function checkLink(root, fromFile, target, readAnchors, exists = (rel) => existsSync(path.join(root, rel))) {
   let t = target;
   const repo = t.match(REPO_URL);
   if (repo) t = "/" + repo[1];
@@ -166,10 +205,10 @@ export function checkLink(root, fromFile, target, readAnchors) {
       ? path.posix.normalize(filePart.slice(1))
       : path.posix.normalize(path.posix.join(path.posix.dirname(base), filePart));
   if (resolved.startsWith("..")) return `\`${rawPath}\` points outside the repository`;
-  const abs = path.join(root, resolved);
-  if (!existsSync(abs)) return `\`${resolved}\` does not exist`;
+  const abs = path.join(root, resolved.replace(/\/$/, ""));
+  if (!exists(resolved.replace(/\/$/, ""))) return `\`${resolved}\` is not a tracked file or directory`;
 
-  if (fragment && /\.md$/i.test(resolved) && statSync(abs).isFile()) {
+  if (fragment && /\.md$/i.test(resolved) && existsSync(abs) && statSync(abs).isFile()) {
     let frag = fragment;
     try {
       frag = decodeURIComponent(fragment);
@@ -183,8 +222,23 @@ export function checkLink(root, fromFile, target, readAnchors) {
   return null;
 }
 
-/** Check every file in `files` (repo-relative). Returns `[{ file, line, target, reason }]`. */
-export function checkFiles(root, files, exceptions = EXCEPTIONS) {
+/**
+ * Check every file in `files` (repo-relative). Returns `[{ file, line, target, reason }]`.
+ * `tracked`, when given, is every tracked path: a target must be one of them (or a directory above
+ * one), so an untracked or ignored file on the author's disk cannot satisfy a link GitHub will not
+ * serve. Without it, anything on disk counts.
+ */
+export function checkFiles(root, files, exceptions = EXCEPTIONS, tracked = null) {
+  let exists;
+  if (tracked) {
+    const known = new Set();
+    for (const f of tracked) {
+      const parts = f.split("/");
+      for (let i = 1; i <= parts.length; i++) known.add(parts.slice(0, i).join("/"));
+    }
+    known.add(".");
+    exists = (rel) => known.has(rel);
+  }
   const cache = new Map();
   const readAnchors = (rel) => {
     if (!cache.has(rel)) cache.set(rel, anchorsOf(readFileSync(path.join(root, rel), "utf8")));
@@ -195,7 +249,7 @@ export function checkFiles(root, files, exceptions = EXCEPTIONS) {
     if (HISTORY.some((dir) => file.startsWith(dir))) continue;
     const source = readFileSync(path.join(root, file), "utf8");
     for (const { line, target } of linksOf(source)) {
-      const reason = checkLink(root, file, target, readAnchors);
+      const reason = checkLink(root, file, target, readAnchors, exists);
       if (!reason) continue;
       if (exceptions.some(([f, t]) => f === file && t === target)) continue;
       findings.push({ file, line, target, reason });
@@ -206,11 +260,12 @@ export function checkFiles(root, files, exceptions = EXCEPTIONS) {
 
 function main() {
   const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
-  const files = execFileSync("git", ["ls-files", "-z", "--", "*.md"], { cwd: root, encoding: "utf8" })
+  const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" })
     .split("\0")
     .filter(Boolean)
     .filter((f) => existsSync(path.join(root, f)));
-  const findings = checkFiles(root, files);
+  const files = tracked.filter((f) => /\.md$/i.test(f));
+  const findings = checkFiles(root, files, EXCEPTIONS, tracked);
   for (const f of findings) console.error(`${f.file}:${f.line}: ${f.target} — ${f.reason}`);
   if (findings.length) {
     console.error(

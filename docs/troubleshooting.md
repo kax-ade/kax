@@ -21,7 +21,7 @@ cadre daemon logs --lines 50   # why, add --follow to watch
 ```
 running  ws://127.0.0.1:7878  pid 91988  port 7878
   origin     started by the cli
-  versions   cadred 0.1.0  protocol 0.1.0
+  versions   cadred <version>  protocol <n>
   state dir  C:\Users\you\.cadre
   log        C:\Users\you\.cadre\logs\daemon.log
   vendors    claude, codex

@@ -55,9 +55,10 @@ Then:
    it shows you**. Then press **Add this machine** so your sessions are reachable through the
    relay.
 5. **Invite a teammate.** In your workspace's **Settings**, open **Invite**, choose a role and
-   press **Create invite**. Send them the invite link. They install CADRE and paste the link into
-   the address field of **Join a server**. Then, in this machine's settings, go to **Permissions** and
-   turn on **Share this machine**. The role grid there decides who may watch, and who may type
+   press **Create invite**. Send them the invite link. They install CADRE, paste the link into
+   **Join a server** to reach your relay, and create an account there. Then they press **+** on the
+   workspace rail, open the **Join** tab, paste the same link, and press **Join workspace**. Finally,
+   in this machine's settings, go to **Permissions** and turn on **Share this machine**. The role grid there decides who may watch, and who may type
    and approve.
 
 The [user guide](./docs/user-guide.md) explains each of these steps in more depth: sessions,

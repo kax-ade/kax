@@ -106,8 +106,10 @@ people in the project can see where it lives (see [§6](#6-what-the-relay-can-se
 
 1. Open your workspace's **Settings → Invite**.
 2. Choose a role — **admin**, **member** or **viewer** — and press **Create invite**.
-3. Send them the invite link. They install CADRE, paste the link into **Join a server**, and land
-   in your workspace.
+3. Send them the invite link. They install CADRE and paste the link into **Join a server**, which
+   takes them to your relay, where they sign in or create an account.
+4. Then they press **+** on the workspace rail (**Add a workspace**), open the **Join** tab, paste
+   the same link (or just its code) under **Invite code**, and press **Join workspace**.
 
 Only the workspace owner and admins can invite people. A workspace has one owner, so an invite can
 never grant ownership. Invites are single-use and expire.

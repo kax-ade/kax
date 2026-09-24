@@ -264,6 +264,10 @@ To use the binary bundled with an installed app instead, it is at
 `%LOCALAPPDATA%\Gear Cadre\cadre.exe` on Windows and
 `/Applications/Gear Cadre.app/Contents/MacOS/cadre` on macOS.
 
+On Windows, from PowerShell rather than Git Bash, define the wrapper as
+`function cadre { & "$env:CADRE_REPO\crates\target\debug\cadre.exe" @args }` after setting
+`$env:CADRE_REPO` to the checkout's path.
+
 There is **no `--help`**. Any unrecognised command, or `cadre` on its own, prints the full usage
 to stderr. The surface:
 
@@ -331,7 +335,9 @@ $ cadre daemon logs --lines 50      # add --follow to stream new lines
 $ cadre daemon stop
 ```
 
-`vendors` lists the adapters this build registered, **not** the agent CLIs you have installed.
+`vendors` lists what this machine can actually launch: a vendor CADRE supports *and* an
+executable it found for it. A supported vendor whose CLI it cannot find is reported on a separate
+line, with the reason.
 
 **Nothing supervises an engine started this way.** If it dies, it stays dead. `cadre daemon
 enable` registers it to start at login. Read the `restarts` line it prints, because what it
