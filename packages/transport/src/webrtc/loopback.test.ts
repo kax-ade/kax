@@ -184,9 +184,11 @@ const HEADER = { type: "fs.readFile.chunk", requestId: "r-big", seq: 0, final: t
 
 /**
  * §7.11. Deliberately in *this* file rather than its own: `nodeDataChannel.cleanup()` tears down a
- * process-wide native backend, and vitest runs test files in parallel workers — a second file
- * holding node-datachannel open aborts the process ("dc.onOpen is not a function", then a napi
- * handle-scope assertion). One file, one backend, one cleanup.
+ * process-wide native backend, and the binding's JS classes are process-global statics bound to
+ * the first isolate that loads it. A second test file loading it is what segfaulted CI (#766:
+ * "dc.onOpen is not a function", a napi handle-scope abort, or exit 139). `pool: "forks"` in
+ * vitest.config.ts contains that, and `native-binding-guard.test.ts` keeps this the only loader.
+ * One file, one backend, one cleanup.
  */
 describe("WebRTC loopback, oversized payloads (real node-datachannel)", () => {
   it("measures the SCTP ceiling this chunker is sized against", async () => {
