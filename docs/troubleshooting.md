@@ -534,7 +534,8 @@ Two more things that look like regressions and are not:
   same tests **fail**, which looks like a regression and is not. Point it at a
   **disposable** database, never the live `cadre` one, and pass `-p 1`: parallel packages
   exhaust Windows' ephemeral ports and fail with a misleading `connectex` error. The
-  compose Postgres is on `127.0.0.1:15433`; the password lives in `deploy/.env`.
+  dev compose stack's Postgres (`deploy/docker-compose.dev.yml`; the base file publishes no
+  port) is on `127.0.0.1:15433`; the password lives in `deploy/.env`.
 
 And **build before you trust a test** — see the stale-build section above.
 

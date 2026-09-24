@@ -15,9 +15,16 @@
 # would leave the base file's `127.0.0.1:15433:5432` and the dev file's loopback ports in
 # place. Same reason `docker-compose.tunnel.yml` uses `!override`.
 #
-# caddy, web and coturn are not mentioned: the dev override already puts all three behind
-# profiles, so a drill without `--profile` never starts them - which also means restore.sh
-# is exercised in the configuration where caddy is legitimately *not* a service.
+# caddy, web and coturn used to be left out - the dev override puts all three behind
+# profiles - so the drill never booted the gateway, never checked those two healthchecks, and
+# never took a backup containing caddy's certificate volume. Since #748 it runs them too:
+# `profiles: !reset []` undoes the dev override's profiles, so the drill's `up --wait` waits
+# on their healthchecks, and restore.sh's caddy path runs for real.
+#
+# coturn needs one more change to be safe on a shared machine: the base file gives it
+# `network_mode: host`, which would bind 3478 and the relay port range on the runner itself.
+# `!reset null` puts it back on the project network, where its listener and its healthcheck
+# (a STUN binding to 127.0.0.1) are the same and nothing reaches the host.
 #
 # ## MinIO is off, because its image cannot be pulled
 #
@@ -58,3 +65,22 @@ services:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
       cadre-api: { condition: service_healthy }
+  caddy:
+    profiles: !reset []
+    ports: !reset []
+  web:
+    profiles: !reset []
+  coturn:
+    profiles: !reset []
+    network_mode: !reset null
+
+  # The off-host store for backup-offsite.sh / backup-fetch.sh (#748): an S3 endpoint on the
+  # project network, standing in for R2/B2/AWS. Not the stack's own minio - that image cannot
+  # be pulled (above), and a backup store that is the object store it backs up would prove
+  # less anyway. `rclone serve s3` is small, speaks SigV4 and multipart, and serves path-style,
+  # which is what aws-cli uses against a custom endpoint. Drill-only: it exists in no other
+  # compose file. Its data is a tmpfs, so teardown leaves nothing behind.
+  offsite-s3:
+    image: rclone/rclone:1.75.1
+    command: ["serve", "s3", "--auth-key", "cadre-drill-offsite,cadre-drill-offsite-secret", "--addr", ":8080", "/data"]
+    tmpfs: ["/data"]

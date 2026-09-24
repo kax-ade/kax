@@ -371,7 +371,7 @@ jobs:
       # running relay (#744). Nothing noticed because nothing in CI runs the deploy scripts. This
       # runs restore.sh against a `docker` stub - no daemon, about a second - and reads the
       # service names out of `deploy/docker-compose.yml`, so a rename there goes red here. The
-      # real backup -> mutate -> restore drill is `deploy-drill.yml`, dispatched by hand.
+      # real backup -> mutate -> restore drill is `deploy-drill.yml`, weekly and on dispatch.
       - name: restore.sh stops every Postgres writer, by the names compose has
         run: pnpm test:deploy
 
