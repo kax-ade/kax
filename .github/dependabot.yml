@@ -151,6 +151,10 @@ updates:
       # Tailwind 4 replaces the JS config and the PostCSS plugin (#791).
       - dependency-name: tailwindcss
         update-types: ['version-update:semver-major']
+      # vite 5 -> 8 is three majors of the build toolchain for the client and web (config, dev
+      # server and bundler changes). It moves as a migration, with plugin-react 6 beside it (#850).
+      - dependency-name: vite
+        update-types: ['version-update:semver-major']
       # plugin-react 6 needs vite ^8; the client and web are on vite 5 (#793). `versions`, not
       # `update-types`, on purpose: 5.x still supports vite 5 and may come through.
       - dependency-name: '@vitejs/plugin-react'
