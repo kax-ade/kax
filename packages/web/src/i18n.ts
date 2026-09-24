@@ -21,6 +21,7 @@ const en = {
     tagline: "Sign in to approve devices or manage your relay account.",
     logIn: "Log in",
     register: "Register",
+    deleteAccount: "Delete your account",
   },
   /* Failures, keyed the way `api-errors.ts` maps a relay response onto a sentence. */
   error: {
@@ -37,6 +38,7 @@ const en = {
     unauthorized: "That email and password do not match an account.",
     emailTaken: "An account already exists for that email address. Log in instead.",
     emailNotVerified: "Check your email and confirm your address before logging in.",
+    accountSuspended: "This account has been suspended by the relay's operator.",
     tooManyRequests: "Too many attempts. Wait a moment and try again.",
     tooManyRequestsWait: "Too many attempts. Try again in {{seconds}} seconds.",
     server: "This relay is having trouble right now. Try again in a moment.",
@@ -92,6 +94,26 @@ const en = {
     invalidCode: "That code is not valid any more. Start the sign-in again from your device for a new one.",
     missingCode: "Missing device code.",
   },
+  account: {
+    title: "Delete account",
+    warning:
+      "This deletes your account on this relay, and it cannot be undone. Your devices and sign-ins, the machines you enrolled and their sessions, your archives, and any workspace only you use are deleted. Other people lose access to your machines, and you are removed from workspaces you share.",
+    password: "Your password",
+    submit: "Delete account permanently",
+    deleting: "Deleting...",
+    deleted: "Your account was deleted.",
+    failed: "The account could not be deleted.",
+    passwordRequired: "Enter your password to delete the account.",
+    passwordIncorrect: "That password is not right. Nothing was deleted.",
+    administrator: "Administrator accounts cannot delete themselves here. Ask the relay's operator.",
+    blocked: "Nothing was deleted. These workspaces would be orphaned or destroyed with your account:",
+    blockedSoleOwner: "other people use it and you are its only owner",
+    blockedInUse: "it still holds another person's machine or archive",
+    blockedOther: "deleting your account would affect other people's data in it",
+    blockedItem: "{{name}}: {{reason}}",
+    blockedRemedy: "Remove the other members and what they left there, or ask the relay's operator.",
+    home: "Back to the start",
+  },
 };
 
 /** Annotated `typeof en` for the same reason the client's zh barrel is: a missing key is a
@@ -103,6 +125,7 @@ const zhCN: typeof en = {
     tagline: "登录以批准设备或管理你的中继账户。",
     logIn: "登录",
     register: "注册",
+    deleteAccount: "删除你的账户",
   },
   error: {
     altchaRequired: "此中继要求新账户完成验证校验。正在准备，请稍后重试。",
@@ -112,6 +135,7 @@ const zhCN: typeof en = {
     unauthorized: "邮箱和密码与任何账户都不匹配。",
     emailTaken: "该邮箱已注册过账户，请直接登录。",
     emailNotVerified: "请先查收邮件并确认你的邮箱地址，然后再登录。",
+    accountSuspended: "此账户已被中继的运营者停用。",
     tooManyRequests: "尝试次数过多，请稍后重试。",
     tooManyRequestsWait: "尝试次数过多，请在 {{seconds}} 秒后重试。",
     server: "此中继暂时出现故障，请稍后重试。",
@@ -166,6 +190,26 @@ const zhCN: typeof en = {
     failed: "批准失败",
     invalidCode: "该代码已失效。请在设备上重新发起登录以获取新代码。",
     missingCode: "缺少设备代码。",
+  },
+  account: {
+    title: "删除账户",
+    warning:
+      "这将删除你在此中继上的账户，且无法撤销。你的设备和登录、你注册的机器及其会话、你的归档，以及只有你使用的工作区都会被删除。其他人将无法再访问你的机器，你也会被移出与他人共享的工作区。",
+    password: "你的密码",
+    submit: "永久删除账户",
+    deleting: "正在删除...",
+    deleted: "你的账户已删除。",
+    failed: "无法删除账户。",
+    passwordRequired: "请输入密码以删除账户。",
+    passwordIncorrect: "密码不正确，未删除任何内容。",
+    administrator: "管理员账户不能在此自行删除，请联系中继的运营者。",
+    blocked: "未删除任何内容。删除你的账户会使以下工作区失去管理者或被销毁：",
+    blockedSoleOwner: "有其他人在使用，而你是唯一的所有者",
+    blockedInUse: "其中仍有其他人的机器或归档",
+    blockedOther: "删除你的账户会影响其中其他人的数据",
+    blockedItem: "{{name}}：{{reason}}",
+    blockedRemedy: "请先移除其他成员及其留下的内容，或联系中继的运营者。",
+    home: "返回首页",
   },
 };
 

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useT } from "./i18n.js";
+import { Account } from "./pages/Account.js";
 import { Device } from "./pages/Device.js";
 import { Login } from "./pages/Login.js";
 import { Register } from "./pages/Register.js";
@@ -39,6 +40,14 @@ function Welcome(): JSX.Element {
           <button type="button" onClick={() => navigate("/login")}>{t("app.logIn")}</button>
           <button type="button" onClick={() => navigate("/register")}>{t("app.register")}</button>
         </div>
+        {/* Always offered: the page itself sends a visitor who is not signed in to log in first, and
+            this page keeps only a five-minute access token, so "is there a token here" says nothing
+            about whether the visitor has an account. */}
+        <p>
+          <a href="/account" onClick={(event) => { event.preventDefault(); navigate("/account"); }}>
+            {t("app.deleteAccount")}
+          </a>
+        </p>
       </section>
     </main>
   );
@@ -60,6 +69,9 @@ export function App(): JSX.Element {
       break;
     case "/device":
       page = <Device navigate={navigate} />;
+      break;
+    case "/account":
+      page = <Account navigate={navigate} />;
       break;
     default:
       page = <Welcome />;

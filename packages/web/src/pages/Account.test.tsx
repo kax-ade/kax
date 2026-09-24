@@ -1,0 +1,139 @@
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { deleteAccount, getToken, setToken, tokenExpired } from "../api.js";
+import { App } from "../App.js";
+import { Account } from "./Account.js";
+
+/**
+ * `/account`: self-service account deletion (#747). What is pinned is what reaches the relay (the
+ * password, to `DELETE /auth/account`, with the bearer) and which sentence each refusal becomes --
+ * the route's wire values are not things to show a person.
+ */
+
+/** A JWT-shaped token whose `exp` is `seconds` from now. Unsigned: the page never verifies one. */
+function jwt(seconds: number): string {
+  const encode = (value: unknown) => btoa(JSON.stringify(value)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
+  return `${encode({ alg: "EdDSA" })}.${encode({ exp: Math.floor(Date.now() / 1000) + seconds })}.sig`;
+}
+const LIVE = jwt(300);
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+}
+
+function stubFetch(response: () => Response) {
+  const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => response());
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+async function submit(password: string) {
+  await userEvent.type(screen.getByLabelText("Your password"), password);
+  await userEvent.click(screen.getByRole("button", { name: "Delete account permanently" }));
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+describe("the account page", () => {
+  it("sends a visitor with no token to log in, and back here afterwards", async () => {
+    const navigate = vi.fn();
+    render(<Account navigate={navigate} />);
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/login?next=%2Faccount"));
+  });
+
+  it("deletes the account with the password, then forgets the token", async () => {
+    setToken(LIVE);
+    const fetchMock = stubFetch(() => json({ userId: "u-1" }));
+    render(<Account navigate={vi.fn()} />);
+    expect(screen.getByText(/cannot be undone/)).toBeTruthy();
+
+    await submit("hunter2-Long-enough");
+    expect(await screen.findByText("Your account was deleted.")).toBeTruthy();
+    const [input, init] = fetchMock.mock.calls[0]!;
+    expect(String(input)).toBe("/auth/account");
+    expect(init?.method).toBe("DELETE");
+    expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${LIVE}`);
+    expect(init?.redirect).toBe("error");
+    expect(JSON.parse(String(init?.body))).toEqual({ password: "hunter2-Long-enough" });
+    expect(getToken()).toBeNull();
+  });
+
+  it("keeps the token and says so when the password is wrong", async () => {
+    setToken(LIVE);
+    stubFetch(() => json({ error: "password incorrect" }, 403));
+    render(<Account navigate={vi.fn()} />);
+    await submit("wrong-one");
+    expect(await screen.findByText("That password is not right. Nothing was deleted.")).toBeTruthy();
+    expect(getToken()).toBe(LIVE);
+  });
+
+  it("names the workspaces that block the deletion", async () => {
+    setToken(LIVE);
+    stubFetch(() =>
+      json({ error: "workspace in use", workspaces: [{ id: "w1", name: "Team", reason: "sole owner" }] }, 409),
+    );
+    render(<Account navigate={vi.fn()} />);
+    await submit("hunter2-Long-enough");
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Team: other people use it and you are its only owner");
+    expect(getToken()).toBe(LIVE);
+  });
+
+  it("sends an expired session back through login rather than stranding it", async () => {
+    setToken(LIVE);
+    stubFetch(() => json({ error: "unauthorized" }, 401));
+    const navigate = vi.fn();
+    render(<Account navigate={navigate} />);
+    await submit("hunter2-Long-enough");
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/login?next=%2Faccount"));
+    expect(getToken()).toBeNull();
+  });
+});
+
+describe("an expired sign-in", () => {
+  it("goes to log in before the password is asked for, not after", async () => {
+    setToken(jwt(-60));
+    const fetchMock = stubFetch(() => json({}));
+    const navigate = vi.fn();
+    render(<Account navigate={navigate} />);
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/login?next=%2Faccount"));
+    expect(getToken()).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("reads the token's own expiry, and treats an unreadable one as expired", () => {
+    expect(tokenExpired(jwt(60))).toBe(false);
+    expect(tokenExpired(jwt(-1))).toBe(true);
+    expect(tokenExpired("not-a-jwt")).toBe(true);
+  });
+});
+
+describe("the refusals the route names", () => {
+  it.each([
+    [403, { error: "password required" }, { kind: "password-required" }],
+    [403, { error: "password incorrect" }, { kind: "password-incorrect" }],
+    [409, { error: "administrator accounts are deleted by an operator" }, { kind: "administrator" }],
+    [409, { error: "workspace in use", workspaces: [{ id: "w", name: "W", reason: "in use" }, { name: "no id" }] },
+      { kind: "workspace-in-use", workspaces: [{ id: "w", name: "W", reason: "in use" }] }],
+  ])("map %i %j to a named outcome", async (status, body, want) => {
+    stubFetch(() => json(body, status));
+    await expect(deleteAccount("pw")).resolves.toEqual(want);
+  });
+
+  it("throws what the route does not name", async () => {
+    stubFetch(() => json({ error: "internal error" }, 500));
+    await expect(deleteAccount("pw")).rejects.toThrow();
+  });
+});
+
+describe("the welcome page", () => {
+  it("always offers account deletion, signed in or not", () => {
+    render(<App />);
+    expect(screen.getByRole("link", { name: "Delete your account" })).toBeTruthy();
+  });
+});

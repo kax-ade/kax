@@ -100,7 +100,7 @@
 		reverse_proxy cadre-relay:8790
 	}
 
-	# /, /login, /register, /verify, /device - the sign-in surface, and the fallthrough.
+	# /, /login, /register, /verify, /device, /account - the sign-in surface, and the fallthrough.
 	# Unmatched last so that a path neither service claims lands on the SPA rather than on
 	# a Go mux: a human who mistypes a URL gets a page instead of `{"error":"not found"}`.
 	handle {

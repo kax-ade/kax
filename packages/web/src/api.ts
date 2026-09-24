@@ -4,6 +4,23 @@ export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
 }
 
+/**
+ * Whether a stored access token has expired, read from its own `exp` claim. The token is a JWT
+ * this page cannot verify and does not need to: this only decides whether sending it is pointless.
+ * A token that cannot be read counts as expired.
+ */
+export function tokenExpired(token: string, now: number = Date.now()): boolean {
+  const payload = token.split(".")[1];
+  if (!payload) return true;
+  try {
+    const json = atob(payload.replace(/-/g, "+").replace(/_/g, "/"));
+    const exp = (JSON.parse(json) as { exp?: unknown }).exp;
+    return typeof exp !== "number" || exp * 1000 <= now;
+  } catch {
+    return true;
+  }
+}
+
 export function setToken(token: string | null): void {
   if (token) localStorage.setItem(TOKEN_KEY, token);
   else localStorage.removeItem(TOKEN_KEY);
@@ -97,4 +114,53 @@ export async function approveDevice(userCode: string): Promise<{ ok: true }> {
 
 export async function verifyEmail(token: string): Promise<{ ok: true }> {
   return ok(await apiFetch(`/auth/verify?token=${encodeURIComponent(token)}`));
+}
+
+/** A workspace that blocks an account's deletion, as `DELETE /auth/account` names it. */
+export type BlockingWorkspace = { id: string; name: string; reason: string };
+
+/**
+ * What asking the relay to delete the signed-in account can come to (#747). The route's refusals
+ * are named outcomes -- each is something the person can act on -- and anything else is an
+ * `ApiError`, which `describeFailure` turns into a sentence like every other page's.
+ */
+export type DeleteAccountOutcome =
+  | { kind: "deleted" }
+  | { kind: "password-required" }
+  | { kind: "password-incorrect" }
+  | { kind: "workspace-in-use"; workspaces: BlockingWorkspace[] }
+  | { kind: "administrator" };
+
+export async function deleteAccount(password: string): Promise<DeleteAccountOutcome> {
+  const response = await apiFetch("/auth/account", {
+    method: "DELETE",
+    body: JSON.stringify({ password }),
+    // The body carries the password: a redirect would re-send it to wherever it points.
+    redirect: "error",
+  });
+  if (response.ok) return { kind: "deleted" };
+  if (response.status === 403 || response.status === 409) {
+    let body: { error?: unknown; workspaces?: unknown } = {};
+    try {
+      body = (await response.clone().json()) as typeof body;
+    } catch {
+      // Not JSON: fall through to the generic failure below.
+    }
+    if (body.error === "password required") return { kind: "password-required" };
+    if (body.error === "password incorrect") return { kind: "password-incorrect" };
+    if (body.error === "administrator accounts are deleted by an operator") return { kind: "administrator" };
+    if (body.error === "workspace in use") {
+      const workspaces = Array.isArray(body.workspaces)
+        ? body.workspaces.filter(
+            (w): w is BlockingWorkspace =>
+              typeof w === "object" &&
+              w !== null &&
+              typeof (w as BlockingWorkspace).id === "string" &&
+              typeof (w as BlockingWorkspace).name === "string",
+          )
+        : [];
+      return { kind: "workspace-in-use", workspaces };
+    }
+  }
+  throw new ApiError(await failureOf(response));
 }

@@ -10,6 +10,7 @@ import { RegenerateRecoveryCode, type RegenerateRecoveryCodeProps } from "./Rege
 import { SecurityTier, type SecurityTierProps } from "./SecurityTier.js";
 import { DeviceApprovals, type DeviceApprovalsProps } from "./DeviceApprovals.js";
 import { ExportRecoveryKey, type ExportRecoveryKeyProps } from "./ExportRecoveryKey.js";
+import { DeleteAccount, type DeleteAccountProps } from "./DeleteAccount.js";
 
 /**
  * Your account on each server you have joined: the picture people see you as, and recovery.
@@ -89,29 +90,54 @@ export type AccountSettingsProps = Pick<
   /** The recovery-key export and whether it is available here — see `ExportRecoveryKey`. */
   exportKeyImpl?: ExportRecoveryKeyProps["exportImpl"];
   exportKeyAvailable?: ExportRecoveryKeyProps["available"];
+  /** The account deletion request -- see `DeleteAccount`. */
+  deleteImpl?: DeleteAccountProps["deleteImpl"];
 };
 
 export function AccountSettings(injected: AccountSettingsProps = {}) {
   const servers = useSessionState((s) => s.servers);
+  /*
+    Held here rather than in the row, because a successful deletion removes the row: the one
+    sentence that says the account is gone has to outlive the thing it is about.
+  */
+  const [deletedFrom, setDeletedFrom] = useState<string>();
+  const notice = deletedFrom === undefined ? null : (
+    <p className="text-sm" role="status">
+      Your account on {deletedFrom} was deleted.
+    </p>
+  );
+  const onDeleted = useCallback((server: JoinedServer) => setDeletedFrom(hostLabel(server.relayUrl)), []);
 
   if (servers.length === 0) {
     return (
-      <p className="text-sm text-muted-foreground">
-        No servers joined. Recovery is set up when you sign in to a relay.
-      </p>
+      <div className="flex flex-col gap-2">
+        {notice}
+        <p className="text-sm text-muted-foreground">
+          No servers joined. Recovery is set up when you sign in to a relay.
+        </p>
+      </div>
     );
   }
 
   return (
     <div className="flex flex-col gap-4 text-sm">
+      {notice}
       {servers.map((server) => (
-        <ServerRow key={server.serverId} server={server} injected={injected} />
+        <ServerRow key={server.serverId} server={server} injected={injected} onDeleted={onDeleted} />
       ))}
     </div>
   );
 }
 
-function ServerRow({ server, injected }: { server: JoinedServer; injected: AccountSettingsProps }) {
+function ServerRow({
+  server,
+  injected,
+  onDeleted,
+}: {
+  server: JoinedServer;
+  injected: AccountSettingsProps;
+  onDeleted: (server: JoinedServer) => void;
+}) {
   const [state, setState] = useState<RowState>({ kind: "loading" });
   const holdsUsk = Boolean(server.usk ?? server.recoverySecretKey);
   // From *this membership's* own context, never the active one — see `AvatarControl`'s note.
@@ -164,6 +190,17 @@ function ServerRow({ server, injected }: { server: JoinedServer; injected: Accou
       </div>
       <AvatarControl server={server} injected={injected} />
       <RowBody state={state} server={server} token={token} injected={injected} />
+      {/*
+        Outside RowBody on purpose: deleting the account does not depend on the recovery state, and
+        a relay whose status cannot be checked must still let a person leave it.
+      */}
+      <DeleteAccount
+        server={server}
+        token={token}
+        fetchImpl={fetchImpl}
+        deleteImpl={injected.deleteImpl}
+        onDeleted={onDeleted}
+      />
     </div>
   );
 }
