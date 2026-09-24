@@ -664,9 +664,9 @@ func Load(env Env) (*Config, error) {
 	// unedited copy used to run on them without a word. cadre-relay applies the same rules to
 	// the same variables, so the two binaries cannot disagree about whether a value is usable.
 	// internal/secrets says what counts as weak, why loopback DSNs are exempt, and why no
-	// message quotes a value. The ALTCHA key keeps its own length check above; this adds the
-	// placeholder half, below. SMTP_URL's password is the provider's to choose, so only a placeholder
-	// is refused there.
+	// message quotes a value. The ALTCHA key keeps its own length check above and gets the
+	// placeholder half below. SMTP_URL's password is the provider's to choose, so only a
+	// placeholder is refused there.
 	for _, problem := range []string{
 		secrets.CheckURLPassword(EnvDatabaseURL, databaseURL, secrets.MinPassword),
 		secrets.CheckURLPassword(EnvRedisURL, redisURL, secrets.MinPassword),
