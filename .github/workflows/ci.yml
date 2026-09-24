@@ -17,9 +17,8 @@ on:
 #
 # So every push to `main` now runs to completion. "Watch the run you merged" is the guardrail the
 # whole merge-early policy rests on, and it cannot hold if the run is cancelled before it reports.
-  # Present so `rust (daemon crates, windows)` below, which is gated on it, can be run on demand.
-  # The Tauri shell used to be gated the same way and is not any more; it has its own workflow,
-  # triggered by the paths it depends on. See the note where that job used to be.
+  # Kept so the whole gate can be re-run on demand. The Windows Rust job it once existed for moved
+  # to `nightly.yml`; the Tauri shell has its own workflow, triggered by the paths it depends on.
   workflow_dispatch:
 
 concurrency:
@@ -838,7 +837,7 @@ jobs:
             --require "is closed, not answered, when its token is refused"
 
   # The Tauri shell — `packages/client/src-tauri` — used to be a job here, gated on
-  # `workflow_dispatch` for the same Windows-billing reason as `crates` below. That gate, plus
+  # `workflow_dispatch` for the Windows bill, as the Windows Rust job once was. That gate, plus
   # the crate's deliberate absence from the `crates/` workspace, meant no push or pull request
   # ever compiled it and a file that did not parse reached `main` (#349, issue #356).
   #
@@ -867,8 +866,8 @@ jobs:
   # went red and stayed red for 16 consecutive pushes.
   #
   # Self-hosted Linux costs no GitHub minutes, so the coverage returns without the bill returning
-  # with it. What Linux cannot see stays behind the manual Windows job below and is enumerated
-  # there; this job is for everything else, which is nearly all of it.
+  # with it. What Linux cannot see runs nightly on Windows and macOS in `nightly.yml` and
+  # is enumerated there; this job is for everything else, which is nearly all of it.
   crates-linux:
     name: rust (daemon crates, linux)
     runs-on: [self-hosted, Linux, X64, build]
@@ -983,82 +982,9 @@ jobs:
           CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay
         run: cargo test --workspace --locked --no-fail-fast
 
-  crates:
-    name: rust (daemon crates, windows)
-    runs-on: windows-latest
-    # Windows runs on GitHub's runners at twice the Linux rate, and this is a private
-    # repository; the rest of the suite is on the organisation's self-hosted Linux pool.
-    # Gated rather than deleted, and now narrower than it was: `crates-linux` above runs
-    # this same workspace on every pull request, so what stays here is the part Linux
-    # genuinely cannot see -- ConPTY, `path_search`, `SpawnVia`, the archive's path
-    # handling, the reveal guards, and the `#[cfg(windows)]` surface generally. CADRE
-    # ships a Windows desktop app and the daemon runs there, so this remains the only
-    # coverage of the platform most users are on. Run this workflow by hand before a
-    # release, and after touching anything platform-specific.
-    if: github.event_name == 'workflow_dispatch'
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: crates
-    env:
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_INCREMENTAL: '0'
-      CARGO_TERM_COLOR: always
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-
-      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
-        with:
-          toolchain: '1.96.0'
-
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          workspaces: crates
-
-      # windows-latest to match where these tests are known to pass, and because
-      # the daemon's `#[cfg(windows)]` surface — ConPTY, the archive's path
-      # handling, the reveal guards — is the part least covered elsewhere. On
-      # ubuntu those would silently not run.
-      #
-      # **This is the one Go step that keeps its cache, and the `runs-on` above is the whole
-      # reason.** `windows-latest` is a hosted image, destroyed after the job, so `GOMODCACHE`
-      # *is* empty when the restore runs and unpacking a tarball into it is exactly as safe as
-      # it was everywhere before #298. The five other Go steps set `cache: false` because their
-      # machines are not destroyed (#341, and the `node` job's comment). Copying that here would
-      # slow an ephemeral runner down to fix a problem it does not have - and this job is
-      # `workflow_dispatch`-gated, so it is also the one with the least evidence to reason from.
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: services/api/go.mod
-          cache-dependency-path: '**/go.sum'
-
-      # `cadre-forwarder`'s live_relay suite talks to a real Go relay. It does
-      # not skip when the binary is absent — it fails, deliberately, so that a
-      # missing dependency cannot read as coverage. Building it here is what
-      # makes this job exercise the Rust/Go seam that neither language's own
-      # suite covers.
-      - name: Build the Go relay for the live interop suite
-        working-directory: services/api
-        run: go build -o "${{ runner.temp }}/cadre-relay.exe" ./cmd/cadre-relay
-
-      # Bounded on the **step** for the reason the Linux job above gives at length, and at the same
-      # 30 rather than at something closer to the job's 45.
-      #
-      # "Under 45" is *not* on its own enough to make the step fire first, which is the whole point
-      # of a diagnosis bound: the job's budget covers checkout, the toolchain, the cache restore, the
-      # Go build, this step, **and** the post-steps — and on a hosted Windows image the `rust-cache`
-      # save is the expensive one of those. A 40-minute step would have left five minutes for all of
-      # it, so a slow save would be cancelled by the job and take the log with it. 30 leaves fifteen.
-      #
-      # This job has no measured baseline at all — it is `workflow_dispatch`-gated, so it runs rarely
-      # and its first run after a toolchain bump is always cold. If a dispatch run ever reaches 30
-      # while making progress, measure it and raise this and the job's 45 together.
-      - name: Test
-        timeout-minutes: 30
-        env:
-          CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay.exe
-        run: cargo test --workspace --locked --no-fail-fast
+  # `rust (daemon crates, windows)` used to be here, behind `workflow_dispatch` for the Windows
+  # bill. It runs nightly now, beside a macOS job, in `.github/workflows/nightly.yml` (#754) - a
+  # separate workflow so that a platform-only failure is not a red `CI` run on `main`.
 
   # ubuntu, and that is now a statement about the product rather than about the
   # runner.

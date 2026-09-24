@@ -35,6 +35,10 @@ fn config() -> Build {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Gear Zero Sync is macOS-only; its Unix semantics fail on Windows, see #783"
+)]
 fn overwrite_result_survives_retries_and_counts_only_managed_changes() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("user");
@@ -490,6 +494,10 @@ fn recovery_uses_exact_displaced_editor_bytes_and_rejects_unsafe_backup() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Gear Zero Sync is macOS-only; its Unix semantics fail on Windows, see #783"
+)]
 fn configured_output_exclusion_keeps_build_scripts_and_executable_modes() {
     let root = tempfile::tempdir().unwrap();
     for path in [
@@ -513,6 +521,10 @@ fn configured_output_exclusion_keeps_build_scripts_and_executable_modes() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Gear Zero Sync is macOS-only; its Unix semantics fail on Windows, see #783"
+)]
 fn a_second_interrupted_recovery_keeps_its_displaced_file_and_mode() {
     let dir = tempfile::tempdir().unwrap();
     let before = dir.path().join("before");
@@ -620,6 +632,10 @@ fn empty_download_completed_retry_preserves_later_user_edits() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Gear Zero Sync is macOS-only; its Unix semantics fail on Windows, see #783"
+)]
 fn empty_download_recovery_preserves_user_edits_and_recognizes_only_its_journal_paths() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("user");

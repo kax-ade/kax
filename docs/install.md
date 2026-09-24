@@ -26,6 +26,9 @@ signs in for you and never stores your vendor credentials. Install at least one:
 | **Claude Code** | <https://docs.claude.com/en/docs/claude-code/setup> | `claude` on your `PATH` (or an absolute path in `CADRE_CLAUDE_PATH`) |
 | **Codex CLI** | <https://developers.openai.com/codex/cli/> | `codex` on your `PATH` (or an absolute path in `CADRE_CODEX_PATH`) |
 
+Each has a minimum supported build, and newer builds are fine. The minimums, and what CADRE does
+when yours is older, are in [supported vendor versions](./vendor-versions.md).
+
 Sign in to it the way you normally would, and check that it works in a terminal first. Whatever
 subscription or API key it uses is what CADRE's sessions use. Gemini also appears in the app but
 is **experimental** in this alpha: see [known limitations](./known-limitations.md#vendors).

@@ -637,6 +637,21 @@ mod tests {
             Arc::new(cadre_daemon::manager::TokioTimers),
         );
 
+        // Measured once, up front, because it decides what *every* call below can observe. The
+        // authorizer checks elevation before locality and role on purpose (see
+        // `elevation_is_checked_first_because_it_is_the_only_reason_safe_to_state_to_anyone` in
+        // `cadre-shell`), so on an elevated daemon - which is what GitHub's hosted Windows runner
+        // is - all three callers hear "elevated" and the locality and role refusals are
+        // unreachable. Those orderings are proven with an injected probe in `cadre-shell`'s own
+        // tests; this composed test can only assert what the machine it runs on lets it see.
+        let elevated = cadre_adapter::pty::is_elevated(
+            cadre_adapter::path_search::Platform::host(),
+            &std::env::vars().collect(),
+            &cadre_adapter::pty::shell::can_list_dir,
+        );
+        let elevation_refusal =
+            vec!["cadred is running elevated, so it will not open a terminal".to_string()];
+
         // The share table says this user is a collaborator on this machine — the very grant the
         // deleted test stood in for.
         manager.set_default_role("u-collab", cadre_protocol::generated::Role::Collaborator);
@@ -657,11 +672,6 @@ mod tests {
         // machine rather than about the rule measured here, so demanding `allowed()` fails on an
         // administrator's shell for a reason the test is not about. CI runs elevated, which is how
         // this shipped red. `tests/compose.rs` already draws the same distinction the same way.
-        let elevated = cadre_adapter::pty::is_elevated(
-            cadre_adapter::path_search::Platform::host(),
-            &std::env::vars().collect(),
-            &cadre_adapter::pty::shell::can_list_dir,
-        );
         if elevated {
             // Both halves, because `all` over an empty list is vacuously true: an elevated daemon
             // that *allowed* the terminal would otherwise slip through the branch meant to tolerate
@@ -688,10 +698,14 @@ mod tests {
         let relay = ask(&shells, "relay:m1:u-collab", "u-collab", false);
         assert_eq!(
             relay.refusals(),
-            vec![
-                "terminals are local-only in this release: this connection did not come from this machine"
-                    .to_string()
-            ]
+            if elevated {
+                elevation_refusal.clone()
+            } else {
+                vec![
+                    "terminals are local-only in this release: this connection did not come from this machine"
+                        .to_string()
+                ]
+            }
         );
 
         // The role rule *is* wired to the share table — this is the shape that proves it, and it is
@@ -702,7 +716,11 @@ mod tests {
         let impossible = ask(&shells, "relay:m1:u-collab", "u-collab", true);
         assert_eq!(
             impossible.refusals(),
-            vec!["this caller's role does not permit a terminal on this machine".to_string()]
+            if elevated {
+                elevation_refusal
+            } else {
+                vec!["this caller's role does not permit a terminal on this machine".to_string()]
+            }
         );
 
         let _ = std::fs::remove_dir_all(&state_dir);

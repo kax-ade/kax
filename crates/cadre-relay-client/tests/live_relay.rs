@@ -302,8 +302,10 @@ impl Harness {
         harness
     }
 
-    /// Start the relay and wait for the line that says it is listening.
-    async fn spawn(&mut self) {
+    /// One relay process on [`Self::port`], with its stderr ready to read.
+    fn launch(
+        &self,
+    ) -> (tokio::process::Child, tokio::io::Lines<BufReader<tokio::process::ChildStderr>>) {
         let mut child = tokio::process::Command::new(&self.binary)
             .env("CADRE_RELAY_ADDR", format!("127.0.0.1:{}", self.port))
             .env("CADRE_API_ISSUER", ISSUER)
@@ -321,21 +323,56 @@ impl Harness {
             .kill_on_drop(true)
             .spawn()
             .expect("spawn cadre-relay");
-
         let stderr = child.stderr.take().expect("piped stderr");
-        let mut lines = BufReader::new(stderr).lines();
-        let announced = tokio::time::timeout(Duration::from_secs(10), async {
-            while let Ok(Some(line)) = lines.next_line().await {
-                if line.contains("listening on") {
-                    return Some(line);
+        (child, BufReader::new(stderr).lines())
+    }
+
+    /// Start the relay and wait for the line that says it is listening.
+    ///
+    /// **Retried, briefly, when the bind fails with "address already in use".** A restart must take
+    /// the *same* port (see [`Self::start`]), and between the kill and the rebind that port is
+    /// unowned. On macOS it sits in the ephemeral range (49152-65535), so an outgoing socket - on a
+    /// busy shared runner, anyone's, including this client's own reconnect dial self-connecting to
+    /// a port with no listener - can hold it for a moment. Seen once on the self-hosted Mac mini
+    /// (`a_denied_rejoin_is_reported_and_the_room_is_kept`, nightly run 36048843840, #754). A few
+    /// seconds of retry outlasts that; a port that stays taken still fails, and says so. It matches
+    /// Go's Unix wording of the error only, which is the platform it was seen on.
+    async fn spawn(&mut self) {
+        let mut attempt = 0;
+        let (child, mut lines, announced) = loop {
+            attempt += 1;
+            let (child, mut lines) = self.launch();
+            let mut in_use = false;
+            let announced = tokio::time::timeout(Duration::from_secs(10), async {
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if line.contains("listening on") {
+                        return Some(line);
+                    }
+                    if line.contains("address already in use") {
+                        in_use = true;
+                    }
+                    eprintln!("cadre-relay: {line}");
                 }
-                eprintln!("cadre-relay: {line}");
+                None
+            })
+            .await
+            .expect("the relay printed its startup line within 10s");
+            match announced {
+                Some(line) => break (child, lines, line),
+                None if in_use && attempt < 10 => {
+                    eprintln!(
+                        "cadre-relay: port {} is briefly taken; retrying ({attempt}/10)",
+                        self.port
+                    );
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                None if in_use => panic!(
+                    "port {} stayed in use across 10 attempts after the relay was killed; something else holds it",
+                    self.port
+                ),
+                None => panic!("the relay printed a listening line"),
             }
-            None
-        })
-        .await
-        .expect("the relay printed its startup line within 10s");
-        let announced = announced.expect("the relay printed a listening line");
+        };
         assert!(
             announced.contains(&format!("127.0.0.1:{}", self.port)),
             "the relay bound a different port: {announced}"
