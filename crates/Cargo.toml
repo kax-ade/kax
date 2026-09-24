@@ -64,7 +64,7 @@ xsalsa20poly1305 = "0.9"
 blake3 = "1"
 sha2 = "0.11"
 rand_core = "0.6"
-base64 = "0.22"
+base64 = "0.23"
 subtle = "2"
 # `hash-wasm` is a bag of hashes and the pin above guessed at blake3/sha2; the *only* thing
 # `@cadre/crypto` actually calls from it is `argon2id` (the recovery-code KDF) plus `sha512`
