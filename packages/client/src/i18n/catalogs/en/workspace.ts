@@ -83,6 +83,8 @@ export const workspace = {
    * this machine once they are not. See `components/workspacePages/LocalHomePage.tsx`.
    */
   home: {
+    /** An experimental agent's name inside the agent rows' sentences (#752): Claude and Codex are the alpha's agents. */
+    experimentalVendor: "{{vendor}} (experimental)",
     setupTitle: "Set up this machine",
     setupLead: "Three things, in order. Only the next one is available.",
     readyTitle: "This machine",

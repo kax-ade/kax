@@ -54,7 +54,7 @@ test("the switcher opens machine settings, and View carries the order and horizo
   // order is the design and a spec that only found each entry would pass with them shuffled.
   await expect(settings.getByRole("button", { name: "General", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(settings.getByRole("navigation", { name: "machine settings sections" }).getByRole("button"))
-    .toHaveText(["General", "Permissions", "Claude", "Codex", "Gemini", "Node.js", "View"]);
+    .toHaveText(["General", "Permissions", "Claude", "Codex", "Gemini Experimental", "Node.js", "View"]);
   // The folders are on the landing page, with both ways of adding one; the detected list itself is
   // behind the second button (`machine-settings-detected.spec.ts` drives it).
   await expect(settings.getByRole("heading", { name: "Local folders" })).toBeVisible();

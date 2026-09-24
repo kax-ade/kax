@@ -68,6 +68,7 @@ export const workspace = {
     agentMissing: "{{vendor}} 未安装 — {{reason}}",
     agentSignedOut: "{{vendor}} 已安装，但 CADRE 没有找到它的登录信息。",
     agentReady: "{{vendor}} 已配置。",
+    experimentalVendor: "{{vendor}}（实验性）",
     agentWorking: "{{vendor}} 可以正常工作。",
     agentBroken: "{{vendor}} 已配置，但测试消息失败 — {{reason}}",
     agentTesting: "正在测试 {{vendor}}…",

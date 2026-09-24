@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { createSessionStore, settingsFromDocument } from "./store.js";
+import { createSessionStore, DEFAULT_INSTALLED_PLUGINS, settingsFromDocument } from "./store.js";
 
 beforeEach(() => { globalThis.localStorage?.clear(); });
 
@@ -30,15 +30,37 @@ describe("installedPlugins", () => {
   it("seeds once from a roster, and never again", () => {
     const store = createSessionStore();
     store.getState().seedInstalledPlugins(["asset-studio"]);
-    expect(store.getState().installedPlugins).toEqual(["asset-studio"]);
+    expect(store.getState().installedPlugins).toEqual(["zero-theme", "desktop-pet", "asset-studio"]);
     store.getState().seedInstalledPlugins(["ui-studio"]);
-    expect(store.getState().installedPlugins).toEqual(["asset-studio"]);
-    // An explicit empty set is a recorded answer too. (A new store reads the document the last one wrote.)
+    expect(store.getState().installedPlugins).toEqual(["zero-theme", "desktop-pet", "asset-studio"]);
+  });
+
+  /**
+   * #752: the public alpha starts with the theme and the pet, and every studio plugin off. That is
+   * the *seed*, so it reaches a fresh install and nothing else.
+   */
+  it("gives a fresh install the theme and the pet, and no studio plugin", () => {
     globalThis.localStorage?.clear();
     const fresh = createSessionStore();
+    expect(fresh.getState().installedPlugins).toBeUndefined();
+    // A fresh machine's roster: every bundled plugin reported, none enabled.
     fresh.getState().seedInstalledPlugins([]);
-    fresh.getState().seedInstalledPlugins(["ui-studio"]);
-    expect(fresh.getState().installedPlugins).toEqual([]);
+    expect(fresh.getState().installedPlugins).toEqual(["zero-theme", "desktop-pet"]);
+    expect(DEFAULT_INSTALLED_PLUGINS).toEqual(["zero-theme", "desktop-pet"]);
+    for (const studio of ["gear-zero-sync", "gear-zero-assets", "gear-zero-help", "godot-play", "ui-studio", "asset-studio", "3d-previewer"]) {
+      expect(fresh.getState().installedPlugins).not.toContain(studio);
+    }
+  });
+
+  it("leaves an existing install exactly as it was: nothing it enabled is removed, nothing it removed comes back", () => {
+    // The owner's team: studio plugins on, the pet uninstalled.
+    const team = createSessionStore({ settings: settingsFromDocument(JSON.stringify({ installedPlugins: ["gear-zero-sync", "godot-play"], zeroPluginsSplitVersion: 1 })) });
+    team.getState().seedInstalledPlugins(["gear-zero-sync", "godot-play", "ui-studio"]);
+    expect(team.getState().installedPlugins).toEqual(["gear-zero-sync", "godot-play"]);
+    // And an explicit empty set is a recorded answer too, so the defaults do not reach it either.
+    const emptied = createSessionStore({ settings: settingsFromDocument(JSON.stringify({ installedPlugins: [] })) });
+    emptied.getState().seedInstalledPlugins([]);
+    expect(emptied.getState().installedPlugins).toEqual([]);
   });
 });
 

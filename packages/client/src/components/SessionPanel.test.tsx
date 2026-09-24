@@ -1,12 +1,12 @@
 import type { SessionEventMsg } from "@cadre/protocol";
 import { PTY_GATED } from "../test-support/pty-gate.js";
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import type { ProjectInfo, SessionSummary, SlashCommand } from "@cadre/protocol";
 import { SessionPanel } from "./SessionPanel.js";
 import { CADRE_COMMANDS } from "./transcript/slashCommands.js";
 import { AppProvider } from "../react/context.js";
-import { createSessionStore } from "../store/store.js";
+import { createSessionStore as createStore, settingsFromDocument } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import type { NodeRuntimeResolutionMsg } from "@cadre/protocol";
 
@@ -17,21 +17,19 @@ const NO_NODE: NodeRuntimeResolutionMsg = {
 };
 
 /**
- * The deferred surfaces, **on** for this file.
+ * The turn-lock experiment, **on** for this file.
  *
- * The turn-lock row is gated off in the product (`features.ts`), and the tests of it below are kept
- * rather than deleted for the reason the gate gives: they are the specification of what comes back.
- * So the gate is mocked open here, and `the turn lock is deferred` at the bottom is the one place it
- * is closed again - asserting the product default, which nothing else in this file would notice
- * changing.
+ * The turn-lock row is off by default (Settings › Experiments, `turnLockExperiment`, #752), and the
+ * keyboard tests below drive it switched on. `the turn lock is an experiment, off by default` at the
+ * bottom is the one place it runs with the real default - which nothing else in this file would
+ * notice changing.
  */
-const features = { "turn-lock": true };
-vi.mock("../features.js", () => ({
-  isFeatureEnabled: (name: keyof typeof features) => features[name] === true,
-}));
-afterEach(() => {
-  features["turn-lock"] = true;
-});
+/** Every store in this file, with the turn-lock experiment switched on. */
+function createSessionStore(...args: Parameters<typeof createStore>): ReturnType<typeof createStore> {
+  const store = createStore(...args);
+  store.setState({ turnLockExperiment: true });
+  return store;
+}
 
 function noop(): Controller {
   return {
@@ -1320,12 +1318,12 @@ describe("saying why there is no terminal", () => {
         </AppProvider>,
       );
       expect(note()).toBeNull();
-      expect(document.body.textContent).not.toMatch(/gated off for the CADRE Preview/i);
+      expect(document.body.textContent).not.toMatch(/not available in this release/i);
 
       const text = openModeBadge().textContent ?? "";
-      expect(text).toMatch(/gated off for the CADRE Preview/i);
+      expect(text).toMatch(/not available in this release/i);
       expect(text).toMatch(/chat binding/i);
-      expect(text).toMatch(/no other machine running this build will differ/i);
+      expect(text).toMatch(/same on every machine running this build/i);
       expect(text).not.toMatch(/CADRE has no terminal adapter/i);
       unmount();
     }
@@ -1356,9 +1354,9 @@ describe("saying why there is no terminal", () => {
     expect(note()).toBeNull();
     const region = screen.getByRole("button", { name: /\(process 4821\) — click to take over/ });
     // Not a copy of the gate either: that is the banner this change removed.
-    expect(region.textContent).not.toMatch(/gated off for the CADRE Preview/i);
+    expect(region.textContent).not.toMatch(/not available in this release/i);
     // ...and the reader is still not invited to take over for a terminal they will not get.
-    expect(openModeBadge().textContent).toMatch(/gated off for the CADRE Preview/i);
+    expect(openModeBadge().textContent).toMatch(/not available in this release/i);
   });
 
   /**
@@ -1405,7 +1403,7 @@ describe("saying why there is no terminal", () => {
     // false sentence is absent for the same reason it was before rather than for a new one.
     expect(note()).toBeNull();
     expect(document.body.textContent).not.toMatch(/Only a collaborator can run this in a terminal/i);
-    expect(openModeBadge().textContent).toMatch(/gated off for the CADRE Preview/i);
+    expect(openModeBadge().textContent).toMatch(/not available in this release/i);
   });
 
   /**
@@ -1479,7 +1477,7 @@ describe("saying why there is no terminal", () => {
     expect(badge).toContain(said);
     expect(badge).not.toMatch(/node-pty/);
     expect(badge).not.toMatch(/known limitation of CADRE/i);
-    expect(badge).not.toMatch(/gated off for the CADRE Preview/i);
+    expect(badge).not.toMatch(/not available in this release/i);
   });
 
   it.skipIf(PTY_GATED)("still offers the terminal for the vendor that has one", () => {
@@ -2030,14 +2028,17 @@ describe("focus around the take-the-keyboard confirmation", () => {
 /**
  * The product default, which every keyboard test above overrides: the row is **off**.
  *
- * Deferred, not deleted - see `features.ts`. The tests above are the specification of what comes
- * back and they run with the gate mocked open; this is the one that runs with it closed, so a gate
- * that stopped gating would be noticed by something other than a user.
+ * Shared-queue is the alpha's default and the turn lock an opt-in experiment (#752). The tests above
+ * run with it switched on; this is the one that runs with a fresh install's settings, so a default
+ * that drifted on would be noticed by something other than a user.
  */
-describe("the turn lock is deferred", () => {
-  it("draws no keyboard row, and no take-the-keyboard control, unless the feature is asked for", () => {
-    features["turn-lock"] = false;
-    const store = createSessionStore(); seed(store, "alive");
+describe("the turn lock is an experiment, off by default", () => {
+  it("draws no keyboard row, and no take-the-keyboard control, unless the experiment is switched on", () => {
+    // The real default, not the helper's: an empty settings document is what a fresh install has.
+    // Passed explicitly rather than by clearing storage, because a store otherwise reads the
+    // document the previous test's store wrote - and later tests in this file rely on that one.
+    const store = createStore({ settings: settingsFromDocument(undefined) }); seed(store, "alive");
+    expect(store.getState().turnLockExperiment).toBe(false);
     store.getState().applyEvent({
       type: "turn", sessionId: "s-1", holder: { userId: "user-bea", name: "Bea" },
       expiresAt: new Date(Date.now() + 600_000).toISOString(),

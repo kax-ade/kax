@@ -59,7 +59,8 @@ describe("selectAvailableThemes", () => {
     const a = createSessionStore();
     const b = createSessionStore();
     a.getState().seedInstalledPlugins(["zero-theme"]);
-    b.getState().seedInstalledPlugins([]);
+    // A recorded empty answer, not a seed: a fresh seed would install zero-theme by default (#752).
+    b.setState({ installedPlugins: [] });
 
     const firstA = selectAvailableThemes(a.getState());
     const firstB = selectAvailableThemes(b.getState());

@@ -519,14 +519,6 @@ export const session = {
     archiveSessionAria: "archive session {{title}}",
     unarchiveSessionAria: "unarchive session {{title}}",
     /**
-     * Drawn and inert: no `session.delete` exists. Offered rather than omitted because a missing item
-     * answers "can I delete this?" with silence, which reads as "look elsewhere" rather than as "not
-     * yet"; the sentence is what makes it the second one.
-     */
-    delete: "Delete",
-    deleteSessionAria: "delete session {{title}}",
-    deleteUnavailable: "Deleting a session isn't supported yet",
-    /**
      * The mark for the box the reader is on, in every list that names machines. Short because it
      * sits inside a row beside a name that may already be long.
      *
@@ -585,7 +577,8 @@ export const session = {
      */
     hint: {
       goal: "<condition> | clear | pause | resume",
-      loop: "[interval] <prompt> | clear | pause | resume",
+      // The interval is required (#752): a loop that paces itself is not in the alpha.
+      loop: "<interval> <prompt> | clear | pause | resume",
       model: "[model id]",
     },
     /**
@@ -604,6 +597,8 @@ export const session = {
     /** A command CADRE advertises and this build is too old to run. */
     unsupported: "This app does not know /{{name}}. Update it, or run the command in the terminal.",
     needsArgument: "/{{name}} needs something after it.",
+    /** `/loop <prompt>` with no period: said with an example, because the fix is one word. */
+    needsInterval: "/{{name}} needs an interval before the prompt, such as /{{name}} 10m check the build.",
     tooLong: "That is longer than {{limit}} characters.",
   },
 

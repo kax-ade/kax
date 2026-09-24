@@ -34,6 +34,20 @@ describe("EngineSettings", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
 
+  /**
+   * #752: the alpha is `distributed` only - nothing archives - so the page about this machine's
+   * engine says, in plain words, that losing it loses its sessions, and what the relay still sees.
+   */
+  it("says that a session lives only on its machine, and that a lost engine is a lost session", () => {
+    const store = createSessionStore();
+    render(<AppProvider value={{ store, controller: noop() }}><EngineSettings /></AppProvider>);
+    const storage = screen.getByRole("region", { name: "Where your sessions are stored" });
+    expect(storage.textContent).toMatch(/kept only on the machine that ran it/);
+    expect(storage.textContent).toMatch(/its sessions are lost with it/);
+    // And what does reach the relay, because "nothing leaves your machine" would be false (#169 §0).
+    expect(storage.textContent).toMatch(/relay still sees that a session exists/);
+  });
+
   it("edits the daemon URL through the store", () => {
     const store = createSessionStore();
     render(<AppProvider value={{ store, controller: noop() }}><EngineSettings /></AppProvider>);

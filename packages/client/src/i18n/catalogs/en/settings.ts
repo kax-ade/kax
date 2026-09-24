@@ -82,7 +82,22 @@ export const settings = {
     // `settings.account.*` lives below, beside this. The rest of the Account section is hard-coded
     // English -- see the note on `deviceApprovals`.
     keybindings: "Keybindings",
+    experiments: "Experiments",
     about: "About",
+  },
+  /**
+   * Things that are built and that the alpha is testing, each off until somebody switches it on.
+   *
+   * Every entry says what it replaces, because the reader choosing it is deciding between two ways
+   * of working, and "experimental" alone does not say which one they already have.
+   */
+  experiments: {
+    lead: "Experiments are finished enough to try, and not yet the way CADRE works by default. Each one is off until you switch it on, and only on this device.",
+    /** The chip beside each entry's name, and beside Gemini wherever a vendor is chosen. */
+    badge: "Experimental",
+    turnLock: "Turn lock",
+    turnLockAria: "turn lock experiment",
+    turnLockHint: "By default everyone in a shared session types into one queue, and turns run in order. With this on, one person holds the keyboard at a time: a row above the message box says who, and anyone else can take it after confirming.",
   },
   /**
    * Still `connection`, although the page is called Engine now.
@@ -97,6 +112,13 @@ export const settings = {
     daemonUrl: "Daemon URL",
     daemonUrlAria: "daemon url",
     applyOnNextConnect: "Changes apply on next connect.",
+    /**
+     * Where a session lives (#752, #169 §0). The alpha keeps no copy anywhere else, so the loss is
+     * stated as a loss rather than implied by the absence of a backup setting.
+     */
+    storageHeading: "Where your sessions are stored",
+    storageLocal: "A session's transcript and history are kept only on the machine that ran it. CADRE does not back them up to the relay, so if that machine's engine or its data is lost, its sessions are lost with it.",
+    storageRelay: "The relay still sees that a session exists, which machine it is on, whether it is running, and when it last changed, so it can route you to it; its title is stored there encrypted. The conversation itself is not stored on the relay, and what you send from another device is end-to-end encrypted.",
     /*
       `displayName*` is deleted (design 2026-09-06 §D4). The field wrote `state.name`, the identity a
       local `client.hello` carries -- and on a relay the *username* identifies you, so the box

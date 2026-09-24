@@ -64,6 +64,7 @@ import {
   type SetupStepId,
 } from "../home/setupSteps.js";
 import { openMachineSettings, type MachineSettingsSection } from "./route.js";
+import { EXPERIMENTAL_VENDORS } from "../machine/sections.js";
 
 /** Product names, untranslated — the table `ProvidersSection` and `SessionPanel` both keep. */
 const VENDOR_LABELS: Record<Vendor, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
@@ -439,7 +440,11 @@ function CommandRow({ command, label }: { command: string; label: string }) {
 function AgentRow({ agent, offered }: { agent: AgentStatus; offered: boolean }) {
   const t = useT();
   const platform = usePlatform();
-  const label = VENDOR_LABELS[agent.vendor];
+  // "Gemini (experimental)" in every sentence below (#752): the row is a report inside prose, so
+  // the qualifier goes into the name rather than into a chip that would break the sentence.
+  const label = EXPERIMENTAL_VENDORS.has(agent.vendor)
+    ? t("workspace.home.experimentalVendor", { vendor: VENDOR_LABELS[agent.vendor] })
+    : VENDOR_LABELS[agent.vendor];
 
   /*
     **Three good-ish states, and the words for them are not interchangeable.**

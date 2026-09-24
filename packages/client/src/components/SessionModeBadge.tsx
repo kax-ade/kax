@@ -194,7 +194,7 @@ const MODE_NOTES = {
  *
  * # What it replaced, and why it is a badge
  *
- * The Preview gate's paragraph - "Terminal (pty) bindings are gated off for the CADRE Preview…" -
+ * The Preview gate's paragraph - "Terminal (pty) bindings are not available in this release…" -
  * used to be a standing banner across the top of every chat session. Every clause of it is
  * load-bearing (see `spawn.spawnModeChoice.terminalGated`), and none of it ever changes: it was
  * four lines of unchanging product policy occupying the first thing a reader sees inside a

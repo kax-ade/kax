@@ -380,6 +380,8 @@ export const machine = {
    */
   providers: {
     lead: "How {{machine}} signs in to each agent, and which models it can start them with.",
+    /** Beside the Experimental chip on Gemini's page (#752): the alpha's agents are Claude and Codex. */
+    experimentalVendor: "{{vendor}} support is experimental in this alpha. Claude and Codex are the supported agents; {{vendor}} may not sign in or start reliably.",
 
     loading: "Reading this machine's providers…",
     /** A read that never answered, with the daemon's or the timeout's own sentence. */

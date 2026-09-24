@@ -44,7 +44,6 @@ import { TerminalView } from "./terminal/TerminalView.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { cn } from "../lib/utils.js";
 import { useController, useSessionState } from "../react/context.js";
-import { isFeatureEnabled } from "../features.js";
 import { t as translate, useT, type MessageKey } from "../i18n/index.js";
 import { selectBoundLocalMachineId, selectLocalMachineId, selectViewerUserId } from "../store/context.js";
 import { useRelayOffline } from "./relayOffline.js";
@@ -439,6 +438,8 @@ export function SessionPanel({
    */
   const occupied = useSessionState((s) => s.sessions.get(sessionId)?.state === "occupied");
   const occupant = useSessionState((s) => s.sessions.get(sessionId)?.occupant);
+  /** The turn-lock row is an experiment, off out of the box. See {@link SessionState.turnLockExperiment}. */
+  const turnLockExperiment = useSessionState((s) => s.turnLockExperiment);
   /**
    * A **subagent's** transcript - the agent's own child, adopted by discovery and linked to the
    * session that started it (`docs/superpowers/specs/2026-09-03-native-subagents-design.md`).
@@ -1187,6 +1188,9 @@ export function SessionPanel({
         case "needsArgument":
           setComposerProblem(t("session.commands.needsArgument", { name: intent.name }));
           return;
+        case "needsInterval":
+          setComposerProblem(t("session.commands.needsInterval", { name: intent.name }));
+          return;
         case "tooLong":
           setComposerProblem(t("session.commands.tooLong", { limit: intent.limit }));
           return;
@@ -1577,13 +1581,13 @@ export function SessionPanel({
         *other people*. A change here that is not announced leaves a reader composing into a session
         somebody else now holds - so it is a status region too.
 
-        **Deferred, and gated rather than deleted** - see `features.ts` for the decision. The lock
-        itself still runs underneath: turns are stamped, `turn.acquire` still works, and the
-        transcript still says who wrote what. What is off is asking the reader to manage a lease with
-        a countdown before they type. Everything inside this branch, its confirmation strip and its
-        tests are the specification of what comes back, and they come back by flipping one name.
+        **An experiment, off by default** - Settings › Experiments › Turn lock, persisted as
+        `turnLockExperiment` (#752). The alpha ships shared-queue. The lock itself still runs
+        underneath: turns are stamped, `turn.acquire` still works, and the transcript still says who
+        wrote what. What the switch adds is asking the reader to manage a lease with a countdown
+        before they type.
       */}
-      {isFeatureEnabled("turn-lock") && !occupied && !readOnlyChild && status === "running" ? (
+      {turnLockExperiment && !occupied && !readOnlyChild && status === "running" ? (
         <div
           ref={keyboardRow}
           role="status"
