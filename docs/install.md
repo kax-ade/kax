@@ -255,7 +255,7 @@ Nothing links `cadre` into your `PATH`. Define a wrapper, from inside the checko
 $ CADRE_REPO=$(pwd)
 $ cadre() { "$CADRE_REPO/crates/target/debug/cadre" "$@"; }
 $ cadre --version
-cadre <version> (protocol <n>, <os> native)
+cadre <version> (commit <sha>, protocol <n>, <os> native)
 ```
 
 `crates/target/debug/cadre` is also the first place a development build of the desktop app looks

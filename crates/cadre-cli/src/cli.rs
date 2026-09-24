@@ -1285,9 +1285,25 @@ mod tests {
         use clap::CommandFactory;
         let line = Cli::command().render_version();
         assert_eq!(line, format!("cadre {}\n", version_line()));
+        // Pinned to the constants rather than only to the function: `version_line` compared with
+        // itself would pass with its fields in any order.
+        assert!(
+            line.starts_with(&format!("cadre {} (", cadred::CADRE_VERSION)),
+            "{line}"
+        );
+        assert!(
+            line.ends_with(&format!(
+                "protocol {}, {} native)\n",
+                cadre_transport::PROTOCOL_VERSION,
+                std::env::consts::OS
+            )),
+            "{line}"
+        );
         // **The commit, when the build has one** (#742). This test runs from a checkout, so
         // `build.rs` found one; a line without it would send a bug report back to guessing which
         // of the builds sharing a version number the reporter ran.
+        // This does make `cargo test` fail in a tree with no `.git` (a source tarball); the
+        // release and CI build from checkouts, and a silent pass there is the worse failure.
         assert!(!cadred::CADRE_BUILD_COMMIT.is_empty(), "built outside a checkout?");
         assert!(
             line.contains(&format!("(commit {}, protocol ", cadred::CADRE_BUILD_COMMIT)),

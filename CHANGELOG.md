@@ -36,8 +36,10 @@ connections that do not present its local token, and refuses WebSocket upgrades 
 origins it does not recognise. The desktop app, the `cadre` CLI and the Godot bridge present the
 token automatically.
 
-If you cannot update yet, start the daemon with `CADRE_REQUIRE_TOKEN=1` for the same protection
-on the token side.
+If you cannot update yet and drive the daemon **only from the `cadre` CLI**, start it with
+`CADRE_REQUIRE_TOKEN=1`: older CLIs already present the token. The desktop app before 0.2.16
+cannot present it and would be locked out of its own daemon, so for desktop users the mitigation
+is to update.
 
 `CADRE_REQUIRE_TOKEN=0` now turns the token requirement **off**. That is an escape hatch for
 clients that cannot read `daemon.lock`. It is logged on every start, and it makes the socket

@@ -35,7 +35,9 @@ already-installed clients poll.
   - `https://github.com/AlayaGear/gear-cadre-releases/releases/download/latest/latest.json` is
     what older builds poll. It must keep being published forever.
 
-  Both manifests point at the same GitHub-hosted, minisign-signed artefacts.
+  Both manifests name the same minisign-signed artefacts. The EdgeOne manifest points at the
+  EdgeOne-hosted copy of any artefact small enough to mirror (EdgeOne's 25 MB per-file ceiling), and
+  at GitHub for the rest. See `packages/client/scripts/build-download-site.mjs`.
 
 ## How the version is chosen
 
@@ -51,8 +53,11 @@ Four rules constrain it:
 - **Numeric only.** The Windows MSI's WiX `ProductVersion` rejects `-alpha.1`-style suffixes
   (CONTRIBUTING.md, "What the version may look like").
 - **Strictly increasing.** The updater offers only a strictly greater version. The `version` job
-  therefore compares against the live `latest.json` and fails the run instead of publishing a
-  build nobody would receive.
+  therefore compares against the GitHub alias's `latest.json` and fails the run instead of
+  publishing a build nobody would receive. It is not a hard guard, for three reasons:
+  - it does not read the EdgeOne feed;
+  - it **skips itself** if that manifest cannot be fetched;
+  - after a rollback (below) it compares against the rolled-back version.
 - **`run_number` is per workflow file.** It restarts at 1 if `release.yml` is renamed or moved.
   That is why the 0.2 line exists: the move on 2026-09-02 reset the counter, so the minor went up
   to start the patch space above the old line.
@@ -85,8 +90,8 @@ A separate `latest-alpha.json` feed (option b) is to be designed before anything
 
 Every published version has a tag `v<version>` in **this** repository at the commit it was built
 from. `cadre --version` prints that commit too, as
-`cadre 0.2.16 (commit 7f36cdaf, protocol 0.1.0, macos native)`. The desktop app shows it under
-Settings → About.
+`cadre 0.3.0 (commit 1a2b3c4d, protocol 0.1.0, macos native)`. Builds from before #742's change,
+which includes 0.2.16, print no commit. The desktop app shows it under Settings → About.
 
 - **Tag releases** make the tag first: you push `v<version>` here, then dispatch with it.
 - **Dispatch releases** are tagged afterwards by hand. `release.yml` cannot do it, because its
@@ -102,8 +107,9 @@ Settings → About.
   Each leg checks `main` out separately, so a moving `main` could in principle build legs from
   different commits. **Dispatch with a SHA, not `main`,** and the question never arises.
 
-Tags `v0.2.1` … `v0.2.15` were backfilled on 2026-09-25 from the release runs' logs. Every leg of
-every run agreed on its SHA.
+Tags `v0.2.1` … `v0.2.16` were backfilled on 2026-09-25 from the release runs' logs (the SHA each
+leg's checkout printed). Every leg of every run agreed on its SHA. `0.2.1` – `0.2.5` were built
+from the same commit.
 
 No workflow in this repository triggers on tags, so pushing one starts nothing.
 
@@ -111,46 +117,55 @@ No workflow in this repository triggers on tags, so pushing one starts nothing.
 
 ### Before
 
-1. **Pick the commit.** It must be on `origin/main`, and main CI must be green **for that SHA**:
-   `gh run list --branch main --workflow CI`. A CI run can be cancelled by a later push; a
-   cancelled run is not a green one.
-2. **Run the manual gates** against that commit. Each is `workflow_dispatch`-only, and
-   `gh workflow run` needs a branch or tag, which is one more reason to tag first:
-   - `gh workflow run ci.yml --ref v<version>` — the only run that includes
-     `rust (daemon crates, windows)`;
-   - `gh workflow run installer.yml --ref v<version>` — packaging on all platforms;
-   - `gh workflow run vendor-drift.yml --ref v<version>` — live checks against the real
-     `claude` / `codex` CLIs.
-3. **Smoke-test a packaged build** of that commit: install it, sign in, and start a session. This
-   matters most after a change to how the app talks to its own daemon, such as #746. The
-   `installer.yml` artefacts are the same bundles the release makes, minus updater signing.
-4. **Write the changelog entry** in `CHANGELOG.md` and merge it (by PR, as always) before
-   dispatching, so the tag includes it. Draft it with:
+In this order. Each step depends on the one before it.
+
+1. **Bump the version, for a tag release.** Change the three version files (CONTRIBUTING.md,
+   "Bumping it"), and write the `CHANGELOG.md` entry in the same PR. Otherwise the tag and
+   `tauri.conf.json` disagree, and the `version` job refuses the run.
+
+   A patch dispatch needs no bump. Its changelog entry can land before or after the build,
+   because the number is not known until the run starts: it is the next `run_number`.
+
+   Draft the entry with:
 
    ```sh
-   git log --format='%s' v<previous>..<sha> | grep -E '^(feat|fix|perf)' | sort
+   git log --format='%s' v<previous>..origin/main | grep -E '^(feat|fix|perf)' | sort
    ```
 
-   Group by scope, and write "Highlights / Breaking / Known issues" by hand for an alpha.
+   Group it by scope, and for an alpha write "Highlights / Breaking / Known issues" by hand.
+2. **Merge it, then pick the commit.** Use the merge commit or a later one on `origin/main`, and
+   write down its full SHA.
+3. **Main CI must be green for that SHA:** `gh run list --branch main --workflow CI`. A run that
+   was cancelled by a later push, or that died on a runner, is not a green one. Re-run it with
+   `gh run rerun <id> --failed`, or pick a later commit whose run is green.
+4. **Give the commit a ref.** For a tag release this is the tag:
+   `git tag -a v0.3.0 <sha> -m "CADRE 0.3.0 — Alpha" && git push origin v0.3.0`. For a dispatch it
+   is a scratch branch, `git push origin <sha>:refs/heads/release-candidate`, which you delete
+   afterwards. `gh workflow run` needs a branch or tag, not a SHA.
+5. **Run the manual gates on that ref.** Each is `workflow_dispatch`-only:
+   - `gh workflow run ci.yml --ref <ref>` — the only run that includes
+     `rust (daemon crates, windows)`;
+   - `gh workflow run installer.yml --ref <ref>` — packaging on all platforms;
+   - `gh workflow run vendor-drift.yml --ref <ref>` — live checks against the real
+     `claude` / `codex` CLIs.
+6. **Smoke-test a packaged build** of that commit: install it, sign in, and start a session. This
+   matters most after a change to how the app talks to its own daemon, such as #746. The
+   `installer.yml` artefacts are the same bundles the release makes, minus updater signing.
 
 ### Cut
 
 ```sh
-# a tag release (the alpha's mode)
-git tag -a v0.3.0 <sha> -m "CADRE 0.3.0 — Alpha" && git push origin v0.3.0
+# a tag release (the alpha's mode): the tag from step 4
 gh workflow run release.yml -R AlayaGear/gear-cadre-releases -f source-ref=v0.3.0 -f runners=hosted
 
-# a patch dispatch on the current line
+# a patch dispatch on the current line: the full SHA, never `main`
 gh workflow run release.yml -R AlayaGear/gear-cadre-releases -f source-ref=<full sha> -f runners=hosted
 ```
 
-About the `runners` input:
-
-- It defaults to `self-hosted`, which runs on the organisation's build machines. They are
-  faster, but only when those machines are online.
-- `hosted` is free on the public repository and always available.
-
-Use `hosted` unless you know the self-hosted fleet is up.
+**Pass `runners=hosted`.** The input defaults to `self-hosted`, but the workflow's own comments
+say a self-hosted runner must never be attached to a public repository. A job whose labels match
+no runner does not fail: it queues for up to 24 hours. Recent releases (0.2.15 onward) ran on
+hosted runners, which are free on a public repository.
 
 Watch it with `gh run watch -R AlayaGear/gear-cadre-releases <run id>`. It takes about 20 minutes.
 
@@ -165,7 +180,9 @@ gh release edit v<version> -R AlayaGear/gear-cadre-releases --notes-file notes.m
 gh release edit latest     -R AlayaGear/gear-cadre-releases --notes-file notes.md
 ```
 
-The next publish overwrites the alias's notes, and the archive keeps its own.
+The next publish overwrites the alias's notes. So does re-running or re-dispatching **the same
+version**, which rewrites the archive's notes too (`publish_to` edits an existing release), so
+redo this step after any re-run.
 
 Keep exploit detail out of security notes. Say that a fix is included, and name any mitigation for
 older builds.
@@ -191,7 +208,7 @@ older builds.
    done
    ```
 
-3. **Tag the source** if it was a dispatch (above).
+3. **Tag the source** if it was a dispatch (above), and delete the `release-candidate` branch.
 4. **Download page**: <https://cadre-release.tc-imba.com/> and
    <https://alayagear.github.io/gear-cadre-releases/> name the new version.
 
@@ -236,25 +253,40 @@ previous version's assets and a manifest whose URLs point at them:
 
 ```sh
 prev=0.2.15
-gh release download v$prev -R AlayaGear/gear-cadre-releases -D rollback
+gh release download v$prev -R AlayaGear/gear-cadre-releases -p latest.json -D rollback
 # the archive's manifest points at /download/v$prev/, which is fine for a rollback: those assets exist forever
 gh release upload latest -R AlayaGear/gear-cadre-releases --clobber rollback/latest.json
+# GitHub's "Latest" badge and the /releases/latest redirect still name the bad build until this runs
+gh release edit v$prev -R AlayaGear/gear-cadre-releases --latest
 ```
 
 That makes the alias's `latest.json` advertise the previous version, with URLs into its own
-archive. The bad build's installers stay on the alias's page. Delete them with
-`gh release delete-asset latest <name>` if the download page must not offer them.
+archive. Four things it leaves alone:
 
-**EdgeOne feed** (`cadre-release.tc-imba.com/latest.json`). This site is a static deploy made by
-the release run's `mirror` job, and only that job holds `EDGEONE_API_TOKEN`. Either:
+- the alias release's **title** still names the bad version;
+- its page still lists the bad installers (`gh release delete-asset latest <name>` removes them);
+- **neither download page** links to the alias. Both link to `/download/v<version>/` or to their
+  own mirrored copies;
+- the EdgeOne feed below.
 
-- **re-run the `mirror` job of the previous version's release run**
-  (`gh run rerun <run id> -R AlayaGear/gear-cadre-releases --job <mirror job id>`), which works
-  while that run's `download-site-edgeone` artefact is retained (7 days); or
+**EdgeOne feed and download page** (`cadre-release.tc-imba.com`). This site is a static deploy made
+by the release run's `mirror` job, and only that job holds `EDGEONE_API_TOKEN`. Its `latest.json`
+may point at **EdgeOne-hosted copies** of the bad build, which only a redeploy removes. Either:
+
+- **re-run the `mirror` job of the previous version's release run**:
+  `gh run rerun <run id> -R AlayaGear/gear-cadre-releases --job <mirror job id>`, with the job id
+  from `gh run view <run id> -R AlayaGear/gear-cadre-releases --json jobs`. This works while that
+  run's `download-site-edgeone` artefact is retained (7 days); or
 - rebuild the site from the archive with `packages/client/scripts/build-download-site.mjs`, and
   deploy it with the EdgeOne CLI and the token.
 
 The first is the one to try; the second is the fallback once the artefact has expired.
+
+**GitHub Pages download page** (`alayagear.github.io/gear-cadre-releases`). This links straight to
+the bad build's `/download/v<version>/` assets. Re-running the previous run's `pages` job works
+only while its Pages artefact is retained, which is short. Otherwise rebuild the page with
+`build-download-site.mjs --no-mirror` and deploy it, or leave it until the remediation release
+replaces it.
 
 Then check both feeds with the loop under "After: verify".
 
