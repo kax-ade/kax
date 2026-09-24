@@ -9,6 +9,7 @@ import { App } from "./App.js";
 import { ErrorBoundary, installGlobalErrorReporting } from "./components/ErrorBoundary.js";
 import { AppProvider } from "./react/context.js";
 import { platform } from "./platform/index.js";
+import { loopbackTokenSource } from "./daemon/loopbackToken.js";
 import { PlatformProvider } from "./platform/context.js";
 import { LocalDaemonProvider } from "./daemon/context.js";
 import { createEngine } from "./engine/engine.js";
@@ -165,6 +166,9 @@ async function main(): Promise<void> {
    * plain callback and needs no provider.
    */
   const controller = createController(store, engine, {
+    // The desktop host holds the loopback token in `daemon.lock`; a browser tab has no local daemon
+    // and no way to read it (#746).
+    loopbackToken: loopbackTokenSource(platform.localDaemon),
     onProblem: (what, detail) => { reportWorkbenchProblem(what, detail); },
     // A problem is keyed by its `what`, which is also how it is taken back down: nothing here
     // expires on its own, so the recovery has to say so.

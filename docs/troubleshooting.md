@@ -406,6 +406,67 @@ sessions do not.
 
 ---
 
+## A client cannot talk to the local daemon
+
+The daemon's loopback socket admits a connection only if it passes two checks (#746, DESIGN.md §10):
+
+- **The `Origin` of the upgrade.** Native clients (the `cadre` CLI, the desktop app's Rust side)
+  send none and are admitted; the desktop webview sends its platform's Tauri origin
+  (`tauri://localhost` on macOS/Linux, `http(s)://tauri.localhost` on Windows) and is admitted. A web page is
+  refused with `403`, and the daemon log says so:
+
+  ```
+  [cadre] refused a websocket upgrade from origin "https://example.com"
+  ```
+
+  A **debug** build also admits `http://localhost:<port>` / `http://127.0.0.1:<port>`, which is what
+  `pnpm dev` and the Playwright suites serve the app from. A release build does not.
+- **The capability token in `client.hello`.** The daemon writes a fresh one into `daemon.lock` in the
+  CADRE config directory (`~/.cadre`, or `$CADRE_CONFIG_DIR`) on every start and, by default,
+  answers nothing but `daemon.info` until a connection presents it. A connection without it is closed
+  after two seconds with no reason given: guessing tokens teaches a caller nothing.
+
+The clients CADRE ships all pass both: `cadre` reads the token from the lock for the daemon it is
+pointed at, and the desktop app is handed it by its own shell. So a refusal usually means one of:
+
+- **A `--url` / Settings → Connection daemon URL that is not exactly `ws://127.0.0.1:<port>`.** The
+  token is only sent to `ws://127.0.0.1` on the port `daemon.lock` records — the one address the
+  daemon binds. Another host or port gets no token and is refused, and so do `ws://localhost` and
+  `ws://[::1]`, deliberately: the daemon does not listen on IPv6, so that port could belong to
+  someone else. Spell it `127.0.0.1`.
+- **Two state directories.** A client reading one `daemon.lock` while the daemon was started with
+  another (`--state-dir`, `CADRE_CONFIG_DIR`) has the wrong token. `cadre daemon status` names the
+  state directory it looked in.
+- **The app served into an ordinary browser tab** (`pnpm dev` opened in Chrome). The tab has no shell
+  to hand it the token. Use the desktop app (`pnpm dev:gui`), or run a **debug** daemon
+  (`pnpm dev:daemon`) with the token off for that session, below. A release daemon — the one an
+  installed app runs — refuses the tab's `http://localhost:<port>` origin whatever the token setting,
+  so it additionally needs that exact origin in `CADRE_ALLOWED_ORIGINS`.
+- **`pnpm dev:gui` pointed at an installed app's daemon.** In `tauri dev` the webview is loaded from
+  the vite server, so its origin is `http://localhost:3000`, not a Tauri one — which a debug daemon
+  admits and a release daemon refuses. Stop the installed daemon and let the dev app start its own
+  (it runs `crates/target/debug/cadre`), or use a separate `CADRE_CONFIG_DIR`.
+- **The relay-served web app.** It does not talk to a local daemon at all, by design: it reaches this
+  machine through the relay, like any other machine in the workspace.
+
+**Escape hatches, both explicit and both logged:**
+
+```sh
+CADRE_REQUIRE_TOKEN=0 cadre up             # no token required — see the warning below
+CADRE_ALLOWED_ORIGINS=https://my.example cadre up   # admit an extra, exact origin
+```
+
+`CADRE_REQUIRE_TOKEN=0` prints and logs, on every start:
+
+```
+CADRE_REQUIRE_TOKEN=0: the loopback token is NOT required, so any local user on this machine can connect to this daemon and drive it as its owner. Unset CADRE_REQUIRE_TOKEN to turn it back on.
+```
+
+That is the trade, stated plainly: on a machine with other user accounts, turning it off lets them
+drive your agents. Anything other than `0` or `false` — unset, `1`, a typo — keeps the token on.
+`CADRE_ALLOWED_ORIGINS` takes exact origins, comma-separated; there is no wildcard, and `*` matches
+nothing. An origin you add there can drive the daemon from a web page, subject to the token.
+
 ## A stale build makes the app behave like old code
 
 The trap that costs the most time, because nothing reports an error — the app simply acts

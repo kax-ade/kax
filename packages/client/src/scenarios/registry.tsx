@@ -5055,6 +5055,9 @@ function scenarioDaemon(status: DaemonStatus | Error, overrides: Partial<LocalDa
     async paths() {
       return { nativeCli: "C:/Program Files/CADRE/cadre.exe", stateDir: DAEMON_STATE_DIR, isDev: false };
     },
+    // A scenario renders in a browser tab: no host, no `daemon.lock`, no token (#746). The stub
+    // daemon behind these scenarios is not token-protected.
+    loopbackToken: async () => null,
     status: () => answer("status"),
     start: () => answer("start"),
     async stop() {

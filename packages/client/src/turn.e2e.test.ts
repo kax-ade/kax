@@ -7,7 +7,7 @@
  * why that knob exists and why, unlike the fake adapter's, it needs no compile-time gate.
  */
 import { describe, it, expect, afterEach } from "vitest";
-import { DAEMON_TEST_TIMEOUT_MS, startDaemon, waitFor, type RunningDaemon } from "./test-support/rust-daemon.js";
+import { DAEMON_TEST_TIMEOUT_MS, startDaemon, waitFor, type RunningDaemon, loopbackTokenOf } from "./test-support/rust-daemon.js";
 import { createEngine, type Engine } from "./engine/engine.js";
 import { createSessionStore } from "./store/store.js";
 import { createController, type Controller } from "./store/controller.js";
@@ -28,7 +28,7 @@ function makeClient(url: string, userId: string, name: string): { store: ReturnT
   store.getState().setName(name);
   const engine = createEngine();
   engines.push(engine);
-  const controller = createController(store, engine);
+  const controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
   return { store, controller };
 }
 

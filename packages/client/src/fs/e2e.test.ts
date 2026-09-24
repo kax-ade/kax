@@ -30,7 +30,7 @@ import { mkdtemp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocketServer, WebSocket as NodeWebSocket, type RawData } from "ws";
-import { DAEMON_TEST_TIMEOUT_MS, startDaemon, type RunningDaemon } from "../test-support/rust-daemon.js";
+import { DAEMON_TEST_TIMEOUT_MS, helloFor, startDaemon, type RunningDaemon } from "../test-support/rust-daemon.js";
 import { createEngine } from "../engine/engine.js";
 import { createDaemonFsClient } from "./daemonClient.js";
 import { createDaemonFileSystem } from "./daemon.js";
@@ -224,7 +224,7 @@ async function addProject(url: string, path: string): Promise<void> {
     const socket = new WebSocket(url);
     const give = setTimeout(() => fail(new Error(`the daemon never answered project.add for ${path}`)), 20_000);
     socket.addEventListener("open", () => {
-      socket.send(JSON.stringify({ type: "client.hello", userId: "fs-e2e", name: "fs e2e" }));
+      socket.send(JSON.stringify(helloFor(url, "fs-e2e", "fs e2e")));
       socket.send(JSON.stringify({ type: "project.add", machineId: "local", path, requestId: "fs-e2e-add" }));
     });
     socket.addEventListener("message", (event: MessageEvent) => {
@@ -265,7 +265,9 @@ async function addProject(url: string, path: string): Promise<void> {
  */
 async function connect(options: { through?: string; timeoutMs?: number } = {}) {
   engine = createEngine();
-  await engine.connect(options.through ?? daemon!.url);
+  // The hello carries the daemon's loopback token, which it requires by default (#746). A gate
+  // forwards frames verbatim, so the token it needs is the daemon's, not the gate's.
+  await engine.connect(options.through ?? daemon!.url, { handshake: () => helloFor(daemon!.url, "fs-e2e", "fs e2e") });
   const client = createDaemonFsClient(engine, { timeoutMs: options.timeoutMs ?? 15_000 });
   return { client, fs: createDaemonFileSystem(client, "local") };
 }

@@ -175,6 +175,9 @@ pub struct RunSessionOptions {
     pub permissions: PermissionPolicy,
     pub user_id: String,
     pub name: String,
+    /// The loopback capability token for `client.hello` (#746). `Some` only for a direct dial of
+    /// this machine's daemon; a relay transport has its identity stamped by the relay.
+    pub token: Option<String>,
     pub lock: bool,
     pub stdout: LineSink,
     pub stderr: LineSink,
@@ -534,6 +537,7 @@ pub async fn run_session(options: RunSessionOptions) -> Result<(), RunSessionErr
         permissions,
         user_id,
         name,
+        token,
         lock,
         stdout,
         stderr,
@@ -568,7 +572,7 @@ pub async fn run_session(options: RunSessionOptions) -> Result<(), RunSessionErr
     let subscription =
         client.on_event(Arc::new(move |event: &DaemonEvent| handler.on_event(event)));
 
-    let outcome = drive(&session, &client, &start, &user_id, &name, &mut input).await;
+    let outcome = drive(&session, &client, &start, &user_id, &name, token, &mut input).await;
 
     // The `finally`, in its order: release the lease, unsubscribe, close.
     {
@@ -594,13 +598,14 @@ async fn drive(
     start: &RunSessionStart,
     user_id: &str,
     name: &str,
+    token: Option<String>,
     input: &mut UnboundedReceiver<String>,
 ) -> Result<(), RunSessionError> {
     client.connect().await?;
     client.send(&ClientCommand::ClientHello(ClientHello {
         name: name.to_string(),
         protocol_version: None,
-        token: None,
+        token,
         r#type: ClientHello::TYPE.to_string(),
         user_id: user_id.to_string(),
     }));
@@ -1159,6 +1164,7 @@ mod tests {
                 permissions,
                 user_id: "u".to_string(),
                 name: "cli".to_string(),
+                token: Some("t-0746".to_string()),
                 lock,
                 stdout: Arc::new(move |line: &str| {
                     out_sink.lock().expect("out").push(line.to_string());
@@ -1314,7 +1320,7 @@ mod tests {
         flush().await;
         assert_eq!(
             client.sent()[0],
-            json!({ "type": "client.hello", "userId": "u", "name": "cli" })
+            json!({ "type": "client.hello", "userId": "u", "name": "cli", "token": "t-0746" })
         );
         assert_eq!(
             client.sent()[1],
@@ -1689,7 +1695,7 @@ mod tests {
         harness.end_with_error().await;
         assert_eq!(
             client.sent()[0],
-            json!({ "type": "client.hello", "userId": "u", "name": "cli" })
+            json!({ "type": "client.hello", "userId": "u", "name": "cli", "token": "t-0746" })
         );
         assert_eq!(client.sent()[1]["type"], json!("session.spawn"));
     }

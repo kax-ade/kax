@@ -97,6 +97,10 @@ libc = "0.2"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+# `tests/loopback_auth.rs` (#746) dials the real daemon with a hand-set `Origin` header, which the
+# crate's own `TransportClient` deliberately cannot send — a native client never does.
+tokio-tungstenite = "0.30"
+futures = { workspace = true }
 # One test, one constant: `run_wrapper` re-declares `PTY_OUTPUT_BINARY_TYPE` because the Rust
 # original lives in the *daemon* half (`cadre-daemon/src/pty/mod.rs`), which this crate reaches
 # only transitively. The dev-dependency is what makes the second copy an assertion rather than a

@@ -59,9 +59,35 @@ pub struct DaemonOptions {
     pub state_dir: Option<std::path::PathBuf>,
     /// Enforce one daemon per state directory (§7.6). `cadre up` sets it; tests do not.
     pub lock: bool,
-    /// Require the loopback capability token in `client.hello` (§12.3).
+    /// Require the loopback capability token in `client.hello` (§12.3). On by default (#746).
     pub require_token: bool,
+    /// Which `Origin` the loopback upgrade accepts (#746). `cadre up` reads `CADRE_ALLOWED_ORIGINS`
+    /// into it; the default is the desktop policy with no extras.
+    pub origin_policy: cadre_transport::OriginPolicy,
+    /// Where a refused upgrade is reported. See [`DaemonLogHook`].
+    pub log: Option<DaemonLogHook>,
     pub started_by: DaemonInfoResultStartedBy,
+}
+
+/// [`cadre_transport::OriginPolicy::from_env`], re-exported so `cadre up` can read the allowlist
+/// without depending on `cadre-transport` itself.
+#[must_use]
+pub fn origin_policy_from_env() -> cadre_transport::OriginPolicy {
+    cadre_transport::OriginPolicy::from_env()
+}
+
+/// Somewhere to put a line the daemon wants in its **own log file** rather than on stderr.
+///
+/// A detached daemon's stderr is `/dev/null` (`cadre daemon start` spawns it with no stdio), so a
+/// diagnostic that only `eprintln!`s is invisible exactly when the daemon is the one the app
+/// started. `cadre up` passes a hook onto its log sink; with none, the line goes to stderr.
+#[derive(Clone)]
+pub struct DaemonLogHook(pub Arc<dyn Fn(&str) + Send + Sync>);
+
+impl std::fmt::Debug for DaemonLogHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DaemonLogHook")
+    }
 }
 
 impl Default for DaemonOptions {
@@ -72,7 +98,12 @@ impl Default for DaemonOptions {
             relay: false,
             state_dir: None,
             lock: false,
-            require_token: false,
+            // On by default (#746): a daemon nobody configured must not be drivable by another
+            // local user. Only a caller that says `false` — the tests, `CADRE_REQUIRE_TOKEN=0` —
+            // opens it back up.
+            require_token: true,
+            origin_policy: cadre_transport::OriginPolicy::default(),
+            log: None,
             started_by: DaemonInfoResultStartedBy::Foreground,
         }
     }
@@ -937,6 +968,22 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         TransportServerOptions {
             port: options.port,
             require_token: options.require_token.then(|| token.clone()),
+            origin_policy: options.origin_policy.clone(),
+            // Only the Origin refusal is worth a line: it is the one that means a web page tried to
+            // reach this daemon, and a user asking "why can't X connect" needs to see it (#746).
+            // Into the daemon's own log when it has one, because a detached daemon's stderr is
+            // nowhere; the log rotates, so a page retrying in a loop cannot fill the disk.
+            on_error: Some({
+                let log = options.log.clone();
+                Arc::new(move |err: &cadre_transport::ServerError| {
+                    if matches!(err, cadre_transport::ServerError::OriginRefused { .. }) {
+                        match &log {
+                            Some(DaemonLogHook(hook)) => hook(&err.to_string()),
+                            None => eprintln!("[cadre] {err}"),
+                        }
+                    }
+                })
+            }),
             ..Default::default()
         },
     ));

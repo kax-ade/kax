@@ -54,6 +54,11 @@ export interface QuestionAnswerInput {
   notes?: string;
 }
 import { MultiMachineTransport, RelayTransportClient, TransportClient, createBrowserPeer } from "@cadre/transport/client";
+import {
+  localHello,
+  resolveLoopbackToken,
+  type LoopbackTokenSource,
+} from "../daemon/loopbackToken.js";
 import type { KeyAccessFailure } from "@cadre/transport/client";
 import {
   SNAPSHOT_MAX_SESSIONS,
@@ -980,6 +985,13 @@ export interface Controller {
 export interface ControllerOptions {
   fsTimeoutMs?: number;
   /**
+   * Where the local daemon's loopback capability token comes from (#746) - the desktop host, which
+   * reads it from `daemon.lock`. The daemon requires it by default, so a controller with no source
+   * dials without one and is refused by any daemon that was not started with
+   * `CADRE_REQUIRE_TOKEN=0`. `undefined` in a browser tab, which has no local daemon to reach.
+   */
+  loopbackToken?: LoopbackTokenSource;
+  /**
    * The deadline on {@link Controller.discoverProviderModels}. Defaults to 20s.
    *
    * Its own knob, and longer than {@link fsTimeoutMs}, because it is the one command whose work is
@@ -1251,6 +1263,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const installTimeoutMs = options.installTimeoutMs ?? 15 * 60_000;
   const modelRefreshTimeoutMs = options.modelRefreshTimeoutMs ?? 40_000;
   const discoveryTimeoutMs = options.discoveryTimeoutMs ?? 20_000;
+  // Where the loopback capability token comes from (#746). Injected rather than imported so the
+  // store layer keeps knowing nothing about the platform, and so a test can hand it a fixed source.
+  const loopbackToken = options.loopbackToken;
   // `idPrefix` is a *label*; the client appends its own random component, so two controllers on one
   // engine cannot mint the same correlation id. A supplied client belongs to its supplier and is
   // not disposed here.
@@ -4272,6 +4287,34 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     cancelReconnect();
   }
 
+  /**
+   * The last loopback token read, per URL.
+   *
+   * A cache, not a value carried in a closure, and that is what makes a `client.hello` (#746)
+   * correct for a connection the controller did not open: a transport may open another socket of
+   * its own accord (an automatic re-establish, a pool member's retry), and the hello supplier then
+   * runs *later* than the dial that read the token. Reading the newest entry at that moment means
+   * such a socket carries the token of the daemon that is answering now; the entry is refreshed on
+   * every dial the controller does make, and a new token always accompanies a new handshake the
+   * controller itself initiates.
+   *
+   * It is also what lets the fan-out pool's `clientFactory` - which is synchronous, so it cannot
+   * await anything - hand its loopback client a token at all.
+   */
+  const loopbackTokens = new Map<string, string | undefined>();
+
+  async function readLoopbackToken(url: string): Promise<string | undefined> {
+    if (!loopbackToken) return undefined;
+    const token = await resolveLoopbackToken(loopbackToken, url);
+    loopbackTokens.set(url, token);
+    return token;
+  }
+
+  /** The `client.hello` for a direct dial of `url`, with whatever token is current for it. */
+  function loopbackHello(url: string, identity: { userId: string; name: string }) {
+    return () => localHello(identity, loopbackTokens.get(url));
+  }
+
   async function connectLocal(): Promise<void> {
     const isCurrent = beginConnectAttempt();
     const { daemonUrl, userId, name, setConnection } = store.getState();
@@ -4285,8 +4328,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
        * microtask ahead of this line. The UI renders before the socket exists, so a command sent
        * during those milliseconds would arrive on a connection with no identity - which the daemon's
        * authorizers refuse outright and permanently, blaming the caller for not having said hello.
+       *
+       * The token is read *before* the dial and captured here, so the hello the supplier builds is
+       * the one the daemon is handed - and read every time rather than cached, because the daemon
+       * mints a fresh one per boot (#746).
        */
-      await engine.connect(daemonUrl, { handshake: () => ({ type: "client.hello", userId, name }) });
+      if (loopbackToken) {
+        await readLoopbackToken(daemonUrl);
+        if (!isCurrent()) return;
+      }
+      // The supplier reads the cache at each socket open rather than closing over this one value,
+      // so a socket the transport re-establishes later still carries the token daemon.lock holds.
+      await engine.connect(daemonUrl, { handshake: loopbackHello(daemonUrl, { userId, name }) });
       if (!isCurrent()) return;
       connectSucceeded(connectLocal);
       setConnection("connected");
@@ -4381,6 +4434,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       */
       void refreshOrgTree();
       disposeFanoutReconciler();
+      // Only consulted if the relay drops and this machine's own daemon is dialled directly; read
+      // now so the first such dial has it. Skipped outright where there is no host to ask (a
+      // browser tab), so that path does not gain even a microtask of delay before the pool.
+      if (loopbackToken) {
+        await readLoopbackToken(store.getState().daemonUrl);
+        if (!isCurrent()) return;
+      }
       const pool = new MultiMachineTransport({
         relayUrl: server.relayUrl,
         identity: { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey },
@@ -4406,8 +4466,19 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         clientFactory: (machineId) => {
           const current = store.getState();
           if (machineId !== selectLoopbackMachineId(current)) return undefined;
-          return new TransportClient(current.daemonUrl, {
-            handshake: () => ({ type: "client.hello", userId: server.userId, name: server.displayName }),
+          const url = current.daemonUrl;
+          /*
+            The factory is synchronous - the pool builds a client per machine on demand - so the
+            token (#746) cannot be awaited here. This kicks off a fresh read for the next socket and
+            hands the client a supplier that consults the cache when the socket *opens*, which is
+            when the transport calls it: by then the read has almost always landed, so a daemon that
+            restarted since the last dial is handed its own new token rather than the dead one. If
+            it has not landed, this dial is refused and the pool's own retry carries it - the same
+            path a relay-offline machine's first dial already takes.
+          */
+          void readLoopbackToken(url);
+          return new TransportClient(url, {
+            handshake: loopbackHello(url, { userId: server.userId, name: server.displayName }),
           });
         },
         ...keyAccess,
