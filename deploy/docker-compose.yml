@@ -11,9 +11,10 @@
 # runaway process - a leak, a socket flood, a pathological query - from OOM-killing its
 # neighbours or the host. `deploy.resources.limits` is honoured by `docker compose up`
 # without swarm (compose v2 maps it onto the container's cgroup), and `pids`
-# bounds fork bombs and thread leaks the memory limit would notice too late. The
-# defaults fit a 4 GiB / 2 vCPU host with room to spare; deploy/README.md, "Resource
-# limits", has the table and how to size them.
+# bounds fork bombs and thread leaks the memory limit would notice too late. No CPU
+# default is above 1, because Docker refuses to start a container whose limit exceeds the
+# host's CPU count - a default of 2 would make the stack unstartable on a 1-vCPU VM. Raise
+# them on a bigger host; deploy/README.md, "Resource limits", has the table.
 # ---------------------------------------------------------------------------------------
 x-logging: &logging
   driver: json-file
@@ -168,7 +169,7 @@ services:
     # (internal/password's MaxConcurrentHashes), so ~150 MiB of the default is hashing.
     deploy:
       resources:
-        limits: { cpus: "${CADRE_API_CPUS:-2}", memory: "${CADRE_API_MEMORY:-512m}", pids: 512 }
+        limits: { cpus: "${CADRE_API_CPUS:-1}", memory: "${CADRE_API_MEMORY:-512m}", pids: 512 }
     # busybox wget, from the alpine runtime stage - the image ships no curl and adding
     # one to ask a question of localhost is the wrong trade. `GET /health` is liveness,
     # so this goes red only when the process cannot answer at all; the dependency state
@@ -323,7 +324,7 @@ services:
     # ceiling, and a gigabyte covers it with headroom. Raise both together.
     deploy:
       resources:
-        limits: { cpus: "${CADRE_RELAY_CPUS:-2}", memory: "${CADRE_RELAY_MEMORY:-1g}", pids: 512 }
+        limits: { cpus: "${CADRE_RELAY_CPUS:-1}", memory: "${CADRE_RELAY_MEMORY:-1g}", pids: 512 }
     ulimits:
       nofile: { soft: 65536, hard: 65536 }
     # Liveness, exactly like cadre-api's above, and deliberately **not** an assertion on
@@ -372,7 +373,7 @@ services:
     logging: *logging
     deploy:
       resources:
-        limits: { cpus: "${CADRE_POSTGRES_CPUS:-2}", memory: "${CADRE_POSTGRES_MEMORY:-1g}" }
+        limits: { cpus: "${CADRE_POSTGRES_CPUS:-1}", memory: "${CADRE_POSTGRES_MEMORY:-1g}" }
     # The container default for /dev/shm is 64 MiB, which parallel query workers exhaust
     # long before the memory limit ("could not resize shared memory segment").
     shm_size: 256m

@@ -494,6 +494,12 @@ managed database's hostname, are checked. Unset optional secrets are still unset
 weak: the check applies to a value that is present, and whether one is required stays each
 variable's own rule.
 
+**Upgrading an existing `.env`.** Add `REDIS_PASSWORD` (`openssl rand -hex 32`): compose
+now refuses to start without it, and Redis holds nothing that outlives a restart, so setting
+it is only `docker compose up -d`. Postgres and MinIO no longer publish host ports in the base
+file; add `-f docker-compose.dev.yml` or your own override if something on the host used
+`127.0.0.1:15433` or `:9000`.
+
 **Upgrading a stack that already runs on a placeholder.** Editing `POSTGRES_PASSWORD` in
 `.env` is not enough on an existing volume: the postgres image applies that variable only when
 it initialises an empty data directory, so the role keeps its old password and both services
@@ -637,17 +643,20 @@ overridable from `.env`:
 
 | Service | Memory | CPUs | Also | Sized for |
 | --- | --- | --- | --- | --- |
-| `cadre-relay` | `CADRE_RELAY_MEMORY=1g` | `CADRE_RELAY_CPUS=2` | 65536 fds, 512 pids | `CADRE_RELAY_MAX_SOCKETS` (20000) open sockets; raise both together |
-| `cadre-api` | `CADRE_API_MEMORY=512m` | `CADRE_API_CPUS=2` | 512 pids | argon2: ~19 MiB x 8 concurrent hashes is ~150 MiB of it |
-| `postgres` | `CADRE_POSTGRES_MEMORY=1g` | `CADRE_POSTGRES_CPUS=2` | `shm_size: 256m` | the default 64 MiB `/dev/shm` fails parallel queries first |
+| `cadre-relay` | `CADRE_RELAY_MEMORY=1g` | `CADRE_RELAY_CPUS=1` | 65536 fds, 512 pids | `CADRE_RELAY_MAX_SOCKETS` (20000) open sockets; raise both together |
+| `cadre-api` | `CADRE_API_MEMORY=512m` | `CADRE_API_CPUS=1` | 512 pids | argon2: ~19 MiB x 8 concurrent hashes is ~150 MiB of it |
+| `postgres` | `CADRE_POSTGRES_MEMORY=1g` | `CADRE_POSTGRES_CPUS=1` | `shm_size: 256m` | the default 64 MiB `/dev/shm` fails parallel queries first |
 | `redis` | `CADRE_REDIS_MEMORY=256m` | `CADRE_REDIS_CPUS=1` | `CADRE_REDIS_MAXMEMORY=192mb` | maxmemory below the limit, so Redis refuses writes instead of being killed |
 | `caddy` | `CADRE_CADDY_MEMORY=256m` | `CADRE_CADDY_CPUS=1` | 65536 fds | two descriptors per proxied WebSocket |
 | `coturn` | `CADRE_COTURN_MEMORY=512m` | `CADRE_COTURN_CPUS=1` | 65536 fds | the relay port range; see `total-quota` |
 | `minio` | `CADRE_MINIO_MEMORY=512m` | `CADRE_MINIO_CPUS=1` | | |
 | `web` | `CADRE_WEB_MEMORY=64m` | `CADRE_WEB_CPUS=0.5` | | static files |
 
-The defaults add up to about 4 GiB and fit a 4 GiB / 2 vCPU host, because limits are
-ceilings rather than reservations and the services idle far below them. `docker stats`
+The memory defaults add up to about 4 GiB, and a 2-4 GiB host is fine because limits are
+ceilings rather than reservations and the services idle far below them. **No CPU default is
+above 1**: Docker refuses to start a container whose CPU limit exceeds the host's CPU count,
+so a default of 2 would make the stack unstartable on a 1-vCPU VM. On a bigger host, raise
+`CADRE_API_CPUS` (argon2 is CPU-bound) and `CADRE_RELAY_CPUS` first. `docker stats`
 shows what each actually uses; tighten from there. A limit that is hit shows up as
 `OOMKilled: true` in `docker inspect` and a restart in `docker compose ps`.
 
