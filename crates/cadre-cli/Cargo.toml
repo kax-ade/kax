@@ -86,7 +86,7 @@ uuid = { workspace = true }
 # `control::spawn_detached`, which measured the caller hanging forever on it. There is no stable
 # `std` API for clearing that flag, so this is the one place the crate leaves safe Rust.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_System_Console"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 # `tcgetattr`/`cfmakeraw`/`tcsetattr` and one `TIOCGWINSZ` ioctl, for `cadre run`'s local terminal.
 # `std` answers "is this a TTY" (`IsTerminal`) and nothing else, and a terminal library would be a
