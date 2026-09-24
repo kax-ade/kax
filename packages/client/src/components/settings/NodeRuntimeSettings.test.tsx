@@ -71,9 +71,17 @@ function daemonStub(): LocalDaemon {
  * The edge happens exactly once per mount (the status stays `running`), and it is the second call
  * of `readMachineNode`, so waiting for that call puts every assertion after the only blank the
  * section will have. With no local daemon there is no edge and nothing to wait for.
+ *
+ * What it does **not** do is wait for the section to come back: the snapshot stays `undefined`
+ * until that second read resolves, so a bare synchronous assertion straight after `await mount()`
+ * would still read an unmounted row. Every case here awaits `status()`, `field()` or a `waitFor`
+ * first, which is what closes the gap — and is why the cases that assert on a radio do so through
+ * `waitFor` rather than a plain `expect`.
  */
-async function daemonAnswered(reads: unknown) {
-  await waitFor(() => { expect(reads).toHaveBeenCalledTimes(2); });
+async function daemonAnswered(reads: { mock: { calls: unknown[] } }) {
+  // Two *or more*: the guarantee wanted here is ordering, not a count, and an equality would
+  // time out unhelpfully if a future effect added a read.
+  await waitFor(() => { expect(reads.mock.calls.length).toBeGreaterThanOrEqual(2); });
 }
 
 async function mount(overrides: Partial<Controller> = {}, daemon: LocalDaemon | null = daemonStub()) {
@@ -94,7 +102,7 @@ async function mount(overrides: Partial<Controller> = {}, daemon: LocalDaemon | 
       </LocalDaemonProvider>
     </AppProvider>,
   );
-  if (daemon !== null) await daemonAnswered(controller.readMachineNode);
+  if (daemon !== null) await daemonAnswered(vi.mocked(controller.readMachineNode));
   return controller;
 }
 
