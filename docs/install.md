@@ -247,7 +247,12 @@ $ cadre daemon disable
 No administrator rights needed. Read the `restarts` line — the promise genuinely differs
 per platform, and `cadre daemon status` reprints it.
 
-State lives in `~/.cadre` (`CADRE_CONFIG_DIR`, or `--state-dir`, moves it).
+State lives in `~/.cadre` (`CADRE_CONFIG_DIR`, or `--state-dir`, moves it), and it holds
+your signing keys, your account's root key and your provider tokens in plain files. The
+daemon tightens that directory on every start — `0700` on Unix, an owner-and-`SYSTEM`-only
+ACL on Windows — but permissions are not encryption, and an agent running as your user can
+read all of it. What is in there and what to do about it:
+[state-directory.md](./state-directory.md).
 
 ## 5. The desktop app
 

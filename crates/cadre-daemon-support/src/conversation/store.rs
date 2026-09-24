@@ -395,6 +395,13 @@ impl SqliteConversationStore {
                 }
             }
             let db = Connection::open(&path)?;
+            // SQLite creates the file `0o644`, and it holds binding and conversation rows (#755).
+            // Best-effort: the daemon's start-time hardening covers a file this misses.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
             db.execute_batch(SCHEMA)?;
             for migration in MIGRATIONS {
                 if let Err(err) = db.execute_batch(migration) {

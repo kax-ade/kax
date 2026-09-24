@@ -200,6 +200,10 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         path: state_dir.clone(),
         source,
     })?;
+    // Every start, not only the first: owner-only ACL on Windows, group/other bits stripped from
+    // what is already there on Unix, and temp files from exited writers swept (#755). Before the
+    // lock and before anything opens `cadre.db`, so nothing below is racing it. Never fatal.
+    crate::harden::harden_state_dir(&state_dir);
 
     // 16 random bytes per boot: the tie-breaker that tells a live lock holder from a recycled pid
     // (§7.6). 32 for the loopback token (§12.3). `uuid::Uuid::new_v4` is the workspace's only

@@ -71,9 +71,15 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 # `Win32_System_RestartManager` answers the fifth question — who holds a file open — which is how
 # a Codex writer lock (zero bytes, named after a thread) is traced back to the `codex.exe` that
 # took it. See `liveness/process.rs::holders_of`.
+#
+# `Win32_Security` + `Win32_Security_Authorization` are `owner_only.rs`: the protected DACL `cadred`
+# puts on its state dir (#755) — SDDL conversion, `Get/SetNamedSecurityInfoW`, and the process
+# token's user SID. Features of a crate already in the tree, not a new dependency.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.60", features = [
     "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_System_ProcessStatus",
     "Win32_System_RestartManager",
     "Win32_System_SystemInformation",

@@ -35,11 +35,9 @@ pub fn default_config_dir() -> PathBuf {
 
 /// Create the state dir if it is missing.
 ///
-/// The TypeScript passes `mode: 0o700` so a state dir the daemon created is not world-readable;
-/// `std::fs` has no mode argument on Windows and this port is developed there, so the permission is
-/// applied through `std::os::unix` where it exists and skipped where the concept does not. Recorded
-/// rather than silently dropped: the lock file and `user.json` carry secrets, and on Unix the
-/// directory mode is part of what protects them.
+/// `0o700` on Unix, so a state dir the daemon created is not world-readable. Windows gets its
+/// owner-only ACL from [`crate::harden::harden_state_dir`], which the daemon runs once at start
+/// right after this and which also re-tightens what is already inside (#755).
 ///
 /// # Errors
 ///
@@ -1652,12 +1650,13 @@ pub fn read_user_config(config_dir: &Path) -> Option<UserConfig> {
     }
 }
 
-/// `writeFileSync(path, JSON.stringify(value, null, 2), { mode: 0o600 })`.
+/// `writeFileSync(path, JSON.stringify(value, null, 2), { mode: 0o600 })`, plus a tightening.
 ///
-/// The mode is applied through `std::os::unix` where the concept exists and skipped where it does
-/// not, exactly as [`ensure_state_dir`] does — and it is applied at **create** time, because that
-/// is the only moment `writeFileSync`'s `mode` applies too. A file that already exists keeps
-/// whatever mode it has, in both implementations.
+/// The mode is applied through `std::os::unix` where the concept exists; on Windows the file
+/// inherits the state dir's owner-only ACL ([`crate::harden`]). It is applied at create time *and*
+/// re-applied to a file that already existed (#755): `writeFileSync`'s `mode` only ever did the
+/// former, so a secrets file written by an older build or restored from a backup at `0o644` stayed
+/// that way however many times it was rewritten.
 fn write_private_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     let json = serde_json::to_string_pretty(value)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
@@ -1669,23 +1668,41 @@ fn write_private_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<(
         options.mode(0o600);
     }
     let mut file = options.open(path)?;
+    // Best-effort: a filesystem that refuses `chmod` (SMB, FAT) must not turn into a failed login.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
     std::io::Write::write_all(&mut file, json.as_bytes())
+}
+
+/// `create_dir_all`, then `0o700` on the leaf where the concept exists.
+///
+/// For the directories a login creates to hold key material — the config dir itself and
+/// `bindings/`. Only the leaf is tightened: its parents are the user's (`~`, usually), not ours.
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 /// Persist `user.json`, creating the config dir if it is missing — `pair.ts:268-270`.
 ///
-/// `create_dir_all` rather than [`ensure_state_dir`]: `runDeviceLogin` passes no `mode` to its
-/// `mkdirSync`, so a config dir created by a first login is `0o755` on Unix and only the file
-/// inside it is `0o600`. Reproduced rather than tightened — the two CLIs write the same machine's
-/// state dir until PR 7, and one of them silently changing its permissions is a difference an
-/// operator would meet as a puzzle.
+/// The config dir is created `0o700` (#755). It used to be `0o755`, reproducing a TypeScript
+/// `mkdirSync` that passed no mode; that CLI no longer exists, and a directory holding the user's
+/// identity key has no reason to be listable by other accounts.
 ///
 /// # Errors
 ///
 /// Propagates the directory or file write failure. The caller reports it; there is no useful
 /// fallback for "the identity could not be saved" other than saying so.
 pub fn write_user_config(config_dir: &Path, config: &UserConfig) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(config_dir)?;
+    create_private_dir(config_dir)?;
     let path = user_config_path(config_dir);
     write_private_json(&path, config)?;
     Ok(path)
@@ -1708,7 +1725,7 @@ pub fn binding_path(config_dir: &Path, binding_id: &str) -> PathBuf {
 ///
 /// Propagates the directory or file write failure.
 pub fn append_binding(config_dir: &Path, binding: &Binding) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(config_dir.join("bindings"))?;
+    create_private_dir(&config_dir.join("bindings"))?;
     let path = binding_path(config_dir, &binding.binding_id);
     write_private_json(&path, binding)?;
     Ok(path)
@@ -3649,7 +3666,36 @@ mod tests {
                 std::fs::metadata(&path).expect("stat").permissions().mode() & 0o777,
                 0o600
             );
+            // #755: the directory a first login creates is owner-only too, not `0o755`.
+            assert_eq!(
+                std::fs::metadata(&dir).expect("stat").permissions().mode() & 0o777,
+                0o700
+            );
         }
+    }
+
+    /// #755: rewriting a secrets file that already existed at `0o644` tightens it. The mode used
+    /// to apply at create time only, so an old or restored file stayed readable by everyone.
+    #[cfg(unix)]
+    #[test]
+    fn rewriting_a_loose_private_file_tightens_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = temp_dir("user-config-loose");
+        let path = user_config_path(&dir);
+        std::fs::write(&path, "{}").expect("pre-create");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let config = UserConfig {
+            relay_url: "http://relay.test".into(),
+            user_id: "u1".into(),
+            public_key: "pk".into(),
+            secret_key: "sk".into(),
+            display_name: "Yihao".into(),
+        };
+        write_user_config(&dir, &config).expect("write");
+        assert_eq!(
+            std::fs::metadata(&path).expect("stat").permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]
