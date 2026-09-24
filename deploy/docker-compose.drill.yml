@@ -38,6 +38,11 @@
 # `minio: service_healthy`, and compose refuses to start a service whose dependency is in an
 # inactive profile. `!override` rather than a plain mapping, because compose *merges*
 # mappings across files and the minio edge would survive.
+#
+# The cost is drift: this is a hand-copied snapshot of cadre-relay's other edges in
+# docker-compose.yml, and an edge added there is silently absent here. It fails soft - `up
+# --wait` still gates on health - but keep the two lists in step when editing either.
+# `ports: !reset []` on minio only matters if someone passes `--profile drill-objectstore`.
 
 services:
   postgres:

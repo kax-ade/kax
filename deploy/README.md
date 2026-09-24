@@ -880,16 +880,18 @@ Two things it cannot check for you:
 What the 2026-09-24 run proved, from its log:
 
 - **The writer guard, against real containers.** With the stack up, a `docker` shim made
-  `restore.sh`'s own `compose stop cadre-api` a no-op. The script stopped `cadre-relay`,
-  `cadre-api` and `caddy`, asked `compose ps --status running --status restarting`, and
-  refused:
+  `restore.sh`'s own `compose stop cadre-api` a no-op. The script attempted to stop
+  `cadre-relay`, `cadre-api` and `caddy` - only `cadre-relay` actually stopped: `cadre-api` was
+  shimmed, and caddy is not a service in the drill project - then asked `compose ps --status
+  running --status restarting`, and refused:
   ```
   restore: stopping cadre-relay cadre-api and caddy
   restore: postgres writers are still up after 'compose stop cadre-relay cadre-api':cadre-api.
   ```
   It exits non-zero, names the service that is still up, and never reaches the drop - the
-  database still had both rows afterwards. This is the defect from #744 failing closed; the
-  pre-fix script restored instead, having asked `compose ps -q relay`.
+  database still had both rows afterwards. This is the defect from #744 failing closed. That
+  the *pre-fix* script restored in the same situation is shown by `deploy/restore.test.sh`
+  against its stub, not by this run.
 - **The point-in-time assertion.** A table seeded before the backup, a row written after it -
   `1|before-the-backup` and `2|after-the-backup` - and after `restore.sh`:
   ```
@@ -898,12 +900,16 @@ What the 2026-09-24 run proved, from its log:
   The post-backup row is gone, so the restore replaced the database with the dump rather than
   merely appearing to.
 - **Checksum refusal.** One byte appended to `postgres.dump` produced
-  `restore: postgres.dump checksum mismatch (manifest 90d550a7..., file 35a23d43...)` before
-  anything was stopped, and the missing-service case is covered too: `backup.sh` reported
+  `restore: postgres.dump checksum mismatch (manifest 90d550a7..., file 35a23d43...)` and a
+  non-zero exit. The workflow asserts both; that nothing was stopped first follows from
+  `restore.sh` verifying artifacts before step 1, and is not separately asserted.
+- **Idempotence.** A second `restore.sh` against the same directory exited 0 and the stack
+  came back healthy. The row check after the *second* restore was added after this run, so
+  the next dispatch is the first to assert it.
+- **No host ports.** "Build and start the stack" asserts the rendered project publishes none,
+  which is what makes the drill safe on the shared fleet.
+- Logged, not asserted: `backup.sh` reported
   `no minio service in this project - skipping object store (archives are off)`.
-- **Idempotence.** A second `restore.sh` against the same directory converged.
-- **No host ports.** The first step asserts the rendered project publishes none, which is what
-  makes the drill safe on the shared fleet.
 
 Two things to know about how this drill differs from a production restore. It ran with **no
 object store** (archive storage off, all three `S3_*` unset) and therefore did not restore
@@ -987,8 +993,9 @@ In **bash** - the scripts split `CADRE_COMPOSE_FILES` on whitespace, and so does
 
 ```bash
 cd deploy
-export CADRE_ENV_FILE=/path/to/drill.env      # see .env.example; the S3 pair can be any values -
-                                              # they become the drill MinIO's own root credentials
+export CADRE_ENV_FILE=/path/to/drill.env      # see .env.example, and leave all three S3_* UNSET:
+                                              # docker-compose.drill.yml keeps minio off (#782),
+                                              # and backup.sh does not refuse S3_* set with no minio
 export CADRE_BACKUP_DIR=/srv/cadre-drill/backups
 export CADRE_COMPOSE_FILES="-p cadre-drill -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.drill.yml"
 docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES up -d --build --wait

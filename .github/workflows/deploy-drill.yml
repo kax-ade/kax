@@ -78,16 +78,19 @@ jobs:
       # directory, which every other repository on these machines would then inherit (the
       # same machine-scope rule `scripts/check-workflow-machine-scope.mjs` enforces for pip
       # and Go). The CLI searches `$DOCKER_CONFIG/cli-plugins` before the system directories,
-      # so the pinned versions win whatever else the machine has.
+      # but *after* any `cliPluginsExtraDirs` a config.json names, so that key is dropped below
+      # and the resolved versions are asserted rather than trusted.
       #
       # buildx comes with it because `docker compose build` delegates to buildx and refuses to
       # build without a recent one. Compose is pinned >= 2.24.4 for the `!reset` tag in
       # docker-compose.drill.yml. Both digests are GitHub's published asset digests for these
       # exact releases; bumping a version means bumping its digest in the same diff.
       #
-      # The machine's `config.json` and `contexts/` are *copied* rather than linked: a context
-      # other than the default one has to survive the switch, but nothing this job writes
-      # (buildx records its builder state under `$DOCKER_CONFIG`) may reach the machine copy.
+      # From the machine's `config.json` only the context and the credential *helpers* are
+      # kept (`currentContext`, `credsStore`, `credHelpers`), plus `contexts/`: a non-default
+      # context has to survive the switch. Inline `auths` are deliberately not copied - every
+      # image this drill pulls is public - and nothing this job writes (buildx keeps builder
+      # state under `$DOCKER_CONFIG`) can reach the machine's copy. Teardown removes it.
       - name: Provide docker compose and buildx for this job only
         run: |
           set -euo pipefail
@@ -100,7 +103,10 @@ jobs:
           cfg="$RUNNER_TEMP/docker-config"
           mkdir -p "$cfg/cli-plugins"
           src="${DOCKER_CONFIG:-$HOME/.docker}"
-          if [ -f "$src/config.json" ]; then cp "$src/config.json" "$cfg/config.json"; fi
+          if [ -f "$src/config.json" ]; then
+            jq '{currentContext, credsStore, credHelpers} | with_entries(select(.value != null))' \
+              "$src/config.json" > "$cfg/config.json"
+          fi
           if [ -d "$src/contexts" ]; then cp -R "$src/contexts" "$cfg/contexts"; fi
 
           fetch() {  # fetch <url> <sha256> <dest>
@@ -116,8 +122,13 @@ jobs:
           echo "DOCKER_CONFIG=$cfg" >> "$GITHUB_ENV"
           export DOCKER_CONFIG="$cfg"
           docker version
-          docker compose version
-          docker buildx version
+          got_compose="$(docker compose version --short)"
+          got_buildx="$(docker buildx version | awk '{print $2}')"
+          echo "compose $got_compose, buildx $got_buildx"
+          [ "v${got_compose#v}" = "$compose_version" ] \
+            || { echo "::error::docker compose resolved to $got_compose, not the pinned $compose_version"; exit 1; }
+          [ "$got_buildx" = "$buildx_version" ] \
+            || { echo "::error::docker buildx resolved to $got_buildx, not the pinned $buildx_version"; exit 1; }
 
       # backup.sh and restore.sh read CADRE_ENV_FILE, CADRE_COMPOSE_FILES and CADRE_BACKUP_DIR;
       # every later step, and every `docker compose` in this file, uses the same three, so the
@@ -290,6 +301,16 @@ jobs:
           ./restore.sh --yes "$DRILL_BACKUP"
           # shellcheck disable=SC2086
           docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES up -d --wait --wait-timeout 300
+          # Converged means the same database, not merely a zero exit: a second restore that
+          # emptied or doubled the table would otherwise pass.
+          # shellcheck disable=SC2086
+          got="$(docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES \
+            exec -T postgres psql -U cadre -d cadre -v ON_ERROR_STOP=1 -tA \
+            -c "SELECT string_agg(id || ':' || marker, ',' ORDER BY id) FROM public.cadre_drill;")"
+          got="$(printf '%s' "$got" | tr -d '[:space:]')"
+          echo "cadre_drill after the second restore: $got"
+          [ "$got" = "1:before-the-backup" ] \
+            || { echo "::error::the second restore did not converge: got '$got'"; exit 1; }
 
       - name: Logs
         if: failure()
@@ -312,3 +333,6 @@ jobs:
           # Guarded: if the first step failed before exporting it the variable is empty, and GNU
           # `rm -rf ""` exits 1, which would add a red Teardown on top of the real failure.
           if [ -n "${CADRE_DRILL_DIR:-}" ]; then rm -rf "$CADRE_DRILL_DIR"; fi
+          if [ -n "${DOCKER_CONFIG:-}" ] && [ "$DOCKER_CONFIG" = "$RUNNER_TEMP/docker-config" ]; then
+            rm -rf "$DOCKER_CONFIG"
+          fi
