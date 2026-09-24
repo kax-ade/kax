@@ -12,14 +12,25 @@
 FROM node:22-alpine AS build
 RUN corepack enable
 WORKDIR /repo
-COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
+COPY pnpm-workspace.yaml package.json pnpm-lock.yaml tsconfig.base.json ./
 COPY packages/web/package.json packages/web/
-# `--filter @cadre/web` and not the whole workspace: this package depends on nothing else in
-# it -- no @cadre/protocol, no @cadre/crypto -- and installing the rest would pull the Tauri
-# and node-pty toolchains into an image that serves seven files.
-RUN pnpm install --frozen-lockfile --filter @cadre/web
+COPY packages/crypto/package.json packages/crypto/
+# `@cadre/web...` -- the package *and its workspace dependencies* -- and not the whole workspace:
+# installing the rest would pull the Tauri and node-pty toolchains into an image that serves seven
+# files. The one dependency is `@cadre/crypto`, for the ALTCHA solver at `@cadre/crypto/altcha`
+# (#745), which the register page needs to sign up against a relay that requires a proof of work.
+#
+# This used to say the package "depends on nothing else in it", and filtered on `@cadre/web` alone.
+# That stopped being true in #763 and the image build failed with `Rollup failed to resolve import
+# "@cadre/crypto/altcha"` -- so the dependency is now named here, and the filter follows the graph
+# rather than restating it. A new workspace dependency of `@cadre/web` still needs its directory
+# copied below; the build will say which one if it is missed.
+RUN pnpm install --frozen-lockfile --filter "@cadre/web..."
+COPY packages/crypto packages/crypto
 COPY packages/web packages/web
-RUN pnpm --filter @cadre/web build
+# Topological, so `@cadre/crypto` is built (tsup, into its `dist/`) before vite resolves its
+# `./altcha` export from the web bundle.
+RUN pnpm --filter "@cadre/web..." build
 
 FROM caddy:2-alpine
 COPY --from=build /repo/packages/web/dist /srv
