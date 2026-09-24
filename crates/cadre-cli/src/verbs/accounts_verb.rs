@@ -1,4 +1,4 @@
-//! `cadre accounts list|upsert` — the credential store, as a verb.
+//! `cadre accounts list|upsert|export-recovery-key` — the credential store, as a verb.
 //!
 //! # Why the desktop app reaches its credentials through a subprocess
 //!
@@ -38,6 +38,14 @@ pub fn run_accounts(verb: &AccountsVerb) -> u8 {
      */
     let _ = cadred::paths::migrate_user_config(&config_dir);
     match verb {
+        AccountsVerb::ExportRecoveryKey { out, relay_url, user_id, force } => {
+            crate::verbs::recovery_key_verb::run_export(
+                out,
+                relay_url.as_deref(),
+                user_id.as_deref(),
+                *force,
+            )
+        }
         AccountsVerb::List { json, all } => {
             let accounts = cadred::paths::read_accounts(&config_dir);
             let visible: Vec<cadred::paths::Account> =

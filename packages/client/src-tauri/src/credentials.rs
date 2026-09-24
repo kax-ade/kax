@@ -114,6 +114,49 @@ pub fn upsert(native_cli: &Path, account_json: String) -> Result<String, String>
     Ok(require_success(result, "writing an account")?.trim().to_string())
 }
 
+/// `cadre accounts export-recovery-key --out <path>`, writing the account root to a file the
+/// **user** chose in a native save dialog.
+///
+/// The path comes from the host process, never from the webview (`recovery.rs` explains why the
+/// page has no dialog of its own), so the key never crosses into the page: the sidecar writes it
+/// where the user pointed and returns the path. Nothing here parses the file or sees the key.
+///
+/// `--force` is passed because the dialog has already asked the question the CLI's refusal would
+/// ask again: `blocking_save_file` returns an existing path only after the OS has put up its own
+/// "replace it?" prompt, and a second refusal after the user said yes is a dead end with no way
+/// forward from the UI.
+pub fn export_recovery_key(
+    native_cli: &Path,
+    relay_url: &str,
+    user_id: &str,
+    out: &str,
+) -> Result<String, String> {
+    let args = export_args(relay_url, user_id, out)?;
+    let result = exec::run_engine(native_cli, &args, &[], STORE_TIMEOUT)?;
+    Ok(require_success(result, "exporting the recovery key")?.trim().to_string())
+}
+
+/// Split out so the argv is assertable without a binary to run, as [`list_args`] is.
+///
+/// Both account values are named, never inferred, for [`sign_out`]'s reason: the GUI exports the
+/// account whose row the user clicked, and "the active account" on a machine holding several would
+/// write a different account's key into a file labelled as this one's.
+fn export_args(relay_url: &str, user_id: &str, out: &str) -> Result<Vec<String>, String> {
+    Ok(vec![
+        "accounts".to_string(),
+        "export-recovery-key".to_string(),
+        "--relay".to_string(),
+        checked_value("relayUrl", relay_url)?,
+        "--user".to_string(),
+        checked_value("userId", user_id)?,
+        "--out".to_string(),
+        // A leading `-` would be read as a flag; the value is a path from our own dialog, and this
+        // is the same boundary every other value here crosses.
+        checked_value("out", out)?,
+        "--force".to_string(),
+    ])
+}
+
 /// `cadre logout <relay-url> --user <userId>`.
 ///
 /// Both values are named, never inferred: the GUI signs out the account the user clicked, and letting
@@ -133,6 +176,31 @@ pub fn sign_out(native_cli: &Path, relay_url: &str, user_id: &str) -> Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The path and nothing else: `--force` here is the dialog's own confirmation, not a widening,
+    /// and the verb must stay `accounts export-recovery-key` rather than a bare `account …` the
+    /// webview could be made to reach another way.
+    #[test]
+    fn the_export_names_the_file_and_accepts_the_dialogs_overwrite() {
+        let args = export_args("https://relay.test", "u-dee", "/home/dee/cadre-recovery-key.txt").unwrap();
+        assert_eq!(
+            args,
+            vec![
+                "accounts",
+                "export-recovery-key",
+                "--relay",
+                "https://relay.test",
+                "--user",
+                "u-dee",
+                "--out",
+                "/home/dee/cadre-recovery-key.txt",
+                "--force",
+            ],
+        );
+        assert!(export_args("https://r", "u", "--force").is_err(), "a path may not arrive as a flag");
+        assert!(export_args("https://r", "--machine-only", "/k.txt").is_err());
+        assert!(export_args("https://r", "u", "").is_err());
+    }
 
     #[test]
     fn a_value_that_could_be_read_as_a_flag_is_refused() {

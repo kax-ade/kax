@@ -258,6 +258,14 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         hardening_log.extend(crate::harden::harden_state_dir(&config_dir).log_lines(&config_dir));
     }
     hardening_log.extend(crate::harden::harden_state_dir(&state_dir).log_lines(&state_dir));
+    // Older `accounts.bak-*` copies of the account store hold full plaintext root keys (#649), and
+    // `accounts/` is read through `config_dir`, so this is where they are. Only now that
+    // `cadre accounts export-recovery-key` exists is there a formal replacement for the copies #649
+    // calls the best informal recovery route -- see the module for why the newest survives and why
+    // an empty one is not a survivor. Never fatal, like the hardening above.
+    hardening_log.extend(crate::account_backups::log_lines(
+        &crate::account_backups::prune_old_account_backups(&config_dir),
+    ));
 
     // 16 random bytes per boot: the tie-breaker that tells a live lock holder from a recycled pid
     // (§7.6). 32 for the loopback token (§12.3). `uuid::Uuid::new_v4` is the workspace's only

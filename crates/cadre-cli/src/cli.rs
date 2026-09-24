@@ -124,6 +124,10 @@ pub enum Command {
     /// Add the machine you are on to a workspace, or list what it is already in.
     Machine(MachineArgs),
     /// Read or write this machine's relay accounts. The desktop app's credential store.
+    ///
+    /// `cadre account …` is accepted too, because `cadre account export-recovery-key` is how the
+    /// verb reads in prose and the docs that name it.
+    #[command(visible_alias = "account")]
     Accounts(AccountsArgs),
     /// Remove CADRE from this machine: stop the daemon, remove login auto-start, optionally delete
     /// the state directory and its keys.
@@ -193,6 +197,26 @@ pub enum AccountsVerb {
     /// Stdin rather than an argument because the payload carries a secret key, a usk and a recovery
     /// key, and a command line is readable by every process on the machine.
     Upsert,
+    /// Write this account's recovery key to a file, for a password manager.
+    ///
+    /// The file IS the account: anyone holding it can sign in as you on a new device and read your
+    /// archives. Written owner-only (0600 on Unix); refuses to overwrite an existing file without
+    /// `--force`. The key goes only into the file -- nothing is sent to a relay.
+    ExportRecoveryKey {
+        /// Where to write the file.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Which relay's account, when this machine holds several.
+        #[arg(long = "relay")]
+        relay_url: Option<String>,
+        /// Which user on that relay. Signed-out accounts are included when a user is named,
+        /// because `cadre logout` keeps the key.
+        #[arg(long = "user")]
+        user_id: Option<String>,
+        /// Overwrite `--out` if it already exists.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 /// `cadre pair` — retired, and answered rather than deleted.

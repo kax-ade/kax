@@ -11,6 +11,7 @@
 //! | [`invite`] | `invite.ts` |
 //! | [`login_verb`] | `cli.ts`'s `login` and `pair` dispatch |
 //! | [`accounts_verb`] | nothing — the credential store the desktop app reads, added with #203 §F |
+//! | [`recovery_key_verb`] | nothing — `cadre accounts export-recovery-key`, the key file #649 asks for |
 //! | [`logout_verb`] | nothing — `cli.ts`'s `logout` was declined, and this is issue #203 §F's verb instead |
 //! | [`enroll_verb`] | `cli.ts`'s `parseInviteArgs`, `parseWorkspacesArgs`, `runEnrollmentCommand` |
 //! | [`machine_verb`] | nothing — `cadre machine add`, which mints and redeems in one process (#51) |
@@ -25,6 +26,7 @@
 pub mod ps;
 pub mod ps_verb;
 pub mod accounts_verb;
+pub mod recovery_key_verb;
 pub mod attach_verb;
 pub mod enroll_verb;
 pub mod invite;
