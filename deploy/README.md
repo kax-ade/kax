@@ -1073,6 +1073,17 @@ Two things it cannot check for you:
 [36047613222]: https://github.com/AlayaGear/gear-cadre/actions/runs/36047613222
 [36053610948]: https://github.com/AlayaGear/gear-cadre/actions/runs/36053610948
 
+**The whole stack and the off-host round trip, 2026-09-24 (#748).** Runs [36057319621] on
+`desktopshanda-runner-03` and [36060213302] on `desktopshanda-runner-02` brought up every
+service but minio, each reporting `(healthy)` - caddy, web and coturn for the first time - then
+signed up and in through caddy's TLS gateway and had the relay accept the token and mint a TURN
+credential. `backup-offsite.sh` shipped an encrypted `<stamp>.tar.enc` (81,952 bytes) to the
+drill's S3 endpoint, `backup-fetch.sh` brought it back, and both restores - of the fetched copy -
+ended at `1:before-the-backup`.
+
+[36057319621]: https://github.com/AlayaGear/gear-cadre/actions/runs/36057319621
+[36060213302]: https://github.com/AlayaGear/gear-cadre/actions/runs/36060213302
+
 What the two 2026-09-24 runs proved, from their logs:
 
 - **The writer guard, against real containers.** With the stack up, a `docker` shim made
@@ -1232,7 +1243,8 @@ and the post-backup row is still there afterwards; the pre-#744 script restored 
 - [x] `deploy/restore.test.sh` passes, and fails against the pre-#744 `restore.sh` (26 of its
       33 assertions) - including a writer that survives `compose stop`, running or
       restarting.
-- [x] `deploy-drill.yml` dispatched and green: runs 36047613222 and 36053610948, 2026-09-24.
+- [x] `deploy-drill.yml` dispatched and green: runs 36047613222 and 36053610948, 2026-09-24;
+      with the whole stack and the off-host round trip, 36057319621 and 36060213302.
 - [x] A backup -> mutate -> restore drill against the Go images, on a real host, with the
       post-backup row confirmed gone. Recorded above.
 - [ ] **The object-store half of the drill, since the Go port.** No run since 2026-08-14 can
