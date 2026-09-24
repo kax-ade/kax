@@ -17,9 +17,12 @@ name: Packaged smoke
 # secrets, which is an owner decision (#754 records it) and not something this file can make. So
 # until then:
 #
-#   - **daily**, a cheap job on the free self-hosted fleet asks whether the newest release was
-#     published in the last 25 hours, and only then runs the three hosted legs. A release is
-#     therefore smoked within a day of publishing, and a quiet day costs no hosted minutes;
+#   - **daily**, a cheap job on the free self-hosted fleet asks whether the newest release
+#     (prereleases included, so an alpha is not skipped) was published in the last 49 hours, and
+#     only then runs the three hosted legs. 49 rather than 25 because GitHub delays scheduled runs,
+#     sometimes by hours, and a window that exactly matches the cadence can let a release fall
+#     between two runs. The price is that a release is usually smoked twice; a quiet day still
+#     costs no hosted minutes;
 #   - **on demand**, with any tag, which is how to smoke a release the moment it is published.
 #
 # ## Why hosted runners, and never the self-hosted fleet
@@ -70,12 +73,19 @@ jobs:
             const [owner, repo] = process.env.RELEASES_REPO.split('/');
             const wanted = process.env.INPUT_TAG || 'latest';
             // `latest` is the rolling alias release; the versioned one beside it is what we name.
-            const { data: release } = wanted === 'latest'
-              ? await github.rest.repos.getLatestRelease({ owner, repo })
-              : await github.rest.repos.getReleaseByTag({ owner, repo, tag: wanted });
+            // `latest` means the newest *versioned* published release, prereleases included:
+            // `getLatestRelease` skips prereleases, and the rolling `latest` alias release is a copy.
+            let release;
+            if (wanted === 'latest') {
+              const { data: all } = await github.rest.repos.listReleases({ owner, repo, per_page: 30 });
+              release = all.find((r) => !r.draft && /^v\d/.test(r.tag_name));
+              if (!release) throw new Error(`no published v* release in ${owner}/${repo}`);
+            } else {
+              ({ data: release } = await github.rest.repos.getReleaseByTag({ owner, repo, tag: wanted }));
+            }
             const ageHours = (Date.now() - Date.parse(release.published_at)) / 3.6e6;
             const scheduled = context.eventName === 'schedule';
-            const run = !scheduled || ageHours < 25;
+            const run = !scheduled || ageHours < 49;
             core.info(`${release.tag_name} (${release.name}) published ${ageHours.toFixed(1)}h ago; run=${run}`);
             core.setOutput('tag', release.tag_name);
             core.setOutput('run', String(run));
@@ -165,6 +175,9 @@ jobs:
           cd "$RUNNER_TEMP"
           "$ASSET" --appimage-extract > /dev/null
           {
+            # WebKitGTK on a GPU-less virtual display can crash in its compositor before the app
+            # does anything; this is the documented switch for that, and harmless otherwise.
+            echo "WEBKIT_DISABLE_COMPOSITING_MODE=1"
             echo "CADRE_PACKAGED_APP=$RUNNER_TEMP/squashfs-root/AppRun"
             echo "CADRE_PACKAGED_CLI=$RUNNER_TEMP/squashfs-root/usr/bin/cadre"
           } >> "$GITHUB_ENV"

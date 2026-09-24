@@ -335,7 +335,8 @@ impl Harness {
     /// busy shared runner, anyone's, including this client's own reconnect dial self-connecting to
     /// a port with no listener - can hold it for a moment. Seen once on the self-hosted Mac mini
     /// (`a_denied_rejoin_is_reported_and_the_room_is_kept`, nightly run 36048843840, #754). A few
-    /// seconds of retry outlasts that; a port that stays taken still fails, and says so.
+    /// seconds of retry outlasts that; a port that stays taken still fails, and says so. It matches
+    /// Go's Unix wording of the error only, which is the platform it was seen on.
     async fn spawn(&mut self) {
         let mut attempt = 0;
         let (child, mut lines, announced) = loop {
@@ -366,7 +367,7 @@ impl Harness {
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
                 None if in_use => panic!(
-                    "port {} stayed in use for 5s after the relay was killed; something else holds it",
+                    "port {} stayed in use across 10 attempts after the relay was killed; something else holds it",
                     self.port
                 ),
                 None => panic!("the relay printed a listening line"),

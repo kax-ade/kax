@@ -1708,7 +1708,8 @@ async fn the_first_input_after_an_attach_reaches_the_daemon() {
     // publish: the grant is pushed to the client's user room, a push that lands before the client
     // joined that room reaches nobody (the relay logs "a targeted payload found no recipient"),
     // and the client drops the input for want of a key. That is a different failure from #183's,
-    // and it turned this test red on Windows (run 36038672254).
+    // and it turned this test red on Windows (run 36038672254). That race is a product bug in its
+    // own right, tracked as #798.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     while !client.has_machine_key() || !client.has_session_key(SESSION) {
         assert!(

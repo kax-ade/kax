@@ -16,9 +16,11 @@
  *    check; that is the failure `docs/install.md`'s override exists to work around.
  * 2. **A daemon comes up and answers `daemon.info`.** The app starts one itself through the
  *    sidecar, so this is a real end-to-end path: the bundled binary is executable, it is where the
- *    app looks for it, and it can bind a loopback socket and speak the protocol. `startedBy` is
- *    asserted to be `app` for exactly that reason — a daemon some *other* process left behind
- *    would answer the probe and prove nothing about this bundle.
+ *    app looks for it, and it can bind a loopback socket and speak the protocol. Its `stateDir` is
+ *    asserted to be the fresh `CADRE_CONFIG_DIR` this script handed the app - a daemon some
+ *    *other* process left behind would answer the probe and prove nothing about this bundle.
+ *    (Not `startedBy`: the app starts its daemon through `cadre daemon start`, which reports
+ *    `cli`.)
  * 3. **The daemon's own `logFile` exists.** A daemon that cannot write its log is one that will
  *    fail later, in a user's hands, in a way nobody can diagnose.
  *
@@ -36,7 +38,7 @@
  * Exit 0 means the app started, a daemon the app started answered, and both were shut down clean.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -47,8 +49,12 @@ const POLL_MS = 500;
 /** How long a killed app gets to actually exit before it is killed harder. */
 const SHUTDOWN_GRACE_MS = 5_000;
 
-function fail(message) {
+/** Set once the app is launched, so that every failure after that point cleans up after itself. */
+let cleanup = async () => {};
+
+async function fail(message) {
   console.error(`smoke-packaged: ${message}`);
+  await cleanup();
   process.exit(1);
 }
 
@@ -90,12 +96,12 @@ function alive(pid) {
 }
 
 const appPath = arg("--app");
-if (!appPath) fail("--app is required: the absolute path to the packaged executable");
-if (!existsSync(appPath)) fail(`no app at ${appPath}`);
+if (!appPath) await fail("--app is required: the absolute path to the packaged executable");
+if (!existsSync(appPath)) await fail(`no app at ${appPath}`);
 if (process.platform !== "win32") {
   const mode = statSync(appPath).mode;
   if ((mode & 0o111) === 0) {
-    fail(`${appPath} is not executable (mode ${mode.toString(8)}) - the bundle lost its bit`);
+    await fail(`${appPath} is not executable (mode ${mode.toString(8)}) - the bundle lost its bit`);
   }
 }
 
@@ -111,7 +117,7 @@ const DEFAULT_PORT = 7878;
     server.listen(DEFAULT_PORT, "127.0.0.1", () => server.close(() => done(true)));
   });
   if (!free) {
-    fail(
+    await fail(
       `127.0.0.1:${DEFAULT_PORT} is already in use. Run this on a clean runner; it must not share a ` +
         `machine with another CADRE daemon.`,
     );
@@ -146,18 +152,34 @@ app.on("exit", (code, signal) => {
   exited = `code ${code}${signal ? ` signal ${signal}` : ""}`;
 });
 
-function shutdown(code) {
-  if (exited === null) {
-    app.kill("SIGTERM");
-    const until = Date.now() + SHUTDOWN_GRACE_MS;
-    while (exited === null && Date.now() < until) {
-      spawnSync(process.execPath, ["-e", "setTimeout(()=>{},100)"]);
+/** Signal the app and everything it started. On Unix it leads its own process group (`detached`). */
+function signalApp(signal) {
+  try {
+    if (process.platform === "win32") {
+      spawnSync("taskkill", ["/PID", String(app.pid), "/T", "/F"]);
+    } else {
+      process.kill(-app.pid, signal);
     }
-    if (exited === null) app.kill("SIGKILL");
+  } catch {
+    // Already gone.
+  }
+}
+
+/** Stop the app (and, best effort, the daemon), then remove the scratch profile. Idempotent. */
+let cleanedUp = false;
+cleanup = async () => {
+  if (cleanedUp) return;
+  cleanedUp = true;
+  const cli = sidecarCandidates(appPath).find((candidate) => existsSync(candidate));
+  if (cli) spawnSync(cli, ["daemon", "stop", "--state-dir", configDir], { timeout: 30_000 });
+  if (exited === null) {
+    signalApp("SIGTERM");
+    const until = Date.now() + SHUTDOWN_GRACE_MS;
+    while (exited === null && Date.now() < until) await sleep(100);
+    if (exited === null) signalApp("SIGKILL");
   }
   rmSync(configDir, { recursive: true, force: true });
-  process.exit(code);
-}
+};
 
 /**
  * Wait for the app to write a lock record naming a live daemon, then ask the **bundled CLI** about
@@ -169,7 +191,7 @@ async function waitForDaemon() {
   let last = "no lock record yet";
   while (Date.now() < until) {
     if (exited !== null) {
-      fail(`the app exited (${exited}) before any daemon answered\n${appOutput.trim()}`);
+      await fail(`the app exited (${exited}) before any daemon answered\n${appOutput.trim()}`);
     }
     const lock = join(configDir, "daemon.lock");
     if (existsSync(lock)) {
@@ -182,7 +204,7 @@ async function waitForDaemon() {
       if (record?.pid) {
         const cli = sidecarCandidates(appPath).find((candidate) => existsSync(candidate));
         if (!cli) {
-          fail(
+          await fail(
             `a daemon is running (pid ${record.pid}) but no packaged CLI was found beside the app; ` +
               `bundle.externalBin did not land it. Looked at: ${sidecarCandidates(appPath).join(", ")}`,
           );
@@ -206,21 +228,29 @@ async function waitForDaemon() {
     }
     await sleep(POLL_MS);
   }
-  fail(`no daemon answered within ${DAEMON_DEADLINE_MS / 1000}s; last: ${last}\n${appOutput.trim()}`);
+  await fail(`no daemon answered within ${DAEMON_DEADLINE_MS / 1000}s; last: ${last}\n${appOutput.trim()}`);
 }
 
 const { cli, info } = await waitForDaemon();
 
-if (info.startedBy !== "app") {
-  fail(
-    `the daemon answering was started by "${info.startedBy}", not by the app. ` +
-      `A leftover daemon proves nothing about this bundle - check CADRE_CONFIG_DIR isolation.`,
+/** Both sides through `realpath`: macOS's temp dir is `/var/...`, which is `/private/var/...`. */
+function samePath(a, b) {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
+  }
+}
+if (!info.stateDir || !samePath(info.stateDir, configDir)) {
+  await fail(
+    `the daemon answering uses state dir ${info.stateDir}, not ${configDir}, so it is not the one ` +
+      `this app started. A leftover daemon proves nothing about this bundle.`,
   );
 }
-if (!info.cadreVersion) fail("daemon.info carried no cadreVersion");
-if (!info.pid || !alive(info.pid)) fail(`daemon.info named pid ${info.pid}, which is not running`);
+if (!info.cadreVersion) await fail("daemon.info carried no cadreVersion");
+if (!info.pid || !alive(info.pid)) await fail(`daemon.info named pid ${info.pid}, which is not running`);
 if (!info.logFile || !existsSync(info.logFile)) {
-  fail(`the daemon's logFile (${info.logFile}) does not exist - it cannot be logging`);
+  await fail(`the daemon's logFile (${info.logFile}) does not exist - it cannot be logging`);
 }
 
 console.log(
@@ -229,6 +259,21 @@ console.log(
 );
 console.log(`  packaged CLI: ${cli}`);
 
-// Stop the daemon the app started, so a self-hosted runner does not accumulate them.
-spawnSync(cli, ["daemon", "stop", "--state-dir", configDir], { encoding: "utf8", timeout: 30_000 });
-shutdown(0);
+// The daemon must also stop on request: a bundle whose daemon cannot be stopped is one an update
+// or an uninstall cannot replace.
+const stop = spawnSync(cli, ["daemon", "stop", "--state-dir", configDir], {
+  encoding: "utf8",
+  timeout: 30_000,
+});
+if (stop.status !== 0) {
+  await fail(`\`cadre daemon stop\` exited ${stop.status}: ${(stop.stderr || stop.stdout || "").slice(0, 400)}`);
+}
+for (let waited = 0; waited < 5_000 && existsSync(join(configDir, "daemon.lock")); waited += 100) {
+  await sleep(100);
+}
+if (existsSync(join(configDir, "daemon.lock"))) {
+  await fail("the daemon was told to stop but its lock record is still there");
+}
+await cleanup();
+console.log("smoke-packaged: the daemon stopped on request and the app was closed");
+process.exit(0);

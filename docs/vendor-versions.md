@@ -26,8 +26,8 @@ answer is cached until the file changes, and a `vendor_version` status line is w
 transcript:
 
 - **At or above the minimum:** a debug-level line naming the build. Nothing to do.
-- **Below the minimum:** a warning that names the installed build and the minimum, and says to
-  update. The session **still starts**. A version number cannot tell a breaking release from a
+- **Below the minimum:** a warning, drawn on the transcript row itself, that names the installed
+  build and the minimum and says to update. The session **still starts**. A version number cannot tell a breaking release from a
   harmless one, so CADRE warns rather than refuses. The reasoning is in the module docs of
   `crates/cadre-adapter/src/version.rs`.
 - **Unreadable or unrunnable:** a warning carrying the raw output or the reason.

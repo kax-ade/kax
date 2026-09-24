@@ -837,7 +837,7 @@ jobs:
             --require "is closed, not answered, when its token is refused"
 
   # The Tauri shell — `packages/client/src-tauri` — used to be a job here, gated on
-  # `workflow_dispatch` for the same Windows-billing reason as `crates` below. That gate, plus
+  # `workflow_dispatch` for the Windows bill, as the Windows Rust job once was. That gate, plus
   # the crate's deliberate absence from the `crates/` workspace, meant no push or pull request
   # ever compiled it and a file that did not parse reached `main` (#349, issue #356).
   #

@@ -195,7 +195,12 @@ jobs:
   report:
     name: report a red night
     needs: [crates-macos, crates-windows]
-    if: failure() && github.event_name == 'schedule'
+    # `always()` plus an explicit test rather than `failure()`: a job killed by its own
+    # `timeout-minutes` is *cancelled*, which `failure()` does not see - and a hang is exactly the
+    # night that most needs reporting.
+    if: >-
+      always() && github.event_name == 'schedule' &&
+      (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 5
     permissions:
@@ -218,7 +223,9 @@ jobs:
               'self-hosted Mac mini), or a test that needs a platform gate. The job log says which.',
               'Close this with the commit that fixes it or gates the test with an issue number.',
             ].join('\n');
-            const { data: open } = await github.rest.issues.listForRepo({
+            // Every page: the repository has more open issues and PRs than one page holds, and a
+            // missed match here files a duplicate every night.
+            const open = await github.paginate(github.rest.issues.listForRepo, {
               owner: context.repo.owner, repo: context.repo.repo, state: 'open', per_page: 100,
             });
             const existing = open.find((i) => i.title === title && !i.pull_request);

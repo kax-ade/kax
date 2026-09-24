@@ -205,7 +205,7 @@ jobs:
       # `timeout-minutes` on the step, for the reason ci.yml's `node` job spells out: a job killed by
       # its own limit is *cancelled*, publishes no log, and runs no `if: failure()` step - so the
       # drift report would be lost exactly when it is needed. A step that dies first fails, and a
-      # failed step lets the rest of the job react. 35 minutes against a cold Windows build of two
+      # failed step lets the rest of the job react. 35 minutes against a cold build of two
       # crates' test targets.
       - name: Build the test binaries
         timeout-minutes: 35
@@ -245,7 +245,7 @@ jobs:
           # a red run that says far less than it could, which is half of what #146 is about.
           set +e
           failed=0
-          logs=$(mktemp -d)
+          logs=$(mktemp -d "$RUNNER_TEMP/vendor-drift-logs.XXXXXX")
           run_one() {
             label="$1"
             name="$2"
@@ -350,7 +350,8 @@ jobs:
             ].join('\n');
             // Exact title match: a substring search would find this issue's own comments quoting
             // the title and reuse an unrelated report.
-            const { data: open } = await github.rest.issues.listForRepo({
+            // Every page, for the reason `nightly.yml` gives: one page misses it and files a duplicate.
+            const open = await github.paginate(github.rest.issues.listForRepo, {
               owner: context.repo.owner, repo: context.repo.repo, state: 'open', per_page: 100,
             });
             const existing = open.find((i) => i.title === title && !i.pull_request);

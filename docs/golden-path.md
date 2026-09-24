@@ -46,8 +46,9 @@ the run: file an issue with the step number and the daemon log (`cadre daemon lo
 6. [ ] **The machine enrols**: it appears in A's machine list as online, named after the host.
 7. [ ] **Open a folder**: add the scratch repository as a project. The file tree and git status
    render.
-8. [ ] **Spawn a Claude session** in that project. It shows a `vendor_version` line with no
-   warning, and answers a prompt.
+8. [ ] **Spawn a Claude session** in that project. It answers a prompt, and its `vendor_version`
+   line carries no warning. A warning here means the tester's `claude` is below the minimum:
+   update it (see "Before you start") and redo the step. That is not a product failure.
 9. [ ] **Spawn a Codex session** in the same project. It also answers a prompt.
 10. [ ] **Invite B by link** from the workspace's invite section. Send the link out of band.
 11. [ ] **B opens the link**, registers or signs in, and accepts. B's desktop app, or the web

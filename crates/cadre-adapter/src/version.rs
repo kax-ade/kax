@@ -253,7 +253,7 @@ impl VersionReport {
                 object.insert("version".into(), json!(version.to_string()));
                 object.insert("raw".into(), json!(raw));
                 if let Some(sentence) = self.unsupported_sentence(*version) {
-                    object.insert("detail".into(), json!(sentence));
+                    object.insert("reason".into(), json!(sentence));
                 }
             }
             VendorVersion::Unreadable { raw } => {
@@ -280,7 +280,8 @@ impl VersionReport {
     /// exist in this build yet". The session still starts - the module docs give the reasons a
     /// version number must never refuse one - but the transcript says, in words and at `warn`
     /// (`levels.ts` already ranks `behind` there), what is wrong and what to do. It rides as
-    /// `detail`, the field the client renders as prose ahead of the JSON tail.
+    /// `reason`: the client draws `reason` inline on the row, while `detail` is a payload kept one
+    /// click away (`convert.ts`, `statusProse`).
     fn unsupported_sentence(&self, found: Version) -> Option<String> {
         if self.drift != Drift::Behind {
             return None;
@@ -288,15 +289,14 @@ impl VersionReport {
         let minimum = Version::find_in(self.recorded_against)?;
         let product = match self.vendor {
             "claude" => "Claude Code",
-            "codex" => "the Codex CLI",
+            "codex" => "Codex CLI",
             other => other,
         };
         Some(format!(
-            "{vendor} {found} is older than {minimum}, the oldest {product} build this version of \
+            "{product} {found} is older than {minimum}, the oldest {product} build this version of \
              CADRE supports. The session will start, but features may be missing or misbehave. \
              Update {product} and start a new session; the supported range is in \
-             docs/vendor-versions.md.",
-            vendor = self.vendor,
+             docs/vendor-versions.md."
         ))
     }
 }
@@ -639,7 +639,8 @@ mod tests {
         let probe = VersionProbe::scripted(|_| Ok("codex-cli 0.133.0".into()), stamped(1));
         let report =
             VersionReport::new("codex", probe.of("/usr/bin/codex").await, "codex-cli 0.147.0");
-        let detail = report.status_event()["detail"].as_str().map(str::to_owned);
+        // `reason`, not `detail`: only `reason` and `message` are drawn inline on the row.
+        let detail = report.status_event()["reason"].as_str().map(str::to_owned);
         let detail = detail.expect("an unsupported build carries a sentence");
         assert!(detail.contains("0.133.0"), "{detail}");
         assert!(detail.contains("0.147.0"), "{detail}");
@@ -655,7 +656,7 @@ mod tests {
             let probe = VersionProbe::scripted(move |_| Ok(owned.clone()), stamped(1));
             let report =
                 VersionReport::new("codex", probe.of("/usr/bin/codex").await, "codex-cli 0.147.0");
-            assert!(report.status_event().get("detail").is_none(), "{line}");
+            assert!(report.status_event().get("reason").is_none(), "{line}");
         }
     }
 
