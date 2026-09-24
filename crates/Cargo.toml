@@ -62,7 +62,7 @@ notify = { version = "8", default-features = false, features = ["macos_fsevent"]
 
 # Crypto — chosen to match what `@cadre/crypto` actually uses (tweetnacl + ed2curve +
 # hash-wasm + shamir-secret-sharing), not to a general-purpose wishlist.
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 crypto_box = "0.9"
 xsalsa20poly1305 = "0.9"
