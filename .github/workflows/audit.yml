@@ -1,0 +1,199 @@
+# Dependency vulnerability and licence audits (#740). Dependabot does not replace these: it
+# proposes upgrades, but nothing it does turns a known-vulnerable lockfile red.
+#
+# Three tools, one per ecosystem:
+#
+#   - `cargo deny check` over the Rust workspace in `crates/`, with the policy in
+#     `crates/deny.toml` (RustSec advisories, yanked crates, licences, bans, sources). The Tauri
+#     shell is its own Cargo workspace with its own lockfile, so it is checked separately, against
+#     the same policy file.
+#   - `govulncheck` over both Go modules. It reports a vulnerability only when the code can reach
+#     the vulnerable symbol, which is what makes it gateable: an advisory in a package this
+#     module never imports is printed and does not fail.
+#   - `pnpm audit --prod` over the pnpm workspace's production dependency graph.
+#
+# ## These fail the build
+#
+# Every gated check was clean when this landed (#740 records the findings and the bumps that
+# cleared them), so a failure means something changed: a lockfile edit brought in a vulnerable
+# version, or a new advisory was published against one already here. That second case can turn
+# a PR red for a reason the PR did not cause. That is intended rather than a flake: fix it with a
+# bump, or add a reasoned, issue-numbered exception to `crates/deny.toml`, the `overrides` in
+# `pnpm-workspace.yaml`, or here, never with an unexplained ignore.
+#
+# `pnpm audit` fails on **high** and **critical** only, which is the bar #740 set. Lower
+# severities are still printed in the log.
+#
+# The one step that reports and does not gate is the Tauri shell's licence check; see its note.
+#
+# ## Why it also runs on a schedule
+#
+# An advisory can land on a day nothing merges. The daily run is what finds it, and a scheduled
+# failure files or comments on one issue, the same way `go-toolchain-drift.yml` does. `gh` is
+# not installed on the self-hosted fleet (`scripts/check-workflow-runner-tools.mjs`), so that
+# step uses `curl` and `jq`. One `report` job covers all three checks, so a red night produces
+# one comment rather than three.
+
+name: Dependency audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: audit-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-deny:
+    name: cargo deny
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      # `cargo deny` resolves the graph through `cargo metadata`, so it needs a cargo; the same
+      # pin as `ci.yml`.
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        with:
+          toolchain: '1.96.0'
+
+      # The upstream release binary, verified against a pinned SHA-256 (the one published beside
+      # the tarball), unpacked into this job's `$RUNNER_TEMP` and put first on `PATH`. Not
+      # `cargo install`, which compiles it from source every run, and not an installer action,
+      # which writes into the machine-wide `~/.cargo/bin` that every job on this fleet shares.
+      # Dependabot cannot see this pin; bump `VERSION` and `SHA256` together by hand.
+      - name: Install cargo-deny
+        env:
+          VERSION: 0.20.2
+          SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          set -euo pipefail
+          name="cargo-deny-$VERSION-x86_64-unknown-linux-musl"
+          dir="$RUNNER_TEMP/cargo-deny-$VERSION"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/$name.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$VERSION/$name.tar.gz"
+          echo "$SHA256  $dir/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/$name.tar.gz" -C "$dir"
+          echo "$dir/$name" >> "$GITHUB_PATH"
+
+      # The advisory database is cloned into `$CARGO_HOME/advisory-dbs`, which on this fleet is
+      # shared by every job on the machine. cargo-deny takes a file lock on it while fetching, so
+      # two jobs wait for each other rather than corrupt it, and a warm clone is only a fetch.
+      - name: cargo deny (crates workspace)
+        working-directory: crates
+        run: cargo deny --locked check
+
+      - name: cargo deny (Tauri shell), advisories, bans and sources
+        working-directory: packages/client/src-tauri
+        run: cargo deny --locked --manifest-path Cargo.toml --config ../../../crates/deny.toml check advisories bans sources
+
+      # **Reports, does not gate.** Tauri's HTML/CSS stack pulls in five MPL-2.0 crates
+      # (`cssparser`, `cssparser-macros`, `selectors`, `dtoa-short`, and `option-ext` via `dirs`),
+      # which `deny.toml` does not allow. Whether MPL-2.0 is acceptable in the shipped desktop app
+      # is an owner decision recorded on #740; until it is made this step warns instead of
+      # failing, so the licence picture stays visible without blocking every PR. Resolve it by
+      # allowing MPL-2.0 (in `deny.toml`, or scoped to those crates with `exceptions`) and making
+      # this step gate like the others.
+      - name: cargo deny (Tauri shell), licences, report only
+        working-directory: packages/client/src-tauri
+        run: |
+          if ! cargo deny --locked --manifest-path Cargo.toml --config ../../../crates/deny.toml check licenses; then
+            echo "::warning title=Tauri shell licences::cargo deny rejects licences in packages/client/src-tauri (report-only until the MPL-2.0 decision on #740)"
+          fi
+
+  govulncheck:
+    name: govulncheck
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: services/api/go.mod
+          # `ci.yml` explains this at length: on this fleet the module and build caches are
+          # machine-wide directories, and the restore fails on what is already there.
+          cache: false
+
+      # Pinned, and through `go run`, so no binary is installed into the machine's `GOPATH/bin`.
+      - name: govulncheck (services/api)
+        working-directory: services/api
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+
+      - name: govulncheck (packages/protocol/go)
+        working-directory: packages/protocol/go
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+
+  pnpm-audit:
+    name: pnpm audit (production dependencies)
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      # No `version:`: pnpm/action-setup reads `packageManager` from package.json, as in `ci.yml`.
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          # Self-hosted runners sharing a home must not replace each other's pnpm executable.
+          dest: ${{ runner.temp }}/pnpm-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+
+      # Reads `pnpm-lock.yaml` and asks the registry; nothing is installed, so no package script
+      # runs.
+      - name: pnpm audit --prod
+        run: pnpm audit --prod --audit-level high
+
+  # One report for the whole workflow, so a red night files one issue comment rather than three.
+  report:
+    name: report a red scheduled audit
+    needs: [cargo-deny, govulncheck, pnpm-audit]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: File or comment on the audit issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API: ${{ github.api_url }}/repos/${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: "cargo deny: ${{ needs.cargo-deny.result }}, govulncheck: ${{ needs.govulncheck.result }}, pnpm audit: ${{ needs.pnpm-audit.result }}"
+        run: |
+          set -euo pipefail
+          title='scheduled dependency audit is red'
+          body=$(printf '%s\n' \
+            "The scheduled dependency audit failed: $RUN_URL" \
+            "" \
+            "$RESULTS" \
+            "" \
+            "Usually a new advisory against a dependency already in a lockfile. Bump it, or add" \
+            "an exception with a reason and an issue number (see the header of" \
+            "\`.github/workflows/audit.yml\`).")
+          auth=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")
+          # Exact title match, so a comment quoting the title elsewhere is not mistaken for it.
+          existing=$(curl -fsS "${auth[@]}" "$API/issues?state=open&per_page=100" \
+            | jq -r --arg t "$title" '[.[] | select(.pull_request == null and .title == $t) | .number] | first // empty')
+          if [ -n "$existing" ]; then
+            jq -n --arg b "$body" '{body: $b}' \
+              | curl -fsS "${auth[@]}" -X POST "$API/issues/$existing/comments" -d @- > /dev/null
+            echo "commented on #$existing"
+          else
+            jq -n --arg t "$title" --arg b "$body" '{title: $t, body: $b}' \
+              | curl -fsS "${auth[@]}" -X POST "$API/issues" -d @- | jq -r '"filed #\(.number)"'
+          fi

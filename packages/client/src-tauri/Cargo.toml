@@ -5,6 +5,10 @@ name = "cadre-desktop"
 # `packages/cli`; keeping them in step is a manual step until it is replaced. See CONTRIBUTING.md.
 version = "0.2.0"
 edition = "2021"
+# Never published to crates.io. Saying so is what lets `cargo deny` (#740, `crates/deny.toml`)
+# treat this as a private crate: its path dependencies are then not "wildcards", and its own
+# missing `license` field is not a licence finding.
+publish = false
 
 [features]
 # Opt-in AppKit input fixtures for isolated developer probes.

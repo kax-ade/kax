@@ -249,6 +249,20 @@ Phase 6 — audit log, role enforcement, multi-tenancy, OIDC, encrypted transcri
 [CONTRIBUTING.md](./CONTRIBUTING.md) covers setup, the component vocabulary, versioning,
 the project board, and commit conventions (Conventional Commits, scoped with the component
 names above). [CLAUDE.md](./CLAUDE.md) holds the extra conventions for agent-assisted work.
+Everyone taking part is expected to follow the
+[Code of Conduct](./CODE_OF_CONDUCT.md).
+
+## Security
+
+Please **do not** open a public issue for a vulnerability. [SECURITY.md](./SECURITY.md) explains
+how to report one privately, what to expect after you do (acknowledgement within 3 business days,
+a fixed release within 90 days) and which versions receive fixes: the latest release and `main`.
+
+Security-sensitive paths (crypto, authentication, tokens, recovery, the local daemon socket) have
+code owners in [`.github/CODEOWNERS`](./.github/CODEOWNERS). Dependencies are kept current by
+[Dependabot](./.github/dependabot.yml) and audited on every change by
+[`cargo deny`, `govulncheck` and `pnpm audit`](./.github/workflows/audit.yml), with
+[CodeQL](./.github/workflows/codeql.yml) code scanning once the repository is public.
 
 ## License
 

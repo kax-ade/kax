@@ -1,0 +1,122 @@
+# CodeQL code scanning (#740) for Go, JavaScript/TypeScript, Rust, and the workflows themselves.
+#
+# ## It does not run while the repository is private, on purpose
+#
+# Code scanning on a private repository needs GitHub Advanced Security (Code Security), which
+# this organisation's plan does not include. Measured on 2026-09-25: the organisation is on the
+# `free` plan, and `GET /repos/AlayaGear/gear-cadre/code-scanning/alerts` answers
+# `403 Advanced Security must be enabled for this repository to use code scanning`. An analysis
+# run now would spend an hour of runner time and then fail at the upload.
+#
+# So every job is gated on `github.event.repository.private == false`. While the repository is
+# private the jobs show as skipped; the moment it is made public they start running with no
+# edit here. On a public repository code scanning is free.
+#
+# ## Runners
+#
+# The same self-hosted Linux fleet as `ci.yml`. CodeQL runs there: the action downloads its
+# pinned CodeQL bundle into the runner's tool cache on first use and reuses it after.
+#
+# ## Pull requests from forks are skipped, and that is not a security control
+#
+# A fork's token cannot upload results (`security-events: write` is withheld from forks), so
+# analysing a fork's pull request would spend an hour of runner time and then fail at the
+# upload. The job therefore runs for a pull request only when its branch lives in this
+# repository; pushes to `main` and the weekly schedule cover everything that merges.
+#
+# This `if:` does **not** protect the self-hosted fleet. For `pull_request`, GitHub runs the
+# workflow files from the pull request itself, so a fork can delete this condition, or add a job
+# of its own. Once the repository is public, the only defence for these persistent machines is
+# the repository setting that requires approval before workflows run for outside contributors
+# (#740 lists it as an owner action for the visibility flip), or keeping fork pull requests off
+# this fleet altogether. The same is true of every other workflow here.
+#
+# ## Build modes
+#
+#   - `go`: `manual`, building `services/api` explicitly. The repository root is not a Go module
+#     (the two modules live in `services/api` and `packages/protocol/go`), and the conformance
+#     runner in `packages/protocol/go` is test-only code that ships nothing, so it is left out.
+#   - `javascript-typescript`, `rust`, `actions`: `none`. These are extracted from source without
+#     a build. Rust extraction still needs a toolchain with `rust-src` on the machine.
+#
+# ## Two notes on the gate and the queries
+#
+#   - `github.event.repository` is present on every event that triggers this workflow. If it were
+#     ever absent, `private == false` would be false and the jobs would *skip* rather than error,
+#     and a skip looks the same as "still private" in the run list. So a skipped run does not
+#     prove the repository is private.
+#   - `queries: security-extended` is the wider of the two standard security suites; both are
+#     free on a public repository.
+
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '29 4 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: CodeQL (${{ matrix.language }})
+    if: >-
+      github.event.repository.private == false &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: go
+            build-mode: manual
+          - language: javascript-typescript
+            build-mode: none
+          - language: rust
+            build-mode: none
+          - language: actions
+            build-mode: none
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - if: matrix.language == 'go'
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: services/api/go.mod
+          # The fleet's module and build caches are machine-wide; see `ci.yml`.
+          cache: false
+
+      - if: matrix.language == 'rust'
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        with:
+          toolchain: '1.96.0'
+          components: rust-src
+
+      - uses: github/codeql-action/init@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+
+      - if: matrix.build-mode == 'manual'
+        name: Build (services/api)
+        working-directory: services/api
+        run: go build ./...
+
+      - uses: github/codeql-action/analyze@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        with:
+          category: /language:${{ matrix.language }}
