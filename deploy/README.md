@@ -632,6 +632,8 @@ docker compose exec cadre-api /cadre-api admin signups -since 24h -json
 docker compose exec cadre-api /cadre-api admin suspend -reason "spam" someone@example.com
 docker compose exec cadre-api /cadre-api admin unsuspend someone@example.com
 docker compose exec cadre-api /cadre-api admin delete -yes someone@example.com
+docker compose exec cadre-api /cadre-api admin machines someone@example.com
+docker compose exec cadre-api /cadre-api admin remove-machine -yes <machine id>
 ```
 
 An account is named by its id or its **exact** email address (login matches addresses exactly, so
@@ -663,6 +665,13 @@ account's share -- harmless while the account has no token to use it with.
   the account is the only owner of a workspace other people use, or the last member of one that
   still holds another person's machine or archive. Objects in the archive bucket are not removed;
   `cadre-relay archive-audit` reports them.
+
+**`machines` and `remove-machine`** are the remedy for an account at its machine quota
+(`CADRE_API_MAX_MACHINES_PER_ACCOUNT`, default 25), which every enrolment counts -- including a
+machine that was reinstalled -- and which nothing in the app lets a person reduce yet. `machines`
+lists what an account owns, oldest first, with each machine's session count; `remove-machine -yes`
+deletes one with its sessions, shares and key grants and revokes its token (its archives stay
+with their owner). The owner re-enrols it if it is still in use.
 
 `signups` shows each account's creation time, whether its address is verified, how many devices
 and machines it has, and whether it is suspended (with the operator's reason, which the account

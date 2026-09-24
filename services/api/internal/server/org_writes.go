@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -281,6 +282,10 @@ func (h *orgWriteHandlers) write(w http.ResponseWriter, r *http.Request,
 		writeOrgKeyRequiresPublicKey(w)
 	case errors.Is(err, errOrgNotFound):
 		writeNotFound(w)
+	case errors.As(err, new(*machineQuotaError)):
+		var quota *machineQuotaError
+		_ = errors.As(err, &quota)
+		writeMachineQuotaExceeded(w, quota.limit)
 	case errors.Is(err, org.ErrCheckoutFolderHeld):
 		// The one outcome that travels as a store error rather than as a route sentinel, because
 		// the body carries fields only the store can fill. `errors.As` may leave `held` nil -- the
@@ -1806,18 +1811,32 @@ func (h *orgWriteHandlers) enrollMachine(w http.ResponseWriter, r *http.Request)
 		} else if !errors.Is(err, org.ErrNotFound) {
 			return err
 		}
-		if _, err := session.IncrementAuthKeyUses(ctx, key.ID, now); errors.Is(err, org.ErrNotFound) {
-			return errOrgInvalidAuthKey
-		} else if err != nil {
-			return err
-		}
-
 		// Attribution follows the **redeemer**, not the key's minter, when there is one:
 		// `EffectiveRole` grants a machine's owner `owner` over it, which is what makes the
 		// teammate's `cadre ps` show the laptop they just enrolled.
 		ownerUserID := key.CreatedByUserID
 		if redeemerID != "" {
 			ownerUserID = redeemerID
+		}
+		// The soft quota (#747), counted against the owner the machine is about to have, under
+		// that account's row lock so two concurrent enrolments cannot both fit -- and taken before
+		// the key is spent, so an enrolment locks User then AuthKey, as a deletion does. A refusal
+		// rolls back with everything else. An owner that no longer exists (a key whose minter was
+		// deleted) is the key being unusable, not a server fault.
+		owned, err := session.OwnedMachinesLocked(ctx, ownerUserID)
+		if errors.Is(err, org.ErrNotFound) {
+			return errOrgInvalidAuthKey
+		}
+		if err != nil {
+			return err
+		}
+		if limit := h.routes.maxMachinesPerAccount(); owned >= limit {
+			return &machineQuotaError{limit: limit}
+		}
+		if _, err := session.IncrementAuthKeyUses(ctx, key.ID, now); errors.Is(err, org.ErrNotFound) {
+			return errOrgInvalidAuthKey
+		} else if err != nil {
+			return err
 		}
 		machine, err := session.CreateMachine(ctx, org.NewMachine{
 			PublicKey: body.PublicKey, Name: body.Name,
@@ -1956,4 +1975,23 @@ func (h *orgWriteHandlers) requireProjectManager(ctx context.Context, session *o
 		return org.Project{}, errOrgConceal
 	}
 	return project, nil
+}
+
+// machineQuotaError refuses an enrolment that would take an account past its machine quota.
+type machineQuotaError struct{ limit int }
+
+func (e *machineQuotaError) Error() string {
+	return fmt.Sprintf("machine quota exceeded (%d per account)", e.limit)
+}
+
+// writeMachineQuotaExceeded is the refusal: 409 with the limit, so the CLI can say what it is and a
+// person can decide which machine to remove. A clear error rather than a silent cap is the point of
+// a soft quota.
+func writeMachineQuotaExceeded(w http.ResponseWriter, limit int) {
+	writeJSON(w, http.StatusConflict, map[string]any{
+		"error": "machine quota exceeded",
+		"limit": limit,
+		"message": fmt.Sprintf("This account already owns %d machines, the most this relay allows. "+
+			"Ask the relay's operator to remove one you no longer use.", limit),
+	})
 }

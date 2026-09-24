@@ -243,3 +243,40 @@ func TestAnOperatorDeletionWithoutABusSaysSo(t *testing.T) {
 		t.Fatalf("the deletion itself did not happen:\n%s", out)
 	}
 }
+
+// TestAnOperatorCanBringAnAccountBackUnderItsMachineQuota: the remedy the quota's refusal points at
+// -- list the account's machines, remove one -- without SQL.
+func TestAnOperatorCanBringAnAccountBackUnderItsMachineQuota(t *testing.T) {
+	dsn, env := adminDatabase(t, "admin_cli_machines")
+	dbtest.SeedSession(t, dsn, "s-spam", "m-spam", "")
+	dbtest.SeedShare(t, dsn, "m-spam", "u-fine", "viewer")
+
+	out, err := admin(t, env, "machines", "spam@example.com")
+	if err != nil || !strings.Contains(out, "m-spam") || !strings.Contains(out, "1 machine(s)") {
+		t.Fatalf("machines: %v\n%s", err, out)
+	}
+	if _, err := admin(t, env, "remove-machine", "m-spam"); err == nil || !strings.Contains(err.Error(), "-yes") {
+		t.Fatalf("remove-machine without -yes: %v", err)
+	}
+	if _, err := admin(t, env, "remove-machine", "-yes", "m-nope"); err == nil || !strings.Contains(err.Error(), "no machine") {
+		t.Fatalf("remove-machine of an unknown id: %v", err)
+	}
+	if out, err := admin(t, env, "remove-machine", "-yes", "m-spam"); err != nil || !strings.Contains(out, "removed machine m-spam") {
+		t.Fatalf("remove-machine: %v\n%s", err, out)
+	}
+	for what, query := range map[string]string{
+		"the machine": `SELECT count(*) FROM public."Machine" WHERE "id" = 'm-spam'`,
+		"its session": `SELECT count(*) FROM public."Session" WHERE "machineId" = 'm-spam'`,
+		"its share":   `SELECT count(*) FROM public."Share" WHERE "machineId" = 'm-spam'`,
+	} {
+		if n := scalar(t, dsn, query); n != 0 {
+			t.Errorf("%s survived remove-machine", what)
+		}
+	}
+	if n := scalar(t, dsn, `SELECT count(*) FROM api.authorization_epoch WHERE principal_kind = 'machine' AND principal_id = 'm-spam'`); n != 1 {
+		t.Errorf("remove-machine did not revoke the machine's token")
+	}
+	if n := scalar(t, dsn, `SELECT count(*) FROM public."User" WHERE "id" = 'u-spam'`); n != 1 {
+		t.Errorf("removing a machine removed its owner")
+	}
+}

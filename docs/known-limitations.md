@@ -66,6 +66,23 @@ These are either absent or switched off in this release:
 engine orders the messages. The one-person-at-a-time mode is under **Settings › Experiments ›
 Turn lock**, off until you switch it on, and it applies to that device only.
 
+## Limits a relay sets
+
+A relay bounds what one account and one machine can take, so that one account cannot use up a
+relay other people share. The defaults below are the ones a relay runs with unless its operator
+changed them.
+
+- **Machines per account: 25.** Enrolling one more is refused with "machine quota exceeded". Every
+  enrolment counts, including a machine you reinstalled, and nothing in the app or the CLI removes
+  one yet: ask the relay's operator to remove the ones you no longer use.
+- **Running sessions per machine: 100.** A new session started past that runs on the machine, but
+  the relay does not store it or show it to anyone -- including the device that started it, which
+  cannot open it. It is judged again the next time its state changes or the machine reconnects. A
+  running session nobody has touched for a day stops counting.
+- **Connections from one network address.** A few dozen unauthenticated and about a thousand in
+  all. An office behind one address is well inside this. Past it, the app's connection fails and
+  retries on its own.
+
 ## Sharing is desktop-app-first
 
 Sharing a machine, setting roles, and inviting people to a workspace are done **in the desktop

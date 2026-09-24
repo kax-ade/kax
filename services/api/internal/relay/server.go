@@ -56,6 +56,9 @@ type Config struct {
 	// Sockets bounds the WebSocket connections this node holds, per client and in total. Zero
 	// fields take their defaults. See sockets.go.
 	Sockets SocketLimits
+	// MaxRunningSessionsPerMachine is the soft quota on a machine's running sessions (#747). Zero
+	// takes DefaultMaxRunningSessionsPerMachine.
+	MaxRunningSessionsPerMachine int
 	// RateLimit is the per-client bound Handler puts in front of the REST surface. The **zero
 	// value is the TypeScript relay's policy** -- 100 requests a minute per client address -- not
 	// "no limiter". See Handler for what it covers and what it deliberately does not.
@@ -112,6 +115,10 @@ type Server struct {
 	// (trust, then ratelimit.BucketKey). See sockets.go.
 	sockets *socketLimiter
 	trust   ratelimit.Trust
+	// maxRunningSessions is the per-machine running-session quota, and sessionQuotaLogged is when
+	// each machine's refusal was last logged (machine id -> time.Time). See sessionFitsQuota.
+	maxRunningSessions int
+	sessionQuotaLogged sync.Map
 	// targetedWithNoRecipient counts the payloads addressed at one named recipient that found no
 	// connection in that recipient's room on this node. Named for what it measures rather than for a
 	// drop: see fanoutTargeted for why only the targeted path is counted, and for the two things this
@@ -180,9 +187,15 @@ func NewServer(config Config) (*Server, error) {
 		maxMessageBytes:  limit,
 		limiter:          limiter,
 		sockets:          newSocketLimiter(config.Sockets, logger),
-		trust:            config.RateLimit.Trust,
-		orgBus:           config.OrgBus,
-		orgResync:        make(chan string, orgResyncQueueDepth),
+		maxRunningSessions: func() int {
+			if config.MaxRunningSessionsPerMachine > 0 {
+				return config.MaxRunningSessionsPerMachine
+			}
+			return DefaultMaxRunningSessionsPerMachine
+		}(),
+		trust:     config.RateLimit.Trust,
+		orgBus:    config.OrgBus,
+		orgResync: make(chan string, orgResyncQueueDepth),
 	}, nil
 }
 
