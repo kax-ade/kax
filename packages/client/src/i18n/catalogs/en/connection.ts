@@ -281,6 +281,7 @@ export const connection = {
     advice409: "It conflicts with something already on the relay; reload and try again",
     advice429: "Too many requests; wait a moment and retry",
     advice5xx: "The relay is unavailable; try again in a moment",
+    requestId: "Request id: {{id}}",
   },
 
   /**

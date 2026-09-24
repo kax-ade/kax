@@ -147,7 +147,9 @@ async function startApi(
   await new Promise<void>((ready, fail) => {
     const timer = setTimeout(() => fail(new Error(`cadre-api did not report listening within 60s:\n${output}`)), 60_000);
     const check = () => {
-      if (/cadre-api listening on /.test(output)) {
+      // A JSON record since #749 -- `{"level":"INFO","msg":"listening on :8788 (...)","service":"cadre-api"}`
+      // -- so the match is on the message rather than on the old `cadre-api ` line prefix.
+      if (/"msg":"listening on /.test(output)) {
         clearTimeout(timer);
         ready();
       }

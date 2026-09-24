@@ -170,7 +170,9 @@ func (r *healthReporter) lastKnown() HealthReport {
 	if r.cached != nil {
 		return *r.cached
 	}
-	return r.buildReport(StatusDown, r.orgBus())
+	// No fresh PING here: this runs under r.mu, only when a caller's deadline has already passed,
+	// and the fallback is an all-down report anyway. Found by an independent review.
+	return r.buildReport(StatusDown, r.orgBusGiven(""))
 }
 
 // runProbes runs every configured probe under its own timeout.
@@ -179,7 +181,21 @@ func (r *healthReporter) lastKnown() HealthReport {
 // disconnects mid-probe should not cancel a round trip whose result is about to be cached for
 // every other caller. The timeout is what bounds it.
 func (r *healthReporter) runProbes(_ context.Context) HealthReport {
-	return r.buildReport(r.probe(r.probes.Postgres), r.orgBus())
+	reachable := r.redisReachable()
+	report := r.buildReport(r.probe(r.probes.Postgres), r.orgBusGiven(reachable))
+	report.redis = reachable
+	return report
+}
+
+// redisReachable is the carrier's PING alone, or "" when there is no carrier to ping. Kept apart
+// from orgBus because readiness must not inherit orgBus's sticky half: `Failing` clears only when a
+// later publish lands, so one lost publish during a Redis blip would otherwise hold /ready at 503
+// on an idle deployment for as long as nobody changes an org -- paging for a cause that is gone.
+func (r *healthReporter) redisReachable() DependencyStatus {
+	if r.probes.OrgBus == nil || r.probes.OrgBusReachable == nil || !r.probes.OrgBus().Configured {
+		return ""
+	}
+	return r.probe(r.probes.OrgBusReachable)
 }
 
 // orgBus reduces the carrier's state to one of the three dependency words, or to "" when nothing
@@ -189,6 +205,11 @@ func (r *healthReporter) runProbes(_ context.Context) HealthReport {
 // late for, since an idle deployment publishes no org decisions for days and that is healthy. What
 // is observable is whether a carrier exists and whether the last thing handed to it landed.
 func (r *healthReporter) orgBus() DependencyStatus {
+	return r.orgBusGiven(r.redisReachable())
+}
+
+// orgBusGiven is orgBus with the PING's answer supplied, so one report probes Redis once.
+func (r *healthReporter) orgBusGiven(reachable DependencyStatus) DependencyStatus {
 	if r.probes.OrgBus == nil {
 		return ""
 	}
@@ -198,7 +219,7 @@ func (r *healthReporter) orgBus() DependencyStatus {
 		return StatusDisabled
 	case health.Failing:
 		return StatusDown
-	case r.probes.OrgBusReachable != nil && r.probe(r.probes.OrgBusReachable) != StatusUp:
+	case reachable != "" && reachable != StatusUp:
 		// Configured, nothing has failed to publish because nothing has been published, and the
 		// carrier is unreachable. Without this the answer would be `up`. See OrgBusReachable.
 		return StatusDown

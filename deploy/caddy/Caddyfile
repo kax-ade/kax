@@ -80,6 +80,18 @@
 	#
 	# No `request_body max_size` either. Both services cap their own bodies, and a second
 	# limit here would be one more number to drift from theirs.
+	# Readiness, one path per service (#749): 503 while Postgres or Redis is down. This is what
+	# an external uptime monitor checks and pages on -- see docs/runbooks/incident.md. `/health`
+	# stays unrouted: it is liveness, it is 200 through an outage by design, and the two services
+	# answer it with different bodies.
+	handle /ready/api {
+		rewrite * /ready
+		reverse_proxy cadre-api:8788
+	}
+	handle /ready/relay {
+		rewrite * /ready
+		reverse_proxy cadre-relay:8790
+	}
 	handle @api {
 		reverse_proxy cadre-api:8788
 	}

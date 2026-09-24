@@ -53,6 +53,12 @@ services:
       # `:8788`, not the in-process default of `127.0.0.1:8788`. The default is right for
       # a developer running the binary directly and unreachable from outside a container.
       CADRE_API_ADDR: ":8788"
+      # Structured JSON logs and the internal metrics listener (#749). The metrics port is
+      # deliberately in neither `expose:` nor `ports:` and caddy does not route it: only a
+      # container on this network -- the monitoring overlay's Prometheus -- can scrape it.
+      # See deploy/monitoring/README.md.
+      CADRE_LOG_LEVEL: ${CADRE_LOG_LEVEL:-info}
+      CADRE_METRICS_ADDR: ${CADRE_METRICS_ADDR:-:9464}
       DATABASE_URL: postgresql://cadre:${POSTGRES_PASSWORD}@postgres:5432/cadre
       # No default, deliberately, in the service as well as here: it names the schema
       # cadre-api owns and creates objects in.
@@ -139,6 +145,12 @@ services:
     expose: ["8790"]
     environment:
       CADRE_RELAY_ADDR: ":8790"
+      # Structured JSON logs and the internal metrics listener (#749). The metrics port is
+      # deliberately in neither `expose:` nor `ports:` and caddy does not route it: only a
+      # container on this network -- the monitoring overlay's Prometheus -- can scrape it.
+      # See deploy/monitoring/README.md.
+      CADRE_LOG_LEVEL: ${CADRE_LOG_LEVEL:-info}
+      CADRE_METRICS_ADDR: ${CADRE_METRICS_ADDR:-:9464}
       DATABASE_URL: postgresql://cadre:${POSTGRES_PASSWORD}@postgres:5432/cadre
       CADRE_API_DB_SCHEMA: ${CADRE_API_DB_SCHEMA:-api}
       # Pinned to cadre-api's, from the same variable, so a staging key set can never

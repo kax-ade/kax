@@ -27,6 +27,8 @@
  * detects is silence, and silence ends when the headers land.
  */
 
+import { noteServerResponse } from "./request-id.js";
+
 /**
  * How long to wait for a relay to begin answering.
  *
@@ -122,7 +124,12 @@ export function withRequestTimeout(
     }, timeoutMs);
 
     try {
-      return await fetchImpl(input, { ...init, signal: controller.signal });
+      const response = await fetchImpl(input, { ...init, signal: controller.signal });
+      // Every response through the session's fetch leaves its server request id behind for the
+      // diagnostics bundle (#749). Header only: the body belongs to the caller, and reading it here
+      // would consume it. Error bodies add theirs through relayFailure.
+      noteServerResponse(response);
+      return response;
     } catch (error) {
       /*
         Only the deadline becomes a timeout, and only when it is what actually aborted the request.

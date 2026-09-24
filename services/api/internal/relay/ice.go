@@ -89,6 +89,7 @@ func iceServersFor(config IceConfig, principalID string, now time.Time) iceServe
 	// publish a server nothing can authenticate against, and a secret with no URL has nowhere to go.
 	if config.TurnSecret != "" && config.TurnURL != "" {
 		username, credential := turnCredential(config.TurnSecret, principalID, ttl, now)
+		metricTurnCredentials.Inc()
 		urls := []string{config.TurnURL}
 		if config.TurnTLSURL != "" {
 			urls = append(urls, config.TurnTLSURL)

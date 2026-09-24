@@ -1,0 +1,27 @@
+# Alertmanager for the self-host stack (#749).
+#
+# OWNER: this pages nobody until a receiver is configured. Replace `nobody` with one of the
+# commented receivers below (or your paging tool's Alertmanager integration), then
+# `docker compose -f docker-compose.yml -f docker-compose.monitoring.yml up -d alertmanager`.
+# The runbook's section 6 has the recommended setup.
+route:
+  receiver: nobody
+  group_by: [alertname, job]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: [severity="page"]
+      receiver: nobody # OWNER: e.g. "pager"
+      repeat_interval: 1h
+
+receivers:
+  - name: nobody
+  # - name: pager
+  #   webhook_configs:
+  #     # Better Stack, Grafana OnCall, ntfy (via a bridge) and most paging tools accept this.
+  #     - url: https://example.invalid/your-alertmanager-webhook
+  #       send_resolved: true
+  # - name: pager
+  #   pagerduty_configs:
+  #     - routing_key: YOUR_EVENTS_V2_INTEGRATION_KEY

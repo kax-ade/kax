@@ -158,6 +158,7 @@ func (l *socketLimiter) admit(client string) (*socketSlot, socketRefusal) {
 		refusal = refusedPendingPerClient
 	}
 	if refusal != socketAdmitted {
+		metricSocketRefusals.Inc(refusal.String())
 		l.warnLocked(refusal, client)
 		return nil, refusal
 	}
