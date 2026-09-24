@@ -107,8 +107,13 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     std::fs::create_dir_all(path.parent().unwrap()).map_err(project::io)?;
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let data = serde_json::to_vec(value).map_err(|_| fail("STATE_WRITE", "无法保存同步状态。"))?;
-    std::fs::write(&temp, data).map_err(project::io)?;
-    std::fs::rename(temp, path).map_err(project::io)
+    // Removed on either failure, so a full disk or a failed rename leaves no `<stem>.<uuid>.tmp`
+    // behind (#755). The start-time sweep retires one a crash leaves, once it is an hour old.
+    let written = std::fs::write(&temp, data).and_then(|()| std::fs::rename(&temp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written.map_err(project::io)
 }
 pub fn load<T: DeserializeOwned>(path: &Path) -> Result<T> {
     serde_json::from_slice(&std::fs::read(path).map_err(project::io)?)

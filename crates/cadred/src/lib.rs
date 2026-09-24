@@ -191,6 +191,7 @@ pub mod executables;
 pub mod fs;
 pub mod godot_play;
 pub mod gear_zero_sync;
+pub mod harden;
 mod gear_zero_api;
 pub mod gear_zero_assets;
 pub mod ui_studio;

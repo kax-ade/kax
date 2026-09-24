@@ -146,6 +146,28 @@ async fn refuses_to_mint_an_epoch_the_protocol_would_reject() {
     assert!(err.to_string().contains("exhausted"), "{err}");
 }
 
+/// #755: a failed write must not leave `fence.json.<pid>.tmp` behind. A live `~/.cadre` had eight,
+/// one per daemon that had died or errored between `create` and `rename`. The rename is made to
+/// fail by putting a non-empty directory where the counter goes -- no platform renames a file over
+/// one -- which exercises the error return rather than a crash, the half a drop guard can cover.
+#[tokio::test]
+async fn a_failed_write_leaves_no_temp_file_behind() {
+    let options = temp_counter("failed-rename");
+    let path = options.path.clone().unwrap();
+    std::fs::create_dir_all(path.join("occupied")).expect("directory in the counter's place");
+
+    claim_writer_lease(&options).await.expect_err("renaming over a directory must fail");
+
+    let parent = path.parent().unwrap();
+    let debris: Vec<_> = std::fs::read_dir(parent)
+        .expect("list")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect();
+    assert!(debris.is_empty(), "left behind: {debris:?}");
+}
+
 #[tokio::test]
 async fn publishes_the_lease_per_machine() {
     let lease = WriterLease {

@@ -101,6 +101,12 @@ pub async fn run_up(args: &UpArgs) -> u8 {
 
     let info = handle.info();
     sink.banner(&info);
+    // What the start-time hardening of `~/.cadre` changed (#755) -- here, because this sink is the
+    // only route to `daemon.log` a detached daemon has.
+    for line in handle.hardening_log() {
+        let level = if line.warning { LogLevel::Warn } else { LogLevel::Info };
+        sink.write(level, "cadred", &line.message);
+    }
     // This start succeeded, so an earlier failure's report must not be left for the next reader.
     crate::error_file::clear_daemon_error_file(&state_dir);
     println!("cadre daemon listening on {}", info.url);
