@@ -93,6 +93,30 @@ type Listener = Arc<dyn Fn(&[u8]) + Send + Sync>;
 /// Subscribers, by the id `on_data` hands back through its [`Subscription`].
 type Listeners = Arc<Mutex<Vec<(u64, Listener)>>>;
 
+/// The most a terminal holds for a subscriber that has not arrived yet. See [`Backlog`].
+///
+/// The gap it covers is the one between `spawn_pty` returning and its caller's first `on_data` —
+/// microseconds in the daemon — so this is sized to be generous for a burst of start-up output
+/// rather than to be scrollback. When it overflows the **oldest** bytes go, the same choice the
+/// daemon's ring makes: what a late viewer needs is the current screen, not the first line.
+const BACKLOG_LIMIT: usize = 64 * 1024;
+
+/// Bytes read before anybody subscribed, held for the **first** subscriber (issue #735).
+///
+/// The reader thread starts inside [`spawn_pty`], so a child that writes at once — `echo`, a shell
+/// prompt, a CLI that fails on start-up — can be read before the caller has had a chance to call
+/// `on_data`. Dispatching those bytes to an empty listener list dropped them, and every caller in
+/// the tree subscribes after the spawn returns (the daemon's `PtyBridge` included), so the loss was
+/// a product bug that CI saw as a flaky test.
+///
+/// `Some` until the first subscription and `None` for ever after: once somebody has listened,
+/// replay to later viewers is the daemon ring's job, and holding a second copy here would double it.
+///
+/// **The lock is also the dispatch turn.** The reader holds it across a whole chunk's dispatch, and
+/// the first `on_data` holds it while it hands the backlog over, so a chunk is either in the backlog
+/// or dispatched live — never both, never neither, never ahead of the backlog.
+type Backlog = Arc<Mutex<Option<Vec<u8>>>>;
+
 /// What to launch, and in what terminal.
 #[derive(Clone, Debug)]
 pub struct SpawnPtyOptions {
@@ -302,6 +326,14 @@ pub struct PtyProcess {
     writer: Arc<Mutex<Box<dyn std::io::Write + Send>>>,
     listeners: Listeners,
     next_listener: AtomicU64,
+    /// See [`Backlog`].
+    backlog: Backlog,
+    /// `true` while [`Self::backlog`] may still be `Some`. Read before the backlog lock is taken
+    /// so that a subscription made from inside a listener — on the reader thread, which is holding
+    /// that lock for the dispatch — never tries to take it: a listener can only be running once the
+    /// backlog has been handed over, and this is cleared in the same critical section as the
+    /// handover.
+    backlog_open: AtomicBool,
     /// Published size, updated by `resize` and read by `cols`/`rows`.
     ///
     /// Read back through `MasterPty::get_size` would be the more faithful "ask the process"; it is
@@ -326,6 +358,19 @@ impl std::fmt::Debug for PtyProcess {
     }
 }
 
+impl PtyProcess {
+    /// The guard `on_data` hands back: dropping it removes listener `id`.
+    fn subscription(&self, id: u64) -> Subscription {
+        let for_drop = Arc::clone(&self.listeners);
+        Subscription::new(move || {
+            for_drop
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|(other, _)| *other != id);
+        })
+    }
+}
+
 impl PtyChannel for PtyProcess {
     fn cols(&self) -> u16 {
         self.cols.load(Ordering::Relaxed)
@@ -341,18 +386,31 @@ impl PtyChannel for PtyProcess {
 
     fn on_data(&self, listener: DataListener) -> Subscription {
         let id = self.next_listener.fetch_add(1, Ordering::SeqCst);
-        let listeners = Arc::clone(&self.listeners);
-        listeners
+        let listener: Listener = Arc::from(listener);
+        // The first subscriber takes what the reader has held for it (see [`Backlog`]). The backlog
+        // lock is held from the take until the backlog has been delivered, so the reader cannot
+        // dispatch a newer chunk to this listener ahead of the older bytes.
+        if self.backlog_open.load(Ordering::SeqCst) {
+            let mut backlog =
+                self.backlog.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(held) = backlog.take() {
+                self.backlog_open.store(false, Ordering::SeqCst);
+                self.listeners
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((id, Arc::clone(&listener)));
+                if !held.is_empty() {
+                    listener(&held);
+                }
+                drop(backlog);
+                return self.subscription(id);
+            }
+        }
+        self.listeners
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((id, Arc::from(listener)));
-        let for_drop = Arc::clone(&self.listeners);
-        Subscription::new(move || {
-            for_drop
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .retain(|(other, _)| *other != id);
-        })
+            .push((id, listener));
+        self.subscription(id)
     }
 
     fn write(&self, data: &[u8]) -> bool {
@@ -488,6 +546,7 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
         .map_err(|e| std::io::Error::other(e.to_string()))?;
 
     let listeners: Listeners = Arc::new(Mutex::new(Vec::new()));
+    let backlog: Backlog = Arc::new(Mutex::new(Some(Vec::new())));
     let paused = Arc::new((Mutex::new(false), Condvar::new()));
     let exited = Arc::new(AtomicBool::new(false));
 
@@ -498,6 +557,8 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
         writer: Arc::clone(&writer),
         listeners: Arc::clone(&listeners),
         next_listener: AtomicU64::new(0),
+        backlog: Arc::clone(&backlog),
+        backlog_open: AtomicBool::new(true),
         cols: AtomicU16::new(options.cols),
         rows: AtomicU16::new(options.rows),
         paused: Arc::clone(&paused),
@@ -553,6 +614,19 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
                             let _ = writer.write_all(DSR_REPLY);
                             let _ = writer.flush();
                         }
+                        // The dispatch turn (see [`Backlog`]): held across the whole chunk, so the
+                        // first subscriber's backlog handover cannot interleave with it. Until then
+                        // the chunk is held rather than handed to an empty list (issue #735).
+                        let mut turn =
+                            backlog.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if let Some(held) = turn.as_mut() {
+                            held.extend_from_slice(&buf[..n]);
+                            if held.len() > BACKLOG_LIMIT {
+                                let excess = held.len() - BACKLOG_LIMIT;
+                                held.drain(..excess);
+                            }
+                            continue;
+                        }
                         // Cloned out of the lock before dispatch: a listener that re-subscribes (or
                         // unsubscribes) from inside its own callback would otherwise deadlock, and
                         // the daemon's ring does exactly that when it drops a viewer mid-chunk.
@@ -565,6 +639,7 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
                         for listener in snapshot {
                             listener(&buf[..n]);
                         }
+                        drop(turn);
                     }
                 }
             };
@@ -688,6 +763,67 @@ mod tests {
         assert!(text.contains("cadre-pty-ok"), "the PTY produced {text:?}");
     }
 
+    /// **Issue #735.** Bytes the child wrote before anybody subscribed reach the first subscriber.
+    ///
+    /// The test above subscribes a few microseconds after `spawn_pty` returns, and on Linux the
+    /// child regularly won that race: `echo` wrote, the reader thread read it, dispatched it to an
+    /// empty listener list, and the marker was gone before `on_data` attached. The daemon's own
+    /// `PtyBridge` subscribes in the same order, so a fast child's first output — a shell prompt, a
+    /// CLI that fails on start-up — was lost there too.
+    ///
+    /// Here the race is not left to chance: the subscription is taken only after the child has
+    /// exited **and** (off Windows) the reader has reported the end of the stream, so every byte
+    /// the child wrote has already been read by the time anybody listens. Without the
+    /// pre-subscription backlog this is red on every run, on every platform.
+    #[tokio::test]
+    async fn bytes_written_before_the_first_subscription_reach_the_first_subscriber() {
+        let (ended_tx, ended_rx) = std::sync::mpsc::channel::<()>();
+        let ended_tx = Mutex::new(ended_tx);
+        let mut options = echo();
+        options.on_reader_end = Some(ReaderEndSink::new(move |_| {
+            let _ = ended_tx.lock().expect("sender").send(());
+        }));
+        let handle = spawn_pty(&options).expect("a PTY and a shell");
+        let exit = tokio::time::timeout(std::time::Duration::from_secs(10), handle.wait())
+            .await
+            .expect("the child must exit");
+        assert_eq!(exit.exit_code, 0);
+        // On Unix the child's exit closes the last slave descriptor, so the read loop ends on its
+        // own and says so; waiting for that proves the bytes were read before the subscription.
+        // On Windows the read ends only with the pseudoconsole (see the #222 test below), so a
+        // settle delay stands in for it.
+        if cfg!(windows) {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        } else {
+            tokio::task::spawn_blocking(move || {
+                ended_rx.recv_timeout(std::time::Duration::from_secs(10))
+            })
+            .await
+            .expect("join")
+            .expect("the reader must report the end of the stream");
+        }
+
+        let seen = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sink = Arc::clone(&seen);
+        let _sub = handle.channel().on_data(Box::new(move |chunk| {
+            sink.lock().unwrap().extend_from_slice(chunk);
+        }));
+        let text = String::from_utf8_lossy(&seen.lock().unwrap()).into_owned();
+        assert!(
+            text.contains("cadre-pty-ok"),
+            "output written before the first subscription was dropped; the subscriber got {text:?}"
+        );
+
+        // …and exactly once: a second subscriber is a later viewer, not a replay target. Replay to
+        // late viewers is the daemon ring's job, and a second copy here would double it.
+        let again = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sink = Arc::clone(&again);
+        let _second = handle.channel().on_data(Box::new(move |chunk| {
+            sink.lock().unwrap().extend_from_slice(chunk);
+        }));
+        assert!(again.lock().unwrap().is_empty(), "the backlog was delivered twice");
+    }
+
     /// An **interactive** shell, which reads its commands from the PTY rather than from argv.
     fn interactive_shell() -> SpawnPtyOptions {
         let (file, args) = if cfg!(windows) {
@@ -748,10 +884,14 @@ mod tests {
         let sub = channel.on_data(Box::new(move |_| {
             seen.fetch_add(1, Ordering::SeqCst);
         }));
+        // The first subscriber is handed the pre-subscription backlog inside `on_data` (issue
+        // #735), so it may already have fired once by here. What must hold is that nothing
+        // arrives *after* the drop.
         drop(sub);
+        let at_drop = count.load(Ordering::SeqCst);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(30), handle.wait()).await;
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        assert_eq!(count.load(Ordering::SeqCst), 0, "an unsubscribed listener still fired");
+        assert_eq!(count.load(Ordering::SeqCst), at_drop, "an unsubscribed listener still fired");
     }
 
     #[tokio::test]

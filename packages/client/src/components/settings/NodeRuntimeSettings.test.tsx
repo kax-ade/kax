@@ -58,7 +58,25 @@ function daemonStub(): LocalDaemon {
   } as unknown as LocalDaemon;
 }
 
-function mount(overrides: Partial<Controller> = {}, daemon: LocalDaemon | null = daemonStub()) {
+/**
+ * **Returns once the local daemon has answered, and issue #735 is why.**
+ *
+ * `LocalDaemonProvider` mounts with no status and learns `running` from its first probe. The section
+ * re-reads on that edge (the first effect in `NodeRuntimeSettings` depends on the daemon's state)
+ * and clears its snapshot while it does, so for one round trip **every row is unmounted**. When the
+ * first read landed before the edge, a case could see the resolved section, pass a `waitFor` on one
+ * radio, and then find `radio("bundled")` gone on the very next line: `Cannot read properties of
+ * null (reading 'disabled')`, on `main` at 72ceb801. #688 fixed a different race in this file.
+ *
+ * The edge happens exactly once per mount (the status stays `running`), and it is the second call
+ * of `readMachineNode`, so waiting for that call puts every assertion after the only blank the
+ * section will have. With no local daemon there is no edge and nothing to wait for.
+ */
+async function daemonAnswered(reads: unknown) {
+  await waitFor(() => { expect(reads).toHaveBeenCalledTimes(2); });
+}
+
+async function mount(overrides: Partial<Controller> = {}, daemon: LocalDaemon | null = daemonStub()) {
   const store = createSessionStore();
   store.getState().setMachines([
     { machineId: "local", name: "This machine", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" },
@@ -76,6 +94,7 @@ function mount(overrides: Partial<Controller> = {}, daemon: LocalDaemon | null =
       </LocalDaemonProvider>
     </AppProvider>,
   );
+  if (daemon !== null) await daemonAnswered(controller.readMachineNode);
   return controller;
 }
 
@@ -87,7 +106,7 @@ const radio = (source: "system" | "custom" | "bundled") =>
 
 describe("the Node runtime section", () => {
   it("says which Node is in use and where it came from", async () => {
-    mount();
+    await mount();
     expect((await status()).textContent).toBe("Using the system Node v22.12.0 at /opt/homebrew/bin/node");
     // Nothing configured, so System is the selected row (design 2026-09-06 §4.1).
     await waitFor(() => { expect(radio("system").checked).toBe(true); });
@@ -116,7 +135,7 @@ describe("the Node runtime section", () => {
     never appears still fails the case, and fails it saying the same thing.
   */
   it("says that nothing was found, and puts the daemon's reason on the System row", async () => {
-    mount({ readMachineNode: vi.fn(async () => snapshot(NOTHING)) });
+    await mount({ readMachineNode: vi.fn(async () => snapshot(NOTHING)) });
     expect((await status()).textContent).toBe("Node.js was not found on this machine.");
     // The resolver's own sentence, verbatim and on the row it is about — not a sentence composed
     // here, and no longer buried in a list of evidence below the field.
@@ -125,7 +144,7 @@ describe("the Node runtime section", () => {
   });
 
   it("names a configured path that cannot be used, keeps Custom selected, and shows what runs instead", async () => {
-    mount({ readMachineNode: vi.fn(async () => snapshot(BROKEN_CONFIGURED)) });
+    await mount({ readMachineNode: vi.fn(async () => snapshot(BROKEN_CONFIGURED)) });
     expect((await status()).textContent).toBe("Using the system Node v22.12.0 at /opt/homebrew/bin/node");
     expect(await screen.findByText("is Node v18.20.4; v22 or newer is needed")).toBeDefined();
     expect((await field()).value).toBe("/old/nvm/node");
@@ -143,10 +162,9 @@ describe("the Node runtime section", () => {
 
   it("saves the typed path with the token from the read", async () => {
     const user = userEvent.setup();
-    let controller!: Controller;
-    // Finish the daemon's initial status/read effects before typing: the status
+    // `mount` finishes the daemon's initial status/read effects before typing: the status
     // transition replaces the first input, leaving userEvent holding a detached node.
-    await act(async () => { controller = mount(); });
+    const controller = await mount();
     await user.type(await field(), "/usr/local/bin/node");
     // Nineteen keystrokes, each of which yields to the event loop: on a loaded CI runner the
     // default one-second window is not always enough, and the failure then reads as the field
@@ -171,7 +189,7 @@ describe("the Node runtime section", () => {
    */
   it("writes null when System is chosen, carrying the token from the last answer", async () => {
     const user = userEvent.setup();
-    const controller = mount({ readMachineNode: vi.fn(async () => snapshot(BROKEN_CONFIGURED)) });
+    const controller = await mount({ readMachineNode: vi.fn(async () => snapshot(BROKEN_CONFIGURED)) });
     await waitFor(() => { expect(radio("custom").checked).toBe(true); });
     await user.click(radio("system"));
     await waitFor(() => { expect(controller.writeMachineNode).toHaveBeenLastCalledWith("local", null, "v1"); });
@@ -187,7 +205,7 @@ describe("the Node runtime section", () => {
   it("writes the managed path when Bundled is chosen", async () => {
     const user = userEvent.setup();
     const withBoth = { ...SYSTEM, managed: MANAGED.managed };
-    const controller = mount({ readMachineNode: vi.fn(async () => snapshot(withBoth)) });
+    const controller = await mount({ readMachineNode: vi.fn(async () => snapshot(withBoth)) });
     await waitFor(() => { expect(radio("bundled").disabled).toBe(false); });
     await user.click(radio("bundled"));
     await waitFor(() => {
@@ -212,7 +230,7 @@ describe("the Node runtime section", () => {
       configured: { path: MANAGED.managed!.path, version: "22.12.0", error: null },
       managed: MANAGED.managed,
     };
-    mount({ readMachineNode: vi.fn(async () => snapshot(withBoth)) });
+    await mount({ readMachineNode: vi.fn(async () => snapshot(withBoth)) });
     await waitFor(() => { expect(radio("bundled").checked).toBe(true); });
     expect((await field()).value).toBe("");
   });
@@ -229,7 +247,7 @@ describe("the Node runtime section", () => {
     const user = userEvent.setup();
     let settle: ((value: MachineNodeSnapshot) => void) | undefined;
     const withBoth = { ...SYSTEM, managed: MANAGED.managed };
-    mount({
+    await mount({
       readMachineNode: vi.fn(async () => snapshot(withBoth)),
       writeMachineNode: vi.fn(() => new Promise<MachineNodeSnapshot>((resolve) => { settle = resolve; })),
     });
@@ -250,7 +268,7 @@ describe("the Node runtime section", () => {
   it("returns the selection to the machine's own state when a write fails", async () => {
     const user = userEvent.setup();
     const withBoth = { ...SYSTEM, managed: MANAGED.managed };
-    mount({
+    await mount({
       readMachineNode: vi.fn(async () => snapshot(withBoth)),
       writeMachineNode: vi.fn(async () => { throw new Error("the daemon refused"); }),
     });
@@ -271,7 +289,7 @@ describe("the Node runtime section", () => {
    * a newer bundled Node once an older one was on disk.
    */
   it("offers an update when the installed bundled Node is not the version CADRE ships", async () => {
-    mount({
+    await mount({
       readMachineNode: vi.fn(async () =>
         snapshot({ ...SYSTEM, managed: MANAGED.managed, managedVersion: "22.20.0" })),
     });
@@ -279,7 +297,7 @@ describe("the Node runtime section", () => {
   });
 
   it("offers nothing on the Bundled row once it holds the version CADRE ships", async () => {
-    mount({ readMachineNode: vi.fn(async () => snapshot({ ...SYSTEM, managed: MANAGED.managed })) });
+    await mount({ readMachineNode: vi.fn(async () => snapshot({ ...SYSTEM, managed: MANAGED.managed })) });
     // Await the resolved section first: the rows do not exist until the read lands, so a `waitFor`
     // on the radio itself dereferences `null` rather than waiting for it.
     await status();
@@ -290,7 +308,7 @@ describe("the Node runtime section", () => {
   /** The file explorer the field never had: it fills the box and commits nothing by itself. */
   it("browses this machine for a Node, and leaves saving to the reader", async () => {
     const user = userEvent.setup();
-    const controller = mount();
+    const controller = await mount();
     await user.click(await screen.findByLabelText("browse this machine for a Node.js executable"));
     // `PathPicker` browses the machine over the protocol; its own suite owns the tree. What this
     // owns is that the button opens it and that opening it changed nothing.
@@ -300,7 +318,7 @@ describe("the Node runtime section", () => {
 
   it("downloads on request, then shows the managed Node in use and offers no second download", async () => {
     const user = userEvent.setup();
-    const controller = mount({ readMachineNode: vi.fn(async () => snapshot(NOTHING)) });
+    const controller = await mount({ readMachineNode: vi.fn(async () => snapshot(NOTHING)) });
     await user.click(await screen.findByLabelText("download node runtime"));
     await waitFor(() => { expect(controller.installMachineNode).toHaveBeenCalledWith("local"); });
     await waitFor(() => {
@@ -313,7 +331,7 @@ describe("the Node runtime section", () => {
 
   it("reports the daemon's refusal of a download verbatim", async () => {
     const user = userEvent.setup();
-    mount({
+    await mount({
       readMachineNode: vi.fn(async () => snapshot(NOTHING)),
       installMachineNode: vi.fn(async () => { throw new Error("Node.js could not be installed: node-v22.12.0-linux-x64.tar.gz did not match its published SHA-256"); }),
     });
@@ -342,10 +360,10 @@ describe("the Node runtime section", () => {
         </LocalDaemonProvider>
       </AppProvider>,
     );
+    // Let the daemon's `undefined -> running` edge happen first: it re-reads too (see `mount`), and
+    // that read is not the one under test.
+    await daemonAnswered(reads);
     expect((await status()).textContent).toBe("Node.js was not found on this machine.");
-    // Let the daemon status poll settle: its `undefined -> running` edge re-reads too, as the
-    // machine-name field's does, and that read is not the one under test.
-    await new Promise((resolve) => setTimeout(resolve, 50));
     const before = reads.mock.calls.length;
 
     // The same resolution landing on the row is not news.
@@ -411,7 +429,7 @@ describe("the Node runtime section", () => {
   });
 
   it("renders nothing without a local daemon, or while the daemon has not answered", async () => {
-    mount({}, null);
+    await mount({}, null);
     expect(screen.queryByTestId("node-runtime-settings")).toBeNull();
   });
 });
