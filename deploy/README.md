@@ -866,11 +866,50 @@ Two things it cannot check for you:
 
 ### The drill: what was actually exercised
 
-> **Re-run status: not yet run against the Go stack.** The most recent complete drill was
-> **2026-08-14**, against the TypeScript relay image this stack no longer builds, and it did
-> not include the writer-shutdown assertion below. Everything since the Go port is
-> **unverified end to end** - the row of boxes at the end of this section is the honest state
-> of it. `deploy-drill.yml` (`workflow_dispatch`) is the run that closes it.
+> **Re-run status: run against the Go stack on 2026-09-24, with archive storage off.**
+> `deploy-drill.yml` run [36047613222] passed on `hnd-runner-01`, 86 seconds, Docker 29.1.3,
+> Compose v5.5.1. It covers the writer shutdown, the dump, the restore, the point-in-time
+> assertion and the checksum refusal. It does **not** cover the object store, because the
+> MinIO image the compose file pins cannot be pulled any more - see
+> [issue #782](https://github.com/AlayaGear/gear-cadre/issues/782). The most recent drill that
+> covered MinIO was **2026-08-14**, against the TypeScript relay image this stack no longer
+> builds. That half is unverified against the Go images.
+
+[36047613222]: https://github.com/AlayaGear/gear-cadre/actions/runs/36047613222
+
+What the 2026-09-24 run proved, from its log:
+
+- **The writer guard, against real containers.** With the stack up, a `docker` shim made
+  `restore.sh`'s own `compose stop cadre-api` a no-op. The script stopped `cadre-relay`,
+  `cadre-api` and `caddy`, asked `compose ps --status running --status restarting`, and
+  refused:
+  ```
+  restore: stopping cadre-relay cadre-api and caddy
+  restore: postgres writers are still up after 'compose stop cadre-relay cadre-api':cadre-api.
+  ```
+  It exits non-zero, names the service that is still up, and never reaches the drop - the
+  database still had both rows afterwards. This is the defect from #744 failing closed; the
+  pre-fix script restored instead, having asked `compose ps -q relay`.
+- **The point-in-time assertion.** A table seeded before the backup, a row written after it -
+  `1|before-the-backup` and `2|after-the-backup` - and after `restore.sh`:
+  ```
+  cadre_drill after the restore: 1:before-the-backup
+  ```
+  The post-backup row is gone, so the restore replaced the database with the dump rather than
+  merely appearing to.
+- **Checksum refusal.** One byte appended to `postgres.dump` produced
+  `restore: postgres.dump checksum mismatch (manifest 90d550a7..., file 35a23d43...)` before
+  anything was stopped, and the missing-service case is covered too: `backup.sh` reported
+  `no minio service in this project - skipping object store (archives are off)`.
+- **Idempotence.** A second `restore.sh` against the same directory converged.
+- **No host ports.** The first step asserts the rendered project publishes none, which is what
+  makes the drill safe on the shared fleet.
+
+Two things to know about how this drill differs from a production restore. It ran with **no
+object store** (archive storage off, all three `S3_*` unset) and therefore did not restore
+`miniodata` or read an archive back out; and it used `docker-compose.drill.yml`, which strips
+every published host port. Neither changes what the Postgres half proves, and both are
+properties of the drill, not of `restore.sh`.
 
 The 2026-08-14 run, on Docker 29.5.2 against a throwaway `cadre-drill` compose project using
 the production `relay.Dockerfile` image. Seeded a registered user, a device, a provisioned
@@ -976,10 +1015,13 @@ and the post-backup row is still there afterwards; the pre-#744 script restored 
 - [x] `deploy/restore.test.sh` passes, and fails against the pre-#744 `restore.sh` (26 of its
       33 assertions) - including a writer that survives `compose stop`, running or
       restarting.
-- [ ] The full `deploy-drill.yml` job has been dispatched and is green. **Not yet run.**
-- [ ] A backup -> mutate -> restore drill against the Go images, on a real host, with the
-      post-backup row confirmed gone and (with an archive in the stack) a transcript decrypted
-      back out of the restored object store. **Not yet run since the Go port.**
+- [x] `deploy-drill.yml` dispatched and green: run 36047613222, 2026-09-24.
+- [x] A backup -> mutate -> restore drill against the Go images, on a real host, with the
+      post-backup row confirmed gone. Recorded above.
+- [ ] **The object-store half of the drill, since the Go port.** No run since 2026-08-14 can
+      include it: the MinIO image is unpullable (#782), so the drill runs archive storage off.
+      That also means the "decrypt a transcript back out of the restored object store" leg is
+      unexercised against the Go images. **Not done, and blocked on #782.**
 
 ### Archive key material: what a backup of these volumes cannot give you
 
