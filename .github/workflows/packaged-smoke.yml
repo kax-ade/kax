@@ -32,8 +32,6 @@ name: Packaged smoke
 # to a real daemon - and the script refuses to run when it is taken. Hosted images are clean and
 # destroyed afterwards. The cost is one short macOS job (10x) and one Windows job (2x) per release.
 on:
-  push:
-    branches: [ci/platform-matrix-754] # TEMPORARY: prove the legs before the PR; dropped before merge
   schedule:
     - cron: '41 9 * * *'
   workflow_dispatch:
