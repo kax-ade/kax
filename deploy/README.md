@@ -400,6 +400,7 @@ The rest are required only in the mode that uses them:
 
 | Variable | Required when |
 | --- | --- |
+| `ALTCHA_HMAC_KEY`, `CADRE_API_REQUIRE_EMAIL_VERIFICATION=true`, `EMAIL_TRANSPORT=smtp`, an `https://` `WEB_BASE_URL` | `CADRE_API_DEPLOYMENT=public` — see "A public deployment" below |
 | `EMAIL_TRANSPORT` | `CADRE_API_REQUIRE_EMAIL_VERIFICATION=true` — you have to say where verification mail goes |
 | `SMTP_URL`, `EMAIL_FROM` | `EMAIL_TRANSPORT=smtp` (the default `cadre-relay@localhost` is undeliverable) |
 | `TURN_SECRET` | `TURN_URL` is set — and vice versa; half a pair issues no TURN credentials at all |
@@ -415,6 +416,35 @@ relay's `ACCESS_TOKEN_TTL=1h` used to reach the token signer as `NaN`, and the G
 refuses it by name. A value that is set is checked even when the feature it belongs to is
 off, and secrets are used exactly as given: nothing is trimmed, because the `TURN_SECRET`
 the relay signs with has to be byte-identical to the one compose hands coturn.
+
+### A public deployment
+
+Registration is open: anyone who can reach `POST /auth/register` can create an account.
+That is fine on a team's own relay and not on one strangers can reach, so
+`CADRE_API_DEPLOYMENT` says which this is. `.env.example` ships **`public`**, and in that
+mode `cadre-api` refuses to start unless open registration is guarded:
+
+- **ALTCHA** (`ALTCHA_HMAC_KEY`): every registration carries a proof of work.
+- **Email verification** (`CADRE_API_REQUIRE_EMAIL_VERIFICATION=true`) over **real SMTP**
+  (`EMAIL_TRANSPORT=smtp`, `SMTP_URL`, `EMAIL_FROM`). `console` is refused: it prints live
+  verification links to the service log, where nobody signing up can read them and anybody
+  reading the log can.
+- An **`https://`** `WEB_BASE_URL`, since that is the origin of the verification link.
+
+So a fresh copy of `.env.example` will not boot until you have generated the key and named
+a mail server; the refusal lists what is missing. `WEB_BASE_URL` must also name the real
+host: `example.com`-style placeholders and `localhost` are refused in public mode. The
+switch changes no behaviour on its own. Unset, it is `private`, and `docker-compose.yml`
+does not default it, so an existing `.env` keeps the behaviour it had. The startup line
+prints the mode (`deployment=public`).
+
+For a private deployment with no mail server, set `CADRE_API_DEPLOYMENT=private` *and* put
+the two mail lines back to `CADRE_API_REQUIRE_EMAIL_VERIFICATION=false` and
+`EMAIL_TRANSPORT=console`: the template turns verification on for the public case.
+
+Independent of the switch and always on: the request limiter
+(`rate-limit-store=redis` when Redis is configured, so the limit holds across replicas)
+and the relay's per-address socket cap (`sockets=`). See `.env.example` for both.
 
 ### The browser UI
 
@@ -1015,6 +1045,23 @@ Set `STUN_URL`, `TURN_URL`, optional `TURN_TLS_URL`, `TURN_SECRET`, and
 Open UDP/TCP `3478` and the coturn relay range `49160-49200` on the host. For
 cloud hosts with 1:1 NAT, set `external-ip=<PUBLIC_IP>/<PRIVATE_IP>` in
 `coturn/turnserver.conf`.
+
+`coturn/turnserver.conf` bounds what a signed-in user can take: `user-quota` (allocations
+per account or machine -- coturn strips the credential's timestamp before counting, so
+fetching fresh credentials does not reset it), `max-bps` (per-session bandwidth), an
+optional `bps-capacity` for the whole host, and `total-quota`, which is a capacity cap sized
+to the 41-port relay range. **For a public deployment, widen `min-port`/`max-port` (and the
+firewall rule above) and raise `total-quota` with it**: 41 ports is a handful of heavy users.
+
+It also refuses to relay to private, link-local, CGNAT, metadata and NAT64 addresses and
+turns off TCP relaying, because coturn runs with `network_mode: host` and would otherwise
+let any signed-in user reach the host's internal network through it. This means
+`external-ip` **must** be set on a NAT'd cloud host (TURN does not work for outside clients
+without it anyway). A deployment whose peers only reach each other over a LAN or an overlay
+may need to comment out the matching `denied-peer-ip` range, or add an `allowed-peer-ip`.
+
+The file is bind-mounted into every deployment, so these limits apply on the next
+`docker compose up` regardless of `CADRE_API_DEPLOYMENT`.
 
 `TURN_TLS_URL` is still the odd one out: the relay will hand it to clients if you set it,
 but nothing in this stack serves it. See

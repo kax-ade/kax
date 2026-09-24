@@ -73,6 +73,9 @@ services:
       # the desktop app opens are built from it, so an unset value is fatal whenever
       # email verification is on.
       WEB_BASE_URL: ${WEB_BASE_URL}
+      # public/private (see .env.example). No default here on purpose: an existing
+      # deployment keeps the behaviour it had until its own .env says `public`.
+      CADRE_API_DEPLOYMENT: ${CADRE_API_DEPLOYMENT:-}
       ALTCHA_HMAC_KEY: ${ALTCHA_HMAC_KEY:-}
       CADRE_API_REQUIRE_EMAIL_VERIFICATION: ${CADRE_API_REQUIRE_EMAIL_VERIFICATION}
       EMAIL_TRANSPORT: ${EMAIL_TRANSPORT}
