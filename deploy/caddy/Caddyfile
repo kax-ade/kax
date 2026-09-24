@@ -10,6 +10,17 @@
 # socket. Traefik's label-based discovery does, and handing the internet-facing container
 # root-equivalent control of the daemon to save a few lines of routing config is a bad trade.
 
+# Optional pieces, imported by glob so that none of them has to exist (#748). A glob that
+# matches nothing is a warning, not an error, so the default stack mounts nothing here and
+# this file behaves exactly as it did. docker-compose.turn-tls.yml mounts the two files in
+# caddy/turn-tls/: a global option that accepts the PROXY protocol from its SNI edge, and a
+# site block that makes caddy obtain and renew the TURN name's certificate for coturn.
+{
+	import /etc/caddy/global.d/*.caddy
+}
+
+import /etc/caddy/sites.d/*.caddy
+
 {$CADRE_RELAY_DOMAIN} {
 	# Empty by default, and that default is the production path: with no `tls` directive
 	# Caddy provisions a publicly-trusted certificate over ACME for the name above.
