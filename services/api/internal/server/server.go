@@ -91,6 +91,9 @@ type RateLimit struct {
 	// Trust decides whether `X-Forwarded-For` may name the bucket. **Zero trusts nothing**, and
 	// that default is a security decision rather than an omission: see ratelimit.Trust.
 	Trust ratelimit.Trust
+	// Shared moves the counters to Redis so the limit holds across replicas. Zero counts per
+	// process. See internal/ratelimit/redis.go.
+	Shared ratelimit.Shared
 	// Now is a seam for tests. Nil reads the wall clock.
 	Now func() time.Time
 }
@@ -220,6 +223,7 @@ func New(config Config) http.Handler {
 		CredentialPaths: CredentialPaths,
 		Exempt:          ExemptPaths,
 		Trust:           config.RateLimit.Trust,
+		Shared:          config.RateLimit.Shared,
 		Now:             config.RateLimit.Now,
 	}).Wrap(mux)
 }
