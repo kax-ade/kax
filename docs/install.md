@@ -255,7 +255,7 @@ Nothing links `cadre` into your `PATH`. Define a wrapper, from inside the checko
 $ CADRE_REPO=$(pwd)
 $ cadre() { "$CADRE_REPO/crates/target/debug/cadre" "$@"; }
 $ cadre --version
-cadre <version> (protocol <n>, <os> native)
+cadre <version> (commit <sha>, protocol <n>, <os> native)
 ```
 
 `crates/target/debug/cadre` is also the first place a development build of the desktop app looks
@@ -276,7 +276,7 @@ to stderr. The surface:
 
 | Command | What it does |
 | --- | --- |
-| `cadre --version` | `cadre <v> (protocol <v>, <os> native)`, the line to quote in a bug report. |
+| `cadre --version` | `cadre <v> (commit <sha>, protocol <v>, <os> native)`, the line to quote in a bug report. |
 | `cadre up [--port n] [--no-mirror] [--state-dir p]` | The engine, in the foreground. |
 | `cadre daemon start\|stop\|restart\|status\|logs` | Detached engine lifecycle. Every verb takes `--json`; `logs` takes `--lines` and `--follow`. **Nothing supervises an engine started this way.** |
 | `cadre daemon mirror [on\|off]` | Read or set whether the engine mirrors Claude and Codex conversations you started in your own terminal (read-only). On by default. It applies to the next engine start. |

@@ -361,7 +361,7 @@ the fields at `255.255.65535`, which the same test enforces.
 
 ### Reading it back
 
-- `cadre --version` → `cadre <version> (protocol <version>, <os> native)` — the third
+- `cadre --version` → `cadre <version> (commit <short sha>, protocol <version>, <os> native)` — the commit is the source revision the build was made from (absent for a build outside a git checkout); the last
   field names the platform the binary was built for; there is no Node under it
 - Desktop app → **Settings → About**
 - A running daemon → `cadre daemon status`, or the **Local daemon** block in
