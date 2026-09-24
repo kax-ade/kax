@@ -47,16 +47,16 @@ pnpm --filter @cadre/client test:packaged
 
 Everything above runs the bundle in Chromium behind an HTTP server, which cannot see the
 packaging layer at all: assets embedded in the executable and served over `tauri://`, the
-Content-Security-Policy arriving as a response header with Tauri's own nonces, and the engine
-living beside the binary as a `bundle.resources` payload. Those break independently, and
-have — the first run of this spec found that the installed app could not execute its engine
-at all.
+Content-Security-Policy arriving as a response header with Tauri's own nonces, and the `cadre`
+engine living beside the app as a bundled sidecar. Those break independently, and have — the
+first run of this spec found that the installed app could not execute its engine at all (the Node
+engine it had then has since been replaced by the Rust sidecar).
 
 It needs an installed artifact, so it is **not** part of `test:e2e`:
 
 ```bash
 pnpm --filter @cadre/client tauri build
-"packages/client/src-tauri/target/release/bundle/nsis/Gear Cadre_0.1.0_x64-setup.exe" /S
+"packages/client/src-tauri/target/release/bundle/nsis/Gear Cadre_<version>_x64-setup.exe" /S
 pnpm --filter @cadre/client test:packaged
 ```
 

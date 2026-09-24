@@ -107,9 +107,9 @@ From the `.AppImage`, the binary is inside the image. Mount it, run it from ther
 delete the image:
 
 ```sh
-./Gear_Cadre_*.AppImage --appimage-mount &   # prints the mount point, e.g. /tmp/.mount_GearCaXXXX
+./Gear.Cadre_*.AppImage --appimage-mount &   # prints the mount point, e.g. /tmp/.mount_GearCaXXXX
 /tmp/.mount_GearCaXXXX/usr/bin/cadre uninstall --purge
-kill %1 && rm Gear_Cadre_*.AppImage
+kill %1 && rm Gear.Cadre_*.AppImage
 ```
 
 The webview data is under `~/.local/share/dev.cadre.desktop` and `~/.cache/dev.cadre.desktop`.

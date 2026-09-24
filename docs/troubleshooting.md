@@ -116,15 +116,14 @@ Which enrolment depends on which file: a binding comes back with
 `cadre login <relay-url> --key <auth-key>`, `user.json` with the device flow,
 `cadre login <relay-url>`.
 
-### Node is too old or not found
+### A plugin says Node is too old or not found
 
-```
-hint: Install Node.js 22 or newer, or set CADRE_NODE to a specific node executable.
-```
-
-The daemon needs Node ≥ 22; `CADRE_NODE` pins a specific executable when your PATH finds
-the wrong one. **`[unverified]`** — quoted from the hint table, not reproduced (this
-machine has only Node 26).
+Sessions do not use Node: the daemon launches the `claude` and `codex` executables directly.
+Node 22 or newer is needed only by plugins that run a background service. The daemon finds it
+from, in order, the path set under **Settings → This machine → Node runtime**, then `node` on
+`PATH` and the usual Homebrew, `/usr/local/bin`, Volta and nvm locations, then a Node the app
+downloaded for you from that same page. **Fix:** install Node 22+, or use the download on that
+page. `CADRE_NODE` no longer does anything.
 
 ### It says `starting` and never becomes `running`
 
@@ -164,13 +163,9 @@ table the command prints.
 
 ### At enrolment
 
-```
-$ cadre login http://127.0.0.1:9/nope --key <key>
-error: fetch failed
-```
-
-`fetch failed` is Node's, not CADRE's: DNS, connection refused, or TLS. **Fix:** check the
-URL, and that you can reach the relay at all:
+`cadre login <relay-url> --key <key>` fails before the relay has answered at all: the error
+names a DNS, connection or TLS failure rather than an HTTP status. **Fix:** check the URL, and
+that you can reach the relay at all:
 
 ```sh
 curl -sS -o /dev/null -w '%{http_code}\n' "$RELAY_URL/machines"
@@ -214,7 +209,7 @@ binding — `cadre bindings` prints its id in the first column, and that id is t
 `bindings/` in the CADRE config directory (`~/.cadre`, or `$CADRE_CONFIG_DIR`) — then `cadre login`
 against the new one and restart the daemon. (`cadre logout` signs an *account* out and deliberately
 keeps the binding, so it is not the command for this; see
-[install](./install.md#6b-enrol-this-machine).)
+[install](./install.md#12-joining-a-relay-from-the-cli).)
 
 ### A machine was enrolled by mistake, and now it is in the roster forever
 
@@ -317,18 +312,11 @@ reports the data path, so this is the one question you cannot answer from a term
 If it says `Relay` when you expect `P2P`:
 
 1. **Check you did not ask for it.** The chip adds `relay-only` when the privacy mode is
-   on — the Relay-only switch in the app, `--relay-only` on `cadre spawn`/`cadre attach`,
-   or `CADRE_RELAY_ONLY` set machine-wide. That is a setting, not a fault.
-2. **Check the native WebRTC binding loaded.** The Node side needs `node-datachannel`; if
-   it fails to import, the CLI silently stays on the floor by design. Verify from the CLI
-   package directory:
-   ```sh
-   $ node -e "import('@cadre/transport/webrtc-node').then(m=>console.log('ok',typeof m.createNodePeer)).catch(e=>console.log('FAILED',e.message))"
-   ok function
-   ```
-   `FAILED` means the native build is missing — reinstall with build scripts allowed.
-   (The browser/webview side uses the platform's own `RTCPeerConnection` and cannot fail
-   this way.)
+   on — **Relay-only (hide IP from peers)** under Settings → This machine → Engine, or
+   `--relay-only` on `cadre spawn`/`cadre attach`. That is a setting, not a fault.
+2. **There is no WebRTC library to install.** The daemon's WebRTC stack is compiled into the
+   `cadre` binary (`crates/cadre-webrtc`), and the app uses the platform web view's own
+   `RTCPeerConnection`, so neither side can be missing a binding.
 3. **Check the relay issues TURN credentials.** `GET /ice-servers` on the relay must
    return STUN and TURN entries; a relay with no `TURN_SECRET` configured cannot help two
    peers behind symmetric NATs, and both fall back. **`[unverified]`** — needs a relay with
@@ -378,17 +366,16 @@ reproduced here):
   (https://docs.claude.com/en/docs/claude-code/setup), or set CADRE_CLAUDE_PATH to the
   full path of the executable.`
 
-Note the second clause: **the Claude Agent SDK usually ships its own binary**, so Claude
-sessions often work with no `claude` on PATH at all. Codex has no such fallback — it needs
-a real `codex` executable.
+Both vendors need a real executable: `claude` for Claude sessions, `codex` for Codex sessions.
+CADRE looks at `CADRE_CLAUDE_PATH` / `CADRE_CODEX_PATH` first, which must be an absolute path,
+and then at `PATH`. It does not bundle either CLI.
 
-**Windows shims are a distinct failure.** If the only thing on PATH is a `.cmd`/`.bat`
-wrapper, CADRE refuses it rather than pretending (also quoted from the resolver, not
-reproduced):
-
-> `The only Codex CLI on PATH is …\codex.cmd, a shim CADRE cannot launch directly (Node
-> refuses to spawn a .cmd without a shell). Install the native build …, or set
-> CADRE_CODEX_PATH to the executable the shim invokes.`
+**Windows shims are a distinct failure, in one mode only.** If the only thing on `PATH` is a
+`.cmd`/`.bat` wrapper, a **terminal (PTY)** session refuses it, because Windows spawns one through
+`cmd.exe` and CVE-2024-24576 makes that unsafe. The message comes from the resolver and says so,
+naming the shim, and suggests installing the native build or pointing `CADRE_CLAUDE_PATH` /
+`CADRE_CODEX_PATH` at the executable the shim invokes. A chat session does not hit this: it escapes
+the command line correctly and runs the shim.
 
 **Fix:** install the vendor CLI, or point `CADRE_CLAUDE_PATH` / `CADRE_CODEX_PATH` at an
 absolute path to a real executable. **Set it for the daemon's environment, not your
@@ -401,8 +388,9 @@ A related boot-time warning, printed once, is not about a missing CLI:
 [cadre] terminal (pty) mode is unavailable on this installation: <reason>
 ```
 
-That is `node-pty` failing to load. SDK sessions still work; `cadre run` and PTY-mode
-sessions do not.
+That is the terminal layer failing to start. Chat sessions still work; `cadre run` and
+PTY-mode sessions do not. Terminal sessions are outside the alpha's supported scope anyway:
+see [known limitations](./known-limitations.md#not-in-the-alpha).
 
 ---
 
@@ -496,9 +484,9 @@ cadre --version        # the CLI/engine build
 cadre daemon status    # the running daemon's own versions line
 ```
 
-`status` prints `versions   cadred <v>  protocol <v>` from the daemon itself — plus `node <v>`
-on a daemon that spawns Node-based adapters, which `cadred` does not: it launches the `claude`
-and `codex` executables directly. It also adds one extra line when the running daemon's protocol
+`status` prints `versions   cadred <v>  protocol <v>` from the daemon itself, and `cadre
+--version` prints the build you are running. There is no `node <v>` on either: the daemon launches
+the `claude` and `codex` executables directly. `status` also adds one extra line when the running daemon's protocol
 version differs from the build that asked — `warning` if the two are still compatible, `refusing`
 if they are not:
 

@@ -5,25 +5,61 @@ the components, §11 tracks the phased build plan and the gaps we have
 deliberately deferred. Most "why is it like this?" questions are answered there,
 and proposing something §11 already rejected wastes your time and ours.
 
-[CLAUDE.md](./CLAUDE.md) holds the conventions for agent-assisted work in this
-repo. Everything below is the human-facing subset.
+[CLAUDE.md](./CLAUDE.md) and [AGENTS.md](./AGENTS.md) are instructions for AI coding agents
+working in this repo. Everything a human contributor needs from them is on this page. They are
+generated, so do not edit them directly: see [Editing CLAUDE.md and AGENTS.md](#editing-claudemd-and-agentsmd).
+
+Using the product rather than changing it? Start at the [README](./README.md) and
+[docs/install.md](./docs/install.md) instead.
+
+## Repository layout
+
+**Rust on the machine side, Go on the server side, TypeScript in the front end**, with Zod as the
+schema source of truth. The top-level directory names the language of what ships from it:
+
+| Directory | Language | What it is |
+| --- | --- | --- |
+| `crates/` | Rust | An eighteen-crate Cargo workspace: the engine (`cadred`, `cadre-daemon`), the CLI (`cadre-cli`), the vendor drivers (`cadre-adapter`, `cadre-claude-sdk`, `cadre-acp`), the wire (`cadre-protocol`, `cadre-transport`, `cadre-relay-client`, `cadre-forwarder`, `cadre-webrtc`, `cadre-crypto`) and the shell/fs/vcs/archive/plugin subsystems. **This is what ships**: the desktop app bundles the `cadre` binary as a sidecar. |
+| `services/api/` | Go | Both server binaries, `cadre-api` (identity, accounts, the org model) and `cadre-relay` (the machine plane, presence, forwarding). The self-host stack that runs them is `deploy/`. It still carries a `package.json`, so `pnpm build`/`test`/`typecheck` reach it. |
+| `packages/client/` | TypeScript | The desktop GUI: React in a Tauri 2 shell. `packages/client/src-tauri` is the Rust shell, a standalone crate outside the `crates/` workspace. |
+| `packages/web/` | TypeScript | The browser sign-in pages the relay serves: `/login`, `/register`, `/verify`, `/device`. |
+| `packages/protocol/` | TypeScript | **The schema source of truth**, authored in Zod. It emits JSON Schema, and the Go and Rust types are generated from that. Never hand-edit `crates/cadre-protocol/src/generated.rs`: regenerate it. `packages/protocol/go` is the Go conformance runner for the emitted schema. |
+| `packages/transport/`, `packages/crypto/` | TypeScript | The client half of the wire and of the end-to-end crypto. |
+| `packages/adapter/` | TypeScript | Only the transcript normalizers a browser runs to render an archived session in the page (`normalizeClaudeTranscript`, `normalizeCodexRollout`). The drivers that launch Claude and Codex are in `crates/cadre-adapter`. |
+| `plugins/` | TypeScript | Plugins bundled with the desktop app. |
+
+**`protocol`, `transport`, `crypto` and `adapter` are permanent, despite having Rust twins.** The
+client also runs in a plain browser, where no Rust process exists in the page, so these are the
+browser's half of the wire. Deleting them "to finish the port" breaks browser mode. `adapter` is
+permanent for a related reason: an archive is end-to-end encrypted, so no server can normalize it,
+and the page has to render it after decrypting it with the viewer's own key.
+
+The TypeScript relay, CLI and daemon that older commits and specs describe have each been deleted
+(the relay on 2026-08-16, `packages/cli` in #174, `packages/daemon` in #202). `services/api` lived
+at `packages/api` until 2026-08-17, so a spec that says `packages/api` means `services/api`, and
+`@cadre/api` is Go, not TypeScript. [DESIGN.md §12](./DESIGN.md#12-tech-stack-summary) is the
+record of why.
+
+`docs/superpowers/` is **dated design history**, not current documentation: see its
+[README](./docs/superpowers/README.md).
 
 ## Getting set up
 
 Three toolchains, because the repo is three languages:
 
-- **Node ≥ 22** and **pnpm 11.5.2** (pinned via `packageManager`) — the front end, and the
-  daemon/CLI that still ship as TypeScript.
+- **Node ≥ 22** and **pnpm 11.5.2** (pinned via `packageManager`) — the front end, the schema,
+  and the build scripts.
 - **Go**, at the version `services/api/go.mod` declares, for `services/api` — the two server
   binaries. `pnpm build`, `pnpm test` and `pnpm typecheck` all run into that package, so this is
   not optional. There is one declaration of it — the `toolchain` line in that file, which every
   `actions/setup-go` in `.github/workflows/ci.yml` reads — and two places that cannot read it and so
   repeat it by hand: the `golang:` base image in `deploy/cadre-api.Dockerfile` and
   `deploy/cadre-relay.Dockerfile`. A patch bump is therefore one edit; a minor bump is three.
-- **A Rust toolchain** for `crates/` (the daemon port) and `packages/client/src-tauri` (the
-  Tauri shell). `pnpm` never invokes `cargo`, so the commands below pass without it — but CI
-  runs `cargo test` on both, and a change under `crates/` that you have not built locally
-  will fail there.
+- **A Rust toolchain** for `crates/` (the engine and the CLI, which is what ships) and
+  `packages/client/src-tauri` (the Tauri shell). The client's daemon-backed test suites drive the
+  **real `cadre` binary** out of process (`packages/client/src/test-support/rust-daemon.ts`), so
+  `pnpm test` needs `cargo` on `PATH`: it builds the binary on demand, and fails loudly without it
+  rather than skipping.
 
 ```sh
 pnpm install
@@ -162,6 +198,67 @@ test:e2e`. Full guide: [docs/gui-dev-framework.md](./docs/gui-dev-framework.md).
 `dist`, so a stale build makes the app behave like older code and can make a
 verification pass report green for the wrong reason.
 
+### Run everything: it is cheaper than choosing
+
+The whole local test surface takes a couple of minutes, so do not spend thought on picking a
+minimal subset. Skip only the e2e run when your change cannot reach the GUI.
+
+| Suite | Command |
+| --- | --- |
+| Rust workspace | `cargo test --manifest-path crates/Cargo.toml --workspace --locked --no-fail-fast` |
+| Every TypeScript package, plus Go | `pnpm test` |
+| Go alone | `cd services/api && go test ./...` |
+| Playwright e2e (the slow one) | `pnpm --filter @cadre/client test:e2e` |
+| Repo checks: links, scrub, notices | `pnpm test:scripts && pnpm check:doc-links && pnpm check:public-scrub` |
+
+Two things about the Rust suite that are worth knowing before you read its output:
+
+- **It is red by default.** The tests in `crates/cadre-relay-client/tests/live_relay.rs` fail hard
+  when `CADRE_GO_RELAY_BIN` is unset, by design, because a suite that silently skips is worse than
+  one that shouts. Either build the relay (`cd services/api && go build -o /tmp/cadre-relay
+  ./cmd/cadre-relay`) and point the variable at it, or set `CADRE_LIVE_RELAY=skip` to opt out on
+  purpose. Those failures are not your change breaking something.
+- **The build dominates, not the tests.** Editing `cadre-protocol` rebuilds most of the workspace
+  before a single test runs. If an inner loop feels slow, it is the compiler, and `-p <crate>` is
+  what helps.
+
+### Skipping the client's `cargo build`: `CADRE_TEST_BINARY`
+
+The client's daemon-backed suites build `cadre` before they run, and that build is a large share
+of the suite's wall clock. Point `CADRE_TEST_BINARY` at a binary you already built, **but only
+when that binary was built from the `crates/` tree as it stands now**:
+
+```sh
+CADRE_TEST_BINARY=$(pwd)/crates/target/debug/cadre pnpm --filter @cadre/client test
+```
+
+**Recency is the rule, not authorship.** "I did not edit `crates/`" proves nothing: pulling `main`
+invalidates the binary just as surely. Nothing compares the binary with the tree, so a stale
+engine's failures read as broken product code. Check with a comparison rather than a glance at a
+timestamp. This prints a path if the binary is stale, and nothing if it is safe to reuse:
+
+```sh
+find crates -name '*.rs' -newer crates/target/debug/cadre -not -path '*/target*' -print -quit
+```
+
+On Windows the binary is `cadre.exe`. There, a running engine locks it, and the on-demand rebuild
+fails with `failed to remove file … Access is denied. (os error 5)`. That is often another
+checkout's engine, so do not kill it on reflex. Build into another target directory instead:
+
+```sh
+(cd crates && cargo build -p cadre-cli --target-dir target-unlocked)
+CADRE_TEST_BINARY=$(pwd)/crates/target-unlocked/debug/cadre.exe pnpm --filter @cadre/client test:e2e
+```
+
+### Writing e2e specs
+
+The Playwright suite runs `fullyParallel`. A spec whose cases share mutable state (a stored
+layout, a persisted setting, a restored session) must declare `test.describe.serial`. Otherwise it
+passes alone and fails beside its neighbours. Keep spec files small, too: CI shards by file, so one
+87-case file is one worker however many runners are free. Scenarios for screenshots and e2e live
+in `packages/client/src/scenarios/registry.tsx`, and the full guide is
+[docs/gui-dev-framework.md](./docs/gui-dev-framework.md).
+
 ## Components
 
 One vocabulary across the board field, the labels, and the commit scope. The scope names the
@@ -190,7 +287,7 @@ body which side you touched when it is not obvious from the diff.
 
 ## Versions
 
-CADRE ships **one** product version — currently the `0.1.x` Preview line. This
+CADRE ships **one** product version — currently the `0.2.x` alpha line. This
 page deliberately does not restate the exact number; `cadre --version` and the
 table below say where it lives.
 
@@ -242,9 +339,9 @@ its own rules (DESIGN.md §8); changing it refuses connections between peers.
    `cargo test` that catches all three — there is no separate gate to run under `crates/`.
 3. Commit as `chore(desktop): release <version>`.
 
-Nothing here runs `tauri build`, so the Windows-installer constraint below is
-enforced by the shape test rather than by bundling an MSI. Once #8 builds
-installers in CI, that becomes the real check.
+Nothing in the per-PR CI runs `tauri build`, so the Windows-installer constraint below is
+enforced on every PR by the shape test rather than by bundling an MSI. The real bundler runs
+when an installer is built: see [Releases](#releases).
 
 ### What the version may look like
 
@@ -267,6 +364,30 @@ the fields at `255.255.65535`, which the same test enforces.
 - Desktop app → **Settings → About**
 - A running daemon → `cadre daemon status`, or the **Local daemon** block in
   Settings → Connection
+
+## Releases
+
+Users download releases from the public
+[AlayaGear/gear-cadre-releases](https://github.com/AlayaGear/gear-cadre-releases/releases)
+repository, and the release workflow lives there too, because GitHub-hosted runners are free on a
+public repository. It is started by hand with the source ref to build. It builds the Windows
+`.exe`, the Apple-silicon `.dmg` and the x86_64 `.AppImage` (the latter inside an `ubuntu:22.04`
+container, which is what holds the glibc floor at 2.35). It publishes each build under **two**
+tags: `v<version>`, kept forever, and a rolling `latest`, which exists because the update feed URL
+is compiled into clients that have already shipped.
+
+- **Unsigned for the alpha** (#743). There is no Apple or Microsoft code signing. The only
+  signatures are the Tauri updater's minisign `.sig` files, which the app checks before it applies
+  an update. Users verify a download against the SHA-256 digest GitHub shows for each asset;
+  [docs/install.md](./docs/install.md#2-check-the-sha-256-checksum) explains how.
+- **The updater is switched off in every other build.** A build made without
+  `CADRE_UPDATE_FEED_URL` and `CADRE_UPDATE_PUBKEY`, which means any local build, contacts nothing.
+- **`.github/workflows/installer.yml`** in this repo is a manual-only Windows build that also runs
+  `pnpm --filter @cadre/client test:packaged` against the installed app. Run it from the Actions
+  tab before cutting a release.
+
+Bump the version first, as [Versions](#versions) describes. The design of the updater is
+[docs/superpowers/specs/2026-08-29-client-auto-update-design.md](./docs/superpowers/specs/2026-08-29-client-auto-update-design.md).
 
 ## The project board
 
@@ -339,13 +460,43 @@ will actually hold you to:
   verification.
 
 Reviewing your own diff is expected but is not a substitute for a second
-opinion. When review raises a finding, triage it explicitly — confirmed,
-rejected with a reason, or needs a decision. Silently dropping a finding is
-indistinguishable from missing a bug.
+opinion from someone (or a fresh AI session) that did not watch the change being built. When
+review raises a finding, triage it explicitly — confirmed, rejected with a reason, or needs a
+decision — and verify it against the source before acting on it: reviewers state wrong things
+with total confidence. Silently dropping a finding is indistinguishable from missing a bug. Say
+in the PR description how the change was reviewed.
+
+A PR description that changes user-visible behaviour should say whether README,
+[docs/install.md](./docs/install.md), [docs/user-guide.md](./docs/user-guide.md) or
+[docs/known-limitations.md](./docs/known-limitations.md) needs to change with it — and change
+them in the same PR. `pnpm check:doc-links` fails CI on a repo-relative link or heading anchor
+that does not resolve.
+
+## Editing CLAUDE.md and AGENTS.md
+
+Both are **generated** from `.apm/instructions/*.instructions.md` by
+[microsoft/apm](https://github.com/microsoft/apm). An edit made directly to either one is
+overwritten by the next compile, silently. Edit a source file, then recompile with the version CI
+pins (`apm-cli==0.28.0`, in `.github/workflows/ci.yml`):
+
+```sh
+python3 -m venv /tmp/apm && /tmp/apm/bin/pip install apm-cli==0.28.0   # Python 3.10 or newer
+/tmp/apm/bin/apm compile -t claude,codex --force-instructions
+```
+
+`--force-instructions` is not optional. Without it the compiler drops content from `CLAUDE.md` as
+soon as anything creates `.claude/rules/`, and says so only in one `[i]` line. For the same reason,
+do not run `apm install --target claude` in this repo. CI recompiles and runs `git diff
+--exit-code`, so committed output that disagrees with its source fails the build.
+
+When guidance applies to people as well as agents, put it on this page too. These files are for
+the agents; this page is for everyone.
 
 ## Specs
 
 Non-trivial work gets a design doc in `docs/superpowers/specs/` named
-`YYYY-MM-DD-<topic>-design.md`, committed before implementation. If a change
+`YYYY-MM-DD-<topic>-design.md`, committed before implementation. That directory is a dated record
+([its README](./docs/superpowers/README.md)): add a new document when a decision changes, rather
+than rewriting an old one. If a change
 needs a decision recorded in DESIGN.md, update DESIGN.md in the same PR — a
 design doc that disagrees with the code is worse than none.

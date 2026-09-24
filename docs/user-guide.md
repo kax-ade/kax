@@ -1,0 +1,278 @@
+# Using CADRE
+
+This guide assumes you have installed CADRE and completed the five-step quick start in the
+[README](../README.md#quick-start-about-five-minutes). It covers what each part of the app does,
+how to work with other people, and exactly what leaves your machine and what does not. Read that
+last part before you use CADRE for anything sensitive.
+
+New to CADRE? Start with [Connectivity](#1-connectivity) and [Sessions](#2-sessions). Sections 6
+and 7 cover privacy and the limits of approval routing.
+
+## 1. Connectivity
+
+CADRE works with or without a server, and the difference is worth understanding before anything
+else.
+
+**Local only.** The app talks to the engine on the same machine over a loopback socket. No
+account, no server, no network. You can start chats, drive agents and watch transcripts. This is
+what the quick start's first three steps give you. If you never sign in, CADRE itself sends
+nothing off the machine.
+
+Either way, **the agent is still the agent**. Claude Code and Codex send your prompts, and the
+files they read, to Anthropic or OpenAI, exactly as they do when you run them in a terminal.
+CADRE's encryption protects what travels between CADRE peers and through the relay. It does not
+change what the agent shares with its vendor.
+
+**Through a relay.** Signing in to a relay adds four things:
+
+- your sessions are reachable from your other devices and from people you share with;
+- machines appear in a list, with who is online and who is watching a session;
+- two peers try to open a direct, end-to-end encrypted WebRTC channel;
+- when that fails, the relay forwards the same encrypted frames instead.
+
+A relay is either the official one or one somebody hosts themselves
+([deploy/README.md](../deploy/README.md)). It is two small services: `cadre-api` for accounts,
+workspaces and the org model, and `cadre-relay` for machine and session registration, presence,
+and forwarding encrypted frames.
+
+## 2. Sessions
+
+A **session** is one agent conversation: a `claude` or `codex` process, in one folder, on one
+machine, with a transcript everyone allowed to see it can read.
+
+### Starting one
+
+Press **New chat**. The composer asks for three things: the **Folder** to work in, the **Provider**
+(Claude or Codex), and optionally a **Model**. Underneath is **Approvals for this conversation**:
+
+| Approvals | What happens |
+| --- | --- |
+| **Ask me** (default) | Every tool call waits for a person to allow it. |
+| **No approvals** | Every tool call runs immediately. Nobody is asked, including you. |
+| **Plan only** | The agent writes a plan instead of acting on it. |
+
+The provider has to be installed on the machine you are starting the session **on**. If it is not,
+the picker says **Not usable on this machine**. **Configure providers…** takes you to where CADRE
+finds each CLI, and the home checklist's Agent step tells you whether it is installed, signed in,
+and answering a test message.
+
+### Two kinds of session
+
+| | |
+| --- | --- |
+| **CADRE-started** | CADRE launched the agent, so it can send messages to it and answer its permission prompts. You can have several at once. |
+| **Mirrored** | You started the agent yourself, in a terminal or in the vendor's own desktop app, and CADRE is reading its transcript. **Read-only** until you take it over. |
+
+Mirroring is controlled by **Mirror sessions started outside CADRE**, under **Settings → This
+machine → Engine**. It is on by default, and it applies from the next engine start. CADRE reads:
+
+- Claude Code transcripts under `~/.claude/projects`;
+- Codex CLI and Codex Desktop transcripts under `~/.codex/sessions`;
+- Claude Desktop transcripts, with a caveat: see
+  [known limitations](./known-limitations.md#mirrored-claude-desktop-sessions-may-show-as-ended).
+
+A mirrored session appears in the list with a line over a disabled composer:
+*"Another program outside CADRE is running this conversation (…) — click to take over."*
+
+### Taking over a mirrored session
+
+Click that line to take over. CADRE asks you to confirm, because **taking over ends the program
+that is running the conversation**, such as your own `claude` in a terminal. It asks that program to
+finish what it is writing and exit, then continues the conversation as a session CADRE owns. From
+then on you can type into it and approve its tool calls from anywhere. If the program cannot be
+asked, or will not exit, CADRE leaves it running and tells you. On Windows it never stops the
+program for you. When CADRE cannot tell which program holds the conversation, it will not stop
+anything: close the conversation there first, then take over.
+
+Observers cannot take over. If your role on the machine is observer, the app says so, and an owner
+can make you a collaborator.
+
+### Sessions that have exited
+
+When the agent process behind a session exits, the session stays in the list with its transcript.
+Sending a message starts the agent again on the same conversation, and it carries on from where it
+left off. Gemini is the exception: see [known limitations](./known-limitations.md#vendors).
+
+### What a session is attached to
+
+A session belongs to one **machine** and runs in one **folder** on it. One machine may have many
+folders, and a workspace **project** can have a folder on several machines. When you file a folder
+under a workspace project, its path on that machine is registered on the relay, so that other
+people in the project can see where it lives (see [§6](#6-what-the-relay-can-see)).
+
+## 3. Working with other people
+
+### Inviting somebody to your workspace
+
+1. Open your workspace's **Settings → Invite**.
+2. Choose a role — **admin**, **member** or **viewer** — and press **Create invite**.
+3. Send them the invite link. They install CADRE, paste the link into **Join a server**, and land
+   in your workspace.
+
+Only the workspace owner and admins can invite people. A workspace has one owner, so an invite can
+never grant ownership. Invites are single-use and expire.
+
+### Sharing a machine
+
+Being in a workspace does not, by itself, let somebody use your machines. Sharing is explicit:
+
+1. Open the machine's settings and go to **Permissions**.
+2. Turn on **Share this machine**. Until you do, it says **Not shared. Only you can see this
+   machine.**
+3. In the **Workspace roles** grid, set what each role may do; in **People**, set individual
+   overrides. **No access**, **Read**, **Write**, or **Use role** for the workspace default.
+
+The app shows you what a person can do in plain words: *"You can run and type here"*, *"You can
+watch here, but not type"*, or *"no access"*.
+
+The two roles that matter inside a session are **collaborator** (may type and approve) and
+**observer** (may only watch). Both are enforced by the engine against identities the relay has
+verified, so an observer cannot send even by tampering with their client.
+
+### What collaborating looks like
+
+Everyone allowed to see a session sees the same transcript, live, and every message shows who
+sent it. Permission prompts appear to every viewer who may answer them, and the decision is shown
+to all of them.
+
+By default the session is a **shared queue**: anyone may send at any time, and the engine orders
+messages as they arrive. An experimental **turn-lock** mode, which gives one person the
+keyboard at a time, exists but is not offered in this alpha.
+
+### Sharing is desktop-app-first
+
+There is **no `cadre share` and no `cadre users`** command. Sharing a machine and managing who is
+in a workspace are done in the app, under the machine's **Permissions** page and the workspace's
+**Settings**. The CLI covers enrolling machines and running sessions; see
+[install.md §9](./install.md#9-the-cadre-cli).
+
+## 4. Permission prompts
+
+When an agent wants to run a tool, CADRE asks the people watching. Any collaborator may **allow**
+or **deny** it, and the decision is shown to the other viewers.
+
+Two things to know:
+
+- **A request waits for a human.** There is no deadline on the decision, deliberately: a slow
+  approver must not become a denial. An unanswered request is held until something else ends it —
+  the CLI withdrawing it, a newer request superseding it, no approver being attached, or the
+  session ending — and in every case the tool does **not** run.
+- **Approval interception is best effort.** CADRE does not implement permissions; it intercepts
+  the vendor's request and routes it. **An agent CLI configured to answer for itself asks nobody,
+  so CADRE has nothing to route.** See
+  [§7](#7-when-you-are-not-actually-asked-what-approvals-cover) for exactly when that happens and
+  what tells you.
+
+## 5. Where things are stored
+
+Everything CADRE keeps on a machine is in `~/.cadre` (`%USERPROFILE%\.cadre` on Windows), or in
+`$CADRE_CONFIG_DIR` if set. It holds your signing keys, account credentials, the list of enrolled
+relays, the engine's session database and logs. **None of it is encrypted at rest** — it is
+protected by file permissions only. What is in there, what the engine does to protect it, and what
+that does not protect against, is in [state-directory.md](./state-directory.md).
+
+The short version: an agent running as your user, or anything else running as your user, can read
+it. That is true of the agent CLIs themselves too.
+
+**Sessions are not backed up anywhere.** They live on the machine that runs them. If that machine,
+or that directory, is lost, the conversation's history is gone. This is deliberate in the alpha:
+durable encrypted transcript archival exists in the codebase but is switched off, and the product
+behaves as if it does not exist. See
+[known limitations](./known-limitations.md#sessions-live-on-one-machine).
+
+## 6. What the relay can see
+
+This is the section to read before you use CADRE for anything you would not paste into a chat
+message that is stored on a server.
+
+**What is encrypted.** Session content (everything the agent writes, everything you type, and
+everything the agent reads) is encrypted end to end between CADRE peers, in the client or the engine, with a
+per-session key that is shared with the people allowed to see that session. The relay forwards
+ciphertext. It cannot read a transcript, a prompt, a tool call, or a model reply. The same is true
+of the TURN server when a direct connection is not possible: both carriers move the same encrypted
+frames, so relaying costs you speed, never secrecy. The agent's own traffic to its vendor is
+outside CADRE entirely ([§1](#1-connectivity)).
+
+**What the relay necessarily keeps in the clear.** Some things have to be readable for
+discovery and routing to work at all. None of these are transcripts, and none of them are
+content, but they are not nothing:
+
+| What | Detail |
+| --- | --- |
+| **Accounts and identity** | Your email, your display name, your devices, and which workspace you belong to. |
+| **Machines** | A machine's id, its public key, its name, its owner, its workspace, and when it was last seen. |
+| **Sessions** | A session's id, which machine it is on, whether it is running or ended, and when it last changed. Its vendor and working directory travel in an encrypted field the relay cannot open. Even so, **the relay always knows that a session exists, on which machine, and when it changed**. |
+| **Projects and folders** | Workspace project names. When you file a folder under a workspace project, the folder's **path on that machine** is stored in the clear. |
+| **Presence** | Who is viewing which session, and which users are online. |
+| **Capabilities** | Which providers a machine can run. |
+
+None of that is gated on the archival setting: it is how discovery works. So a relay, or anyone
+who can read its database, can tell that a session exists on your machine and when it was used,
+even though it cannot tell what was said. **Any promise that "nothing leaves your machine" is
+false once you enrol a machine on a relay.** The only setup that keeps everything local is a
+machine that has never been enrolled.
+
+What the relay does *not* keep: the plaintext of any conversation, and any key that can decrypt
+one. The architecture behind this is DESIGN.md §10.
+
+### Relay-only mode
+
+A direct peer-to-peer connection is faster, but it reveals your IP address to the other peer.
+That matters when the people watching a session are not all trusted with each other's network
+details.
+
+**Settings → This machine → Engine → Relay-only (hide IP from peers)** forces every connection
+through the relay's TURN server, so no peer learns your address. Turning it on offers to reconnect
+immediately. The CLI has the same thing per command: `cadre spawn --relay-only` and
+`cadre attach --relay-only`.
+
+It costs latency, and the relay still only ever sees ciphertext. It hides your address from
+**peers**, not from the relay or its TURN server, which see the address every connection comes
+from, as any server does.
+
+### Leaving a workspace or a machine
+
+`cadre logout [relay-url]` signs one account out of a machine: it revokes that account's refresh
+token and stops the machine acting as it. It deliberately keeps the device keypair, the machine's
+enrolment and the running sessions — so it is a sign-out, not a way to un-enrol a machine. To undo
+an enrolment, delete `bindings/<bindingId>.json` under `~/.cadre` and restart the engine
+([install.md §12](./install.md#12-joining-a-relay-from-the-cli)).
+
+## 7. When you are not actually asked: what approvals cover
+
+CADRE's approval routing exists to put a human in front of a tool call. It only works if the tool
+call is offered to a human, and a vendor CLI is allowed to answer for itself.
+
+**The rule.** If your agent CLI is configured to approve its own tool calls, it never asks CADRE,
+so nothing is routed to you, and **nothing tells you that nothing was routed**. A session with
+every prompt bypassed looks exactly like a session where nothing needed approving.
+
+**Where this applies.** For a **Claude** session, CADRE drives the CLI through the Agent SDK. If
+your own `~/.claude/settings.json` sets `"defaultMode"` to `bypassPermissions` or `acceptEdits`,
+the CLI approves in its own process and CADRE sees no request. CADRE detects that resolved mode and
+reports it in the session as an error event naming the mode it found — so on that path you get a
+line in the transcript rather than silence. That detection covers Claude only; Codex and Gemini
+have no equivalent.
+
+**What CADRE does not do.** It does not override your settings: the setting is yours, on your
+machine, and a CADRE-started session behaving like the `claude` you know is a feature. If you need
+a guarantee, do not rely on **Ask me** alone — check the session start, where CADRE reports the
+mode the CLI resolved to.
+
+## 8. Useful places
+
+| To | Go to |
+| --- | --- |
+| See which path your connection takes | The transport chip beside the daemon address: **Direct** (the local engine), **P2P** (a WebRTC channel is open) or **Relay** (the relay is forwarding) |
+| Restart the engine | **Settings → This machine → Engine → Restart engine**. The app tells you how many sessions that will stop. |
+| Check the version | **Settings → About**, or `cadre --version` on the CLI |
+
+## 9. When something goes wrong
+
+[Known limitations](./known-limitations.md) lists what does not work in this alpha, including the
+few controls that are visible but do nothing. [Troubleshooting](./troubleshooting.md) covers
+symptoms and fixes: a stale build, an agent CLI CADRE cannot find, a relay that will not answer,
+and a session stuck on `starting`.
+
+When you report a problem, include the version from **Settings → About** (or `cadre --version`).
+Issues go to <https://github.com/AlayaGear/gear-cadre/issues>.
