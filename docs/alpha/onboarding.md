@@ -14,12 +14,24 @@ calls.
 
 - The agent runs **on your machine**, under your own Claude or Codex account. CADRE does not
   provide model access. You are responsible for your own vendor accounts and their terms.
-- Sessions are **end-to-end encrypted** between your machine and the people you share them
-  with. The relay we host carries ciphertext. It does see some metadata: that a session
-  exists, on which machine, when it changed, and who is online.
-  [metrics.md](./metrics.md) lists the counts we take from that metadata.
-- Where the network allows, your app talks to your machine **directly (P2P)**. Otherwise it
-  goes through the relay. Sessions work either way.
+- Session **content** is **end-to-end encrypted** between your machine and the people you
+  share it with. The relay we host cannot read it.
+- The relay does see and store some things, **in plaintext**, in order to route:
+  - your account (email, display name, avatar);
+  - your machines' and devices' names;
+  - your workspace and **project names**, and the **path of each folder you open** as a
+    project, which often contains your OS username;
+  - who shares what with whom;
+  - that a session exists, on which machine, and when it changed;
+  - who is online;
+  - the IP address you connect from.
+
+  Name projects accordingly. The Privacy Policy will list all of this. The counts we take
+  from it are in [metrics.md](./metrics.md).
+- Where the network allows, your app reaches your machine over a **peer-to-peer WebRTC**
+  link. The app's transport chip then reads **P2P**. Otherwise traffic goes over the relay's
+  socket, and the chip reads **Relay**. **Direct** means the app is on the same machine as
+  the daemon. Sessions work in every case.
 
 ## Before you start
 
@@ -45,8 +57,9 @@ hard, even if it worked.
    browser.
 5. They should see you in the **presence** list. Have them **send a message**, and **approve a
    tool call** when the agent asks for one.
-6. **Restart the daemon**: quit and relaunch the app, or run `cadre daemon stop` and then
-   start it again. Then **reattach** to your sessions.
+6. **Restart the daemon** with `cadre daemon restart`. Then **reattach** to your sessions.
+   Quitting the app is not enough: the daemon runs separately and keeps going when the app
+   closes.
 
 If you have time, please also try these:
 
@@ -103,13 +116,19 @@ diagnostics.
   [docs/troubleshooting.md](../troubleshooting.md) explains what these commands tell you,
   and may fix the problem before you need to report it.
 
-We do **not** run a remote crash reporter. Nothing is sent from your machine unless you
-paste it.
+We do **not** run a remote crash reporter (decided in #769). No diagnostics or crash data
+are sent from your machine unless you paste them.
 
 ## Leaving the alpha
 
 To stop CADRE from starting at login, run `cadre daemon disable`. To stop it now, run
 `cadre daemon stop`. Then remove the app as you would any other. Your keys and local state
 are in `~/.cadre`. Delete that directory only if you are sure: it holds the keys for your
-machine. A one-step `cadre uninstall` and self-service account deletion are on their way
-[#750, #747]. Until they land, ask the triage owner to delete your relay account.
+machine. The app's saved sign-in is also kept in your OS credential store, and removing
+the app may leave it behind.
+
+On the relay, your account, machines, devices and projects stay until the account is
+deleted. A one-step `cadre uninstall` and self-service account deletion are on their way
+[#750, #747]. Until they land, ask the triage owner to delete your account. Deleted data
+can outlive the deletion in the relay's backups for the retention period the Privacy
+Policy states [#753, #748].

@@ -15,7 +15,9 @@ here, and keep only the alpha-specific entries on this one.
 
 ## By design for the alpha
 
-The owner decided these on #752. They are not bugs.
+The owner decided these on #752. They are not bugs. Implementing them is a wave 0 gate
+([README.md](./README.md#into-wave-0)), so an alpha build matches this table. If yours does
+not, for example Delete is still shown greyed out, you are on a pre-alpha build: update it.
 
 | what | what it means for you | tracked in |
 |---|---|---|
@@ -30,6 +32,7 @@ The owner decided these on #752. They are not bugs.
 
 | what | detail | tracked in |
 |---|---|---|
+| **Some metadata is plaintext on the relay** | Session content is end-to-end encrypted. Project names, the folder path of each opened project, and machine names are not, and neither are the other items listed in [onboarding.md](./onboarding.md#what-cadre-is). | #169 §0, #753 |
 | **Self-approving agent CLIs bypass approvals, undetected** | If Claude is configured to approve its own tool calls (`bypassPermissions`, `acceptEdits`), it never asks. CADRE has nothing to route, and nothing reports that. | DESIGN.md §10 |
 | **The agent runs as you** | The agent has your OS user's access to your machine, not only the folder you opened. | #617, #611; the local threat model due in DESIGN.md §10 (EPIC #757 §3E) |
 | **The Claude Desktop mirror may show a live session as ended** | Mirrors of sessions started in Claude Desktop can go quiet or read as ended while the session is still running. | #571 |
@@ -38,7 +41,7 @@ The owner decided these on #752. They are not bugs.
 | **UDP-blocked networks fall back to the relay** | TURN over TCP/TLS on port 443 is not enabled yet, so strict networks use the relay's socket. The chip reads **Relay**. It is slower, but it works. | #748, DESIGN.md §13 |
 | **The data path cannot be read from the CLI** | Only the desktop app's transport chip shows Direct, P2P or Relay. | `docs/troubleshooting.md` |
 | **Server errors carry no request id yet** | We may ask you for the time of the failure instead. | #749 |
-| **Leaving takes a few manual steps** | `cadre uninstall` and self-service account deletion are not in this build. See [onboarding.md](./onboarding.md#leaving-the-alpha). | #750, #747 |
+| **Leaving takes a few manual steps** | `cadre uninstall` is not in this build. Account deletion goes through the triage owner until the self-service version ships, which is a wave 1 gate. See [onboarding.md](./onboarding.md#leaving-the-alpha). | #750, #747 |
 
 ## Found during the alpha
 

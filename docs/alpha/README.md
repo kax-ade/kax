@@ -28,7 +28,7 @@ unchecked on purpose.** They are not oversights.
 
 The owner decided on #747 that the hosted relay's registration is **open**. There is no
 invite code and no waitlist gate. ALTCHA proof-of-work, email verification, the
-Redis-backed limiter, per-IP socket caps and the admin CLI guard it instead. Two things
+Redis-backed limiter, per-IP socket caps and the admin CLI guard it instead. Three things
 follow from that:
 
 1. **A wave is defined by whom we invite and support, not by what the relay admits.** From
@@ -37,9 +37,13 @@ follow from that:
    gets the survey.
 2. **So the relay's guards gate the first outside user, not the first announcement.** Every
    abuse control that #747 keeps in scope has to be live before wave 0, because a wave 0
-   tester can forward the link. Legal text is the exception, gated on wave 1 below. Wave 0
-   is people we know and have spoken to, so the missing ToS is an accepted, deliberate risk
-   for one week. It is not an oversight.
+   tester can forward the link.
+3. **The ToS and Privacy Policy gate wave 1, not wave 0.** #753 says so explicitly ("opening
+   hosted sign-up to strangers (wave 1 of the tester programme)"). That leaves a gap. For
+   the length of wave 0, anyone holding the link can register with no terms in place. Two
+   things keep that window small: wave 0 lasts a week, and the relay's URL goes out only
+   in invitations and is not published. **If the owner does not accept that risk, move the
+   ToS/PP box from the wave 1 gate into the wave 0 gate.** Nothing else here changes.
 
 "Waitlist" in wave 2 therefore means a **list of people to invite**: everyone who asked to
 join during waves 0 and 1. It is not a relay feature.
@@ -50,7 +54,7 @@ join during waves 0 and 1. It is not a relay feature.
 |---|---|---|---|---|
 | **0** | the team plus about five friendly outside developers who have agreed to talk to us | ~5 outside | at least one week | the hosted relay, the current release build (unsigned; #743 is deferred) |
 | **1** | invitees: people who asked, chosen for platform and team-size spread (see [questions.md](./questions.md#who-to-invite)) | 25–50 | at least two weeks | the hosted relay, a build that meets §8 |
-| **2** | the waitlist, then the public announcement | open | until the beta decision | the hosted relay, or self-hosted from `deploy/README.md` |
+| **2** | the waitlist, then the public announcement | open | until the beta decision | the hosted relay, or self-hosted from `deploy/README.md` on a best-effort basis, with archives off and S3 unset to match the alpha's `distributed`-only scope (#752) |
 
 Choose wave 0 and wave 1 testers so that **every published platform** (macOS arm64,
 Windows x64, Linux x64) and **both vendors** (Claude, Codex) have at least one tester who
@@ -75,8 +79,24 @@ anything listed under that next wave. Numbers in brackets are the issues that ow
       accounts are real accounts.
 - [ ] The feedback channel, the onboarding note and the known-issues page exist [#756, this
       directory], and **a triage owner is named** ([feedback.md](./feedback.md#triage-owner)).
-- [ ] The bug template asks for diagnostics [#750]. Until "Copy diagnostics" ships, testers
-      use the three-command fallback in [onboarding.md](./onboarding.md#sending-diagnostics).
+- [ ] Wave 0 testers have a way to file reports that does not expose the private
+      repository's history before #738's scrub and history scan are done
+      ([feedback.md](./feedback.md#before-the-repository-is-public-wave-0)).
+- [ ] A **private route for security reports** exists: `SECURITY.md` [#740], or until then the
+      triage owner's direct contact, named in the invitation.
+- [ ] The **bug template** is updated for outside reporters [#750]. The component dropdown is
+      dropped or made optional, the `git rev-parse` field is replaced with the version line,
+      and the template asks for diagnostics. Until "Copy diagnostics" ships, the template
+      points at the three-command fallback in
+      [onboarding.md](./onboarding.md#sending-diagnostics).
+- [ ] The **#752 scope decisions are implemented** in the wave 0 build. The pages in this
+      directory describe that build: Delete hidden, turn-lock reachable from Settings, Gemini
+      labelled experimental.
+- [ ] `docs/install.md` has the unsigned-install override steps for Gatekeeper and SmartScreen,
+      and the SHA-256 check [#741]. [onboarding.md](./onboarding.md) sends testers there.
+- [ ] The **non-affiliation disclaimer** is in the README, the About box and the download
+      page, and the **vendor-terms check** is done [#753]. #753 lists both as needed before
+      the first public build.
 - [ ] The team has walked the golden path by hand, on the release build, on at least one
       platform, against the production relay (the full three-platform run is a wave 1 gate).
 
@@ -99,6 +119,8 @@ These are EPIC #757 §8. Wave 1 is where the alpha actually becomes public.
 - [ ] **ToS, Privacy Policy, SECURITY.md and the non-affiliation disclaimer are live**
       [#753, #740]. The privacy policy names every metric in [metrics.md](./metrics.md).
 - [ ] Self-service account deletion works [#747]. The privacy policy promises it.
+      [onboarding.md § Leaving](./onboarding.md#leaving-the-alpha) and
+      [known-issues.md](./known-issues.md) are updated to say so.
 - [ ] A restore drill on the production relay has been performed and recorded [#744, #748].
 - [ ] The independent security review in EPIC §3E is done, and its findings are filed.
 - [ ] The onboarding walk-through with a real outside person is done, and its friction

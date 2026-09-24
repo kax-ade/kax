@@ -9,23 +9,35 @@ response time. Part of the [alpha tester programme](./README.md).
 |---|---|---|
 | **A bug**: something is broken, wrong, or lost | a **GitHub issue** using the **Bug** template (`.github/ISSUE_TEMPLATE/bug.yml`) | from wave 0 |
 | **A question, an idea, "is this expected?", survey follow-ups** | **GitHub Discussions**, in a category named `Alpha` | once the repository is public (wave 1) |
-| **A security problem** | the private route in `SECURITY.md` [#740]. **Never a public issue.** | from wave 0 |
+| **A security problem** | privately. Until `SECURITY.md` lands [#740], that means the triage owner's direct contact from the invitation. **Never a public issue.** | from wave 0 |
 
 Why GitHub rather than a Discord or Slack: the reports land next to the code and the
 EPIC, they are searchable by the next tester, and nobody has to keep a second tool's
 history in sync with the issue tracker. A chat room can be added later if testers ask for
 one. It would not replace the issue.
 
-**Before the repository is public (wave 0).** A private repository accepts issues only
-from people with access. There are two options. Add each wave 0 tester as a **read**
-collaborator, which lets them open and comment on issues. Or have the triage owner file
-issues on their behalf from email. The first is less work and keeps reports in the
-tester's own words. Either one is an owner decision. Wave 0 has no Discussions, so
-questions go to the triage owner directly.
+### Before the repository is public (wave 0)
+
+A private repository accepts issues only from people who have access. **Read access is
+the whole repository and its entire history**, and that history is not yet cleared for
+outsiders: #738's scrub and full-history secret scan gate the repository's publication
+(EPIC #757 §6). So, in order of preference:
+
+1. **The triage owner files on the tester's behalf.** Testers send the report, filled in
+   against the Bug template's headings, by email or direct message. The triage owner opens
+   the issue and quotes the tester's words, and links the tester to it once the repository
+   is public. This is the default for wave 0.
+2. **Add wave 0 testers as read collaborators.** Do this only after #738 is closed. It
+   makes no sense earlier, because it is the same exposure as going public, just to fewer
+   people.
+
+Either way, it is an owner decision. Wave 0 has no Discussions, so questions go straight to
+the triage owner too.
 
 **The bug template.** #750 is updating it to ask for the **diagnostics bundle** ("Copy
 diagnostics" in Settings → About). It also drops the component dropdown, which an outside
-reporter cannot fill in. Until that lands, testers paste the three-command output described in
+reporter cannot fill in. That update is a wave 0 gate ([README.md](./README.md#into-wave-0)).
+Until "Copy diagnostics" ships, testers paste the three-command output described in
 [onboarding.md](./onboarding.md#sending-diagnostics).
 
 ## What a good alpha report holds
@@ -34,8 +46,10 @@ reporter cannot fill in. Until that lands, testers paste the three-command outpu
 2. The steps, starting from something we can reproduce ("I opened a folder and spawned a
    Claude session…").
 3. The diagnostics bundle, or the three-command fallback.
-4. Whether anyone else was in the session, and the transport chip's reading (**Direct**,
-   **P2P** or **Relay**) if the problem was about lag or a lost connection.
+4. Whether anyone else was in the session. If the problem was about lag or a lost
+   connection, add the reading of the transport chip. It says **Direct** when the app is on
+   the same machine as the daemon, **P2P** when a WebRTC channel is open, and **Relay** when
+   traffic goes over the relay's socket.
 
 Never paste session content you would not show us. The product is end-to-end encrypted,
 so the only way we ever see a transcript is if you paste it. We do not need it to fix
