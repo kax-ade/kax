@@ -1,0 +1,115 @@
+# Welcome to the CADRE alpha
+
+Thank you for testing. This note takes about five minutes to read. It covers what CADRE
+is, what we would most like you to try, what not to rely on yet, and how to tell us when
+something breaks.
+
+## What CADRE is
+
+CADRE is a control plane for AI coding agents. It runs **Claude Code** and **Codex** on your
+own machines, and lets you and your teammates **watch and steer those sessions live**
+from a desktop app. The same app can drive sessions across several of your machines.
+Teammates you invite can see who is present, send messages, and approve the agent's tool
+calls.
+
+- The agent runs **on your machine**, under your own Claude or Codex account. CADRE does not
+  provide model access. You are responsible for your own vendor accounts and their terms.
+- Sessions are **end-to-end encrypted** between your machine and the people you share them
+  with. The relay we host carries ciphertext. It does see some metadata: that a session
+  exists, on which machine, when it changed, and who is online.
+  [metrics.md](./metrics.md) lists the counts we take from that metadata.
+- Where the network allows, your app talks to your machine **directly (P2P)**. Otherwise it
+  goes through the relay. Sessions work either way.
+
+## Before you start
+
+1. **Install the app** for your platform from the releases page, following
+   [docs/install.md](../install.md). Alpha builds are **not code-signed** yet (#743 is
+   deferred), so macOS Gatekeeper and Windows SmartScreen will warn you. The install guide
+   shows the override steps and how to check the SHA-256 checksum. Linux needs glibc 2.35
+   or newer.
+2. **Have the agent CLI installed and signed in**: `claude`, `codex`, or both, working in a
+   terminal on that machine. CADRE drives them and does not replace them.
+3. **Create your account** on the hosted relay from the link in your invite. Sign-up asks your
+   browser to solve a short proof-of-work puzzle, then sends a verification email.
+
+## What to try: the golden path
+
+This is the path the alpha is built around. Please try every step, and tell us where it was
+hard, even if it worked.
+
+1. Sign in on the desktop app. Your machine **enrols** and appears in the sidebar.
+2. **Open a folder** you are happy to let an agent work in.
+3. **Start a Claude session and a Codex session** in it. Give each a small real task.
+4. **Invite a teammate** by link. Ask them to open the session from their own machine or
+   browser.
+5. They should see you in the **presence** list. Have them **send a message**, and **approve a
+   tool call** when the agent asks for one.
+6. **Restart the daemon**: quit and relaunch the app, or run `cadre daemon stop` and then
+   start it again. Then **reattach** to your sessions.
+
+If you have time, please also try these:
+
+- **Two people steering one session at the same time.** This is the question we most need
+  answered. Messages from both of you go into one shared queue. Settings also has a
+  **turn-lock** experiment, which gives one person control at a time. Try both and tell us
+  which felt right.
+- **A session you started yourself** in a terminal with `claude` or `codex`. CADRE shows it
+  as a read-only **mirror**. You can **take it over** into a session CADRE manages. Tell us
+  whether read-only was enough, or whether you wanted to type into it directly.
+- **More than one machine**, or more than one teammate. Tell us how adding the second one felt.
+- **Relay-only mode**, if you share with people you do not fully trust. It keeps your IP
+  address from reaching them. It is a switch in the app.
+
+## What not to rely on yet
+
+- **A lost daemon is a lost session.** Session history lives only on the machine that ran it.
+  There are no server-side archives in the alpha. If that machine's CADRE state is wiped,
+  or the machine is lost, the session cannot be recovered from anywhere. Keep anything that
+  matters in your repository, as you would without CADRE.
+- **Approvals only reach CADRE if the agent asks.** If your Claude settings let the CLI
+  approve its own actions (for example `"defaultMode": "bypassPermissions"`, or
+  `acceptEdits`, in `~/.claude/settings.json`), Claude never asks. CADRE then has nothing to
+  route to you or your teammates, and **nothing warns you** that approvals were skipped.
+  Check that setting before you invite someone to approve tool calls. DESIGN.md §10 has
+  the detail.
+- **Hidden or experimental in this build:** terminal (PTY) mode, switching a live session to
+  another vendor, and dynamic loops are hidden. **Gemini** is experimental. Turn-lock is an
+  experiment. Most studio plugins are off by default. Third-party plugins cannot be
+  installed.
+- **This is an alpha.** Expect rough edges and the occasional restart. Accounts and data on the
+  hosted relay are backed up. The [known-issues page](./known-issues.md) lists what we
+  already know about.
+
+## Sending diagnostics
+
+When something breaks, open a bug as described in [feedback.md](./feedback.md), and include
+diagnostics.
+
+- **Once your build has it:** Settings → About → **Copy diagnostics** [#750]. It shows you the
+  bundle before copying it, and removes tokens and your home-directory paths. Paste it
+  into the bug template.
+- **Until then**, paste the output of these three commands:
+
+  ```sh
+  cadre --version
+  cadre daemon status
+  cadre daemon logs --lines 50
+  ```
+
+  Read the log lines before you paste them, and remove anything you would rather we did not
+  see. Add the reading of the **transport chip** in the app's top bar (**Direct**, **P2P** or
+  **Relay**) if the problem was about lag or a dropped connection.
+  [docs/troubleshooting.md](../troubleshooting.md) explains what these commands tell you,
+  and may fix the problem before you need to report it.
+
+We do **not** run a remote crash reporter. Nothing is sent from your machine unless you
+paste it.
+
+## Leaving the alpha
+
+To stop CADRE from starting at login, run `cadre daemon disable`. To stop it now, run
+`cadre daemon stop`. Then remove the app as you would any other. Your keys and local state
+are in `~/.cadre`. Delete that directory only if you are sure: it holds the keys for your
+machine. A one-step `cadre uninstall` and self-service account deletion are on their way
+[#750, #747]. Until they land, ask the triage owner to delete your relay account.
