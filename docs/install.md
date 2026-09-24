@@ -37,7 +37,7 @@ Four limits worth knowing before you go looking for it:
   SmartScreen will warn; you click through it.
 - **Auto-update is live.** `release.yml` produces signed installers and the `latest.json`
   feed the app polls. Since 2026-09-02 that workflow **lives in the releases repository it
-  publishes to** — [gear-cadre-releases](https://github.com/AlayaCapybara/gear-cadre-releases) —
+  publishes to** — [gear-cadre-releases](https://github.com/AlayaGear/gear-cadre-releases) —
   because standard GitHub-hosted runners are free on a public repository. It builds from the
   private source over a read-only credential and publishes under **two** tags every time:
   `v<version>`, which is kept forever so any past build stays downloadable, and a rolling
@@ -111,7 +111,7 @@ Claude Code is still the reliable route. See
 ## 2. Clone and build
 
 ```sh
-git clone git@github.com:AlayaCapybara/gear-cadre.git   # or the https:// URL
+git clone git@github.com:AlayaGear/gear-cadre.git   # or the https:// URL
 cd gear-cadre
 pnpm install
 pnpm -r build
@@ -134,7 +134,7 @@ pnpm -r --workspace-concurrency=1 test
 
 Serialise it. Unbounded, pnpm starts every package's suite at once and each spawns a
 Vitest worker per core, which can kill Node's module loader *after* printing a green
-summary. Making that the default is [#26](https://github.com/AlayaCapybara/gear-cadre/pull/26);
+summary. Making that the default is [#26](https://github.com/AlayaGear/gear-cadre/pull/26);
 until it merges, pass the flag. One flake to expect on Windows:
 `src/vcs/git-provider.conformance.test.ts` occasionally fails with
 `EBADF: bad file descriptor, close` and passes on a re-run.
@@ -557,7 +557,7 @@ plus an `enrollCommand` string.
 
 | Symptom | Status |
 | --- | --- |
-| Installers build ([§5a](#5a-building-an-installer)) but none is published, none is signed, and only Windows has ever been built | [#8](https://github.com/AlayaCapybara/gear-cadre/issues/8) |
-| `pnpm test` is not serialised by default | [#26](https://github.com/AlayaCapybara/gear-cadre/pull/26) |
+| Installers build ([§5a](#5a-building-an-installer)) but none is published, none is signed, and only Windows has ever been built | [#8](https://github.com/AlayaGear/gear-cadre/issues/8) |
+| `pnpm test` is not serialised by default | [#26](https://github.com/AlayaGear/gear-cadre/pull/26) |
 
 When something breaks, start at [troubleshooting.md](./troubleshooting.md).

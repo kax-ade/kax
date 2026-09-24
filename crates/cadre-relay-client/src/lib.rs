@@ -5,7 +5,7 @@
 //! against the real binary rather than against a mock: `tests/live_relay.rs` starts
 //! `cadre-relay` against a JSON authorization fixture and drives it.
 //!
-//! [`docs/relay-ws-protocol.md`]: https://github.com/AlayaCapybara/gear-cadre/blob/main/docs/relay-ws-protocol.md
+//! [`docs/relay-ws-protocol.md`]: https://github.com/AlayaGear/gear-cadre/blob/main/docs/relay-ws-protocol.md
 //!
 //! # This is not a socket.io client, and that is the decision it is built on
 //!

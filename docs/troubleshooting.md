@@ -474,7 +474,7 @@ once and each spawns a Vitest worker per core. The crash lands in Node's ESM/CJS
 translation path, not in a test, so the run dies *after* printing a green summary
 (`FATAL ERROR: v8::ToLocalChecked Empty MaybeLocal`, or an access violation reported as
 exit `3221225477`). Making the flag the default is
-[#26](https://github.com/AlayaCapybara/gear-cadre/pull/26).
+[#26](https://github.com/AlayaGear/gear-cadre/pull/26).
 
 Two more things that look like regressions and are not:
 
