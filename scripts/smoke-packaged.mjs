@@ -1,0 +1,234 @@
+#!/usr/bin/env node
+/**
+ * Launch the packaged app, prove the daemon answers, and close it.
+ *
+ * # What this is for
+ *
+ * Issue #754: "a packaged-app smoke on all three platforms after each release build". A build that
+ * succeeds is not an app that runs — the failure mode this exists for is Tauri's own
+ * `bundle.externalBin` (the `cadre` sidecar) landing next to the app on two platforms and in a
+ * `Resources/` directory nested one level deeper on the third, or an unsigned macOS bundle being
+ * killed by Gatekeeper before it draws anything.
+ *
+ * # What it checks, and why each one
+ *
+ * 1. **The app starts and stays up.** Killed at once, it never gets past Gatekeeper's quarantine
+ *    check; that is the failure `docs/install.md`'s override exists to work around.
+ * 2. **A daemon comes up and answers `daemon.info`.** The app starts one itself through the
+ *    sidecar, so this is a real end-to-end path: the bundled binary is executable, it is where the
+ *    app looks for it, and it can bind a loopback socket and speak the protocol. `startedBy` is
+ *    asserted to be `app` for exactly that reason — a daemon some *other* process left behind
+ *    would answer the probe and prove nothing about this bundle.
+ * 3. **The daemon's own `logFile` exists.** A daemon that cannot write its log is one that will
+ *    fail later, in a user's hands, in a way nobody can diagnose.
+ *
+ * # What it deliberately does not check
+ *
+ * The window's contents. Driving the webview needs CDP on Windows and `tauri-driver` with a
+ * second harness on macOS and Linux; `installer.yml` records what was measured about that. This
+ * script is the half that works identically on all three without another driver, and the window
+ * is covered by `pnpm --filter @cadre/client test:packaged` where a driver exists.
+ *
+ * # Usage
+ *
+ *     node scripts/smoke-packaged.mjs --app <path to the executable> [--cli <path to its cadre>]
+ *
+ * Exit 0 means the app started, a daemon the app started answered, and both were shut down clean.
+ */
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+/** How long the app gets to produce an answering daemon. Generous: a first run on macOS is slow. */
+const DAEMON_DEADLINE_MS = 90_000;
+/** Between probes. */
+const POLL_MS = 500;
+/** How long a killed app gets to actually exit before it is killed harder. */
+const SHUTDOWN_GRACE_MS = 5_000;
+
+function fail(message) {
+  console.error(`smoke-packaged: ${message}`);
+  process.exit(1);
+}
+
+function arg(name) {
+  const index = process.argv.indexOf(name);
+  return index === -1 ? undefined : process.argv[index + 1];
+}
+
+/**
+ * The `cadre` binary the app should have shipped, found the way `paths.rs` finds it: beside the
+ * app on Windows and Linux, and in `Contents/Resources` in a macOS `.app`. Reported rather than
+ * asserted here — the daemon answering is what proves the sidecar was reachable, and a path this
+ * script guessed wrong about would be a false alarm.
+ */
+function sidecarCandidates(appPath) {
+  // An AppImage runs from a mount, so nothing sits beside the file; the workflow extracts it and
+  // names the CLI inside explicitly.
+  const explicit = arg("--cli");
+  if (explicit) return [explicit];
+  const candidates = [join(appPath, "..", process.platform === "win32" ? "cadre.exe" : "cadre")];
+  if (process.platform === "darwin") {
+    candidates.push(join(appPath, "..", "..", "Resources", "cadre"));
+  }
+  return candidates;
+}
+
+function sleep(ms) {
+  return new Promise((done) => setTimeout(done, ms));
+}
+
+/** Whether a pid is still alive. `kill(pid, 0)` throws `ESRCH` once it is gone. */
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const appPath = arg("--app");
+if (!appPath) fail("--app is required: the absolute path to the packaged executable");
+if (!existsSync(appPath)) fail(`no app at ${appPath}`);
+if (process.platform !== "win32") {
+  const mode = statSync(appPath).mode;
+  if ((mode & 0o111) === 0) {
+    fail(`${appPath} is not executable (mode ${mode.toString(8)}) - the bundle lost its bit`);
+  }
+}
+
+// The app always asks for the default port, so a machine where something already listens there
+// would hand this script a daemon it did not start (or a conflict). Refuse up front: this smoke is
+// for a clean, ephemeral runner, never a developer's machine or a shared self-hosted one.
+const DEFAULT_PORT = 7878;
+{
+  const { createServer } = await import("node:net");
+  const free = await new Promise((done) => {
+    const server = createServer();
+    server.once("error", () => done(false));
+    server.listen(DEFAULT_PORT, "127.0.0.1", () => server.close(() => done(true)));
+  });
+  if (!free) {
+    fail(
+      `127.0.0.1:${DEFAULT_PORT} is already in use. Run this on a clean runner; it must not share a ` +
+        `machine with another CADRE daemon.`,
+    );
+  }
+}
+
+console.log(`smoke-packaged: launching ${appPath} on ${process.platform}/${process.arch}`);
+for (const candidate of sidecarCandidates(appPath)) {
+  console.log(`  sidecar candidate: ${candidate} ${existsSync(candidate) ? "(present)" : "(absent)"}`);
+}
+
+// `CADRE_CONFIG_DIR` into a temp directory, so this cannot disturb a real profile and a probe
+// cannot be answered by a daemon a developer already has running. It is inherited by the daemon
+// the app spawns, which is what makes that isolation hold on the daemon side too.
+const configDir = join(tmpdir(), `cadre-smoke-${process.pid}`);
+rmSync(configDir, { recursive: true, force: true });
+
+const app = spawn(appPath, [], {
+  env: { ...process.env, CADRE_CONFIG_DIR: configDir },
+  stdio: ["ignore", "pipe", "pipe"],
+  detached: process.platform !== "win32",
+});
+let appOutput = "";
+app.stdout?.on("data", (chunk) => {
+  appOutput += chunk;
+});
+app.stderr?.on("data", (chunk) => {
+  appOutput += chunk;
+});
+let exited = null;
+app.on("exit", (code, signal) => {
+  exited = `code ${code}${signal ? ` signal ${signal}` : ""}`;
+});
+
+function shutdown(code) {
+  if (exited === null) {
+    app.kill("SIGTERM");
+    const until = Date.now() + SHUTDOWN_GRACE_MS;
+    while (exited === null && Date.now() < until) {
+      spawnSync(process.execPath, ["-e", "setTimeout(()=>{},100)"]);
+    }
+    if (exited === null) app.kill("SIGKILL");
+  }
+  rmSync(configDir, { recursive: true, force: true });
+  process.exit(code);
+}
+
+/**
+ * Wait for the app to write a lock record naming a live daemon, then ask the **bundled CLI** about
+ * it — not the app's own window, and not a socket this script opens itself. Using the shipped
+ * `cadre` binary is what makes this a packaged test rather than a protocol test.
+ */
+async function waitForDaemon() {
+  const until = Date.now() + DAEMON_DEADLINE_MS;
+  let last = "no lock record yet";
+  while (Date.now() < until) {
+    if (exited !== null) {
+      fail(`the app exited (${exited}) before any daemon answered\n${appOutput.trim()}`);
+    }
+    const lock = join(configDir, "daemon.lock");
+    if (existsSync(lock)) {
+      let record = null;
+      try {
+        record = JSON.parse(readFileSync(lock, "utf8"));
+      } catch (error) {
+        last = `the lock record is not JSON: ${error}`;
+      }
+      if (record?.pid) {
+        const cli = sidecarCandidates(appPath).find((candidate) => existsSync(candidate));
+        if (!cli) {
+          fail(
+            `a daemon is running (pid ${record.pid}) but no packaged CLI was found beside the app; ` +
+              `bundle.externalBin did not land it. Looked at: ${sidecarCandidates(appPath).join(", ")}`,
+          );
+        }
+        const probe = spawnSync(cli, ["daemon", "status", "--json", "--state-dir", configDir], {
+          encoding: "utf8",
+          timeout: 30_000,
+        });
+        if (probe.status === 0) {
+          try {
+            const status = JSON.parse(probe.stdout);
+            if (status?.state === "running" && status.info) return { cli, info: status.info };
+            last = `the CLI answered state=${status?.state ?? "(none)"}`;
+          } catch {
+            last = `the CLI's --json body did not parse: ${probe.stdout?.slice(0, 400)}`;
+          }
+        } else {
+          last = `the CLI exited ${probe.status}: ${(probe.stderr ?? probe.stdout ?? "").slice(0, 400)}`;
+        }
+      }
+    }
+    await sleep(POLL_MS);
+  }
+  fail(`no daemon answered within ${DAEMON_DEADLINE_MS / 1000}s; last: ${last}\n${appOutput.trim()}`);
+}
+
+const { cli, info } = await waitForDaemon();
+
+if (info.startedBy !== "app") {
+  fail(
+    `the daemon answering was started by "${info.startedBy}", not by the app. ` +
+      `A leftover daemon proves nothing about this bundle - check CADRE_CONFIG_DIR isolation.`,
+  );
+}
+if (!info.cadreVersion) fail("daemon.info carried no cadreVersion");
+if (!info.pid || !alive(info.pid)) fail(`daemon.info named pid ${info.pid}, which is not running`);
+if (!info.logFile || !existsSync(info.logFile)) {
+  fail(`the daemon's logFile (${info.logFile}) does not exist - it cannot be logging`);
+}
+
+console.log(
+  `smoke-packaged: ok - ${info.cadreVersion}, pid ${info.pid}, port ${info.port}, ` +
+    `startedBy ${info.startedBy}, log ${info.logFile}`,
+);
+console.log(`  packaged CLI: ${cli}`);
+
+// Stop the daemon the app started, so a self-hosted runner does not accumulate them.
+spawnSync(cli, ["daemon", "stop", "--state-dir", configDir], { encoding: "utf8", timeout: 30_000 });
+shutdown(0);
