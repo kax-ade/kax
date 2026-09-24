@@ -18,7 +18,8 @@
 # service in `docker-compose.yml`, including caddy, web and coturn, built and started, with
 # `up --wait` holding until every healthcheck is green. Then a smoke sign-up and sign-in through
 # caddy's TLS gateway, a token used against the relay, and the backup is shipped **off-host**
-# (`backup-offsite.sh`, to an S3 bucket on the drill's own MinIO, encrypted) and fetched back
+# (`backup-offsite.sh`, encrypted, to a drill-only S3 endpoint - `offsite-s3` in
+# docker-compose.drill.yml) and fetched back
 # (`backup-fetch.sh`) - so every restore below restores the copy that came back from the store,
 # not the local one. That is the verification `deploy/README.md` points operators at.
 #
@@ -30,7 +31,7 @@
 # file, so there is no `paths:` trigger. Dispatch it when `backup.sh`, `restore.sh`, the
 # off-host scripts or the compose files change, and after any change to how `cadre-api`
 # migrates the schema. The weekly run exists for what nobody edits: the pinned image tags
-# (`minio`, `amazon/aws-cli`) rotting in place, and a restore path that stopped working with
+# (`amazon/aws-cli`, `rclone/rclone`, `curlimages/curl`, the base images) rotting in place, and a restore path that stopped working with
 # no diff in this repository to prompt a dispatch. What a run proved is recorded in
 # `deploy/README.md` under "The drill: what was actually exercised".
 #
@@ -173,9 +174,9 @@ jobs:
           EMAIL_TRANSPORT=console
           CADRE_RELAY_ARCHIVE_GC=false
           CADRE_OFFSITE_TARGET=s3://cadre-drill-offsite/drill
-          CADRE_OFFSITE_S3_ENDPOINT=http://minio:9000
-          CADRE_OFFSITE_S3_ACCESS_KEY_ID=cadre-drill-access
-          CADRE_OFFSITE_S3_SECRET_ACCESS_KEY=cadre-drill-secret-value
+          CADRE_OFFSITE_S3_ENDPOINT=http://offsite-s3:8080
+          CADRE_OFFSITE_S3_ACCESS_KEY_ID=cadre-drill-offsite
+          CADRE_OFFSITE_S3_SECRET_ACCESS_KEY=cadre-drill-offsite-secret
           CADRE_OFFSITE_PASSPHRASE_FILE=$CADRE_DRILL_DIR/offsite.pass
           CADRE_OFFSITE_DOCKER_NETWORK=${CADRE_DRILL_PROJECT}_default
           ENV
@@ -224,9 +225,17 @@ jobs:
           # that was, so a service that silently lost its healthcheck shows up in the log.
           # shellcheck disable=SC2086
           docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES ps --format '{{.Service}}: {{.Status}}'
-          # shellcheck disable=SC2086
-          unhealthy="$(docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES ps --format '{{.Service}} {{.Status}}' | grep -v '(healthy)' || true)"
-          [ -z "$unhealthy" ] || { echo "::error::services without a green healthcheck: $unhealthy"; exit 1; }
+          # Every service the drill runs from docker-compose.yml must report *healthy*, not
+          # merely up - `--wait` alone would accept a service whose healthcheck was deleted.
+          # (minio is off in the drill; offsite-s3 is the drill's own and has no healthcheck.)
+          for svc in caddy web cadre-api cadre-relay postgres redis coturn; do
+            # shellcheck disable=SC2086
+            status="$(docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES ps --format '{{.Status}}' "$svc")"
+            case "$status" in
+              *"(healthy)"*) ;;
+              *) echo "::error::$svc is not healthy: '${status:-not running}'"; exit 1;;
+            esac
+          done
 
       # The request path a user takes, end to end: caddy's TLS gateway (its internal CA, since
       # *.localhost never goes to ACME), the path split to both Go services, argon2 on register
@@ -234,18 +243,17 @@ jobs:
       # fetched itself. `GET /ice-servers` is the relay route that also proves the TURN secret
       # made it to the relay: it answers with a minted TURN credential.
       #
-      # From inside the minio container, the one image in the stack with curl, so nothing is
-      # published and nothing new is pulled. `--connect-to` sends TLS for drill.localhost to the
-      # caddy container, so SNI and Host are the real name; `-k` because the internal CA is not
-      # in that container's trust store, which is a statement about the client, not the gateway.
+      # From a pinned curl container on the project network, so nothing is published.
+      # `--connect-to` sends TLS for drill.localhost to the caddy container, so SNI and Host
+      # are the real name; `-k` because caddy's internal CA is not in that container's trust
+      # store, which is a statement about the client, not the gateway.
       - name: Smoke - sign up and sign in through the gateway
         working-directory: deploy
         run: |
           set -euo pipefail
           curl_in() {
-            # shellcheck disable=SC2086
-            docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES exec -T minio \
-              curl -sS -k --connect-to drill.localhost:443:caddy:443 "$@"
+            docker run --rm --network "${CADRE_DRILL_PROJECT}_default" curlimages/curl:8.22.0 \
+              -sS -k --connect-to drill.localhost:443:caddy:443 "$@"
           }
           email="drill-$GITHUB_RUN_ID@drill.localhost.test"
           password="$(openssl rand -hex 16)"
@@ -278,12 +286,12 @@ jobs:
           }
           psql -c "CREATE TABLE public.cadre_drill (id int PRIMARY KEY, marker text NOT NULL);" \
                -c "INSERT INTO public.cadre_drill VALUES (1, 'before-the-backup');"
-          # The off-host store: a second bucket on the drill's own MinIO, reached over the
-          # project network exactly as a real S3 endpoint would be over the internet.
+          # The off-host store: a bucket on the drill's `offsite-s3`, reached over the project
+          # network exactly as a real S3 endpoint would be over the internet.
           docker run --rm --network "${CADRE_DRILL_PROJECT}_default" \
-            -e AWS_ACCESS_KEY_ID=cadre-drill-access -e AWS_SECRET_ACCESS_KEY=cadre-drill-secret-value \
+            -e AWS_ACCESS_KEY_ID=cadre-drill-offsite -e AWS_SECRET_ACCESS_KEY=cadre-drill-offsite-secret \
             -e AWS_DEFAULT_REGION=us-east-1 amazon/aws-cli:2.37.2 \
-            --endpoint-url http://minio:9000 s3 mb s3://cadre-drill-offsite
+            --endpoint-url http://offsite-s3:8080 s3 mb s3://cadre-drill-offsite
           # backup.sh, then the encrypted upload - the command the systemd timer runs.
           ./backup-offsite.sh
           local_backup="$(find "$CADRE_BACKUP_DIR" -mindepth 2 -maxdepth 2 -name manifest.json | sort | tail -1)"
