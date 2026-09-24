@@ -127,7 +127,7 @@ func run(logger *log.Logger) error {
 	// deployment and is not a degraded one: see internal/relay/cluster.go. Opened before the
 	// server so that a Redis that cannot be reached fails the boot rather than leaving a relay that
 	// reports itself multi-node and silently is not.
-	cluster, redisPing, orgBus, err := openCluster(cfg, logging())
+	cluster, redisPing, orgBus, rateLimitStore, err := openCluster(cfg, logging())
 	if err != nil {
 		return err
 	}
@@ -145,7 +145,7 @@ func run(logger *log.Logger) error {
 		// The per-client bound on the REST surface. `/health` and the WebSocket ingress are
 		// exempt; relay.ExemptPaths carries the argument for each, and in particular why a
 		// rejected upgrade is not the same thing to a client as a rejected request.
-		RateLimit: relay.RateLimit{Global: cfg.RateLimit, Trust: cfg.TrustProxy},
+		RateLimit: relay.RateLimit{Global: cfg.RateLimit, Trust: cfg.TrustProxy, Shared: rateLimitStore},
 	})
 	if err != nil {
 		return err
@@ -259,11 +259,11 @@ func run(logger *log.Logger) error {
 	// Everything on this line is public: the address, the pinned `iss`, the audiences that appear
 	// in every token, and the cluster's node id and key prefix -- which are on every fan-out
 	// message anyway. Not here: the DSNs, either of them, which carry passwords.
-	logger.Printf("listening on %s path=%s health=%s (iss=%q aud=%q/%q keys=%s store=%s registry=%s floor=%s visibility=%s cluster=%s archive=%s archive-gc=%s rate-limit=%d/%s trust-proxy=%s)",
+	logger.Printf("listening on %s path=%s health=%s (iss=%q aud=%q/%q keys=%s store=%s registry=%s floor=%s visibility=%s cluster=%s archive=%s archive-gc=%s rate-limit=%d/%s rate-limit-store=%s trust-proxy=%s)",
 		listener.Addr(), relay.Path, relay.HealthPath, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, describeKeys,
 		databases.describeStore, databases.describeRegistry, databases.describeFloor,
 		cfg.VisibilityInterval, describeCluster(cfg), describeArchive, describeArchiveGC,
-		cfg.RateLimit.Max, cfg.RateLimit.Window, describeTrust(cfg.TrustProxy))
+		cfg.RateLimit.Max, cfg.RateLimit.Window, rateLimitStore.Describe(), describeTrust(cfg.TrustProxy))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -386,9 +386,9 @@ func logging() *slog.Logger {
 // relay is ever the only process, because `cadre-api` always serves the 31 routes that raise these
 // events. So `nil` here is a relay that keeps a revoked role on a daemon until it reconnects, and
 // `/health` reports `orgbus: "disabled"` and degrades, where `redis: "disabled"` does not.
-func openCluster(cfg *relay.ServiceConfig, logger *slog.Logger) (*relay.Cluster, func(context.Context) error, relay.OrgBus, error) {
+func openCluster(cfg *relay.ServiceConfig, logger *slog.Logger) (*relay.Cluster, func(context.Context) error, relay.OrgBus, ratelimit.Shared, error) {
 	if cfg.RedisURL == "" {
-		return nil, nil, nil, nil
+		return nil, nil, nil, ratelimit.Shared{}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), startupBudget)
 	defer cancel()
@@ -396,7 +396,7 @@ func openCluster(cfg *relay.ServiceConfig, logger *slog.Logger) (*relay.Cluster,
 		URL: cfg.RedisURL, Prefix: cfg.RedisPrefix, NodeID: cfg.NodeID,
 	})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, ratelimit.Shared{}, err
 	}
 	cluster := relay.NewCluster(relay.ClusterConfig{
 		NodeID: cfg.NodeID,
@@ -409,7 +409,9 @@ func openCluster(cfg *relay.ServiceConfig, logger *slog.Logger) (*relay.Cluster,
 	// relay nodes, `org` from cadre-api. Closed by Cluster.Close, which is why it is not deferred
 	// separately -- a second Close on the same client is an error return rather than a panic, but
 	// closing a live connection out from under the subscriber would not be.
-	return cluster, shared.Ping, shared, nil
+	//
+	// And a fourth: the rate limiter's counters (#747), so the REST limit holds across nodes.
+	return cluster, shared.Ping, shared, shared.RateLimitStore("relay", logger), nil
 }
 
 // openArchive resolves §6's archive control plane, and returns the startup line's description of

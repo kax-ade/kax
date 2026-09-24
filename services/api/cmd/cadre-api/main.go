@@ -100,10 +100,10 @@ func describeTrust(trust ratelimit.Trust) string {
 // unreachable is a degraded `/health` and a log line rather than an exit -- the routes still work,
 // and the relay's visibility sweep is still enforcing revocations on the other side.
 func openOrgBus(ctx context.Context, cfg *config.Config) (
-	*relay.OrgPublisher, server.OnlineUsers, server.Probe, error,
+	*relay.OrgPublisher, server.OnlineUsers, server.Probe, ratelimit.Shared, error,
 ) {
 	if cfg.RedisURL == "" {
-		return relay.NewOrgPublisher(relay.OrgPublisherConfig{}), nil, nil, nil
+		return relay.NewOrgPublisher(relay.OrgPublisherConfig{}), nil, nil, ratelimit.Shared{}, nil
 	}
 	// The node id is this process's identity on the channel, and it is prefixed so an operator
 	// reading a message or a log line can tell an api publisher from a relay node at a glance.
@@ -113,13 +113,16 @@ func openOrgBus(ctx context.Context, cfg *config.Config) (
 		URL: cfg.RedisURL, Prefix: cfg.RedisPrefix, NodeID: "api-" + relay.NewNodeID(),
 	})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, ratelimit.Shared{}, err
 	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	// The same connection is handed to the rate limiter for its counters (#747): one Redis per
+	// deployment, so the limit holds across replicas rather than per process.
 	return relay.NewOrgPublisher(relay.OrgPublisherConfig{
 		Bus:    carrier,
 		NodeID: carrier.NodeID(),
-		Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
-	}), carrier, carrier.Ping, nil
+		Logger: logger,
+	}), carrier, carrier.Ping, carrier.RateLimitStore("api", logger), nil
 }
 
 // describeOrgBus is the startup line's carrier posture: the prefix, or the word that says decisions
@@ -292,7 +295,7 @@ func run(logger *log.Logger) error {
 	// the decision it made. Unset is the supported development deployment; the sink then drops,
 	// presence reports everybody offline, and `/health` says `checks.orgbus: "disabled"` and
 	// `status: "degraded"` rather than leaving either to be discovered.
-	orgCarrier, presence, orgPing, err := openOrgBus(startupCtx, cfg)
+	orgCarrier, presence, orgPing, rateLimitStore, err := openOrgBus(startupCtx, cfg)
 	if err != nil {
 		return err
 	}
@@ -393,6 +396,7 @@ func run(logger *log.Logger) error {
 				Global:     cfg.RateLimit,
 				Credential: cfg.CredentialRateLimit,
 				Trust:      cfg.TrustProxy,
+				Shared:     rateLimitStore,
 			},
 		}),
 		// A client that opens a connection and never finishes its request headers would
@@ -423,12 +427,12 @@ func run(logger *log.Logger) error {
 	}
 	logger.Printf("listening on %s (iss=%q aud=%q/%q kid=%q ttl=%s refresh-ttl=%s schema=%q "+
 		"migration=%d register=%s bootstrap-admin=%s "+
-		"rate-limit=%d/%s auth-rate-limit=%d/%s trust-proxy=%s org-bus=%s archive=%s)",
+		"rate-limit=%d/%s auth-rate-limit=%d/%s rate-limit-store=%s trust-proxy=%s org-bus=%s archive=%s)",
 		cfg.Addr, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, signer.Kid(), cfg.AccessTokenTTL,
 		cfg.RefreshTokenTTL, cfg.DatabaseSchema, migrationVersion,
 		registerRoute, bootstrap,
 		cfg.RateLimit.Max, cfg.RateLimit.Window, cfg.CredentialRateLimit.Max,
-		cfg.CredentialRateLimit.Window, describeTrust(cfg.TrustProxy),
+		cfg.CredentialRateLimit.Window, rateLimitStore.Describe(), describeTrust(cfg.TrustProxy),
 		// On the line for describeCluster's reason on the relay side: a deployment silently
 		// running with no carrier is invisible from every other angle, and the whole point of
 		// this seam is that its absence is a privilege leak rather than a missing convenience.
