@@ -1,0 +1,119 @@
+# Runs both Go modules' suites on the *newest stable* Go, which the PR jobs deliberately do not.
+#
+# Every `setup-go` in `ci.yml` reads its version from `services/api/go.mod` (#736). That is the
+# right pin for a PR -- a change should be judged against the toolchain the repository declares,
+# not against whatever shipped this week -- but it means the pin can only ever be *checked*, never
+# *corrected*, by a run that reads it. A contributor on a newer Go then finds the drift first,
+# which is exactly how #736 arrived: `go test ./...` failed on 1.27 for a reason no CI job could
+# report, because no CI job ran a Go that was not 1.26. This is the one `setup-go` in the tree that
+# does not read `go.mod`, on purpose.
+#
+# It runs weekly and on demand, never on a PR, so it can be red without blocking anything: a failure
+# is a report that a new Go has changed something, not a gate. `check-latest` is what makes it
+# actually the newest -- without it the action prefers a version already in the runner's tool cache.
+#
+# ## How a failure reaches a human
+#
+# A scheduled failure files, or comments on, one issue (the last step), the same way
+# `vendor-drift.yml` does. `gh` is not installed on the self-hosted fleet (see
+# `scripts/check-workflow-runner-tools.mjs`), so it talks to the REST API with `curl` and `jq`, both
+# measured present there.
+#
+# ## What it does not cover
+#
+# The Go *build* the relay-wire and e2e jobs do is not repeated here; a toolchain that breaks
+# `go build` breaks `go test` first. The database-backed cases skip, because `DATABASE_URL` is unset
+# -- the supported way to run the suite -- and the `go (database-backed)` job in `ci.yml` is the one
+# that proves those. `packages/protocol/go` needs no pnpm build: its conformance suite reads the
+# schema artifacts committed under `packages/protocol`, so it runs here in full.
+
+name: Go toolchain drift
+
+on:
+  schedule:
+    - cron: '43 6 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: go-toolchain-drift
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  newest-stable:
+    name: go test on the newest stable Go
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write # the last step files a drift report
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: stable
+          check-latest: true
+          # The same reason `ci.yml` gives at length, and the same fleet: two directories on the
+          # *machine*, shared with every other job on that agent, which Go writes read-only -- so
+          # the restore fails on what is already there and costs half a gigabyte to do it.
+          cache: false
+
+      - name: Report the toolchain
+        env:
+          # Without this a Go older than go.mod's `toolchain` line would fetch that one and test
+          # with it, and the job would silently be testing the pin rather than the newest release.
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          go version | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: go test (services/api)
+        timeout-minutes: 12
+        working-directory: services/api
+        env:
+          GOTOOLCHAIN: local
+        run: go test ./...
+
+      - name: go test (packages/protocol/go)
+        timeout-minutes: 6
+        working-directory: packages/protocol/go
+        env:
+          GOTOOLCHAIN: local
+        run: go test ./...
+
+      # Only on `schedule`: a `workflow_dispatch` has a human already watching it. Not
+      # `continue-on-error`: if this cannot file the report, that is worth knowing.
+      - name: Report that the check is red
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API: ${{ github.api_url }}/repos/${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title='weekly go-toolchain-drift check is red'
+          body=$(printf '%s\n' \
+            "The scheduled run of \`go test\` on the newest stable Go failed: $RUN_URL" \
+            "" \
+            "The PR jobs build with the \`toolchain\` line in \`services/api/go.mod\`; this one does" \
+            "not, so a failure here means either a new Go release changed something this code or its" \
+            "tests rely on (#736 was an encoder's output size), or the run broke for an unrelated" \
+            "reason - the \`Report the toolchain\` step says which Go it was. Fix the code or the" \
+            "fixture, then consider moving the \`toolchain\` line forward." \
+            "" \
+            "This blocks no merge.")
+          auth=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")
+          # Exact title match, so a comment quoting the title elsewhere is not mistaken for it.
+          existing=$(curl -fsS "${auth[@]}" "$API/issues?state=open&per_page=100" \
+            | jq -r --arg t "$title" '[.[] | select(.pull_request == null and .title == $t) | .number] | first // empty')
+          if [ -n "$existing" ]; then
+            jq -n --arg b "$body" '{body: $b}' \
+              | curl -fsS "${auth[@]}" -X POST "$API/issues/$existing/comments" -d @- > /dev/null
+            echo "commented on #$existing"
+          else
+            jq -n --arg t "$title" --arg b "$body" '{title: $t, body: $b}' \
+              | curl -fsS "${auth[@]}" -X POST "$API/issues" -d @- | jq -r '"filed #\(.number)"'
+          fi
