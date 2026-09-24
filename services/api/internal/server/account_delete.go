@@ -104,7 +104,7 @@ func (h *accountDeletionHandler) serve(w http.ResponseWriter, r *http.Request) {
 	var sole *org.SoleOwnerError
 	switch {
 	case err == nil:
-		h.notify(r.Context(), principal.ID, report.Notices)
+		NotifyAccountDeletion(r.Context(), h.routes.Events, principal.ID, report.Notices)
 		// Logged without the email or display name: the account is gone, and the log line is the
 		// only record that it existed. The id is what an operator correlates with.
 		h.log.Info("account deleted by its owner", "userId", report.UserID,
@@ -138,9 +138,10 @@ func (h *accountDeletionHandler) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// notify sends the deletion's fan-out, after the commit. See AccountNotices.
-func (h *accountDeletionHandler) notify(ctx context.Context, userID string, notices org.AccountNotices) {
-	events := h.routes.Events
+// NotifyAccountDeletion sends a deletion's fan-out, after the commit. See org.AccountNotices. The
+// route and `cadre-api admin delete` both send it, so the two cannot differ in what a daemon hears.
+// A nil sink sends nothing.
+func NotifyAccountDeletion(ctx context.Context, events OrgEventSink, userID string, notices org.AccountNotices) {
 	if events == nil {
 		return
 	}

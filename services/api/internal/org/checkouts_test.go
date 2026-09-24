@@ -189,17 +189,17 @@ func TestCreateCheckoutAllowsManyCheckoutsWithNoDaemonProject(t *testing.T) {
 }
 
 /*
-	One folder can be filed in two workspaces, and this is the case that made it necessary.
+One folder can be filed in two workspaces, and this is the case that made it necessary.
 
-	A machine can change workspace, and nothing rewrites the checkouts written before the move -- so
-	the same daemon project is legitimately named by a checkout in the old workspace and wanted by a
-	project in the new one. 00006's global index refused the second, which meant a machine that moved
-	could not file its own folders again; it refused *without naming the holder*, because naming a
-	project in another workspace is the enumeration §C-8's uniform refusals exist to prevent.
+A machine can change workspace, and nothing rewrites the checkouts written before the move -- so
+the same daemon project is legitimately named by a checkout in the old workspace and wanted by a
+project in the new one. 00006's global index refused the second, which meant a machine that moved
+could not file its own folders again; it refused *without naming the holder*, because naming a
+project in another workspace is the enumeration §C-8's uniform refusals exist to prevent.
 
-	00008 scopes the index to a workspace, so the second checkout is simply allowed. Both rows stand,
-	and the enumeration risk is gone structurally rather than by withholding: there is no refusal left
-	on this path to leak a name through.
+00008 scopes the index to a workspace, so the second checkout is simply allowed. Both rows stand,
+and the enumeration risk is gone structurally rather than by withholding: there is no refusal left
+on this path to leak a name through.
 */
 func TestCreateCheckoutAllowsOneFolderInTwoWorkspaces(t *testing.T) {
 	f := newFixture(t, "co_two_workspaces")

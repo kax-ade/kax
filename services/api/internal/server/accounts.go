@@ -390,6 +390,20 @@ func (h *accountHandlers) mintAndWriteBound(
 		writeInternalError(w)
 		return
 	}
+	// A suspended user, or a machine whose owner is suspended, is issued nothing (#747). Read
+	// *after* the epoch, for the reason accountWriteHandlers.mint gives: in this order a suspension
+	// committing between the two reads is either seen here or leaves the token already below the
+	// floor it is about to raise. This is the only mint of a machine token and the device-key mint
+	// of a user one.
+	suspended, err := h.routes.Epoch.Suspended(r.Context(), kind, id)
+	if err != nil {
+		writeInternalError(w)
+		return
+	}
+	if suspended {
+		writeAccountSuspended(w)
+		return
+	}
 	token, err := h.routes.Issuer.IssueAccessToken(tokens.Principal{
 		Kind: kind, ID: id, Aze: &epoch, KeyThumbprint: keyThumbprint,
 	})
