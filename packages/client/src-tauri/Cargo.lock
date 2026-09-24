@@ -369,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "cadre-desktop"
-version = "0.2.0"
+version = "0.2.16"
 dependencies = [
  "cadre-protocol",
  "cadre-transport",
@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "cadre-protocol"
-version = "0.2.0"
+version = "0.2.16"
 dependencies = [
  "serde",
  "serde_json",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "cadre-transport"
-version = "0.2.0"
+version = "0.2.16"
 dependencies = [
  "base64 0.22.1",
  "bytes",

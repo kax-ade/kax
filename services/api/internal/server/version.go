@@ -49,8 +49,15 @@ const (
 	// will depend on it. A hand-bumped constant also makes raising the client floor a
 	// visible edit with a reason attached, which is the property that matters -- it is a
 	// promise to every installed copy of the desktop app, not a build detail.
+	//
+	// MinClientVersion history:
+	//   - 0.2.16 (2026-09-25): the first build whose local daemon requires its loopback token and
+	//     checks Origin (#746). The desktop app checks this floor only at sign-in, so it refuses
+	//     new sign-ins from older builds; signed-in clients are moved by the update feed, not by
+	//     this. A relay serves it only after being rebuilt and redeployed -- see
+	//     docs/releasing.md, "Relay compatibility".
 	APIVersion       = "0.1.0"
-	MinClientVersion = "0.1.0"
+	MinClientVersion = "0.2.16"
 )
 
 // VersionReport is the response body. The field names are the client's contract; see
