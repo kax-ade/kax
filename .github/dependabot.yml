@@ -220,7 +220,9 @@ updates:
       # v6 installs pnpm with `npm ci`, so it needs `npm` on PATH. Every job runs
       # pnpm/action-setup *before* setup-node (so that setup-node's `cache: pnpm` can find pnpm),
       # and the runner's bundled node24 has no working npm, so v6 failed every one of them
-      # (#784). Moving to v6, or to its successor `pnpm/setup`, means reordering those steps.
-      # That is a tested change of its own, not a version bump.
+      # (#784). v5 runs on node24 but still bundles pnpm, and it works on the self-hosted fleet
+      # (#838), which also clears GitHub's Node 20 deprecation warning that v4 drew. Moving to v6,
+      # or to its successor `pnpm/setup`, means reordering those steps. That's a tested change of
+      # its own, not a version bump.
       - dependency-name: pnpm/action-setup
-        update-types: ['version-update:semver-major']
+        versions: ['>= 6']
