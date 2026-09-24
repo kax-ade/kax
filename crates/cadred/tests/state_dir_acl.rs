@@ -13,7 +13,7 @@
 #![cfg(windows)]
 
 use cadre_daemon_support::owner_only::{
-    apply_owner_only_acl, current_user_sid, dacl_sddl, is_protected, trustees,
+    aces, apply_owner_only_acl, dacl_sddl, desired_dacl_sddl, is_protected, trustees,
 };
 
 /// A state dir that did not exist, and a file inside it that did.
@@ -33,16 +33,14 @@ fn the_state_dir_is_owner_and_system_only_with_inheritance_off() {
 
     let sddl = dacl_sddl(&root).expect("read dacl");
     assert!(is_protected(&sddl), "inheritance is still on: {sddl}");
-    let sid = current_user_sid().expect("sid");
     let who = trustees(&sddl);
     assert_eq!(who.len(), 2, "expected exactly two trustees: {sddl}");
     assert!(who.iter().any(|t| t == "SY"), "SYSTEM is missing: {sddl}");
-    // The owner renders as its SID, or as the two-letter alias Windows uses for a well-known
-    // account — which is what a CI runner running as the built-in administrator gets.
-    assert!(
-        who.iter().any(|t| t == &sid || (t.len() == 2 && t != "SY")),
-        "no owner ACE for {sid}: {sddl}"
-    );
+    // Exactly the two ACEs asked for, compared through the same renderer: the current user may
+    // come back as its SID or as a well-known alias (`LA` for a runner's built-in administrator),
+    // and either way it must be *this* user, not some other two-letter group such as `BA`.
+    let desired = desired_dacl_sddl().expect("desired");
+    assert_eq!(aces(&sddl), aces(&desired), "applied {sddl}, asked for {desired}");
 
     // A file that existed before the ACL inherits exactly the same two, and nothing else.
     assert_eq!(trustees(&dacl_sddl(&root.join("cadre.db")).expect("child")), who);

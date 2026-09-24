@@ -48,7 +48,7 @@ pub fn trustees(sddl: &str) -> Vec<String> {
 }
 
 #[cfg(windows)]
-pub use windows::{current_user_sid, dacl_sddl};
+pub use windows::{current_user_sid, dacl_sddl, desired_dacl_sddl};
 
 /// Give `dir` a protected DACL granting only the current user and `SYSTEM` full control,
 /// inherited by files and folders below. Returns whether it had to change anything.
@@ -94,11 +94,21 @@ mod windows {
 
     use super::{aces, is_protected};
 
+    fn desired() -> Result<SecurityDescriptor, String> {
+        let sid = current_user_sid()?;
+        SecurityDescriptor::from_sddl(&format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{sid})"))
+    }
+
+    /// The DACL [`apply_owner_only_acl`] puts on a directory, rendered back through the same API
+    /// that renders a real one -- so a test can compare the two exactly, alias for alias, rather
+    /// than guessing which two-letter abbreviation Windows chose for the current user.
+    pub fn desired_dacl_sddl() -> Result<String, String> {
+        desired()?.to_sddl()
+    }
+
     /// See [`super::apply_owner_only_acl`].
     pub fn apply_owner_only_acl(dir: &Path) -> Result<bool, String> {
-        let sid = current_user_sid()?;
-        let desired = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{sid})");
-        let desired = SecurityDescriptor::from_sddl(&desired)?;
+        let desired = desired()?;
         let current = dacl_sddl(dir)?;
         if is_protected(&current) && aces(&current) == aces(&desired.to_sddl()?) {
             return Ok(false);

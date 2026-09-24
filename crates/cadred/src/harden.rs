@@ -13,7 +13,9 @@
 //!   its executables must stay executable.
 //! - **Crashed writers left `*.tmp` debris.** `fence.json.<pid>.tmp` and the
 //!   `<name>.json.<pid>.<seq>.tmp` scratch files are named after the process that wrote them, so
-//!   one whose process is gone can never be renamed into place by anyone and is swept here.
+//!   one whose process is gone can never be renamed into place by anyone and is swept here. The
+//!   writers that name theirs `<name>.<uuid>.tmp` carry no pid, so for those age stands in for
+//!   liveness: an hour-old one is swept.
 //!
 //! **Advisory, never fatal.** Every failure is collected into the report and logged; none stops
 //! the daemon. A daemon that refused to start over a permission it could not tighten would be a
@@ -51,26 +53,101 @@ impl HardenReport {
     pub fn changed_anything(&self) -> bool {
         self.acl_applied || !self.tightened.is_empty() || !self.swept.is_empty()
     }
+
+    /// What to log, one line each: what changed, then what could not be done. Empty when there
+    /// was nothing to do.
+    #[must_use]
+    pub fn log_lines(&self, dir: &Path) -> Vec<HardenLogLine> {
+        let info = |message: String| HardenLogLine { warning: false, message };
+        let mut lines = Vec::new();
+        if self.acl_applied {
+            lines.push(info(format!(
+                "applied an owner-only access-control list to {}",
+                dir.display()
+            )));
+        }
+        for (path, old, new) in self.tightened.iter().take(LOGGED_PATHS) {
+            lines.push(info(format!(
+                "tightened {} from {old:o} to {new:o}",
+                path.display()
+            )));
+        }
+        if self.tightened.len() > LOGGED_PATHS {
+            lines.push(info(format!(
+                "...and tightened {} more entries under {}",
+                self.tightened.len() - LOGGED_PATHS,
+                dir.display()
+            )));
+        }
+        for path in &self.swept {
+            lines.push(info(format!(
+                "removed a temp file left by an exited process: {}",
+                path.display()
+            )));
+        }
+        for error in &self.errors {
+            lines.push(HardenLogLine {
+                warning: true,
+                message: format!("state dir hardening: {error}"),
+            });
+        }
+        lines
+    }
 }
 
-/// Harden `dir` against the real process table, and log what changed.
+/// One line of [`HardenReport::log_lines`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HardenLogLine {
+    /// Something could not be done, as opposed to something that was.
+    pub warning: bool,
+    pub message: String,
+}
+
+/// Harden `dir` against the real process table.
 ///
-/// Call once per daemon start, after [`crate::paths::ensure_state_dir`].
+/// Call once per daemon start, after [`crate::paths::ensure_state_dir`]. **Logging is the
+/// caller's**, through [`HardenReport::log_lines`]: `eprintln!` here would reach nobody, because
+/// a detached daemon's stderr is the null device and only `cadre up`'s log sink reaches
+/// `logs/daemon.log`.
 pub fn harden_state_dir(dir: &Path) -> HardenReport {
     use cadre_daemon_support::liveness::ProcessProbe as _;
     let probe = cadre_daemon_support::liveness::DefaultProcessProbe::new();
-    let report = harden_state_dir_with(dir, &|pid| probe.is_alive(pid));
-    log_report(dir, &report);
-    report
+    harden_state_dir_with(dir, &|pid| probe.is_alive(pid))
 }
 
-/// [`harden_state_dir`] with the liveness question injected, and without logging.
+/// [`harden_state_dir`] with the liveness question injected.
 pub fn harden_state_dir_with(dir: &Path, is_alive: &dyn Fn(i64) -> bool) -> HardenReport {
     let mut report = HardenReport::default();
+    // A config dir no login has created yet is not an error; there is simply nothing to protect.
+    if std::fs::symlink_metadata(dir).is_err() {
+        return report;
+    }
+    if let Some(reason) = refused(dir, &cadre_daemon_support::home::home_dir()) {
+        report.errors.push(reason);
+        return report;
+    }
     platform::apply_acl(dir, &mut report);
     platform::tighten(dir, &mut report);
     walk(dir, true, is_alive, &mut report);
     report
+}
+
+/// A directory this must never walk, whatever `CADRE_CONFIG_DIR` or `--state-dir` says.
+///
+/// Both are free-form, and pointing one at the home directory or a filesystem root is a typo
+/// away. Stripping group bits from all of `$HOME`, or putting an owner-only ACL over
+/// `%USERPROFILE%`, is not something a mistyped flag should be able to do.
+fn refused(dir: &Path, home: &Path) -> Option<String> {
+    let resolved = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    if resolved.parent().is_none() || resolved == home {
+        return Some(format!(
+            "refused to harden {}: it is a home directory or a filesystem root, not a CADRE \
+             state directory",
+            dir.display()
+        ));
+    }
+    None
 }
 
 fn walk(dir: &Path, top_level: bool, is_alive: &dyn Fn(i64) -> bool, report: &mut HardenReport) {
@@ -97,16 +174,21 @@ fn walk(dir: &Path, top_level: bool, is_alive: &dyn Fn(i64) -> bool, report: &mu
             continue;
         }
         if kind.is_file() {
-            if let Some(pid) = name.to_str().and_then(stale_temp_pid) {
-                if pid != i64::from(std::process::id()) && !is_alive(pid) {
-                    match std::fs::remove_file(&path) {
-                        Ok(()) => report.swept.push(path),
-                        Err(err) => report
-                            .errors
-                            .push(format!("{} could not be removed: {err}", path.display())),
-                    }
-                    continue;
+            let stale = name.to_str().is_some_and(|name| {
+                if let Some(pid) = stale_temp_pid(name) {
+                    pid != i64::from(std::process::id()) && !is_alive(pid)
+                } else {
+                    is_uuid_temp(name) && older_than(&entry, UUID_TEMP_MAX_AGE)
                 }
+            });
+            if stale {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => report.swept.push(path),
+                    Err(err) => report
+                        .errors
+                        .push(format!("{} could not be removed: {err}", path.display())),
+                }
+                continue;
             }
             platform::tighten(&path, report);
         } else if kind.is_dir() {
@@ -114,6 +196,46 @@ fn walk(dir: &Path, top_level: bool, is_alive: &dyn Fn(i64) -> bool, report: &mu
             walk(&path, false, is_alive, report);
         }
     }
+}
+
+/// How old a UUID-named temp file must be before the sweep treats its writer as gone.
+///
+/// Those names carry no pid, so liveness cannot be asked; age is the only signal. Every writer of
+/// one renames it into place within the same call that created it, so an hour is many orders of
+/// magnitude beyond any real write and still short enough that a restart the next day cleans up.
+const UUID_TEMP_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// `<anything>.<uuid>.tmp`, the shape of the writers that name temp files by a random UUID rather
+/// than by pid: `cadre-cli`'s `.daemon.error.<uuid>.tmp`, and `gear_zero_sync::save`'s
+/// `<stem>.<uuid>.tmp`. Hyphenated or simple, lower-case hex, as `uuid` renders them.
+fn is_uuid_temp(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".tmp") else {
+        return false;
+    };
+    let Some((before, id)) = stem.rsplit_once('.') else {
+        return false;
+    };
+    if before.is_empty() {
+        return false;
+    }
+    let hex = |s: &str| s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    match id.len() {
+        32 => hex(id),
+        36 => {
+            let groups: Vec<&str> = id.split('-').collect();
+            groups.iter().map(|g| g.len()).eq([8, 4, 4, 4, 12]) && groups.iter().all(|g| hex(g))
+        }
+        _ => false,
+    }
+}
+
+fn older_than(entry: &std::fs::DirEntry, age: std::time::Duration) -> bool {
+    entry
+        .metadata()
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|elapsed| elapsed > age)
 }
 
 /// The writer's pid, when `name` is one of the two temp-file shapes this daemon writes.
@@ -143,37 +265,6 @@ fn stale_temp_pid(name: &str) -> Option<i64> {
     // Something must precede `.json`: a file called `json.123.tmp` is not one this daemon wrote.
     parts.next()?;
     pid.parse().ok().filter(|pid| *pid > 0)
-}
-
-fn log_report(dir: &Path, report: &HardenReport) {
-    if report.acl_applied {
-        eprintln!(
-            "[cadred] applied an owner-only access-control list to {}",
-            dir.display()
-        );
-    }
-    for (path, old, new) in report.tightened.iter().take(LOGGED_PATHS) {
-        eprintln!(
-            "[cadred] tightened {} from {old:o} to {new:o}",
-            path.display()
-        );
-    }
-    if report.tightened.len() > LOGGED_PATHS {
-        eprintln!(
-            "[cadred] ...and tightened {} more entries under {}",
-            report.tightened.len() - LOGGED_PATHS,
-            dir.display()
-        );
-    }
-    for path in &report.swept {
-        eprintln!(
-            "[cadred] removed a temp file left by an exited process: {}",
-            path.display()
-        );
-    }
-    for error in &report.errors {
-        eprintln!("[cadred] state dir hardening: {error}");
-    }
 }
 
 #[cfg(unix)]
@@ -266,6 +357,77 @@ mod tests {
         }
     }
 
+    #[test]
+    fn uuid_named_temp_files_are_recognised() {
+        assert!(is_uuid_temp(".daemon.error.0123456789abcdef0123456789abcdef.tmp"));
+        assert!(is_uuid_temp("state.3f2b1c4d-0000-4a1b-8c2d-0123456789ab.tmp"));
+        for name in [
+            "0123456789abcdef0123456789abcdef.tmp",
+            "notes.tmp",
+            "state.3f2b1c4d.tmp",
+            "state.0123456789ABCDEF0123456789ABCDEF.tmp",
+            "state.3f2b1c4d-0000-4a1b-8c2d-0123456789ab",
+        ] {
+            assert!(!is_uuid_temp(name), "{name}");
+        }
+    }
+
+    /// A UUID-named temp file has no pid to ask about, so only age can retire it: a fresh one may be
+    /// mid-write and is kept, an hour-old one is not.
+    #[test]
+    fn a_uuid_temp_file_is_swept_only_once_it_is_old() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let old = dir.path().join(".daemon.error.0123456789abcdef0123456789abcdef.tmp");
+        let fresh = dir.path().join(".daemon.error.fedcba9876543210fedcba9876543210.tmp");
+        std::fs::write(&old, "{}").expect("write");
+        std::fs::write(&fresh, "{}").expect("write");
+        let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .and_then(|file| file.set_modified(two_hours_ago))
+            .expect("backdate");
+
+        harden_state_dir_with(dir.path(), &|_| true);
+
+        assert!(!old.exists(), "an hour-old UUID temp file survived");
+        assert!(fresh.exists(), "a fresh one may be mid-write and must be kept");
+    }
+
+    #[test]
+    fn a_missing_directory_is_nothing_to_do() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let report = harden_state_dir_with(&dir.path().join("never-created"), &|_| false);
+        assert!(!report.changed_anything() && report.errors.is_empty(), "{report:?}");
+    }
+
+    /// `CADRE_CONFIG_DIR=~` is a typo away, and must not strip group bits from a whole home.
+    /// Asked of [`refused`] with a stand-in home, so that a regression here fails a test rather
+    /// than chmodding the real home directory of whoever runs it.
+    #[test]
+    fn the_home_directory_and_a_root_are_refused() {
+        let home = tempfile::tempdir().expect("tempdir");
+        assert!(refused(home.path(), home.path()).is_some());
+        assert!(refused(Path::new("/"), home.path()).is_some());
+        assert!(refused(&home.path().join(".cadre"), home.path()).is_none());
+    }
+
+    #[test]
+    fn the_log_lines_say_what_changed() {
+        let report = HardenReport {
+            tightened: vec![(PathBuf::from("/s/cadre.db"), 0o644, 0o600)],
+            swept: vec![PathBuf::from("/s/fence.json.9.tmp")],
+            errors: vec!["x could not be read".into()],
+            acl_applied: true,
+        };
+        let lines = report.log_lines(Path::new("/s"));
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert!(lines[1].message.contains("from 644 to 600"), "{lines:?}");
+        let warnings: Vec<bool> = lines.iter().map(|l| l.warning).collect();
+        assert_eq!(warnings, [false, false, false, true], "{lines:?}");
+        assert!(HardenReport::default().log_lines(Path::new("/s")).is_empty());
+    }
+
     /// Acceptance: "No `*.tmp` survives a daemon restart" — for a writer that is gone. One whose
     /// writer is still running is mid-write, and deleting it would fail that write's rename.
     #[test]
@@ -331,6 +493,7 @@ mod tests {
             set(&usk, 0o664);
             let node = root.join("node");
             std::fs::create_dir(&node).expect("node");
+            set(&node, 0o755);
             let exe = node.join("node");
             std::fs::write(&exe, "").expect("exe");
             set(&exe, 0o755);

@@ -212,6 +212,59 @@ fn start_brings_up_a_detached_daemon_that_status_sees_and_stop_shuts_down_gracef
     assert_eq!(after.json()["state"], "stopped");
 }
 
+/// #755, end to end: a file pre-created at `0644` is `0600` after one daemon start, a temp file
+/// left by a dead writer is gone, and what was changed is in `daemon.log` where the acceptance
+/// asks a person to be able to see it.
+#[cfg(unix)]
+#[test]
+fn a_daemon_start_tightens_the_state_dir_and_says_so_in_the_log() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = StateDir::new("harden");
+    let port = free_port();
+    let port_s = port.to_string();
+    let _guard = Daemon { state_dir: &dir, port };
+
+    // Pre-existing state: a database at the mode SQLite leaves it, and debris named after a writer
+    // that has exited -- a child spawned and reaped here, so its pid is certainly not alive.
+    let db = dir.path().join("cadre.db");
+    std::fs::write(&db, "").expect("db");
+    std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    let mut writer = Command::new("true").spawn().expect("spawn");
+    let dead = writer.id();
+    writer.wait().expect("wait");
+    drop(writer);
+    let debris_name = format!("fence.json.{dead}.tmp");
+    let debris = dir.path().join(&debris_name);
+    std::fs::write(&debris, "{}").expect("debris");
+
+    let start = cadre(
+        dir.path(),
+        &["daemon", "start", "--port", &port_s, "--wait", "30000", "--no-mirror", "--json"],
+    );
+    assert_eq!(start.code, 0, "stdout: {} stderr: {}", start.stdout, start.stderr);
+
+    let mode = std::fs::metadata(&db).expect("stat").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "mode {mode:o} after a daemon start");
+    assert!(!debris.exists(), "a dead writer's temp file survived the start");
+
+    // And the change reached the log, which is the only place a user could find it: the daemon is
+    // detached, so its stderr goes nowhere.
+    let logs = cadre(dir.path(), &["daemon", "logs", "--json"]);
+    let lines = logs.json()["lines"].as_array().expect("lines").clone();
+    assert!(
+        lines.iter().any(|line| line
+            .as_str()
+            .is_some_and(|line| line.contains("tightened") && line.contains("cadre.db"))),
+        "no tightening line in {lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.as_str().is_some_and(|line| line.contains(&debris_name))),
+        "no sweep line in {lines:?}"
+    );
+}
+
 #[test]
 fn the_top_level_stop_alias_drives_the_same_path_as_the_nested_one() {
     // The alias is new; `cadre daemon stop` is what the desktop app sends and may not change.

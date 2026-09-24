@@ -18,6 +18,11 @@ fn a_temp_file_from_an_exited_child_is_swept_and_a_live_ones_is_kept() {
         .expect("spawn");
     let pid = child.id();
     child.wait().expect("wait");
+    // **`drop`, not just `wait`.** `Child` holds the process handle open until it is dropped, and
+    // while any handle is open Windows keeps the process object alive: `OpenProcess` still
+    // succeeds, so `is_alive` answers true for a process that has exited. Without this line the
+    // sweep keeps the file and the test fails on the platform it was written for.
+    drop(child);
     let stale = dir.path().join(format!("fence.json.{pid}.tmp"));
     std::fs::write(&stale, "{}").expect("write");
     let mine = dir

@@ -2011,7 +2011,9 @@ struct ActivePointer {
 ///
 /// Propagates the directory or file write failure.
 pub fn append_account(config_dir: &Path, account: &Account) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(accounts_dir(config_dir))?;
+    // `0o700`, like `bindings/` and for a stronger reason: this is the directory holding the root
+    // key and the recovery key (#755).
+    create_private_dir(&accounts_dir(config_dir))?;
     let path = account_path(config_dir, &account.account_id);
     // `account_id` is a 48-bit truncation, so two different identities *can* land on one file name.
     // Rewriting the file in that case would replace another account's secret key -- unreadable
@@ -3301,6 +3303,13 @@ mod tests {
                 .permissions()
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
+            // #755: and the directory holding it is owner-only, not the `0o755` a bare
+            // `create_dir_all` leaves. This is the directory with the root key in it.
+            let dir_mode = std::fs::metadata(accounts_dir(&dir))
+                .expect("stat")
+                .permissions()
+                .mode();
+            assert_eq!(dir_mode & 0o777, 0o700);
         }
     }
 

@@ -39,15 +39,31 @@ On **every** start, not only the first, the daemon hardens the directory
   includes files an older build created, and files restored from a backup. `worktrees/` is
   left alone, because those are your checkouts. Symbolic links are never followed.
 - **Windows:** the directory gets an explicit access-control list that grants only your
-  account and `SYSTEM`, with inheritance from `%USERPROFILE%` turned off. Everything inside
-  inherits it. `icacls %USERPROFILE%\.cadre` should show exactly those two entries.
-- **Leftover temp files** (`fence.json.<pid>.tmp`, `<name>.json.<pid>.<n>.tmp`) whose
-  writing process is no longer running are deleted.
+  account and `SYSTEM`, with inheritance from `%USERPROFILE%` turned off, and everything
+  inside that inherits its permissions gets the new ones. `icacls %USERPROFILE%\.cadre`
+  should show exactly those two entries. Two differences from Unix:
+  - `worktrees/` is included, because inheritance cannot skip a subtree. The first start
+    after upgrading walks the whole tree once, which can take a while if the checkouts are
+    large. Later starts see the list is already right and do nothing.
+  - A file that carries its **own** explicit entries keeps them. That covers a file copied
+    with its permissions (`robocopy /COPYALL`, `xcopy /O`) or one you locked down by hand.
+    Check such files with `icacls`.
+- **Leftover temp files** are deleted: `fence.json.<pid>.tmp` and
+  `<name>.json.<pid>.<n>.tmp` when the process that wrote them is gone, and
+  `<name>.<uuid>.tmp` once it is an hour old (those names carry no pid to ask about).
 
-Anything the daemon changes is written to `logs/daemon.log` as a line starting
-`[cadred] tightened …`, `[cadred] applied an owner-only access-control list …` or
-`[cadred] removed a temp file …`. A failure to harden never stops the daemon from starting.
-It is logged as `[cadred] state dir hardening: …`.
+Both directories are covered, not just the state dir: with `--state-dir` the daemon's own
+state moves but `accounts/`, `user.json`, `bindings/` and `fence.json` stay in
+`~/.cadre`, so both are hardened. The walk skips `worktrees/` on Unix, never follows
+symbolic links, and refuses outright if the directory is your home directory or a filesystem
+root.
+
+What it changed is written to `logs/daemon.log` — `cadre daemon logs` prints it — as lines
+like `tightened /home/you/.cadre/cadre.db from 644 to 600`, `applied an owner-only
+access-control list to …` or `removed a temp file left by an exited process: …`.
+`cadre up` shows them on stderr as well, because it holds the terminal. A failure to harden
+never stops the daemon from starting: it is logged as `state dir hardening: …` and the
+daemon comes up anyway.
 
 ## What that does not protect against
 
