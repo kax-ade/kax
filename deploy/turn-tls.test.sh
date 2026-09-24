@@ -62,6 +62,7 @@ run_entry() {
   exec env PATH="$work/bin:$PATH" CADRE_TURN_DOMAIN="$domain" \
     TURN_SECRET=0123456789abcdef0123456789abcdef \
     CADRE_TURN_CERT_STORE="$work/store" CADRE_TURN_TLS_DIR="$work/tls" \
+    CADRE_TURN_CONF="$here/coturn/turnserver.conf" \
     CADRE_TURN_CERT_POLL=1 "$@"
 }
 
@@ -82,7 +83,8 @@ check "with the installed copy of caddy's certificate" 'grep -qx -- "--cert=$wor
 check "and its key" 'grep -qx -- "--pkey=$work/tls/key.pem" "$work/args" && grep -q "cert-v1" "$work/tls/key.pem"'
 check "dropping privileges after binding" 'grep -qx -- "--proc-user=nobody" "$work/args"'
 check "refusing TLS 1.0 and 1.1" 'grep -qx -- "--no-tlsv1" "$work/args" && grep -qx -- "--no-tlsv1_1" "$work/args"'
-check "with the shared secret as one argument" 'grep -qx -- "--static-auth-secret=0123456789abcdef0123456789abcdef" "$work/args"'
+check "with the shared secret in a private config copy" 'grep -qx -- "-c" "$work/args" && grep -qx -- "$work/tls/turnserver.conf" "$work/args" && grep -qx "static-auth-secret=0123456789abcdef0123456789abcdef" "$work/tls/turnserver.conf" && grep -qx "listening-port=3478" "$work/tls/turnserver.conf"'
+check "and not on the command line" '! grep -q 0123456789abcdef "$work/args"'
 
 # --- renewal: a newer certificate, from another issuer directory ------------------------------
 sleep 1.1   # so the renewed file's mtime is strictly newer

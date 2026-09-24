@@ -70,7 +70,14 @@ done
 current="$(install_pair "$crt")"
 log "installed the certificate for $domain from ${crt#"$store"/}"
 
-args=(-c /etc/coturn/turnserver.conf --log-file=stdout "--static-auth-secret=$TURN_SECRET"
+# The shared secret goes into a private copy of the config rather than onto turnserver's command
+# line, where any user on the host could read it with `ps` - the same reason, and the same
+# shape, as the default entrypoint in docker-compose.yml.
+conf="$out/turnserver.conf"
+( umask 077; cp "${CADRE_TURN_CONF:-/etc/coturn/turnserver.conf}" "$conf"
+  printf '\nstatic-auth-secret=%s\n' "$TURN_SECRET" >> "$conf" )
+
+args=(-c "$conf" --log-file=stdout
   --tls-listening-port=5349 "--cert=$out/cert.pem" "--pkey=$out/key.pem"
   --no-tlsv1 --no-tlsv1_1 --proc-user=nobody --proc-group=nogroup)
 if [ -n "${TURN_EXTERNAL_IP:-}" ]; then args+=("--external-ip=$TURN_EXTERNAL_IP"); fi
