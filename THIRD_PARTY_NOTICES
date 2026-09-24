@@ -6,18 +6,21 @@ Third-party software distributed with CADRE, and the licence each package declar
 from the vendored tarballs themselves rather than maintained by hand, so a version bump or a new
 vendored package shows up here as a diff.
 
-**Scope.** One entry per vendored tarball a plugin depends on. Transitive dependencies are not
-enumerated: the `Direct dependencies` line lists what each package itself declares, and resolving
-that tree is `pnpm-lock.yaml`'s job. Some of those transitive packages carry their own licences
-(`sharp` is Apache-2.0, `three` is MIT), which this file does not restate.
+**Scope.** One entry per vendored tarball a plugin depends on, plus third-party source kept in
+`plugins/`. Transitive dependencies are **not enumerated here, but some of them do ship**: a
+plugin whose `Ships` line names `plugin-bundles/` is installed with its whole production
+dependency tree into that directory, native per-platform binaries included, and that tree is
+redistributed in the installer. Their licence files travel inside each package in
+`plugin-bundles/<id>/node_modules`, but they are not inventoried in this file, because the set
+differs per target platform and this file has to be identical on every machine that checks it.
 
 **What this file is not.** It records what each package says about its own licence. It is not a
 legal opinion, and `Declared licence` is not a judgement that redistribution is permitted — that
 call is the shipper's, per #738.
 
 **Assets.** `Non-code assets` lists the images, models, fonts and audio inside each tarball.
-None of the packages states a separate licence for them, so each is covered only by its
-package's licence as far as the package itself says; #738 tracks confirming their origin.
+This file does not establish their licence: a package's code licence does not necessarily cover
+assets it bundles, and confirming their origin is tracked in #738.
 
 ## Vendored packages
 

@@ -55,8 +55,9 @@ would give the deployment a third way to disagree with itself.
 
 A third override, layered after `docker-compose.dev.yml`:
 
-- `caddy.ports: ["192.0.2.10:8799:80"]`, replacing the base file's `80/443/443udp`.
-  Bound to the ZeroTier address specifically, not `0.0.0.0` — the same reasoning
+- `caddy.ports: ["${CADRE_TUNNEL_BIND}:8799:80"]`, replacing the base file's `80/443/443udp`.
+  `CADRE_TUNNEL_BIND` is required and names this machine's ZeroTier address (e.g. `192.0.2.10`).
+  Bound to that address specifically, not `0.0.0.0` — the same reasoning
   `docker-compose.dev.yml` gives for its `127.0.0.1:` prefixes, which is that a laptop
   publishing on every interface is a laptop publishing on the coffee-shop wifi.
 - `TRUST_PROXY: "2"` on `cadre-api` and `cadre-relay`.
@@ -193,8 +194,9 @@ CADRE_OFFICIAL_RELAY_URL=https://relay.example.com pnpm --filter @cadre/client d
    502.
 
 Out of scope here: replacing the committed example secrets and restricting the vhost.
-Both must be done before this is treated as anything but a personal deployment; the
-boot-time secret validation that enforces the first is tracked separately.
+Until the first is done, anyone who has read `deploy/.env.example` can mint tokens that a
+stack running on those values will accept, so both must be done before this is treated as
+anything but a personal deployment. Refusing the example values at boot is #748.
 
 ## Verification
 

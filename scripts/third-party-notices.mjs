@@ -26,10 +26,10 @@
  * # What it does not do
  *
  * It reads each tarball's `package.json` and `LICENSE` **without unpacking anything to disk** —
- * `tar -xzOf` streams the one member. It does not resolve the transitive dependency tree: the
- * `dependencies:` line it prints is the direct set, and the licence of, say, `three` or `sharp` is
- * pnpm's lockfile's business rather than this file's. That is stated in the output rather than left
- * for a reader to assume. Neither does it judge whether a licence *permits* redistribution — it
+ * `tar -xzOf` streams the one member. It does not resolve the transitive dependency tree, even
+ * though a service plugin's tree *is* shipped: that tree is platform-specific (native binaries per
+ * target), so an inventory of it could not be byte-identical on every machine that runs `--check`.
+ * The generated text says so rather than leaving a reader to assume the file is complete. Neither does it judge whether a licence *permits* redistribution — it
  * reports what each package says about itself, and the judgement stays with the person shipping.
  *
  * Run `node scripts/third-party-notices.mjs` and commit the result; `--check` fails instead of
@@ -78,10 +78,15 @@ function vendoredTarball(id) {
   return entry ? join("plugins", id, "vendor", entry[1].slice("file:vendor/".length)) : null;
 }
 
-/** One tarball member, streamed rather than unpacked. */
+/** Line endings are normalised everywhere: a Windows checkout would otherwise make `--check` fail. */
+const lf = (text) => text.replace(/\r\n/g, "\n");
+
+/** One tarball member, streamed rather than unpacked. `null` when the tarball has no such member. */
 function member(tarball, path) {
   try {
-    return execFileSync("tar", ["-xzOf", tarball, path], { encoding: "utf8", maxBuffer: 16 << 20 });
+    return lf(execFileSync("tar", ["-xzOf", tarball, path], {
+      encoding: "utf8", maxBuffer: 16 << 20, stdio: ["ignore", "pipe", "ignore"],
+    }));
   } catch {
     return null;
   }
@@ -96,7 +101,9 @@ function assets(tarball) {
 
 function describe(tarball, id) {
   const manifest = JSON.parse(member(tarball, "package/package.json") ?? "{}");
-  const licence = member(tarball, "package/LICENSE") ?? member(tarball, "package/LICENSE.md") ?? "";
+  const licenceMember = ["package/LICENSE", "package/LICENSE.md", "package/LICENSE.txt"]
+    .find((m) => member(tarball, m) !== null);
+  const licence = licenceMember ? member(tarball, licenceMember) : "";
   const copyright = licence.split("\n").find((l) => /^copyright/i.test(l.trim())) ?? "no copyright line in the bundled LICENSE";
   const deps = Object.keys(manifest.dependencies ?? {}).sort().join(", ") || "none";
   const repo = manifest.repository?.url ?? manifest.repository ?? "no repository field";
@@ -110,7 +117,7 @@ function describe(tarball, id) {
     `- **Copyright:** ${copyright.trim()}`,
     `- **Upstream:** ${repo}`,
     `- **Direct dependencies:** ${deps}`,
-    `- **Licence text:** bundled in the tarball at \`package/LICENSE\``,
+    `- **Licence text:** ${licenceMember ? `bundled in the tarball at \`${licenceMember}\`` : "**not bundled in the tarball**"}`,
     `- **Non-code assets:** ${assets(tarball).map((a) => `\`${a}\``).join(", ") || "none"}`,
     `- **Other tarballs in \`vendor/\`, not depended on:** ${unreferencedTarballs(id, tarball).map((t) => `\`${t}\``).join(", ") || "none"}`,
     "",
@@ -133,18 +140,21 @@ function render() {
     "from the vendored tarballs themselves rather than maintained by hand, so a version bump or a new",
     "vendored package shows up here as a diff.",
     "",
-    "**Scope.** One entry per vendored tarball a plugin depends on. Transitive dependencies are not",
-    "enumerated: the `Direct dependencies` line lists what each package itself declares, and resolving",
-    "that tree is `pnpm-lock.yaml`'s job. Some of those transitive packages carry their own licences",
-    "(`sharp` is Apache-2.0, `three` is MIT), which this file does not restate.",
+    "**Scope.** One entry per vendored tarball a plugin depends on, plus third-party source kept in",
+    "`plugins/`. Transitive dependencies are **not enumerated here, but some of them do ship**: a",
+    "plugin whose `Ships` line names `plugin-bundles/` is installed with its whole production",
+    "dependency tree into that directory, native per-platform binaries included, and that tree is",
+    "redistributed in the installer. Their licence files travel inside each package in",
+    "`plugin-bundles/<id>/node_modules`, but they are not inventoried in this file, because the set",
+    "differs per target platform and this file has to be identical on every machine that checks it.",
     "",
     "**What this file is not.** It records what each package says about its own licence. It is not a",
     "legal opinion, and `Declared licence` is not a judgement that redistribution is permitted — that",
     "call is the shipper's, per #738.",
     "",
     "**Assets.** `Non-code assets` lists the images, models, fonts and audio inside each tarball.",
-    "None of the packages states a separate licence for them, so each is covered only by its",
-    "package's licence as far as the package itself says; #738 tracks confirming their origin.",
+    "This file does not establish their licence: a package's code licence does not necessarily cover",
+    "assets it bundles, and confirming their origin is tracked in #738.",
     "",
     "## Vendored packages",
     "",
@@ -168,13 +178,13 @@ function inTreeLicences() {
     .split("\n")
     .filter((f) => /\/(LICEN[CS]E|COPYING)(\.md|\.txt)?$/i.test(f) && !f.includes("/vendor/"))
     .sort()
-    .map((path) => ({ path, text: readFileSync(path, "utf8") }));
+    .map((path) => ({ path, text: lf(readFileSync(path, "utf8")) }));
 }
 
 const text = render();
 if (process.argv.includes("--check")) {
   let current = "";
-  try { current = readFileSync(OUT, "utf8"); } catch { /* missing counts as stale */ }
+  try { current = lf(readFileSync(OUT, "utf8")); } catch { /* missing counts as stale */ }
   if (current !== text) {
     console.error(`${OUT} is stale. Run 'node scripts/third-party-notices.mjs' and commit the result.`);
     process.exit(1);

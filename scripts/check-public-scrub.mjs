@@ -39,8 +39,8 @@ import { readFileSync } from "node:fs";
 
 /** Private ranges tests use because they are generic. `[network, prefixLength, why]`. */
 const GENERIC_PRIVATE = [
-  ["10.0.0.0", 24, "the conventional example LAN, used by every WebRTC and proxy fixture"],
-  ["192.168.1.0", 24, "a consumer router's default LAN"],
+  ["10.0.0.0", 28, "the conventional example LAN, used by every WebRTC and proxy fixture"],
+  ["192.168.1.0", 28, "a consumer router's default LAN"],
   ["192.168.127.0", 24, "a private address containing `127`, to prove loopback is matched by first octet"],
   ["10.127.0.0", 16, "the same loopback-lookalike case in the 10/8 block"],
   ["192.168.16.0", 24, "Docker-assigned compose bridge addresses in the rate-limit proxy measurement"],
@@ -58,7 +58,7 @@ const WELL_KNOWN_PUBLIC = new Map([
 
 /** Placeholder account names for Windows home directories. Case-sensitive on purpose. */
 const PLACEHOLDER_USERS = new Set([
-  "you", "<you>", "me", "dev", "admin", "ann", "ada", "u", "a", "x", "...", "…",
+  "you", "<you>", "<name>", "me", "dev", "admin", "ann", "ada", "u", "a", "x", "...", "…",
   "runneradmin", "RUNNER", "RUNNER~1", "runner", "Public", "Default",
   "U", "repo", "test", "someone", "player",
 ]);
@@ -81,14 +81,14 @@ const IPV4 = /(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.]*\d)/g
  * the POSIX form because #738's own grep looked only for Windows paths — which is how a developer's
  * own POSIX home directory survived two passes over the tree.
  */
-const WIN_HOME = new RegExp(
-  [
-    /\b[A-Za-z]:(?:\\\\|\\|\/)+Users(?:\\\\|\\|\/)+(<you>|[^\\/\s"'`)<>,;]+)/.source,
-    /\/(?:c|d|e)\/Users\/(<you>|[^\/\s"'`)<>,;]+)/.source,
-    /(?<![\w.])\/(?:home|Users)\/(<you>|[^\/\s"'`)<>,;]+)/.source,
-  ].join("|"),
-  "g",
-);
+const NAME = /([^\\/\s"'`)<>]*(?:<[^>]+>)?)/.source;
+/** Windows paths are case-insensitive (`c:\users\ann` is the same directory), so this one is too. */
+const WIN_HOME = new RegExp(/\b[A-Za-z]:(?:\\\\|\\|\/)+Users(?:\\\\|\\|\/)+/.source + NAME, "gi");
+/**
+ * git-bash (`/c/Users/ann`) and POSIX (`/home/ann`, `/Users/ann`), case-sensitive like the paths
+ * themselves — which also keeps an HTTP route such as `/users/{id}` out of it.
+ */
+const POSIX_HOME = new RegExp(/(?<![\w.])\/(?:[a-z]\/Users|home|Users)\//.source + NAME, "g");
 
 function toInt(octets) {
   return octets.reduce((acc, o) => acc * 256 + o, 0);
@@ -136,9 +136,8 @@ export function scan(path, content) {
       const reason = classifyAddress(m[0]);
       if (reason) findings.push({ path, line: i + 1, value: m[0], reason });
     }
-    for (const m of line.matchAll(WIN_HOME)) {
-      // Three alternatives, so three capture groups; only the one that matched is defined.
-      const raw = m[1] ?? m[2] ?? m[3];
+    for (const m of [...line.matchAll(WIN_HOME), ...line.matchAll(POSIX_HOME)]) {
+      const raw = m[1];
       // Trailing sentence punctuation is not part of a name (`/home/u.`), but `...` is a placeholder.
       const reason = classifyUser(raw, path) && classifyUser(raw?.replace(/[.:]+$/, ""), path);
       if (reason) findings.push({ path, line: i + 1, value: m[0], reason });
