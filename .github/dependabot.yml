@@ -136,6 +136,13 @@ updates:
       # checked in the editor surfaces, not just in unit tests.
       - dependency-name: '@codingame/monaco-vscode-*'
         update-types: ['version-update:semver-major']
+      # And hold 36.x at 36.0.0 for now. #820 moved all 27 packages in lockstep to 36.2.7, and the
+      # client e2e went red in the editor: dirty-tab marking (`workbench.spec` "an edited file is
+      # dirty", `scenarios.spec` "editor dirty tab"), markdown side-by-side scroll sync (five
+      # `workbench.spec` cases) and the matching `csp.spec` cases. The same specs pass 171/171 on
+      # main. Lift this after bisecting which 36.1/36.2 release causes it.
+      - dependency-name: '@codingame/monaco-vscode-*'
+        versions: ['> 36.0.0']
       # `packages/client` depends on @vscode/diff directly only so that pnpm resolves the import
       # monaco-vscode makes at runtime (aab66533). The pin has to equal the exact version
       # `@codingame/monaco-vscode-api` requires (0.0.2-7 for all of 36.x), so it moves by hand with
