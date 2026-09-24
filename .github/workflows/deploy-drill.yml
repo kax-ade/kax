@@ -259,4 +259,6 @@ jobs:
             # shellcheck disable=SC2086
             docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES down -v --rmi local --remove-orphans || true
           fi
-          rm -rf "$CADRE_DRILL_DIR"
+          # Guarded: if the first step failed before exporting it the variable is empty, and GNU
+          # `rm -rf ""` exits 1, which would add a red Teardown on top of the real failure.
+          if [ -n "${CADRE_DRILL_DIR:-}" ]; then rm -rf "$CADRE_DRILL_DIR"; fi
