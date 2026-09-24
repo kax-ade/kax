@@ -99,12 +99,9 @@ updates:
         update-types: [minor, patch]
 
   # --- TypeScript: the one pnpm workspace at the root --------------------------------------------
-  # **May not run yet.** `package.json` pins pnpm 11 and Dependabot's documented pnpm support stops
-  # at v10 (its pnpm 11 request, dependabot-core#14794, was still open when this was written). If
-  # it refuses, the failure shows only under Insights > Dependency graph > Dependabot, not as a
-  # red check. The lockfile is a single `lockfileVersion: '9.0'` document, the format v10 also
-  # writes, so it may well work; the first scheduled run is the test. `pnpm audit` in
-  # `audit.yml` does not depend on Dependabot and gates either way.
+  # `package.json` pins pnpm 11, which Dependabot's docs did not list when this entry was written.
+  # It works: the first run (2026-09-24) raised #790-#795 and rewrote `pnpm-lock.yaml` in place.
+  # `pnpm audit` in `audit.yml` does not depend on Dependabot and gates either way.
   - package-ecosystem: npm
     directory: /
     schedule:
@@ -117,6 +114,13 @@ updates:
       prefix: build
       include: scope
     groups:
+      # The monaco-vscode packages are one product published as ~30 packages at one version, and
+      # `packages/client` pins them exactly. They must move together or not at all: #790 moved seven
+      # of them to 36.2.7 beside an `@codingame/monaco-vscode-api` still on 36.0.0. This group comes
+      # first so that its packages never land in the catch-all group below.
+      codingame-monaco:
+        patterns: ['@codingame/monaco-vscode-*']
+        update-types: [minor, patch]
       npm-minor-and-patch:
         update-types: [minor, patch]
     ignore:
@@ -125,6 +129,35 @@ updates:
       - dependency-name: '@assistant-ui/*'
       - dependency-name: assistant-stream
       - dependency-name: assistant-cloud
+      # Majors that are migrations rather than bumps, each closed during the #740 follow-up. Revisit
+      # after the alpha, one PR per item.
+      #
+      # monaco-vscode 37 (#795 moved only `-api`). A major has to move all ~30 packages and be
+      # checked in the editor surfaces, not just in unit tests.
+      - dependency-name: '@codingame/monaco-vscode-*'
+        update-types: ['version-update:semver-major']
+      # Tailwind 4 replaces the JS config and the PostCSS plugin (#791).
+      - dependency-name: tailwindcss
+        update-types: ['version-update:semver-major']
+      # plugin-react 6 needs vite ^8; the client and web are on vite 5 (#793). `versions`, not
+      # `update-types`, on purpose: 5.x still supports vite 5 and may come through.
+      - dependency-name: '@vitejs/plugin-react'
+        versions: ['>= 6']
+      # @vitest/* has to match vitest exactly, so a lone coverage-v8 major cannot install (#792),
+      # and vitest itself is several majors behind in `packages/client`. Move them together, by
+      # hand.
+      - dependency-name: vitest
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@vitest/*'
+        update-types: ['version-update:semver-major']
+      # `packages/client` depends on katex only for `katex/dist/katex.min.css`. The HTML comes from
+      # `rehype-katex`, which brings its own katex 0.16. 0.18 renamed the layout classes the
+      # stylesheet targets (`.base` became `.katex-base`, and so on), so a newer direct katex styles
+      # 0.16 markup with 0.18 CSS and breaks typeset maths. jsdom tests can't see that. `>= 0.17`
+      # rather than 0.18 because every 0.x minor is a major, and the direct katex has to match
+      # rehype-katex's exactly. Bump it with rehype-katex, not before (#790).
+      - dependency-name: katex
+        versions: ['>= 0.17']
 
   # --- GitHub Actions: keeps the SHA pins in .github/workflows from rotting ----------------------
   - package-ecosystem: github-actions
