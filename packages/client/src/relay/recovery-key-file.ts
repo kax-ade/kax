@@ -36,14 +36,20 @@ function looksLikeKey(value: string): boolean {
   return BASE64.test(value) && value.length >= 86 && value.length <= 88;
 }
 
-/** The token after `label`, anywhere in `text` — tolerant of the line breaks having been lost. */
-function valueAfter(text: string, label: string): string | undefined {
-  // `Recovery key:` must not match inside `Recovery public key:`, so the label is anchored to a line
-  // start or to whitespace -- and it is not a prefix of the public label, so the public one cannot
-  // match it either.
+/**
+ * Every token that follows `label` in `text`, case-insensitively and wherever it sits -- at a line
+ * start, mid-line, or run straight on from the previous line when a password manager deleted the
+ * newline without adding a space.
+ *
+ * All of them, not the first: the caller refuses more than one. A file's metadata (a display name
+ * from the relay, a user id) is interpolated above the key line, so "take the first label" would let
+ * a name like `Dee Recovery key: <attacker key>` supply the key. The Rust writer neutralises the
+ * labels in what it interpolates, so a genuine file has exactly one; two means somebody put one
+ * there.
+ */
+function valuesAfter(text: string, label: string): string[] {
   const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = new RegExp(`(?:^|\\s)${escaped}\\s*(\\S+)`, "m").exec(text);
-  return match?.[1];
+  return [...text.matchAll(new RegExp(`${escaped}\\s*(\\S*)`, "gi"))].map((match) => match[1] ?? "");
 }
 
 /**
@@ -57,13 +63,17 @@ export function parseRecoveryKeyFile(text: string): ParsedRecoveryKey | null {
   const trimmed = text.trim();
   if (trimmed === "") return null;
 
-  const labelled = valueAfter(trimmed, RECOVERY_KEY_LABEL);
-  if (labelled !== undefined) {
-    if (!looksLikeKey(labelled)) return null;
-    const publicKey = valueAfter(trimmed, RECOVERY_PUBLIC_KEY_LABEL);
-    return publicKey !== undefined && BASE64.test(publicKey)
-      ? { secretKey: labelled, publicKey }
-      : { secretKey: labelled };
+  // `Recovery key:` is not a substring of `Recovery public key:`, so neither label's search can
+  // match the other's line.
+  const labelled = valuesAfter(trimmed, RECOVERY_KEY_LABEL);
+  if (labelled.length > 1) return null;
+  if (labelled.length === 1) {
+    const secretKey = labelled[0]!;
+    if (!looksLikeKey(secretKey)) return null;
+    const publicKeys = valuesAfter(trimmed, RECOVERY_PUBLIC_KEY_LABEL);
+    return publicKeys.length === 1 && BASE64.test(publicKeys[0]!)
+      ? { secretKey, publicKey: publicKeys[0]! }
+      : { secretKey };
   }
 
   // No label: only a bare key on its own is accepted. Hunting for "some base64 somewhere" in free

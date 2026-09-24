@@ -526,10 +526,12 @@ export async function recoverWithKey(
   /*
    * Only a relay-sourced anchor counts. The file's own `Recovery public key:` line is *not* one: a
    * key checked against a public key written beside it proves only that the file agrees with itself,
-   * and a wrong or tampered file does that just as well. `server.recoveryPublicKey` is the same
-   * relay answer `enrolDevice` copied from the status, used when the caller passed no status.
+   * and a wrong or tampered file does that just as well. When a status was passed it is the *only*
+   * anchor -- a `null` there is the relay saying it has none, and falling back to a locally held
+   * value would be checking against whatever this machine last believed. Without a status,
+   * `server.recoveryPublicKey` is what `enrolDevice` copied from one.
    */
-  const expected = status?.recoveryPublicKey ?? server.recoveryPublicKey ?? null;
+  const expected = status !== undefined ? status.recoveryPublicKey : (server.recoveryPublicKey ?? null);
   if (expected === null) {
     throw new Error("the server did not report this account's recovery key, so the file cannot be checked");
   }

@@ -45,8 +45,9 @@ account when every device is gone. Save it once, somewhere that is not this mach
 **The file is your account.** Anyone who has it can sign in as you on a new device,
 approve new devices and read your archived sessions, and generating a new recovery code does
 not revoke it. Put it in a password manager, then delete the file. On macOS and Linux it is
-written as `0600` (only you can read it); on Windows it gets the permissions of the folder
-you chose. The key goes only into the file: nothing is sent to the relay.
+written as `0600` (only you can read it), and an existing file or link at that path is
+replaced rather than written through; on Windows it gets the permissions of the folder you
+chose. The key goes only into the file: nothing is sent to the relay.
 
 To use it, sign in on the new device. When it asks for your recovery code, choose **Use a
 recovery key instead** and paste the whole file, or only its `Recovery key:` line.
@@ -73,12 +74,15 @@ On **every** start, not only the first, the daemon hardens the directory
 - **Leftover temp files** are deleted: `fence.json.<pid>.tmp` and
   `<name>.json.<pid>.<n>.tmp` when the process that wrote them is gone, and
   `<name>.<uuid>.tmp` once it is an hour old (those names carry no pid to ask about).
-- **Older `accounts.bak-*` folders are deleted, and the newest is kept.** Each one is a
-  full plaintext copy of your root key, and a copy of a superseded key is only ever a wrong
-  answer. "Newest" means the largest number after `accounts.bak-`, not the most recent
+- **Older `accounts.bak-*` folders are deleted when nothing would be lost; the newest is
+  kept.** Each one is a full plaintext copy of your root keys. An older folder is deleted
+  only if every root key in it is also in the newest backup or in `accounts/`; one that
+  holds a key found nowhere else (an account you have since removed) is kept, and the log
+  says so. "Newest" means the largest number after `accounts.bak-`, not the most recent
   modification time, because a restore can make an old copy look new. A folder whose name
-  is not `accounts.bak-` followed by digits is left alone, an empty folder is left alone and
-  never counts as the one kept, and a symbolic link is never followed or counted.
+  is not `accounts.bak-` followed by digits is left alone, a folder with no account record
+  holding a key is left alone and never counts as the one kept, and a symbolic link is
+  never followed or counted.
 
 Both directories are covered, not just the state dir: with `--state-dir` the daemon's own
 state moves but `accounts/`, `user.json`, `bindings/` and `fence.json` stay in
@@ -117,7 +121,8 @@ daemon comes up anyway.
   `accounts/`. Encrypt them, or exclude `~/.cadre/accounts` and `~/.cadre/accounts.bak-*`
   if you would rather lose the keys than risk the copies.
 - **Export the recovery key instead of keeping `accounts.bak-*` folders.** Each one is a
-  full copy of your root key; the daemon keeps only the newest. The exported file, kept in
+  full copy of your root key; the daemon keeps only the newest, plus any older one holding a
+  key that exists nowhere else. The exported file, kept in
   a password manager, is the supported way to have a copy that survives the machine
   (see [above](#keep-your-own-copy-of-the-recovery-key)).
 - **Do not run untrusted agents or tools under your own account** on a machine where you

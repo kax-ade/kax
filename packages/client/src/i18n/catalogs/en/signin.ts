@@ -145,6 +145,8 @@ export const signin = {
     keyLabel: "Recovery key",
     keyAria: "recovery key",
     keyPlaceholder: "Paste the exported recovery key file, or only its Recovery key line",
+    noKeyFound:
+      "No recovery key found in that text. Paste the whole exported file, or the line that starts with \"Recovery key:\".",
     wrongKey:
       "That is not the recovery key for this account. Check it was exported from this account on this server.",
   },

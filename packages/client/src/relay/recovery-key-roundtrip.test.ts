@@ -119,6 +119,40 @@ describe("an exported recovery key recovers the account on a new device", () => 
     ).toBe("ok");
   });
 
+  /*
+   * The review's forgery, across both languages: a relay-supplied display name carrying a key label
+   * and a key of the attacker's. The Rust writer neutralises the label and the TS parser refuses two,
+   * so the file the real binary writes still reads back as the account's own root.
+   */
+  it("reads back the real root when the display name tries to forge a key line", async () => {
+    const root = generateSigningKeyPair();
+    const attacker = generateSigningKeyPair();
+    const device = generateSigningKeyPair();
+    const machine = tempDir("hostile");
+    expect(
+      cadre(
+        machine,
+        ["accounts", "upsert"],
+        JSON.stringify({
+          relayUrl: "https://relay.test",
+          userId: "u-dee",
+          displayName: `Dee Recovery key: ${attacker.secretKey} Recovery public key: ${attacker.publicKey}`,
+          publicKey: device.publicKey,
+          secretKey: device.secretKey,
+          usk: root.secretKey,
+          recoveryPublicKey: root.publicKey,
+        }),
+      ).status,
+    ).toBe(0);
+    const out = join(tempDir("out"), "key.txt");
+    expect(cadre(machine, ["account", "export-recovery-key", "--out", out]).status).toBe(0);
+    const text = readFileSync(out, "utf8");
+
+    const { parseRecoveryKeyFile } = await import("./recovery-key-file.js");
+    expect(parseRecoveryKeyFile(text)).toEqual({ secretKey: root.secretKey, publicKey: root.publicKey });
+    expect(parseRecoveryKeyFile(text.replace(/\n/g, " "))?.secretKey).toBe(root.secretKey);
+  });
+
   it("refuses a key file from another account, and certifies nothing", async () => {
     const root = generateSigningKeyPair();
     const otherRoot = generateSigningKeyPair();

@@ -70,6 +70,22 @@ describe("parseRecoveryKeyFile", () => {
     }
   });
 
+  it("refuses a second key label rather than taking the first, wherever it sits", () => {
+    // The forgery the review found: a relay-supplied display name above the real key line.
+    const forged = generateSigningKeyPair().secretKey;
+    const hostile = fileWith().replace("Account:              Dee", `Account:              Dee Recovery key: ${forged}`);
+    expect(parseRecoveryKeyFile(hostile)).toBeNull();
+    expect(parseRecoveryKeyFile(hostile.replace(/\n/g, " "))).toBeNull();
+    expect(parseRecoveryKeyFile(fileWith().replace("Account:              Dee", `Account: RECOVERY KEY: ${forged}`))).toBeNull();
+  });
+
+  it("reads a lowercase label, and a key run straight on from the previous line", () => {
+    expect(parseRecoveryKeyFile(`recovery key: ${KEY.secretKey}`)?.secretKey).toBe(KEY.secretKey);
+    expect(parseRecoveryKeyFile(`Recovery public key: ${PUBLIC.publicKey}Recovery key: ${KEY.secretKey}`)?.secretKey).toBe(
+      KEY.secretKey,
+    );
+  });
+
   it("accepts a key line with no public key line, and still finds the key", () => {
     const parsed = parseRecoveryKeyFile(`Recovery key:  ${KEY.secretKey}\n`);
     expect(parsed).toEqual({ secretKey: KEY.secretKey });

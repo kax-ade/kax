@@ -26,9 +26,9 @@
 //!
 //! Nothing here talks to a relay. The desktop app reaches this verb through the sidecar with a path
 //! the user picked in a native save dialog, so the key does not cross the webview either. The file
-//! is created `0o600` on Unix — and an existing file being overwritten with `--force` is tightened
-//! *before* the key is written into it. On Windows it inherits the ACL of the folder the user chose,
-//! which is the same trade the recovery-code kit makes.
+//! is created `0o600` on Unix and never written *through* an existing path: `--force` writes a fresh
+//! temp file and renames it over the target (see [`write_private_file`]). On Windows it inherits the
+//! ACL of the folder the user chose, which is the same trade the recovery-code kit makes.
 
 use std::io::Write as _;
 use std::path::Path;
@@ -45,8 +45,9 @@ pub const PUBLIC_KEY_LABEL: &str = "Recovery public key:";
 pub struct RecoveryKey {
     pub secret_key: String,
     pub public_key: String,
-    /// `false` when the account records no recovery public key, so the key could only be checked
-    /// for internal consistency (its two halves agree), not against the account it belongs to.
+    /// `true` when the key matches the recovery public key **this machine's record** of the account
+    /// holds. That is a local check, not the relay's answer: the CLI talks to no relay. `false` when
+    /// the record holds no public key, so only the key's internal consistency could be checked.
     pub checked_against_account: bool,
 }
 
@@ -64,9 +65,6 @@ pub fn run_export(out: &Path, relay_url: Option<&str>, user_id: Option<&str>, fo
                      could not be checked against the account. It was exported as stored.",
                     exported.account.display_name
                 );
-            }
-            if let Some(warning) = exported.permission_warning {
-                eprintln!("warning: {warning}");
             }
             eprintln!(
                 "This file IS your account. Store it in a password manager, then delete every other \
@@ -86,9 +84,6 @@ pub fn run_export(out: &Path, relay_url: Option<&str>, user_id: Option<&str>, fo
 pub struct Exported {
     pub account: Account,
     pub key: RecoveryKey,
-    /// Set when the file was written but its mode could not be tightened (a filesystem with no
-    /// Unix modes). Not fatal: the key is on disk either way, and saying so beats hiding it.
-    pub permission_warning: Option<String>,
 }
 
 /// The whole verb against an explicit config dir, so tests need not set the process-wide
@@ -109,8 +104,8 @@ pub fn export_to(
     let account = select_account(config_dir, relay_url, user_id)?;
     let key = recovery_key_of(&account)?;
     let contents = format_recovery_key_file(&account, &key, now);
-    let permission_warning = write_private_file(out, contents.as_bytes(), force)?;
-    Ok(Exported { account, key, permission_warning })
+    write_private_file(out, contents.as_bytes(), force)?;
+    Ok(Exported { account, key })
 }
 
 /// Which account to export.
@@ -150,9 +145,10 @@ fn select_account(
 ///
 /// `usk` and `recoverySecretKey` are the same key in every record this product writes, and the
 /// client reads `usk ?? recoverySecretKey`; both are tried, in that order, so a record where only
-/// one survived still exports. When the account records its recovery public key, the key must
-/// match it: exporting a stale root would hand the user a file that recovers nothing, and they
-/// would find out only on the day they needed it.
+/// one survived still exports. When the account's record holds its recovery public key, the key
+/// must match it: exporting a key that is not even this record's own root would hand the user a
+/// file that recovers nothing. This is a check against the local record, not against the relay --
+/// the desktop app's button is offered only after the relay's own `recoveryPublicKey` agrees.
 ///
 /// # Errors
 ///
@@ -188,29 +184,59 @@ pub fn recovery_key_of(account: &Account) -> Result<RecoveryKey, String> {
                 )
             });
     }
-    // No recorded public key to check against. The key's own trailing half is its public key; it
-    // is still refused if the two halves disagree, which is a corrupt key rather than a stale one.
-    let key = candidates[0];
-    let public_key = cadre_crypto::b64_decode(key)
-        .ok()
-        .filter(|bytes| bytes.len() == 64)
-        .map(|bytes| cadre_crypto::b64_encode(&bytes[32..]))
-        .filter(|public_key| cadre_crypto::signing_key_matches_public_key(key, public_key))
+    // No recorded public key to check against. A key's own trailing half is its public key; one
+    // whose two halves disagree is corrupt rather than stale, and the next copy is tried.
+    candidates
+        .into_iter()
+        .find_map(|key| {
+            cadre_crypto::b64_decode(key)
+                .ok()
+                .filter(|bytes| bytes.len() == 64)
+                .map(|bytes| cadre_crypto::b64_encode(&bytes[32..]))
+                .filter(|public_key| cadre_crypto::signing_key_matches_public_key(key, public_key))
+                .map(|public_key| RecoveryKey {
+                    secret_key: key.to_string(),
+                    public_key,
+                    checked_against_account: false,
+                })
+        })
         .ok_or_else(|| {
             format!(
                 "error: the recovery key stored here for {} on {} is not a valid key, so it was not \
                  exported.",
                 account.display_name, account.relay_url
             )
-        })?;
-    Ok(RecoveryKey { secret_key: key.to_string(), public_key, checked_against_account: false })
+        })
 }
 
 /// Collapse a value into one line before it is interpolated, for `formatRecoveryKit`'s reason: a
 /// display name comes from the relay, and one containing `\nRecovery key: …` must not forge a
 /// second key line in a file whose whole job is to be read literally.
+///
+/// Collapsing newlines is not enough on its own, because the desktop parser also reads a file whose
+/// line breaks a password manager turned into spaces: a name like `Dee Recovery key: <key>` would
+/// then be a second key label on the same line. So the labels are neutralised too — the parser
+/// refuses text with more than one, and a genuine file must have exactly one.
 fn one_line(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ")
+    let collapsed = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    neutralise_label(&neutralise_label(&collapsed, PUBLIC_KEY_LABEL), KEY_LABEL)
+}
+
+/// Replace every case-insensitive occurrence of `label` (which ends in `:`) with the same words
+/// followed by ` -`, so it no longer reads as a label to the parser.
+fn neutralise_label(value: &str, label: &str) -> String {
+    let (lower, needle) = (value.to_ascii_lowercase(), label.to_ascii_lowercase());
+    let mut out = String::with_capacity(value.len());
+    let mut rest = 0;
+    while let Some(found) = lower[rest..].find(&needle) {
+        let at = rest + found;
+        out.push_str(&value[rest..at]);
+        out.push_str(&value[at..at + label.len() - 1]);
+        out.push_str(" -");
+        rest = at + label.len();
+    }
+    out.push_str(&value[rest..]);
+    out
 }
 
 /// The file's text. Pure and clock-free, so the exact output is pinned by a test.
@@ -253,49 +279,67 @@ pub fn format_recovery_key_file(
     .join("\n")
 }
 
-/// Write `contents` to `path` at `0o600`, refusing to overwrite unless `force`.
+/// Write `contents` to `path`, owner-only, refusing to overwrite unless `force`.
 ///
-/// The mode is set on open for a new file, and on the handle **before any byte is written** for an
-/// existing one, so the key never sits in a file with looser permissions — not even between two
-/// syscalls. A failure to tighten is returned as a warning rather than an error: it means a
-/// filesystem with no Unix modes (FAT, SMB), where the key is on disk regardless.
+/// **Never writes through whatever already sits at `path`.** Without `force` the file is created
+/// with `O_EXCL`, which refuses an existing path outright — a symlink included, dangling or not.
+/// With `force` the key goes into a fresh temp file beside the target (created `O_EXCL` and `0o600`,
+/// so it is this user's own file from the first byte) and is then renamed over it. A rename replaces
+/// a symlink or a hard link rather than following it, so a link planted at the chosen path cannot
+/// steer the key into its target; a file owned by someone else is replaced rather than written into;
+/// and a write that fails part-way leaves the previous export intact rather than truncated.
 ///
 /// # Errors
 ///
-/// The file exists and `force` was not given, or it could not be created or written.
-fn write_private_file(path: &Path, contents: &[u8], force: bool) -> Result<Option<String>, String> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true);
-    if force {
-        options.create(true).truncate(true);
-    } else {
-        options.create_new(true);
+/// The file exists and `force` was not given, or it could not be created, written or renamed.
+fn write_private_file(path: &Path, contents: &[u8], force: bool) -> Result<(), String> {
+    if !force {
+        return write_new(path, contents).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                format!("error: {} already exists; pass --force to overwrite it", path.display())
+            } else {
+                format!("error: could not write {} ({err})", path.display())
+            }
+        });
     }
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| format!("error: {} is not a file path", path.display()))?;
+    let dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => std::path::PathBuf::from("."),
+    };
+    let temp = dir.join(format!(
+        ".{}.{}.{}.tmp",
+        file_name.to_string_lossy(),
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    write_new(&temp, contents)
+        .and_then(|()| std::fs::rename(&temp, path))
+        .map_err(|err| {
+            let _ = std::fs::remove_file(&temp);
+            format!("error: could not write {} ({err})", path.display())
+        })
+}
+
+/// Create `path` exclusively at `0o600` and write all of `contents`, removing it again if the write
+/// fails — a half-written key file is worse than none, because it looks like one.
+fn write_new(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
-    let mut file = options.open(path).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::AlreadyExists {
-            format!("error: {} already exists; pass --force to overwrite it", path.display())
-        } else {
-            format!("error: could not create {} ({err})", path.display())
-        }
-    })?;
-    #[cfg(unix)]
-    let warning = {
-        use std::os::unix::fs::PermissionsExt as _;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))
-            .err()
-            .map(|err| format!("could not restrict {} to its owner ({err})", path.display()))
-    };
-    #[cfg(not(unix))]
-    let warning = None;
-    file.write_all(contents)
-        .and_then(|()| file.sync_all())
-        .map_err(|err| format!("error: could not write {} ({err})", path.display()))?;
-    Ok(warning)
+    let mut file = options.open(path)?;
+    let written = file.write_all(contents).and_then(|()| file.sync_all());
+    if written.is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+    }
+    written
 }
 
 #[cfg(test)]
@@ -371,13 +415,19 @@ mod tests {
     }
 
     #[test]
-    fn a_display_name_cannot_forge_a_second_key_line() {
+    fn a_display_name_cannot_forge_a_second_key_label_anywhere() {
         let root = cadre_crypto::signing_key_pair_from_seed(&[9u8; 32]);
+        let forged = cadre_crypto::signing_key_pair_from_seed(&[7u8; 32]);
         let mut account = account_with(&root);
-        account.display_name = "Dee\nRecovery key: forged".to_string();
+        // Mid-line as well as on its own line: the desktop parser also reads files whose newlines a
+        // password manager turned into spaces, where a mid-line label is as good as a real one.
+        account.display_name = format!("Dee\nRECOVERY KEY: {} recovery public key: x", forged.secret_key);
+        account.user_id = "u Recovery key: y".to_string();
         let key = recovery_key_of(&account).unwrap();
         let text = format_recovery_key_file(&account, &key, noon());
-        assert_eq!(text.lines().filter(|l| l.starts_with(KEY_LABEL)).count(), 1, "{text}");
+        let lower = text.to_ascii_lowercase();
+        assert_eq!(lower.matches("recovery key:").count(), 1, "{text}");
+        assert_eq!(lower.matches("recovery public key:").count(), 1, "{text}");
     }
 
     #[test]
@@ -448,7 +498,43 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn force_tightens_an_existing_loose_file_before_writing_the_key_into_it() {
+    fn a_symlink_at_the_target_is_replaced_under_force_and_refused_without_it() {
+        let config = TempDir::new("config");
+        let out_dir = TempDir::new("out");
+        let root = cadre_crypto::signing_key_pair_from_seed(&[9u8; 32]);
+        cadred::paths::append_account(&config.0, &account_with(&root)).unwrap();
+        let victim = out_dir.0.join("synced-notes.txt");
+        std::fs::write(&victim, "the user's own notes\n").unwrap();
+        let out = out_dir.0.join("key.txt");
+        std::os::unix::fs::symlink(&victim, &out).unwrap();
+
+        let err = export_to(&config.0, &out, None, Some("u-dee"), false, noon()).unwrap_err();
+        assert!(err.contains("already exists"), "{err}");
+
+        export_to(&config.0, &out, None, Some("u-dee"), true, noon()).expect("--force replaces the link");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "the user's own notes\n", "the key was written through the link");
+        assert!(!std::fs::symlink_metadata(&out).unwrap().file_type().is_symlink());
+        assert!(std::fs::read_to_string(&out).unwrap().contains(&root.secret_key));
+        let leftovers: Vec<_> = std::fs::read_dir(&out_dir.0)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "a temp file was left behind: {leftovers:?}");
+    }
+
+    #[test]
+    fn with_no_public_key_a_corrupt_usk_falls_through_to_a_valid_copy() {
+        let root = cadre_crypto::signing_key_pair_from_seed(&[9u8; 32]);
+        let mut account = account_with(&root);
+        account.recovery_public_key = None;
+        account.usk = Some("bm90IGEga2V5".to_string());
+        assert_eq!(recovery_key_of(&account).unwrap().secret_key, root.secret_key);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn force_replaces_an_existing_loose_file_with_an_owner_only_one() {
         use std::os::unix::fs::PermissionsExt as _;
         let config = TempDir::new("config");
         let out_dir = TempDir::new("out");

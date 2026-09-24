@@ -80,6 +80,17 @@ describe("RecoverWithCode, with an exported key", () => {
     expect(onRecovered).not.toHaveBeenCalled();
   });
 
+  it("says no key was found in text that holds none, and asks the relay nothing", async () => {
+    const { onRecovered, fetchImpl } = renderStep();
+    fireEvent.click(screen.getByRole("button", { name: "Use a recovery key instead" }));
+    fireEvent.change(screen.getByLabelText("recovery key"), { target: { value: "my notes, no key here" } });
+    fireEvent.click(screen.getByRole("button", { name: "Recover" }));
+
+    expect(await screen.findByText(/No recovery key found in that text/)).toBeDefined();
+    expect(onRecovered).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("switches between the code and the key without losing the way back", () => {
     renderStep();
     fireEvent.click(screen.getByRole("button", { name: "Recover with code" }));

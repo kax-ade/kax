@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Copy, Download } from "lucide-react";
 import type { RecoveryStatusResponse } from "@cadre/protocol";
 import { recoverWithCode, recoverWithKey } from "../../relay/enrolment.js";
+import { parseRecoveryKeyFile } from "../../relay/recovery-key-file.js";
 import type { JoinedServer } from "../../store/context.js";
 import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
@@ -134,6 +135,12 @@ export function RecoverWithCode({
   async function submit(): Promise<void> {
     const trimmed = (mode === "code" ? code : keyText).trim();
     if (!trimmed) return;
+    // Text with no key in it is a paste to fix, not a wrong key: saying "not this account's key"
+    // would send the user hunting for another file when the one they have is fine.
+    if (mode === "key" && parseRecoveryKeyFile(trimmed) === null) {
+      setProblem(t("signin.recoveryStep.noKeyFound"));
+      return;
+    }
     setBusy(true);
     setProblem("");
     try {
@@ -150,9 +157,10 @@ export function RecoverWithCode({
       }
       onRecovered(unlocked);
     } catch (err) {
+      if (!live.current) return;
       setProblem(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      if (live.current) setBusy(false);
     }
   }
 
