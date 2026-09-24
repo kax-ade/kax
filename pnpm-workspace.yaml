@@ -22,6 +22,14 @@ overrides:
   '@assistant-ui/tap': 0.9.10
   assistant-stream: 0.3.34
   assistant-cloud: 0.1.38
+  # Security floors found by `pnpm audit --prod` (#740). Both are patch bumps of a transitive
+  # dependency whose parent pins or caps it below the fix, so only an override moves them:
+  # - nanoid < 3.3.18 (GHSA-2v37-7h3g-55p8, high), reached via tailwindcss > postcss.
+  # - dompurify <= 3.4.12 (GHSA-55q2-fjhq-7xh7, moderate), pinned exactly by
+  #   @codingame/monaco-vscode-api@36.
+  # Drop an entry once its parent's own range already resolves to a fixed version.
+  'nanoid@<3.3.18': 3.3.19
+  'dompurify@<3.4.13': 3.4.15
 allowBuilds:
   esbuild: true
   node-datachannel: true

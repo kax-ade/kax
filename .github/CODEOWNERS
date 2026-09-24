@@ -1,0 +1,86 @@
+# Code owners for the security-sensitive paths (#740).
+#
+# This file routes review; it does not enforce it on its own. A change here only *blocks* a merge
+# once branch protection (or a ruleset) on `main` turns on "Require review from Code Owners",
+# which this plan cannot do while the repository is private. Until then it auto-requests review.
+#
+# Only paths where a mistake is a security defect are listed, so an owner request means "read
+# this one carefully" rather than noise on every PR. Keep it that way: add a path when it starts
+# to hold keys, tokens, authentication or an authorisation decision, not because it is important.
+#
+# Later lines override earlier ones for the same file; every entry here has the same owner, so
+# order does not matter today.
+
+# --- End-to-end crypto: primitives, their TypeScript twin, and the in-page readers -------------
+/crates/cadre-crypto/                         @tc-imba
+/packages/crypto/                             @tc-imba
+/packages/client/src/crypto/                  @tc-imba
+# Archive keys and the keyed archive format.
+/crates/cadre-archive/src/key_store.rs        @tc-imba
+# Device certificates, key grants to share grantees, and the relay's E2E envelope.
+/crates/cadre-forwarder/src/device_cert.rs    @tc-imba
+/crates/cadre-forwarder/src/grants.rs         @tc-imba
+/crates/cadre-forwarder/src/relay_transport.rs @tc-imba
+/crates/cadre-relay-client/src/messages.rs    @tc-imba
+
+# --- Account recovery (recovery codes, Shamir shares, org recovery) ----------------------------
+/services/api/internal/recovery/              @tc-imba
+/services/api/internal/server/recovery.go     @tc-imba
+/services/api/internal/server/recovery_writes.go @tc-imba
+/packages/client/src/relay/recovery*.ts       @tc-imba
+/packages/client/src/relay/org-recovery.ts    @tc-imba
+/packages/client/src-tauri/src/recovery.rs    @tc-imba
+/packages/client/src/platform/recovery-kit.ts @tc-imba
+
+# --- Relay authentication, tokens and identity -------------------------------------------------
+/services/api/internal/auth/                  @tc-imba
+/services/api/internal/tokens/                @tc-imba
+/services/api/internal/identity/              @tc-imba
+/services/api/internal/password/              @tc-imba
+/services/api/internal/altcha/                @tc-imba
+/services/api/internal/ratelimit/             @tc-imba
+/services/api/internal/relay/sharedkeys.go    @tc-imba
+/services/api/internal/rolelattice/           @tc-imba
+# Who may reach a machine, at which role, and the keys that prove it.
+/services/api/internal/relay/shares.go        @tc-imba
+/services/api/internal/relay/sharesweep.go    @tc-imba
+/services/api/internal/relay/permission.go    @tc-imba
+/services/api/internal/relay/permission_routes.go @tc-imba
+/services/api/internal/relay/role.go          @tc-imba
+# Stored credentials, on both sides.
+/services/api/internal/org/credentials.go     @tc-imba
+/crates/cadred/src/asset_studio/credentials.rs @tc-imba
+/packages/client/src-tauri/src/credentials.rs @tc-imba
+/packages/client/src/store/credentials.ts     @tc-imba
+# Device enrolment and pairing, on the client and CLI side.
+/packages/client/src/relay/enrolment.ts       @tc-imba
+/packages/client/src/daemon/enrolment.ts      @tc-imba
+/packages/client/src-tauri/src/enroll.rs      @tc-imba
+/packages/client/src/relay/shares.ts          @tc-imba
+/crates/cadre-cli/src/verbs/pair.rs           @tc-imba
+/crates/cadre-cli/src/verbs/enroll_verb.rs    @tc-imba
+
+# --- The local daemon socket: loopback listener, its token, and who may connect ----------------
+/crates/cadre-transport/src/server.rs         @tc-imba
+/crates/cadre-transport/src/tls.rs            @tc-imba
+/crates/cadred/src/lock.rs                    @tc-imba
+/crates/cadre-cli/src/up.rs                   @tc-imba
+# The PTY approval path is a second local socket, guarded by its own token.
+/crates/cadre-adapter/src/pty/approval_gate.rs @tc-imba
+/crates/cadre-adapter/src/pty/approval_hook.rs @tc-imba
+# The WebRTC channel is where Phase 4 binds an identity to a connection.
+/crates/cadre-webrtc/                         @tc-imba
+/packages/client/src-tauri/src/godot_play_bridge.rs @tc-imba
+
+# --- Authorisation decisions on the machine (what a connection may touch) ----------------------
+/crates/cadre-fs/src/authorizer.rs            @tc-imba
+/crates/cadre-shell/src/authorizer.rs         @tc-imba
+/crates/cadred/src/asset_studio/authz.rs      @tc-imba
+/crates/cadred/src/asset_studio/tokens.rs     @tc-imba
+
+# --- The files that define this policy ----------------------------------------------------------
+/.github/CODEOWNERS                           @tc-imba
+/SECURITY.md                                  @tc-imba
+/crates/deny.toml                             @tc-imba
+/.github/workflows/                           @tc-imba
+/.github/dependabot.yml                       @tc-imba

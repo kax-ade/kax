@@ -1,0 +1,120 @@
+# Dependency update PRs (#740). Security updates are raised as soon as an advisory lands,
+# regardless of the schedule below; the schedule is for ordinary version bumps.
+#
+# Every ecosystem is weekly and grouped: routine minor and patch bumps arrive as one PR per
+# ecosystem rather than one per package, and majors stay separate because each one is a
+# decision. `open-pull-requests-limit` caps how many can be open at once per entry.
+#
+# `cooldown` is the same idea as pnpm's `minimumReleaseAge` (see pnpm-workspace.yaml): do not
+# propose a version published in the last few days, because that is when a compromised or
+# broken release is still being found out. It does not delay security updates.
+#
+# Commit messages come out as `build(deps): ...`, which is a valid Conventional Commit.
+
+version: 2
+
+updates:
+  # --- Rust: the shipping workspace (daemon, CLI, drivers) ---------------------------------------
+  - package-ecosystem: cargo
+    directory: /crates
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      cargo-minor-and-patch:
+        update-types: [minor, patch]
+
+  # --- Rust: the Tauri shell, its own workspace and lockfile -------------------------------------
+  # The shell also depends on `crates/cadre-protocol` and `crates/cadre-transport` by path, which
+  # reach outside this directory. Dependabot has been unreliable about path dependencies that
+  # leave the configured directory, so if its cargo updater reports "path dependency not found"
+  # here, the fallback is to drop this entry and rely on the `/crates` one plus `cargo update`
+  # for the shell. Unverified: it needs a run to tell.
+  - package-ecosystem: cargo
+    directory: /packages/client/src-tauri
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      tauri-shell-minor-and-patch:
+        update-types: [minor, patch]
+
+  # --- Go: the relay/API services and the protocol conformance runner ----------------------------
+  # `services/api/go.mod`'s `go` line is a deliberate floor and its `toolchain` line is mirrored
+  # by hand in deploy/*.Dockerfile, so a PR that moves either needs the matching edits there; see
+  # the comment at the top of that go.mod. Nothing here prevents that: a grouped bump runs
+  # `go get`, which raises the `go` line when a new x/* release needs it (#740 declined
+  # golang.org/x/crypto v0.56 for exactly this reason). Review any such PR for the directive
+  # before merging it.
+  - package-ecosystem: gomod
+    directories:
+      - /services/api
+      - /packages/protocol/go
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      go-minor-and-patch:
+        update-types: [minor, patch]
+
+  # --- TypeScript: the one pnpm workspace at the root --------------------------------------------
+  # **May not run yet.** `package.json` pins pnpm 11 and Dependabot's documented pnpm support stops
+  # at v10 (its pnpm 11 request, dependabot-core#14794, was still open when this was written). If
+  # it refuses, the failure shows only under Insights > Dependency graph > Dependabot, not as a
+  # red check. The lockfile is a single `lockfileVersion: '9.0'` document, the format v10 also
+  # writes, so it may well work; the first scheduled run is the test. `pnpm audit` in
+  # `audit.yml` does not depend on Dependabot and gates either way.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # Pinned on purpose in pnpm-workspace.yaml `overrides` (0.x, breaking minors); bumping them
+      # is a manual, tested change.
+      - dependency-name: '@assistant-ui/*'
+      - dependency-name: assistant-stream
+      - dependency-name: assistant-cloud
+
+  # --- GitHub Actions: keeps the SHA pins in .github/workflows from rotting ----------------------
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions:
+        patterns: ['*']
