@@ -7,7 +7,7 @@ import (
 
 	"github.com/pressly/goose/v3"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/migrations"
+	"github.com/AlayaGear/gear-cadre/services/api/migrations"
 )
 
 // gooseMu serialises access to goose's process-global configuration (base FS, dialect, table
