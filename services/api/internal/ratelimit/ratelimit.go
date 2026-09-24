@@ -33,12 +33,16 @@
 //
 // # What is deliberately *not* here
 //
-// **No shared store.** `@fastify/rate-limit` can be pointed at Redis; this is per process. Two
-// replicas therefore admit `2*max` between them, which is the same thing that is already true of
-// internal/challenge's pending map and for the same reason: the alternative is a dependency on
-// the request path of the one route that must work when everything else is broken. It is stated
-// rather than hidden, because "the limit is 100" and "the limit is 100 per replica" are
-// different promises.
+// **No hard dependency on a shared store.** With Config.Shared set the counters live in Redis
+// and the limit holds across replicas (redis.go, #747); without it they are per process, and two
+// replicas admit `2*max` between them. Either way a Redis failure never refuses a request: it is
+// counted per process instead, because a dependency on the request path of the one route that
+// must work when everything else is broken is what this package refuses to add. Each binary's
+// startup line says which store is in use, because "the limit is 100" and "the limit is 100 per
+// replica" are different promises.
+//
+// **IPv6 clients are keyed on their /64.** An IPv6 subscriber is routinely delegated a /64 or
+// more, so keying on the full address hands one host 2^64 buckets. See BucketKey.
 //
 // **No ban / no escalating penalty.** `@fastify/rate-limit`'s `ban` option answers 403 after N
 // refusals. Not reproduced: the relay does not configure it, and a limiter that locks an address
@@ -271,6 +275,9 @@ type Config struct {
 	Trust Trust
 	// MaxKeys bounds each limiter's map. Zero takes DefaultMaxKeys.
 	MaxKeys int
+	// Shared moves the counters to Redis so the limit holds across replicas. The zero value
+	// counts per process. See redis.go.
+	Shared Shared
 	// Now is a seam for tests. Nil reads the wall clock. The whole Go suite runs in seconds and
 	// a limiter test that slept for a window would be the slowest thing in it as well as the
 	// flakiest, so every window assertion moves this instead.
@@ -412,8 +419,8 @@ func (l *Limiter) purgeLocked() {
 
 // Middleware applies the buckets to an http.Handler.
 type Middleware struct {
-	global          *Limiter
-	credential      *Limiter
+	global          counter
+	credential      counter
 	credentialPaths map[string]struct{}
 	exempt          map[string]struct{}
 	trust           Trust
@@ -421,8 +428,15 @@ type Middleware struct {
 
 // New builds the middleware described by a Config.
 func New(config Config) *Middleware {
+	bucket := func(name string, policy Policy) counter {
+		local := NewLimiter(policy, config.MaxKeys, config.Now)
+		if config.Shared.Client == nil {
+			return memoryCounter{local}
+		}
+		return newRedisCounter(config.Shared, name, local, config.Now)
+	}
 	middleware := &Middleware{
-		global:          NewLimiter(config.Global, config.MaxKeys, config.Now),
+		global:          bucket("global", config.Global),
 		exempt:          pathSet(config.Exempt),
 		credentialPaths: pathSet(config.CredentialPaths),
 		trust:           config.Trust,
@@ -435,7 +449,7 @@ func New(config Config) *Middleware {
 		if policy.Window <= 0 {
 			policy.Window = DefaultWindow
 		}
-		middleware.credential = NewLimiter(policy, config.MaxKeys, config.Now)
+		middleware.credential = bucket("credential", policy)
 	}
 	return middleware
 }
@@ -469,16 +483,16 @@ func (m *Middleware) Wrap(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		key := ClientIP(r, m.trust)
+		key := BucketKey(ClientIP(r, m.trust))
 		if m.credential != nil {
 			if _, credential := m.credentialPaths[requested]; credential {
-				if decision := m.credential.Take(key); !decision.Allowed {
+				if decision := m.credential.take(r.Context(), key); !decision.Allowed {
 					refuse(w, decision)
 					return
 				}
 			}
 		}
-		if decision := m.global.Take(key); !decision.Allowed {
+		if decision := m.global.take(r.Context(), key); !decision.Allowed {
 			refuse(w, decision)
 			return
 		}
@@ -532,6 +546,29 @@ func ClientIP(r *http.Request, trust Trust) string {
 		resolved = parsed
 	}
 	return resolved
+}
+
+// IPv6PrefixBits is how much of an IPv6 address identifies one client for limiting purposes.
+const IPv6PrefixBits = 64
+
+// BucketKey turns a resolved client address into the key its requests are counted under.
+//
+// An IPv4 address is its own key. An IPv6 address is keyed on its /64: RFC 6177 and every
+// residential ISP delegate at least a /64 to one subscriber, and SLAAC privacy addresses rotate
+// inside it, so one host can present a fresh address per request. Keying on the full address
+// would make the per-client limit a per-request one for anybody on IPv6. The cost is that
+// hosts sharing one /64 -- one LAN -- share a bucket, which is the same trade an IPv4 NAT
+// already makes. A key that is not an address (see socketAddress) is returned unchanged.
+func BucketKey(address string) string {
+	parsed, err := netip.ParseAddr(address)
+	if err != nil || !parsed.Is6() || parsed.Is4In6() {
+		return address
+	}
+	prefix, err := parsed.Prefix(IPv6PrefixBits)
+	if err != nil {
+		return address
+	}
+	return prefix.String()
 }
 
 // socketAddress is `RemoteAddr` without its port, normalised.
