@@ -96,6 +96,9 @@ pub struct DaemonHandle {
     uplinks: Option<Arc<crate::bindings::BindingUplinks>>,
     watch: Option<crate::bindings::BindingWatch>,
     lock: Option<crate::lock::DaemonLock>,
+    /// What the start-time hardening changed (#755), for the caller's log. See
+    /// [`DaemonHandle::hardening_log`].
+    hardening_log: Vec<crate::harden::HardenLogLine>,
 }
 
 impl std::fmt::Debug for DaemonHandle {
@@ -108,6 +111,15 @@ impl std::fmt::Debug for DaemonHandle {
 }
 
 impl DaemonHandle {
+    /// What the start-time state-dir hardening changed or could not do, one line each (#755).
+    ///
+    /// Handed back rather than printed because printing reaches nobody: a detached daemon's stderr
+    /// is the null device, and `cadre up`'s log sink is the one thing that writes `daemon.log`.
+    #[must_use]
+    pub fn hardening_log(&self) -> &[crate::harden::HardenLogLine] {
+        &self.hardening_log
+    }
+
     /// The `daemon.info` payload (§7.3), as a client would receive it.
     #[must_use]
     pub fn info(&self) -> DaemonInfoResult {
@@ -200,6 +212,21 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         path: state_dir.clone(),
         source,
     })?;
+    // Every start, not only the first: owner-only ACL on Windows, group/other bits stripped from
+    // what is already there on Unix, and temp files from exited writers swept (#755). Before the
+    // lock and before anything opens `cadre.db`, so nothing below is racing it. Never fatal.
+    //
+    // **Both directories, because they are not always the same one.** `--state-dir` moves the
+    // daemon's own runtime state, but `accounts/`, `user.json`, `bindings/` and `fence.json` are
+    // read and written through `config_dir`, which `--state-dir` does not move -- so a daemon
+    // pointed at `/srv/cadre` leaves every key where it was, in `~/.cadre`, and hardening only the
+    // former would tighten the directory holding nothing secret. Deduped for the ordinary case,
+    // where both are `~/.cadre` and a second walk would double the log lines.
+    let mut hardening_log = Vec::new();
+    if config_dir != state_dir {
+        hardening_log.extend(crate::harden::harden_state_dir(&config_dir).log_lines(&config_dir));
+    }
+    hardening_log.extend(crate::harden::harden_state_dir(&state_dir).log_lines(&state_dir));
 
     // 16 random bytes per boot: the tie-breaker that tells a live lock holder from a recycled pid
     // (§7.6). 32 for the loopback token (§12.3). `uuid::Uuid::new_v4` is the workspace's only
@@ -999,6 +1026,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         uplinks,
         watch,
         lock,
+        hardening_log,
     })
 }
 

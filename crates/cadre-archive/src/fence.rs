@@ -210,11 +210,48 @@ async fn write_epoch(path: &Path, fence_epoch: i64) -> Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id()));
     let tmp = PathBuf::from(tmp);
+    // From here the temp file exists, and **every** exit path below has to deal with it: a write
+    // that fails part-way (full disk), an fsync that fails, a rename that fails because the target
+    // is read-only. The guard removes it on any of them, and is disarmed once the rename has made
+    // the name disappear. This is the leak #755 counted eight of in a live `~/.cadre`.
+    let mut guard = TempFileGuard::new(&tmp);
     let mut file = tokio::fs::File::create(&tmp).await?;
     file.write_all(format!("{{\"fenceEpoch\":{fence_epoch}}}\n").as_bytes())
         .await?;
     file.sync_all().await?;
     drop(file);
     tokio::fs::rename(&tmp, path).await?;
+    guard.disarm();
     Ok(())
+}
+
+/// Removes `<path>.<pid>.tmp` unless the rename into place succeeded.
+///
+/// **A separate function from any daemon-start sweep** (`cadred::harden`), because the two cover
+/// different windows and neither covers the other's: this one cannot help a process that is
+/// `SIGKILL`ed mid-write, and a sweep cannot help a process that is still running.
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: &Path) -> Self {
+        Self { path: path.to_path_buf(), armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            // Best-effort, and synchronous on purpose: `Drop` runs on whichever thread unwinds,
+            // and a `tokio::fs::remove_file` here would need a runtime the guard cannot assume.
+            // A failed removal is exactly the crash-shaped case the start-time sweep exists for.
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
