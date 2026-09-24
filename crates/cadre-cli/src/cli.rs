@@ -48,14 +48,31 @@ use crate::format::format_daemon_status;
 /// because it runs on whatever `node` the reporter's PATH found. This binary carries its own
 /// runtime, so the honest third field names the target it was built for — and saying `node …` at
 /// all would send a reporter looking for an installation that is not involved.
+///
+/// **The source commit leads the parenthesis** (#742), because the product version alone does not
+/// identify a build: every dispatch between two version bumps, and every local build, carries the
+/// same number. `CADRE_BUILD_COMMIT` is the abbreviated sha `crates/cadred/build.rs` stamped, so
+/// `cadre 0.2.16 (commit 7f36cdaf, …)` maps a bug report straight to a tree. A build made outside
+/// a git checkout has no commit to name and says nothing rather than a placeholder — the same
+/// rule `cadred::build_stamp` follows.
 #[must_use]
 pub fn version_line() -> String {
-    format!(
-        "{} (protocol {}, {} native)",
+    render_version_line(
         cadred::CADRE_VERSION,
+        cadred::CADRE_BUILD_COMMIT,
         cadre_transport::PROTOCOL_VERSION,
-        std::env::consts::OS
+        std::env::consts::OS,
     )
+}
+
+/// The pure half of [`version_line`], so both the stamped and the unstamped shape are testable
+/// from one build.
+fn render_version_line(version: &str, commit: &str, protocol: &str, os: &str) -> String {
+    if commit.is_empty() {
+        format!("{version} (protocol {protocol}, {os} native)")
+    } else {
+        format!("{version} (commit {commit}, protocol {protocol}, {os} native)")
+    }
 }
 
 /// The same string with a `'static` lifetime, which is what `clap` stores.
@@ -1267,14 +1284,30 @@ mod tests {
     fn the_version_line_names_the_build_the_protocol_and_the_runtime() {
         use clap::CommandFactory;
         let line = Cli::command().render_version();
-        assert_eq!(
-            line,
-            format!(
-                "cadre {} (protocol {}, {} native)\n",
-                cadred::CADRE_VERSION,
+        assert_eq!(line, format!("cadre {}\n", version_line()));
+        // Pinned to the constants rather than only to the function: `version_line` compared with
+        // itself would pass with its fields in any order.
+        assert!(
+            line.starts_with(&format!("cadre {} (", cadred::CADRE_VERSION)),
+            "{line}"
+        );
+        assert!(
+            line.ends_with(&format!(
+                "protocol {}, {} native)\n",
                 cadre_transport::PROTOCOL_VERSION,
                 std::env::consts::OS
-            ),
+            )),
+            "{line}"
+        );
+        // **The commit, when the build has one** (#742). This test runs from a checkout, so
+        // `build.rs` found one; a line without it would send a bug report back to guessing which
+        // of the builds sharing a version number the reporter ran.
+        // This does make `cargo test` fail in a tree with no `.git` (a source tarball); the
+        // release and CI build from checkouts, and a silent pass there is the worse failure.
+        assert!(!cadred::CADRE_BUILD_COMMIT.is_empty(), "built outside a checkout?");
+        assert!(
+            line.contains(&format!("(commit {}, protocol ", cadred::CADRE_BUILD_COMMIT)),
+            "the source commit is missing: {line}"
         );
         // The product name once. `clap` supplies it; a `version` value that repeats it prints
         // `cadre cadre 0.1.0 …`, which is what this binary did until the value was trimmed to the
@@ -1289,5 +1322,19 @@ mod tests {
         // Never "node": there is none under this binary, and naming one would send a reporter to
         // an installation that is not involved.
         assert!(!line.contains("node"), "{line}");
+    }
+
+    /// Both shapes of the line, pinned as literal text: with a commit, and — for a build from a
+    /// source tarball — without one, where it must say nothing rather than `commit unknown`.
+    #[test]
+    fn the_version_line_names_the_commit_only_when_there_is_one() {
+        assert_eq!(
+            super::render_version_line("0.2.16", "7f36cdaf", "0.1.0", "macos"),
+            "0.2.16 (commit 7f36cdaf, protocol 0.1.0, macos native)"
+        );
+        assert_eq!(
+            super::render_version_line("0.2.16", "", "0.1.0", "macos"),
+            "0.2.16 (protocol 0.1.0, macos native)"
+        );
     }
 }
