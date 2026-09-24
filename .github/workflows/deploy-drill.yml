@@ -68,6 +68,57 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
+      # The `build` fleet has the Docker CLI and daemon but **no compose plugin**: the first
+      # dispatch (run 36044762251, on hnd-runner-01) died at `docker compose version` with
+      # `docker: unknown command: docker compose`. `services-image.yml` never noticed because
+      # it drives plain `docker run`.
+      #
+      # So this job brings its own, pinned and checksummed, into a `DOCKER_CONFIG` that lives
+      # under `$RUNNER_TEMP` - never into the machine's `~/.docker` or a system plugin
+      # directory, which every other repository on these machines would then inherit (the
+      # same machine-scope rule `scripts/check-workflow-machine-scope.mjs` enforces for pip
+      # and Go). The CLI searches `$DOCKER_CONFIG/cli-plugins` before the system directories,
+      # so the pinned versions win whatever else the machine has.
+      #
+      # buildx comes with it because `docker compose build` delegates to buildx and refuses to
+      # build without a recent one. Compose is pinned >= 2.24.4 for the `!reset` tag in
+      # docker-compose.drill.yml. Both digests are GitHub's published asset digests for these
+      # exact releases; bumping a version means bumping its digest in the same diff.
+      #
+      # The machine's `config.json` and `contexts/` are *copied* rather than linked: a context
+      # other than the default one has to survive the switch, but nothing this job writes
+      # (buildx records its builder state under `$DOCKER_CONFIG`) may reach the machine copy.
+      - name: Provide docker compose and buildx for this job only
+        run: |
+          set -euo pipefail
+          compose_version=v5.5.1
+          compose_sha256=db1889184726840f75c4f9c001048430d4f25b3be3cb084d3ddd762bc0aed576
+          buildx_version=v0.37.1
+          buildx_sha256=9447199cdb435f25880548343c128a4b6650e8891ee598905d8d29d39a8e359b
+          [ "$(uname -m)" = x86_64 ] || { echo "::error::pinned plugins are linux-x86_64; this runner is $(uname -m)"; exit 1; }
+
+          cfg="$RUNNER_TEMP/docker-config"
+          mkdir -p "$cfg/cli-plugins"
+          src="${DOCKER_CONFIG:-$HOME/.docker}"
+          if [ -f "$src/config.json" ]; then cp "$src/config.json" "$cfg/config.json"; fi
+          if [ -d "$src/contexts" ]; then cp -R "$src/contexts" "$cfg/contexts"; fi
+
+          fetch() {  # fetch <url> <sha256> <dest>
+            curl -fsSL --retry 3 -o "$3" "$1"
+            echo "$2  $3" | sha256sum -c -
+            chmod +x "$3"
+          }
+          fetch "https://github.com/docker/compose/releases/download/$compose_version/docker-compose-linux-x86_64" \
+            "$compose_sha256" "$cfg/cli-plugins/docker-compose"
+          fetch "https://github.com/docker/buildx/releases/download/$buildx_version/buildx-$buildx_version.linux-amd64" \
+            "$buildx_sha256" "$cfg/cli-plugins/docker-buildx"
+
+          echo "DOCKER_CONFIG=$cfg" >> "$GITHUB_ENV"
+          export DOCKER_CONFIG="$cfg"
+          docker version
+          docker compose version
+          docker buildx version
+
       # backup.sh and restore.sh read CADRE_ENV_FILE, CADRE_COMPOSE_FILES and CADRE_BACKUP_DIR;
       # every later step, and every `docker compose` in this file, uses the same three, so the
       # drill exercises exactly the invocation an operator's `.env` + override would.
@@ -75,7 +126,6 @@ jobs:
       - name: Generate the drill environment
         run: |
           set -euo pipefail
-          docker compose version
           CADRE_DRILL_DIR="$RUNNER_TEMP/deploy-drill"
           mkdir -p "$CADRE_DRILL_DIR/backups" "$CADRE_DRILL_DIR/shim"
           # 32 base64 bytes: the one value cadre-api validates as content rather than presence.
