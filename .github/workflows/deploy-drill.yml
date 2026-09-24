@@ -456,7 +456,9 @@ jobs:
           # because coturn is not an HTTP server. A timeout, a refused connection or a certificate
           # for another name is any other exit, or no verification line.
           case "$status" in 0|52|56) ;; *) echo "::error::TLS to the TURN name through the edge failed (curl $status)"; exit 1;; esac
-          grep -qE 'SSL certificate verify ok|subjectAltName: host "turn\.drill\.localhost" matched' "$CADRE_DRILL_DIR/turn-curl.err" \
+          # Both spellings: older curl says `verify ok` / `host "x" matched`, 8.22 says
+          # `verified via OpenSSL` / `"x" matches` (measured, run 36068678982).
+          grep -qE 'SSL certificate verif(y ok|ied)|subjectAltName: (host )?"turn\.drill\.localhost" match' "$CADRE_DRILL_DIR/turn-curl.err" \
             || { echo "::error::no verified TLS handshake for turn.drill.localhost through the edge"; exit 1; }
           if printf '%s' "$body" | grep -q "serves TURN over TLS"; then
             echo "::error::the TURN name reached caddy, not coturn"; exit 1
