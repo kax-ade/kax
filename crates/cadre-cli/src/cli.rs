@@ -548,6 +548,11 @@ fn terminal_order() -> StopGate {
 
 /// Dispatch. Returns the process exit code.
 pub async fn run(command: Command) -> u8 {
+    if matches!(command, Command::Up(_)) {
+        // A detached daemon's stderr goes nowhere; its panics must reach `daemon.log` instead.
+        crate::panic_hook::log_panics_to_daemon_log();
+    }
+    crate::panic_hook::maybe_test_panic();
     match command {
         Command::Up(args) => crate::up::run_up(&args).await,
         Command::Daemon { verb } => match verb {

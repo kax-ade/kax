@@ -96,7 +96,7 @@ impl DaemonErrorKind {
             }
             Self::StateDirLocked => "Stop it first (`cadre daemon stop`), or connect to it.",
             Self::EngineMissing => {
-                "Reinstall CADRE, or run `cargo build -p cadre-cli` in a development checkout."
+                "Reinstall CADRE."
             }
             Self::ConfigUnreadable => {
                 "Fix or remove the offending file, then start the daemon again."
@@ -266,6 +266,14 @@ pub fn classify_start_failure(err: &cadred::daemon::StartError) -> Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_engine_missing_hint_speaks_to_end_users() {
+        // #750: an end user has no development checkout, so a `cargo` instruction is noise.
+        let hint = DaemonErrorKind::EngineMissing.hint();
+        assert_eq!(hint, "Reinstall CADRE.");
+        assert!(!hint.contains("cargo"), "{hint}");
+    }
 
     #[test]
     fn the_exit_codes_are_the_documented_table() {
