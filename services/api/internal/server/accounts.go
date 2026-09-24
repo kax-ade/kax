@@ -12,6 +12,7 @@ import (
 	"github.com/AlayaGear/gear-cadre/services/api/internal/email"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/identity"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
@@ -101,6 +102,13 @@ type AccountRoutes struct {
 	// unconditionally. Non-nil does not mean "this service writes" either -- it means "this
 	// service will write once the generation row says so".
 	Writes *accounts.Writer
+	// Erase serves `DELETE /auth/account` (account_delete.go). It is the org writer because the
+	// deletion spans workspaces, memberships and machines in one transaction. Nil mounts the
+	// route answering 501, as every unconfigured write does.
+	Erase *org.Writer
+	// Events carries a deletion's notices to the relay: the same sink OrgRoutes sends through.
+	// Nil drops them, with the cost OrgEventSink's doc states.
+	Events OrgEventSink
 	// RefreshTokenTTL is how long an issued refresh token lasts.
 	RefreshTokenTTL time.Duration
 	// RequireEmailVerification mirrors the relay's flag. True makes `POST /auth/register` create
@@ -162,6 +170,9 @@ func registerAccounts(mux *http.ServeMux, routes *AccountRoutes) {
 	// refusal set is different -- 413 for an oversized image is not something the seven account
 	// writes can produce. See avatar.go.
 	registerAvatarRoutes(mux, routes)
+	// Self-service deletion (#747). Its own file for the same reason: its refusals (403 on the
+	// password, 409 naming the workspaces it would orphan) are its own.
+	registerAccountDeletion(mux, routes)
 }
 
 type accountHandlers struct {
