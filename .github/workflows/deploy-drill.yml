@@ -58,9 +58,12 @@ jobs:
     # run rather than a performance budget.
     timeout-minutes: 45
 
+    # CADRE_DRILL_DIR is not here: the `runner` context is not available in `jobs.<id>.env`,
+    # and a workflow that uses it is rejected before any job starts - every push then records
+    # a zero-second failed run of this workflow. It is exported from the first step instead,
+    # from `$RUNNER_TEMP`, which every step's shell does have.
     env:
       CADRE_DRILL_PROJECT: cadre-drill-${{ github.run_id }}-${{ github.run_attempt }}
-      CADRE_DRILL_DIR: ${{ runner.temp }}/deploy-drill
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -73,6 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           docker compose version
+          CADRE_DRILL_DIR="$RUNNER_TEMP/deploy-drill"
           mkdir -p "$CADRE_DRILL_DIR/backups" "$CADRE_DRILL_DIR/shim"
           # 32 base64 bytes: the one value cadre-api validates as content rather than presence.
           signing_key="$(openssl rand -base64 32)"
@@ -90,6 +94,7 @@ jobs:
           CADRE_RELAY_ARCHIVE_GC=false
           ENV
           {
+            echo "CADRE_DRILL_DIR=$CADRE_DRILL_DIR"
             echo "CADRE_ENV_FILE=$CADRE_DRILL_DIR/env"
             echo "CADRE_BACKUP_DIR=$CADRE_DRILL_DIR/backups"
             echo "CADRE_COMPOSE_FILES=-p $CADRE_DRILL_PROJECT -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.drill.yml"
@@ -254,4 +259,6 @@ jobs:
             # shellcheck disable=SC2086
             docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES down -v --rmi local --remove-orphans || true
           fi
-          rm -rf "$CADRE_DRILL_DIR"
+          # Guarded: if the first step failed before exporting it the variable is empty, and GNU
+          # `rm -rf ""` exits 1, which would add a red Teardown on top of the real failure.
+          if [ -n "${CADRE_DRILL_DIR:-}" ]; then rm -rf "$CADRE_DRILL_DIR"; fi
