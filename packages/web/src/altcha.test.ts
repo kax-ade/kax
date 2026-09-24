@@ -118,6 +118,32 @@ describe("solveForRegistration", () => {
     await expect(solveForRegistration()).resolves.toEqual({ status: "failed" });
   });
 
+  it("reports a proof inside the expiry margin as stale, not ready", async () => {
+    // Ten seconds left: a slow round trip would deliver it expired, and the user would be told to
+    // retry for something they did not do. The margin is 30s (EXPIRY_MARGIN_MS).
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(CHALLENGE)));
+    await expect(solveForRegistration(fetch, () => 1_700_000_590_000)).resolves.toEqual({ status: "stale" });
+  });
+
+  it("carries the salt's expiry on a ready proof, so the page can refresh it in time", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(CHALLENGE)));
+    const state = await solveForRegistration(fetch, BEFORE_EXPIRY);
+    expect(state).toMatchObject({ status: "ready", expiresAt: 1_700_000_600_000 });
+  });
+
+  it("stops searching when aborted, rather than hashing to the end of the range", async () => {
+    // A digest nothing produces, over the relay's full default range: without the abort this is a
+    // million SubtleCrypto calls. With it, the search ends at the next batch boundary.
+    const unsolvable = { ...CHALLENGE, challenge: "00".repeat(32), maxnumber: 1_000_000 };
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(unsolvable)));
+    const controller = new AbortController();
+    const started = Date.now();
+    const pending = solveForRegistration(fetch, BEFORE_EXPIRY, controller.signal);
+    setTimeout(() => controller.abort(), 20);
+    await expect(pending).resolves.toEqual({ status: "failed" });
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
   it("reports a proof whose salt has already expired as stale, not ready", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(CHALLENGE)));
     // A solution the relay would refuse as `altcha expired`. Reported as stale so the page offers a

@@ -50,7 +50,9 @@ export function Device({ navigate }: { navigate: (path: string) => void }): JSX.
             <p>{t("device.confirm")}</p>
             {/* Not translated: the pairing code itself. */}
             <p className="code">{userCode}</p>
-            {message ? <div className="success" role="status">{message}</div> : null}
+            {/* Always mounted and filled in, because a status region that arrives together with its
+                text is commonly not announced -- and approval happens with focus on the button. */}
+            <p className="success" role="status">{message ?? ""}</p>
             {error ? <div className="error" role="alert">{error}</div> : null}
             <div className="actions">
               <button type="button" onClick={approve} disabled={busy || message !== null}>

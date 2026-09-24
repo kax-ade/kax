@@ -24,7 +24,7 @@
 
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { extname, join, normalize, resolve } from "node:path";
+import { extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -46,8 +46,12 @@ function isApiPath(pathname: string): boolean {
 function serveStatic(root: string, pathname: string, response: ServerResponse): void {
   // The SPA's own routes are not files: `/login` is `index.html` plus a `pushState` path, exactly as
   // the gateway serves them. Anything that exists as a file is served; otherwise index.html.
-  const candidate = resolve(root, `.${normalize(pathname)}`);
-  const inside = candidate.startsWith(resolve(root) + "/") || candidate === resolve(root);
+  const candidate = resolve(root, `.${normalize(decodeURIComponent(pathname))}`);
+  // `relative` rather than a `startsWith(root + "/")`, which is always false on Windows where
+  // `resolve` returns backslashes -- every asset would fall back to index.html as text/html and the
+  // module script would be refused.
+  const fromRoot = relative(resolve(root), candidate);
+  const inside = !fromRoot.startsWith("..") && !isAbsolute(fromRoot);
   const file = inside && existsSync(candidate) && statSync(candidate).isFile() ? candidate : join(root, "index.html");
   response.writeHead(200, {
     "Content-Type": TYPES[extname(file)] ?? "application/octet-stream",
@@ -56,13 +60,19 @@ function serveStatic(root: string, pathname: string, response: ServerResponse): 
   createReadStream(file).pipe(response);
 }
 
+export type WebOrigin = {
+  origin: string;
+  /** Where `/auth/*` is forwarded. Set after the origin is up, because `cadre-api`'s own
+   *  configuration (`WEB_BASE_URL`) needs this origin before it can start. */
+  setApiPort(port: number): void;
+  stop(): Promise<void>;
+};
+
 export async function startWebOrigin(options: {
   /** The built bundle to serve (`packages/web/dist`). */
   root: string;
-  port: number;
-  /** Where `cadre-api` is listening. */
-  apiPort: number;
-}): Promise<{ origin: string; stop(): Promise<void> }> {
+}): Promise<WebOrigin> {
+  let apiPort = 0;
   const server: Server = createServer((incoming: IncomingMessage, response: ServerResponse) => {
     const url = incoming.url ?? "/";
     const pathname = url.split("?")[0] ?? "/";
@@ -74,7 +84,7 @@ export async function startWebOrigin(options: {
     // the API sees a same-origin request -- `TRUST_PROXY` is off in this deployment, so
     // `X-Forwarded-For` is ignored deliberately and the rate limiter buckets by loopback address.
     const upstream = httpRequest(
-      { host: "127.0.0.1", port: options.apiPort, path: url, method: incoming.method, headers: incoming.headers },
+      { host: "127.0.0.1", port: apiPort, path: url, method: incoming.method, headers: incoming.headers },
       (proxied) => {
         response.writeHead(proxied.statusCode ?? 502, proxied.headers);
         proxied.pipe(response);
@@ -87,9 +97,16 @@ export async function startWebOrigin(options: {
     incoming.pipe(upstream);
   });
 
-  await new Promise<void>((ready) => server.listen(options.port, "127.0.0.1", ready));
+  // Port 0 and read back, not a port probed beforehand: probing, closing and binding later leaves a
+  // window in which another process on a busy runner can take it.
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
   return {
-    origin: `http://127.0.0.1:${options.port}`,
+    origin: `http://127.0.0.1:${port}`,
+    setApiPort: (value: number) => {
+      apiPort = value;
+    },
     stop: () =>
       new Promise<void>((done) => {
         server.closeAllConnections?.();

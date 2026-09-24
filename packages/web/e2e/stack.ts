@@ -13,7 +13,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startWebOrigin } from "./origin.js";
@@ -59,19 +59,61 @@ function required(name: string): string {
 }
 
 export async function startStack(options: StackOptions): Promise<Stack> {
-  const apiPort = await freePort();
-  const webPort = await freePort();
-  const webOrigin = `http://127.0.0.1:${webPort}`;
+  // The origin first, on a port it binds itself: `cadre-api` needs its address (`WEB_BASE_URL`)
+  // before it can start in verification mode, and the proxy target is filled in afterwards.
+  const web = await startWebOrigin({ root: DIST });
 
+  /*
+   * `cadre-api` logs the address it was *configured* with, not the one it bound, so it cannot be
+   * given port 0 and read back. A probed port can be taken between the probe and the bind on a busy
+   * runner; that shows up as a bind failure at boot, so it is retried on a fresh port rather than
+   * reported as a failure of the product.
+   */
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const apiPort = await freePort();
+    try {
+      const api = await startApi(options, apiPort, web.origin);
+      web.setApiPort(apiPort);
+      return {
+        origin: web.origin,
+        apiOrigin: `http://127.0.0.1:${apiPort}`,
+        log: api.log,
+        verificationToken: api.verificationToken,
+        async stop(): Promise<void> {
+          await web.stop();
+          await api.stop();
+        },
+      };
+    } catch (error) {
+      lastError = error;
+      if (!/address already in use|bind:/i.test(String(error))) break;
+    }
+  }
+  await web.stop();
+  throw lastError;
+}
+
+async function startApi(
+  options: StackOptions,
+  apiPort: number,
+  webOrigin: string,
+): Promise<Pick<Stack, "log" | "verificationToken" | "stop">> {
   /*
    * The environment is **assembled, not inherited**, for the reason the transport package's Go
    * relay harness gives: a development machine's `DATABASE_URL` names a live database, and its
-   * `CADRE_RELAY_REDIS_URL` would join this process to somebody's cluster. Only PATH and HOME come
-   * through, and only because a Go binary on some platforms wants them.
+   * `CADRE_RELAY_REDIS_URL` would join this process to somebody's cluster. What does come through
+   * is what a Go binary needs from the OS to run at all -- PATH and HOME everywhere, and on Windows
+   * the variables without which its networking and `crypto/rand` setup fail (`SystemRoot` above
+   * all) -- and nothing that configures `cadre-api`.
    */
-  const env: Record<string, string> = {
-    PATH: process.env.PATH ?? "",
-    HOME: process.env.HOME ?? "",
+  const passthrough = ["PATH", "HOME", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "ComSpec"];
+  const env: Record<string, string> = {};
+  for (const name of passthrough) {
+    const value = process.env[name];
+    if (value !== undefined) env[name] = value;
+  }
+  Object.assign(env, {
     CADRE_API_ADDR: `127.0.0.1:${apiPort}`,
     CADRE_API_ISSUER: "cadre-web-e2e",
     RELAY_TOKEN_AUDIENCE: "cadre-relay",
@@ -84,7 +126,7 @@ export async function startStack(options: StackOptions): Promise<Stack> {
     // address in well under a minute, and a 429 there would be a test artefact, not a finding.
     CADRE_API_AUTH_RATE_LIMIT_MAX: "1000",
     CADRE_API_RATE_LIMIT_MAX: "5000",
-  };
+  });
   if (options.altcha) env.ALTCHA_HMAC_KEY = randomBytes(32).toString("hex");
   if (options.verification) {
     env.CADRE_API_REQUIRE_EMAIL_VERIFICATION = "true";
@@ -118,11 +160,14 @@ export async function startStack(options: StackOptions): Promise<Stack> {
     });
   });
 
-  const web = await startWebOrigin({ root: DIST, port: webPort, apiPort });
+  /*
+   * "listening on" is logged *before* `ListenAndServe` binds (cmd/cadre-api/main.go), so a port
+   * taken in the meantime surfaces as an exit just after it. Wait for the socket to answer, which
+   * is also what turns that exit into a retryable error above rather than a 502 mid-test.
+   */
+  await waitForSocket(apiPort, () => child.exitCode !== null, () => output);
 
   return {
-    origin: web.origin,
-    apiOrigin: `http://127.0.0.1:${apiPort}`,
     log: () => output,
     async verificationToken(email: string): Promise<string> {
       // `[email:console] to=<addr> subject="Verify your email" text="<WEB_BASE_URL>/auth/verify?token=<t>"`
@@ -144,7 +189,6 @@ export async function startStack(options: StackOptions): Promise<Stack> {
       throw new Error(`no verification mail for ${email} in cadre-api's output:\n${output}`);
     },
     async stop(): Promise<void> {
-      await web.stop();
       if (child.exitCode === null) {
         await new Promise<void>((done) => {
           child.once("exit", () => done());
@@ -153,6 +197,24 @@ export async function startStack(options: StackOptions): Promise<Stack> {
       }
     },
   };
+}
+
+/** Resolves once something accepts a TCP connection on `port`; rejects if `exited()` first. */
+async function waitForSocket(port: number, exited: () => boolean, log: () => string): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (exited()) throw new Error(`cadre-api exited after reporting its address:\n${log()}`);
+    const open = await new Promise<boolean>((done) => {
+      const socket = connect(port, "127.0.0.1");
+      socket.once("connect", () => {
+        socket.destroy();
+        done(true);
+      });
+      socket.once("error", () => done(false));
+    });
+    if (open) return;
+    await new Promise((wait) => setTimeout(wait, 50));
+  }
+  throw new Error(`cadre-api never accepted a connection on ${port}:\n${log()}`);
 }
 
 /** A fresh address per call, so tests sharing the database never collide on `User_email_key`. */

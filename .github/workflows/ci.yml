@@ -1202,6 +1202,8 @@ jobs:
       # all of them and the apt branch below stops being reached at all -- until then it is still
       # taken, and still uses root, wherever passwordless sudo exists.
       - name: Install Chromium
+        # Named so the web sign-in e2e below can require it: see that step's `if:`.
+        id: chromium
         shell: bash
         run: |
           if sudo -n true 2>/dev/null; then
@@ -1399,11 +1401,18 @@ jobs:
       # this job's Chromium (same Playwright version, same PLAYWRIGHT_BROWSERS_PATH) and builds
       # `cadre-api` itself from this checkout, so what it tests is the server in this commit.
       #
-      # `success() || failure()` so a red client suite above does not hide this one's verdict --
-      # they test different packages, and a skipped step reads as a pass in the summary. Not
-      # `always()`: a cancelled run should stop.
+      # Runs after a red client suite, so that failure does not hide this one's verdict -- they test
+      # different packages, and a skipped step reads as a pass in the summary. But only once the
+      # Chromium step has succeeded: that step comes after checkout, install, build and the Postgres
+      # port, so requiring it is requiring everything this suite needs, and an early setup failure
+      # then produces one red step rather than a second, misleading one here. Not `always()`: a
+      # cancelled run should stop.
+      #
+      # Accepted coupling, stated: the Postgres service is now a dependency of this whole job, so a
+      # service that never becomes healthy fails the desktop e2e too. It is the same image and probe
+      # `go-db` has run on this fleet since #341.
       - name: Web sign-in e2e (real cadre-api)
-        if: success() || failure()
+        if: (success() || failure()) && steps.chromium.outcome == 'success'
         timeout-minutes: 10
         env:
           DATABASE_URL: ${{ env.WEB_E2E_DATABASE_URL }}

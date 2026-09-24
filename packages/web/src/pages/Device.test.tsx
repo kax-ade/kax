@@ -93,6 +93,9 @@ describe("the device page", () => {
     localStorage.setItem("cadre.relay.token", "session-token");
     window.history.replaceState(null, "", "/device?user_code=ABCD-1234");
     render(<Device navigate={vi.fn()} />);
+    // Mounted, empty, before anything happens: a status region that arrives with its text is
+    // commonly not announced.
+    expect(screen.getByRole("status").textContent).toBe("");
 
     await userEvent.setup().click(screen.getByRole("button", { name: "Approve" }));
     expect(await screen.findByText("Device approved. You can return to the app.")).toBeTruthy();

@@ -87,7 +87,7 @@ export function App(): JSX.Element {
         /* Empty live regions collapse without leaving the accessibility tree. \`display: none\` would
            drop them from it, and a region that re-enters the tree together with its text is commonly
            not announced -- the failure the always-mounted regions in Register.tsx exist to avoid. */
-        .hint:empty, .error:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; }
+        .hint:empty, .error:empty, .success:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; }
         .success { color: #1f7a4d; }
         .code { font-size: 28px; letter-spacing: 0.08em; font-weight: 700; color: #17202a; }
       `}</style>

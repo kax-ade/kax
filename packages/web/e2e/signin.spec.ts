@@ -204,20 +204,35 @@ test.describe("ALTCHA on, email verification on", () => {
 });
 
 test.describe("accessibility", () => {
-  const pages = ["/register", "/login", "/verify", "/device"] as const;
+  /*
+   * Each page in the state a person actually sees it in. `/device` needs a token *and* a code, or it
+   * redirects to `/login` and the audit silently runs against the login page twice -- which is what
+   * the first version of this loop did. The final URL is asserted so that cannot recur unnoticed.
+   */
+  const pages = [
+    { path: "/register", signedIn: false },
+    { path: "/login", signedIn: false },
+    { path: "/verify?token=not-a-real-token", signedIn: false },
+    { path: "/device?user_code=ABCD-1234", signedIn: true },
+  ] as const;
 
-  for (const path of pages) {
-    test(`${path} has no axe violations and can be completed by keyboard`, async ({ page }) => {
+  for (const { path, signedIn } of pages) {
+    test(`${path.split("?")[0]} has no axe violations and names every control`, async ({ page }) => {
+      if (signedIn) {
+        // A token the page will send and the relay will refuse on approve -- which is fine: the
+        // audit is of the page as rendered, not of an approval.
+        await page.addInitScript(() => localStorage.setItem("cadre.relay.token", "e2e-audit-token"));
+      }
       await page.goto(`${altchaOn.origin}${path}`);
+      await expect(page).toHaveURL(new RegExp(`${path.split("?")[0]}(\\?|$)`));
+      // Let the page settle into its steady state (the verify page's round trip, the proof status).
+      await page.waitForLoadState("networkidle");
 
+      // Every WCAG 2.1 A/AA rule, colour contrast included: axe reads computed styles, so the inline
+      // stylesheet in App.tsx is no obstacle, and contrast is the check most likely to regress on
+      // a page styled by hand.
       const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
-      /*
-       * Structural, not a count: `color-contrast` is excluded because axe cannot resolve the
-       * page's colours through the inline `<style>` in App.tsx with any confidence, and asserting
-       * a number there would be asserting axe's parser rather than this page.
-       */
-      const violations = results.violations.filter((violation) => violation.id !== "color-contrast");
-      expect(violations.map((v) => `${v.id} (${v.nodes.length}): ${v.nodes[0]?.html ?? ""}`)).toEqual([]);
+      expect(results.violations.map((v) => `${v.id} (${v.nodes.length}): ${v.nodes[0]?.html ?? ""}`)).toEqual([]);
 
       // Every form control has an accessible name -- the check a `<label>` wrapping an `<input>`
       // satisfies and a bare `<input>` does not, which is the mistake this would catch.

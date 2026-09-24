@@ -1,7 +1,7 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { ApiError, loginEmail, registerEmail, setToken } from "../api.js";
 import { describeFailure, isAltchaRefusal } from "../api-errors.js";
-import { solveForRegistration, type AltchaState } from "../altcha.js";
+import { EXPIRY_MARGIN_MS, solveForRegistration, type AltchaState } from "../altcha.js";
 import { useT } from "../i18n.js";
 import { nextPath } from "../next.js";
 
@@ -36,6 +36,11 @@ export function Register({ navigate }: { navigate: (path: string) => void }): JS
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<Done | null>(null);
+  const doneRef = useRef<HTMLParagraphElement>(null);
+
+  useEffect(() => {
+    if (done) doneRef.current?.focus();
+  }, [done]);
 
   /*
    * The proof of work, fetched and solved when the page opens (#745).
@@ -43,33 +48,58 @@ export function Register({ navigate }: { navigate: (path: string) => void }): JS
    * One challenge solved at mount is normally finished long before the form is filled, so the user
    * never waits on it. `attempt` re-runs the effect, which is what a refused or stale proof needs.
    *
-   * The proof is **kept across a failed submit**, and that is correct rather than lazy: the relay
-   * spends a solution inside the same transaction as the registration, so an attempt that fails for
-   * another reason -- a taken address -- rolls the spend back with it (`consumeAltcha`'s comment in
+   * The proof is **kept across a failed submit** when the failure happened inside the relay's
+   * register transaction -- a taken address, most commonly -- because the relay spends a solution in
+   * that same transaction and a failure rolls the spend back (`consumeAltcha`'s comment in
    * accounts_writes.go). Asking for a second puzzle there would cost the user seconds for nothing.
+   * A failure *after* the commit (the verification mail failing to send, a 500) leaves it spent;
+   * the next submit is then refused as `altcha expired`, which fetches a fresh one.
    */
   const [altcha, setAltcha] = useState<AltchaState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
 
+  /*
+   * The solve is started *and aborted* per attempt. Without the abort, a refresh left the previous
+   * search running to its end on the main thread (up to a million digests) beside the new one --
+   * twice the work for one proof, spent while the user waits.
+   */
   useEffect(() => {
-    let live = true;
+    const controller = new AbortController();
     setAltcha({ status: "loading" });
-    solveForRegistration().then(
+    solveForRegistration(fetch, Date.now, controller.signal).then(
       (next) => {
-        if (live) setAltcha(next);
+        if (!controller.signal.aborted) setAltcha(next);
       },
       // A challenge that could not be fetched from a relay that gates registration: the same
       // recoverable "could not complete the check" as a search that found nothing. Caught here
       // because a rejection escaping a detached promise leaves the state at "loading" forever --
       // a register button disabled for good with no reason given.
       () => {
-        if (live) setAltcha({ status: "failed" });
+        if (!controller.signal.aborted) setAltcha({ status: "failed" });
       },
     );
-    return () => {
-      live = false;
-    };
+    return () => controller.abort();
   }, [attempt]);
+
+  /*
+   * A proof is only good until its salt expires, and the relay's TTL is ten minutes -- long enough
+   * that somebody who opens this page, goes to find their password manager and comes back gets a
+   * guaranteed `altcha expired` on their first submit, having done nothing wrong.
+   *
+   * The desktop dialog arms the same timer off the same `expiresAt`; here it starts the refresh
+   * rather than merely flagging staleness, because this page has nothing else to do and the user
+   * should never have to know a proof expired.
+   */
+  useEffect(() => {
+    if (altcha.status !== "ready" || altcha.expiresAt === null) return;
+    const remaining = altcha.expiresAt - EXPIRY_MARGIN_MS - Date.now();
+    if (remaining <= 0) {
+      refreshAltcha();
+      return;
+    }
+    const timer = setTimeout(refreshAltcha, remaining);
+    return () => clearTimeout(timer);
+  }, [altcha]);
 
   const refreshAltcha = () => setAttempt((n) => n + 1);
 
@@ -114,20 +144,41 @@ export function Register({ navigate }: { navigate: (path: string) => void }): JS
         setDone({ kind: "created-log-in" });
         return;
       }
-      // Outside the `try` on purpose: a navigation problem must not be reported as a failed
-      // registration, which is the defect `next.ts` describes.
-      navigate(nextPath());
     } catch (err) {
       // Recoverable and not the user's fault, whichever of the three it was: the remedy the user
       // can take is the same -- a fresh challenge -- and it is already being fetched when the
       // sentence appears.
       if (err instanceof ApiError && isAltchaRefusal(err.failure)) refreshAltcha();
+      /*
+       * `altcha required` while the page believes the relay asks for no proof: the challenge route
+       * answered 501 and the register route demands one. That is two replicas disagreeing about
+       * `ALTCHA_HMAC_KEY` -- a rolling deploy, or one misconfigured instance, which
+       * services/api/internal/server/altcha.go describes -- and a refresh will usually land on the
+       * same keyless replica again. "A check is being prepared" would be false, so say what is
+       * true: the relay is not in a state to register anyone right now.
+       */
+      if (
+        err instanceof ApiError &&
+        err.failure.status === 400 &&
+        err.failure.code === "altcha required" &&
+        altcha.status === "disabled"
+      ) {
+        setError(t("error.altchaUnavailable"));
+        return;
+      }
       // A 400 that is not a proof refusal is `bad request`: the relay's own validation, which this
       // form mirrors for the password but not for the address format.
       setError(describeFailure(t, err, { generic: "register.failed", badRequest: "register.invalid" }));
+      return;
     } finally {
       setBusy(false);
     }
+    // **Outside the `try`**, after the account exists and the token is stored. `navigate` is
+    // `pushState`, which throws on a URL it will not accept; inside the `try` that lands in the
+    // `catch` above and tells a signed-in user their registration failed -- the defect `next.ts`
+    // fixes for Login, and which Register only appeared to avoid while it was inside the inner
+    // `try` instead.
+    navigate(nextPath());
   }
 
   if (done) {
@@ -135,7 +186,12 @@ export function Register({ navigate }: { navigate: (path: string) => void }): JS
       <main className="shell">
         <section className="panel">
           <h1>{t("register.title")}</h1>
-          <p className="success" role="status">
+          {/*
+            * Focused, not merely announced: the form and the button that had focus have just
+            * unmounted, so without this a keyboard or screen-reader user is dropped at the top of
+            * the document with no indication that anything happened.
+            */}
+          <p className="success" role="status" tabIndex={-1} ref={doneRef}>
             {done.kind === "check-email" ? t("register.checkEmail") : t("register.createdLogIn")}
           </p>
           <div className="actions">
@@ -226,11 +282,14 @@ export function Register({ navigate }: { navigate: (path: string) => void }): JS
             * button is disabled.
             */}
           <p className="hint" aria-live="polite" data-testid="altcha-status">
-            {proofPending ? t("register.proofPending") : ""}
+            {proofPending ? t("register.proofPending") : proofBroken ? t("register.proofFailed") : ""}
           </p>
+          {/*
+            * Outside the region above, and that is deliberate: a button inside a live region is
+            * re-announced with every change to it. The sentence is what has to be heard.
+            */}
           {proofBroken ? (
-            <p className="error">
-              {t("register.proofFailed")}{" "}
+            <p>
               <button className="secondary" type="button" onClick={refreshAltcha}>
                 {t("register.proofRetry")}
               </button>

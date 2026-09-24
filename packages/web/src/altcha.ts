@@ -40,7 +40,8 @@ export type AltchaState =
   | { status: "disabled" }
   | { status: "loading" }
   | { status: "solving"; progress: number }
-  | { status: "ready"; payload: string }
+  /** `expiresAt` in ms, from the salt, or null when the salt carries none (then it never stales). */
+  | { status: "ready"; payload: string; expiresAt: number | null }
   /** Solved, then past the expiry its own salt carries. Recoverable: refresh. */
   | { status: "stale" }
   | { status: "failed" };
@@ -77,6 +78,15 @@ export async function fetchAltchaChallenge(fetchImpl: typeof fetch = fetch): Pro
 const MAX_SEARCH = 10_000_000;
 
 /**
+ * How long before its salt expires a proof stops counting as ready.
+ *
+ * A proof submitted with one second left arrives expired after a slow round trip, and the user is
+ * told to try again for something they did not do. Thirty seconds is far more than a register
+ * request takes and a small fraction of the relay's ten-minute TTL (`altchaTTL`).
+ */
+export const EXPIRY_MARGIN_MS = 30_000;
+
+/**
  * Fetch and solve, with the expiry the salt carries applied. **Never rejects**: every way this can
  * go wrong is a state, so a caller cannot strand the page at "loading" by forgetting a `.catch`.
  *
@@ -88,6 +98,8 @@ const MAX_SEARCH = 10_000_000;
 export async function solveForRegistration(
   fetchImpl: typeof fetch = fetch,
   now: () => number = Date.now,
+  /** Aborts the search -- a superseded or unmounted page must not keep hashing a million digests. */
+  signal?: AbortSignal,
 ): Promise<AltchaState> {
   let challenge: AltchaChallenge | null;
   try {
@@ -105,7 +117,7 @@ export async function solveForRegistration(
 
   let result: SolveResult;
   try {
-    result = await solveChallenge(challenge);
+    result = await solveChallenge(challenge, { signal });
   } catch {
     // SubtleCrypto is unavailable or refused -- a non-secure context, a sandboxed frame. The caller
     // shows the same "could not complete the check" as a search that found nothing, because from
@@ -115,7 +127,7 @@ export async function solveForRegistration(
   if (!result.ok) return { status: "failed" };
 
   const expiresAt = expiryOf(challenge);
-  if (expiresAt !== null && expiresAt <= now()) return { status: "stale" };
+  if (expiresAt !== null && expiresAt - EXPIRY_MARGIN_MS <= now()) return { status: "stale" };
 
-  return { status: "ready", payload: result.payload };
+  return { status: "ready", payload: result.payload, expiresAt };
 }

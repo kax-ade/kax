@@ -161,6 +161,38 @@ describe("the proof of work", () => {
   });
 });
 
+describe("keeping the proof fresh", () => {
+  it("fetches a new challenge before the ready one expires, without the user doing anything", async () => {
+    // A proof with 31s left: the 30s margin puts its refresh one second out. Somebody who leaves the
+    // page open past a proof's expiry must not meet `altcha expired` on their first submit.
+    const salt = `5eed5eed5eed5eed5eed5eed?expires=${Math.floor(Date.now() / 1000) + 31}&`;
+    const shortLived = { ...CHALLENGE, salt, challenge: createHash("sha256").update(`${salt}${PLANTED}`).digest("hex") };
+    let challenges = 0;
+    stubFetch((path) => {
+      if (path === "/auth/altcha/challenge") {
+        challenges += 1;
+        return json(challenges === 1 ? shortLived : CHALLENGE);
+      }
+      return json({});
+    });
+    render(<Register navigate={vi.fn()} />);
+
+    await waitFor(() => expect(challenges).toBe(2), { timeout: 4_000 });
+  });
+
+  it("announces a proof that could not be completed, in the live region", async () => {
+    // Not a separate paragraph mounted with its text: that is commonly not read, and the button it
+    // disables would then be disabled for no audible reason.
+    stubFetch((path) => (path === "/auth/altcha/challenge" ? new Response("", { status: 500 }) : json({})));
+    render(<Register navigate={vi.fn()} />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("altcha-status").textContent).toBe("The verification check could not be completed."),
+    );
+    expect(screen.getByTestId("altcha-status").getAttribute("aria-live")).toBe("polite");
+  });
+});
+
 describe("refusals, in the reader's language", () => {
   /** Submits a form against a fixed registration response and returns what is on screen. */
   async function refusal(response: Response): Promise<HTMLElement> {
@@ -212,6 +244,20 @@ describe("refusals, in the reader's language", () => {
     // same expired proof being sent twice.
     await waitFor(() => expect(challenges).toBe(2));
     expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("says the relay cannot register anyone when its replicas disagree about the proof", async () => {
+    // The challenge route says "no gate" (501) and the register route says "altcha required": two
+    // replicas with different ALTCHA_HMAC_KEY settings. "A check is being prepared" would be false.
+    stubFetch((path) => {
+      if (path === "/auth/altcha/challenge") return new Response("", { status: 501 });
+      return json({ error: "altcha required" }, 400);
+    });
+    render(<Register navigate={vi.fn()} />);
+    await fillForm();
+    await submit();
+
+    expect((await screen.findByRole("alert")).textContent).toBe("This relay cannot create accounts right now. Try again later.");
   });
 
   it("says 'not you' for a 500 rather than blaming the details", async () => {
@@ -350,8 +396,12 @@ describe("what a successful registration does", () => {
     await fillForm();
     await submit();
 
-    expect((await screen.findByRole("status")).textContent).toBe("Check your email to verify your account.");
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toBe("Check your email to verify your account.");
     expect(navigate).not.toHaveBeenCalled();
+    // The form, and the button that had focus, just unmounted: focus lands on the outcome rather
+    // than falling to the top of the document.
+    expect(document.activeElement).toBe(status);
   });
 });
 

@@ -31,6 +31,9 @@ const en = {
     altchaRequired: "This relay asks new accounts to complete a verification check. One is being prepared; try again in a moment.",
     altchaInvalid: "The verification check was not accepted. A new one is being prepared; try again in a moment.",
     altchaExpired: "The verification check expired. A new one is being prepared; try again in a moment.",
+    // The relay's replicas disagree about whether a check is required (see Register.tsx). Nothing
+    // the user does fixes it, so the sentence says to come back rather than to retry now.
+    altchaUnavailable: "This relay cannot create accounts right now. Try again later.",
     unauthorized: "That email and password do not match an account.",
     emailTaken: "An account already exists for that email address. Log in instead.",
     emailNotVerified: "Check your email and confirm your address before logging in.",
@@ -105,6 +108,7 @@ const zhCN: typeof en = {
     altchaRequired: "此中继要求新账户完成验证校验。正在准备，请稍后重试。",
     altchaInvalid: "验证校验未被接受。正在准备新的校验，请稍后重试。",
     altchaExpired: "验证校验已过期。正在准备新的校验，请稍后重试。",
+    altchaUnavailable: "此中继暂时无法创建账户，请稍后再试。",
     unauthorized: "邮箱和密码与任何账户都不匹配。",
     emailTaken: "该邮箱已注册过账户，请直接登录。",
     emailNotVerified: "请先查收邮件并确认你的邮箱地址，然后再登录。",
