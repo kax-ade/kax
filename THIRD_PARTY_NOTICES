@@ -193,16 +193,20 @@ SOFTWARE.
 
 Every Rust crate that ships in a CADRE binary is licence-checked by `cargo deny` against
 `crates/deny.toml`, which allows permissive licences only. The crates below are the exceptions,
-admitted by name. Each is used unmodified and is compiled into the binary on its `Dependency of`
+admitted by name. None is patched here, and each is compiled into the binary on its `Dependency of`
 line, except a build-time-only crate (a proc-macro such as `cssparser-macros`), which runs during
 the build and is not itself linked in. The complete source of each, at that exact version, is the
 crates.io archive on its `Source` line; the licence it is distributed under follows the list.
+
+**Not covered yet.** The permissively licensed Rust crates in the same binaries (MIT, BSD,
+Apache-2.0 and similar) are not inventoried here, although their licences also ask for their
+notices to accompany binary copies. That predates this section and is tracked in #738.
 
 ### cssparser 0.36.0
 
 - **Licence:** MPL-2.0 (admitted by name in `crates/deny.toml`)
 - **Dependency of:** the desktop app binary (the Tauri shell), pinned in `packages/client/src-tauri/Cargo.lock`
-- **Modified:** no, built from the published crate as-is
+- **Modified:** not patched in this repository (no `[patch]`; the lockfile resolves it from crates.io)
 - **Source (this exact version):** https://static.crates.io/crates/cssparser/cssparser-0.36.0.crate
 - **Upstream:** https://crates.io/crates/cssparser/0.36.0
 
@@ -210,7 +214,7 @@ crates.io archive on its `Source` line; the licence it is distributed under foll
 
 - **Licence:** MPL-2.0 (admitted by name in `crates/deny.toml`)
 - **Dependency of:** the desktop app binary (the Tauri shell), pinned in `packages/client/src-tauri/Cargo.lock`
-- **Modified:** no, built from the published crate as-is
+- **Modified:** not patched in this repository (no `[patch]`; the lockfile resolves it from crates.io)
 - **Source (this exact version):** https://static.crates.io/crates/cssparser-macros/cssparser-macros-0.6.1.crate
 - **Upstream:** https://crates.io/crates/cssparser-macros/0.6.1
 
@@ -218,7 +222,7 @@ crates.io archive on its `Source` line; the licence it is distributed under foll
 
 - **Licence:** MPL-2.0 (admitted by name in `crates/deny.toml`)
 - **Dependency of:** the desktop app binary (the Tauri shell), pinned in `packages/client/src-tauri/Cargo.lock`
-- **Modified:** no, built from the published crate as-is
+- **Modified:** not patched in this repository (no `[patch]`; the lockfile resolves it from crates.io)
 - **Source (this exact version):** https://static.crates.io/crates/dtoa-short/dtoa-short-0.3.5.crate
 - **Upstream:** https://crates.io/crates/dtoa-short/0.3.5
 
@@ -226,7 +230,7 @@ crates.io archive on its `Source` line; the licence it is distributed under foll
 
 - **Licence:** MPL-2.0 (admitted by name in `crates/deny.toml`)
 - **Dependency of:** the desktop app binary (the Tauri shell), pinned in `packages/client/src-tauri/Cargo.lock`
-- **Modified:** no, built from the published crate as-is
+- **Modified:** not patched in this repository (no `[patch]`; the lockfile resolves it from crates.io)
 - **Source (this exact version):** https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate
 - **Upstream:** https://crates.io/crates/option-ext/0.2.0
 
@@ -234,7 +238,7 @@ crates.io archive on its `Source` line; the licence it is distributed under foll
 
 - **Licence:** MPL-2.0 (admitted by name in `crates/deny.toml`)
 - **Dependency of:** the desktop app binary (the Tauri shell), pinned in `packages/client/src-tauri/Cargo.lock`
-- **Modified:** no, built from the published crate as-is
+- **Modified:** not patched in this repository (no `[patch]`; the lockfile resolves it from crates.io)
 - **Source (this exact version):** https://static.crates.io/crates/selectors/selectors-0.36.1.crate
 - **Upstream:** https://crates.io/crates/selectors/0.36.1
 
