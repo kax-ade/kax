@@ -119,6 +119,7 @@ jobs:
       # The client's unit suite drives the real `cadre` binary; this is the one built by the tests
       # above from this same tree, so `CADRE_TEST_BINARY` cannot point at a stale artefact.
       - name: Build the cadre binary for the client suite
+        if: ${{ !cancelled() }}
         working-directory: crates
         run: cargo build -p cadre-cli --locked
 
