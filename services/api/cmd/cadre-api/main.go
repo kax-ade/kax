@@ -425,12 +425,15 @@ func run(logger *log.Logger) error {
 	if cfg.RequireEmailVerification {
 		registerRoute = fmt.Sprintf("served, unverified + %s mail", cfg.EmailTransport)
 	}
+
 	logger.Printf("listening on %s (iss=%q aud=%q/%q kid=%q ttl=%s refresh-ttl=%s schema=%q "+
-		"migration=%d register=%s bootstrap-admin=%s "+
+		"migration=%d deployment=%s register=%q bootstrap-admin=%s "+
 		"rate-limit=%d/%s auth-rate-limit=%d/%s rate-limit-store=%s trust-proxy=%s org-bus=%s archive=%s)",
 		cfg.Addr, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, signer.Kid(), cfg.AccessTokenTTL,
 		cfg.RefreshTokenTTL, cfg.DatabaseSchema, migrationVersion,
-		registerRoute, bootstrap,
+		// deployment= decides whether an unguarded register route is a deployment or a boot
+		// failure; in `public` the register field cannot read bare "served".
+		cfg.Deployment, registerRoute, bootstrap,
 		cfg.RateLimit.Max, cfg.RateLimit.Window, cfg.CredentialRateLimit.Max,
 		cfg.CredentialRateLimit.Window, rateLimitStore.Describe(), describeTrust(cfg.TrustProxy),
 		// On the line for describeCluster's reason on the relay side: a deployment silently
