@@ -12,13 +12,26 @@
 # really returns the database to the backup's point in time, and that the writer guard holds
 # against real containers rather than a stub. That needs a real stack, which is this job.
 #
-# ## Manual on purpose
+# ## What it proves, since #748
 #
-# It builds two images and runs the whole stack on the fleet the rest of CI shares, and it
+# It is also the job that brings the **whole** stack up, which nothing else in CI does: every
+# service in `docker-compose.yml`, including caddy, web and coturn, built and started, with
+# `up --wait` holding until every healthcheck is green. Then a smoke sign-up and sign-in through
+# caddy's TLS gateway, a token used against the relay, and the backup is shipped **off-host**
+# (`backup-offsite.sh`, to an S3 bucket on the drill's own MinIO, encrypted) and fetched back
+# (`backup-fetch.sh`) - so every restore below restores the copy that came back from the store,
+# not the local one. That is the verification `deploy/README.md` points operators at.
+#
+# ## Manual, plus weekly
+#
+# It builds three images and runs the whole stack on the fleet the rest of CI shares, and it
 # drives a script that is destructive by design. Triggering it on every `deploy/**` change
 # would put a `down -v` in the path of any pull request that edits a comment in the compose
-# file. Dispatch it when `backup.sh`, `restore.sh` or the compose files change, and after any
-# change to how `cadre-api` migrates the schema. What a run proved is recorded in
+# file, so there is no `paths:` trigger. Dispatch it when `backup.sh`, `restore.sh`, the
+# off-host scripts or the compose files change, and after any change to how `cadre-api`
+# migrates the schema. The weekly run exists for what nobody edits: the pinned image tags
+# (`minio`, `amazon/aws-cli`) rotting in place, and a restore path that stopped working with
+# no diff in this repository to prompt a dispatch. What a run proved is recorded in
 # `deploy/README.md` under "The drill: what was actually exercised".
 #
 # ## Isolation on a persistent machine
@@ -35,6 +48,9 @@ name: Deploy drill
 
 on:
   workflow_dispatch:
+  schedule:
+    # Mondays 04:17 UTC: off the hour, when the shared fleet is quietest.
+    - cron: "17 4 * * 1"
 
 # Repository-wide, not per ref: at most one drill exists at a time anywhere, which is what
 # makes the leftover sweep below safe - any `cadre-drill-*` project it finds cannot belong to
@@ -141,8 +157,14 @@ jobs:
           mkdir -p "$CADRE_DRILL_DIR/backups" "$CADRE_DRILL_DIR/shim"
           # 32 base64 bytes: the one value cadre-api validates as content rather than presence.
           signing_key="$(openssl rand -base64 32)"
+          # Generated, because both services refuse a placeholder or a short secret at boot
+          # (#748) - the drill booting at all is part of what proves the generated shape passes.
+          openssl rand -hex 32 > "$CADRE_DRILL_DIR/offsite.pass"
           cat > "$CADRE_DRILL_DIR/env" <<ENV
           POSTGRES_PASSWORD=cadre-drill-password
+          REDIS_PASSWORD=$(openssl rand -hex 32)
+          TURN_URL=turn:drill.localhost:3478
+          TURN_SECRET=$(openssl rand -hex 32)
           CADRE_API_SIGNING_KEY=$signing_key
           CADRE_API_ISSUER=cadre-drill
           CADRE_RELAY_DOMAIN=drill.localhost
@@ -150,6 +172,12 @@ jobs:
           CADRE_API_REQUIRE_EMAIL_VERIFICATION=false
           EMAIL_TRANSPORT=console
           CADRE_RELAY_ARCHIVE_GC=false
+          CADRE_OFFSITE_TARGET=s3://cadre-drill-offsite/drill
+          CADRE_OFFSITE_S3_ENDPOINT=http://minio:9000
+          CADRE_OFFSITE_S3_ACCESS_KEY_ID=cadre-drill-access
+          CADRE_OFFSITE_S3_SECRET_ACCESS_KEY=cadre-drill-secret-value
+          CADRE_OFFSITE_PASSPHRASE_FILE=$CADRE_DRILL_DIR/offsite.pass
+          CADRE_OFFSITE_DOCKER_NETWORK=${CADRE_DRILL_PROJECT}_default
           ENV
           # No S3_* at all: archive storage is off in the drill, because the MinIO image the
           # compose file pins can no longer be pulled (see docker-compose.drill.yml). A partial
@@ -192,6 +220,48 @@ jobs:
           docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES up -d --build --wait --wait-timeout 300
           # shellcheck disable=SC2086
           docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES ps
+          # `--wait` returns once every container with a healthcheck is healthy; say which ones
+          # that was, so a service that silently lost its healthcheck shows up in the log.
+          # shellcheck disable=SC2086
+          docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES ps --format '{{.Service}}: {{.Status}}'
+          # shellcheck disable=SC2086
+          unhealthy="$(docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES ps --format '{{.Service}} {{.Status}}' | grep -v '(healthy)' || true)"
+          [ -z "$unhealthy" ] || { echo "::error::services without a green healthcheck: $unhealthy"; exit 1; }
+
+      # The request path a user takes, end to end: caddy's TLS gateway (its internal CA, since
+      # *.localhost never goes to ACME), the path split to both Go services, argon2 on register
+      # and login, a token signed by cadre-api, and the relay verifying it against the JWKS it
+      # fetched itself. `GET /ice-servers` is the relay route that also proves the TURN secret
+      # made it to the relay: it answers with a minted TURN credential.
+      #
+      # From inside the minio container, the one image in the stack with curl, so nothing is
+      # published and nothing new is pulled. `--connect-to` sends TLS for drill.localhost to the
+      # caddy container, so SNI and Host are the real name; `-k` because the internal CA is not
+      # in that container's trust store, which is a statement about the client, not the gateway.
+      - name: Smoke - sign up and sign in through the gateway
+        working-directory: deploy
+        run: |
+          set -euo pipefail
+          curl_in() {
+            # shellcheck disable=SC2086
+            docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES exec -T minio \
+              curl -sS -k --connect-to drill.localhost:443:caddy:443 "$@"
+          }
+          email="drill-$GITHUB_RUN_ID@drill.localhost.test"
+          password="$(openssl rand -hex 16)"
+          code="$(curl_in -o /dev/null -w '%{http_code}' -X POST https://drill.localhost/auth/register \
+            -H 'content-type: application/json' \
+            -d "{\"email\":\"$email\",\"password\":\"$password\",\"displayName\":\"Drill\"}")"
+          [ "$code" = "200" ] || [ "$code" = "201" ] || { echo "::error::register answered $code"; exit 1; }
+          login="$(curl_in -X POST https://drill.localhost/auth/login \
+            -H 'content-type: application/json' \
+            -d "{\"email\":\"$email\",\"password\":\"$password\"}")"
+          token="$(printf '%s' "$login" | jq -er .token)" || { echo "::error::login returned no token: $login"; exit 1; }
+          ice="$(curl_in -f https://drill.localhost/ice-servers -H "authorization: Bearer $token")" \
+            || { echo "::error::the relay refused a token cadre-api just issued"; exit 1; }
+          printf '%s' "$ice" | jq -e '[.. | .credential? // empty] | length > 0' >/dev/null \
+            || { echo "::error::/ice-servers minted no TURN credential: $ice"; exit 1; }
+          echo "signed up, signed in, and the relay accepted the token and minted a TURN credential"
 
       # A table created *before* the backup and a row written *after* it. After the restore the
       # table must exist and the row must not: a restore that silently did nothing leaves the
@@ -208,10 +278,21 @@ jobs:
           }
           psql -c "CREATE TABLE public.cadre_drill (id int PRIMARY KEY, marker text NOT NULL);" \
                -c "INSERT INTO public.cadre_drill VALUES (1, 'before-the-backup');"
-          ./backup.sh
-          backup="$(find "$CADRE_BACKUP_DIR" -mindepth 2 -maxdepth 2 -name manifest.json | sort | tail -1)"
-          [ -n "$backup" ] || { echo "::error::backup.sh wrote no completed backup"; exit 1; }
-          echo "DRILL_BACKUP=$(dirname "$backup")" >> "$GITHUB_ENV"
+          # The off-host store: a second bucket on the drill's own MinIO, reached over the
+          # project network exactly as a real S3 endpoint would be over the internet.
+          docker run --rm --network "${CADRE_DRILL_PROJECT}_default" \
+            -e AWS_ACCESS_KEY_ID=cadre-drill-access -e AWS_SECRET_ACCESS_KEY=cadre-drill-secret-value \
+            -e AWS_DEFAULT_REGION=us-east-1 amazon/aws-cli:2.37.2 \
+            --endpoint-url http://minio:9000 s3 mb s3://cadre-drill-offsite
+          # backup.sh, then the encrypted upload - the command the systemd timer runs.
+          ./backup-offsite.sh
+          local_backup="$(find "$CADRE_BACKUP_DIR" -mindepth 2 -maxdepth 2 -name manifest.json | sort | tail -1)"
+          [ -n "$local_backup" ] || { echo "::error::backup.sh wrote no completed backup"; exit 1; }
+          # And back. Everything restored below is the copy that came back from the store.
+          fetched="$(./backup-fetch.sh -o "$CADRE_DRILL_DIR/fetched")"
+          cmp "$local_backup" "$fetched/manifest.json" \
+            || { echo "::error::the fetched backup's manifest differs from the one written"; exit 1; }
+          echo "DRILL_BACKUP=$fetched" >> "$GITHUB_ENV"
           psql -c "INSERT INTO public.cadre_drill VALUES (2, 'after-the-backup');"
           psql -c "SELECT id, marker FROM public.cadre_drill ORDER BY id;"
 

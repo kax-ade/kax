@@ -1,0 +1,29 @@
+# Runs deploy/backup-offsite.sh once: a backup, then the off-host copy (#748).
+#
+#   sudo cp deploy/systemd/cadre-backup.{service,timer} /etc/systemd/system/
+#   sudo systemctl edit cadre-backup.service     # set WorkingDirectory/ExecStart to your checkout
+#   sudo systemctl daemon-reload && sudo systemctl enable --now cadre-backup.timer
+#   systemctl list-timers cadre-backup.timer     # when it runs next
+#   journalctl -u cadre-backup.service           # what the last run said
+#
+# The paths below assume the repository is checked out at /opt/cadre. Override them with a
+# drop-in (`systemctl edit`) rather than editing this file, so a `git pull` does not fight you.
+[Unit]
+Description=CADRE backup, shipped off-host
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/cadre/deploy
+ExecStart=/opt/cadre/deploy/backup-offsite.sh
+# backup.sh talks to the Docker daemon, so this runs as a user in the `docker` group - which
+# is root-equivalent on the host, so do not pretend otherwise by picking an unprivileged name.
+# Root is the honest default; a dedicated account in the docker group is the same power.
+User=root
+# A backup competing with the relay for I/O is the one thing worse than a late backup.
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+# A wedged upload must not hold the next night's run hostage.
+TimeoutStartSec=4h
