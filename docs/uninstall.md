@@ -46,7 +46,8 @@ directory without a marker only CADRE writes: `daemon.lock`, `cadre.db`, the age
 
 > **Deleting the keys is permanent.** Archives are end-to-end encrypted to them. Once `--purge` has
 > run, only another device still signed in to the same account, or a recovery key you saved
-> somewhere else, can read those archives.
+> somewhere else, can read those archives. Save one first with `cadre account export-recovery-key
+> --out <file>` ([how](./state-directory.md#keep-your-own-copy-of-the-recovery-key)).
 
 ## Per platform
 
