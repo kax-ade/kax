@@ -94,9 +94,16 @@ describe("the relay offered as official", () => {
     );
     const build = /^ {6}- name: Build installer$/m.exec(workflow);
     expect(build, "installer.yml has no `Build installer` step").not.toBeNull();
-    const steps = workflow.slice(0, build!.index).split(/^ {6}- name: /m);
-    const loads = steps.some((step) =>
-      /packages\/client\/distribution\.env/.test(step) && /\$GITHUB_ENV/.test(step),
+    // Comment lines are dropped first, so a commented-out load does not count; the command has to
+    // be a real line that appends the file's line to $GITHUB_ENV, in a step with no `if:`.
+    const steps = workflow
+      .slice(0, build!.index)
+      .split(/^ {6}- name: /m)
+      .map((step) => step.split("\n").filter((line) => !/^\s*#/.test(line)).join("\n"));
+    const loads = steps.some(
+      (step) =>
+        !/^ {8}if:/m.test(step) &&
+        /^\s*grep\b.*packages\/client\/distribution\.env.*\$GITHUB_ENV/m.test(step),
     );
     expect(loads, "no step before `Build installer` loads distribution.env into $GITHUB_ENV").toBe(true);
   });
