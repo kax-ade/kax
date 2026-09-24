@@ -99,7 +99,11 @@ pub const USAGE: &str = r#"usage:
   cadre run claude [--cwd <path>] [--model <id>] [--endpoint <url>] [--url <ws-url>] [--name <display-name>] [-- <claude args>]
     launch the real CLI under a daemon-owned terminal and attach this one to it, so the session
     is shared from its first byte — no discovery, no take-over. Ctrl-] detaches and leaves it
-    running; only the CLI exiting ends it."#;
+    running; only the CLI exiting ends it.
+  cadre uninstall [--purge] [--yes] [--state-dir <path>]
+    stop this machine's daemon and remove its login auto-start entry. --purge also deletes the
+    state directory, after naming the keys it holds and asking you to type `delete`; --yes
+    answers for you, for scripts. The relay's records of this machine are not removed."#;
 
 #[cfg(test)]
 mod tests {

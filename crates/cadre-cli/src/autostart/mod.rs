@@ -1219,4 +1219,4 @@ pub fn format_autostart(state: &AutostartState, verb: Verb) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

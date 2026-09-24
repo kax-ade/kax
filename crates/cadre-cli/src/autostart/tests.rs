@@ -33,7 +33,7 @@ fn exe() -> String {
 }
 
 #[derive(Default)]
-struct FakeOs {
+pub(crate) struct FakeOs {
     files: RefCell<BTreeMap<String, String>>,
     /// Windows: task name -> registered XML.
     tasks: RefCell<BTreeMap<String, String>>,
@@ -51,7 +51,7 @@ struct FakeOs {
     read_only: Cell<bool>,
 }
 
-fn fake_os() -> Rc<FakeOs> {
+pub(crate) fn fake_os() -> Rc<FakeOs> {
     Rc::new(FakeOs::default())
 }
 
@@ -63,12 +63,12 @@ fn missing() -> ExecResult {
     ExecResult { code: 1, stdout: String::new(), stderr: "not found".into() }
 }
 
-struct FakeHost {
+pub(crate) struct FakeHost {
     platform: Platform,
     os: Rc<FakeOs>,
 }
 
-fn fake_host(platform: &str, os: &Rc<FakeOs>) -> FakeHost {
+pub(crate) fn fake_host(platform: &str, os: &Rc<FakeOs>) -> FakeHost {
     FakeHost { platform: Platform::named(platform), os: Rc::clone(os) }
 }
 

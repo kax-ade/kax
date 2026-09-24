@@ -723,6 +723,23 @@ mod tests {
             "{hook} no longer renames `{NATIVE_CLI_STEM}.exe`, which is the one thing it exists to \
              do — Windows cannot overwrite a running executable",
         );
+
+        // #750: uninstalling offers to run `cadre uninstall` — and must never do so on an upgrade,
+        // silently, or with `--purge`, each of which would destroy running sessions or keys.
+        let uninstall = source
+            .split("!macro NSIS_HOOK_PREUNINSTALL")
+            .nth(1)
+            .and_then(|rest| rest.split("!macroend").next())
+            .unwrap_or_else(|| panic!("{hook} defines no pre-uninstall hook"));
+        assert!(
+            uninstall.contains(&format!("{NATIVE_CLI_STEM}.exe\" uninstall'")),
+            "{hook}'s pre-uninstall hook no longer offers `cadre uninstall`",
+        );
+        for guard in ["$UpdateMode <> 1", "$PassiveMode <> 1", "/SD IDNO", "MB_YESNO"] {
+            assert!(uninstall.contains(guard), "{hook}'s pre-uninstall hook lost `{guard}`");
+        }
+        assert!(!uninstall.contains("uninstall --purge'"), "{hook} must never purge on its own");
+        assert!(!uninstall.contains("--yes"), "{hook} must never answer the purge prompt");
     }
 
     /// **The committed config must carry no feed and no key.**
