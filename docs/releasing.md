@@ -152,6 +152,18 @@ In this order. Each step depends on the one before it.
    matters most after a change to how the app talks to its own daemon, such as #746. The
    `installer.yml` artefacts are the same bundles the release makes, minus updater signing.
 
+   **There is no staging step after the dispatch.** One `Publish` step writes the archive and the
+   feed alias together, so this smoke test is the last chance to stop a bad build. For 0.2.16 the
+   `.app` was built locally with `release.yml`'s own steps and run against an isolated state
+   directory, so it did not touch a real install:
+
+   ```sh
+   CADRE_CONFIG_DIR=/tmp/smoke-cadre <app>/Contents/MacOS/cadre-desktop
+   ```
+
+   Seed `/tmp/smoke-cadre/gui/settings.json` with
+   `{"daemonUrl":"ws://127.0.0.1:7979"}` so it cannot collide with a daemon already on 7878.
+
 ### Cut
 
 ```sh
