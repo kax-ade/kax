@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/altcha"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/ratelimit"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/altcha"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
 )
 
 // A valid 32-byte seed, base64. Derived here rather than hard-coded so the file contains no

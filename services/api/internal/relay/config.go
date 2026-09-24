@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/schema"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/schema"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // Configuration for `cmd/cadre-relay`, resolved from the environment once at startup.

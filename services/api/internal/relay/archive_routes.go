@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
 )
 
 // The archive control plane's nine HTTP routes, ported from `packages/relay/src/archive/routes.ts`.

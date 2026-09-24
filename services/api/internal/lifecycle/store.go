@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/schema"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/schema"
 )
 
 // DefaultReadLimit bounds one Read call.

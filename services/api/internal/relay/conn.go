@@ -8,7 +8,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
 )
 
 // OutboundQueueDepth is how many messages may be waiting to be written to one peer before the

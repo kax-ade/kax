@@ -249,7 +249,7 @@ the fields at `255.255.65535`, which the same test enforces.
 
 ## The project board
 
-[CADRE Development](https://github.com/orgs/AlayaCapybara/projects/1) is the
+[CADRE Development](https://github.com/orgs/AlayaGear/projects/1) is the
 single view of what is in flight.
 
 **Ownership is soft.** `Component` routes and filters; it does not reserve work.

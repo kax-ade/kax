@@ -7,7 +7,8 @@
 ## 1. Why
 
 CADRE moved from a single-author repo (`tc-imba/cadre`) to an org repo
-(`AlayaCapybara/gear-cadre`) so a team can work on it. Development has been
+(`AlayaCapybara/gear-cadre` — the org's name on this date, since renamed
+`AlayaGear`) so a team can work on it. Development has been
 tracked in `DESIGN.md` §11 and the `docs/superpowers/specs/` tree — excellent
 for *what was decided*, useless for *who is doing what right now*. This design
 adds the missing layer: a shared board that says what is in flight, in which
@@ -22,7 +23,7 @@ force every contributor to translate.
 
 | Decision | Choice | Why |
 | --- | --- | --- |
-| Board location | Org-level project under `AlayaCapybara`, linked to `gear-cadre` | Can absorb sibling `gear-*` repos later without rebuilding |
+| Board location | Org-level project under `AlayaCapybara` (the org's name on this date, since renamed `AlayaGear`), linked to `gear-cadre` | Can absorb sibling `gear-*` repos later without rebuilding |
 | Ownership model | Soft — `Component` filters and routes, anyone may pick up anything | Team is small; hard ownership is a later field-default change, not a rebuild |
 | Phase tracking | Native GitHub Milestones | Free progress bars, no duplicate state to sync |
 | Seeding | Structure only, no issues | Team fills its own backlog |

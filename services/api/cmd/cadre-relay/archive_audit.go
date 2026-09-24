@@ -8,8 +8,8 @@ import (
 	"io"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/db"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/relay"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
 )
 
 // `cadre-relay archive-audit`: the orphaned-object report issue #157 asks for.

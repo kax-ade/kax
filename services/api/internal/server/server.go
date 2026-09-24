@@ -19,8 +19,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // DependencyStatus mirrors the relay's three-valued health vocabulary (health.ts).

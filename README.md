@@ -6,7 +6,7 @@ Think "Claude Desktop for distributed teams": view and steer agent sessions runn
 
 > **Status: Phases 0 through 5 are built and tested end-to-end** — the relay (0a core, 0b E2E forwarding, 0c relay-wide presence), the engine (1a) and desktop GUI (1b), the read-only mirror + take-over (2), multi-human collaboration, which shipped as 3R machine sharing over the relay (3), the WebRTC P2P transport with the socket floor retained (4), and multi-machine fan-out (5). Phase 6 — hardening / SaaS prep — is the only one left. See [DESIGN.md §11](./DESIGN.md#11-phased-build-plan).
 >
-> This is a **preview**: there is no installer yet ([#8](https://github.com/AlayaCapybara/gear-cadre/issues/8)), so you build from source. Start at **[docs/install.md](./docs/install.md)**, and keep **[docs/troubleshooting.md](./docs/troubleshooting.md)** open.
+> This is a **preview**: there is no installer yet ([#8](https://github.com/AlayaGear/gear-cadre/issues/8)), so you build from source. Start at **[docs/install.md](./docs/install.md)**, and keep **[docs/troubleshooting.md](./docs/troubleshooting.md)** open.
 
 ## What it does
 
@@ -179,7 +179,7 @@ pnpm -r --workspace-concurrency=1 test      # serialise it, see below
 > Serialise the suite. Run unbounded, pnpm starts every package's tests at once and each
 > spawns a Vitest worker per core, which can kill Node's module loader *after* printing a
 > green summary. Making the bound the default is
-> [#26](https://github.com/AlayaCapybara/gear-cadre/pull/26).
+> [#26](https://github.com/AlayaGear/gear-cadre/pull/26).
 
 Run the engine locally (two terminals):
 

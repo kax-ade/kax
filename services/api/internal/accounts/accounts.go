@@ -9,9 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/cuid"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/identity"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/lifecycle"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/cuid"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/identity"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
 )
 
 /*

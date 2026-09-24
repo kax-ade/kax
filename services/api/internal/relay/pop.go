@@ -9,8 +9,8 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // Proof of possession for a machine uplink (issue #153): the second half of the handshake, in

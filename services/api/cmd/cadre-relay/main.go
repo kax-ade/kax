@@ -45,12 +45,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/db"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/org"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/relay"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
 )
 
 // How long an in-flight connection gets once a shutdown signal arrives.

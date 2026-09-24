@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/jsonx"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/jsonx"
 )
 
 // The machine control plane: the last ten HTTP routes the TypeScript relay served alone, plus the

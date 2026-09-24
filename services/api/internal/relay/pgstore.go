@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/db"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
 )
 
 // PostgresStore reads the authorization lattice and the identity facts a registry event carries.

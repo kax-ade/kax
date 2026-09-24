@@ -7,7 +7,7 @@
   "author": "Liu Yihao",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/AlayaCapybara/gear-cadre.git"
+    "url": "git+https://github.com/AlayaGear/gear-cadre.git"
   },
   "packageManager": "pnpm@11.5.2",
   "engines": {

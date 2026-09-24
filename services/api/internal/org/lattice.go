@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/rolelattice"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/rolelattice"
 )
 
 /*

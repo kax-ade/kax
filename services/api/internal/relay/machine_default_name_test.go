@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // What a daemon says its own name is, on the two paths it can say it: `uplink.hello` on connect and

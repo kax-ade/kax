@@ -6,7 +6,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/db"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
 )
 
 // The consumer that owns the dependents. `cadre-relay` owns `KeyGrant` and `SessionArchive`,

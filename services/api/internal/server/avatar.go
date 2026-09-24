@@ -19,9 +19,9 @@ import (
 
 	_ "golang.org/x/image/webp"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/accounts"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/org"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
 )
 
 /*

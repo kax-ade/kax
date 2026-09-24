@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // §4.3's revocation, the half a token check cannot do.

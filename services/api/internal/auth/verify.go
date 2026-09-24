@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
 // signingAlgorithm is the only algorithm this service signs and the only one it verifies.

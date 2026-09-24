@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/ratelimit"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
 )
 
 // envMap turns a map into the reader LoadConfig takes, so a test never touches -- or depends
