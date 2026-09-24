@@ -208,8 +208,8 @@ importers:
         specifier: ^2.11.0
         version: 2.11.1
       '@vscode/diff':
-        specifier: 0.0.2-7
-        version: 0.0.2-7
+        specifier: 0.0.2-50
+        version: 0.0.2-50
       '@xterm/xterm':
         specifier: 6.0.0
         version: 6.0.0
@@ -2940,6 +2940,9 @@ packages:
 
   '@vitest/utils@3.2.7':
     resolution: {integrity: sha512-x6BDOd7dyo3PFLY3I9/HJ25X/6OurhGXk2/B9gOZNPF7XDVjeBK4k01lQE5uvDpbuheErh91qYuE1E2OEjK3Rw==}
+
+  '@vscode/diff@0.0.2-50':
+    resolution: {integrity: sha512-H8m9OL7U+TH0TDTx8bhYLeuKua81OAlMrkYDZqsjqmxmKs5Yjoc4ppC5vqQo8fZxEEhIMCY+oqfrRyk0MjsAbQ==}
 
   '@vscode/diff@0.0.2-7':
     resolution: {integrity: sha512-zGPIPeUAmQs79u7g6FTLmhlXFIocUTtuHYmCV5lRZf6vlDk7SWEOpBlYY6SsShC3TB/lm2KxXMj9tP32YOPrhg==}
@@ -7030,6 +7033,8 @@ snapshots:
       '@vitest/pretty-format': 3.2.7
       loupe: 3.2.1
       tinyrainbow: 2.0.0
+
+  '@vscode/diff@0.0.2-50': {}
 
   '@vscode/diff@0.0.2-7': {}
 
