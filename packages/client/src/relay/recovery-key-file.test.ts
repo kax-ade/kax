@@ -86,6 +86,12 @@ describe("parseRecoveryKeyFile", () => {
     );
   });
 
+  it("reads the key from an exported file whose line breaks were deleted outright", () => {
+    // `…==` then `How to use it` with nothing between: the key must stop at its padding.
+    const glued = fileWith().replace(/\n/g, "");
+    expect(parseRecoveryKeyFile(glued)?.secretKey).toBe(KEY.secretKey);
+  });
+
   it("accepts a key line with no public key line, and still finds the key", () => {
     const parsed = parseRecoveryKeyFile(`Recovery key:  ${KEY.secretKey}\n`);
     expect(parsed).toEqual({ secretKey: KEY.secretKey });

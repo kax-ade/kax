@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Copy, Download } from "lucide-react";
 import type { RecoveryStatusResponse } from "@cadre/protocol";
 import { recoverWithCode, recoverWithKey } from "../../relay/enrolment.js";
-import { parseRecoveryKeyFile } from "../../relay/recovery-key-file.js";
+import { countRecoveryKeyLabels, parseRecoveryKeyFile } from "../../relay/recovery-key-file.js";
 import type { JoinedServer } from "../../store/context.js";
 import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
@@ -138,7 +138,11 @@ export function RecoverWithCode({
     // Text with no key in it is a paste to fix, not a wrong key: saying "not this account's key"
     // would send the user hunting for another file when the one they have is fine.
     if (mode === "key" && parseRecoveryKeyFile(trimmed) === null) {
-      setProblem(t("signin.recoveryStep.noKeyFound"));
+      // Two labels is refused on purpose (see `parseRecoveryKeyFile`), and "no key found" would be
+      // a strange thing to say about text that visibly holds two.
+      setProblem(
+        t(countRecoveryKeyLabels(trimmed) > 1 ? "signin.recoveryStep.severalKeys" : "signin.recoveryStep.noKeyFound"),
+      );
       return;
     }
     setBusy(true);

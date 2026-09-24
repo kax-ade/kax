@@ -49,7 +49,10 @@ function looksLikeKey(value: string): boolean {
  */
 function valuesAfter(text: string, label: string): string[] {
   const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return [...text.matchAll(new RegExp(`${escaped}\\s*(\\S*)`, "gi"))].map((match) => match[1] ?? "");
+  // The value is captured as base64 characters only, not "the next non-space run": with the line
+  // breaks deleted, the text after the key (`…==How to use it`) would otherwise be glued onto it and
+  // a valid file would read as holding no key. A 64-byte key always ends in `==`, so it stops there.
+  return [...text.matchAll(new RegExp(`${escaped}\\s*([A-Za-z0-9+/]*={0,2})`, "gi"))].map((match) => match[1] ?? "");
 }
 
 /**
@@ -59,6 +62,11 @@ function valuesAfter(text: string, label: string): string[] {
  * label": the caller's message for `null` is "that is not a recovery key", which is the truthful
  * answer, and a truncated key would only fail later with a less useful one.
  */
+/** How many `Recovery key:` labels `text` holds -- so a caller can say "two keys" rather than "none". */
+export function countRecoveryKeyLabels(text: string): number {
+  return valuesAfter(text, RECOVERY_KEY_LABEL).length;
+}
+
 export function parseRecoveryKeyFile(text: string): ParsedRecoveryKey | null {
   const trimmed = text.trim();
   if (trimmed === "") return null;

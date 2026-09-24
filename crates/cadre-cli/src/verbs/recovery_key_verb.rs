@@ -309,18 +309,29 @@ fn write_private_file(path: &Path, contents: &[u8], force: bool) -> Result<(), S
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
         _ => std::path::PathBuf::from("."),
     };
+    // Visible, not a dotfile: if this process dies between the write and the rename, the partial
+    // file is a full copy of the key, and the user was told to delete every copy -- one that `ls`
+    // and Finder hide would be the copy nobody deletes. Eight hex digits keep the name short enough
+    // that a long target name does not fail only under `--force`.
     let temp = dir.join(format!(
-        ".{}.{}.{}.tmp",
+        "{}.partial-{}",
         file_name.to_string_lossy(),
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
     ));
     write_new(&temp, contents)
         .and_then(|()| std::fs::rename(&temp, path))
         .map_err(|err| {
             let _ = std::fs::remove_file(&temp);
             format!("error: could not write {} ({err})", path.display())
-        })
+        })?;
+    // Best effort: make the rename itself durable, so a power cut does not bring back the file this
+    // replaced. Directories cannot be opened for sync on Windows, where the rename is already
+    // journalled.
+    #[cfg(unix)]
+    if let Ok(parent) = std::fs::File::open(&dir) {
+        let _ = parent.sync_all();
+    }
+    Ok(())
 }
 
 /// Create `path` exclusively at `0o600` and write all of `contents`, removing it again if the write
@@ -518,7 +529,7 @@ mod tests {
         let leftovers: Vec<_> = std::fs::read_dir(&out_dir.0)
             .unwrap()
             .filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .filter(|e| e.file_name().to_string_lossy().contains(".partial-"))
             .collect();
         assert!(leftovers.is_empty(), "a temp file was left behind: {leftovers:?}");
     }

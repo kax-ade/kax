@@ -45,9 +45,11 @@ account when every device is gone. Save it once, somewhere that is not this mach
 **The file is your account.** Anyone who has it can sign in as you on a new device,
 approve new devices and read your archived sessions, and generating a new recovery code does
 not revoke it. Put it in a password manager, then delete the file. On macOS and Linux it is
-written as `0600` (only you can read it), and an existing file or link at that path is
+written as `0600` (only you can read it) on a filesystem that supports permissions — not on
+a FAT/exFAT USB stick or most network shares — and an existing file or link at that path is
 replaced rather than written through; on Windows it gets the permissions of the folder you
-chose. The key goes only into the file: nothing is sent to the relay.
+chose. If the export is interrupted, a `<file>.partial-…` copy can be left beside it: delete
+that too. The key goes only into the file: nothing is sent to the relay.
 
 To use it, sign in on the new device. When it asks for your recovery code, choose **Use a
 recovery key instead** and paste the whole file, or only its `Recovery key:` line.

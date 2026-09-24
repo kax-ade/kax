@@ -103,6 +103,7 @@ export const signin = {
     keyAria: "恢复密钥",
     keyPlaceholder: "粘贴导出的恢复密钥文件，或只粘贴其中的 Recovery key 一行",
     noKeyFound: "在这段文字里没有找到恢复密钥。请粘贴整个导出文件，或以 \"Recovery key:\" 开头的那一行。",
+    severalKeys: "这段文字里有不止一个恢复密钥。请只粘贴一个导出文件，并且只粘贴一次。",
     wrongKey: "这不是此账户的恢复密钥。请确认它是从此服务器上的这个账户导出的。",
   },
 

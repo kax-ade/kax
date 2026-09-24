@@ -91,6 +91,16 @@ describe("RecoverWithCode, with an exported key", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it("says the text holds two keys when the file was pasted twice", async () => {
+    const { fetchImpl } = renderStep();
+    fireEvent.click(screen.getByRole("button", { name: "Use a recovery key instead" }));
+    const once = `Recovery key:  ${ROOT.secretKey}`;
+    fireEvent.change(screen.getByLabelText("recovery key"), { target: { value: `${once}\n${once}` } });
+    fireEvent.click(screen.getByRole("button", { name: "Recover" }));
+    expect(await screen.findByText(/more than one recovery key/)).toBeDefined();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("switches between the code and the key without losing the way back", () => {
     renderStep();
     fireEvent.click(screen.getByRole("button", { name: "Recover with code" }));

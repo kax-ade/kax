@@ -147,6 +147,7 @@ export const signin = {
     keyPlaceholder: "Paste the exported recovery key file, or only its Recovery key line",
     noKeyFound:
       "No recovery key found in that text. Paste the whole exported file, or the line that starts with \"Recovery key:\".",
+    severalKeys: "That text holds more than one recovery key. Paste one exported file, once.",
     wrongKey:
       "That is not the recovery key for this account. Check it was exported from this account on this server.",
   },

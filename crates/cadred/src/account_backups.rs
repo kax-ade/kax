@@ -20,11 +20,13 @@
 //!
 //! - **Newest kept, older ones only when nothing is lost.** One named backup is what the user asked
 //!   for by making it, so the newest intact one is always kept. An older one is removed only when
-//!   **every root it holds is also held by the kept backup or by the live `accounts/`** — a backup
-//!   is a whole store, and an older one can hold an account the user has since removed everywhere
-//!   else, whose root exists nowhere but there. Such a backup is kept and the log says why. The
-//!   ones that go are therefore copies of roots that survive elsewhere, which is exactly the
-//!   duplication #649 calls a weakness.
+//!   **every account record in it is covered** by the kept backup, the live `accounts/`, or an
+//!   older backup already kept: covered means the same root is held there, or a newer copy of the
+//!   same account (relay + user) is — after a root reset the older copy is a superseded generation,
+//!   a wrong answer rather than a unique one. A backup is a whole store, and an older one can hold
+//!   an account the user has since removed everywhere else; that backup is kept and the log says
+//!   why. So is one holding any file this code cannot read as an account record (OS debris like
+//!   `.DS_Store` aside): it might hold a root in a form this does not parse.
 //! - **Only a bare `accounts.bak-*` directory**, and only directly inside the config dir. The
 //!   pattern is anchored and matches one path segment, so `accounts.bak-x` inside a project checkout, a file
 //!   called `accounts.bak-20260101.txt`, and `accounts.bak-` (empty suffix) are all left alone.
@@ -90,22 +92,27 @@ pub fn prune_old_account_backups(config_dir: &Path) -> PruneReport {
     // long stamp could overflow.
     let mut ordered = found;
     ordered.sort_by(|a, b| (b.stamp.len(), &b.stamp).cmp(&(a.stamp.len(), &a.stamp)));
-    // Every root that is safe somewhere other than an older backup: the live store, then each
-    // backup as it is kept.
-    let mut covered = roots_in(&config_dir.join("accounts"));
+    // What is safe somewhere other than an older backup -- the live store, then each backup as it is
+    // kept -- as two sets: the roots themselves, and the accounts they belong to. The second is what
+    // lets a superseded generation go: after a root reset the newer copy holds root B for the same
+    // account an older backup holds root A for, and A is then a wrong answer rather than a unique one.
+    let mut covered = Covered::default();
+    covered.absorb(&scan(&config_dir.join("accounts")));
     for candidate in ordered {
-        let roots = roots_in(&candidate.path);
+        let found = scan(&candidate.path);
         // Holds no root: nothing secret to remove, and not a survivor either.
-        if roots.is_empty() {
+        if found.records.is_empty() {
             continue;
         }
         if report.kept.is_none() {
-            covered.extend(roots);
+            covered.absorb(&found);
             report.kept = Some(candidate.path);
             continue;
         }
-        if !roots.is_subset(&covered) {
-            covered.extend(roots);
+        // Kept when anything in it is not accounted for: a root whose account appears nowhere newer,
+        // or a file this code could not read at all -- which might be exactly such a root.
+        if found.unaccounted || !found.records.iter().all(|record| covered.covers(record)) {
+            covered.absorb(&found);
             report.retained.push(candidate.path);
             continue;
         }
@@ -142,8 +149,8 @@ pub fn log_lines(report: &PruneReport) -> Vec<crate::harden::HardenLogLine> {
     }
     for path in &report.retained {
         lines.push(info(format!(
-            "kept the older account backup {}: it holds an account root found in no newer backup \
-             and not in accounts/",
+            "kept the older account backup {}: it holds an account found in no newer backup and not \
+             in accounts/, or a file that could not be read as an account record",
             path.display()
         )));
     }
@@ -197,38 +204,99 @@ fn backup_candidates(config_dir: &Path) -> std::io::Result<Vec<Candidate>> {
     Ok(found)
 }
 
+/// One account record's root and the account it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct RootRecord {
+    root: String,
+    /// `relayUrl|userId`, or `None` for a record that names neither.
+    account: Option<String>,
+}
+
+/// What [`scan`] found in one directory.
+#[derive(Debug, Default)]
+struct Scan {
+    records: Vec<RootRecord>,
+    /// Something is there that this code could not account for: a file that is not a readable JSON
+    /// record, or a subdirectory. Such a backup is never deleted -- it might hold a root in a form
+    /// this does not parse.
+    unaccounted: bool,
+}
+
+/// Roots and accounts already safe elsewhere.
+#[derive(Debug, Default)]
+struct Covered {
+    roots: std::collections::BTreeSet<String>,
+    accounts: std::collections::BTreeSet<String>,
+}
+
+impl Covered {
+    fn absorb(&mut self, scan: &Scan) {
+        for record in &scan.records {
+            self.roots.insert(record.root.clone());
+            if let Some(account) = &record.account {
+                self.accounts.insert(account.clone());
+            }
+        }
+    }
+
+    /// The same root is held elsewhere, or a newer copy of the same account is.
+    fn covers(&self, record: &RootRecord) -> bool {
+        self.roots.contains(&record.root)
+            || record.account.as_ref().is_some_and(|account| self.accounts.contains(account))
+    }
+}
+
+/// Files an operating system drops into any folder a person opens. Not records, not roots, and not a
+/// reason to keep a backup.
+const OS_DEBRIS: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini", "._.DS_Store"];
+
 /// The account roots recorded in the `*.json` files directly under `dir`: every non-empty `usk`
-/// and `recoverySecretKey`. Empty for a missing or unreadable directory.
+/// and `recoverySecretKey`, with the account each belongs to. Empty for a missing or unreadable
+/// directory.
 ///
-/// Parsed rather than sized, because "any bytes at all" counts a `.DS_Store` as a root. A record
-/// that does not parse is not a root either; being wrong in that direction keeps a folder that
-/// could have gone, which is the cheap mistake.
-fn roots_in(dir: &Path) -> std::collections::BTreeSet<String> {
-    let mut roots = std::collections::BTreeSet::new();
+/// Parsed rather than sized, because "any bytes at all" counts a `.DS_Store` as a root. A file that
+/// does not parse is not a root for choosing the survivor, but it marks the folder `unaccounted`, so
+/// it is never the reason a folder is deleted either.
+fn scan(dir: &Path) -> Scan {
+    let mut found = Scan::default();
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return roots;
+        return found;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
-        if !is_file || path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+        let name = entry.file_name();
+        if OS_DEBRIS.iter().any(|debris| name == *debris) {
             continue;
         }
-        let Ok(raw) = std::fs::read_to_string(&path) else {
+        let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+        let value = if is_file && path.extension().and_then(|ext| ext.to_str()) == Some("json") {
+            std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        } else {
+            None
+        };
+        let Some(value) = value else {
+            found.unaccounted = true;
             continue;
         };
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
-            continue;
+        let text = |field: &str| {
+            value.get(field).and_then(serde_json::Value::as_str).filter(|v| !v.is_empty()).map(str::to_string)
+        };
+        let account = match (text("relayUrl"), text("userId")) {
+            (Some(relay), Some(user)) => Some(format!("{}|{user}", relay.trim_end_matches('/'))),
+            _ => None,
         };
         for field in ["usk", "recoverySecretKey"] {
-            if let Some(root) = value.get(field).and_then(serde_json::Value::as_str) {
-                if !root.is_empty() {
-                    roots.insert(root.to_string());
+            if let Some(root) = text(field) {
+                let record = RootRecord { root, account: account.clone() };
+                if !found.records.contains(&record) {
+                    found.records.push(record);
                 }
             }
         }
     }
-    roots
+    found
 }
 
 #[cfg(test)]
@@ -239,13 +307,24 @@ mod tests {
         tempfile::tempdir().expect("tempdir")
     }
 
-    /// A backup directory holding one account record whose root is `root_key`.
+    /// A backup directory holding one account record whose root is `root_key`, for an account named
+    /// after the root -- so two backups share an account only when a test says so.
     fn backup(root: &Path, name: &str, root_key: &str) -> PathBuf {
+        backup_for(root, name, root_key, &format!("u-{root_key}"))
+    }
+
+    fn backup_for(root: &Path, name: &str, root_key: &str, user: &str) -> PathBuf {
         let dir = root.join(name);
         std::fs::create_dir_all(&dir).expect("backup dir");
         std::fs::write(
-            dir.join("a.json"),
-            serde_json::json!({ "userId": "u", "usk": root_key, "recoverySecretKey": root_key }).to_string(),
+            dir.join(format!("{user}.json")),
+            serde_json::json!({
+                "relayUrl": "https://relay.test",
+                "userId": user,
+                "usk": root_key,
+                "recoverySecretKey": root_key,
+            })
+            .to_string(),
         )
         .expect("account file");
         dir
@@ -370,6 +449,40 @@ mod tests {
         assert!(!duplicate.exists());
         let text: Vec<String> = log_lines(&report).into_iter().map(|line| line.message).collect();
         assert!(text.iter().any(|line| line.contains("20260101") && line.contains("found in no newer backup")), "{text:?}");
+    }
+
+    /// A root reset: the newest copy holds root B for the same account an older backup holds root A
+    /// for. A is a superseded generation, not a unique root, so the older backup goes -- otherwise
+    /// every backup taken before a reset would be kept forever.
+    #[test]
+    fn a_superseded_root_for_the_same_account_is_not_kept() {
+        let dir = tempdir("prune-rotated");
+        let root = dir.path();
+        let before_reset = backup_for(root, "accounts.bak-20260101", "root-A", "u-dee");
+        let newest = backup_for(root, "accounts.bak-20260901", "root-B", "u-dee");
+
+        let report = prune_old_account_backups(root);
+        assert_eq!(report.kept.as_deref(), Some(newest.as_path()));
+        assert!(report.retained.is_empty(), "retained {:?}", report.retained);
+        assert!(!before_reset.exists());
+    }
+
+    /// A file that does not read as an account record might be one this code cannot parse -- a
+    /// hand-edited trailing comma, a different encoding -- so it keeps its folder. OS debris does not.
+    #[test]
+    fn an_older_backup_with_an_unreadable_record_is_kept_but_os_debris_is_not_a_reason() {
+        let dir = tempdir("prune-unreadable");
+        let root = dir.path();
+        let unreadable = backup(root, "accounts.bak-20260101", "root-1");
+        std::fs::write(unreadable.join("b.json"), "{ \"usk\": \"root-x\", }").unwrap();
+        let debris_only = backup(root, "accounts.bak-20260201", "root-1");
+        std::fs::write(debris_only.join(".DS_Store"), [0u8; 64]).unwrap();
+        backup(root, "accounts.bak-20260901", "root-1");
+
+        let report = prune_old_account_backups(root);
+        assert!(unreadable.exists(), "a backup holding an unreadable record was deleted");
+        assert_eq!(report.retained, vec![unreadable]);
+        assert!(!debris_only.exists(), "a .DS_Store must not keep an otherwise covered backup");
     }
 
     /// The live store counts as "elsewhere": a root that is in `accounts/` is safe even when the
