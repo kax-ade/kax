@@ -120,9 +120,10 @@ pnpm -r build
 `pnpm -r build` is not optional and is not just for contributors: packages consume each
 other's built `dist`, and the desktop app resolves `@cadre/protocol` from `dist` too.
 
-**`pnpm -r build` needs Go 1.26 on PATH.** `services/api` is the two server binaries and
-its build script is `go build ./...`, so a checkout with no Go toolchain stops there and
-takes the recursive build down with it — including the packages the desktop app needs.
+**`pnpm -r build` needs Go on PATH**, at the version `services/api/go.mod` declares.
+`services/api` is the two server binaries and its build script is `go build ./...`, so a
+checkout with no Go toolchain stops there and takes the recursive build down with it —
+including the packages the desktop app needs.
 You need it even if you never intend to run a relay. (A `prisma generate` step used to be
 required here for the same reason; the TypeScript relay it belonged to is gone.)
 
