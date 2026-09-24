@@ -71,27 +71,34 @@ describe("the relay offered as official", () => {
   it("is set by the workflow that builds the installer we ship", () => {
     /*
      * The empty default is correct for a fork and wrong for us, and nothing in the app can tell
-     * the difference -- so the only place the distinction lives is this workflow step. Every
-     * installer built before it was added shipped the hidden-option branch: a first-run user met
-     * an empty box with no way to know what to type, which is the bug this whole change exists to
-     * end. Deleting the env block would restore that silently, with no test failing and no
-     * installer looking any different.
+     * the difference -- so the distinction lives in the distribution build. Every installer built
+     * before it was added shipped the hidden-option branch: a first-run user met an empty box with
+     * no way to know what to type, which is the bug this whole change exists to end. Deleting the
+     * load step would restore that silently, with no test failing and no installer looking any
+     * different.
+     *
+     * The value is written once, in packages/client/distribution.env (#748), and installer.yml
+     * loads that file into the job environment in a step *before* `Build installer`, which is
+     * where `tauri build` reads it from.
      */
+    const distribution = readFileSync(resolve(CLIENT_ROOT, "distribution.env"), "utf8");
+    const value = /^CADRE_OFFICIAL_RELAY_URL=(\S*)$/m.exec(distribution);
+    expect(value, "distribution.env sets no CADRE_OFFICIAL_RELAY_URL").not.toBeNull();
+    // https, because probeRelay refuses cleartext to anything that is not loopback -- an http
+    // value here would ship an option that cannot be used.
+    expect(value![1]).toMatch(/^https:\/\/[^/?#]+$/);
+
     const workflow = readFileSync(
       resolve(CLIENT_ROOT, "..", "..", ".github", "workflows", "installer.yml"),
       "utf8",
     );
-    const step = /^ {6}- name: Build installer$/m.exec(workflow);
-    expect(step, "installer.yml has no `Build installer` step").not.toBeNull();
-    // That step only, not the whole file: an unrelated step setting the variable would not put it
-    // anywhere `tauri build` could see it.
-    const rest = workflow.slice(step!.index + step![0].length);
-    const block = rest.split(/^ {6}- name: /m)[0];
-    const value = /^\s*CADRE_OFFICIAL_RELAY_URL:\s*(\S+)$/m.exec(block);
-    expect(value, "the `Build installer` step sets no CADRE_OFFICIAL_RELAY_URL").not.toBeNull();
-    // https, because probeRelay refuses cleartext to anything that is not loopback -- an http
-    // value here would ship an option that cannot be used.
-    expect(value![1]).toMatch(/^https:\/\/\S+$/);
+    const build = /^ {6}- name: Build installer$/m.exec(workflow);
+    expect(build, "installer.yml has no `Build installer` step").not.toBeNull();
+    const steps = workflow.slice(0, build!.index).split(/^ {6}- name: /m);
+    const loads = steps.some((step) =>
+      /packages\/client\/distribution\.env/.test(step) && /\$GITHUB_ENV/.test(step),
+    );
+    expect(loads, "no step before `Build installer` loads distribution.env into $GITHUB_ENV").toBe(true);
   });
 
   it("is whatever the build environment names, in every mode", async () => {

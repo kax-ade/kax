@@ -120,36 +120,26 @@ jobs:
         working-directory: crates
         run: cargo build -p cadre-cli --release --locked
 
+      # The relay this distribution offers on the first step of sign-in, from the one file that
+      # names it (packages/client/distribution.env, which documents the value and how to switch
+      # it). Unset, the option is hidden rather than shown pointing at nothing
+      # (src/platform/officialRelay.ts). Loaded here rather than set in vite.config.ts on
+      # purpose: this workflow is the boundary between "a build" and "our distribution", and a
+      # fork building its own installer gets the empty default. Only `KEY=value` lines are
+      # taken, and scripts/check-official-relay-url.mjs keeps any workflow from spelling the URL
+      # itself.
+      - name: Load the distribution settings
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -E '^CADRE_OFFICIAL_RELAY_URL=' packages/client/distribution.env | tee -a "$GITHUB_ENV"
+
       # Produces `bundle/msi/*.msi` and `bundle/nsis/*-setup.exe`, because `bundle.targets` is "all".
       # `build.rs` fails a release build outright if the `cadre` sidecar is missing or is the
       # zero-byte placeholder, so an installer that would ship nothing for the app to run cannot get
       # past this step.
       - name: Build installer
         run: pnpm --filter @cadre/client tauri build
-        env:
-          # The relay this distribution offers on the first step of sign-in. Unset, the option is
-          # hidden rather than shown pointing at nothing (src/platform/officialRelay.ts), which is
-          # what every installer built before this line did: a first-run user met an empty box and
-          # no way to know what to type.
-          #
-          # Set **here** rather than in vite.config.ts on purpose. This workflow is the boundary
-          # between "a build" and "our distribution", and a fork building its own installer should
-          # get the empty default, not a button pointing at our servers.
-          #
-          # `https://` explicitly: `probeRelay` refuses cleartext to anything but loopback, so a
-          # bare host would be normalised to https anyway and a literal `http://` would be refused
-          # outright. Spelling it out keeps the address on screen equal to the one contacted.
-          #
-          # Was `https://cadre.alayalab.ai` until 2026-08-30, which had **no A record** -
-          # so every installer built while that value stood shipped the exact failure the
-          # option exists to prevent, only louder: a prominent first-run button that
-          # resolves to nothing. Verify this name resolves before changing it again; no
-          # test can, because a test that made a DNS query would fail offline and in CI.
-          #
-          # A deliberate exception to scripts/check-public-scrub.mjs (#738): this is a public
-          # endpoint compiled into every shipped client, so it is not hidden by leaving it out
-          # of the source. Moving it to a product domain we can keep is #748.
-          CADRE_OFFICIAL_RELAY_URL: https://cadre.tc-imba.com
 
       # `/S` is NSIS's silent switch and `/NCRC` skips a CRC pass over an installer we just built.
       # No `/D=`: the default `currentUser` location is what a teammate double-clicking this gets,
