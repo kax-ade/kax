@@ -589,6 +589,12 @@ func Run(ctx context.Context, target Target, identity *Identity, scenario Scenar
 	}
 
 	result.judge()
+	if ctx.Err() != nil {
+		// Interrupted: senders stopped without accounting for their remaining slots, so the counts
+		// above are partial and must not read as a verdict.
+		result.Failures = append(result.Failures, "interrupted: the run was cancelled before it finished, so its counts are partial")
+		result.Passed = false
+	}
 	return result, nil
 }
 

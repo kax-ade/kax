@@ -19,14 +19,14 @@ stated. Raw data is in [`relay-fanout-2026-09-25.json`](./relay-fanout-2026-09-2
 
 | | measured |
 |---|---|
-| Relay cost | **~80–95 µs of CPU per inbound frame** with the relay capped at 1–2 cores, plus **~20–28 µs per extra viewer** it goes to |
+| Relay cost | **~78–86 µs of CPU per inbound frame** with the relay capped at 1–2 cores (passing rows). Uncapped, **~19–28 µs per extra viewer** a frame goes to |
 | One core | **7,500 frames/s** (22,500 deliveries/s): passes, but p99 is up to 216 ms. **10,000 frames/s** fails, with p99 2.3–3.5 s |
-| Two cores | **10,000 frames/s** at p99 36 ms; **15,000 frames/s** (45,000 deliveries/s, 218 MB/s) at p99 76–233 ms. **~18,500 frames/s** fails |
+| Two cores | **10,000 frames/s** at p99 36 ms (one of two attempts; the other was 331 ms at 31% idle). **15,000 frames/s** (45,000 deliveries/s, 218 MB/s) at p99 76–233 ms. Offered **20,000 frames/s**, it fails |
 | Wide rooms | 100 rooms × 100 viewers: **100,000 deliveries/s (498 MB/s) at p99 85 ms**, with the relay at 2.7 cores. Fan-out width is cheap; inbound frames are what cost |
 | Memory | **~43–47 KiB per connected socket**; 50–55 KiB in 25–100-viewer rooms, where presence lists are longer |
 | 10,400 sockets | connected in 1.3 s on a 2-core relay: **454 MiB** RSS connected, 648 MiB peak with traffic |
 | Correctness | **0 misrouted, 0 outsider, 0 surplus** frames in every run, failing runs included |
-| Ceiling on this host | **~15,000 inbound frames/s**, uncapped or not. Past it, the relay stopped using more CPU even with half the host idle. Most of its time was in `write`/`read` syscalls on macOS loopback ([the failure point](#the-failure-point)) |
+| Ceiling on this host | **~15,000 inbound frames/s on two cores, and 10,000–15,000 uncapped.** More cores did not raise it. Past it, the relay stopped using more CPU even with half the host idle ([the failure point](#the-failure-point)) |
 
 **Alpha sizing:** a relay with **2 vCPU and 2 GiB**, with a 1 GiB container limit and
 `GOMEMLIMIT=768MiB`, has about **8× headroom on inbound frames and 5.8× on sockets** over what the
@@ -118,7 +118,9 @@ the CPU was idle across a run's window. On macOS, the load average counts thread
 kernel, so it is not the contention signal here; measured idle is.
 
 Each run was gated on the host being at least 45% idle when it started. It was retried up to twice
-when its own window came out under 30% idle. Every row carries its window's idle figure.
+when its own window came out under 30% idle. A few rows were then re-run by hand once the host went
+quiet; where that happened, the table shows every attempt, not just the best. Every row carries its
+window's idle figure.
 
 **How to read contended rows:**
 
@@ -141,15 +143,21 @@ count against it, so it is a close stand-in, not an exact one. 3 viewers/session
 | cores | machines | sockets | frames/s in | deliveries/s | MB/s | p50 | p99 | relay CPU | µs CPU / frame | RSS connected → peak | host idle / others | verdict |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|
 | 1 | 500 | 2,010 | 5,000 | 15,000 | 72 | 0.22 ms | 216 ms | 0.42 | 84 | 107 → 165 MiB | 59% / 4.9 | pass |
-| 1 | 750 | 3,010 | 7,500 | 22,500 | 108 | 1.5 ms | 216 ms | 0.59 | 79 | 155 → 234 MiB | 49% / 5.7 | pass |
+| 1 | 750 | 3,010 | 7,500 | 22,500 | 108 | 1.5 ms | 216 ms | 0.59 | 79 | 155 → 234 MiB | 49% / 5.7 | pass (three earlier attempts at ~20% idle were flagged contended and failed; earlier build: p99 30 ms at 59%) |
 | 1 | 1,000 | 4,010 | 10,000 | 30,000 | 145 | 31 ms | **3.5 s** | 0.62 | 62 | 199 → 381 MiB | 42% / 6.7 | **fail**: latency (also failed at 27% idle: p99 2.3 s) |
 | 2 | 1,000 | 4,010 | 10,000 | 30,000 | 145 | 0.16 ms | 36 ms | 0.86 | 86 | 202 → 281 MiB | 65% / 2.5 | pass |
+| 2 | 1,000 | 4,010 | 10,000 | 30,000 | 145 | 1.0 ms | **331 ms** | 0.96 | 96 | 191 → 311 MiB | 31% / 7.7 | **fail**: latency. Not flagged contended |
 | 2 | 1,500 | 6,010 | 15,000 | 45,000 | 218 | 4.7 ms | 76 ms | 1.16 | 78 | 279 → 410 MiB | 59% / 2.2 | pass (earlier build: p99 233 ms at 43% idle) |
-| 2 | 2,000 | 8,010 | 18,495 of 20,000 | 54,650 | 264 | 596 ms | 7.6 s | 1.00 | 54 | 378 → 1,029 MiB | 33% / 6.5 | **fail**: 22,584 frames never sent, 185 viewers dropped |
+| 2 | 2,000 | 8,010 | offered 20,000 (18,495 sent) | 54,650 | 264 | 596 ms | 7.6 s | 1.00 | 54† | 378 → **1,029 MiB** | 33% / 6.5 | **fail**: 22,584 frames never sent, 185 viewers dropped |
+
+† On failing rows, CPU per frame is **understated**: CPU is sampled over the window, but a
+backlogged sender can still send frames due in the window during the drain after it. The same goes
+for the "frames/s" columns of failing rows, which count what was due, not what the relay managed in
+the window.
 
 **The capped relay never used its full budget before latency climbed.** At one core it plateaued
-at 0.6 of that core, and it used *less* CPU per frame as the offered load rose. The rows cannot say
-why. The candidates are these, and nothing here tells them apart:
+at 0.6 of that core. The rows cannot say why. The candidates are these, and nothing here tells them
+apart:
 
 - time spent in syscalls, which `GOMAXPROCS` does not count;
 - the scheduler placing the relay's threads on the slower cores while the host was busy;
@@ -163,13 +171,13 @@ Read a core's capacity as **5,000–7,500 inbound frames/s at this mix**, not as
 |---:|---:|---:|---:|---:|---:|---:|---|---|
 | 500 | 5,000 | 15,000 | 0.14 ms | 6.4 ms | 0.68 | 135 | 69% / 3.1 | pass |
 | 1,000 | 10,000 | 30,000 | 0.14 ms | 38 ms | 1.35 | 135 | 60% / 2.7 | pass |
-| 1,500 | 15,000 | 45,000 | 0.9–23 ms | 440–533 ms | 2.13 | 142 | 32% / 5.4; 10% / 8.9 | **fail** twice (earlier build passed at 27% idle, p99 106 ms): the edge |
+| 1,500 | 15,000 | 45,000 | 0.9–23 ms | 440–533 ms | 2.13 | 142 | 32% / 5.4; 10% / 8.9 | **fail** twice; an earlier build passed at 27% idle with p99 106 ms (`history`). This is the edge |
 | 2,000 at 15/s | 21,297 of 30,000 | 44,911 | 3.1 s | 14 s | 1.84 | 86 | 55% / 2.2 | **fail**: 135,643 frames never sent, 1,685 dropped |
 
 With more cores to spread across, the same work costs ~1.6× the CPU per frame of a capped relay.
 One hypothesis is Go's scheduler spinning and its parallel GC; another is thread placement on the
-two kinds of core. Neither was profiled. More CPU did **not** buy more throughput: the ceiling is
-the same ~15,000 frames/s as on two cores.
+two kinds of core. Neither was profiled. More CPU did **not** buy more throughput: uncapped, the edge is
+between 10,000 and 15,000 frames/s, no higher than on two cores.
 
 ### Fan-out width (100 machines, 1,000 frames/s in)
 
@@ -179,6 +187,8 @@ the same ~15,000 frames/s as on two cores.
 | 50 | 5,110 | 50,000 | 249 | 0.41 ms | 27.5 ms | 1.07 | 52.6 | 55% / 3.4 | pass |
 | 100 | 10,110 | **100,000** | **498** | 1.7 ms | 85 ms | 2.72 | 52.5 | 38% / 2.6 | pass |
 
+The per-viewer costs below come from these uncapped runs.
+
 **Two controls for room size at a fixed load.** Both use 100-viewer rooms offered 50,000
 deliveries/s:
 
@@ -186,12 +196,13 @@ deliveries/s:
 - **10,110 sockets** (100 machines at 5/s): p99 65 ms, pass.
 
 So room size alone is not a limit at this scale. The marginal cost of one more viewer on a frame
-is **~20–28 µs**, from (1.07 − 0.59) / 25k and (2.72 − 0.59) / 75k.
+is **~19–28 µs** (uncapped), from (1.07 − 0.59) / 25k and (2.72 − 0.59) / 75k.
 
-**The same 100 × 100 shape failed three times out of three under an earlier build.** In those runs
-other processes were using 4.2–5.6 cores, against 2.6 in the passing run. The earlier build's
-changes did not touch delivery. Each failure lost thousands of connections within about three
-seconds instead of degrading gradually. The relay drops a peer silently when that peer's outbound
+**The same 100 × 100 shape failed three times out of three under an earlier build.** None of those
+runs was flagged contended: the host was 36–42% idle, and other processes used 4.2–5.6 cores
+against 2.6 in the passing run. The earlier build's changes did not touch delivery. They lost
+3,722–6,115 connections each. The one run with a timeline lost 3,522 of them within three seconds,
+a cliff, not a slope. The relay drops a peer silently when that peer's outbound
 queue fills or a write times out, so what started the drops cannot be confirmed from outside the
 relay. The instrumentation that would confirm it is the first follow-up.
 
@@ -223,8 +234,9 @@ Ten thousand quiet sockets cost about half a GiB and almost no CPU. That is the 
 
 ## The failure point
 
-On this host the relay topped out at about **15,000 inbound frames/s** whether it had 2 cores or
-15. Two shapes past that point failed (see the table after the list):
+On this host the relay topped out at about **15,000 inbound frames/s on two cores, and between
+10,000 and 15,000 uncapped**. More cores did not raise it. Two shapes past that point failed (see
+the table after the list):
 
 - **1 core at 10,000 frames/s:** latency went first, then loss.
 - **Past ~15,000 frames/s:** both failing shapes — 2 cores offered 20,000 frames/s, and uncapped
@@ -240,17 +252,18 @@ On this host the relay topped out at about **15,000 inbound frames/s** whether i
 | Room size | See the controls above |
 
 **What it looks like from inside.** A macOS `sample` of the relay during an exploratory
-30,000-frame/s run is not in the JSON. Its threads were mostly parked. Of the time they were busy,
-about 8,100 samples were inside `write` and 4,700 inside `read`, against about 1,500 in the relay's
-own Go code, which was mainly JSON (`jsontext.consumeValue`, `jsonwire.AppendQuote`) and GC. The
-relay makes one `write` syscall per message per recipient.
+30,000-frame/s run is not in the JSON. `sample` records where every thread is, running or not, so
+it shows where threads *were*, not what was using CPU. Most threads were parked. About 8,100 samples
+were inside `write` and 4,700 inside `read`, against about 1,500 in the relay's own Go code, which
+was mainly JSON (`jsontext.consumeValue`, `jsonwire.AppendQuote`) and GC. The relay makes one `write`
+syscall per message per recipient.
 
-Whether the ceiling belongs to macOS's loopback TCP path or to that design is **not established
-here**. A Linux run will separate the two.
+Whether the ceiling belongs to macOS's loopback TCP path, to that design, or to something else is
+**not established here**. A Linux run with a CPU profile will separate them.
 
-**Also seen, and not the relay:** two harnesses each dialling 64 at a time lost 232 of 10,110
-connections (2.3%) at the HTTP upgrade. That is macOS's default listen backlog of 128
-(`kern.ipc.somaxconn`); Linux defaults to 4,096.
+**Also seen, probably not the relay:** two harnesses each dialling 64 at a time lost 232 of 10,110
+connections (2.3%), reset at the HTTP upgrade. 128 in flight against macOS's default listen backlog
+of 128 (`kern.ipc.somaxconn`) is the likely cause; Linux defaults to 4,096. This was not confirmed.
 
 ## Sizing the alpha relay
 
@@ -268,9 +281,9 @@ users**.
 
 | resource | alpha estimate | measured, relay capped at 2 cores | headroom |
 |---|---:|---:|---:|
-| inbound frames/s | ~1,200 | 10,000 at p99 36 ms; 15,000 at p99 76–233 ms | **~8×** (12× to the edge) |
+| inbound frames/s | ~1,200 | 10,000 at p99 36 ms (and once 331 ms on a busy host); 15,000 at p99 76–233 ms | **~8×** (12× to the edge) |
 | sockets | ~1,800 | 10,400 connected in 1.3 s | **~5.8×** |
-| relay RSS | ~85 MiB (1,800 × 47 KiB) + ~20 MiB base | 454 MiB at 10,400 sockets, 648 MiB peak | fits under 768 MiB; that peak, not CPU, is what bounds a node near 10k sockets |
+| relay RSS | ~85 MiB (1,800 × 47 KiB) + ~20 MiB base | 454 MiB at 10,400 quiet sockets, 648 MiB peak; **1,029 MiB** at 8,010 sockets when overloaded | well under 768 MiB at alpha load |
 
 **Recommendation (local numbers, pending a run on the production box type):**
 
@@ -280,10 +293,11 @@ users**.
    latency in tens of milliseconds.
 2. **Give the `cadre-relay` container a 1 GiB memory limit with `GOMEMLIMIT=768MiB`** (#748's
    "resource limits").
-   - This limit, not CPU, is what bounds sockets per node, at roughly 10,000 given the 648 MiB peak
-     measured there.
-   - The worst case is not the measured peak. It is `sockets × 64 queued messages × up to 1 MiB`.
-     The limit turns a pathological client into one container's OOM rather than the host's.
+   - At a sustainable load, 10,000 quiet sockets peaked at 648 MiB, which is inside it.
+   - Overloaded, a 2-core relay passed 1 GiB at 8,010 sockets, because backlogs sit in memory.
+   - The worst case is unbounded in practice: `sockets × 64 queued messages × up to 1 MiB`. The limit
+     is meant to turn overload into one container's OOM and a restart, not the host's. It is a
+     backstop, not a capacity figure.
 3. **Watch inbound frames/s and sockets per node.** Scale out, or look again, well before
    **~7,500 frames/s per node** (half the ceiling seen here) or **~5,000 sockets**. The per-IP
    socket cap in #747 is what stops a single client from consuming either.
@@ -306,9 +320,10 @@ None of these is fixed here, and each needs its own issue.
    envelope dominates CPU for bulk traffic, at up to ~0.9 ms per 64 KiB frame. Validating the
    routing members and splicing the relay-stamped fields into the original bytes would bring the
    per-byte cost close to a copy.
-4. **One syscall per message per recipient.** On this host that is where most of the relay's busy
-   time went. Coalescing a peer's queued messages into one write may matter more than any CPU
-   optimisation, but a Linux run is needed to know.
+4. **One syscall per message per recipient.** On this host that is where most of the relay's threads
+   were found under load (see [the failure point](#the-failure-point) for what that sample can and
+   cannot show). Coalescing a peer's queued messages into one write might matter more than any CPU
+   optimisation. A Linux run with a profile is needed to know.
 5. **The fixture store is O(n) per share lookup** (`sharesForUser`, `listShares`). This is
    test-only: Postgres answers from an index, and no production path touches it. It is visible in
    large harness runs, at handshake and in the 30 s visibility sweep.
@@ -328,8 +343,8 @@ None of these is fixed here, and each needs its own issue.
   presence and keepalive traffic behind the old "~1,000 Redis ops/s at 10k sockets" figure. There
   was no Redis on this host. A single-node figure is still the per-node ceiling a cluster is sized
   from.
-- **The cause of the ~15,000 frames/s ceiling** (see [the failure point](#the-failure-point)), and
-  of the earlier-build failures in 100-viewer rooms. Both need follow-up 1's instrumentation, a
-  Linux run, or both.
+- **The cause of the 10,000–15,000 frames/s ceiling** (see [the failure point](#the-failure-point)),
+  and of the earlier-build failures in 100-viewer rooms. Both need follow-up 1's instrumentation, a
+  Linux run with a profile, or both.
 - **Real traffic shape.** The size mix and the rates are assumptions. The first alpha cohort's
   aggregate metrics (#756) should replace them.

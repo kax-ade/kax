@@ -774,6 +774,150 @@
      "shortfall": 2778
     }
    },
+   "uncapped-1500": {
+    "connect": {
+     "attempted": 6010,
+     "durationNs": 500138042,
+     "failed": 0,
+     "handshake": {
+      "count": 6010,
+      "maxNs": 17945167,
+      "meanNs": 4877476,
+      "p50Ns": 4784128,
+      "p90Ns": 5701632,
+      "p999Ns": 15597568,
+      "p99Ns": 9568256
+     },
+     "join": {
+      "count": 4500,
+      "maxNs": 12815041,
+      "meanNs": 512600,
+      "p50Ns": 215040,
+      "p90Ns": 991232,
+      "p999Ns": 10616832,
+      "p99Ns": 6356992
+     },
+     "succeeded": 6010
+    },
+    "controlMessages": 27097,
+    "disconnects": 0,
+    "downstream": {
+     "bytesPerSec": 218931458.4,
+     "delivered": 674526,
+     "deliveriesPerSec": 44968.4,
+     "expectedDeliveries": 674526,
+     "framesPerSec": 14989.466666666667,
+     "framesSent": 224842,
+     "latency": {
+      "count": 674526,
+      "maxNs": 230115000,
+      "meanNs": 10466362,
+      "p50Ns": 356352,
+      "p90Ns": 40370176,
+      "p999Ns": 144703488,
+      "p99Ns": 93323264
+     },
+     "lossRatio": 0,
+     "scheduledLatency": {
+      "count": 674526,
+      "maxNs": 250641928,
+      "meanNs": 12426114,
+      "p50Ns": 260096,
+      "p90Ns": 50855936,
+      "p999Ns": 165675008,
+      "p99Ns": 105906176
+     },
+     "shortfall": 0
+    },
+    "failures": null,
+    "harness": {
+     "baselineRssBytes": 22822912,
+     "connectedRssBytes": 392970240,
+     "cpuCores": 2.876417225854562,
+     "cpuMicrosPerDelivery": 61.03432209970492,
+     "note": "the load generator itself; it shares the host with the relay",
+     "peakRssBytes": 1963442176,
+     "perConnectionBytes": 61588.57371048253
+    },
+    "hostContended": false,
+    "hostCpus": 15,
+    "hostIdle": 0.27,
+    "hostLoadEnd": "20.46 31.04 33.16",
+    "hostLoadStart": "20.99 31.85 33.48",
+    "lateSends": 0,
+    "misrouted": 0,
+    "otherCores": 5.813890562083685,
+    "outsiderFrames": 0,
+    "passed": true,
+    "relay": {
+     "baselineRssBytes": 23150592,
+     "connectedRssBytes": 299565056,
+     "cpuCores": 2.259692212061752,
+     "cpuMicrosPerDelivery": 47.875870053226784,
+     "peakRssBytes": 465879040,
+     "perConnectionBytes": 45992.42329450915
+    },
+    "scenario": {
+     "dialConcurrency": 64,
+     "drainNs": 2000000000,
+     "durationNs": 15000000000,
+     "frameRatePerSession": 10,
+     "machines": 1500,
+     "outsiders": 10,
+     "seed": 1,
+     "sessionsPerMachine": 1,
+     "upstreamBytes": 256,
+     "upstreamRatePerViewer": 0.5,
+     "viewersPerSession": 3,
+     "warmupNs": 3000000000
+    },
+    "sendErrors": 0,
+    "sendLag": {
+     "count": 258606,
+     "maxNs": 62156794,
+     "meanNs": 2165761,
+     "p50Ns": 52736,
+     "p90Ns": 4653056,
+     "p999Ns": 48758784,
+     "p99Ns": 35127296
+    },
+    "sizeMix": "512:70,4096:25,65536:5",
+    "startedAt": "2026-09-25T05:01:08.69552+08:00",
+    "surplus": 0,
+    "thresholds": {
+     "maxLateFraction": 0.01,
+     "maxLoss": 0.001,
+     "maxP99Ns": 250000000
+    },
+    "upstream": {
+     "bytesPerSec": 1084393.6666666667,
+     "delivered": 33764,
+     "deliveriesPerSec": 2250.9333333333334,
+     "expectedDeliveries": 33764,
+     "framesPerSec": 2250.9333333333334,
+     "framesSent": 33764,
+     "latency": {
+      "count": 33764,
+      "maxNs": 208064000,
+      "meanNs": 10634610,
+      "p50Ns": 274432,
+      "p90Ns": 42467328,
+      "p999Ns": 140509184,
+      "p99Ns": 93323264
+     },
+     "lossRatio": 0,
+     "scheduledLatency": {
+      "count": 33764,
+      "maxNs": 220583775,
+      "meanNs": 12413982,
+      "p50Ns": 210944,
+      "p90Ns": 51904512,
+      "p999Ns": 161480704,
+      "p99Ns": 103809024
+     },
+     "shortfall": 0
+    }
+   },
    "width-100": {
     "connect": {
      "attempted": 10110,
