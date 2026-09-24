@@ -10,6 +10,11 @@ pub(super) fn frame_with_seed(seed: usize) -> Vec<u8> {
         let mut encoder = png::Encoder::new(&mut bytes, 1280, 720);
         encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
+        // Stored, not compressed: the upload tests depend on this fixture being a megabyte-scale
+        // file (it takes the chunked, gzip-negotiated route). png 0.17's default happened to
+        // produce that (2.77 MB); 0.18's default squeezes the same pixels to 4 KB, which moves it
+        // into the small-file route and changes what those tests count. Say it outright.
+        encoder.set_compression(png::Compression::NoCompression);
         let mut writer = encoder.write_header().unwrap();
         let data: Vec<u8> = (0..1280 * 720 * 3)
             .map(|i| ((i * 73 + i / 1280 + seed) % 256) as u8)
