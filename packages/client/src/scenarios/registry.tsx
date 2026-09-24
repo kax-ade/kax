@@ -74,6 +74,9 @@ import { matchesPublicKey } from "../crypto/shamir.js";
 import { RecoveryConfigPanel, type RecoveryDeviceOption } from "../components/RecoveryConfigPanel.js";
 import { AccountSettings, type AccountSettingsProps } from "../components/settings/AccountSettings.js";
 import { ErrorBoundary } from "../components/ErrorBoundary.js";
+import { AppUpdateNotice } from "../components/AppUpdateNotice.js";
+import { WorkbenchProblems } from "../workbench/WorkbenchProblems.js";
+import { SETTINGS_WRITE_FAILED, credentialWriteFailed } from "../store/store.js";
 import { McpPanel } from "../components/McpPanel.js";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { SessionHeader } from "../components/SessionHeader.js";
@@ -8755,6 +8758,41 @@ export const SCENARIOS: Scenario[] = [
           <Boom />
         </ErrorBoundary>,
       );
+    },
+  },
+  {
+    id: "app-update-check-failed",
+    title: "An update check that failed",
+    description:
+      "#750: a broken or unreachable update feed used to read as \"updates disabled\" and render "
+      + "nothing, so people stayed on an old build without knowing. Now it is one quiet, dismissible "
+      + "line with the host's reason, which says offline is the likely cause and that it retries.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      return renderComponent(
+        store,
+        controller,
+        <AppUpdateNotice
+          check={async () => ({
+            state: "failed",
+            reason: "cannot reach the update feed: error sending request for url (https://example.test/latest.json)",
+          })}
+          install={async () => {}}
+        />,
+      );
+    },
+  },
+  {
+    id: "silent-failures-surfaced",
+    title: "Failures that used to reach only the console",
+    description:
+      "#750: a settings write and a sign-out that did not reach the machine's stores, as the workbench "
+      + "problem cards that now say so. Before, both were a console line in a build with no console.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      reportWorkbenchProblem(SETTINGS_WRITE_FAILED, new Error("EACCES: permission denied, open '~/.cadre/gui/settings.json'"));
+      reportWorkbenchProblem(credentialWriteFailed("a sign-out", "Dee on relay.example.com"), new Error("cadre accounts upsert exited with 1"));
+      return renderComponent(store, controller, <WorkbenchProblems />);
     },
   },
   {

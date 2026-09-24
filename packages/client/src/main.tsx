@@ -23,6 +23,7 @@ import { bootstrapPlatformThemes } from "./theme/platformBootstrap.js";
 import { startI18nBootstrap } from "./i18n/bootstrap.js";
 import { createWorkbenchHost, markWorkbenchStarting } from "./workbench/host.js";
 import { clearWorkbenchProblem, reportWorkbenchProblem } from "./workbench/problems.js";
+import { noteTransportLine } from "./diagnostics/clientLog.js";
 import { setFileDecorations, worktreeFileDecorations } from "./workbench/fileDecorations.js";
 import { explorerRoots, explorerScope, type ExplorerScope } from "./workbench/roots.js";
 import { buildChatListModel } from "./components/session-list.js";
@@ -187,6 +188,9 @@ async function main(): Promise<void> {
      * This is for the person reading a log afterwards, asking why.
      */
     onKeyAccessLog: (line) => { console.warn(`[cadre] ${line}`); },
+    // The relay transport's telemetry: kept for the diagnostics bundle, and the few kinds a user is
+    // owed an explanation for become a workbench problem (`diagnostics/clientLog.ts`, #750).
+    onRelayLog: (line) => { noteTransportLine(line); },
     /*
      * Where a relay context's roster and conversations are remembered, so an outage can still show
      * them (`store/relaySnapshot.ts`).

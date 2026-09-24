@@ -2446,3 +2446,53 @@ describe("SessionPanel: the / commands", () => {
     expect(controller.setGoal).not.toHaveBeenCalled();
   });
 });
+
+describe("older history that cannot be loaded (#750)", () => {
+  function scrollToTop(container: HTMLElement): void {
+    const viewport = container.querySelector<HTMLElement>("[data-transcript-viewport]");
+    if (!viewport) throw new Error("the transcript rendered no viewport");
+    Object.defineProperty(viewport, "scrollHeight", { value: 4000, configurable: true });
+    Object.defineProperty(viewport, "clientHeight", { value: 400, configurable: true });
+    Object.defineProperty(viewport, "scrollTop", { value: 0, configurable: true, writable: true });
+    fireEvent.scroll(viewport);
+  }
+
+  it("says so, names the session, stops asking on every scroll, and retries only when told", async () => {
+    const { olderHistoryFailed } = await import("./SessionPanel.js");
+    const problems = await import("../workbench/problems.js");
+    problems.resetWorkbenchProblems();
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    const store = createSessionStore();
+    seed(store, "alive");
+    const controller = noop();
+    let fail = true;
+    const load = vi.fn(async () => {
+      if (fail) throw new Error("was not sent: no connection to this machine");
+      return { fetched: 0, hasMore: false };
+    });
+    controller.loadOlderHistory = load;
+    const { container } = render(
+      <AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>,
+    );
+    const id = olderHistoryFailed("x");
+
+    scrollToTop(container);
+    await waitFor(() => {
+      const problem = problems.workbenchProblems().find((held) => held.id === id);
+      expect(problem?.detail).toContain("no connection");
+    });
+    // An offline failure is immediate; scrolling on must not re-ask and re-raise many times a second.
+    scrollToTop(container);
+    scrollToTop(container);
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    expect(load).toHaveBeenCalledTimes(1);
+
+    // The card's Retry asks again, and a page that lands takes the card down.
+    fail = false;
+    act(() => { problems.workbenchProblems().find((held) => held.id === id)?.retry?.(); });
+    await waitFor(() => expect(problems.workbenchProblems().find((held) => held.id === id)).toBeUndefined());
+    expect(load).toHaveBeenCalledTimes(2);
+    problems.resetWorkbenchProblems();
+    quiet.mockRestore();
+  });
+});

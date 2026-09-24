@@ -8,6 +8,9 @@ import {
   type AppUpdateStatus,
 } from "../platform/appUpdate.js";
 
+/** The dismissal a failed check records: not a version, so it cannot hide an update banner. */
+const FAILED_DISMISSED = "\u0000failed";
+
 /**
  * "A new version is ready — restart to get it."
  *
@@ -80,6 +83,9 @@ export function AppUpdateNotice({
     fires. The former stays launch; the latter's late result does not, because the window has closed
     by the time it lands.
   */
+  useEffect(() => {
+    if (status.state !== "failed") setDismissed((held) => (held === FAILED_DISMISSED ? null : held));
+  }, [status]);
   const launchWindow = useRef(true);
   const fromLaunch = useRef(false);
   useEffect(() => {
@@ -88,7 +94,9 @@ export function AppUpdateNotice({
       void check().then((next) => {
         if (cancelled) return;
         fromLaunch.current = launchWindow.current;
-        setStatus(next);
+        // A failed re-check does not take down an update already known to exist: a moment offline
+        // an hour in says nothing about whether that release is still there (#750).
+        setStatus((previous) => (next.state === "failed" && previous.state === "available" ? previous : next));
       });
     };
     run();
@@ -129,6 +137,27 @@ export function AppUpdateNotice({
     });
   }, [status, armed, install]);
 
+  if (status.state === "failed") {
+    // Dismissed until a check next succeeds, whatever the wording of the next failure: an offline
+    // laptop's errors vary (DNS, timeout, refused) and each would otherwise bring the line back.
+    if (dismissed === FAILED_DISMISSED) return null;
+    return (
+      <div
+        role="status"
+        aria-label={t("connection.appUpdate.checkFailedAria")}
+        className="m-2 flex items-start gap-2 rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+      >
+        <p className="flex-1">{t("connection.appUpdate.checkFailed", { reason: status.reason })}</p>
+        <button
+          type="button"
+          className="rounded px-2 py-0.5 text-[11px] hover:bg-accent"
+          onClick={() => setDismissed(FAILED_DISMISSED)}
+        >
+          {t("connection.appUpdate.checkFailedDismiss")}
+        </button>
+      </div>
+    );
+  }
   if (status.state !== "available" || dismissed === status.version) return null;
 
   const onInstall = (): void => {

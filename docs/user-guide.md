@@ -286,6 +286,23 @@ cannot exclude, is DESIGN.md §10.
 
 ## 9. When something goes wrong
 
+**CADRE reports failures out loud.** A card at the bottom of the window names what did not happen
+and why, and offers a retry or a reload where one helps. Cards cover:
+
+- settings that could not be saved;
+- a sign-in or sign-out the machine did not record, naming the account;
+- a machine settings or credential store that could not be opened at launch;
+- workspace folders that would not update;
+- older messages of a conversation that would not load;
+- a formula renderer or the markdown preview controls that did not load;
+- a message too large for the relay to carry;
+- a shared key sealed by a key the app does not recognise.
+
+A failed update check is the one that stays quiet on purpose. A short line in the side column says
+the update feed could not be reached and that CADRE tries again, because being offline is the
+ordinary cause and it is not worth interrupting you for. An update that is already known stays
+offered even if a later check fails.
+
 [Known limitations](./known-limitations.md) lists what does not work in this alpha, including the
 few controls that are visible but do nothing. [Troubleshooting](./troubleshooting.md) covers
 symptoms and fixes: a stale build, an agent CLI CADRE cannot find, a relay that will not answer,

@@ -100,6 +100,9 @@ export const connection = {
     installing: "正在安装...",
     failed: "该更新未能安装。下次启动应用时会再次提示。",
     dismiss: "稍后",
+    checkFailedAria: "检查更新失败",
+    checkFailed: "无法检查更新：{{reason}}。如果你处于离线状态，这是正常的；CADRE 会在一小时后重试。",
+    checkFailedDismiss: "关闭",
   },
 
   engineStarting: {

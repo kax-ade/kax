@@ -169,6 +169,13 @@ export const connection = {
     installing: "Installing...",
     failed: "That update could not be installed. It will be offered again next time the app starts.",
     dismiss: "Later",
+    /**
+     * A check that failed (#750). Quiet on purpose - offline is the common cause - but said, because
+     * a broken feed that read as "no update" left people on an old build without knowing.
+     */
+    checkFailedAria: "update check failed",
+    checkFailed: "Could not check for updates: {{reason}}. If you are offline this is expected; CADRE tries again in an hour.",
+    checkFailedDismiss: "Dismiss",
   },
 
   /**
