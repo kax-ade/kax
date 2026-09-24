@@ -208,6 +208,11 @@ updates:
       # `tsc` / typecheck and the Vite/tsup toolchains around it would need re-verifying (#843).
       - dependency-name: typescript
         update-types: ['version-update:semver-major']
+      # jsdom is the unit-test DOM for six packages. 30.x declares engines node ^22.22.2 || ^24.15
+      # || >=26, narrower than the ">=22" floor CONTRIBUTING.md and CI promise, and it would move
+      # every package's test environment at once, while the client is still on vitest 1.6 (#851).
+      - dependency-name: jsdom
+        update-types: ['version-update:semver-major']
       # zustand is the client's store. v5 changes selector semantics (a selector returning a new
       # object re-renders forever unless it is wrapped in useShallow). That needs a pass over
       # every consumer, checked in the GUI, not a bump (#846).
